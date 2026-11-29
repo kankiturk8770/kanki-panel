@@ -139,7 +139,7 @@ async fn admin_monitor(State(app): St, h: HeaderMap) -> Response {
 
 /// The settings the bot's admins change from the mini app (the web panel keeps only the bot's token)
 pub const BOT_KEYS: &[&str] = &[
-    "sales_on", "warn_on", "mini_menu", "support", "app_link", "win_link", "channel", "welcome",
+    "sales_on", "warn_on", "mini_menu", "brand_name", "support", "app_link", "win_link", "channel", "welcome",
     "trial_on", "trial_mb", "trial_hours", "ref_gb", "ref_days", "ref_pct", "ref_new_pct", "trial_offer_pct",
     "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
     "card_on", "card_number", "card_holder", "wallet_on", "wallet_text", "ton_address", "usdt_address", "usd_rate",
@@ -621,6 +621,7 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     let name_hint = bot.as_ref().and_then(|b| b.name_hint(tg)).unwrap_or_default();
     let offer = bot.as_ref().map(|b| b.offer_pct(tg)).unwrap_or(0);
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "accounts": list, "orders": orders(&app, tg), "need_name": need_name, "name_hint": name_hint, "trial": trial, "offer": offer,
+        "brand": crate::bot::brand_raw(&app.db),
         "android_app": apps, "app_link": app.db.get("app_link"), "win_link": app.db.get("win_link"), "support": app.db.get("support"),
         "admin": is_sales_admin(&app, tg) || crate::monitor::is_admin(&app, tg) }))).into_response()
 }
@@ -963,7 +964,7 @@ mod tests {
         assert_eq!((crate::shop::pricing(&app.db).vip.base, crate::shop::pricing(&app.db).vip.user), (60000.0, 25000.0));
         assert_eq!(app.db.get("game_protocols"), "awg");
         let (st, v) = call(500, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await;
-        assert_eq!((st, v["added"].as_i64()), (200, Some(27)));
+        assert_eq!((st, v["added"].as_i64()), (200, Some(12)));
         assert_eq!(call(501, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await.0, 403);
         // discount codes
         assert_eq!(call(500, json!({"method": "POST", "path": "/api/discounts", "body": {"code": "off20", "percent": 20, "uses": 5}})).await.0, 200);

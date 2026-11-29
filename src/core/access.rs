@@ -49,9 +49,9 @@ impl Tier {
     /// The name customers see
     pub fn label(self) -> &'static str {
         match self {
-            Tier::V2ray => "ضد فیلتر V2Ray",
-            Tier::Gaming => "گیمینگ WireGuard",
-            Tier::Vip => "ترکیبی VIP",
+            Tier::V2ray => "V2Ray",
+            Tier::Gaming => "WireGuard / Amnezia",
+            Tier::Vip => "VIP",
         }
     }
 

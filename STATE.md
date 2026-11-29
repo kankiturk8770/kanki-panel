@@ -1,5 +1,64 @@
 # STATE
 
+## 3.73.0 — Bot and mini app overhaul: curated 12-plan catalog, calm copy, collapsible deliveries, premium mini app (done; `main`)
+Kept as they were: payment verification and settlement (card, Zarinpal, crypto gateway, TON, Stars), `Db::immediate`
+transactions, auth, rate limits, callback checks, the mini app's POST + one-time nonce + `X-Tg-Init`, the admin
+pricing / plan pages (panel and mini app), and the three backend tiers (`v2ray`, `gaming` = plan service `game`, `vip`).
+
+Catalog (`shop.rs`)
+- `CURATED`: four plans a service, 30 days each — V2Ray 75k / 125k 🔥 / 155k / 225k ⭐, WireGuard / Amnezia 99k /
+  160k 🔥 / 195k / 275k ⭐, VIP 125k / 185k 🔥 / 230k / 320k ⭐ (20 GB·1, 50 GB·1, 50 GB·2, 100 GB·2).
+- `load_standard` is one `BEGIN IMMEDIATE` transaction: listed / retired plans no order points at are deleted, those an
+  order points at are only retired (active 0, so `orders ⟶ plans` joins keep names and services), custom and upgrade
+  plans (active 2) stay, the 12 are inserted; any error rolls everything back.
+- `curated_once` (called from `kanki_plans_once` at bot start): runs until it succeeds once, then the meta flag
+  `plans_curated_v1` stops it, so the admin's later price / volume edits are never overwritten. The panel's
+  «standard plans» and the bot's `pkp` load the same curated list.
+
+Bot (`bot.rs`)
+- Brand: setting `brand_name` (bot keys; default «کانکی», «Kanki VPN» is treated as unset); `{brand}` in texts,
+  invoice titles, app captions. No country names, «بدون قطعی», gaming/ping hype or «Kanki VPN» left in customer copy.
+- Welcome: the owner's exact text; `ux_once` v6 resets the old welcome / menu texts and the back/shop button texts once.
+- Buy: minimal header, one full-width button a service («🛡️ V2Ray — از ۷۵,۰۰۰ ت», «⚡ WireGuard / Amnezia — از ۹۹,۰۰۰ ت»,
+  «👑 VIP (WG + AWG + Xray + اپ و DNS)»), «🛍️ فروشگاه مینی‌اپ», «↩️ بازگشت»; no custom-plan button there.
+- Category: the owner's header (plus one first-purchase line when there is an offer), never the plan list; four
+  buttons one a row («🔥 ۵۰ گیگ · ۳۰ روزه · ۱ کاربر | ۱۲۵,۰۰۰ ت», ≤ 41 characters: the owner's exact wording), then
+  «🎛️ ساخت پلن دلخواه» and back.
+- One icon a button: `one_icon` in `ik` (a web-app globe or trailing ↗ before / after the button's own icon goes).
+- Deliveries (trial, purchase, service details, guides): code and link in `<blockquote expandable>`, each isolated
+  `⁦<code>…</code>⁩` (a tap copies the bare value); native `copy_text` buttons («📋 کپی کد فعال‌سازی اپ», «📋 کپی لینک
+  V2Ray», as for the tier: v2ray link only, gaming code only, vip both; never over 256 characters). `rtl_lines` puts a
+  line's RLM inside an opening `<blockquote>`, not in front of it.
+- Units and bidi: «گیگ» / «مگابایت», no trailing «.0», Persian digits on volumes / days / plan buttons; `ltr()` isolates
+  `@support`, percents, `#order`, TON and Stars amounts (each on its own line). Stars: no dollar rate or formula,
+  «روی دکمه پرداخت در پیام زیر بزنید». TON: rate line shortened.
+- Connection guide: the «marked with ✅» line only when the device has apps. «سرویس‌های من»: «🟢 sara · 👑».
+- Invites: the bot's username kept in `bot_username` (getMe at start and on use); with none known there is no link
+  (never `https://t.me/?start=`), a retry note instead; «پاداش دریافتی»; one-tap copy of the invite link.
+- One polite «شما» tone in trial, follow-up, expiry, win-back, referral, support, discounts, receipts and guides.
+- Tier labels (`Tier::label`): «V2Ray», «WireGuard / Amnezia», «VIP».
+
+Mini app (`assets/bot/miniapp.html`, `miniapp.rs` `/tg/api/me` + `brand`)
+- Dashboard tab «سرویس‌های من»: a card per service — category badge, status pill, animated meters (volume, days),
+  expiry and users, credential rows with one-tap copy (`✓ … کپی شد` + success haptic; async clipboard, else the copy
+  command, else a prompt), WireGuard / Amnezia download or send-to-chat, and two folds: «⚡ راهنمای اتصال سریع» and
+  «📲 دانلود اپلیکیشن‌ها» (Android / iOS / Windows pills); renew and upgrade per card.
+- Shop: the three services by the bot's names, the curated cards with a shimmering border on 🔥 پرفروش / ⭐ ویژه,
+  Persian units and digits (`fd`), the custom builder as «🎛️ ساخت پلن دلخواه».
+- Compact controls, CTA sheen, view fade, GPU-only animations (transform / opacity / background-position), all off
+  under `prefers-reduced-motion`; Telegram light / dark (`data-scheme`, `--tg-theme-*`); light haptic on every tap.
+- Ambient sound: Web Audio only (no file, no URL): slow Cmaj9–Am9–Fmaj7–G6 pads with a soft bell, low-pass 900 Hz with a
+  slow LFO, volume 0.13; starts on the first tap (unless muted), «🎵 / 🔇» pill in the header (`localStorage` kk_snd),
+  fades out and suspends on `visibilitychange`, every voice stopped and disconnected after its bar.
+- Request security unchanged (`act` / `api`: init data only in `X-Tg-Init`, POST + `X-Tg-Nonce`).
+
+Tests added / changed: `shop::tests::{the_curated_plans_replace_the_old_ones_once_and_keep_history,
+a_failed_catalog_load_changes_nothing_and_stays_pending}`, `flow_tests::{the_html_check_refuses_what_telegram_refuses,
+units_digits_and_isolates}` (+ `tg_html_ok`: Telegram's tag set, nesting, no `<pre>`/quote in a quote, escapes, used on
+every delivery, trial, service details and guide), the buy / category screens, copy buttons by tier, invite link with
+and without a known username, Stars amount line. Mini app checked in Chromium at 360 and 430 px (dark and light): no
+script error, no horizontal overflow, copy / send / fold / platform / shop / builder / sound toggle work.
+
 ## 3.72.0 — Zero-knowledge Iran relay, Kanki DNS over HTTPS only (switch), live Xray user changes (done; branch `ccr-94a1e97e-wsl617`)
 Nothing a user has changes; every step works with not-yet-updated servers and apps.
 

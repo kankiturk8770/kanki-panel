@@ -2902,7 +2902,7 @@ mod account_page_tests {
         let d: serde_json::Value = serde_json::from_str(raw).unwrap();
         assert_eq!(d["nodes"][0]["name"], "</script><script>alert(1)</script><!-- {{DATA}} \u{2028}");
         assert!(d["nodes"][0].get("hy2").is_none());
-        assert_eq!((d["tier"].as_str(), d["tier_name"].as_str()), (Some("v2ray"), Some("ضد فیلتر V2Ray")));
+        assert_eq!((d["tier"].as_str(), d["tier_name"].as_str()), (Some("v2ray"), Some("V2Ray")));
         // the page has no other «<script>» than its own two, and «{{DATA}}» from the name was not filled in
         assert_eq!(web.matches("<script").count(), 2, "only the page's own scripts");
         // the Kanki app's sealed page keeps the link in its data block (the app reads it there)

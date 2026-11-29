@@ -13,6 +13,7 @@ use crate::db::Db;
 use serde_json::{json, Value};
 
 /// The three services, in the order the shop shows them
+#[cfg(test)]
 pub const SERVICES: &[&str] = &["v2ray", "game", "vip"];
 
 /// One service's part of the price
@@ -194,7 +195,7 @@ pub fn custom_on(db: &Db) -> bool {
 pub fn service_name(s: &str) -> &'static str {
     match s {
         "v2ray" => "V2Ray",
-        "game" => "گیمینگ",
+        "game" => "WireGuard / Amnezia",
         _ => "VIP",
     }
 }
@@ -250,7 +251,7 @@ pub fn upgrade_plan(db: &Db, u: &crate::db::User) -> Result<(i64, i64), String> 
         return Err("only an active account can be upgraded; renew it first".into());
     }
     let toman = upgrade_price(&pricing(db), u);
-    let name = format!("ارتقا به ترکیبی VIP · {}", u.username);
+    let name = format!("ارتقا به VIP · {}", u.username);
     db.with(|c| {
         c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,service) VALUES(?1,0,0,?2,0,?3,0,2,?4,'vip')",
             rusqlite::params![name, toman, u.max_conn.max(1), format!("upgrade:{}", u.id)]).map_err(|e| e.to_string())?;
@@ -263,45 +264,77 @@ pub fn upgrade_target(category: &str) -> Option<i64> {
     category.strip_prefix("upgrade:").and_then(|x| x.parse().ok()).filter(|x: &i64| *x > 0)
 }
 
-/// The listed plans of every service: (service, name, days, gb, users, toman, badge, category)
-pub const BADGE_OFFER: &str = "🔥 پیشنهاد ویژه";
-pub const BADGE_BEST: &str = "⭐ پرفروش‌ترین";
+/// The badges of the two featured plans of each service (the mini app gives them a glow)
+pub const BADGE_OFFER: &str = "🔥 پرفروش";
+pub const BADGE_BEST: &str = "⭐ ویژه";
 
-pub fn standard_plans(p: &Pricing) -> Vec<(&'static str, String, i64, f64, i64, i64, &'static str, &'static str)> {
-    // (gb, users, days, badge, category)
-    let shapes: [(f64, i64, i64, &str, &str); 9] = [
-        (20.0, 1, 30, "", "تک‌کاربره"),
-        (50.0, 1, 30, BADGE_OFFER, "تک‌کاربره"),
-        (100.0, 1, 30, BADGE_BEST, "تک‌کاربره"),
-        (50.0, 2, 30, "", "چندکاربره"),
-        (100.0, 2, 30, "", "چندکاربره"),
-        (100.0, 3, 30, "", "چندکاربره"),
-        (50.0, 1, 60, "", "بلندمدت"),
-        (100.0, 2, 60, "", "بلندمدت"),
-        (100.0, 1, 90, "", "بلندمدت"),
-    ];
-    let mut out = vec![];
-    for s in SERVICES {
-        for (gb, users, days, badge, cat) in shapes {
-            let name = format!("{} گیگ{} | {} ماهه", gb, if users > 1 { format!(" | {} کاربره", users) } else { String::new() }, days / 30);
-            out.push((*s, name, days, gb, users, p.price(s, gb, days, users, false), badge, cat));
-        }
-    }
-    out
+/// The curated catalog (3.73): four engineered plans a service, twelve in all, at fixed prices:
+/// (service, gb, users, toman, badge). Every plan is 30 days.
+pub const CURATED: [(&str, f64, i64, i64, &str); 12] = [
+    ("v2ray", 20.0, 1, 75_000, ""),
+    ("v2ray", 50.0, 1, 125_000, BADGE_OFFER),
+    ("v2ray", 50.0, 2, 155_000, ""),
+    ("v2ray", 100.0, 2, 225_000, BADGE_BEST),
+    ("game", 20.0, 1, 99_000, ""),
+    ("game", 50.0, 1, 160_000, BADGE_OFFER),
+    ("game", 50.0, 2, 195_000, ""),
+    ("game", 100.0, 2, 275_000, BADGE_BEST),
+    ("vip", 20.0, 1, 125_000, ""),
+    ("vip", 50.0, 1, 185_000, BADGE_OFFER),
+    ("vip", 50.0, 2, 230_000, ""),
+    ("vip", 100.0, 2, 320_000, BADGE_BEST),
+];
+
+/// The days of every curated plan
+pub const CURATED_DAYS: i64 = 30;
+
+/// The listed plans of every service: (service, name, days, gb, users, toman, badge, category)
+pub fn standard_plans(_p: &Pricing) -> Vec<(&'static str, String, i64, f64, i64, i64, &'static str, &'static str)> {
+    CURATED.iter().map(|(svc, gb, users, toman, badge)| {
+        let name = format!("{} · {} گیگ · {} روزه · {} کاربر", service_name(svc), gb, CURATED_DAYS, users);
+        (*svc, name, CURATED_DAYS, *gb, *users, *toman, *badge, "")
+    }).collect()
 }
 
-/// Puts the listed plans of the price list on sale in place of every plan on sale now; how many were added
+/// Puts the curated plans on sale in place of every plan on sale now, in one transaction (all or nothing).
+/// A listed or retired plan (active 0 / 1) no order points at is deleted; one an order points at is only retired
+/// (active 0), so every order keeps its plan's name and service. Custom purchases and upgrades (active 2) stay.
+/// Returns how many plans were added (0 when the transaction failed and nothing changed).
 pub fn load_standard(db: &Db) -> usize {
     let p = pricing(db);
-    let _ = db.exec("UPDATE plans SET active=0 WHERE active=1", &[]);
-    let mut n = 0;
-    for (svc, name, days, gb, users, t, badge, cat) in standard_plans(&p) {
-        if db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active,category,style,service,badge,old_toman) VALUES(?1,?2,?3,?4,0,?5,1,?6,'',?7,?8,0)",
-            &[&name, &days, &gb, &t, &users, &cat, &svc, &badge]).is_ok() {
+    let list = standard_plans(&p);
+    let res = db.immediate(|c| {
+        let e = |x: rusqlite::Error| x.to_string();
+        c.execute("DELETE FROM plans WHERE COALESCE(active,1) IN (0,1) AND id NOT IN (SELECT DISTINCT plan_id FROM orders WHERE plan_id IS NOT NULL)", []).map_err(e)?;
+        c.execute("UPDATE plans SET active=0 WHERE active=1", []).map_err(e)?;
+        let mut n = 0;
+        for (svc, name, days, gb, users, t, badge, cat) in &list {
+            c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,style,service,badge,old_toman) VALUES(?1,?2,?3,?4,0,?5,0,1,?6,'',?7,?8,0)",
+                rusqlite::params![name, days, gb, t, users, cat, svc, badge]).map_err(e)?;
             n += 1;
         }
+        Ok(n)
+    });
+    match res {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("plans: the curated catalog was not loaded: {}", e);
+            0
+        }
     }
-    n
+}
+
+/// The curated catalog replaces the old plans once (meta flag `plans_curated_v1`, set only when the load
+/// succeeded); after that the admin's own changes are never overwritten. True when it ran now.
+pub fn curated_once(db: &Db) -> bool {
+    if db.get("plans_curated_v1") == "1" {
+        return false;
+    }
+    if load_standard(db) == CURATED.len() {
+        db.set("plans_curated_v1", "1");
+        return true;
+    }
+    false
 }
 
 /// For the mini app: the price list and the custom purchase switch, so the page shows the price while the
@@ -381,18 +414,54 @@ mod tests {
     }
 
     #[test]
-    fn the_listed_plans_come_from_the_price_list() {
+    fn the_curated_plans_replace_the_old_ones_once_and_keep_history() {
         let d = db();
         d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('old',30,10,1000,1)", &[]).unwrap();
-        assert_eq!(load_standard(&d), 27);
-        let on: Vec<(String, i64, String)> = d.with(|c| {
-            let mut s = c.prepare("SELECT service,toman,badge FROM plans WHERE active=1 AND gb=50 AND conns=1 AND days=30").unwrap();
-            let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().filter_map(|x| x.ok()).collect();
+        d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('sold',30,10,2000,1)", &[]).unwrap();
+        d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('retired',30,10,3000,0)", &[]).unwrap();
+        let sold: i64 = d.with(|c| c.query_row("SELECT id FROM plans WHERE name='sold'", [], |r| r.get(0)).unwrap());
+        d.exec("INSERT INTO orders(tg_id,plan_id,kind,status,created) VALUES(1,?1,'new','done',0)", &[&sold]).unwrap();
+        let custom = custom_plan(&d, "vip", 25, 30, 1).unwrap();
+        assert!(curated_once(&d));
+        let on: Vec<(String, f64, i64, i64, String)> = d.with(|c| {
+            let mut s = c.prepare("SELECT service,gb,conns,toman,badge FROM plans WHERE active=1 ORDER BY id").unwrap();
+            let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().filter_map(|x| x.ok()).collect();
             v
         });
-        assert_eq!(on.len(), 3);
-        assert!(on.iter().any(|x| x.0 == "vip" && x.1 == 110000 && x.2 == BADGE_OFFER));
-        let old: i64 = d.with(|c| c.query_row("SELECT active FROM plans WHERE name='old'", [], |r| r.get(0)).unwrap());
-        assert_eq!(old, 0);
+        assert_eq!(on.len(), 12);
+        for svc in SERVICES {
+            assert_eq!(on.iter().filter(|x| x.0 == *svc).count(), 4, "{}", svc);
+        }
+        assert!(on.contains(&("v2ray".into(), 20.0, 1, 75000, String::new())));
+        assert!(on.contains(&("game".into(), 50.0, 1, 160000, BADGE_OFFER.into())));
+        assert!(on.contains(&("vip".into(), 100.0, 2, 320000, BADGE_BEST.into())));
+        // the plan an order points at is retired, not deleted; the others are gone; the custom purchase stays
+        let left = |n: &str| d.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| r.get::<_, i64>(0)).unwrap());
+        assert_eq!((left("old"), left("retired"), left("sold")), (0, 0, 1));
+        let st: i64 = d.with(|c| c.query_row("SELECT active FROM plans WHERE id=?1", [sold], |r| r.get(0)).unwrap());
+        assert_eq!(st, 0);
+        let cs: i64 = d.with(|c| c.query_row("SELECT active FROM plans WHERE id=?1", [custom], |r| r.get(0)).unwrap());
+        assert_eq!(cs, 2);
+        let name: String = d.with(|c| c.query_row("SELECT COALESCE(p.name,'') FROM orders o LEFT JOIN plans p ON p.id=o.plan_id", [], |r| r.get(0)).unwrap());
+        assert_eq!(name, "sold");
+        // the admin's change after the migration is never overwritten
+        d.exec("UPDATE plans SET toman=77000 WHERE active=1 AND service='v2ray' AND gb=20", &[]).unwrap();
+        assert!(!curated_once(&d));
+        let t: i64 = d.with(|c| c.query_row("SELECT toman FROM plans WHERE active=1 AND service='v2ray' AND gb=20", [], |r| r.get(0)).unwrap());
+        assert_eq!(t, 77000);
+    }
+
+    #[test]
+    fn a_failed_catalog_load_changes_nothing_and_stays_pending() {
+        let d = db();
+        d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('old',30,10,1000,1)", &[]).unwrap();
+        // a trigger that refuses new plans makes the load fail half-way: everything rolls back
+        d.with(|c| c.execute_batch("CREATE TRIGGER no_new BEFORE INSERT ON plans WHEN NEW.toman=125000 BEGIN SELECT RAISE(ABORT,'refused'); END;")).unwrap();
+        assert!(!curated_once(&d));
+        let (n, old): (i64, i64) = d.with(|c| c.query_row("SELECT COUNT(*), SUM(name='old' AND active=1) FROM plans", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
+        assert_eq!((n, old), (1, 1));
+        assert_ne!(d.get("plans_curated_v1"), "1");
+        d.with(|c| c.execute_batch("DROP TRIGGER no_new;")).unwrap();
+        assert!(curated_once(&d));
     }
 }
