@@ -1,10 +1,14 @@
-//! The one price list of the shop: every listed plan and every custom purchase is priced by the same
-//! formula (setting `pricing`, defaults below), so a custom plan costs what a listed plan of the same size
-//! costs plus a small margin. The mini app gets the same numbers (`custom_json`) and shows the same price;
-//! the price the customer pays is always the one computed here.
+//! The one price list of the shop: every custom purchase is priced by the same formula (setting `pricing`,
+//! defaults below). The mini app gets the same numbers (`custom_json`) and shows the same price; the price
+//! the customer pays is always the one computed here.
 //!
-//! price = base + factor × volume + (users − 1) × per user + (days / 30 − 1) × per month, rounded
-//! volume = the GB priced tier by tier (the first GB at one rate, the next at another, …)
+//! months(d) = max(d / 30, 0.65) up to a month, 1 + 0.85 × (d − 30) / 30 beyond it
+//! time      = base × max(d / 30, 0.65) up to a month, base + (d / 30 − 1) × per month beyond it
+//! price     = time + factor × volume + (users − 1) × per user × months(d)
+//! custom    = price × (1 + margin), never under 115 % of a listed plan of the same service that it covers
+//!             (as much volume, days and users or more; its price stretched by the formula to the custom
+//!             plan's size), then up to the next rounding step (5,000)
+//! volume    = the GB priced tier by tier (the first GB at one rate, the next at another, …)
 //!
 //! A custom purchase becomes a plan row with active = 2: never listed in the bot or the panel, payable once
 //! like any plan, kept for the orders that point at it.
@@ -25,6 +29,35 @@ pub struct Svc {
     pub month: f64,
 }
 
+/// A listed plan a custom one must stay above: (service, GB, days, users, toman)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Floor {
+    pub svc: String,
+    pub gb: f64,
+    pub days: i64,
+    pub users: i64,
+    pub toman: i64,
+}
+
+/// A month is never priced under this part of a whole one (a 15-day plan is not half a 30-day one)
+pub const MIN_MONTH: f64 = 0.65;
+/// Each month after the first, for the extra users: this part of a whole one
+pub const LONG_MONTH: f64 = 0.85;
+/// A custom plan costs at least this percent more than a listed plan it covers
+pub const FLOOR_PCT: f64 = 15.0;
+
+/// The month-equivalents of `days` (extra users are paid for this many months)
+pub fn months(days: i64) -> f64 {
+    let d = days.max(1) as f64;
+    if d <= 30.0 { (d / 30.0).max(MIN_MONTH) } else { 1.0 + LONG_MONTH * (d - 30.0) / 30.0 }
+}
+
+/// Up to the next multiple of `step` (a float a hair over a step, as 3 × 0.1, stays on it)
+fn ceil_to(p: f64, step: f64) -> i64 {
+    let rd = if step > 0.0 { step } else { 1000.0 };
+    (((p / rd) - 1e-9).ceil().max(1.0) * rd) as i64
+}
+
 /// The whole price list
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pricing {
@@ -42,6 +75,8 @@ pub struct Pricing {
     pub max_days: i64,
     pub step_days: i64,
     pub max_users: i64,
+    /// the listed plans on sale (from the database, never from the setting): the profit floor
+    pub floors: Vec<Floor>,
 }
 
 impl Default for Pricing {
@@ -52,14 +87,15 @@ impl Default for Pricing {
             v2ray: Svc { base: 25000.0, factor: 0.9, user: 20000.0, month: 30000.0 },
             game: Svc { base: 37000.0, factor: 0.9, user: 20000.0, month: 30000.0 },
             vip: Svc { base: 50000.0, factor: 1.0, user: 25000.0, month: 35000.0 },
-            margin: 10.0,
-            round: 1000.0,
+            margin: 20.0,
+            round: 5000.0,
             min_gb: 10,
             max_gb: 300,
             min_days: 15,
             max_days: 180,
             step_days: 15,
             max_users: 4,
+            floors: vec![],
         }
     }
 }
@@ -90,15 +126,39 @@ impl Pricing {
         v
     }
 
-    /// Toman price of `gb` GB for `days` days and `users` users of a service; `custom` adds the margin
-    pub fn price(&self, svc: &str, gb: f64, days: i64, users: i64, custom: bool) -> i64 {
+    /// The price before the margin and rounding: time, volume and the extra users (paid for every month)
+    pub fn raw(&self, svc: &str, gb: f64, days: i64, users: i64) -> f64 {
         let s = self.svc(svc);
-        let mut p = s.base + s.factor * self.volume(gb.max(0.0)) + ((users.max(1) - 1) as f64) * s.user + (days as f64 / 30.0 - 1.0) * s.month;
-        if custom {
-            p *= 1.0 + self.margin / 100.0;
-        }
+        let d = days.max(1) as f64;
+        let time = if d <= 30.0 { s.base * (d / 30.0).max(MIN_MONTH) } else { s.base + (d / 30.0 - 1.0) * s.month };
+        time + s.factor * self.volume(gb.max(0.0)) + ((users.max(1) - 1) as f64) * s.user * months(days)
+    }
+
+    /// The floor from the listed plans of `svc` that this size covers (their volume, days and users or more):
+    /// each listed price stretched by the formula from its size to this one (a 60-day or a 2-user plan is never
+    /// priced as the 30-day, 1-user one it covers), the dearest of them; 0 for none
+    pub fn floor(&self, svc: &str, gb: f64, days: i64, users: i64) -> f64 {
+        self.floors.iter()
+            .filter(|f| f.svc == svc && f.gb > 0.0 && f.days > 0 && f.toman > 0 && f.gb <= gb + 1e-9 && f.days <= days && f.users.max(1) <= users.max(1))
+            .map(|f| {
+                let at = self.raw(svc, f.gb, f.days, f.users);
+                let stretch = if at > 0.0 { self.raw(svc, gb, days, users) / at } else { 1.0 };
+                f.toman as f64 * stretch.max(1.0)
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Toman price of `gb` GB for `days` days and `users` users of a service; `custom` adds the margin and the
+    /// profit floor and rounds up to the step (else to the nearest step)
+    pub fn price(&self, svc: &str, gb: f64, days: i64, users: i64, custom: bool) -> i64 {
+        let mut p = self.raw(svc, gb, days, users);
         let rd = if self.round > 0.0 { self.round } else { 1000.0 };
-        ((p / rd).round() * rd).max(rd) as i64
+        if !custom {
+            return ((p / rd).round() * rd).max(rd) as i64;
+        }
+        p *= 1.0 + self.margin / 100.0;
+        p = p.max(self.floor(svc, gb, days, users) * (1.0 + FLOOR_PCT / 100.0));
+        ceil_to(p, rd)
     }
 
     pub fn to_json(&self) -> Value {
@@ -107,6 +167,8 @@ impl Pricing {
             "tiers": self.tiers.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
             "services": { "v2ray": s(&self.v2ray), "game": s(&self.game), "vip": s(&self.vip) },
             "margin": self.margin, "round": self.round,
+            "min_month": MIN_MONTH, "long_month": LONG_MONTH, "floor_pct": FLOOR_PCT,
+            "floors": self.floors.iter().map(|f| json!([f.svc, f.gb, f.days, f.users, f.toman])).collect::<Vec<_>>(),
             "gb": [self.min_gb, self.max_gb], "days": [self.min_days, self.max_days, self.step_days], "users": self.max_users,
         })
     }
@@ -181,9 +243,50 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
     Ok(p)
 }
 
-/// The shop's price list (setting `pricing`; a broken one falls back to the defaults)
+/// The listed plans on sale (active 1, priced in toman), the custom plans' floor
+fn floors(db: &Db) -> Vec<Floor> {
+    db.with(|c| {
+        let Ok(mut st) = c.prepare("SELECT COALESCE(service,'vip'),COALESCE(gb,0),COALESCE(days,0),COALESCE(conns,1),COALESCE(toman,0) FROM plans WHERE active=1 AND toman>0") else { return vec![] };
+        st.query_map([], |r| Ok(Floor { svc: crate::api::plan_service(&r.get::<_, String>(0)?), gb: r.get(1)?, days: r.get(2)?, users: r.get(3)?, toman: r.get(4)? }))
+            .map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// The shop's price list (setting `pricing`; a broken one falls back to the defaults) with the listed plans
+/// as its floor; kept for a minute while nothing in the database changes
 pub fn pricing(db: &Db) -> Pricing {
-    serde_json::from_str::<Value>(&db.get("pricing")).ok().and_then(|v| parse(&v).ok()).unwrap_or_default()
+    db.memo("shop_pricing", std::time::Duration::from_secs(60), || {
+        let mut p = serde_json::from_str::<Value>(&db.get("pricing")).ok().and_then(|v| parse(&v).ok()).unwrap_or_default();
+        p.floors = floors(db);
+        p
+    })
+}
+
+/// 3.74: a price list still at the old margin (10 / 15 %) and the old 1,000 step moves to 20 % and 5,000, once
+/// (meta flag `pricing_v374`); every other value the admin set stays. True when it changed the setting.
+pub fn pricing_once(db: &Db) -> bool {
+    if db.get("pricing_v374") == "1" {
+        return false;
+    }
+    let raw = db.get("pricing");
+    let mut changed = false;
+    if let Some(mut v) = serde_json::from_str::<Value>(&raw).ok().filter(|v| v.is_object()) {
+        let m = num(&v["margin"]);
+        let r = num(&v["round"]);
+        let old_m = m.is_none() || m == Some(10.0) || m == Some(15.0);
+        let old_r = r.is_none() || r == Some(1000.0);
+        if old_m && old_r {
+            v["margin"] = json!(20.0);
+            v["round"] = json!(5000.0);
+            if let Ok(p) = parse(&v) {
+                db.set("pricing", &p.to_json().to_string());
+                changed = true;
+            }
+        }
+    }
+    db.set("pricing_v374", "1");
+    changed
 }
 
 /// Whether customers may build their own plan
@@ -349,35 +452,129 @@ pub fn custom_json(db: &Db) -> Value {
 mod tests {
     use super::*;
 
+    /// The default price list with the curated catalog as its floor (as `pricing(db)` gives after the migration)
+    fn with_curated() -> Pricing {
+        Pricing {
+            floors: CURATED.iter().map(|(svc, gb, users, toman, _)| Floor { svc: svc.to_string(), gb: *gb, days: CURATED_DAYS, users: *users, toman: *toman }).collect(),
+            ..Default::default()
+        }
+    }
+
+    const DAYS: [i64; 8] = [15, 30, 45, 60, 75, 90, 120, 180];
+
     #[test]
-    fn the_price_list_gives_the_shops_prices() {
+    fn the_formula_scales_users_with_time_and_never_prices_a_short_plan_as_a_fraction() {
         let p = Pricing::default();
-        // the VIP one-month prices the shop always had
-        for (gb, users, t) in [(20.0, 1, 80000), (50.0, 1, 110000), (100.0, 1, 170000), (50.0, 2, 135000), (100.0, 2, 195000), (100.0, 3, 220000)] {
-            assert_eq!(p.price("vip", gb, 30, users, false), t, "{} GB {} users", gb, users);
+        assert_eq!((months(15), months(20), months(30)), (0.65, 20.0 / 30.0, 1.0));
+        assert!((months(60) - 1.85).abs() < 1e-9 && (months(180) - (1.0 + 0.85 * 5.0)).abs() < 1e-9);
+        // 15 days: the time part is 65 % of a month, never a negative month
+        let v = &p.v2ray;
+        assert!((p.raw("v2ray", 20.0, 15, 1) - (v.base * 0.65 + v.factor * p.volume(20.0))).abs() < 1e-6);
+        // an extra user costs a month's fee for every month of the plan (the later ones at 85 %)
+        for d in DAYS {
+            for u in 1..4 {
+                let extra = p.raw("vip", 50.0, d, u + 1) - p.raw("vip", 50.0, d, u);
+                assert!((extra - p.vip.user * months(d)).abs() < 1e-6, "{} days {} users", d, u);
+            }
         }
-        // gaming is V2Ray plus 12,000 for every size; V2Ray is the cheapest, VIP the dearest
-        for (gb, days, users) in [(20.0, 30, 1), (50.0, 30, 2), (100.0, 90, 1), (300.0, 180, 4), (10.0, 15, 1), (37.0, 45, 3)] {
-            let (v, g, x) = (p.price("v2ray", gb, days, users, false), p.price("game", gb, days, users, false), p.price("vip", gb, days, users, false));
-            assert_eq!(g, v + 12000);
-            assert!(x > g, "{} {} {}", gb, days, users);
+        // 180 days for 4 users: the users alone are more than 5 months of three extra users at the base fee
+        let users_part = p.raw("game", 100.0, 180, 4) - p.raw("game", 100.0, 180, 1);
+        assert!(users_part >= 3.0 * p.game.user * 5.0, "{}", users_part);
+        // the same numbers the mini app shows (its copy of the formula is checked against these in the audit)
+        for (s, gb, d, u, t) in [("v2ray", 10.0, 15, 1, 40000), ("vip", 120.0, 90, 3, 470000), ("game", 75.0, 45, 2, 195000), ("v2ray", 255.0, 105, 4, 610000), ("game", 300.0, 180, 4, 905000)] {
+            assert_eq!(p.price(s, gb, d, u, true), t, "{} {} GB {} days {} users", s, gb, d, u);
         }
-        // longer costs more, the volume is priced tier by tier
-        assert_eq!(p.volume(120.0), 20.0 * 1500.0 + 30.0 * 1000.0 + 50.0 * 1200.0 + 20.0 * 800.0);
-        assert_eq!(p.price("vip", 50.0, 60, 1, false), 145000);
-        assert_eq!(p.price("vip", 100.0, 90, 1, false), 240000);
-        // a custom plan: the same plus 10 %, to the nearest thousand
-        assert_eq!(p.price("vip", 50.0, 30, 1, true), 121000);
-        assert_eq!(p.price("v2ray", 25.0, 15, 1, true), 46000);
-        // the same numbers the mini app shows (its own copy of the formula is checked against these)
-        for (s, gb, days, users, t) in [("vip", 120.0, 90, 3, 337000), ("game", 300.0, 180, 4, 549000), ("v2ray", 10.0, 15, 1, 26000), ("game", 75.0, 45, 2, 168000), ("v2ray", 255.0, 105, 4, 418000)] {
-            assert_eq!(p.price(s, gb, days, users, true), t, "{} {} {} {}", s, gb, days, users);
+    }
+
+    #[test]
+    fn custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_plans() {
+        let p = with_curated();
+        let bare = Pricing::default();
+        let gbs: Vec<i64> = (2..=60).map(|x| x * 5).collect();
+        for svc in SERVICES {
+            for d in DAYS {
+                for u in 1..=4 {
+                    let mut last = 0;
+                    for g in &gbs {
+                        let gb = *g as f64;
+                        let t = p.price(svc, gb, d, u, true);
+                        assert_eq!(t % 5000, 0, "{} {} {} {}: {}", svc, gb, d, u, t);
+                        // never cheaper for more volume
+                        assert!(t >= last, "{} {} GB {} d {} u: {} < {}", svc, gb, d, u, t, last);
+                        last = t;
+                        // never cheaper for more days or more users
+                        if let Some(nd) = DAYS.iter().find(|x| **x > d) {
+                            assert!(p.price(svc, gb, *nd, u, true) > t, "{} {} GB {}→{} d {} u", svc, gb, d, nd, u);
+                        }
+                        if u < 4 {
+                            assert!(p.price(svc, gb, d, u + 1, true) > t, "{} {} GB {} d {}→{} u", svc, gb, d, u, u + 1);
+                        }
+                        // the formula alone (no floor) rises with every 10 GB
+                        if gb + 10.0 <= 300.0 {
+                            assert!(bare.price(svc, gb + 10.0, d, u, true) > bare.price(svc, gb, d, u, true), "{} {} GB", svc, gb);
+                        }
+                        // at least 15 % over every listed plan of the service that it covers
+                        for f in p.floors.iter().filter(|f| f.svc == *svc && f.gb <= gb && f.days <= d && f.users <= u) {
+                            assert!(t as f64 >= f.toman as f64 * 1.15, "{} {} GB {} d {} u: {} vs listed {}", svc, gb, d, u, t, f.toman);
+                        }
+                        // a 15-day plan is its own price: under the 30-day one, over 65 % of the time part
+                        if d == 15 {
+                            assert!(t < p.price(svc, gb, 30, u, true), "{} {} GB {} u", svc, gb, u);
+                        }
+                    }
+                }
+            }
         }
+        // the exact size of a listed plan costs 15 % more, rounded up: 50 GB · 30 days · 1 user of VIP (185,000)
+        assert_eq!(p.price("vip", 50.0, 30, 1, true), 215000);
+        assert_eq!(p.price("v2ray", 20.0, 30, 1, true), 90000);
+        assert_eq!(p.price("game", 100.0, 30, 2, true), 335000);
+        // a listed plan of another service is never a floor
+        assert!(p.price("v2ray", 100.0, 30, 2, true) < p.price("game", 100.0, 30, 2, true));
+        // a floor without a matching size (more users than any listed plan) still applies to the bigger plan
+        assert!(p.price("vip", 100.0, 60, 3, true) as f64 >= 320000.0 * 1.15);
+    }
+
+    #[test]
+    fn the_old_margin_and_step_move_once_and_an_admins_own_values_stay() {
+        let d = db();
+        // the old defaults (10 %, 1,000) with the admin's own VIP base
+        d.set("pricing", &json!({"margin": 10, "round": 1000, "services": {"vip": {"base": 61000}}}).to_string());
+        assert!(pricing_once(&d));
+        let p = pricing(&d);
+        assert_eq!((p.margin, p.round, p.vip.base), (20.0, 5000.0, 61000.0));
+        assert!(!pricing_once(&d));
+        // an admin who set their own margin keeps it
+        let d = db();
+        d.set("pricing", &json!({"margin": 25, "round": 1000}).to_string());
+        assert!(!pricing_once(&d));
+        assert_eq!((pricing(&d).margin, pricing(&d).round), (25.0, 1000.0));
+        // nothing saved: the new defaults already apply
+        let d = db();
+        assert!(!pricing_once(&d));
+        assert_eq!((pricing(&d).margin, pricing(&d).round), (20.0, 5000.0));
+    }
+
+    #[test]
+    fn the_kept_price_list_follows_every_change_at_once() {
+        let d = db();
+        assert!(curated_once(&d));
+        let before = pricing(&d);
+        assert_eq!(before.floors.len(), 12);
+        // the admin raises a listed plan: the floor (and the custom price) follows on the very next read
+        d.exec("UPDATE plans SET toman=400000 WHERE active=1 AND service='vip' AND gb=50 AND conns=1", &[]).unwrap();
+        assert_eq!(pricing(&d).price("vip", 50.0, 30, 1, true), 460000);
+        d.set("pricing", &json!({"margin": 30}).to_string());
+        assert_eq!(pricing(&d).margin, 30.0);
+        // a retired plan is no floor
+        d.exec("UPDATE plans SET active=0 WHERE service='vip' AND gb=50 AND conns=1", &[]).unwrap();
+        assert!(pricing(&d).price("vip", 50.0, 30, 1, true) < 460000);
     }
 
     #[test]
     fn a_price_list_is_read_with_its_defaults_and_checked() {
         let p = parse(&json!({ "services": { "vip": { "base": "60000" } }, "margin": 5 })).unwrap();
+        assert!(Pricing::default().to_json()["floors"].as_array().is_some_and(|a| a.is_empty()));
         assert_eq!((p.vip.base, p.vip.user, p.margin), (60000.0, 25000.0, 5.0));
         assert!(parse(&json!({ "margin": 500 })).is_err());
         assert!(parse(&json!({ "tiers": [[50, 1000], [20, 900]] })).is_err());

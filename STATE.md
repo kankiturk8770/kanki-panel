@@ -1,5 +1,71 @@
 # STATE
 
+## 3.74.0 — English digits, bidi-locked bot buttons, a profit-floor pricing engine, instant taps, the Dark Luxury mini app (done; `main`)
+Kept as they were: payment verification and settlement, `Db::immediate` transactions, auth, rate limits, callback
+checks, the mini app's POST + one-time nonce + `X-Tg-Init`, the admin pricing / plan pages, the three tiers.
+
+Digits and bidi (`bot.rs`)
+- Every number in English digits: `fa_digits` now turns Persian / Arabic digits and the Persian decimal sign into
+  ASCII, and `en_body` (in `call_res`, before `rtl_body`) does it for every text, caption, alert and button text that
+  leaves the bot (an admin's own text too); copy and link values are untouched, no empty `reply_markup` is added.
+- Buy menu: `‏🛡️ سرویس ⁦V2Ray⁩ | از 75,000 ت`, `‏⚡ سرویس ⁦WireGuard⁩ و ⁦Amnezia⁩ | از 99,000 ت`,
+  `‏👑 سرویس ⁦VIP⁩ (کامل + اپ و ⁦DNS⁩) | از 125,000 ت` (VIP now shows its price), shop, back. Category headers isolate
+  `⁦WireGuard / Amnezia⁩`, `⁦WG · AWG · Xray⁩`, `⁦DNS⁩`. Plan buttons start with an RLM: `‏🔥 50 گیگ · 30 روزه · 1 کاربر | 125,000 ت`.
+  Default button texts with Latin names (WireGuard, AmneziaWG, Hysteria2, Xray, AmneziaVPN, TON) are isolated.
+- Welcome: the structured three-point text; `ux_once` v7 resets the welcome, the buy header and those buttons once.
+
+Pricing (`shop.rs`, the mini app's copy of it)
+- months(d) = max(d/30, 0.65) up to 30 days, 1 + 0.85 × (d − 30)/30 beyond; time = base × max(d/30, 0.65) up to a
+  month, base + (d/30 − 1) × per month beyond; extra users × per user × months(d) (multi-month plans keep margin).
+- Custom = formula × (1 + margin), never under 115 % of any listed plan of the same service it covers (volume, days,
+  users ≥), that plan's price stretched by the formula to the custom size; rounded UP to the step.
+- Defaults margin 20 %, step 5,000; `pricing_once` (meta `pricing_v374`, from `kanki_plans_once`) moves a saved list
+  still at 10 / 15 % and 1,000 to 20 % / 5,000, once; any other admin value stays. `to_json` carries `min_month`,
+  `long_month`, `floor_pct` and `floors` (the active listed plans), so the mini app prices the same number.
+
+Speed
+- `on_callback`: every tap is answered at once (`tokio::join!` with the handler); only `ALERT_HEADS` (hw, cfg, amp,
+  tchk, chk, ren, upg, ap, rj: handlers that may answer with their own alert) wait for the handler.
+- `Db::memo` (new `Memo` in `Db`): a value kept ≤ 60 s while the stamp (`total_changes()`, `PRAGMA data_version`) is
+  unchanged, so any write (an admin's save, a new custom plan, another process) is seen at once. Used for the bot's
+  plans, the price list with its floors, the brand. `busy_timeout` 5 s next to WAL.
+- `/tg/` is built once, gzipped, with a SHA-256 ETag and `no-cache` (304 when unchanged). The page paints the dark
+  shell and a shimmer on the first frame, fetches `me` and `shop` at once and no longer waits for Telegram's script.
+
+Mini app (`assets/bot/miniapp.html`)
+- Header: one 52 px row — the Kanki logo, `KANKI PING` (geometric, tracked, luminous gradient), then two pills: the
+  music toggle (animated 3-bar SVG equalizer / muted speaker) and «بستن» (stops the sound synchronously, then closes).
+- Tabs (sticky, sliding pill): سرویس‌ها · فروشگاه · سرورها · راهنما · سفارش‌ها; a new customer gets the shop alone.
+- Dark Luxury: `#090e1a`, frosted cards `rgba(17,25,44,.88)` with a 1 px `rgba(148,163,184,.14)` edge, `#f8fafc` / `#94a3b8`,
+  accents V2Ray `#06b6d4`, WireGuard / Amnezia `#10b981`, VIP `#f59e0b`; Telegram's header / background in the same
+  colour; one 18–20 px stroke icon set (no emoji in the chrome); shimmering border on پرفروش / ویژه and the offer;
+  sliding segmented switches; animated meters; `scale(.97)` press + haptics; grid-row accordions; reduced-motion safe.
+- Plan cards: high-contrast stat pills. Custom builder: live price + «خرید اشتراک» in a fixed bottom bar.
+- Servers: unified access (V2Ray link, Kanki code, AmneziaVPN backup) + per-server WireGuard / AmneziaWG files only
+  where they differ; a V2Ray account never sees WireGuard / Amnezia; no «Z» badge, no country-tap flicker.
+- Guide: the Kanki app first and «پیشنهادی» (Android: direct APK `apk` from `/tg/api/me`, `/sub/<code>/app/<abi>`, and
+  one-tap code copy), then only the plan's apps; «دانلود v2rayNG»; polite steps with every English UI term in
+  `<span dir="ltr" class="ltr-chip">`. Services: labelled «ارسال به چت» beside «کپی»; dates `1405/09/05` (Persian
+  calendar, English digits).
+- Music: a 74 BPM, 8-bar (~26 s) Web Audio lo-fi loop — FM Rhodes Fmaj7 · Em7 · Dm9 · Cmaj7 → G13sus4, a plucked bell
+  melody with human timing / velocity, sub-bass F2 → E2 → D2 → C2, brushes and a noise bed; low-pass 1800 Hz, chorus,
+  dotted-eighth echo, compressor, master 0.38, 0.8 s fade-in, look-ahead scheduler. Starts on the first touch / tap /
+  key / scroll unless muted (`kk_snd`). Stops (timers cleared, gain 0 within 60 ms, suspend; close on exit) on
+  `visibilitychange` hidden, `pagehide`, `beforeunload`, `blur`, Telegram `deactivated` / minimised `viewportChanged`
+  and «بستن»; comes back on show / focus / `activated` only if it was playing.
+
+Gate: `scripts/miniapp-audit.js` (Playwright, 360×780 / 390×844 / 430×932, recorded API): every tab, no script error,
+no horizontal overflow, header ≤ 64 px with no overlap or clipping, no clipped button or label, icons on the text line,
+the builder bar inside the viewport at top and bottom, entitlements, English digits, the JS price equal to shop.rs's
+pinned prices, the music's start / hide / show / deactivate / «بستن» / mute lifecycle; the shop-only and admin pages.
+Tests added: `shop::tests::{the_formula_scales_users_with_time_and_never_prices_a_short_plan_as_a_fraction,
+custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_plans (15–180 d × 1–4 users × 10–300 GB ×
+3 tiers), the_old_margin_and_step_move_once_and_an_admins_own_values_stay, the_kept_price_list_follows_every_change_at_once}`,
+`flow_tests::{a_tap_is_answered_at_once_and_only_an_alert_waits_for_its_handler,
+persian_digits_never_reach_the_chat_and_no_empty_keyboard_is_added}`,
+`miniapp::tests::the_page_goes_gzipped_with_an_etag_and_an_unchanged_one_is_not_sent_again`; the buy / category /
+welcome tests follow the new texts.
+
 ## 3.73.0 — Bot and mini app overhaul: curated 12-plan catalog, calm copy, collapsible deliveries, premium mini app (done; `main`)
 Kept as they were: payment verification and settlement (card, Zarinpal, crypto gateway, TON, Stars), `Db::immediate`
 transactions, auth, rate limits, callback checks, the mini app's POST + one-time nonce + `X-Tg-Init`, the admin

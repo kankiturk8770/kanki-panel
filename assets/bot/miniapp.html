@@ -1,8 +1,10 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="fa" dir="rtl" data-scheme="dark" style="background:#090e1a">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#090e1a">
 <title>پنل کاربری · کانکی</title>
 <script src="https://telegram.org/js/telegram-web-app.js" async></script>
 <style>
@@ -74,7 +76,7 @@ h2{font-size:16px;font-weight:900;margin:24px 2px 4px}
 .b:disabled{opacity:.5}
 .steps{margin:12px 2px 0;padding:0;list-style:none;counter-reset:s;font-size:13px;color:var(--hint)}
 .steps li{counter-increment:s;display:flex;gap:8px;margin:4px 0}
-.steps li:before{content:counter(s,persian);flex:none;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;background:var(--bg);color:var(--tx)}
+.steps li:before{content:counter(s);flex:none;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;background:var(--bg);color:var(--tx)}
 
 .row{display:flex;align-items:center;gap:10px;min-height:52px;padding:6px 4px}
 .row+.row{border-top:1px solid var(--sep)}
@@ -654,11 +656,270 @@ details.fold .steps{margin-top:4px}
 @media (prefers-reduced-motion:reduce){
  *,*:before,*:after{animation:none!important;transition:none!important}
  .pbar span{transform:scaleX(var(--p))}}
+/* ===================================================== 3.74 — Dark Luxury: one midnight canvas in every Telegram
+   theme, frosted cards, one accent a service (V2Ray cyan, WireGuard / Amnezia emerald, VIP gold), one SVG icon set,
+   a locked single-row header, a sliding tab bar, GPU-only motion (transform / opacity / background-position) */
+:root,html[data-scheme=light],html[data-scheme=dark]{
+ --bg:#090e1a;--bg2:rgba(17,25,44,.88);--bg3:rgba(26,36,60,.92);--tx:#f8fafc;--hint:#94a3b8;--sep:rgba(148,163,184,.14);
+ --link:#22d3ee;--btn:#22d3ee;--btx:#031018;--ink:#031018;--gold1:#67e8f9;--gold2:#22d3ee;--gold3:#0e7490;
+ --ok:#34d399;--warn:#fbbf24;--bad:#f87171;
+ --cy:#06b6d4;--em:#10b981;--au:#f59e0b;
+ --card:rgba(17,25,44,.88);--edge:rgba(148,163,184,.14);--hi:inset 0 1px 0 rgba(255,255,255,.06);
+ --glass:var(--card);--glass-edge:var(--edge);--glass-sh:var(--hi),0 18px 40px -28px rgba(0,0,0,.9);
+ --fill:linear-gradient(135deg,#22d3ee,#06b6d4 55%,#0891b2);
+ color-scheme:dark}
+html,body{background:#090e1a;color:var(--tx)}
+body{padding:0 16px calc(28px + env(safe-area-inset-bottom));min-height:100vh;
+ background:radial-gradient(120% 60% at 100% -10%,rgba(6,182,212,.10),transparent 60%),radial-gradient(90% 50% at -10% 0%,rgba(245,158,11,.06),transparent 55%),#090e1a;background-attachment:fixed}
+body.has-bar{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+svg.i{width:18px;height:18px;flex:none;display:inline-block;vertical-align:middle}
+svg.i.lg{width:20px;height:20px}
+.ltr-chip{display:inline-block;direction:ltr;unicode-bidi:isolate;padding:0 6px;margin:0 1px;border-radius:6px;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.16);color:#e2e8f0;font:600 12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;vertical-align:baseline}
+bdi.lw,.lw{unicode-bidi:isolate;direction:ltr}
+
+/* the header: one locked row of 52 px — the logo and KANKI PING, then the sound and close pills */
+.hdr{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:8px;height:52px;margin:0 -16px;padding:0 16px;
+ background:rgba(9,14,26,.82);-webkit-backdrop-filter:blur(14px) saturate(1.3);backdrop-filter:blur(14px) saturate(1.3);border-bottom:1px solid rgba(148,163,184,.10)}
+.hdr .hb{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;overflow:hidden}
+.hdr .logo{flex:none;width:28px;height:30px;display:grid;place-items:center;filter:drop-shadow(0 0 10px rgba(6,182,212,.45))}
+.hdr .logo svg{width:26px;height:28px}
+.hdr .bn{display:block;direction:ltr;unicode-bidi:isolate;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+ font:800 15px/1 "Inter","Segoe UI",system-ui,-apple-system,sans-serif;letter-spacing:.22em;color:#f8fafc}
+.hdr .bn span{background:linear-gradient(90deg,#67e8f9,#22d3ee 40%,#fbbf24);-webkit-background-clip:text;background-clip:text;color:transparent;
+ background-size:200% 100%;animation:lum 6s ease-in-out infinite}
+@keyframes lum{0%,100%{background-position:0 0}50%{background-position:100% 0}}
+.hdr .hc{display:flex;align-items:center;gap:6px;flex:none}
+.pill{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:32px;min-width:32px;padding:0 10px;border-radius:16px;
+ border:1px solid rgba(148,163,184,.18);background:rgba(17,25,44,.9);color:#e2e8f0;font:700 12px/1 Vazirmatn,system-ui,sans-serif;cursor:pointer;white-space:nowrap;
+ box-shadow:var(--hi);transition:transform .12s ease,border-color .2s,background .2s}
+.pill:active{transform:scale(.94)}
+.pill svg{width:16px;height:16px}
+.pill.snd{width:36px;padding:0}
+.pill.snd.on{border-color:rgba(34,211,238,.45);color:#67e8f9;background:rgba(6,182,212,.12)}
+.eq{display:flex;align-items:flex-end;gap:2px;height:14px}
+.eq i{display:block;width:3px;height:14px;border-radius:2px;background:currentColor;transform-origin:50% 100%;animation:eq 1s ease-in-out infinite}
+.eq i:nth-child(2){animation-delay:-.35s;animation-duration:.8s}.eq i:nth-child(3){animation-delay:-.6s;animation-duration:1.15s}
+@keyframes eq{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
+
+/* the tab bar under the header: a sliding pill under the tab that is on */
+.nav{position:sticky;top:52px;z-index:25;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;margin:8px 0 12px;padding:4px;border-radius:16px;
+ background:rgba(13,19,34,.92);border:1px solid var(--edge);box-shadow:var(--hi),0 10px 24px -18px #000;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.nav[hidden]{display:none}
+.nav .ind,.seg .ind{position:absolute;top:4px;bottom:4px;inset-inline-start:4px;width:calc((100% - 8px) / var(--n,1));border-radius:12px;
+ background:linear-gradient(160deg,rgba(34,211,238,.18),rgba(6,182,212,.08));border:1px solid rgba(34,211,238,.35);box-shadow:0 0 18px -6px rgba(34,211,238,.6);
+ transform:translateX(calc(var(--i,0) * -100%));transition:transform .32s cubic-bezier(.2,.8,.2,1);pointer-events:none}
+html[dir=ltr] .nav .ind{transform:translateX(calc(var(--i,0) * 100%))}
+.nav{position:sticky}.nav,.seg{isolation:isolate}
+.nav button{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:0;height:48px;padding:0 2px;border:0;background:none;
+ color:var(--hint);font:700 11.5px/1.2 Vazirmatn,system-ui,sans-serif;cursor:pointer;transition:color .2s}
+.nav button span{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:clip}
+.nav button.on{color:#f8fafc}.nav button.on svg{color:#22d3ee}
+.nav button:active{transform:scale(.97)}
+
+/* the card every part sits on */
+.k-card{position:relative;background:var(--card);border:1px solid var(--edge);border-radius:18px;padding:14px;margin:0 0 12px;box-shadow:var(--hi),0 18px 40px -30px #000;
+ -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.k-h{display:flex;align-items:center;gap:8px;margin:2px 2px 10px;font-size:15px;font-weight:900;color:#f8fafc}
+.k-h svg{color:var(--ac,#22d3ee)}
+.k-sub{margin:-4px 2px 12px;font-size:12.5px;color:var(--hint);line-height:1.7}
+.k-ic{flex:none;width:36px;height:36px;border-radius:11px;display:grid;place-items:center;color:var(--ac,#22d3ee);
+ background:color-mix(in srgb,var(--ac,#22d3ee) 14%,rgba(17,25,44,.9));border:1px solid color-mix(in srgb,var(--ac,#22d3ee) 30%,transparent)}
+.k-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 14px;border-radius:12px;border:1px solid rgba(148,163,184,.2);
+ background:rgba(148,163,184,.06);color:#f8fafc;font:800 13px/1.2 Vazirmatn,system-ui,sans-serif;cursor:pointer;white-space:nowrap;text-decoration:none;
+ transition:transform .12s ease,background .2s,border-color .2s;-webkit-tap-highlight-color:transparent}
+.k-btn:active{transform:scale(.97)}
+.k-btn:disabled{opacity:.5}
+.k-btn.sm{min-height:34px;padding:0 10px;font-size:12px;border-radius:10px}
+.k-btn.sm svg{width:16px;height:16px}
+.k-btn.pri{border:0;color:#031018;background:linear-gradient(135deg,color-mix(in srgb,var(--ac,#22d3ee) 70%,#fff),var(--ac,#22d3ee) 55%,color-mix(in srgb,var(--ac,#22d3ee) 80%,#000));
+ box-shadow:0 10px 22px -12px var(--ac,#22d3ee),inset 0 1px 0 rgba(255,255,255,.4)}
+.k-btn.ok{color:#34d399;border-color:rgba(52,211,153,.4);background:rgba(16,185,129,.12)}
+.k-btn.wide{width:100%}
+.k-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.k-acts.one{grid-template-columns:1fr}
+.k-acts .k-btn{min-width:0}
+.k-acts .k-btn span{overflow:hidden;text-overflow:ellipsis}
+
+/* a service on the dashboard */
+.k-svc{--ac:var(--cy)}
+.k-svc:before{content:"";position:absolute;inset:0 0 auto;height:2px;border-radius:18px 18px 0 0;background:linear-gradient(270deg,var(--ac),transparent 75%)}
+.k-svc-hd{display:flex;align-items:center;gap:8px}
+.k-badge{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:13px;font-size:12px;font-weight:900;color:var(--ac);
+ background:color-mix(in srgb,var(--ac) 13%,transparent);border:1px solid color-mix(in srgb,var(--ac) 32%,transparent);white-space:nowrap}
+.k-badge svg{width:15px;height:15px}
+.k-st{margin-inline-start:auto;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:12px;font-size:12px;font-weight:800;color:#e2e8f0;background:rgba(148,163,184,.08)}
+.k-st i{width:7px;height:7px;border-radius:50%;background:var(--pc);box-shadow:0 0 8px var(--pc)}
+.k-nm{display:block;margin:10px 2px 2px;font-size:18px;font-weight:900;direction:ltr;text-align:right;unicode-bidi:isolate;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.k-meters{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.k-mt{padding:10px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(148,163,184,.10)}
+.k-mt small{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--hint)}
+.k-mt small svg{width:15px;height:15px}
+.k-mt strong{display:block;margin-top:4px;font-size:20px;font-weight:900;line-height:1.25;color:#f8fafc;white-space:nowrap}
+.k-mt strong em,.k-mt>em{font-style:normal;font-size:12px;font-weight:700;color:var(--hint)}
+.k-mt>em{display:block;min-height:18px}
+.k-bar{height:6px;border-radius:4px;background:rgba(148,163,184,.14);margin-top:6px;overflow:hidden}
+.k-bar span{display:block;height:100%;border-radius:4px;background:linear-gradient(270deg,var(--ac),color-mix(in srgb,var(--ac) 50%,#fff));
+ transform-origin:100% 50%;transform:scaleX(var(--p));animation:grow 1.1s cubic-bezier(.2,.8,.2,1) both}
+.k-bar.low span{background:linear-gradient(270deg,var(--warn),var(--bad))}
+.k-facts{display:flex;flex-wrap:wrap;gap:6px 16px;margin:12px 2px 0;font-size:12.5px;color:var(--hint)}
+.k-facts span{display:inline-flex;align-items:center;gap:5px}
+.k-facts b{color:#f8fafc;font-weight:800}
+.k-rows{margin-top:12px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid rgba(148,163,184,.10);padding:0 10px}
+.k-row{display:flex;align-items:center;gap:10px;min-height:56px;padding:8px 0}
+.k-row+.k-row{border-top:1px solid rgba(148,163,184,.10)}
+.k-row .k-ic{width:32px;height:32px;border-radius:10px}
+.k-row .k-ic svg{width:17px;height:17px}
+.k-row .t{flex:1;min-width:0}
+.k-row .t b{display:block;font-size:13px;font-weight:800;line-height:1.5;color:#f8fafc}
+.k-row .t small{display:block;font-size:11.5px;color:var(--hint);line-height:1.5}
+.k-row .bs{display:flex;gap:6px;flex:none}
+
+/* folding sections: the height opens with the grid row, no jump */
+.acc{margin-top:8px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid rgba(148,163,184,.10)}
+.acc-h{display:flex;align-items:center;gap:8px;width:100%;min-height:46px;padding:0 12px;border:0;background:none;color:#f8fafc;font:800 13px/1.3 Vazirmatn,system-ui,sans-serif;cursor:pointer;text-align:start}
+.acc-h>span{flex:1;min-width:0}
+.acc-h .chev{color:var(--hint);transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+.acc.open>.acc-h .chev{transform:rotate(180deg)}
+.acc-b{display:grid;grid-template-rows:0fr;transition:grid-template-rows .32s cubic-bezier(.2,.8,.2,1)}
+.acc.open>.acc-b{grid-template-rows:1fr}
+.acc-b>div{overflow:hidden;min-height:0}
+.acc-in{padding:0 12px 12px}
+.acc.app{--ac:#22d3ee;margin:0 0 10px;background:var(--card);border-radius:18px;border-color:var(--edge);box-shadow:var(--hi)}
+.acc.app>.acc-h{min-height:64px;padding:10px 12px}
+.acc-h .nm{display:flex;flex-direction:column;gap:1px}
+.acc-h .nm b{font-size:14.5px;font-weight:900}
+.acc-h .nm small{font-size:11.5px;font-weight:600;color:var(--hint);line-height:1.5}
+.rec{flex:none;height:22px;display:inline-flex;align-items:center;padding:0 8px;border-radius:11px;font-size:11px;font-weight:900;color:#031018;background:linear-gradient(135deg,#fde68a,#f59e0b)}
+
+/* numbered steps */
+.k-steps{margin:4px 0 0;padding:0;list-style:none;counter-reset:s;font-size:13px;color:#cbd5e1;line-height:1.9}
+.k-steps li{counter-increment:s;display:flex;gap:10px;margin:6px 0}
+.k-steps li:before{content:counter(s);flex:none;width:22px;height:22px;margin-top:3px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;
+ background:color-mix(in srgb,var(--ac,#22d3ee) 18%,transparent);color:#f8fafc;border:1px solid color-mix(in srgb,var(--ac,#22d3ee) 35%,transparent)}
+.k-steps li>span{flex:1;min-width:0}
+.k-note{display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;padding:8px 10px;border-radius:12px;font-size:12px;color:#cbd5e1;background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.18)}
+.k-note svg{color:#fbbf24;width:16px;height:16px;margin-top:3px}
+
+/* a segmented switch (services, kinds of plan, devices) with the same sliding pill */
+.seg{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:4px;margin:0 0 12px;border-radius:16px;background:rgba(13,19,34,.92);border:1px solid var(--edge)}
+.seg .ind{--c:var(--ac,#22d3ee);background:linear-gradient(160deg,color-mix(in srgb,var(--c) 24%,transparent),color-mix(in srgb,var(--c) 8%,transparent));border-color:color-mix(in srgb,var(--c) 50%,transparent);
+ box-shadow:0 0 18px -6px var(--c);animation:segslide .32s cubic-bezier(.2,.8,.2,1)}
+@keyframes segslide{from{transform:translateX(calc(var(--p,0) * -100%))}to{transform:translateX(calc(var(--i,0) * -100%))}}
+.seg button{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;height:40px;padding:0 4px;border:0;background:none;color:var(--hint);
+ font:800 12.5px/1.2 Vazirmatn,system-ui,sans-serif;cursor:pointer;white-space:nowrap;transition:color .2s}
+.seg button span{overflow:hidden;text-overflow:clip;min-width:0}
+.seg button.on{color:#f8fafc}.seg button.on svg{color:var(--c,var(--ac))}
+.seg.tall button{height:56px;flex-direction:column;gap:3px;font-size:12px}
+.seg.tall button span{white-space:normal;text-align:center;line-height:1.2;overflow-wrap:anywhere}
+.acc-in .k-acts{grid-template-columns:1fr}
+.seg button:active{transform:scale(.97)}
+
+/* the shop */
+.k-tier{--ac:var(--cy)}
+.k-desc{display:flex;gap:10px;align-items:flex-start}
+.k-desc b{display:block;font-size:15px;font-weight:900}
+.k-desc p{margin:2px 0 0;font-size:12.5px;color:var(--hint);line-height:1.8}
+.k-plans{display:grid;gap:12px}
+.k-plan{--ac:var(--cy);position:relative;padding:16px 14px 14px;border-radius:20px;background:var(--card);border:1px solid var(--edge);box-shadow:var(--hi),0 18px 40px -30px #000;isolation:isolate}
+.k-plan.feat{border-color:transparent;box-shadow:0 14px 34px -22px var(--ac)}
+.k-plan.feat:before,.glow2:before{content:"";position:absolute;inset:-1px;border-radius:inherit;padding:1.5px;pointer-events:none;z-index:-1;
+ background:linear-gradient(110deg,color-mix(in srgb,var(--ac) 35%,transparent) 10%,var(--ac) 35%,#fff 50%,var(--ac) 65%,color-mix(in srgb,var(--ac) 35%,transparent) 90%);
+ background-size:250% 100%;animation:shim 4s linear infinite;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.k-rib{position:absolute;top:-11px;inset-inline-start:14px;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 10px;border-radius:11px;font-size:11.5px;font-weight:900;
+ color:#031018;background:linear-gradient(135deg,color-mix(in srgb,var(--ac) 60%,#fff),var(--ac));box-shadow:0 6px 16px -8px var(--ac)}
+.k-rib svg{width:13px;height:13px}
+.k-ph{display:flex;align-items:baseline;gap:8px}
+.k-ph b{font-size:24px;font-weight:900;color:#f8fafc;line-height:1.2}
+.k-ph b small{font-size:13px;font-weight:800;color:var(--hint)}
+.k-ph .k-badge{margin-inline-start:auto;height:24px}
+.k-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:12px}
+.k-stats div{display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 4px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.06)}
+.k-stats small{display:flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:#94a3b8}
+.k-stats small svg{width:13px;height:13px}
+.k-stats b{font-size:13.5px;font-weight:900;color:#f8fafc;white-space:nowrap}
+.k-feat{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:12.5px;color:#cbd5e1}
+.k-feat svg{color:var(--ac);width:16px;height:16px}
+.k-pb{display:flex;align-items:center;gap:10px;margin-top:12px;padding-top:12px;border-top:1px dashed rgba(148,163,184,.18)}
+.k-pr{flex:1;min-width:0;display:flex;flex-direction:column}
+.k-pr s{font-size:12px;color:var(--hint)}
+.k-pr strong{font-size:21px;font-weight:900;color:#f8fafc;white-space:nowrap;line-height:1.2}
+.k-pr strong small{font-size:12px;font-weight:700;color:var(--hint)}
+.k-off{display:inline-flex;align-items:center;height:20px;padding:0 7px;margin-inline-start:6px;border-radius:10px;font-size:11px;font-weight:900;color:#34d399;background:rgba(16,185,129,.14)}
+
+/* the custom plan: sliders, and the price with the buy button fixed at the bottom of the screen */
+.k-sl{margin-top:16px}
+.k-sl:first-of-type{margin-top:6px}
+.k-slh{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:800;color:#cbd5e1}
+.k-slh span{display:inline-flex;align-items:center;gap:6px}
+.k-slh b{font-size:16px;font-weight:900;color:#f8fafc;white-space:nowrap}
+.k-sle{display:flex;justify-content:space-between;font-size:11px;color:var(--hint);margin-top:-2px}
+.k-range{-webkit-appearance:none;appearance:none;width:100%;height:36px;margin:2px 0;background:transparent;--f:50%;touch-action:pan-y}
+.k-range:focus{outline:none}
+.k-range::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(to left,var(--ac) var(--f),rgba(148,163,184,.18) var(--f))}
+.k-range::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:-9px;border-radius:50%;background:#f8fafc;border:3px solid var(--ac);box-shadow:0 0 0 6px color-mix(in srgb,var(--ac) 16%,transparent),0 4px 12px -2px #000}
+.k-range::-moz-range-track{height:6px;border-radius:3px;background:rgba(148,163,184,.18)}
+.k-range::-moz-range-progress{height:6px;border-radius:3px;background:var(--ac)}
+.k-range::-moz-range-thumb{width:20px;height:20px;border-radius:50%;background:#f8fafc;border:3px solid var(--ac)}
+.k-buybar{position:fixed;z-index:40;left:0;right:0;bottom:0;display:flex;align-items:center;gap:12px;max-width:560px;margin:0 auto;
+ padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:rgba(9,14,26,.94);border-top:1px solid rgba(148,163,184,.16);
+ -webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:0 -14px 30px -18px #000;animation:barin .3s cubic-bezier(.2,.8,.2,1) both}
+@keyframes barin{from{transform:translateY(100%)}to{transform:none}}
+.k-buybar .k-pr small{font-size:11.5px;color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.k-buybar .k-pr strong{font-size:20px}
+.k-buybar .k-btn{flex:none;min-height:46px;padding:0 18px;font-size:14px}
+.k-buybar .k-pr strong.tick{animation:tick .25s ease}
+@keyframes tick{50%{transform:scale(1.04)}}
+
+/* offer, trial, orders, empty states */
+.k-offer{--ac:#10b981;display:flex;align-items:center;gap:12px}
+.k-offer .ob{flex:none;min-width:52px;height:40px;padding:0 8px;border-radius:12px;display:grid;place-items:center;font-size:16px;font-weight:900;color:#031018;background:linear-gradient(135deg,#6ee7b7,#10b981)}
+.k-offer b{display:block;font-size:14px;font-weight:900}
+.k-offer small{display:block;font-size:12px;color:var(--hint)}
+.k-ord{display:flex;align-items:center;gap:10px;min-height:60px;padding:8px 0}
+.k-ord+.k-ord{border-top:1px solid rgba(148,163,184,.10)}
+.k-ord .t{flex:1;min-width:0}
+.k-ord .t b{display:block;font-size:13px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.k-ord .t small{display:block;font-size:11.5px;color:var(--hint)}
+.k-empty{text-align:center;padding:36px 12px}
+.k-empty .k-ic{width:56px;height:56px;border-radius:18px;margin:0 auto 12px}
+.k-empty .k-ic svg{width:26px;height:26px}
+.k-empty b{display:block;font-size:15px;margin-bottom:4px}
+.k-empty p{margin:0 auto;max-width:320px;font-size:12.5px;color:var(--hint);line-height:1.8}
+.k-acc{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.k-acc button{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border-radius:17px;border:1px solid var(--edge);background:var(--card);color:var(--hint);font:800 13px/1 Vazirmatn,system-ui,sans-serif;cursor:pointer}
+.k-acc button.on{color:#f8fafc;border-color:rgba(34,211,238,.45)}
+.k-acc button span{direction:ltr;unicode-bidi:isolate}
+.k-live{display:flex;align-items:center;gap:8px;margin:0 2px 12px;font-size:12.5px;color:var(--hint)}
+.k-live i{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.15)}
+.k-live.part i{background:#fbbf24;box-shadow:0 0 0 4px rgba(251,191,36,.15)}
+.k-srv{display:flex;align-items:center;gap:10px;min-height:56px;padding:8px 0}
+.k-srv+.k-srv{border-top:1px solid rgba(148,163,184,.10)}
+.k-srv .f{flex:none;width:32px;height:32px;border-radius:10px;display:grid;place-items:center;font-size:18px;background:rgba(255,255,255,.05)}
+.k-srv .t{flex:1;min-width:0}
+.k-srv .t b{display:block;font-size:13px;font-weight:800}
+.k-srv .t small{display:block;font-size:11.5px;color:var(--hint)}
+.k-srv .bs{display:flex;gap:6px;flex:none}
+
+/* the first frame: the dark shell and a shimmer, before any data */
+.skel{height:auto;border-radius:0;background:none;animation:none}
+.sk{border-radius:18px;margin:0 0 12px;background:linear-gradient(100deg,rgba(17,25,44,.9) 30%,rgba(40,54,84,.9) 50%,rgba(17,25,44,.9) 70%);background-size:300% 100%;animation:shim 1.4s linear infinite;border:1px solid rgba(148,163,184,.08)}
+#app.vin>*{animation:vin .28s cubic-bezier(.2,.8,.2,1) both}
+#app>*{animation:none}
+#toast{background:#f8fafc;color:#090e1a;box-shadow:0 12px 30px -12px #000;z-index:60}
+body.has-bar #toast{bottom:calc(92px + env(safe-area-inset-bottom))}
+.empty .mk{background:linear-gradient(135deg,#67e8f9,#06b6d4);color:#031018}
+@media (max-width:370px){.k-mt strong{font-size:18px}.k-ph b{font-size:22px}.k-pr strong{font-size:19px}.k-btn.sm{padding:0 8px}.nav button{font-size:11px}}
+@media (prefers-reduced-motion:reduce){
+ *,*:before,*:after{animation:none!important;transition:none!important}
+ .k-bar span{transform:scaleX(var(--p))}.nav .ind,.seg .ind{transform:translateX(calc(var(--i,0) * -100%))}}
+.eqs rect{fill:currentColor;stroke:none;transform-box:fill-box;transform-origin:50% 100%;animation:eq 1s ease-in-out infinite}
+.eqs rect:nth-child(2){animation-delay:-.35s;animation-duration:.8s}.eqs rect:nth-child(3){animation-delay:-.6s;animation-duration:1.15s}
 </style>
 </head>
 <body>
-<header class="brand"><svg viewBox="0 0 24 26" aria-hidden="true"><defs><linearGradient id="sg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7CF5FF"/><stop offset=".5" stop-color="#00D2FF"/><stop offset="1" stop-color="#00E676"/></linearGradient></defs><path d="M12 1 22 4.5v8c0 6-4.4 10.4-10 12.5C6.4 22.9 2 18.5 2 12.5v-8z" fill="url(#sg)"/><path d="M12 3.6 19.6 6.3v6.2c0 4.7-3.3 8.2-7.6 10C7.7 20.7 4.4 17.2 4.4 12.5V6.3z" fill="#0B1020"/><path d="M8.6 7.5h2.4v4l3.4-4h3l-4 4.5 4.2 5.5h-3l-2.8-3.8-.8.9v2.9H8.6z" fill="url(#sg)"/></svg><b id="bn">کانکی</b><button class="hp" id="hp" type="button">پنل کاربری</button><button class="snd" id="snd" type="button" aria-pressed="false" aria-label="موسیقی آرام">🎵</button><span class="live" id="live" hidden><i></i><span></span></span></header>
-<div id="app"><div class="skel"></div></div>
+<header class="hdr" id="hdr"><div class="hb"><span class="logo"><svg viewBox="0 0 24 26" aria-hidden="true"><defs><linearGradient id="sg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7CF5FF"/><stop offset=".5" stop-color="#00D2FF"/><stop offset="1" stop-color="#00E676"/></linearGradient></defs><path d="M12 1 22 4.5v8c0 6-4.4 10.4-10 12.5C6.4 22.9 2 18.5 2 12.5v-8z" fill="url(#sg)"/><path d="M12 3.6 19.6 6.3v6.2c0 4.7-3.3 8.2-7.6 10C7.7 20.7 4.4 17.2 4.4 12.5V6.3z" fill="#090e1a"/><path d="M8.6 7.5h2.4v4l3.4-4h3l-4 4.5 4.2 5.5h-3l-2.8-3.8-.8.9v2.9H8.6z" fill="url(#sg)"/></svg></span><b class="bn" id="bn" dir="ltr">KANKI <span>PING</span></b></div><div class="hc"><button class="pill snd" id="snd" type="button" aria-pressed="false" aria-label="موسیقی"></button><button class="pill cls" id="cls" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg><span>بستن</span></button></div></header>
+<nav class="nav" id="nav" role="tablist" hidden></nav>
+<div id="app"><div class="skel"><div class="sk" style="height:64px"></div><div class="sk" style="height:230px"></div><div class="sk" style="height:150px"></div></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>
 (function(){
@@ -676,7 +937,7 @@ function flag(cc){cc=(cc||'').toUpperCase();if(!/^[A-Z]{2}$/.test(cc))return '';
 function route(s){var to=flag(s.cc)||'🌐';return s.iran?flag('IR')+'→'+to:to}
 function gb(x){return x>=100?fa(Math.round(x)):fa((Math.round(x*10)/10).toString())}
 function toast(t){var e=document.getElementById('toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(function(){e.classList.remove('on')},2600)}
-function buzz(k){var w=tg();try{w&&w.HapticFeedback&&w.HapticFeedback.notificationOccurred(k)}catch(e){}}
+function buzz(k){var w=tg();try{w&&w.HapticFeedback&&w.HapticFeedback.notificationOccurred(k)}catch(e){A.herr=String(e)}}
 // 3.70: the init data goes only in the header; every change is a POST with a one-time nonce (a replay is refused)
 function nonce(){var a=new Uint8Array(18);(window.crypto||window.msCrypto).getRandomValues(a);return Array.prototype.map.call(a,function(x){return ('0'+x.toString(16)).slice(-2)}).join('')}
 function act(path,body){return fetch(path,{method:'POST',headers:{'X-Tg-Init':initData(),'X-Tg-Nonce':nonce(),'Content-Type':'application/json'},body:JSON.stringify(body||{}),cache:'no-store'}).then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok){var e=new Error(j.error||r.status);e.why=j.why;throw e}return j})})}
@@ -684,24 +945,339 @@ function api(path){return fetch(path,{headers:{'X-Tg-Init':initData()},cache:'no
 var PN={i:'آیفون',a:'اندروید',w:'ویندوز'};
 var ST={Active:['فعال','var(--ok)'],Limited:['حجم تمام شده','var(--warn)'],Expired:['زمان تمام شده','var(--warn)'],Disabled:['غیرفعال','var(--bad)']};
 
-function toman(n){return Math.round(n).toLocaleString('en-US')+' تومان'}
-var OST={pending:['در انتظار تأیید','y'],waiting:['در انتظار پرداخت','y'],approved:['تأیید شد','g'],done:['فعال شد','g'],rejected:['رسید رد شد','r'],failed:['پرداخت ناموفق','r'],partial:['پرداخت ناقص؛ پشتیبانی پیگیری می‌کنه','r'],error:['خطا؛ پشتیبانی پیگیری می‌کنه','r'],expired:['پرداخت نشد؛ منقضی شد','r']};
-function ordersHtml(){if(!A.orders||!A.orders.length)return '';
- return '<h2>سفارش‌های من</h2><div class="card">'+A.orders.map(function(o){var st=OST[o.status]||[o.status||'—','y'],amt=+o.amount;
-  return '<div class="row"><div class="nm"><b>'+esc(o.plan||'سفارش')+'</b><small>'+(o.kind=='renew'?'تمدید':o.kind=='upgrade'?'ارتقا به VIP':'خرید')+'، '+(amt>0&&o.method!='np'&&o.method!='wallet'?toman(amt):'')+(o.created?' '+new Date(o.created*1000).toLocaleDateString('fa-IR'):'')+'</small></div><span class="ost '+st[1]+'">'+st[0]+'</span></div>'}).join('')+'</div>'}
-function nameCard(){if(!A.needName||A.renew)return '';
- return '<div class="card" style="margin-bottom:12px"><span class="lbl" style="margin-top:0">اسم کانفیگ شما</span><input class="in" id="cn" maxlength="12" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="'+esc(A.nameHint||'mahtab87')+'" value="'+esc(A.name||'')+'">'+
-  '<p class="lead" style="margin:6px 2px 0">فقط حروف انگلیسی و عدد، 3 تا 12 حرف، اولش حرف. توی برنامه با همین اسم می‌بینیدش.'+(A.nameHint?' خالی بذارید تا همون <b class="ltr">'+esc(A.nameHint)+'</b> (از اسم تلگرامتون) بشه.':'')+'</p></div>'}
-function nameQ(o){o=o||{};if(!A.needName||A.renew)return o;var e=document.getElementById('cn'),v=e?e.value.trim():'';A.name=v;o.name=v;return o}
-var NOSEND='ربات نتونست توی چت پیام بده؛ ربات رو توی تلگرام استارت کنید (اگه بلاکش کردید، آنبلاک) و دوباره امتحان کنید';
-function why(e,j){var m=e.message;if(m=='name')return 'اول اسم کانفیگ رو بنویسید';if(m=='bad name')return (j||'اسم کانفیگ درست نیست').replace(/<[^>]+>/g,'').split('\n')[0];
- if(m=='join the channel')return 'اول عضو کانال بشید؛ ربات لینکش رو توی چت فرستاد';if(m=='the bot is off')return 'ربات الان در دسترس نیست؛ کمی بعد امتحان کنید';
- if(m=='sales are off')return 'فروش فعلاً بسته است';if(m=='not delivered')return NOSEND;if(m=='no trial')return 'تست رایگان قبلاً گرفته شده';return 'نشد، دوباره امتحان کنید'}
-function empty(icon,title,text,btn){document.getElementById('app').innerHTML='<div class="empty"><div class="mk">'+icon+'</div><b>'+title+'</b><p class="muted">'+text+'</p>'+(btn||'')+'</div>'}
-
-// the account's three tabs; buying is its own view (from the subscription tab, or the only view with no account)
+// 3.74 — the customer's app: a tab bar (services, shop, servers, guide, orders) under a locked header, one SVG icon
+// set, English digits everywhere, and the shop's one price formula (shop.rs `Pricing::price`)
 function sales(){return A.shop&&A.shop.sales&&(A.shop.custom.on||A.shop.plans.length)}
-function tabs(){return '<div class="tabs" role="tablist">'+[['sub','سرویس‌های من'],['srv','سرورها'],['app','برنامه و راهنما']].map(function(t){return '<button role="tab" aria-selected="'+(A.tab==t[0])+'" data-t="'+t[0]+'" class="'+(A.tab==t[0]?'on':'')+'">'+t[1]+'</button>'}).join('')+'</div>'}
+var IC={
+ shield:'<path d="M12 3 4.5 6v5.6c0 4.5 3.1 8.3 7.5 9.4 4.4-1.1 7.5-4.9 7.5-9.4V6z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
+ bolt:'<path d="M13 2.5 4.8 13.2H11l-1 8.3 8.2-10.7H12z"/>',
+ crown:'<path d="M3.5 8.5 7.8 12 12 5.5l4.2 6.5 4.3-3.5L18.8 18H5.2z"/><path d="M5.5 21h13"/>',
+ copy:'<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.6"/><path d="M15.5 8.5V6.4A2.4 2.4 0 0 0 13.1 4H6.4A2.4 2.4 0 0 0 4 6.4v6.7a2.4 2.4 0 0 0 2.4 2.4h2.1"/>',
+ check:'<path d="m5 12.5 4.4 4.4L19 7.4"/>',
+ send:'<path d="M20.5 3.5 10.6 13.4"/><path d="M20.5 3.5 14.4 20.6l-3.8-7.2-7.2-3.8z"/>',
+ download:'<path d="M12 3.5v11.5"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4.5 19.5h15"/>',
+ server:'<rect x="3.5" y="4" width="17" height="7" rx="2.2"/><rect x="3.5" y="13" width="17" height="7" rx="2.2"/><path d="M7.5 7.5h.01M7.5 16.5h.01M11 7.5h5.5M11 16.5h5.5"/>',
+ book:'<path d="M12 6.5C10.2 5 7.6 4.5 4 4.5v14c3.6 0 6.2.5 8 2 1.8-1.5 4.4-2 8-2v-14c-3.6 0-6.2.5-8 2z"/><path d="M12 6.5v14"/>',
+ sparkles:'<path d="M12 3.5l1.7 4.6 4.6 1.7-4.6 1.7L12 16.1l-1.7-4.6-4.6-1.7 4.6-1.7z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
+ sliders:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
+ wallet:'<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v3"/><rect x="4" y="8" width="16.5" height="11" rx="2.5"/><path d="M16.5 13.5h.01"/>',
+ waves:'<path d="M4 10v4M8 7v10M12 4.5v15M16 7v10M20 10v4"/>',
+ close:'<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+ bag:'<path d="M5.5 8h13l-1 12h-11z"/><path d="M9 8V6.8a3 3 0 0 1 6 0V8"/>',
+ list:'<path d="M9 6.5h11M9 12h11M9 17.5h11"/><path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01"/>',
+ refresh:'<path d="M19.5 12a7.5 7.5 0 0 1-13.1 5"/><path d="M4.5 12a7.5 7.5 0 0 1 13.1-5"/><path d="M17.8 3.5v3.7h-3.7M6.2 20.5v-3.7h3.7"/>',
+ up:'<path d="M12 19.5v-14"/><path d="m6.5 11 5.5-5.5 5.5 5.5"/>',
+ user:'<circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20a7.2 7.2 0 0 1 14.4 0"/>',
+ users:'<circle cx="9" cy="8.5" r="3.3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M15.5 5.6a3.2 3.2 0 0 1 0 5.9M17.5 14a6 6 0 0 1 3.5 5.5"/>',
+ time:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+ cal:'<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+ data:'<ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6"/><path d="M4.5 12v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-6"/>',
+ link:'<path d="M10 14a4 4 0 0 0 5.7.3l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.7-.3l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/>',
+ key:'<circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/>',
+ file:'<path d="M14 3.5H7A2.5 2.5 0 0 0 4.5 6v12A2.5 2.5 0 0 0 7 20.5h10a2.5 2.5 0 0 0 2.5-2.5V9z"/><path d="M14 3.5V9h5.5"/>',
+ gift:'<rect x="4" y="9" width="16" height="11.5" rx="2"/><path d="M3 9h18M12 9v11.5"/><path d="M12 9c-1.5-3.5-5.5-4-5.5-1.5S10 9 12 9c2 0 5.5 0 5.5-1.5S13.5 5.5 12 9z"/>',
+ globe:'<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5s1.1-6.1 3.4-8.5z"/>',
+ phone:'<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+ desk:'<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/>',
+ star:'<path d="m12 3.5 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>',
+ flame:'<path d="M12 21c-3.6 0-6-2.4-6-5.7 0-3.6 3-5.4 3.5-9.3 2.6 1.6 4.2 4 4.4 6.3.9-.7 1.4-1.8 1.6-3 1.6 1.6 2.5 3.6 2.5 6 0 3.3-2.4 5.7-6 5.7z"/>',
+ chev:'<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>',
+ mute:'<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>',
+ info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8h.01"/>',
+ cart:'<path d="M3.5 4.5h2.2l2.1 10.2h10l2-7.2H6.6"/><circle cx="9.5" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/>'};
+function I(k,cls){return '<svg class="i'+(cls?' '+cls:'')+'" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+(IC[k]||'')+'</svg>'}
+function ico(k){return I(k)}
+// a Latin run inside Persian text: kept in one piece and one direction
+function L(x){return '<bdi class="lw">'+x+'</bdi>'}
+// an English word of an app's screen inside a Persian step, as the app shows it
+function C(x){return '<span dir="ltr" class="ltr-chip">'+x+'</span>'}
+// every number in English digits (3.74): «75,000», «20 گیگ», «1405/09/05»
+function fd(n){return String(n).replace(/[۰-۹]/g,function(d){return String(d.charCodeAt(0)-0x06F0)}).replace(/٫/g,'.')}
+function enT(n){return Math.round(n).toLocaleString('en-US')}
+function tmn(n){return enT(n)}
+function dur3(d){return !d?'بی‌پایان':fd(d)+' روزه'}
+function durEn(d){return dur3(d)}
+function dateFa(ts){var d=new Date(ts*1000),s='';
+ try{s=d.toLocaleDateString('fa-IR-u-nu-latn',{year:'numeric',month:'2-digit',day:'2-digit'})}catch(e){s=d.toISOString().slice(0,10)}
+ return fd(s).replace(/[‎‏]/g,'')}
+var SV={v2ray:['🛡️','V2Ray'],game:['⚡','WireGuard / Amnezia'],vip:['👑','VIP']};
+// the three services by the bot's names; each its own accent
+var TIER={
+ v2ray:{seg:'V2Ray',short:'V2Ray',c:'#06b6d4',ic:'shield',
+  d:'مناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره؛ در کلاینت‌های استاندارد '+L('V2Ray')+'.',k:'یک لینک اشتراک برای همه‌ی سرورها'},
+ game:{seg:'WireGuard / Amnezia',short:'WireGuard / Amnezia',c:'#10b981',ic:'bolt',
+  d:'اتصال سریع و مستقیم با پروتکل‌های سبک و پایدار؛ در اپلیکیشن اختصاصی کانکی.',k:'اپلیکیشن کانکی با انتخاب خودکار بهترین سرور'},
+ vip:{seg:'VIP',short:'VIP',c:'#f59e0b',ic:'crown',
+  d:'دسترسی یکپارچه به تمام سرویس‌ها: '+L('WG · AWG · Xray')+'، اپلیکیشن کانکی و '+L('DNS')+'، با یک اشتراک.',k:'همه‌ی پروتکل‌ها، اپلیکیشن و DNS در یک اشتراک'}};
+var TORDER=['v2ray','game','vip'];
+function tierOf(s){return TIER[s]||TIER.vip}
+
+// ---- the tab bar
+function navTabs(){var t=[],has=A.list.length>0;if(has)t.push(['sub','سرویس‌ها','shield']);if(sales())t.push(['shop','فروشگاه','bag']);
+ if(has){t.push(['srv','سرورها','server']);t.push(['app','راهنما','book'])}if(A.orders&&A.orders.length)t.push(['ord','سفارش‌ها','list']);return t}
+function curTab(){return A.view=='buy'?'shop':A.tab}
+function navSync(){var el=document.getElementById('nav');if(!el)return;var ts=(A.adm||A.mon)?[]:navTabs();
+ if(ts.length<2){el.hidden=true;el.innerHTML='';el.dataset.k='';return}
+ var keys=ts.map(function(x){return x[0]}),k=keys.join(','),cur=curTab(),i=Math.max(0,keys.indexOf(cur));
+ if(el.dataset.k!=k){el.dataset.k=k;el.innerHTML='<span class="ind" aria-hidden="true"></span>'+ts.map(function(x){return '<button type="button" role="tab" data-nav="'+x[0]+'">'+I(x[2])+'<span>'+x[1]+'</span></button>'}).join('');
+  Array.prototype.forEach.call(el.querySelectorAll('[data-nav]'),function(b){b.onclick=function(){goTab(b.dataset.nav)}})}
+ el.hidden=false;el.style.setProperty('--n',ts.length);el.style.setProperty('--i',i);
+ Array.prototype.forEach.call(el.querySelectorAll('[data-nav]'),function(b){var on=b.dataset.nav==cur;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on))})}
+function goTab(t){if(t==curTab())return;if(t=='shop'){A.view='buy';A.renew=0}else{A.view='acc';A.tab=t}A.va=1;buzz2();render();window.scrollTo(0,0)}
+// the page's content: one write, the bottom bar only with the custom plan, a soft fade when the tab changed
+function setApp(h,bar){var a=document.getElementById('app');a.innerHTML=h;document.body.classList.toggle('has-bar',!!bar);
+ if(A.va){A.va=0;a.classList.remove('vin');void a.offsetWidth;a.classList.add('vin')}}
+// a segmented switch with a sliding pill (from the last choice to this one)
+function seg(name,items,cur,attr,cls){var i=Math.max(0,items.map(function(x){return x[0]}).indexOf(cur)),p=A.segp&&A.segp[name]!=null?A.segp[name]:i;
+ A.segp=A.segp||{};A.segp[name]=i;var c=(items[i]&&items[i][3])||'';
+ return '<div class="seg'+(cls?' '+cls:'')+'" role="tablist" style="--n:'+items.length+';--i:'+i+';--p:'+p+(c?';--c:'+c:'')+'"><span class="ind" aria-hidden="true"></span>'+items.map(function(x){
+  return '<button type="button" role="tab" aria-selected="'+(x[0]==cur)+'" class="'+(x[0]==cur?'on':'')+'" '+attr+'="'+esc(x[0])+'"'+(x[3]?' style="--c:'+x[3]+'"':'')+'>'+(x[2]?I(x[2]):'')+'<span>'+x[1]+'</span></button>'}).join('')+'</div>'}
+function emptyBox(ic,t,p,btn){return '<div class="k-card k-empty"><div class="k-ic">'+I(ic)+'</div><b>'+t+'</b><p>'+p+'</p>'+(btn||'')+'</div>'}
+function noAccount(){setApp(emptyBox('shield','هنوز اشتراکی ندارید','پس از خرید اشتراک، اطلاعات سرویس و راه‌های اتصال اینجا نمایش داده می‌شود.','<div class="k-acts one" style="max-width:240px;margin:16px auto 0"><button class="k-btn pri" id="nb">'+I('send')+'<span>بازگشت به ربات</span></button></div>'));
+ var nb=document.getElementById('nb');if(nb)nb.onclick=closeApp}
+
+// ---- orders
+var OST={pending:['در انتظار تأیید','#fbbf24'],waiting:['در انتظار پرداخت','#fbbf24'],approved:['تأیید شد','#34d399'],done:['فعال شد','#34d399'],rejected:['رسید رد شد','#f87171'],failed:['پرداخت ناموفق','#f87171'],partial:['پرداخت ناقص؛ پشتیبانی پیگیری می‌کند','#f87171'],error:['خطا؛ پشتیبانی پیگیری می‌کند','#f87171'],expired:['منقضی شد','#f87171']};
+function toman(n){return enT(n)+' تومان'}
+function ordersHtml(){if(!A.orders||!A.orders.length)return '';
+ return '<div class="k-card"><div class="k-h">'+I('list')+'سفارش‌های من</div>'+A.orders.map(function(o){var st=OST[o.status]||[o.status||'—','#94a3b8'],amt=+o.amount;
+  var kind=o.kind=='renew'?'تمدید':o.kind=='upgrade'?'ارتقا به '+L('VIP'):'خرید';
+  return '<div class="k-ord"><div class="t"><b>'+esc(fd(o.plan||'سفارش'))+'</b><small>'+kind+(amt>0&&o.method!='np'&&o.method!='wallet'?' · '+toman(amt):'')+(o.created?' · '+dateFa(o.created):'')+' · '+L('#'+fd(o.id))+'</small></div>'+
+   '<span class="k-st" style="--pc:'+st[1]+';margin:0"><i></i>'+st[0]+'</span></div>'}).join('')+'</div>'}
+
+// ---- the config name, before the first purchase
+function nameCard(){if(!A.needName||A.renew)return '';
+ return '<div class="k-card"><div class="k-h">'+I('user')+'نام کانفیگ شما</div><input class="in" id="cn" maxlength="12" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="'+esc(A.nameHint||'mahtab')+'">'+
+  '<p class="k-sub" style="margin:8px 2px 0">فقط حروف انگلیسی و عدد، 3 تا 12 نویسه و با یک حرف شروع شود؛ در برنامه با همین نام نمایش داده می‌شود.'+(A.nameHint?' برای استفاده از '+L(esc(A.nameHint))+' خالی بگذارید.':'')+'</p></div>'}
+function nameQ(o){o=o||{};if(!A.needName||A.renew)return o;var e=document.getElementById('cn'),v=e?e.value.trim():'';A.name=v;o.name=v;return o}
+var NOSEND='ربات نتوانست در چت پیام ارسال کند؛ لطفاً ربات را در تلگرام استارت کنید (اگر مسدود است، رفع مسدودی) و دوباره امتحان کنید';
+function why(e,j){var m=e.message;if(m=='name')return 'لطفاً ابتدا نام کانفیگ را وارد کنید';if(m=='bad name')return (j||'نام کانفیگ معتبر نیست').replace(/<[^>]+>/g,'').split('\n')[0];
+ if(m=='join the channel')return 'لطفاً ابتدا عضو کانال شوید؛ لینک آن در چت ربات ارسال شد';if(m=='the bot is off')return 'ربات در حال حاضر در دسترس نیست؛ کمی بعد امتحان کنید';
+ if(m=='sales are off')return 'فروش در حال حاضر بسته است';if(m=='not delivered')return NOSEND;if(m=='no trial')return 'تست رایگان قبلاً دریافت شده است';return 'انجام نشد؛ لطفاً دوباره امتحان کنید'}
+
+// ---- the shop's price: the same formula, in the same order, as shop.rs (so the same number)
+function pvol(P,g){var prev=0,v=0;for(var i=0;i<P.tiers.length;i++){var up=+P.tiers[i][0],rate=+P.tiers[i][1],top=up<=0?Infinity:up,take=Math.min(g,top)-prev;if(take>0)v+=take*rate;if(g<=top)break;prev=top}return v}
+function cmonths(P,d){d=Math.max(1,d);var mm=P.min_month==null?0.65:+P.min_month,lm=P.long_month==null?0.85:+P.long_month;return d<=30?Math.max(d/30,mm):1+lm*(d-30)/30}
+function craw(P,svc,g,d,u){var s=P.services[svc]||P.services.vip,dd=Math.max(1,d),mm=P.min_month==null?0.65:+P.min_month;
+ var time=dd<=30?s.base*Math.max(dd/30,mm):s.base+(dd/30-1)*s.month;return time+s.factor*pvol(P,Math.max(0,g))+(Math.max(1,u)-1)*s.user*cmonths(P,d)}
+function cfloor(P,svc,g,d,u){var best=0;(P.floors||[]).forEach(function(f){var fg=+f[1],fd2=+f[2],fu=Math.max(1,+f[3]),ft=+f[4];
+  if(f[0]!=svc||!(fg>0)||!(fd2>0)||!(ft>0)||fg>g+1e-9||fd2>d||fu>Math.max(1,u))return;var at=craw(P,svc,fg,fd2,fu),st=at>0?craw(P,svc,g,d,u)/at:1;best=Math.max(best,ft*Math.max(1,st))});return best}
+function cprice(P,svc,g,d,u,custom){var p=craw(P,svc,g,d,u),rd=P.round>0?+P.round:1000;if(!custom)return Math.max(rd,Math.round(p/rd)*rd);
+ p*=1+P.margin/100;p=Math.max(p,cfloor(P,svc,g,d,u)*(1+(P.floor_pct==null?15:+P.floor_pct)/100));return Math.max(1,Math.ceil(p/rd-1e-9))*rd}
+window.kankiPrice=function(svc,g,d,u,P){P=P||(A.shop&&A.shop.custom);return P?cprice(P,svc,g,d,u,true):0};
+function tiersOn(){var sh=A.shop,c=sh.custom;return TORDER.filter(function(k){return c.on||sh.plans.some(function(p){return (p.service||'vip')==k})})}
+function kindOf(p){return p.days>0&&p.days<=31?'1':'n'}
+function kindsOf(svc){var sh=A.shop,ks=[];['1','n'].forEach(function(k){if(sh.plans.some(function(p){return (p.service||'vip')==svc&&kindOf(p)==k}))ks.push(k)});
+ if(sh.custom.on)ks.push('*custom*');return ks}
+function KN(k){return k=='*custom*'?'پلن دلخواه':k=='1'?'30 روزه':'بلندمدت'}
+function KI(k){return k=='*custom*'?'sliders':k=='1'?'cal':'time'}
+
+function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){return x.id==A.renew})[0],h='';
+ if(A.list.length&&A.renew)backBtn(function(){A.view='acc';A.renew=0;render();window.scrollTo(0,0)});
+ var ts=tiersOn();if(ts.indexOf(A.svc)<0)A.svc=mine&&ts.indexOf(mine.service)>=0?mine.service:(ts.indexOf('vip')>=0?'vip':ts[0]||'vip');
+ var T=tierOf(A.svc),ks=kindsOf(A.svc);if(ks.indexOf(A.cat)<0)A.cat=ks[0]||'';
+ h+=nameCard();
+ if(A.offer>0&&!mine)h+='<div class="k-card k-offer glow2"><span class="ob">'+L(fd(A.offer)+'%')+'</span><div><b>تخفیف خرید اول شما</b><small>هنگام پرداخت در چت، به‌صورت خودکار اعمال می‌شود.</small></div></div>';
+ if(A.trial&&!mine)h+='<div class="k-card" style="--ac:#a78bfa;display:flex;align-items:center;gap:12px"><span class="k-ic">'+I('gift')+'</span><div style="flex:1;min-width:0"><b style="display:block;font-size:14px">تست رایگان</b><small style="color:var(--hint);font-size:12px">پیش از خرید، سرویس را امتحان کنید؛ یک بار برای هر حساب.</small></div><button class="k-btn sm pri" id="tri">'+I('sparkles')+'<span>دریافت</span></button></div>';
+ if(mine)h+='<div class="k-card" style="display:flex;align-items:center;gap:10px"><span class="k-ic">'+I('refresh')+'</span><div style="flex:1;min-width:0;font-size:12.5px;color:#cbd5e1">تمدید سرویس '+L('<b>'+esc(mine.name)+'</b>')+': حجم و زمان به همین سرویس اضافه می‌شود.</div><button class="k-btn sm" id="nr"><span>سرویس جدید</span></button></div>';
+ h+=seg('tier',ts.map(function(k){var x=TIER[k];return [k,x.seg,x.ic,x.c]}),A.svc,'data-svc','tall');
+ h+='<div class="k-card k-tier" style="--ac:'+T.c+'"><div class="k-desc"><span class="k-ic">'+I(T.ic)+'</span><div><b>سرویس '+L(T.short)+'</b><p>'+T.d+'</p></div></div></div>';
+ if(ks.length>1)h+=seg('kind',ks.map(function(k){return [k,KN(k),KI(k),T.c]}),A.cat,'data-cat');
+ if(A.cat=='*custom*'){var b=builder(mine);h+=b[0];A.bar=b[1]}
+ else{A.bar='';var list=sh.plans.filter(function(p){return (p.service||'vip')==A.svc&&kindOf(p)==A.cat});
+  list.sort(function(a,b){return a.days-b.days||a.gb-b.gb||a.conns-b.conns||a.toman-b.toman});
+  h+=list.length?'<div class="k-plans">'+list.map(planCard).join('')+'</div>':emptyBox('bag','در حال حاضر پلنی برای فروش نیست','لطفاً کمی بعد دوباره سر بزنید یا با پشتیبانی در تماس باشید.')}
+ setApp(h+(A.bar||''),!!A.bar);wireBuy()}
+
+// the custom plan: volume, days and users on sliders; the live price and the buy button stay fixed at the bottom
+function builder(mine){var c=A.shop.custom,gmin=c.gb[0],gmax=c.gb[1],dmin=c.days[0],dmax=c.days[1],dst=c.days[2]||15,T=tierOf(A.svc);
+ var cb=A.cb||(A.cb={g:Math.min(gmax,Math.max(gmin,50)),d:Math.min(dmax,Math.max(dmin,30)),u:1});
+ var from=mine?Math.max(1,Math.min(c.users,mine.connections||1)):1;if(cb.u<from)cb.u=from;if(cb.u>c.users)cb.u=c.users;
+ var sl=function(id,ic,lbl,min,max,step,v,out,a,b){return '<div class="k-sl"><div class="k-slh"><span>'+I(ic)+lbl+'</span><b id="'+out+'">'+v+'</b></div><input class="k-range" type="range" id="'+id+'" min="'+min+'" max="'+max+'" step="'+step+'" value="'+(id=='gr'?cb.g:id=='dr'?cb.d:cb.u)+'" aria-label="'+lbl+'"><div class="k-sle"><span>'+a+'</span><span>'+b+'</span></div></div>'};
+ var card='<div class="k-card" style="--ac:'+T.c+'"><div class="k-h">'+I('sliders')+'ساخت پلن دلخواه '+L(T.short)+'</div><p class="k-sub">حجم، مدت و تعداد کاربر را انتخاب کنید؛ قیمت همزمان به‌روز می‌شود.</p>'+
+  sl('gr','data','حجم',gmin,gmax,5,fd(cb.g)+' گیگ','cg',fd(gmin)+' گیگ',fd(gmax)+' گیگ')+
+  sl('dr','cal','مدت',dmin,dmax,dst,dur3(cb.d),'cd',dur3(dmin),dur3(dmax))+
+  (c.users>from?sl('ur','users','تعداد کاربر',from,c.users,1,fd(cb.u)+' کاربر','cu',fd(from)+' کاربر',fd(c.users)+' کاربر'):'')+'</div>';
+ var bar='<div class="k-buybar" id="cbar" role="region" aria-label="قیمت پلن دلخواه" style="--ac:'+T.c+'"><div class="k-pr"><small id="cbs">'+cbSum(cb)+'</small><strong id="tp">'+tmn(cprice(c,A.svc,cb.g,cb.d,cb.u,true))+' <small>تومان</small></strong></div><button class="k-btn pri" id="cbuy">'+I('cart')+'<span>خرید اشتراک</span></button></div>';
+ return [card,bar]}
+function cbSum(cb){return fd(cb.g)+' گیگ · '+dur3(cb.d)+' · '+fd(cb.u)+' کاربر'}
+
+// a curated plan: the volume big, three high-contrast stat pills, one key feature, the price beside the buy button;
+// the featured ones (پرفروش / ویژه) carry a slow luminous border
+function planCard(p){var T=tierOf(p.service||'vip'),bd=String(p.badge||''),hot=/پرفروش|پیشنهاد|🔥/.test(bd)&&!/⭐/.test(bd),star=/⭐|ویژه/.test(bd)&&!hot,
+  rib=hot?I('flame')+'پرفروش':star?I('star')+'ویژه':esc(bd.replace(/^[^\p{L}\p{N}]+/u,'')),old=+p.old_toman||0,off=old>p.toman?Math.round((1-p.toman/old)*100):0;
+ var vol=p.gb>0?fd(Math.round(p.gb*10)/10)+' <small>گیگ</small>':'نامحدود',vs=p.gb>0?fd(Math.round(p.gb*10)/10)+' گیگ':'نامحدود';
+ return '<div class="k-plan'+(hot||star?' feat':'')+'" style="--ac:'+T.c+'">'+(rib?'<span class="k-rib">'+rib+'</span>':'')+
+  '<div class="k-ph"><b>'+vol+'</b><span class="k-badge">'+I(T.ic)+L(T.short)+'</span></div>'+
+  '<div class="k-stats"><div><small>'+I('data')+'حجم</small><b>'+vs+'</b></div><div><small>'+I('cal')+'مدت</small><b>'+dur3(p.days)+'</b></div><div><small>'+I('users')+'کاربر</small><b>'+fd(p.conns||1)+' کاربر</b></div></div>'+
+  '<div class="k-feat">'+I('check')+'<span>'+T.k+'</span>'+(off?'<span class="k-off">'+L(fd(off)+'%')+' تخفیف</span>':'')+'</div>'+
+  '<div class="k-pb"><div class="k-pr">'+(off?'<s>'+tmn(old)+'</s>':'')+'<strong>'+tmn(p.toman)+' <small>تومان</small></strong></div><button class="k-btn pri" data-pid="'+p.id+'">'+I('cart')+'<span>خرید اشتراک</span></button></div></div>'}
+
+function wireBuy(){var $=function(s){return document.querySelector(s)},all=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))},c=A.shop.custom,cb=A.cb;
+ var nr=$('#nr');if(nr)nr.onclick=function(){A.renew=0;drawBuy()};
+ all('[data-svc]').forEach(function(b){b.onclick=function(){if(A.svc==b.dataset.svc)return;var keep=A.cat=='*custom*';A.svc=b.dataset.svc;A.cat=keep?'*custom*':'';buzz2();drawBuy()}});
+ all('[data-cat]').forEach(function(b){b.onclick=function(){if(A.cat==b.dataset.cat)return;A.cat=b.dataset.cat;buzz2();drawBuy()}});
+ function upd(){if(!cb)return;var t=function(i,v){var e=$(i);if(e)e.innerHTML=v};
+  t('#cg',fd(cb.g)+' گیگ');t('#cd',dur3(cb.d));t('#cu',fd(cb.u)+' کاربر');t('#cbs',cbSum(cb));
+  var tp=$('#tp'),nv=tmn(cprice(c,A.svc,cb.g,cb.d,cb.u,true));if(tp&&tp.firstChild&&tp.firstChild.nodeValue!=nv+' '){tp.innerHTML=nv+' <small>تومان</small>';tp.classList.remove('tick');void tp.offsetWidth;tp.classList.add('tick')}
+  [['#gr',c.gb[0],c.gb[1],cb.g],['#dr',c.days[0],c.days[1],cb.d],['#ur',+(($('#ur')||{}).min||1),c.users,cb.u]].forEach(function(x){var e=$(x[0]);if(e)e.style.setProperty('--f',((x[3]-x[1])/Math.max(1,x[2]-x[1])*100)+'%')})}
+ if($('#gr')){$('#gr').oninput=function(){cb.g=+this.value;upd();buzz2()};$('#dr').oninput=function(){cb.d=+this.value;upd();buzz2()};var ur=$('#ur');if(ur)ur.oninput=function(){cb.u=+this.value;upd();buzz2()};upd()}
+ function closeSoon(t){buzz('success');toast(t);setTimeout(closeApp,1400)}
+ function go(q,b){b.disabled=true;if(A.renew)q.renew=A.renew;act('/tg/api/buy',nameQ(q)).then(function(){closeSoon('صفحه‌ی پرداخت در چت ربات ارسال شد')}).catch(function(e){buzz('error');b.disabled=false;toast(why(e,e.why));var n=document.getElementById('cn');if(n&&/name/.test(e.message))n.focus()})}
+ var tri=$('#tri');if(tri)tri.onclick=function(){tri.disabled=true;act('/tg/api/trial',nameQ()).then(function(){closeSoon('تست رایگان در چت ربات ارسال شد')}).catch(function(e){buzz('error');tri.disabled=false;toast(why(e,e.why))})};
+ var cbuy=$('#cbuy');if(cbuy)cbuy.onclick=function(){go({svc:A.svc,gb:+cb.g,days:+cb.d,users:+cb.u},cbuy)};
+ all('[data-pid]').forEach(function(b){b.onclick=function(){go({pid:+b.dataset.pid},b)}})}
+function buzz2(){var w=tg();if(!w||!w.HapticFeedback)return;try{w.HapticFeedback.selectionChanged()}catch(e){A.herr=String(e)}}
+
+var CN={TR:'ترکیه',DE:'آلمان',NL:'هلند',SE:'سوئد',GB:'انگلیس',FI:'فنلاند',FR:'فرانسه',US:'آمریکا',CA:'کانادا',AE:'امارات',IR:'ایران',AM:'ارمنستان',RU:'روسیه',PL:'لهستان',AT:'اتریش',CH:'سوئیس',IT:'ایتالیا',ES:'اسپانیا',RO:'رومانی',BG:'بلغارستان',LV:'لتونی',LT:'لیتوانی',EE:'استونی',NO:'نروژ',DK:'دانمارک',CZ:'چک',HU:'مجارستان',GR:'یونان',CY:'قبرس',GE:'گرجستان',AZ:'آذربایجان',KZ:'قزاقستان',JP:'ژاپن',SG:'سنگاپور',HK:'هنگ‌کنگ',IN:'هند'};
+var PRN={wireguard:'WireGuard',amneziawg:'AmneziaWG',hysteria2:'Hysteria2',kankimix:'KANKI MIX',xray:'Xray',vless:'Xray'};
+function copyText(t,ok,fallback){var done=function(){buzz('success');toast('✓ '+(ok||'کپی شد'))};
+ var old=function(){var x=document.createElement('textarea'),good=false;x.value=t;x.setAttribute('readonly','');x.style.cssText='position:fixed;top:-100px;opacity:0';document.body.appendChild(x);x.select();
+  try{good=document.execCommand('copy')}catch(e){good=false}document.body.removeChild(x);if(good)done();else if(fallback)fallback();else prompt(ok,t)};
+ if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,old);else old()}
+// what an account is entitled to (the backend's three tiers): v2ray = the V2Ray link only; gaming = the Kanki app,
+// WireGuard / AmneziaWG and AmneziaVPN; vip = all of them
+function ent(u){var v2=u.service=='v2ray';return {v2:v2,link:u.service!='game'&&(v2||!!u.links),code:!v2,wg:!v2&&!!u.wg,awg:!v2&&!!u.awg,amz:!v2&&!!u.amz}}
+
+function accSwitch(){return A.list.length>1?'<div class="k-acc">'+A.list.map(function(x,i){return '<button class="'+(i==A.cur?'on':'')+'" data-acc="'+i+'">'+I(tierOf(x.service).ic)+'<span>'+esc(x.name)+'</span></button>'}).join('')+'</div>':''}
+function draw(){var u=A.list[A.cur],h='';
+ if(A.tab=='ord'){setApp(ordersHtml()||emptyBox('list','سفارشی ثبت نشده است','سفارش‌های شما پس از خرید اینجا نمایش داده می‌شود.'));return}
+ if(!u)return noAccount();
+ if(A.tab=='srv'||A.tab=='app')h+=accSwitch();
+ if(A.tab=='srv')h+=srvTab(u);else if(A.tab=='app')h+=appTab(u);else h+=subTab();
+ setApp(h);wire(u)}
+
+// a folding part: the grid row opens it (no jump), the state is kept per key
+function fold(key,ic,t,body,cls,extra){var open=!!(A.fold&&A.fold[key]);
+ return '<div class="acc'+(cls?' '+cls:'')+(open?' open':'')+'" data-fold="'+esc(key)+'"><button type="button" class="acc-h" aria-expanded="'+open+'">'+(ic?ic:'')+'<span>'+t+'</span>'+(extra||'')+I('chev','chev')+'</button><div class="acc-b"><div><div class="acc-in">'+body+'</div></div></div></div>'}
+
+// tab 1: the dashboard — a card per service
+var CAT={v2ray:['shield','V2Ray','#06b6d4'],game:['bolt','WireGuard / Amnezia','#10b981'],vip:['crown','VIP','#f59e0b']};
+var ST={Active:['فعال','#34d399'],Limited:['حجم تمام شده','#fbbf24'],Expired:['زمان تمام شده','#fbbf24'],Disabled:['غیرفعال','#f87171']};
+function gbf(x){x=+x||0;return fd(x>=100?Math.round(x):Math.round(x*100)/100)}
+function meter(ic,t,big,sub,p){return '<div class="k-mt"><small>'+I(ic)+t+'</small><strong>'+big+'</strong><em>'+(sub||'&nbsp;')+'</em>'+
+ '<div class="k-bar'+(p<20?' low':'')+'"><span style="--p:'+(Math.max(0,Math.min(100,p))/100).toFixed(3)+'"></span></div></div>'}
+function cpBtn(v,ok){return '<button class="k-btn sm" data-copy="'+esc(v)+'" data-ok="'+esc(ok)+'">'+I('copy')+'<span>کپی</span></button>'}
+function sendBtn(id,what,lbl){return '<button class="k-btn sm" data-send="'+id+'" data-what="'+esc(what)+'">'+I('send')+'<span>'+(lbl||'ارسال به چت')+'</span></button>'}
+function row(ic,title,sub,btns){return '<div class="k-row"><span class="k-ic">'+I(ic)+'</span><div class="t"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="bs">'+btns+'</div></div>'}
+function quickGuide(u){var e=ent(u),s;
+ if(e.v2)s=['یکی از برنامه‌های '+L('V2Ray')+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','در برنامه، لینک را از کلیپ‌بورد وارد و یک سرور را انتخاب کنید.'];
+ else s=['اپلیکیشن اختصاصی '+esc(A.brand)+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«کد فعال‌سازی» را کپی و در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور به‌صورت خودکار انتخاب می‌شود.'];
+ if(u.service=='vip')s.push('برای کلاینت‌های '+L('V2Ray')+' هم می‌توانید از لینک اشتراک استفاده کنید.');
+ return '<ol class="k-steps">'+s.map(function(x){return '<li><span>'+x+'</span></li>'}).join('')+'</ol><div class="k-acts one"><button class="k-btn" data-tab="app">'+I('book')+'<span>راهنمای کامل دستگاه‌ها</span></button></div>'}
+function appsBox(u){var e=ent(u),p=A.plat,rows=[];
+ var lnk=function(name,href){return '<a class="k-btn sm" href="'+esc(href)+'" data-ext="1" target="_blank" rel="noopener">'+I('download')+'<span>دانلود</span></a>'};
+ if(e.code){if(p=='a'&&u.apk)rows.push(row('phone','اپلیکیشن '+esc(A.brand),'پیشنهادی · نصب مستقیم',lnk('',u.apk)));
+  else if(p=='a'&&A.androidApp)rows.push(row('phone','اپلیکیشن '+esc(A.brand),'فایل نصب به چت تلگرام ارسال می‌شود',sendBtn(u.id,'app:a')));
+  else if(p=='a'&&A.appLink)rows.push(row('phone','اپلیکیشن '+esc(A.brand),'پیشنهادی',lnk('',A.appLink)));
+  else if(p=='w'&&A.winLink)rows.push(row('desk','اپلیکیشن '+esc(A.brand)+' '+L('Windows'),'پیشنهادی',lnk('',A.winLink)))}
+ if(e.link)rows.push(row('link',L({a:'v2rayNG',i:'V2Box',w:'v2rayN'}[p]),'کلاینت '+L('V2Ray'),lnk('',LINKS.v[p])));
+ if(e.amz)rows.push(row('shield',L('AmneziaVPN'),'فایل پشتیبان همه‌ی سرورها',lnk('',LINKS.z[p])));
+ if(e.wg)rows.push(row('key',L('WireGuard'),'کانفیگ جداگانه هر سرور',lnk('',LINKS.g[p])));
+ return platSeg('pp')+(rows.length?'<div class="k-rows">'+rows.join('')+'</div>':'<p class="k-sub" style="margin:8px 2px 0">برای این دستگاه برنامه‌ای پیشنهاد نشده است.</p>')}
+function platSeg(attr){return seg('plat'+attr,[['a','Android','phone','#34d399'],['i','iOS','phone','#93c5fd'],['w','Windows','desk','#38bdf8']],A.plat,'data-'+attr)}
+function svcCard(u,i){var e=ent(u),st=ST[u.status]||ST.Active,c=CAT[u.service]||CAT.vip,lim=u.limit_gb>0,left=lim?Math.max(0,u.limit_gb-u.used_gb):0;
+ var vp=lim?left/u.limit_gb*100:100,dl=u.days_left,tp=dl<0?100:dl/Math.max(30,dl)*100;
+ var exp=u.expires_ts>0?dateFa(u.expires_ts):'نامحدود';
+ var creds=(e.code?row('key','کد فعال‌سازی اپلیکیشن '+esc(A.brand),'یک کد برای همه‌ی سرورها',cpBtn(u.code,'کد فعال‌سازی کپی شد')):'')+
+  (e.link?row('link','لینک اشتراک '+L('V2Ray'),'همه‌ی سرورها در یک لینک',cpBtn(u.v2link,'لینک اشتراک کپی شد')+sendBtn(u.id,'cfg:v')):'')+
+  ((e.wg||e.awg)?row('file','کانفیگ '+L('WireGuard')+' و '+L('Amnezia'),'به چت تلگرام ارسال می‌شود',(e.amz&&canDownload()?'<button class="k-btn sm" data-dl="'+u.id+'">'+I('download')+'<span>دانلود</span></button>':'')+sendBtn(u.id,u.wg?'cfg:w':'cfg:a')):'');
+ var h='<article class="k-card k-svc" style="--ac:'+c[2]+'">'+
+  '<div class="k-svc-hd" data-acc="'+i+'"><span class="k-badge">'+I(c[0])+L(c[1])+'</span><span class="k-st" style="--pc:'+st[1]+'"><i></i>'+st[0]+'</span></div>'+
+  '<b class="k-nm">'+esc(u.name)+'</b>'+
+  '<div class="k-meters">'+meter('data','حجم باقی‌مانده',lim?gbf(left)+' <em>گیگ</em>':'نامحدود',lim?'از '+gbf(u.limit_gb)+' گیگ':'',vp)+
+   meter('time','زمان باقی‌مانده',dl<0?'نامحدود':fd(dl)+' <em>روز</em>','',tp)+'</div>'+
+  '<div class="k-facts"><span>'+I('cal')+'انقضا: <b>'+exp+'</b></span><span>'+I('users')+'کاربر: <b>'+fd(u.connections||1)+'</b></span></div>'+
+  (creds?'<div class="k-rows">'+creds+'</div>':'')+
+  fold(u.id+':g',I('sparkles'),'راهنمای اتصال سریع',quickGuide(u))+
+  fold(u.id+':d',I('download'),'دانلود اپلیکیشن‌ها',appsBox(u));
+ if(sales())h+='<div class="k-acts one"><button class="k-btn pri" data-renew="'+u.id+'">'+I('refresh')+'<span>تمدید یا افزایش حجم</span></button>'+(u.upgrade?'<button class="k-btn" data-upg="'+u.id+'" style="--ac:#f59e0b">'+I('up')+'<span>ارتقا به '+L('VIP')+' · '+tmn(u.upgrade)+' ت</span></button>':'')+'</div>';
+ return h+'</article>'}
+function subTab(){return A.list.map(svcCard).join('')}
+
+// tab 2: servers — the unified access an account has (one link, one code, one backup for every server), then the
+// per-server files only where they are really separate (WireGuard / AmneziaWG); a V2Ray account sees only its link
+function cname(c){return CN[c.cc]||(c.cc=='?'?c.name:c.cc)}
+function countries(u){var by={},ord=[];u.servers.forEach(function(s){var k=(s.cc||'').toUpperCase()||'?';
+  if(!by[k]){by[k]={cc:k,wg:false,awg:false,iran:false,direct:false,name:s.name,n:0};ord.push(k)}var c=by[k];c.n++;
+  if(s.iran)c.iran=true;else c.direct=true;if(s.protocols.indexOf('wireguard')>=0)c.wg=true;if(s.protocols.indexOf('amneziawg')>=0)c.awg=true});
+ return ord.map(function(k){return by[k]})}
+function srvTab(u){var e=ent(u),cs=countries(u),h='',l=A.shop&&A.shop.live;
+ if(l&&l.total>0)h+='<div class="k-live'+(l.online>=l.total?'':' part')+'"><i></i><span>'+(l.online>=l.total?'همه‌ی سرورها آنلاین هستند':fd(l.online)+' از '+fd(l.total)+' سرور آنلاین')+'</span></div>';
+ var uni=(e.link?row('link','لینک اشتراک یکپارچه '+L('V2Ray'),'همه‌ی سرورها در یک لینک، با به‌روزرسانی خودکار',cpBtn(u.v2link,'لینک اشتراک کپی شد')+sendBtn(u.id,'cfg:v')):'')+
+  (e.code?row('key','کد فعال‌سازی اپلیکیشن '+esc(A.brand),'همه‌ی سرورها با یک کد؛ انتخاب خودکار بهترین سرور',cpBtn(u.code,'کد فعال‌سازی کپی شد')):'')+
+  (e.amz?row('shield','فایل پشتیبان '+L('AmneziaVPN'),'همه‌ی سرورها در یک فایل',(canDownload()?'<button class="k-btn sm" data-dl="'+u.id+'">'+I('download')+'<span>دانلود</span></button>':'')+'<button class="k-btn sm" data-amz="1">'+I('send')+'<span>ارسال به چت</span></button>'):'');
+ h+='<div class="k-card"><div class="k-h">'+I('globe')+'دسترسی یکپارچه</div><p class="k-sub">'+(cs.length?fd(cs.length)+' موقعیت در دسترس شماست؛ ':'')+'هر مورد به چت تلگرام ارسال می‌شود یا با یک لمس کپی می‌شود.</p>'+(uni?'<div class="k-rows">'+uni+'</div>':'')+'</div>';
+ var per=cs.filter(function(c){return (e.wg&&c.wg)||(e.awg&&c.awg)});
+ if(per.length)h+='<div class="k-card"><div class="k-h">'+I('server')+'کانفیگ جداگانه هر سرور</div><p class="k-sub">برای برنامه‌های '+L('WireGuard')+' و '+L('AmneziaWG')+'؛ فایل‌ها به چت تلگرام ارسال می‌شود.</p><div class="k-rows">'+per.map(function(c){
+  return '<div class="k-srv"><span class="f">'+(flag(c.cc)||I('globe'))+'</span><div class="t"><b>'+esc(cname(c))+'</b><small>'+(c.direct&&c.iran?'مستقیم و تونل':c.iran?'از مسیر داخلی':'مستقیم')+(c.n>1?' · '+fd(c.n)+' سرور':'')+'</small></div><div class="bs">'+
+   (e.wg&&c.wg?'<button class="k-btn sm" data-cfg="w:'+esc(c.cc)+'">'+I('send')+'<span>'+L('WG')+'</span></button>':'')+(e.awg&&c.awg?'<button class="k-btn sm" data-cfg="a:'+esc(c.cc)+'">'+I('send')+'<span>'+L('AWG')+'</span></button>':'')+'</div></div>'}).join('')+'</div></div>';
+ if(!uni&&!per.length)h+=emptyBox('server','هنوز سروری برای این سرویس فعال نیست','چند دقیقه بعد دوباره بررسی کنید.');
+ return h}
+
+// tab 3: apps and guides — the Kanki app first and recommended on Android, then only the apps the plan uses
+var LINKS={
+ z:{a:'https://play.google.com/store/apps/details?id=org.amnezia.vpn',i:'https://apps.apple.com/app/amneziavpn/id1600529900',w:'https://github.com/amnezia-vpn/amnezia-client/releases/latest'},
+ v:{a:'https://github.com/2dust/v2rayNG/releases/latest',i:'https://apps.apple.com/app/v2box-v2ray-client/id6446814690',w:'https://github.com/2dust/v2rayN/releases/latest'},
+ g:{a:'https://play.google.com/store/apps/details?id=com.wireguard.android',i:'https://apps.apple.com/app/wireguard/id1441195209',w:'https://www.wireguard.com/install/'}};
+function steps(a){return '<ol class="k-steps">'+a.map(function(x){return '<li><span>'+x+'</span></li>'}).join('')+'</ol>'}
+function appTab(u){var e=ent(u),p=A.plat,cards=[];
+ var dl=function(app,label){return '<a class="k-btn" href="'+LINKS[app][p]+'" data-ext="1" target="_blank" rel="noopener">'+I('download')+'<span>'+label+'</span></a>'};
+ var card=function(key,col,ic,name,line,body){return {k:key,html:function(open,rec){return fold('app:'+p+':'+key,'<span class="k-ic" style="--ac:'+col+'">'+I(ic)+'</span>','<span class="nm"><b>'+name+'</b><small>'+line+'</small></span>',body,'app',rec?'<span class="rec">پیشنهادی</span>':'').replace('class="acc app','style="--ac:'+col+'" class="acc app')}}};
+ if(e.code){var kdl=p=='a'?(u.apk?'<a class="k-btn pri" href="'+esc(u.apk)+'" data-ext="1" target="_blank" rel="noopener">'+I('download')+'<span>دانلود مستقیم</span></a>':A.androidApp?'<button class="k-btn pri" id="app_dl">'+I('send')+'<span>دریافت فایل نصب در چت</span></button>':(A.appLink?'<a class="k-btn pri" href="'+esc(A.appLink)+'" data-ext="1" target="_blank" rel="noopener">'+I('download')+'<span>دانلود برنامه</span></a>':'')):(p=='w'&&A.winLink?'<a class="k-btn pri" href="'+esc(A.winLink)+'" data-ext="1" target="_blank" rel="noopener">'+I('download')+'<span>دانلود برنامه</span></a>':'');
+  if(kdl)cards.push(card('k','#22d3ee','sparkles','اپلیکیشن اختصاصی '+esc(A.brand),'همه‌ی سرورها با یک کد فعال‌سازی',
+   steps(['اپلیکیشن را دانلود و نصب کنید.','«کد فعال‌سازی» را با دکمه‌ی زیر کپی کنید و در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور به‌صورت خودکار انتخاب می‌شود.'])+
+   '<div class="k-acts">'+kdl+'<button class="k-btn" id="cc">'+I('copy')+'<span>کپی کد فعال‌سازی</span></button></div>'))}
+ if(e.link){var V={a:['v2rayNG',['برنامه‌ی '+C('v2rayNG')+' را نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','در برنامه، دکمه‌ی '+C('+')+' را بزنید و گزینه‌ی '+C('Import config from Clipboard')+' را انتخاب کنید.','از منوی '+C('⋮')+' گزینه‌ی '+C('Update subscription')+' را بزنید، سپس یک سرور را انتخاب و دکمه‌ی اتصال را لمس کنید.']],
+   i:['V2Box',['برنامه‌ی '+C('V2Box')+' را نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','در تب '+C('Configs')+'، دکمه‌ی '+C('+')+' و سپس '+C('Import v2ray uri from clipboard')+' را بزنید.','یک سرور را انتخاب کنید و '+C('Connect')+' را بزنید.']],
+   w:['v2rayN',['برنامه‌ی '+C('v2rayN')+' را نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','از منوی '+C('Subscription group')+' وارد '+C('Subscription group settings')+' شوید، '+C('Add')+' را بزنید و لینک را در کادر '+C('Url')+' قرار دهید.','گزینه‌ی '+C('Update subscription')+' را بزنید، یک سرور را انتخاب کنید و '+C('Set system proxy')+' را فعال کنید.']]}[p];
+  cards.push(card('v','#38bdf8','link',L(V[0]),'یک لینک اشتراک برای همه‌ی سرورها',steps(V[1])+'<div class="k-acts">'+dl('v','دانلود '+V[0])+'<button class="k-btn pri" style="--ac:#38bdf8" data-cpv="1">'+I('copy')+'<span>کپی لینک اشتراک</span></button></div>'))}
+ if(e.amz)cards.push(card('z','#fb923c','shield',L('AmneziaVPN'),'همه‌ی سرورها با یک فایل پشتیبان',
+  steps(['برنامه‌ی '+C('AmneziaVPN')+' را نصب کنید.','فایل پشتیبان را دریافت کنید'+(p=='i'?' و آن را در '+C('Files')+' ذخیره کنید ('+C('Save to Files')+')':'')+'.','در برنامه وارد تنظیمات شوید، بخش پشتیبان‌گیری را باز کنید و با '+C('Restore')+' فایل را انتخاب کنید.'])+
+  '<div class="k-note">'+I('info')+'<span>بازیابی فایل، سرورهای قبلی برنامه را جایگزین می‌کند.</span></div>'+
+  '<div class="k-acts">'+dl('z','دانلود AmneziaVPN')+(canDownload()?'<button class="k-btn pri" style="--ac:#fb923c" id="amz_dl">'+I('download')+'<span>دانلود فایل پشتیبان</span></button>':'<button class="k-btn pri" style="--ac:#fb923c" id="amz_chat">'+I('send')+'<span>ارسال فایل به چت</span></button>')+'</div>'+
+  (canDownload()?'<div class="k-acts one"><button class="k-btn" id="amz_chat">'+I('send')+'<span>ارسال فایل به چت</span></button></div>':'')));
+ if(e.wg||e.awg)cards.push(card('g','#f472b6','key',L('WireGuard'),'کانفیگ جداگانه برای هر سرور',
+  steps(['برنامه‌ی '+C('WireGuard')+' را نصب کنید.','فایل‌های کانفیگ را از دکمه‌ی زیر در چت تلگرام دریافت کنید.','در برنامه، دکمه‌ی '+C('+')+' و سپس '+C('Import from file')+' را بزنید و یکی از فایل‌ها را انتخاب کنید.'])+
+  '<div class="k-note">'+I('info')+'<span>کانفیگ‌های '+L('AmneziaWG')+' با برنامه‌ی '+L('WireGuard')+' معمولی کار نمی‌کنند؛ برای آن‌ها از '+L('AmneziaVPN')+' استفاده کنید.</span></div>'+
+  '<div class="k-acts">'+dl('g','دانلود WireGuard')+'<button class="k-btn pri" style="--ac:#f472b6" data-cfg="'+(u.wg?'w':'a')+'">'+I('send')+'<span>ارسال کانفیگ‌ها به چت</span></button></div>'));
+ var h=platSeg('p');
+ if(!cards.length)return h+emptyBox('book','برای این دستگاه برنامه‌ای فعال نیست','لطفاً به پشتیبانی پیام دهید'+(A.support?': '+L(esc(A.support)):'')+'.');
+ // the first card (the recommended one) opens by itself the first time
+ var k0='app:'+p+':'+cards[0].k,seen=u.id+':'+p;A.fold=A.fold||{};if(!A.appSeen)A.appSeen={};if(!A.appSeen[seen]){A.appSeen[seen]=1;A.fold[k0]=true}
+ return h+cards.map(function(c,i){return c.html(!!A.fold['app:'+p+':'+c.k],i==0&&(c.k=='k'||cards.length>1))}).join('')}
+
+A.hasAmz=function(u){return ent(u).amz};
+function canDownload(){var w=tg();return !!(w&&w.downloadFile&&w.isVersionAtLeast&&w.isVersionAtLeast('8.0'))}
+
+function wire(u){var $=function(s){return document.querySelector(s)},all=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
+ var sub=u.v2link,byId=function(id){return A.list.filter(function(x){return x.id==+id})[0]};
+ all('[data-acc]').forEach(function(b){b.onclick=function(){if(A.cur==+b.dataset.acc)return;A.cur=+b.dataset.acc;buzz2();draw()}});
+ function renew(id){A.renew=+id;A.svc='';A.view='buy';A.va=1;render();window.scrollTo(0,0)}
+ function upgrade(id,b){b.disabled=true;act('/tg/api/upgrade',{uid:+id}).then(function(){buzz('success');toast('صفحه‌ی پرداخت ارتقا در چت ربات ارسال شد');setTimeout(closeApp,1400)}).catch(function(e){buzz('error');b.disabled=false;toast(e.message=='not delivered'?NOSEND:e.message=='sales are off'?'فروش در حال حاضر بسته است':'انجام نشد؛ لطفاً دوباره امتحان کنید')})}
+ all('[data-renew]').forEach(function(b){b.onclick=function(){renew(b.dataset.renew)}});
+ all('[data-upg]').forEach(function(b){b.onclick=function(){upgrade(b.dataset.upg,b)}});
+ all('[data-tab]').forEach(function(b){b.onclick=function(){goTab(b.dataset.tab)}});
+ all('[data-p],[data-pp]').forEach(function(b){b.onclick=function(){var v=b.dataset.p||b.dataset.pp;if(A.plat==v)return;A.plat=v;buzz2();draw()}});
+ // folding parts open and close in place (the grid row animates), one app card open at a time
+ all('.acc>.acc-h').forEach(function(hd){hd.onclick=function(){var d=hd.parentNode,open=!d.classList.contains('open');A.fold=A.fold||{};
+  if(open&&d.classList.contains('app'))all('.acc.app.open').forEach(function(x){if(x!=d){x.classList.remove('open');x.firstChild.setAttribute('aria-expanded','false');A.fold[x.dataset.fold]=false}});
+  d.classList.toggle('open',open);hd.setAttribute('aria-expanded',String(open));A.fold[d.dataset.fold]=open}});
+ all('[data-ext]').forEach(function(a){a.onclick=function(e){var w=tg();if(w&&w.openLink){e.preventDefault();w.openLink(a.href)}}});
+ all('[data-copy]').forEach(function(b){b.onclick=function(){copyText(b.dataset.copy,b.dataset.ok||'کپی شد')}});
+ all('[data-cpv]').forEach(function(b){b.onclick=function(){copyText(sub,'لینک اشتراک کپی شد')}});
+ all('#cc').forEach(function(b){b.onclick=function(){copyText(u.code,'کد فعال‌سازی کپی شد')}});
+ function send(id,what,b){b.disabled=true;act('/tg/api/send',{uid:+id,what:what}).then(function(){buzz('success');toast('✓ به چت تلگرام ارسال شد')}).catch(function(e){buzz('error');toast(e.message=='not delivered'?NOSEND:/config/.test(e.message)?'برای این سرویس فعال نیست':'انجام نشد؛ لطفاً دوباره امتحان کنید')}).then(function(){b.disabled=false})}
+ all('[data-send]').forEach(function(b){b.onclick=function(){send(b.dataset.send,b.dataset.what,b)}});
+ all('#amz_chat,[data-amz]').forEach(function(c){c.onclick=function(){send(u.id,'amz:'+A.plat,c)}});
+ function download(x){var w=tg();if(!x||!w)return;
+  act('/tg/api/file',{uid:x.id,p:A.plat}).then(function(t){w.downloadFile({url:t.url,file_name:x.name.replace(/[^A-Za-z0-9_-]/g,'')+'.backup'})}).catch(function(){buzz('error');toast('انجام نشد؛ لطفاً دوباره امتحان کنید')})}
+ var d=$('#amz_dl');if(d)d.onclick=function(){download(u)};
+ all('[data-dl]').forEach(function(b){b.onclick=function(){download(byId(b.dataset.dl))}});
+ var ad=$('#app_dl');if(ad)ad.onclick=function(){send(u.id,'app:a',ad)};
+ all('[data-cfg]').forEach(function(b){b.onclick=function(){send(u.id,'cfg:'+b.dataset.cfg,b)}})}
+
+function empty(icon,title,text,btn){document.getElementById('app').innerHTML='<div class="empty"><div class="mk">'+icon+'</div><b>'+title+'</b><p class="muted">'+text+'</p>'+(btn||'')+'</div>'}
 // 3.52 — the admins' page (?admin=…) is its own app: its own bar (bot settings, buttons, paths), never the admin's
 // own subscription or the shop; the customer's page has no admin buttons
 function admNav(){if(!A.adm)return '';var cur=A.view=='btn'?'btns':A.view;
@@ -709,264 +1285,13 @@ function admNav(){if(!A.adm)return '';var cur=A.view=='btn'?'btns':A.view;
 function wireAdmNav(){Array.prototype.slice.call(document.querySelectorAll('[data-av]')).forEach(function(b){b.onclick=function(){if(A.view=='paths')pqStop();if(A.view=='btn')bStop();A.view=b.dataset.av;render();window.scrollTo(0,0)}})}
 // in the admins' page «back» goes to its first part, then closes
 function admBack(){return A.view=='adm'?null:function(){if(A.view=='paths')pqStop();if(A.view=='btn')bStop();A.view='adm';render()}}
-function render(){if(A.mon)return A.view=='paths'?drawPaths():(A.view='mon',drawMon());
- if(A.adm){if(!A.admin)return empty('!','فقط برای ادمین‌ها','این بخش مدیریت ربات است و فقط ادمین‌های ربات بازش می‌کنند.');
+function render(){navSync();if(A.mon)return A.view=='paths'?drawPaths():(A.view='mon',drawMon());
+ if(A.adm){document.body.classList.remove('has-bar');if(!A.admin)return empty('!','فقط برای ادمین‌ها','این بخش مدیریت ربات است و فقط ادمین‌های ربات به آن دسترسی دارند.');
   if(A.view=='paths')return drawPaths();if(A.view=='btn')return drawBtn();if(A.view=='btns')return drawBtns();A.view='adm';return drawAdm()}
  backBtn(null);
- if(A.view=='buy'&&sales())return drawBuy();if(!A.list.length)return sales()?(A.view='buy',drawBuy()):noAccount();draw()}
-function noAccount(){empty('K','هنوز اشتراکی ندارید','بعد از خرید اشتراک، اطلاعات حساب و کانفیگ‌ها اینجا دیده می‌شن.','<button class="b main" style="min-width:180px" onclick="window.Telegram&&Telegram.WebApp&&Telegram.WebApp.close()">برگشت به ربات</button>')}
-function wireTabs(){Array.prototype.slice.call(document.querySelectorAll('[data-t]')).forEach(function(b){b.onclick=function(){A.tab=b.dataset.t;A.view='acc';render();window.scrollTo(0,0)}})}
-// 3.49 — the shop: three services (a segmented control, each its own colour), the kinds of plan as tabs, cards with
-// their specs and features, and the custom plan with sliders. Every price comes from the panel's one price list
-// (shop.rs): the page shows the same number the bot will ask for.
-var SV={v2ray:['🛡️','V2Ray'],game:['⚡','WireGuard / Amnezia'],vip:['👑','VIP']};
-// a Latin run inside Persian text: kept in one piece and one direction (no «+ V2Ray» at the end of a line)
-function L(x){return '<bdi class="lw">'+x+'</bdi>'}
-// 3.73: the three services by the names the bot uses (V2Ray · WireGuard / Amnezia · VIP), calm and short
-var TIER={
- v2ray:{seg:'V2Ray',short:'V2Ray',name:'🛡️ '+L('V2Ray'),c:'#00D2FF',ic:'bolt',d:'مناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره؛ در اپلیکیشن کانکی و کلاینت‌های استاندارد.',k:'یک لینک برای همه‌ی سرورها',b:'V2Ray'},
- game:{seg:'WireGuard / Amnezia',short:'WireGuard / Amnezia',name:'⚡ '+L('WireGuard / Amnezia'),c:'#00E676',ic:'bolt',d:'اتصال سریع و مستقیم با پروتکل‌های سبک و پایدار؛ در اپلیکیشن اختصاصی کانکی.',k:'اتصال سریع و پایدار',b:'WireGuard / Amnezia'},
- vip:{seg:'VIP',short:'VIP',name:'👑 '+L('VIP')+' <small class="vipx">'+L('WG + AWG + Xray')+' + اپ و '+L('DNS')+'</small>',c:'#FFB300',ic:'crown',d:'دسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک؛ بیشترین انعطاف و پایداری.',k:'همه‌ی سرویس‌ها با یک اشتراک',b:'VIP'}};
-var TORDER=['v2ray','game','vip'];
-var ICO={
- bolt:'<path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/>',
- pad:'<path d="M7 7h10a5 5 0 0 1 4.9 6l-.8 3.6a2.6 2.6 0 0 1-4.6 1L15 15.5H9l-1.5 2.1a2.6 2.6 0 0 1-4.6-1L2.1 13A5 5 0 0 1 7 7z"/><path d="M7 10v4M5 12h4"/><circle cx="15.5" cy="11" r=".6"/><circle cx="17.5" cy="13" r=".6"/>',
- crown:'<path d="M3 8.5 7.5 12 12 5l4.5 7L21 8.5 19 19H5z"/><path d="M5 19h14"/>',
- dev:'<rect x="2" y="5" width="13" height="10" rx="1.6"/><path d="M1 18h15"/><rect x="17" y="8" width="6" height="11" rx="1.4"/>',
- user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
- time:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
- flame:'<path d="M12 2.5c.6 3.2 3.9 4.9 3.9 8.7A4 4 0 0 1 12 15.2a3.9 3.9 0 0 1-3.9-4c0-1.6.7-2.7 1.6-3.6.2 1.5 1.1 2.2 1.9 2.2.9-2.2-.4-4.8.4-7.3z" fill="currentColor" stroke="none"/><path d="M6.3 12.6A5.8 5.8 0 0 0 12 21.5a5.8 5.8 0 0 0 5.7-8.9"/>',
- trophy:'<path d="M7 4h10v4.5a5 5 0 0 1-10 0z" fill="currentColor" stroke="none"/><path d="M7 6H4.5a2.5 2.5 0 0 0 2.6 3.4M17 6h2.5a2.5 2.5 0 0 1-2.6 3.4M12 13.5V17M8.5 20.5h7M9.5 17h5v3.5h-5z"/>',
- calc:'<rect x="5" y="2.5" width="14" height="19" rx="2.4"/><path d="M8 7h8M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16h.01M12 16h.01M15.5 16h.01"/>'};
-function ico(k){return '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+(ICO[k]||'')+'</svg>'}
-// the shop's price list, the same formula as shop.rs Pricing::price (same order of the sums, so the same number)
-function pvol(P,g){var prev=0,v=0;for(var i=0;i<P.tiers.length;i++){var up=+P.tiers[i][0],rate=+P.tiers[i][1],top=up<=0?Infinity:up,take=Math.min(g,top)-prev;if(take>0)v+=take*rate;if(g<=top)break;prev=top}return v}
-function cprice(P,svc,g,d,u,custom){var s=P.services[svc]||P.services.vip,p=s.base+s.factor*pvol(P,Math.max(0,g))+(Math.max(1,u)-1)*s.user+(d/30-1)*s.month;if(custom)p*=1+P.margin/100;var rd=P.round>0?P.round:1000;return Math.max(rd,Math.round(p/rd)*rd)}
-window.kankiPrice=function(svc,g,d,u){return A.shop?cprice(A.shop.custom,svc,g,d,u,true):0};
-function dur(d){return d%30?fa(d)+' روز':(d==30?'یک ماه':fa(d/30)+' ماه')}
-// plans are written with English digits (a Persian zero is a dot and «20 گیگ · 1 ماهه» read as 20 GB, 10 months)
-function enT(n){return Math.round(n).toLocaleString('en-US')}
-function durEn(d){return !d?'بی‌پایان':d%30?d+' روزه':(d/30)+' ماهه'}
-function tiersOn(){var sh=A.shop,c=sh.custom;return TORDER.filter(function(k){return c.on||sh.plans.some(function(p){return (p.service||'vip')==k})})}
-// the filters under the services: by duration (one month, several months), then the custom plan
-function kindOf(p){return p.days>0&&p.days<=31?'1':'n'}
-function kindsOf(svc){var sh=A.shop,ks=[];['1','n'].forEach(function(k){if(sh.plans.some(function(p){return (p.service||'vip')==svc&&kindOf(p)==k}))ks.push(k)});
- if(sh.custom.on)ks.push('*custom*');return ks}
-function KN(k){return k=='*custom*'?'🎛️ ساخت پلن دلخواه':k=='1'?'پلن‌های ۳۰ روزه':'پلن‌های بلندمدت'}
-
-function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){return x.id==A.renew})[0],h='';
- if(A.list.length)backBtn(function(){A.view='acc';A.renew=0;render();window.scrollTo(0,0)});
- var ts=tiersOn();if(ts.indexOf(A.svc)<0)A.svc=mine&&ts.indexOf(mine.service)>=0?mine.service:(ts.indexOf('vip')>=0?'vip':ts[0]||'vip');
- var T=TIER[A.svc],ks=kindsOf(A.svc);if(ks.indexOf(A.cat)<0)A.cat=ks[0]||'';
- h+=nameCard();
- // a first-purchase discount (an invited friend, a finished trial): counted on the payment page in the chat
- if(A.offer>0&&!mine)h+='<div class="offer glow" role="note" style="--tc:#00E676"><span class="ob"><bdi>'+fa(A.offer)+'%</bdi></span><div><b>تخفیف خرید اول شما</b><small>هنگام پرداخت در چت، به‌صورت خودکار اعمال می‌شود.</small></div></div>';
- if(A.trial&&!mine)h+='<div class="card trial2"><div><b>🎁 تست رایگان</b><p class="lead">پیش از خرید، سرویس را امتحان کنید؛ یک بار برای هر حساب.</p></div><button class="b blue" id="tri">دریافت تست</button></div>';
- if(mine)h+='<p class="lead">تمدید حساب <b class="ltr">'+esc(mine.name)+'</b>: حجم و زمان به همین حساب اضافه می‌شود. <button class="b" id="nr">خرید حساب جدید</button></p>';
- h+='<div class="tier" role="tablist" aria-label="نوع سرویس">'+ts.map(function(k){var x=TIER[k];return '<button role="tab" aria-selected="'+(A.svc==k)+'" data-svc="'+k+'" class="'+(A.svc==k?'on':'')+'" style="--tc:'+x.c+'">'+ico(x.ic)+'<span>'+x.seg+'</span></button>'}).join('')+'</div>';
- h+='<div class="shop" style="--tc:'+T.c+'"><div class="tdesc'+(A.anim=='t'?' sw':'')+'"><b>'+ico(T.ic)+T.name+'</b><p>'+T.d+'</p></div>';
- if(ks.length)h+='<nav class="kinds" role="tablist">'+ks.map(function(k){return '<button role="tab" aria-selected="'+(A.cat==k)+'" data-cat="'+esc(k)+'" class="'+(A.cat==k?'on':'')+'">'+esc(KN(k))+'</button>'}).join('')+'</nav>';
- h+='<div class="sbody'+(A.anim?' sw':'')+'">';
- if(A.cat=='*custom*')h+=builder(mine);
- else{var list=sh.plans.filter(function(p){return (p.service||'vip')==A.svc&&kindOf(p)==A.cat});
-  list.sort(function(a,b){return a.days-b.days||a.conns-b.conns||a.toman-b.toman});
-  if(list.length)h+='<div class="plist">'+list.map(planCard).join('')+'</div>';
-  if(!list.length)h+='<div class="empty"><b>در حال حاضر پلنی برای فروش نیست</b><p class="muted">لطفاً کمی بعد دوباره سر بزنید یا با پشتیبانی در تماس باشید.</p></div>'}
- h+='</div></div>';A.anim='';
- document.getElementById('app').innerHTML=h;wireBuy()}
-
-// the custom plan: volume, days and users on sliders; the price and the buy button stay in a bar at the bottom
-function builder(mine){var c=A.shop.custom,gmin=c.gb[0],gmax=c.gb[1],dmin=c.days[0],dmax=c.days[1],dst=c.days[2]||15;
- var cb=A.cb||(A.cb={g:Math.min(gmax,Math.max(gmin,50)),d:Math.min(dmax,Math.max(dmin,30)),u:1});
- // renewing: never fewer users than the account has (a renewal raises it, never lowers it)
- var from=mine?Math.max(1,Math.min(c.users,mine.connections||1)):1;if(cb.u<from)cb.u=from;if(cb.u>c.users)cb.u=c.users;
- var sl=function(id,lbl,min,max,step,v,out,a,b){return '<div class="sl"><div class="slh"><span>'+lbl+'</span><b id="'+out+'">'+v+'</b></div><input type="range" id="'+id+'" min="'+min+'" max="'+max+'" step="'+step+'" value="'+(id=='gr'?cb.g:id=='dr'?cb.d:cb.u)+'" aria-label="'+lbl+'"><div class="sle"><span>'+a+'</span><span>'+b+'</span></div></div>'};
- return '<div class="card cb2"><div class="cbh">'+ico('calc')+'<div><b>ساخت پلن دلخواه '+L(TIER[A.svc].short)+'</b><small>حجم، مدت و تعداد کاربر را خودتان انتخاب کنید</small></div></div>'+
-  sl('gr','حجم',gmin,gmax,5,fd(cb.g)+' گیگ','cg',fd(gmin)+' گیگ',fd(gmax)+' گیگ')+
-  sl('dr','مدت',dmin,dmax,dst,dur3(cb.d),'cd',dur3(dmin),dur3(dmax))+
-  (c.users>from?sl('ur','تعداد کاربر',from,c.users,1,fd(cb.u)+' کاربر','cu',fd(from)+' کاربر',fd(c.users)+' کاربر'):'')+
-  '</div><div class="cbar" role="region" aria-label="قیمت پلن دلخواه"><div class="cbi"><small id="cbs">'+cbSum(cb)+'</small><strong id="tp">'+tmn(cprice(c,A.svc,cb.g,cb.d,cb.u,true))+' <small>تومان</small></strong></div><button class="cgo2" id="cbuy">خرید اشتراک</button></div>'}
-// «|» between the parts: a «·» beside a Persian digit reads as a Persian zero
-function cbSum(cb){return fd(cb.g)+' گیگ · '+dur3(cb.d)+' · '+fd(cb.u)+' کاربر'}
-
-// a plan as a card, every card the same four parts: the volume with the service and its ribbon, the specs in three
-// columns, one key feature, and the price beside the buy button at the bottom
-// 3.73: the curated plans (four a service): the volume big, days and users, the price beside a compact buy
-// button; the featured ones (🔥 پرفروش, ⭐ ویژه) get a slow shimmer on their border
-function planCard(p){var T=TIER[p.service||'vip']||TIER.vip,bd=String(p.badge||''),hot=/پرفروش|پیشنهاد|🔥/.test(bd)&&!/⭐/.test(bd),star=/⭐|ویژه/.test(bd)&&!hot,
-  rib=hot?'🔥 پرفروش':star?'⭐ ویژه':bd.replace(/^[^\p{L}\p{N}]+/u,''),old=+p.old_toman||0,off=old>p.toman?Math.round((1-p.toman/old)*100):0;
- var vol=p.gb>0?fd(Math.round(p.gb*10)/10)+' گیگ':'نامحدود';
- return '<div class="pc3'+(rib?' feat glow':'')+(star?' star':'')+'" style="--tc:'+T.c+'">'+(rib?'<span class="rib3">'+esc(rib)+'</span>':'')+
-  '<div class="p3h"><b>'+vol+'</b><span class="p3s">'+L(T.b)+'</span></div>'+
-  '<div class="spec"><div><small>حجم</small><b>'+vol+'</b></div><div><small>مدت</small><b>'+dur3(p.days)+'</b></div><div><small>کاربر</small><b>'+fd(p.conns||1)+' کاربر</b></div></div>'+
-  '<div class="p3f"><i>✓</i>'+T.k+(off?' · <span class="p3o"><bdi>'+fa(off)+'%</bdi> تخفیف</span>':'')+'</div>'+
-  '<div class="p3b"><div class="p3p">'+(off?'<s>'+tmn(old)+'</s>':'')+'<strong>'+tmn(p.toman)+'</strong><small>تومان</small></div><button class="buy3 cta" data-pid="'+p.id+'">خرید اشتراک</button></div></div>'}
-// display digits (3.73): Persian, with the Persian decimal sign; inputs and admin pages keep `fa`
-function fd(n){return String(n).replace(/[0-9]/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[d]}).replace(/\.(?=[۰-۹])/g,'٫')}
-function tmn(n){return fd(enT(n))}
-function dur3(d){return !d?'بی‌پایان':fd(d)+' روزه'}
-
-function wireBuy(){var $=function(s){return document.querySelector(s)},all=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))},c=A.shop.custom,cb=A.cb;
- var nr=$('#nr');if(nr)nr.onclick=function(){A.renew=0;drawBuy()};
- all('[data-svc]').forEach(function(b){b.onclick=function(){if(A.svc==b.dataset.svc)return;var keep=A.cat=='*custom*';A.svc=b.dataset.svc;A.cat=keep?'*custom*':'';A.anim='t';buzz2();drawBuy()}});
- all('[data-cat]').forEach(function(b){b.onclick=function(){if(A.cat==b.dataset.cat)return;A.cat=b.dataset.cat;A.anim='k';buzz2();drawBuy()}});
- function upd(){if(!cb)return;var t=function(i,v){var e=$(i);if(e)e.innerHTML=v};
-  t('#cg',fd(cb.g)+' گیگ');t('#cd',dur3(cb.d));t('#cu',fd(cb.u)+' کاربر');t('#cbs',cbSum(cb));
-  t('#tp',tmn(cprice(c,A.svc,cb.g,cb.d,cb.u,true))+' <small>تومان</small>');
-  [['#gr',c.gb[0],c.gb[1],cb.g],['#dr',c.days[0],c.days[1],cb.d],['#ur',+(($('#ur')||{}).min||1),c.users,cb.u]].forEach(function(x){var e=$(x[0]);if(e)e.style.setProperty('--f',((x[3]-x[1])/Math.max(1,x[2]-x[1])*100)+'%')})}
- if($('#gr')){$('#gr').oninput=function(){cb.g=+this.value;upd();buzz2()};$('#dr').oninput=function(){cb.d=+this.value;upd();buzz2()};var ur=$('#ur');if(ur)ur.oninput=function(){cb.u=+this.value;upd();buzz2()};upd()}
-
- function closeSoon(t){buzz('success');toast(t);setTimeout(function(){var w=tg();if(w&&w.close)w.close()},1400)}
- function go(q,b){b.disabled=true;if(A.renew)q.renew=A.renew;act('/tg/api/buy',nameQ(q)).then(function(){closeSoon('صفحه‌ی پرداخت توی چت ربات اومد')}).catch(function(e){buzz('error');b.disabled=false;toast(why(e,e.why));var n=document.getElementById('cn');if(n&&/name/.test(e.message))n.focus()})}
- var tri=$('#tri');if(tri)tri.onclick=function(){tri.disabled=true;act('/tg/api/trial',nameQ()).then(function(){closeSoon('تست رایگان توی چت ربات اومد')}).catch(function(e){buzz('error');tri.disabled=false;toast(why(e,e.why))})};
- var cbuy=$('#cbuy');if(cbuy)cbuy.onclick=function(){go({svc:A.svc,gb:+cb.g,days:+cb.d,users:+cb.u},cbuy)};
- all('[data-pid]').forEach(function(b){b.onclick=function(){go({pid:+b.dataset.pid},b)}})}
-function buzz2(){var w=tg();try{w&&w.HapticFeedback&&w.HapticFeedback.selectionChanged()}catch(e){}}
-
-var CN={TR:'ترکیه',DE:'آلمان',NL:'هلند',SE:'سوئد',GB:'انگلیس',FI:'فنلاند',FR:'فرانسه',US:'آمریکا',CA:'کانادا',AE:'امارات',IR:'ایران',AM:'ارمنستان',RU:'روسیه',PL:'لهستان',AT:'اتریش',CH:'سوئیس',IT:'ایتالیا',ES:'اسپانیا',RO:'رومانی',BG:'بلغارستان',LV:'لتونی',LT:'لیتوانی',EE:'استونی',NO:'نروژ',DK:'دانمارک',CZ:'چک',HU:'مجارستان',GR:'یونان',CY:'قبرس',GE:'گرجستان',AZ:'آذربایجان',KZ:'قزاقستان',JP:'ژاپن',SG:'سنگاپور',HK:'هنگ‌کنگ',IN:'هند'};
-var PRN={wireguard:'WireGuard',amneziawg:'AmneziaWG',hysteria2:'Hysteria2',kankimix:'KANKI MIX',xray:'Xray',vless:'Xray'};
-function copyText(t,ok,fallback){var done=function(){buzz('success');toast('✓ '+(ok||'کپی شد'))};
- // without the async clipboard (an older WebView): a hidden text area and the copy command, then the prompt
- var old=function(){var x=document.createElement('textarea'),good=false;x.value=t;x.setAttribute('readonly','');x.style.cssText='position:fixed;top:-100px;opacity:0';document.body.appendChild(x);x.select();
-  try{good=document.execCommand('copy')}catch(e){good=false}document.body.removeChild(x);if(good)done();else if(fallback)fallback();else prompt(ok,t)};
- if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,old);else old()}
-
-function draw(){var u=A.list[A.cur];if(!u)return;var v2=u.service=='v2ray';
- var h='';
- if(A.list.length>1&&A.tab!='sub')h+='<div class="accs">'+A.list.map(function(x,i){return '<button class="'+(i==A.cur?'on':'')+'" data-acc="'+i+'"><span class="ltr">'+esc(x.name)+'</span></button>'}).join('')+'</div>';
- h+=tabs();
- if(A.tab=='srv')h+=srvTab(u,v2);else if(A.tab=='app')h+=appTab(u,v2);else h+=subTab();
- document.getElementById('app').innerHTML=h;wireTabs();wire(u)}
-
-// the countries of an account, each once: (code, its WireGuard / AmneziaWG files, a route through Iran too)
-// a country's name; a server whose country is not known yet goes by its own name
-function cname(c){return CN[c.cc]||(c.cc=='?'?c.name:c.cc)}
-function countries(u){var by={},ord=[];u.servers.forEach(function(s){var k=(s.cc||'').toUpperCase()||'?';
-  if(!by[k]){by[k]={cc:k,wg:false,awg:false,iran:false,direct:false,name:s.name};ord.push(k)}var c=by[k];
-  if(s.iran)c.iran=true;else c.direct=true;if(s.protocols.indexOf('wireguard')>=0)c.wg=true;if(s.protocols.indexOf('amneziawg')>=0)c.awg=true});
- return ord.map(function(k){return by[k]})}
-
-// tab 1 (3.73): the post-purchase dashboard. One calm card per service: its category badge, a status pill, two
-// animated meters (volume and days left), the end date and users; every credential a compact row with a one-tap
-// copy (never a wall of links), and two folding sections: a quick connection guide and the apps to download
-var CAT={v2ray:['🛡️','V2Ray','#00D2FF'],game:['⚡','WireGuard / Amnezia','#00E676'],vip:['👑','VIP','#FFB300']};
-function gbf(x){x=+x||0;return fd(x>=100?Math.round(x):Math.round(x*100)/100)}
-function meter(t,big,sub,p){return '<div class="mt"><small>'+t+'</small><strong>'+big+'</strong>'+(sub?'<em>'+sub+'</em>':'<em>&nbsp;</em>')+
- '<div class="pbar'+(p<20?' low':'')+'"><span style="--p:'+(Math.max(0,Math.min(100,p))/100).toFixed(3)+'"></span></div></div>'}
-function fold(key,t,body){var open=!!(A.fold&&A.fold[key]);return '<details class="fold" data-fold="'+esc(key)+'"'+(open?' open':'')+'><summary><span>'+t+'</span><i class="chev" aria-hidden="true">⌄</i></summary><div class="fb">'+body+'</div></details>'}
-function quickGuide(u,v2){var s=v2?['یکی از برنامه‌های '+L('V2Ray')+' را نصب کنید ('+L('v2rayNG')+'، '+L('V2Box')+' یا '+L('v2rayN')+').','«لینک اشتراک '+L('V2Ray')+'» را با دکمه‌ی کپی بردارید.','در برنامه، لینک را از کلیپ‌بورد وارد کنید و '+L('Update')+' را بزنید.','یک سرور را انتخاب کنید و متصل شوید.']
-  :['اپلیکیشن '+esc(A.brand)+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«کد فعال‌سازی» را با دکمه‌ی کپی بردارید و در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور خودکار انتخاب می‌شود.'];
- if(u.service=='vip')s.push('برای کلاینت‌های '+L('V2Ray')+' هم می‌توانید از لینک اشتراک استفاده کنید.');
- return '<ol class="steps">'+s.map(function(x){return '<li><span>'+x+'</span></li>'}).join('')+'</ol><div class="acts one"><button class="b" data-t="app">📖 راهنمای کامل دستگاه‌ها</button></div>'}
-function appsBox(u,v2){var p=A.plat,PC={a:'var(--sa)',i:'var(--si)',w:'var(--sw)'},rows=[];
- var link=function(name,href,ic){return '<a class="dl" href="'+esc(href)+'" data-ext="1" target="_blank" rel="noopener"><span class="ci">'+ic+'</span><b>'+name+'</b><i>⬇️</i></a>'};
- if(!v2){if(p=='a'&&A.androidApp)rows.push('<button class="dl" data-send="'+u.id+'" data-what="app:a"><span class="ci">📱</span><b>اپلیکیشن '+esc(A.brand)+'</b><i>💬</i></button>');
-  else if(p=='a'&&A.appLink)rows.push(link('اپلیکیشن '+esc(A.brand),A.appLink,'📱'));
-  else if(p=='w'&&A.winLink)rows.push(link('اپلیکیشن '+esc(A.brand)+' · '+L('Windows'),A.winLink,'📱'))}
- if(u.links||v2)rows.push(link(L({a:'v2rayNG',i:'V2Box',w:'v2rayN'}[p]),LINKS.v[p],'🚀'));
- if(u.amz)rows.push(link(L('AmneziaVPN'),LINKS.z[p],'🛡️'));
- if(!v2&&u.wg)rows.push(link(L('WireGuard'),LINKS.g[p],'🔐'));
- return '<div class="pp" role="tablist">'+['a','i','w'].map(function(k){return '<button role="tab" aria-selected="'+(p==k)+'" class="'+(p==k?'on':'')+'" data-pp="'+k+'" style="--pc:'+PC[k]+'">'+{a:'Android',i:'iOS',w:'Windows'}[k]+'</button>'}).join('')+'</div>'+
-  (rows.length?'<div class="dls">'+rows.join('')+'</div>':'<p class="lead" style="margin:8px 2px 0">برای این دستگاه برنامه‌ای پیشنهاد نشده است.</p>')}
-function svcCard(u,i){var v2=u.service=='v2ray',st=ST[u.status]||ST.Active,c=CAT[u.service]||CAT.vip,lim=u.limit_gb>0,left=lim?Math.max(0,u.limit_gb-u.used_gb):0;
- var vp=lim?left/u.limit_gb*100:100,dl=u.days_left,tp=dl<0?100:dl/Math.max(30,dl)*100;
- var exp=u.expires_ts>0?new Date(u.expires_ts*1000).toLocaleDateString('fa-IR',{year:'numeric',month:'long',day:'numeric'}):'نامحدود';
- var row=function(ic,title,btns){return '<div class="cred"><span class="ci">'+ic+'</span><b>'+title+'</b><div class="cb">'+btns+'</div></div>'};
- var cp=function(v,ok){return '<button class="chip main" data-copy="'+esc(v)+'" data-ok="'+esc(ok)+'">📋 کپی</button>'};
- var creds=(v2?'':row('📱','کد فعال‌سازی اپلیکیشن '+esc(A.brand),cp(u.code,'کد فعال‌سازی کپی شد')))+
-  ((u.links||v2)?row('🔗','لینک اشتراک '+L('V2Ray'),cp(u.v2link,'لینک اشتراک کپی شد')+'<button class="chip" data-send="'+u.id+'" data-what="cfg:v" aria-label="ارسال در چت">💬</button>'):'')+
-  ((!v2&&(u.wg||u.awg))?row('⚡','فایل / کانفیگ '+L('WireGuard')+' و '+L('Amnezia'),(u.amz&&canDownload()?'<button class="chip" data-dl="'+u.id+'">⬇️ دانلود</button>':'')+'<button class="chip" data-send="'+u.id+'" data-what="'+(u.wg?'cfg:w':'cfg:a')+'">💬 در چت</button>'):'');
- var h='<article class="svc'+(i==A.cur?' cur':'')+'" style="--cc:'+c[2]+'">'+
-  '<div class="svc-hd" data-acc="'+i+'"><span class="cat">'+c[0]+' '+L(c[1])+'</span><span class="pill" style="--pc:'+st[1]+'"><i></i>'+st[0]+'</span></div>'+
-  '<b class="ltr svc-nm">'+esc(u.name)+'</b>'+
-  '<div class="meters">'+meter('حجم باقی‌مانده',lim?gbf(left)+' <em>گیگ</em>':'نامحدود',lim?'از '+gbf(u.limit_gb)+' گیگ':'',vp)+
-   meter('زمان باقی‌مانده',dl<0?'نامحدود':fd(dl)+' <em>روز</em>','',tp)+'</div>'+
-  '<div class="facts"><span>📅 انقضا: <b>'+exp+'</b></span><span>👥 کاربر: <b>'+fd(u.connections||1)+'</b></span></div>'+
-  (creds?'<div class="creds">'+creds+'</div>':'')+
-  fold(u.id+':g','⚡ راهنمای اتصال سریع',quickGuide(u,v2))+
-  fold(u.id+':d','📲 دانلود اپلیکیشن‌ها',appsBox(u,v2));
- if(sales())h+='<div class="acts'+(u.upgrade?'':' one')+'"><button class="b go cta" data-renew="'+u.id+'">🔄 تمدید یا افزایش حجم</button>'+(u.upgrade?'<button class="b" data-upg="'+u.id+'">⬆️ ارتقا به '+L('VIP')+' · '+tmn(u.upgrade)+' ت</button>':'')+'</div>';
- return h+'</article>'}
-function subTab(){return A.list.map(svcCard).join('')+ordersHtml()}
-
-// tab 2: one tile per country; a tapped country shows what can be taken for it
-function srvTab(u,v2){var cs=countries(u);if(!cs.length)return '<div class="empty"><b>هنوز سروری برای این حساب نیست</b><p class="muted">چند دقیقه بعد دوباره باز کنید.</p></div>';
- if(!cs.some(function(c){return c.cc==A.ctry}))A.ctry=cs[0].cc;var c=cs.filter(function(x){return x.cc==A.ctry})[0];
- var h='<p class="lead">کشور رو انتخاب کنید؛ کانفیگ‌هاش همین‌جا میان و ربات توی چت می‌فرسته.</p><div class="cgrid">'+cs.map(function(x){
-  return '<button class="ctile'+(x.cc==A.ctry?' on':'')+'" data-cc="'+esc(x.cc)+'" aria-pressed="'+(x.cc==A.ctry)+'"><span class="f">'+(flag(x.cc)||'🌐')+'</span><b>'+esc(cname(x))+'</b><small>'+(x.direct&&x.iran?'مستقیم و تانل':x.iran?'از راه ایران':'مستقیم')+'</small></button>'}).join('')+'</div>';
- var o=function(ic,col,name,line,btn,attr){return '<div class="opt"><span class="ic" style="background:'+col+'">'+ic+'</span><div class="nm"><b>'+name+'</b><small>'+line+'</small></div><button class="b" '+attr+'>'+btn+'</button></div>'};
- h+='<div class="cpanel"><h3>'+(flag(c.cc)||'🌐')+' '+esc(cname(c))+'</h3>';
- if(u.links||v2)h+=o('V','var(--v)','V2Ray','یک لینک اشتراک برای همه‌ی کشورها (Xray و Hysteria2)، برای v2rayNG و V2Box','بفرست','data-cfg="v"');
- if(A.hasAmz(u))h+=o('Z','var(--z)','AmneziaVPN','یک فایل بکاپ با همه‌ی کشورها (WireGuard، AmneziaWG و VLESS)','بفرست','data-amz="1"');
- if(!v2&&c.wg)h+=o('W','var(--g)','WireGuard','فایل کانفیگ سرورهای '+esc(cname(c))+'، برای برنامه‌ی WireGuard','بفرست','data-cfg="w:'+esc(c.cc)+'"');
- if(!v2&&c.awg)h+=o('A','var(--z)','AmneziaWG','فایل کانفیگ سرورهای '+esc(cname(c))+'، برای AmneziaVPN یا AmneziaWG','بفرست','data-cfg="a:'+esc(c.cc)+'"');
- return h+'</div>'}
-
-// tab 3: which app on which system: one folding card per app, the recommended one open
-var LINKS={
- z:{a:'https://play.google.com/store/apps/details?id=org.amnezia.vpn',i:'https://apps.apple.com/app/amneziavpn/id1600529900',w:'https://github.com/amnezia-vpn/amnezia-client/releases/latest'},
- v:{a:'https://github.com/2dust/v2rayNG/releases/latest',i:'https://apps.apple.com/app/v2box-v2ray-client/id6446814690',w:'https://github.com/2dust/v2rayN/releases/latest'},
- g:{a:'https://play.google.com/store/apps/details?id=com.wireguard.android',i:'https://apps.apple.com/app/wireguard/id1441195209',w:'https://www.wireguard.com/install/'}};
-function appTab(u,v2){var L=function(x){return '<bdi class="ltr">'+x+'</bdi>'},p=A.plat,PC={a:'var(--sa)',i:'var(--si)',w:'var(--sw)'};
- var h='<div class="plats" role="tablist">'+['a','i','w'].map(function(k){return '<button role="tab" aria-selected="'+(p==k)+'" class="'+(p==k?'on':'')+'" data-p="'+k+'" style="--pc:'+PC[k]+'"><i></i>'+PN[k]+'</button>'}).join('')+'</div>';
- var cards=[],dl=function(app,label){return '<a class="b" href="'+LINKS[app][p]+'" data-ext="1" target="_blank" rel="noopener">'+label+'</a>'};
- var card=function(key,col,ic,name,line,body){return {k:key,html:function(open,rec){return '<details class="app" data-k="'+key+'"'+(open?' open':'')+' style="--ac:'+col+'"><summary><span class="ic">'+ic+'</span><span class="nm"><b>'+name+'</b><small>'+line+'</small></span>'+(rec?'<span class="rec">پیشنهادی</span>':'')+'<span class="chev" aria-hidden="true"></span></summary><div class="body">'+body+'</div></details>'}}};
- // the brand's own app: Android (files in the bot) and Windows (its link); never on an iPhone
- var kdl=p=='a'?(A.androidApp?'<button class="b main" id="app_dl">فایل نصب توی چت</button>':(A.appLink?'<a class="b main" href="'+esc(A.appLink)+'" data-ext="1" target="_blank" rel="noopener">دانلود برنامه</a>':'')):(p=='w'&&A.winLink?'<a class="b main" href="'+esc(A.winLink)+'" data-ext="1" target="_blank" rel="noopener">دانلود برای ویندوز</a>':'');
- if(!v2&&kdl)cards.push(card('k','var(--k)','K','اپلیکیشن '+esc(A.brand),'همه‌ی سرورها با یک کد فعال‌سازی؛ بهترین سرور خودکار انتخاب می‌شود',
-  '<ol class="steps"><li><span>برنامه را نصب کنید.</span></li><li><span>کد فعال‌سازی را کپی کنید و در برنامه وارد کنید.</span></li><li><span>دکمه‌ی اتصال را بزنید.</span></li></ol>'+
-  '<div class="acts">'+kdl+'<button class="b" id="cc">📋 کپی کد فعال‌سازی</button></div>'));
- if(A.hasAmz(u))cards.push(card('z','var(--z)','A','AmneziaVPN','همه‌ی کشورها با یک فایل بکاپ؛ WireGuard، AmneziaWG و VLESS',
-  '<ol class="steps"><li><span>AmneziaVPN رو نصب کنید.</span></li><li><span>فایل بکاپ رو بگیرید'+(p=='i'?' و ذخیره کنید (اشتراک‌گذاری ← '+L('Save to Files')+')':'')+'.</span></li><li><span>توی برنامه: تنظیمات ← پشتیبان‌گیری ← بازیابی ('+L('Restore from backup')+') و همین فایل.</span></li><li><span>یک کشور رو انتخاب کنید و وصل بشید.</span></li></ol>'+
-  '<p class="lead" style="margin:8px 0 0">بازیابی، سرورهای قبلی خود برنامه رو پاک می‌کنه.</p>'+
-  '<div class="acts">'+dl('z','دانلود AmneziaVPN')+(canDownload()?'<button class="b main" id="amz_dl">دانلود فایل بکاپ</button>':'<button class="b main" id="amz_chat">فایل بکاپ توی چت</button>')+'</div>'+
-  (canDownload()?'<div class="acts one"><button class="b" id="amz_chat">یا بفرست توی چت</button></div>':'')));
- var V={a:['v2rayNG','➕ ← '+L('Import config from Clipboard')+'؛ خودش می‌فهمه لینک اشتراکه و اضافه‌ش می‌کنه.','منوی ⋮ ← '+L('Update subscription')+'، بعد یه کانفیگ و دکمه‌ی ▶.'],
-  i:['V2Box','تب '+L('Configs')+' ← ➕ ← '+L('Import v2ray uri from clipboard')+'؛ اشتراک خودش اضافه و به‌روز می‌شه.','یه کانفیگ رو انتخاب کنید و '+L('Connect')+'.'],
-  w:['v2rayN',L('Subscription group')+' ← '+L('Subscription group settings')+' ← '+L('Add')+'، لینک رو در '+L('Url')+' بذارید.',L('Update subscription')+'، یه سرور، و '+L('Set system proxy')+'.']}[p];
- if(u.links||v2)cards.push(card('v','var(--v)','V',V[0],'یک لینک اشتراک برای همه‌ی کانفیگ‌های Xray و Hysteria2',
-  '<ol class="steps"><li><span>'+L(V[0])+' رو نصب کنید.</span></li><li><span>لینک اشتراک رو کپی کنید.</span></li><li><span>'+V[1]+'</span></li><li><span>'+V[2]+'</span></li></ol>'+
-  '<div class="acts">'+dl('v','دانلود '+V[0])+'<button class="b main" data-cpv="1">کپی لینک اشتراک</button></div>'));
- if(!v2&&(u.wg||u.awg))cards.push(card('g','var(--g)','W','WireGuard','فایل کانفیگ جدا برای هر سرور (دستی)',
-  '<ol class="steps"><li><span>برنامه‌ی WireGuard رو نصب کنید.</span></li><li><span>فایل‌های کانفیگ رو توی چت بگیرید.</span></li><li><span>توی برنامه ➕ ← '+L('Import from file')+' و یکی از فایل‌ها.</span></li></ol>'+
-  '<p class="lead" style="margin:8px 0 0">کانفیگ‌های AmneziaWG با برنامه‌ی WireGuard معمولی وصل نمی‌شن؛ برای اون‌ها AmneziaVPN.</p>'+
-  '<div class="acts">'+dl('g','دانلود WireGuard')+(u.wg?'<button class="b main" data-cfg="w">کانفیگ‌ها توی چت</button>':'<button class="b main" data-cfg="a">کانفیگ‌ها توی چت</button>')+'</div>'));
- // in the order most customers use: a V2Ray app, AmneziaVPN, the Kanki app, WireGuard
- var ORD='vzkg';cards.sort(function(a,b){return ORD.indexOf(a.k)-ORD.indexOf(b.k)});
- if(!cards.length)return h+'<div class="empty"><b>برای این دستگاه راهی فعال نیست</b><p class="muted">به پشتیبانی پیام بدید'+(A.support?': '+L(esc(A.support)):'')+'.</p></div>';
- if(A.open[p]===undefined)A.open[p]=cards[0].k;
- return h+cards.map(function(c,i){return c.html(A.open[p]==c.k,i==0)}).join('')}
-
-A.hasAmz=function(u){return !!u.amz};
-function canDownload(){var w=tg();return !!(w&&w.downloadFile&&w.isVersionAtLeast&&w.isVersionAtLeast('8.0'))}
-
-function wire(u){var $=function(s){return document.querySelector(s)},all=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
- var sub=u.v2link,byId=function(id){return A.list.filter(function(x){return x.id==+id})[0]};
- all('[data-acc]').forEach(function(b){b.onclick=function(){A.cur=+b.dataset.acc;draw()}});
- function renew(id){A.renew=+id;A.svc='';A.view='buy';drawBuy();window.scrollTo(0,0)}
- function upgrade(id,b){b.disabled=true;act('/tg/api/upgrade',{uid:+id}).then(function(){buzz('success');toast('صفحه‌ی پرداخت ارتقا در چت ربات ارسال شد');setTimeout(function(){var w=tg();if(w&&w.close)w.close()},1400)}).catch(function(e){buzz('error');b.disabled=false;toast(e.message=='not delivered'?NOSEND:'انجام نشد؛ لطفاً دوباره امتحان کنید')})}
- all('[data-renew]').forEach(function(b){b.onclick=function(){renew(b.dataset.renew)}});
- all('[data-upg]').forEach(function(b){b.onclick=function(){upgrade(b.dataset.upg,b)}});
- all('[data-p]').forEach(function(b){b.onclick=function(){A.plat=b.dataset.p;draw()}});
- all('[data-pp]').forEach(function(b){b.onclick=function(){A.plat=b.dataset.pp;draw()}});
- all('[data-cc]').forEach(function(b){b.onclick=function(){A.ctry=b.dataset.cc;draw()}});
- all('details.app').forEach(function(d,i){d.addEventListener('toggle',function(){if(d.open){A.open[A.plat]=d.dataset.k;all('details.app').forEach(function(x){if(x!=d)x.open=false})}})});
- all('details.fold').forEach(function(d){d.addEventListener('toggle',function(){A.fold=A.fold||{};A.fold[d.dataset.fold]=d.open})});
- // links to stores open outside Telegram's page
- all('[data-ext]').forEach(function(a){a.onclick=function(e){var w=tg();if(w&&w.openLink){e.preventDefault();w.openLink(a.href)}}});
- all('[data-copy]').forEach(function(b){b.onclick=function(){copyText(b.dataset.copy,b.dataset.ok||'کپی شد')}});
- all('[data-cpv]').forEach(function(b){b.onclick=function(){copyText(sub,'لینک اشتراک کپی شد')}});
- all('#cc').forEach(function(b){b.onclick=function(){copyText(u.code,'کد فعال‌سازی کپی شد')}});
- function send(id,what,b){b.disabled=true;act('/tg/api/send',{uid:+id,what:what}).then(function(){buzz('success');toast('✓ در چت ربات ارسال شد')}).catch(function(e){buzz('error');toast(e.message=='not delivered'?NOSEND:/config/.test(e.message)?'برای این حساب فعال نیست':'انجام نشد؛ لطفاً دوباره امتحان کنید')}).then(function(){b.disabled=false})}
- all('[data-send]').forEach(function(b){b.onclick=function(){send(b.dataset.send,b.dataset.what,b)}});
- all('#amz_chat,[data-amz]').forEach(function(c){c.onclick=function(){send(u.id,'amz:'+A.plat,c)}});
- function download(x){var w=tg();if(!x)return;
-  act('/tg/api/file',{uid:x.id,p:A.plat}).then(function(t){w.downloadFile({url:t.url,file_name:x.name.replace(/[^A-Za-z0-9_-]/g,'')+'.backup'})}).catch(function(){buzz('error');toast('انجام نشد؛ لطفاً دوباره امتحان کنید')})}
- var d=$('#amz_dl');if(d)d.onclick=function(){download(u)};
- all('[data-dl]').forEach(function(b){b.onclick=function(){download(byId(b.dataset.dl))}});
- var ad=$('#app_dl');if(ad)ad.onclick=function(){send(u.id,'app:a',ad)};
- var v2c=$('#v2_chat');if(v2c)v2c.onclick=function(){send(u.id,'cfg:v',v2c)};
- all('[data-cfg]').forEach(function(b){b.onclick=function(){send(u.id,'cfg:'+b.dataset.cfg,b)}})}
+ if(A.view=='buy'&&sales())return drawBuy();
+ if(!A.list.length){if(A.tab=='ord'&&A.orders&&A.orders.length)return draw();if(sales()){A.view='buy';navSync();return drawBuy()}return noAccount()}
+ if(A.view=='buy')A.view='acc';draw()}
 
 // ---------------------------------------------------------------- the bot's buttons (admins only, 3.34)
 // Each customer button: its text, premium emoji and colour, with the main menu drawn as the chat shows it. The
@@ -977,7 +1302,7 @@ function post(path,body){return fetch(path,{method:'POST',headers:{'X-Tg-Init':i
 // a premium emoji's picture: fetched with the header (never the init data in a URL), shown as a blob
 var EMO={};function emoLoad(){Array.prototype.forEach.call(document.querySelectorAll('img[data-emo]'),function(im){var id=im.getAttribute('data-emo');
  if(EMO[id]){im.src=EMO[id];return}fetch('/tg/api/admin/emoji/'+encodeURIComponent(id),{headers:{'X-Tg-Init':initData()}}).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){EMO[id]=URL.createObjectURL(b);im.src=EMO[id]}).catch(function(){im.replaceWith(document.createTextNode('⭐'))})})}
-function backBtn(fn){var w=tg();if(!w||!w.BackButton)return;try{if(BB.back)w.BackButton.offClick(BB.back);BB.back=fn;if(fn){w.BackButton.onClick(fn);w.BackButton.show()}else w.BackButton.hide()}catch(e){}}
+function backBtn(fn){var w=tg();if(!w||!w.BackButton)return;try{if(BB.back)w.BackButton.offClick(BB.back);BB.back=fn;if(fn){w.BackButton.onClick(fn);w.BackButton.show()}else w.BackButton.hide()}catch(e){A.err='back: '+e}}
 function bGroup(x){return x.main?'main':/^(pay_|disc$)/.test(x.key)?'pay':/اشتراک/.test(x.place)?'sub':'other'}
 function bColour(x,st){st=st==null?x.style:st;return st==''?x.style_default||'':st=='none'?'':st}
 // with a premium emoji the plain one at the start goes, as in the bot
@@ -1139,7 +1464,7 @@ var _drawAdm=drawAdm;drawAdm=function(){if(AD.busy)return;var need=adNeed();if(n
    return g.length?'<h3 class="ad-gh">'+(SV[k]||SV.vip)[0]+' '+(k=='v2ray'?'V2Ray':k=='game'?'WireGuard / Amnezia':'VIP')+' <small>'+fa(g.length)+' پلن</small></h3>'+g.map(card).join(''):''}).join(''):'<div class="empty"><b>'+(ps.length?'پلنی در این دسته نیست':'هنوز پلنی نیست')+'</b></div>';
  }else if(AD.tab=='disc'){var ds=AD.d.disc||[];
   h+=adCard('کد تازه','<div class="ad-g2"><div><span class="lbl">کد</span><input class="in" id="dc_c" placeholder="OFF20"></div><div><span class="lbl">% تخفیف</span><input class="in" id="dc_p" inputmode="numeric" value="10"></div><div><span class="lbl">تعداد استفاده</span><input class="in" id="dc_u" inputmode="numeric" value="100"></div><div><span class="lbl">اعتبار (ساعت، 0 = همیشه)</span><input class="in" id="dc_h" inputmode="numeric" value="0"></div></div><div class="acts one"><button class="b main" id="dc_add">ساختن کد</button></div>');
-  h+=ds.length?'<div class="card">'+ds.map(function(d){return '<div class="row"><div class="nm"><b class="ltr">'+esc(d.code)+'</b><small>'+fa(d.percent)+'% · '+fa(d.uses)+' استفاده مانده'+(d.expires?' · تا '+new Date(d.expires*1000).toLocaleDateString('fa-IR'):'')+'</small></div><button class="b" data-dd="'+esc(d.code)+'">حذف</button></div>'}).join('')+'</div>':'<p class="lead">کدی نیست.</p>';
+  h+=ds.length?'<div class="card">'+ds.map(function(d){return '<div class="row"><div class="nm"><b class="ltr">'+esc(d.code)+'</b><small>'+fa(d.percent)+'% · '+fa(d.uses)+' استفاده مانده'+(d.expires?' · تا '+dateFa(d.expires):'')+'</small></div><button class="b" data-dd="'+esc(d.code)+'">حذف</button></div>'}).join('')+'</div>':'<p class="lead">کدی نیست.</p>';
  }else if(AD.tab=='chan'){var c=AD.d.chan||{};
   h+=adCard('📢 کانال هوشمند',adForm([['on','پست خودکار در کانال','sw'],['id','آیدی کانال (مثل @mychannel)','ltr'],['times','ساعت‌های پست (با ویرگول، مثل 10,18,22)','ltr'],['sign','امضای آخر پست','text'],['ai_on','نویسنده‌ی هوش مصنوعی','sw'],['ai_provider','سرویس هوش مصنوعی (gemini / groq / grok)','ltr'],['ai_model','مدل (خالی = پیش‌فرض)','ltr'],['ai_brief','لحن و موضوع پست‌ها','area']],c),c.ai_has_key?'کلید هوش مصنوعی گذاشته شده'+(c.ai_key_hint?' ('+c.ai_key_hint+')':'')+'.':'')+
    '<div class="card ad-card"><span class="lbl">کلید هوش مصنوعی تازه (خالی = همان قبلی)</span><input class="in" id="ch_key" autocomplete="off"></div>'+
@@ -1220,12 +1545,12 @@ function toEn(s){return String(s||'').replace(/[\u06F0-\u06F9]/g,function(d){ret
 function priceEdit(){var el=document.getElementById('app'),P=(A.shop&&A.shop.custom)||null;
  if(!P){api('/tg/api/shop').then(function(r){A.shop=r;priceEdit()}).catch(function(e){toast(e.message)});return}
  var f=function(k,l,v){return '<div><span class="lbl">'+l+'</span><input class="in" data-pr="'+k+'" inputmode="decimal" value="'+esc(v)+'"></div>'},sv=P.services;
- var h='<div class="bh"><h1>💰 قیمت‌گذاری</h1></div><p class="lead">قیمت = پایه + ضریب × حجم + (کاربر − 1) × هر کاربر + (روز ÷ 30 − 1) × هر ماه؛ به هزار گرد می‌شه. پلن‌های دلخواه همین به‌اضافه‌ی سود دلخواه.</p>';
+ var h='<div class="bh"><h1>💰 قیمت‌گذاری</h1></div><p class="lead">قیمت = زمان + ضریب × حجم + (کاربر − 1) × هر کاربر × ماه‌ها. زمان تا 30 روز: پایه × روز ÷ 30 (کمتر از 65٪ یک ماه نمی‌شود)، بیشتر از آن: پایه + (روز ÷ 30 − 1) × هر ماه؛ کاربر اضافه در ماه‌های بعد از اول 85٪. پلن دلخواه: به‌اضافه‌ی سود، دست‌کم 15٪ بالاتر از پلن فروشی هم‌اندازه یا کوچک‌تر، رو به بالا به پله‌ی گرد (پیش‌فرض 5,000).</p>';
  [['v2ray','🛡️ V2Ray'],['game','⚡ WireGuard / Amnezia'],['vip','👑 VIP']].forEach(function(x){var o=sv[x[0]];
   h+=adCard(x[1],'<div class="ad-g2">'+f(x[0]+'.base','پایه (تومان)',o.base)+f(x[0]+'.factor','ضریب حجم',o.factor)+f(x[0]+'.user','هر کاربر بیشتر',o.user)+f(x[0]+'.month','هر ماه بیشتر',o.month)+'</div>')});
  h+=adCard('حجم (پله‌ای)','<span class="lbl">تا چند گیگ : تومانِ هر گیگ (0 = بقیه)</span><input class="in" data-pr="tiers" value="'+esc(P.tiers.map(function(t){return t[0]+':'+t[1]}).join(', '))+'">','مثلاً 20:1500, 50:1000, 100:1200, 0:800');
  h+=adCard('خرید دلخواه','<div class="ad-g2">'+f('margin','% سود دلخواه',P.margin)+f('round','گرد کردن (تومان)',P.round)+f('gb0','کمترین گیگ',P.gb[0])+f('gb1','بیشترین گیگ',P.gb[1])+f('d0','کمترین روز',P.days[0])+f('d1','بیشترین روز',P.days[1])+f('d2','گام روز',P.days[2])+f('users','بیشترین کاربر',P.users)+'</div>');
- h+=adCard('پلن‌های منتخب','<p class="lead">۴ پلن منتخب برای هر سرویس (۱۲ پلن) دوباره ساخته می‌شود؛ پلنی که سفارشی به آن اشاره دارد فقط خاموش می‌شود و بقیه‌ی پلن‌های فعلی حذف می‌شوند. قیمت‌ها بعداً از فهرست پلن‌ها قابل ویرایش است.</p><div class="acts one"><button class="b" id="pr_gen">⚡ بازسازی پلن‌های منتخب</button></div>');
+ h+=adCard('پلن‌های منتخب','<p class="lead">4 پلن منتخب برای هر سرویس (12 پلن) دوباره ساخته می‌شود؛ پلنی که سفارشی به آن اشاره دارد فقط خاموش می‌شود و بقیه‌ی پلن‌های فعلی حذف می‌شوند. قیمت‌ها بعداً از فهرست پلن‌ها قابل ویرایش است.</p><div class="acts one"><button class="b" id="pr_gen">⚡ بازسازی پلن‌های منتخب</button></div>');
  h+='<div class="bsave"><button class="b" id="pr_back">برگشت</button><button class="b main" id="pr_save">ذخیره</button></div>';
  el.innerHTML=h;backBtn(function(){drawAdm()});window.scrollTo(0,0);
  var v=function(k){var e=el.querySelector('[data-pr="'+k+'"]');return e?+toEn(e.value):0};
@@ -1323,66 +1648,145 @@ function mTun(){var d=M.d,tl=(d.tunnels||[]).slice().sort(function(a,b){var o={d
 function mErr(){var er=M.d.errors||[];if(!er.length)return '<div class="empty"><b>خطایی در لاگ نیست</b></div>';
  return '<div class="card ad-card">'+er.map(function(x){return '<div class="merow"><small class="ltr">'+esc(String(x.ts||''))+' · '+esc(String(x.u||'').replace(/\.service$/,''))+'</small><code class="ltr">'+esc(x.m)+'</code></div>'}).join('')+'</div>'}
 
-// 3.73 — calm ambient sound, made on the device with the Web Audio API: no file and no address, so it works
-// offline and behind any firewall. Slow warm pad chords with a soft electric-piano bell, through a gentle low-pass
-// filter, at a low volume. It only starts after a tap (mobile autoplay rules), fades in and out, suspends when the
-// page is hidden, and the choice (🎵 / 🔇) is kept in localStorage.
-var SND={on:true,ctx:null,out:null,lp:null,timer:0,step:0,live:false};
-try{SND.on=localStorage.getItem('kk_snd')!=='0'}catch(e){}
-var SND_VOL=0.13,SND_BAR=8;
-// Cmaj9 · Am9 · Fmaj7 · G6, low and open
-var CHORDS=[[130.81,164.81,196,246.94,293.66],[110,130.81,164.81,196,246.94],[87.31,110,130.81,164.81,220],[98,123.47,146.83,164.81,246.94]];
-function sndCtx(){if(SND.ctx)return SND.ctx;var C=window.AudioContext||window.webkitAudioContext;if(!C)return null;
- try{var c=new C(),out=c.createGain(),lp=c.createBiquadFilter(),lfo=c.createOscillator(),lg=c.createGain();
-  out.gain.value=0.0001;lp.type='lowpass';lp.frequency.value=900;lp.Q.value=0.6;
-  // the filter breathes slowly (±220 Hz over ~20 s)
-  lfo.frequency.value=0.05;lg.gain.value=220;lfo.connect(lg);lg.connect(lp.frequency);lfo.start();
-  lp.connect(out);out.connect(c.destination);SND.ctx=c;SND.out=out;SND.lp=lp;return c}catch(e){return null}}
-function sndVoice(f,t,len,peak,type,detune){var c=SND.ctx,o=c.createOscillator(),g=c.createGain();o.type=type;o.frequency.value=f;o.detune.value=detune||0;
- g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(peak,t+2.6);g.gain.setValueAtTime(peak,t+len-3);g.gain.linearRampToValueAtTime(0.0001,t+len);
- o.connect(g);g.connect(SND.lp);o.start(t);o.stop(t+len+0.05);o.onended=function(){try{o.disconnect();g.disconnect()}catch(e){}}}
-function sndBell(f,t){var c=SND.ctx,o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=f;
- g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(0.05,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+3.2);
- o.connect(g);g.connect(SND.lp);o.start(t);o.stop(t+3.3);o.onended=function(){try{o.disconnect();g.disconnect()}catch(e){}}}
-function sndBar(){var c=SND.ctx;if(!c||!SND.live)return;var t=c.currentTime+0.05,ch=CHORDS[SND.step++%CHORDS.length],len=SND_BAR+2.5,pk=0.05/ch.length;
- ch.forEach(function(f){sndVoice(f,t,len,pk,'sine',0);sndVoice(f*2,t,len,pk*0.35,'triangle',4)});
- // the Rhodes-like bell: two notes of the chord, gently arpeggiated
- sndBell(ch[ch.length-1]*2,t+0.6);sndBell(ch[2]*2,t+2.4);
- SND.timer=setTimeout(sndBar,SND_BAR*1000)}
-function sndFade(to,secs){var c=SND.ctx;if(!c)return;var g=SND.out.gain,t=c.currentTime;g.cancelScheduledValues(t);g.setValueAtTime(Math.max(0.0001,g.value),t);g.linearRampToValueAtTime(to,t+secs)}
-function sndStart(){var c=sndCtx();if(!c)return;var go=function(){if(SND.live)return sndFade(SND_VOL,2.5);SND.live=true;sndFade(SND_VOL,2.5);sndBar()};
- if(c.state==='suspended')c.resume().then(go,function(){SND.live=false;sndPill()});else go();sndPill()}
-function sndStop(){var c=SND.ctx;clearTimeout(SND.timer);SND.timer=0;if(!c||!SND.live){sndPill();return}SND.live=false;sndFade(0.0001,1.2);
- setTimeout(function(){if(!SND.live&&c.state==='running')c.suspend().catch(function(e){SND.err=String(e)})},1400);sndPill()}
-function sndPill(){var b=document.getElementById('snd');if(!b)return;b.textContent=SND.on?'🎵':'🔇';b.setAttribute('aria-pressed',String(SND.on));b.classList.toggle('on',SND.on&&SND.live)}
+// 3.74 — music: a warm, clearly audible lo-fi electric-piano loop made on the device with the Web Audio API (no
+// file, no address: it plays behind any firewall). 74 BPM, 8 bars (about 26 s), no gap: Fmaj7 · Em7 · Dm9 · Cmaj7
+// with a G13sus4 turnaround; FM Rhodes chords, a plucked bell melody with a human touch, a soft sub-bass on the roots,
+// brushes and an ambient bed; low-pass 1800 Hz, chorus and echo, a compressor, master 0.38, 0.8 s fade-in.
+// It plays only while the page is open and in front: every hide, blur, close or Telegram deactivation stops it
+// within 60 ms (timers cleared, gain to 0, context suspended or closed).
+var SND={on:true,ctx:null,out:null,bus:null,timer:0,step:0,next:0,live:false,want:false,armed:false,err:''};
+try{SND.on=localStorage.getItem('kk_snd')!=='0'}catch(e){SND.err='storage: '+e}
+var SND_VOL=0.38,SPB=60/74,S16=SPB/4,LOOP=128;
+function mf(m){return 440*Math.pow(2,(m-69)/12)}
+// the chords (MIDI), bar by bar; the bass roots under them
+var CH={F:[53,57,60,64],E:[52,55,59,62],D:[50,53,57,60,64],C:[48,52,55,59],G:[53,60,62,64,69]};
+var BARS=['F','F','E','E','D','D','C','C'],ROOT={F:41,E:40,D:38,C:36,G:43};
+// the melody: [step of the loop (16ths), MIDI note, length in 16ths, velocity]
+var MEL=[[0,69,4,.9],[4,72,2,.7],[6,76,4,.85],[10,74,2,.6],[12,72,4,.75],
+ [18,69,4,.7],[22,67,2,.6],[24,69,4,.75],[28,72,4,.65],
+ [32,71,4,.85],[36,74,2,.7],[38,76,4,.85],[42,79,2,.6],[44,76,4,.7],
+ [50,74,4,.7],[54,71,2,.6],[56,67,4,.7],[60,71,4,.6],
+ [64,69,4,.85],[68,72,2,.7],[70,76,4,.85],[74,77,2,.65],[76,76,4,.7],
+ [82,74,4,.7],[86,72,2,.6],[88,69,4,.75],[92,65,4,.6],
+ [96,67,4,.85],[100,71,2,.7],[102,76,4,.85],[106,74,2,.6],[108,72,4,.75],
+ [114,71,4,.7],[118,67,2,.6],[120,69,3,.7],[123,72,2,.6],[125,74,3,.65]];
+var MEL_AT={};MEL.forEach(function(x){MEL_AT[x[0]]=x});
+function chordAt(step){var bar=Math.floor(step/16);return bar==7&&step%16>=8?'G':BARS[bar]}
+function sndNoise(c){var n=c.sampleRate,b=c.createBuffer(1,n,c.sampleRate),d=b.getChannelData(0);for(var i=0;i<n;i++)d[i]=Math.random()*2-1;return b}
+function sndCtx(){if(SND.ctx&&SND.ctx.state!=='closed')return SND.ctx;var Ctor=window.AudioContext||window.webkitAudioContext;if(!Ctor)return null;
+ try{var c=new Ctor(),out=c.createGain(),comp=c.createDynamicsCompressor(),lp=c.createBiquadFilter(),mix=c.createGain();
+  out.gain.value=0;comp.threshold.value=-18;comp.knee.value=12;comp.ratio.value=3;comp.attack.value=0.01;comp.release.value=0.25;
+  lp.type='lowpass';lp.frequency.value=1800;lp.Q.value=0.5;mix.gain.value=1;
+  mix.connect(lp);lp.connect(comp);
+  // chorus: two short delays that sway slowly, one a side
+  [[0.013,0.31,-0.6],[0.019,0.23,0.6]].forEach(function(x){var d=c.createDelay(0.05),lfo=c.createOscillator(),dep=c.createGain(),g=c.createGain(),p=c.createStereoPanner?c.createStereoPanner():null;
+   d.delayTime.value=x[0];lfo.frequency.value=x[1];dep.gain.value=0.0022;lfo.connect(dep);dep.connect(d.delayTime);lfo.start();g.gain.value=0.32;
+   lp.connect(d);d.connect(g);if(p){p.pan.value=x[2];g.connect(p);p.connect(comp)}else g.connect(comp)});
+  // echo on the dotted eighth, darker each time
+  var ed=c.createDelay(1.5),fb=c.createGain(),ef=c.createBiquadFilter(),ew=c.createGain();ed.delayTime.value=SPB*0.75;fb.gain.value=0.28;ef.type='lowpass';ef.frequency.value=1400;ew.gain.value=0.16;
+  lp.connect(ed);ed.connect(ef);ef.connect(fb);fb.connect(ed);ef.connect(ew);ew.connect(comp);
+  comp.connect(out);out.connect(c.destination);
+  SND.ctx=c;SND.out=out;SND.bus=mix;SND.noise=sndNoise(c);SND.bed=null;return c}catch(e){SND.err='audio: '+e;return null}}
+function sndEnd(nodes,src){src.onended=function(){nodes.forEach(function(n){n.disconnect()})}}
+// a Rhodes-like note: FM (a sine bent by a sine at the same pitch, its depth fading), a bell tine and a soft triangle
+function sndKey(m,t,len,vel,pan){var c=SND.ctx,f=mf(m),car=c.createOscillator(),mod=c.createOscillator(),mg=c.createGain(),tine=c.createOscillator(),tg2=c.createGain(),tri=c.createOscillator(),trg=c.createGain(),env=c.createGain(),
+  p=c.createStereoPanner?c.createStereoPanner():null,end=t+len+1.6;
+ car.frequency.value=f;mod.frequency.value=f;mg.gain.setValueAtTime(f*2.1,t);mg.gain.exponentialRampToValueAtTime(f*0.25,t+1.1);
+ tine.frequency.value=f*14;tg2.gain.setValueAtTime(f*0.9,t);tg2.gain.exponentialRampToValueAtTime(1,t+0.12);
+ tri.type='triangle';tri.frequency.value=f;tri.detune.value=5;trg.gain.value=0.25;
+ mod.connect(mg);mg.connect(car.frequency);tine.connect(tg2);tg2.connect(car.frequency);
+ env.gain.setValueAtTime(0.0001,t);env.gain.linearRampToValueAtTime(0.085*vel,t+0.008);env.gain.exponentialRampToValueAtTime(0.03*vel,t+0.6);env.gain.exponentialRampToValueAtTime(0.0001,end);
+ car.connect(env);tri.connect(trg);trg.connect(env);if(p){p.pan.value=pan||0;env.connect(p);p.connect(SND.bus)}else env.connect(SND.bus);
+ [car,mod,tine,tri].forEach(function(o){o.start(t);o.stop(end+0.05)});sndEnd([car,mod,mg,tine,tg2,tri,trg,env].concat(p?[p]:[]),car)}
+// the melody: a plucked bell (sine bent at 3.5×), warm decay
+function sndBell(m,t,len,vel){var c=SND.ctx,f=mf(m),car=c.createOscillator(),mod=c.createOscillator(),mg=c.createGain(),env=c.createGain(),end=t+len+1.4;
+ car.frequency.value=f;mod.frequency.value=f*3.5;mg.gain.setValueAtTime(f*1.6,t);mg.gain.exponentialRampToValueAtTime(f*0.05,t+0.5);mod.connect(mg);mg.connect(car.frequency);
+ env.gain.setValueAtTime(0.0001,t);env.gain.linearRampToValueAtTime(0.16*vel,t+0.005);env.gain.exponentialRampToValueAtTime(0.05*vel,t+0.35);env.gain.exponentialRampToValueAtTime(0.0001,end);
+ car.connect(env);env.connect(SND.bus);car.start(t);mod.start(t);car.stop(end+0.05);mod.stop(end+0.05);sndEnd([car,mod,mg,env],car)}
+function sndBass(m,t,len,vel){var c=SND.ctx,o=c.createOscillator(),g=c.createGain(),end=t+len;o.frequency.value=mf(m);
+ g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(0.3*vel,t+0.03);g.gain.setValueAtTime(0.3*vel,Math.max(t+0.04,end-0.12));g.gain.exponentialRampToValueAtTime(0.0001,end+0.25);
+ o.connect(g);g.connect(SND.bus);o.start(t);o.stop(end+0.3);sndEnd([o,g],o)}
+function sndBrush(t,vel){var c=SND.ctx,s=c.createBufferSource(),bp=c.createBiquadFilter(),g=c.createGain();s.buffer=SND.noise;bp.type='bandpass';bp.frequency.value=3200;bp.Q.value=0.7;
+ g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(0.045*vel,t+0.006);g.gain.exponentialRampToValueAtTime(0.0001,t+0.2);
+ s.connect(bp);bp.connect(g);g.connect(SND.bus);s.start(t,Math.random()*0.5);s.stop(t+0.25);sndEnd([s,bp,g],s)}
+function sndPad(ch,t,len){var c=SND.ctx;CH[ch].forEach(function(m,i){var o=c.createOscillator(),g=c.createGain(),end=t+len;o.type=i%2?'triangle':'sine';o.frequency.value=mf(m+12);o.detune.value=i%2?-6:6;
+ g.gain.setValueAtTime(0.0001,t);g.gain.linearRampToValueAtTime(0.012,t+1.4);g.gain.setValueAtTime(0.012,end-1.2);g.gain.linearRampToValueAtTime(0.0001,end+0.6);
+ o.connect(g);g.connect(SND.bus);o.start(t);o.stop(end+0.7);sndEnd([o,g],o)})}
+// the ambient bed: soft filtered noise that breathes, under everything
+function sndBed(){var c=SND.ctx;if(SND.bed)return;var s=c.createBufferSource(),hp=c.createBiquadFilter(),lp=c.createBiquadFilter(),g=c.createGain(),lfo=c.createOscillator(),lg=c.createGain();
+ s.buffer=SND.noise;s.loop=true;hp.type='highpass';hp.frequency.value=250;lp.type='lowpass';lp.frequency.value=1100;g.gain.value=0.012;lfo.frequency.value=0.07;lg.gain.value=0.006;
+ lfo.connect(lg);lg.connect(g.gain);s.connect(hp);hp.connect(lp);lp.connect(g);g.connect(SND.bus);s.start();lfo.start();SND.bed=[s,lfo]}
+var HUM=function(){return (Math.random()-0.5)*0.016};
+function sndStep(s,t){var pos=s%16,ch=chordAt(s);
+ if(pos==0||pos==6||pos==11||(s==120)){var v=pos==0||s==120?1:pos==6?0.6:0.42,len=pos==0?SPB*1.4:SPB*0.8;CH[ch].forEach(function(m,i){sndKey(m,t+HUM()+i*0.012,len,v*(0.9+Math.random()*0.15),i%2?0.18:-0.18)})}
+ if(pos==0)sndBass(ROOT[BARS[Math.floor(s/16)]],t,SPB*2.2,1);
+ if(pos==10)sndBass(ROOT[BARS[Math.floor(s/16)]],t,SPB*0.6,0.7);
+ if(s==120)sndBass(ROOT.G,t,SPB*2,0.95);
+ if(pos==4||pos==12)sndBrush(t+HUM(),pos==12?0.9:0.75);
+ if(pos%2==0&&pos!=4&&pos!=12)sndBrush(t+HUM(),0.22);
+ if(s%32==0)sndPad(BARS[Math.floor(s/16)],t,SPB*8);
+ var n=MEL_AT[s];if(n)sndBell(n[1],t+HUM(),n[2]*S16,n[3]*(0.86+Math.random()*0.2))}
+// the scheduler: every 50 ms, the 16ths of the next quarter second
+function sndTick(){var c=SND.ctx;if(!c||!SND.live)return;while(SND.next<c.currentTime+0.25){sndStep(SND.step,SND.next);SND.step=(SND.step+1)%LOOP;SND.next+=S16}
+ SND.timer=setTimeout(sndTick,50)}
+function sndFadeIn(){var c=SND.ctx,g=SND.out.gain,t=c.currentTime;g.cancelScheduledValues(t);g.setValueAtTime(0.0001,t);g.linearRampToValueAtTime(SND_VOL,t+0.8)}
+function sndRun(){var c=SND.ctx;if(SND.live||c.state!=='running')return;SND.live=true;SND.armed=true;sndBed();SND.next=c.currentTime+0.06;sndFadeIn();clearTimeout(SND.timer);sndTick();sndPill()}
+function sndStart(){if(!SND.on||SND.live||!fg())return;var c=sndCtx();if(!c)return sndPill();SND.want=true;
+ if(c.state==='running')return sndRun();
+ c.resume().then(function(){if(SND.want&&SND.on&&fg())sndRun();else sndHalt(false)},function(e){SND.err='resume: '+e;sndPill()})}
+// stops at once: no timer left, the gain at 0 within 60 ms, the context suspended (or closed for good)
+function sndHalt(hard){clearTimeout(SND.timer);SND.timer=0;var c=SND.ctx,was=SND.live;SND.live=false;
+ if(c&&c.state!=='closed'){var g=SND.out.gain,t=c.currentTime;g.cancelScheduledValues(t);
+  if(hard){g.setValueAtTime(0,t);SND.out.disconnect();SND.ctx=null;SND.bed=null;c.close().catch(function(e){SND.err='close: '+e})}
+  else{g.setValueAtTime(Math.max(0,g.value),t);g.linearRampToValueAtTime(0,t+0.05);
+   setTimeout(function(){if(!SND.live&&c.state==='running')c.suspend().catch(function(e){SND.err='suspend: '+e})},60)}}
+ sndPill();return was}
+// the page is open and in front
+function fg(){var w=tg();return !document.hidden&&!(w&&w.isActive===false)}
+function sndAway(){if(SND.live)SND.want=true;sndHalt(false)}
+function sndBack(){if(SND.on&&SND.want&&fg())sndStart()}
+function sndPill(){var b=document.getElementById('snd');if(!b)return;var live=SND.live;
+ b.innerHTML=live?'<svg class="i eqs" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4" width="3.4" height="16" rx="1.7"/><rect x="10.3" y="4" width="3.4" height="16" rx="1.7"/><rect x="16.1" y="4" width="3.4" height="16" rx="1.7"/></svg>':I(SND.on?'waves':'mute');
+ b.classList.toggle('on',live);b.setAttribute('aria-pressed',String(SND.on));b.setAttribute('aria-label',SND.on?'موسیقی: روشن':'موسیقی: خاموش')}
 function sndInit(){var b=document.getElementById('snd');if(!b)return;sndPill();
- b.onclick=function(){SND.on=!SND.on;try{localStorage.setItem('kk_snd',SND.on?'1':'0')}catch(e){}if(SND.on)sndStart();else sndStop()};
- // the first tap anywhere (but the toggle itself) starts it, unless muted
- var first=function(e){if(e.target&&e.target.closest&&e.target.closest('#snd'))return;document.removeEventListener('pointerdown',first,true);if(SND.on)sndStart()};
- document.addEventListener('pointerdown',first,true);
- document.addEventListener('visibilitychange',function(){if(document.hidden){var was=SND.live;sndStop();SND.resume=was}else if(SND.on&&SND.resume){SND.resume=false;sndStart()}})}
+ b.onclick=function(){SND.on=!SND.on;try{localStorage.setItem('kk_snd',SND.on?'1':'0')}catch(e){SND.err='storage: '+e}
+  if(SND.on){SND.want=true;sndStart()}else{SND.want=false;sndHalt(false)}};
+ // the first touch, tap, key or scroll starts it (unless muted); a gesture the browser does not count is retried on the next
+ var first=function(e){if(SND.armed||(e.target&&e.target.closest&&e.target.closest('#snd,#cls')))return;if(SND.on){SND.want=true;sndStart()}};
+ ['pointerdown','touchstart','keydown','scroll'].forEach(function(k){document.addEventListener(k,first,{capture:true,passive:true})});
+ document.addEventListener('visibilitychange',function(){if(document.hidden)sndAway();else sndBack()});
+ window.addEventListener('pagehide',function(){sndHalt(true)});
+ window.addEventListener('beforeunload',function(){sndHalt(true)});
+ window.addEventListener('blur',sndAway);
+ window.addEventListener('focus',sndBack)}
+// Telegram's own signals: the mini app minimised, closing or back in front
+function sndTg(w){try{w.onEvent('deactivated',sndAway);w.onEvent('activated',sndBack);
+  w.onEvent('viewportChanged',function(){if(w.isActive===false||(w.viewportHeight>0&&w.viewportHeight<120))sndAway()})}catch(e){SND.err='tg events: '+e}}
+window.kankiSound={state:function(){return {on:SND.on,live:SND.live,ctx:SND.ctx?SND.ctx.state:'none',gain:SND.out&&SND.ctx?SND.out.gain.value:0,timer:!!SND.timer,err:SND.err}}};
+// «بستن»: the sound stops first (synchronously), then the mini app closes
+function closeApp(){sndHalt(true);var w=tg();if(w&&w.close)w.close();else window.close()}
 // a light tap under every button, link, tab and folding title (copying says «success» itself)
 function hapticInit(){document.addEventListener('click',function(e){var t=e.target&&e.target.closest&&e.target.closest('button,a,summary,[role=tab]');if(!t||t.disabled)return;
- var w=tg();try{w&&w.HapticFeedback&&w.HapticFeedback.impactOccurred('light')}catch(x){}},true)}
-// Telegram's light or dark theme: the page follows it (its colours are mapped in the CSS)
-function themeSync(){var w=tg();if(!w)return;var set=function(){document.documentElement.setAttribute('data-scheme',w.colorScheme=='light'?'light':'dark')};set();try{w.onEvent('themeChanged',set)}catch(e){}}
-
-// the header: the servers' state (only when the panel says so) and the way back to the account
-function head(){var l=A.shop&&A.shop.live,e=document.getElementById('live');
- if(l&&l.total>0&&l.online>0){var all=l.online>=l.total;e.className='live'+(all?'':' part');e.lastChild.textContent=all?'سرورها آنلاین':(enT(l.online)+' از '+enT(l.total)+' سرور آنلاین');e.hidden=false}
- var hp=document.getElementById('hp');hp.onclick=function(){if(!A.list.length)return toast('هنوز اشتراکی ندارید؛ از همین فروشگاه بخرید');A.view='acc';A.renew=0;render();window.scrollTo(0,0)}}
-function start(){var w=tg();themeSync();hapticInit();sndInit();if(w){try{w.ready();w.expand()}catch(e){}
-  // the same black as the page above and below it
-  try{var lt=w.colorScheme=='light',hc=lt?(w.themeParams&&w.themeParams.secondary_bg_color)||'#F2F4F8':'#0B1020',bc=lt?hc:'#090D16';w.setHeaderColor(hc);w.setBackgroundColor(bc);if(w.setBottomBarColor)w.setBottomBarColor(bc)}catch(e){}}
- var p=(w&&w.platform)||'';A.plat=/ios|macos/.test(p)?'i':/tdesktop|windows|weba|webk/.test(p)?'w':'a';
- if(!initData())return empty('K','این صفحه رو از ربات باز کنید','مینی‌اپ کانکی فقط از داخل ربات تلگرام باز می‌شه.');
- // the report bot's page: the panel's state only, never the shop
- if(Q.get('mon')){A.mon=true;A.view='mon';M.tab=['sum','srv','tun','paths','err'].indexOf(Q.get('tab'))>=0?Q.get('tab'):'sum';var hp=document.getElementById('hp');hp.textContent='گزارش پنل';hp.disabled=true;return render()}
- if(A.adm){var h2=document.getElementById('hp');h2.textContent='مدیریت ربات';h2.disabled=true;
-  return api('/tg/api/admin/whoami').then(function(r){A.admin=!!r.admin;render()}).catch(function(e){empty('!','باز نشد',e.message=='open this page from the bot'?'این صفحه رو از ربات باز کنید.':'اتصال برقرار نشد؛ کمی بعد دوباره باز کنید.')})}
- Promise.all([api('/tg/api/me'),api('/tg/api/shop').catch(function(){return null})]).then(function(r){A.list=r[0].accounts||[];if(A.renew&&!A.list.some(function(x){return x.id==A.renew}))A.renew=0;A.orders=r[0].orders||[];A.needName=!!r[0].need_name;A.trial=!!r[0].trial;A.androidApp=!!r[0].android_app;A.appLink=r[0].app_link||'';A.winLink=r[0].win_link||'';A.nameHint=r[0].name_hint||'';A.support=r[0].support||'';A.admin=!!r[0].admin;A.offer=+r[0].offer||0;A.brand=r[0].brand||A.brand;var bn=document.getElementById('bn');if(bn)bn.textContent=A.brand;document.title='پنل کاربری · '+A.brand;A.shop=r[1];head();render()}).catch(function(e){empty('!','باز نشد',e.message=='open this page from the bot'?'این صفحه رو از ربات باز کنید.':'اتصال برقرار نشد؛ کمی بعد دوباره باز کنید.')})}
-// wait a moment for Telegram's script, then go on without it
-var n=0;(function go(){if(tg()||n++>15)start();else setTimeout(go,100)})();
+ var w=tg();if(!w||!w.HapticFeedback)return;try{w.HapticFeedback.impactOccurred('light')}catch(x){A.herr=String(x)}},true)}
+// one dark look in every Telegram theme, with Telegram's own bars in the same midnight
+function tgReady(){var w=tg();if(!w||A.tgOn)return;A.tgOn=1;document.documentElement.setAttribute('data-scheme','dark');
+ try{w.ready();w.expand()}catch(e){A.err='ready: '+e}
+ try{w.setHeaderColor('#090e1a');w.setBackgroundColor('#090e1a');if(w.setBottomBarColor)w.setBottomBarColor('#090e1a')}catch(e){A.err='colors: '+e}
+ sndTg(w);var p=w.platform||'';if(!A.platSet&&p&&p!='unknown'){var np=/ios|macos/.test(p)?'i':/tdesktop|windows|weba|webk/.test(p)?'w':'a';if(np!=A.plat){A.plat=np;if(A.view=='acc'&&A.list.length&&(A.tab=='app'||A.tab=='sub'))draw()}}}
+function headInit(){var c=document.getElementById('cls');if(c)c.onclick=closeApp;var bn=document.getElementById('bn');if(bn)bn.innerHTML='KANKI <span>PING</span>'}
+function load(){if(Q.get('mon')){A.mon=true;A.view='mon';M.tab=['sum','srv','tun','paths','err'].indexOf(Q.get('tab'))>=0?Q.get('tab'):'sum';return render()}
+ if(A.adm)return api('/tg/api/admin/whoami').then(function(r){A.admin=!!r.admin;render()}).catch(function(e){empty('!','باز نشد',e.message=='open this page from the bot'?'لطفاً این صفحه را از ربات باز کنید.':'اتصال برقرار نشد؛ کمی بعد دوباره باز کنید.')});
+ // both calls at once
+ Promise.all([api('/tg/api/me'),api('/tg/api/shop').catch(function(e){A.err='shop: '+e.message;return null})]).then(function(r){var m=r[0];A.list=m.accounts||[];if(A.renew&&!A.list.some(function(x){return x.id==A.renew}))A.renew=0;
+  A.orders=m.orders||[];A.needName=!!m.need_name;A.trial=!!m.trial;A.androidApp=!!m.android_app;A.appLink=m.app_link||'';A.winLink=m.win_link||'';A.nameHint=m.name_hint||'';
+  A.support=m.support||'';A.admin=!!m.admin;A.offer=+m.offer||0;A.brand=m.brand||A.brand;document.title='پنل کاربری · '+A.brand;A.shop=r[1];
+  if(['sub','srv','app','ord'].indexOf(A.tab)<0)A.tab='sub';A.va=1;render()}).catch(function(e){empty('!','باز نشد',e.message=='open this page from the bot'?'لطفاً این صفحه را از ربات باز کنید.':'اتصال برقرار نشد؛ کمی بعد دوباره باز کنید.')})}
+function start(){var ua=navigator.userAgent||'';A.plat=/iPhone|iPad|Mac/.test(ua)?'i':/Windows/.test(ua)?'w':'a';
+ hapticInit();sndInit();headInit();tgReady();
+ // Telegram's script may come late (or not at all in Iran): the data does not wait for it
+ var n=0;(function wt(){tgReady();if(!A.tgOn&&n++<30)setTimeout(wt,100)})();
+ var k=0;(function go(){if(initData())return load();if(k++<16&&!tg())return setTimeout(go,100);empty('K','این صفحه را از ربات باز کنید','مینی‌اپ کانکی فقط از داخل ربات تلگرام باز می‌شود.')})()}
+start();
 })();
 </script>
 </body>

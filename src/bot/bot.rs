@@ -406,11 +406,11 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
     ("app", "📱 دانلود اپلیکیشن", "منوی اصلی"),
     ("support", "💬 پشتیبانی", "منوی اصلی"),
     ("guide_acc", "🎬 آموزش اتصال و استفاده از اپ", "زیر پیام اشتراک و دانلود اپ"),
-    ("cfg_w", "📥 کانفیگ WireGuard", "زیر پیام اشتراک"),
-    ("cfg_a", "📥 کانفیگ AmneziaWG", "زیر پیام اشتراک"),
-    ("cfg_h", "📥 کانفیگ Hysteria2", "زیر پیام اشتراک"),
-    ("cfg_l", "📄 همه‌ی لینک‌ها (Xray + Hysteria2)", "زیر پیام اشتراک"),
-    ("amz", "📦 بکاپ AmneziaVPN (همه‌ی سرورها یک‌جا)", "زیر پیام اشتراک"),
+    ("cfg_w", "📥 کانفیگ \u{2066}WireGuard\u{2069}", "زیر پیام اشتراک"),
+    ("cfg_a", "📥 کانفیگ \u{2066}AmneziaWG\u{2069}", "زیر پیام اشتراک"),
+    ("cfg_h", "📥 کانفیگ \u{2066}Hysteria2\u{2069}", "زیر پیام اشتراک"),
+    ("cfg_l", "📄 همه‌ی لینک‌ها (\u{2066}Xray + Hysteria2\u{2069})", "زیر پیام اشتراک"),
+    ("amz", "📦 بکاپ \u{2066}AmneziaVPN\u{2069} (همه‌ی سرورها یک‌جا)", "زیر پیام اشتراک"),
     ("miniapp", "👤 پنل کاربری", "زیر پیام اشتراک"),
     ("shop", "🎛️ ساخت پلن دلخواه", "داخل هر دسته‌ی پلن (خرید از مینی‌اپ)"),
     ("shop_all", "🛍️ فروشگاه مینی‌اپ", "صفحه‌ی خرید اشتراک"),
@@ -422,18 +422,22 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
     ("pay_zp", "🏦 درگاه بانکی (زرین‌پال)", "صفحه‌ی پرداخت"),
     ("pay_np", "🪙 درگاه ارزی (خودکار)", "صفحه‌ی پرداخت"),
     ("pay_wallet", "💰 ارز دیجیتال (کیف پول)", "صفحه‌ی پرداخت"),
-    ("pay_ton", "💎 پرداخت با TON (تأیید خودکار)", "صفحه‌ی پرداخت"),
+    ("pay_ton", "💎 پرداخت با \u{2066}TON\u{2069} (تأیید خودکار)", "صفحه‌ی پرداخت"),
     ("pay_stars", "⭐️ پرداخت با استارز تلگرام", "صفحه‌ی پرداخت"),
     ("back", "↩️ بازگشت", "همه‌ی صفحه‌ها"),
     ("home", "🏠 منوی اصلی", "بعد از خرید و زیر آموزش‌ها"),
 ];
+
+/// Buttons whose handler may answer the tap with its own alert (a payment check, a missing config, an admin's
+/// review): only these wait for the handler's answer; every other tap is answered the moment it arrives
+const ALERT_HEADS: &[&str] = &["hw", "cfg", "amp", "tchk", "chk", "ren", "upg", "ap", "rj"];
 
 /// Buttons of the main menu, in order; each one can also be hidden (`hide_<key>` = 1).
 pub(crate) const MAIN_BTNS: &[&str] = &["buy", "trial", "my", "renew", "app", "guide", "ref", "support"];
 
 /// The welcome (/start and «🏠 منوی اصلی»): short enough for one phone screen
 /// (3.73) `{brand}` is the configured brand name (setting `brand_name`, default «کانکی»)
-const WELCOME: &str = "✨ <b>به {brand} خوش آمدید</b>\n\nدسترسی ساده، امن و یکپارچه در یک بستر اختصاصی.\nتحویل آنی اشتراک و مدیریت کامل از طریق ربات و اپلیکیشن.\n\n👇 بخش مورد نظر خود را انتخاب کنید:";
+const WELCOME: &str = "✨ <b>به {brand} خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n▫️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n▫️ اپلیکیشن اختصاصی {brand} و پشتیبانی از کلاینت‌های استاندارد\n▫️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:";
 
 /// The brand name when the admin set none
 pub(crate) const BRAND_DEFAULT: &str = "کانکی";
@@ -559,6 +563,29 @@ pub(crate) fn rtl_lines(html: &str) -> String {
     out
 }
 
+/// 3.74: English digits in everything a customer reads: a message's text or caption, an alert, and the text of
+/// every button (what a button copies or opens is left as it is)
+fn en_body(body: &mut Value) {
+    for k in ["text", "caption"] {
+        if let Some(t) = body[k].as_str() {
+            if t.chars().any(|c| matches!(c, '\u{06F0}'..='\u{06F9}' | '\u{0660}'..='\u{0669}')) {
+                body[k] = json!(fa_digits(t));
+            }
+        }
+    }
+    for kb in ["inline_keyboard", "keyboard"] {
+        // read with `get_mut`: indexing for writing would add an empty `reply_markup` to a message without one
+        if let Some(rows) = body.get_mut("reply_markup").and_then(|r| r.get_mut(kb)).and_then(|k| k.as_array_mut()) {
+            for b in rows.iter_mut().filter_map(|r| r.as_array_mut()).flatten() {
+                if let Some(t) = b["text"].as_str() {
+                    let t = fa_digits(t);
+                    b["text"] = json!(t);
+                }
+            }
+        }
+    }
+}
+
 /// `rtl_lines` on the text or caption of an HTML Bot API call (plain texts, alerts and the like stay as they are)
 fn rtl_body(body: &mut Value) {
     if body["parse_mode"].as_str() != Some("HTML") {
@@ -591,7 +618,7 @@ fn kind_title(k: &str) -> &'static str {
     match k { "video" => "ویدیو", "animation" => "گیف", "document" => "فایل", "photo" => "عکس", _ => "متن" }
 }
 
-/// "۳۸٫۲ مگابایت"
+/// "38.2 مگابایت"
 fn mb(bytes: u64) -> String {
     format!("{} مگابایت", fa_amount(bytes as f64 / 1_000_000.0, 1))
 }
@@ -607,36 +634,19 @@ fn pct_fa(n: i64) -> String {
     ltr(&format!("{}%", n))
 }
 
-/// English digits as Persian ones, except inside a Latin word (`V2Ray`, `x86` stay as they are)
+/// 3.74: every number the bot writes is in English digits (`75,000`, `20 گیگ`, `12.25`): a Persian digit or
+/// decimal sign in a text (an admin's own text, an older saved one) becomes its English one
 pub(crate) fn fa_digits(s: &str) -> String {
     let cs: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len() * 2);
-    let mut i = 0;
-    while i < cs.len() {
-        if !cs[i].is_ascii_digit() {
-            out.push(cs[i]);
-            i += 1;
-            continue;
-        }
-        // a number (digits with at most inner dots): Persian unless it touches a Latin letter on either side
-        let start = i;
-        while i < cs.len() && (cs[i].is_ascii_digit() || (cs[i] == '.' && cs.get(i + 1).is_some_and(|n| n.is_ascii_digit()))) {
-            i += 1;
-        }
-        let latin = |c: Option<&char>| c.is_some_and(|c| c.is_ascii_alphabetic());
-        let keep = latin(start.checked_sub(1).and_then(|j| cs.get(j))) || latin(cs.get(i));
-        for c in &cs[start..i] {
-            out.push(match c {
-                _ if keep => *c,
-                '.' => '٫',
-                d => char::from_u32('۰' as u32 + (*d as u32 - '0' as u32)).unwrap_or(*d),
-            });
-        }
-    }
-    out
+    cs.iter().enumerate().map(|(i, c)| match *c {
+        '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (*c as u32 - 0x06F0) as u8),
+        '\u{0660}'..='\u{0669}' => char::from(b'0' + (*c as u32 - 0x0660) as u8),
+        '\u{066B}' if i > 0 && cs.get(i + 1).is_some_and(|n| n.is_ascii_digit() || ('\u{06F0}'..='\u{06F9}').contains(n)) => '.',
+        x => x,
+    }).collect()
 }
 
-/// A number with at most `dec` decimals, trailing zeros (and «.0») dropped, in Persian digits: 50.0 → «۵۰», 12.25 → «۱۲٫۲۵»
+/// A number with at most `dec` decimals, trailing zeros (and «.0») dropped, in Persian digits: 50.0 → «50», 12.25 → «12.25»
 fn fa_amount(x: f64, dec: usize) -> String {
     let mut s = format!("{:.*}", dec, if x.is_finite() { x } else { 0.0 });
     if s.contains('.') {
@@ -647,12 +657,12 @@ fn fa_amount(x: f64, dec: usize) -> String {
     fa_digits(&s)
 }
 
-/// A volume in Persian: 50.0 → «۵۰ گیگ», 12.194 → «۱۲٫۱۹ گیگ»
+/// A volume in Persian: 50.0 → «50 گیگ», 12.194 → «12.19 گیگ»
 pub(crate) fn gb_fa(gb: f64) -> String {
     format!("{} گیگ", fa_amount(gb, 2))
 }
 
-/// A price on a plan button: «۷۵,۰۰۰ ت»
+/// A price on a plan button: «75,000 ت»
 fn fa_price(n: i64) -> String {
     fa_digits(&toman(n).replace(" تومان", " ت"))
 }
@@ -828,6 +838,7 @@ fn fa_toman(n: i64) -> String {
 fn kanki_plans_once(db: &crate::db::Db) -> bool {
     db.set("kanki_plans_v3", "1");
     db.set("kanki_plans_v1", "1");
+    crate::shop::pricing_once(db);
     crate::shop::curated_once(db)
 }
 
@@ -843,6 +854,11 @@ fn valid_bot_name(s: &str) -> bool {
 
 /// The brand as typed (plain text: an invoice title), at most 32 characters
 pub(crate) fn brand_raw(db: &crate::db::Db) -> String {
+    // read on every message: kept while the database is unchanged (an admin's new name is seen at once)
+    db.memo("bot_brand", std::time::Duration::from_secs(60), || brand_now(db))
+}
+
+fn brand_now(db: &crate::db::Db) -> String {
     let b = db.get("brand_name");
     let b = b.trim();
     let b = if b.is_empty() || b.eq_ignore_ascii_case("kanki vpn") { BRAND_DEFAULT } else { b };
@@ -852,6 +868,14 @@ pub(crate) fn brand_raw(db: &crate::db::Db) -> String {
 /// 3.55: the new welcome and main-menu buttons (the owner's layout) replace what was set before, once; after that
 /// the admin's own changes stay
 fn ux_once(db: &crate::db::Db) -> bool {
+    // 3.74: the new welcome and the buttons whose Latin names are now isolated replace the saved ones, once
+    let v7 = db.get("bot_ux_v7") != "1";
+    if v7 {
+        db.set("bot_ux_v7", "1");
+        for k in ["welcome", "txt_cats", "btn_cfg_w", "btn_cfg_a", "btn_cfg_h", "btn_cfg_l", "btn_amz", "btn_pay_ton", "btn_shop", "btn_shop_all", "btn_back"] {
+            db.set(k, "");
+        }
+    }
     // 3.73: the new welcome, buy menu and texts replace what was set before (once; the admin's later changes stay)
     let v6 = db.get("bot_ux_v6") != "1";
     if v6 {
@@ -861,7 +885,7 @@ fn ux_once(db: &crate::db::Db) -> bool {
         }
     }
     if db.get("bot_ux_v5") == "1" {
-        return v6;
+        return v6 || v7;
     }
     db.set("bot_ux_v5", "1");
     db.set("bot_ux_v4", "1");
@@ -884,7 +908,7 @@ const MENU_MINE: &str = "My Kanki 👤";
 const MENU_NEW: &str = "Kanki 🚀";
 
 /// How to add a v2ray subscription link, under a v2ray account
-const V2RAY_HELP: &str = "📲 <b>نحوه‌ی اتصال</b>\n<blockquote expandable>۱. لینک اشتراک را با دکمه‌ی «📋 کپی لینک V2Ray» کپی کنید.\n۲. در v2rayNG، V2Box یا v2rayN آن را به‌عنوان <b>اشتراک</b> اضافه کنید.\n۳. گزینه‌ی <code>Update</code> را بزنید و یک سرور را انتخاب کنید.</blockquote>";
+const V2RAY_HELP: &str = "📲 <b>نحوه‌ی اتصال</b>\n<blockquote expandable>1. لینک اشتراک را با دکمه‌ی «📋 کپی لینک V2Ray» کپی کنید.\n2. در v2rayNG، V2Box یا v2rayN آن را به‌عنوان <b>اشتراک</b> اضافه کنید.\n3. گزینه‌ی <code>Update</code> را بزنید و یک سرور را انتخاب کنید.</blockquote>";
 
 /// v2rayNG for Android: the release the guide points to, and its two install files (3.66)
 const V2RAYNG_RELEASE: &str = "https://github.com/2dust/v2rayNG/releases/tag/2.4.2";
@@ -965,15 +989,21 @@ pub(crate) fn revenue(db: &crate::db::Db) -> Revenue {
 }
 
 /// The three services a plan can sell, in the shop's order: (database value, callback code, button, what it is
-/// in the buy menu). The buttons start with Persian so a phone shows them in one direction and they fit in one line.
+/// in the buy menu). 3.74: every button starts with a right-to-left mark and its Persian word, and each Latin
+/// name is isolated (U+2066 … U+2069), so Telegram on Android, iOS and desktop never reverses it.
 const SERVICES: &[(&str, &str, &str, &str)] = &[
-    ("v2ray", "v", "🛡️ V2Ray",
-     "🛡️ <b>سرویس V2Ray</b>\n\nمناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره.\nقابل استفاده در اپلیکیشن {brand} و کلاینت‌های استاندارد."),
-    ("game", "g", "⚡ WireGuard / Amnezia",
-     "⚡ <b>سرویس WireGuard و Amnezia</b>\n\nاتصال سریع و مستقیم با پروتکل‌های سبک و پایدار.\nقابل استفاده در اپلیکیشن اختصاصی {brand}."),
-    ("vip", "p", "👑 VIP (WG + AWG + Xray + اپ و DNS)",
-     "👑 <b>سرویس VIP</b>\n(WG + AWG + Xray + اپلیکیشن {brand} و DNS)\n\nدسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک.\nبیشترین انعطاف و پایداری در هر شرایط شبکه."),
+    ("v2ray", "v", "\u{200F}🛡️ سرویس \u{2066}V2Ray\u{2069}",
+     "🛡️ <b>سرویس \u{2066}V2Ray\u{2069}</b>\n\nمناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره.\nقابل استفاده در اپلیکیشن {brand} و کلاینت‌های استاندارد."),
+    ("game", "g", "\u{200F}⚡ سرویس \u{2066}WireGuard\u{2069} و \u{2066}Amnezia\u{2069}",
+     "⚡ <b>سرویس \u{2066}WireGuard / Amnezia\u{2069}</b>\n\nاتصال سریع و مستقیم با پروتکل‌های سبک و پایدار.\nقابل استفاده در اپلیکیشن اختصاصی {brand}."),
+    ("vip", "p", "\u{200F}👑 سرویس \u{2066}VIP\u{2069} (کامل + اپ و \u{2066}DNS\u{2069})",
+     "👑 <b>سرویس \u{2066}VIP\u{2069}</b>\n(\u{2066}WG · AWG · Xray\u{2069} + اپلیکیشن {brand} و \u{2066}DNS\u{2069})\n\nدسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک.\nبیشترین انعطاف و پایداری در هر شرایط شبکه."),
 ];
+
+/// A service's button in the buy menu with its lowest price: «🛡️ سرویس V2Ray  |  از 75,000 ت»
+fn service_button(label: &str, from: i64) -> String {
+    if from > 0 { format!("{} | از {}", label, fa_price(from)) } else { label.to_string() }
+}
 
 /// The short name of a plan's service, for one line ("🛡️ V2Ray")
 fn service_name(svc: &str) -> &'static str {
@@ -981,14 +1011,14 @@ fn service_name(svc: &str) -> &'static str {
 }
 
 /// A plan's button inside its category, one a row, short enough for a phone (≤ 38 characters, never clipped):
-/// «🔥 ۵۰ گیگ · ۳۰ روزه · ۱ کاربر | ۱۲۵,۰۰۰ ت»
+/// «🔥 50 گیگ · 30 روزه · 1 کاربر | 125,000 ت»
 fn plan_button(p: &Plan, price: i64) -> String {
     let vol = if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() };
     let dur = if p.days > 0 { format!("{} روزه", fa_digits(&p.days.to_string())) } else { "بی‌پایان".into() };
     let cost = if price > 0 { fa_price(price) } else { ltr(&format!("{}$", p.usd)) };
     let mark = p.badge.split_whitespace().next().filter(|e| icon_word(e));
-    let t = format!("{} · {} · {} کاربر | {}", vol, dur, fa_digits(&p.conns.max(1).to_string()), cost);
-    match mark { Some(m) => format!("{} {}", m, t), None => t }
+    let t = format!("{} · {} · {} کاربر | {}", vol, dur, p.conns.max(1), cost);
+    match mark { Some(m) => format!("{}{} {}", RLM, m, t), None => format!("{}{}", RLM, t) }
 }
 
 /// Buttons in rows of `cols` (the last row may be shorter)
@@ -1019,6 +1049,11 @@ pub const STYLE_KEYS: &[(&str, &str)] = &[
 
 /// Every plan with whether it is on sale (active = 1; custom ones are active = 2)
 fn all_plans(db: &crate::db::Db) -> Vec<(Plan, bool)> {
+    // kept while the database is unchanged (a new custom plan, an admin's edit: computed afresh at once)
+    db.memo("bot_all_plans", std::time::Duration::from_secs(60), || all_plans_now(db))
+}
+
+fn all_plans_now(db: &crate::db::Db) -> Vec<(Plan, bool)> {
     db.with(|c| {
         let mut s = c.prepare("SELECT id,name,COALESCE(days,0),COALESCE(gb,0),COALESCE(toman,0),COALESCE(usd,0),COALESCE(conns,1),COALESCE(active,1),COALESCE(countries,0),COALESCE(category,''),COALESCE(style,''),COALESCE(service,'vip'),COALESCE(badge,''),COALESCE(old_toman,0) FROM plans ORDER BY toman").unwrap();
         let v: Vec<(Plan, bool)> = s.query_map([], |r| {
@@ -1471,6 +1506,7 @@ impl Bot {
 
     /// A Bot API call with Telegram's reason when it fails
     async fn call_res(&self, m: &str, mut body: Value) -> Result<Value, String> {
+        en_body(&mut body);
         rtl_body(&mut body);
         let plain = body.clone();
         let mut painted = body;
@@ -1989,7 +2025,7 @@ impl Bot {
                         Some(f) => rows.push(vec![b(&format!("⬇️ {} ویندوز · {}", self.brand(), mb(f.size)), "apk:windows")]),
                         None => rows.push(store(&format!("⬇️ دانلود {} برای ویندوز", self.brand()), self.db().get("win_link").trim())),
                     }
-                    "۱. برنامه را با دکمه‌ی زیر دریافت و نصب کنید."
+                    "1. برنامه را با دکمه‌ی زیر دریافت و نصب کنید."
                 } else {
                     let files = crate::apps::phones(&self.app);
                     if files.is_empty() {
@@ -1999,11 +2035,11 @@ impl Bot {
                         let (title, _) = crate::apps::title(&f.abi);
                         rows.push(vec![b(&format!("⬇️ {} · {}", title, mb(f.size)), &format!("apk:{}", f.abi))]);
                     }
-                    "۱. فایل نصب را از دکمه‌ی زیر دریافت و نصب کنید.\nاگر مطمئن نیستید، نسخه‌ی «۶۴ بیتی» را انتخاب کنید."
+                    "1. فایل نصب را از دکمه‌ی زیر دریافت و نصب کنید.\nاگر مطمئن نیستید، نسخه‌ی «64 بیتی» را انتخاب کنید."
                 };
                 rows.insert(0, vec![b("📋 کپی کد فعال‌سازی اپ", &format!("copy:{}", u.sub_code()))]);
                 rows.push(back);
-                self.send(chat, &format!("📱 <b>اپلیکیشن {}</b>\n\nهمه‌ی سرورها و پروتکل‌ها با یک کد.\nبهترین سرور به‌صورت خودکار انتخاب می‌شود.\n\n<blockquote expandable>{}\n۲. برنامه را باز کنید و <b>کد فعال‌سازی</b> زیر را وارد کنید:\n{}\n۳. دکمه‌ی اتصال را بزنید ✅</blockquote>", self.brand(), get, ltr(&format!("<code>{}</code>", esc(&u.sub_code())))), Some(ik(rows))).await;
+                self.send(chat, &format!("📱 <b>اپلیکیشن {}</b>\n\nهمه‌ی سرورها و پروتکل‌ها با یک کد.\nبهترین سرور به‌صورت خودکار انتخاب می‌شود.\n\n<blockquote expandable>{}\n2. برنامه را باز کنید و <b>کد فعال‌سازی</b> زیر را وارد کنید:\n{}\n3. دکمه‌ی اتصال را بزنید ✅</blockquote>", self.brand(), get, ltr(&format!("<code>{}</code>", esc(&u.sub_code())))), Some(ik(rows))).await;
             }
             "z" => {
                 let (url, store_btn) = match os {
@@ -2012,7 +2048,7 @@ impl Bot {
                     _ => (AMNEZIA_PLAY, "⬇️ دانلود از Google Play"),
                 };
                 let save = if os == "i" { "\n(فایل را لمس کنید و سپس <code>Save to Files</code> را بزنید.)" } else { "" };
-                self.send(chat, &format!("🛡️ <b>AmneziaVPN</b>\n\nهمه‌ی سرورهای شما با <b>یک فایل</b>.\n\n<blockquote expandable>۱. برنامه را با دکمه‌ی زیر نصب کنید.\n۲. فایل پشتیبانی که در پیام بعد ارسال می‌شود را ذخیره کنید.{}\n۳. در برنامه: <b>تنظیمات › پشتیبان‌گیری › بازیابی</b> و همین فایل را انتخاب کنید.\n<code>Settings › Backup › Restore from backup</code>\n۴. یک سرور را انتخاب کنید و دکمه‌ی اتصال را بزنید ✅</blockquote>\n\n⚠️ بازیابی، سرورهای قبلی برنامه را حذف می‌کند.", save),
+                self.send(chat, &format!("🛡️ <b>AmneziaVPN</b>\n\nهمه‌ی سرورهای شما با <b>یک فایل</b>.\n\n<blockquote expandable>1. برنامه را با دکمه‌ی زیر نصب کنید.\n2. فایل پشتیبانی که در پیام بعد ارسال می‌شود را ذخیره کنید.{}\n3. در برنامه: <b>تنظیمات › پشتیبان‌گیری › بازیابی</b> و همین فایل را انتخاب کنید.\n<code>Settings › Backup › Restore from backup</code>\n4. یک سرور را انتخاب کنید و دکمه‌ی اتصال را بزنید ✅</blockquote>\n\n⚠️ بازیابی، سرورهای قبلی برنامه را حذف می‌کند.", save),
                     Some(ik(vec![store(store_btn, url), back]))).await;
                 self.send_amnezia(chat, qid, u, os).await;
             }
@@ -2039,7 +2075,7 @@ impl Bot {
                     _ => "https://play.google.com/store/apps/details?id=com.wireguard.android",
                 };
                 let add = if os == "w" { "Import tunnel(s) from file" } else if os == "i" { "➕ › Create from file or archive" } else { "➕ › Import from file or archive" };
-                self.send(chat, &format!("🔐 <b>WireGuard</b>\n\nبرای هر سرور یک فایل جداگانه.\n\n<blockquote expandable>۱. برنامه‌ی WireGuard را با دکمه‌ی زیر نصب کنید.\n۲. فایل‌هایی که در پیام‌های بعد ارسال می‌شوند را ذخیره کنید.\n۳. در برنامه گزینه‌ی <code>{}</code> را بزنید و فایل یک سرور را انتخاب کنید.\n۴. کلید کنار نام آن را روشن کنید ✅</blockquote>\n\n💡 برای همه‌ی سرورها با یک فایل، «AmneziaVPN» را انتخاب کنید.", add),
+                self.send(chat, &format!("🔐 <b>WireGuard</b>\n\nبرای هر سرور یک فایل جداگانه.\n\n<blockquote expandable>1. برنامه‌ی WireGuard را با دکمه‌ی زیر نصب کنید.\n2. فایل‌هایی که در پیام‌های بعد ارسال می‌شوند را ذخیره کنید.\n3. در برنامه گزینه‌ی <code>{}</code> را بزنید و فایل یک سرور را انتخاب کنید.\n4. کلید کنار نام آن را روشن کنید ✅</blockquote>\n\n💡 برای همه‌ی سرورها با یک فایل، «AmneziaVPN» را انتخاب کنید.", add),
                     Some(ik(vec![store("⬇️ دانلود WireGuard", url), back]))).await;
                 self.send_configs_n(chat, qid, u, "w", false).await;
             }
@@ -2519,7 +2555,7 @@ impl Bot {
 
     /// The "type a name for your config" message
     fn name_prompt(&self, why: &str) -> String {
-        format!("{}✏️ <b>لطفاً یک نام برای اشتراک خود ارسال کنید</b>\n\n▫️ فقط حروف انگلیسی و عدد، ۳ تا ۱۲ حرف\n▫️ مانند <code>mahtab87</code> یا <code>ali2</code>\n\n👇 یا از دکمه‌ی زیر استفاده کنید.", why)
+        format!("{}✏️ <b>لطفاً یک نام برای اشتراک خود ارسال کنید</b>\n\n▫️ فقط حروف انگلیسی و عدد، 3 تا 12 حرف\n▫️ مانند <code>mahtab87</code> یا <code>ali2</code>\n\n👇 یا از دکمه‌ی زیر استفاده کنید.", why)
     }
 
     /// After the name was asked: go on with the free trial or the plan list.
@@ -2779,7 +2815,7 @@ impl Bot {
         }
         // receipts an admin rejected: after REJECT_LIMIT in 24 hours no new one is taken (fake receipts)
         if !self.admin(uid) && self.rejected_recently(uid) >= REJECT_LIMIT {
-            self.send(chat, "⛔️ چند رسید شما در ۲۴ ساعت گذشته رد شده؛ تا پایان این مدت رسید جدید پذیرفته نمی‌شود. برای پیگیری با پشتیبانی تماس بگیرید.", None).await;
+            self.send(chat, "⛔️ چند رسید شما در 24 ساعت گذشته رد شده؛ تا پایان این مدت رسید جدید پذیرفته نمی‌شود. برای پیگیری با پشتیبانی تماس بگیرید.", None).await;
             return;
         }
         let Some(p) = self.plan_on_sale(pe.plan) else { return };
@@ -2833,7 +2869,13 @@ impl Bot {
     // ============================================================ دکمه‌ها
     async fn on_callback(&self, q: &Value) {
         let qid = q["id"].as_str().unwrap_or("").to_string();
-        self.on_callback_inner(q).await;
+        let head = q["data"].as_str().unwrap_or("").split(':').next().unwrap_or("").to_string();
+        if ALERT_HEADS.contains(&head.as_str()) {
+            self.on_callback_inner(q).await;
+        } else {
+            // 3.74: the tap is answered at once (the button stops loading), side by side with the work it starts
+            tokio::join!(self.answer(&qid, "", false), self.on_callback_inner(q));
+        }
         // every tap gets exactly one answer (so the button stops loading): the handler's alert, or an empty one
         let done = self.answered.lock().unwrap_or_else(|e| e.into_inner()).remove(&qid);
         if !done {
@@ -3158,7 +3200,7 @@ impl Bot {
             let mut rows: Kb = vec![];
             for s in &on_sale {
                 let from = list.iter().filter(|p| p.service == s.0).map(|p| p.toman).filter(|t| *t > 0).min().unwrap_or(0);
-                let label = if s.0 != "vip" && from > 0 { format!("{} — از {}", s.2, fa_price(from)) } else { s.2.to_string() };
+                let label = service_button(s.2, from);
                 rows.push(vec![b(&label, &format!("psv:{}:{}", mode, s.1))]);
             }
             if let Some(r) = self.shop_row(renew, "") {
@@ -3392,7 +3434,7 @@ impl Bot {
         let ton = crate::pay::ton_text(nano);
         let txt = format!(
             "💎 <b>پرداخت با TON</b> · سفارش {}\n\n💰 مبلغ:\n{}\n(معادل {})\n\n{}\n\n👛 آدرس کیف پول:\n{}\n\n📝 کامنت (Comment) — <b>حتماً وارد کنید</b>:\n{}\n\n\
-             ✅ با دکمه‌ی Tonkeeper، مبلغ و کامنت به‌صورت خودکار وارد می‌شوند.\n🤖 پس از پرداخت، تأیید <b>خودکار</b> است (معمولاً کمتر از یک دقیقه).\nمی‌توانید «بررسی پرداخت» را بزنید یا لینک تراکنش (Tonviewer / Tonscan) را همین‌جا ارسال کنید.\n⏱ این قیمت تا ۲ ساعت معتبر است.",
+             ✅ با دکمه‌ی Tonkeeper، مبلغ و کامنت به‌صورت خودکار وارد می‌شوند.\n🤖 پس از پرداخت، تأیید <b>خودکار</b> است (معمولاً کمتر از یک دقیقه).\nمی‌توانید «بررسی پرداخت» را بزنید یا لینک تراکنش (Tonviewer / Tonscan) را همین‌جا ارسال کنید.\n⏱ این قیمت تا 2 ساعت معتبر است.",
             ltr(&format!("#{}", oid)), ltr(&format!("<b>{} TON</b>", ton)), toman(t), Self::rate_line(&r), ltr(&format!("<code>{}</code>", esc(&addr))), ltr(&format!("<code>{}</code>", memo)));
         let link = format!("url:https://app.tonkeeper.com/transfer/{}?amount={}&text={}", addr, nano, memo);
         self.edit(chat, mid, &txt, Some(ik(vec![
@@ -3814,7 +3856,7 @@ impl Bot {
     async fn welcome_friend(&self, uid: i64, by: i64, name: &str) {
         let pct: i64 = self.db().get("ref_new_pct").parse().unwrap_or(0);
         if self.give_offer(uid, pct, 7 * 86400) {
-            self.send(uid, &format!("🎁 <b>خوش آمدید</b>\n\nبه دعوت دوستتان، <b>{} تخفیف</b> خرید اول تا ۷ روز برای شما فعال است.\nاین تخفیف هنگام پرداخت به‌صورت خودکار اعمال می‌شود.", pct_fa(pct)), None).await;
+            self.send(uid, &format!("🎁 <b>خوش آمدید</b>\n\nبه دعوت دوستتان، <b>{} تخفیف</b> خرید اول تا 7 روز برای شما فعال است.\nاین تخفیف هنگام پرداخت به‌صورت خودکار اعمال می‌شود.", pct_fa(pct)), None).await;
         }
         let n = if name.trim().is_empty() { "یک نفر".to_string() } else { esc(name.trim()) };
         self.send(by, &format!("👋 <b>{}</b> با لینک دعوت شما وارد ربات شد.\n\nبا هر خرید یا تمدید ایشان، پاداش حجم برای شما ارسال می‌شود 🎁", n), None).await;
@@ -3896,7 +3938,7 @@ impl Bot {
         } else {
             self.mark_order(oid, q, &format!("❌ این سفارش در تاریخ {} و ساعت {} رد شد", date, time)).await;
             let left = REJECT_LIMIT - self.rejected_recently(o.1);
-            let warn = if left <= 0 { "\n⛔️ به دلیل رسیدهای ردشده‌ی پیاپی، تا ۲۴ ساعت رسید جدید پذیرفته نمی‌شود.".to_string() } else { String::new() };
+            let warn = if left <= 0 { "\n⛔️ به دلیل رسیدهای ردشده‌ی پیاپی، تا 24 ساعت رسید جدید پذیرفته نمی‌شود.".to_string() } else { String::new() };
             self.send(o.1, &format!("❌ <b>رسید سفارش #{} رد شد</b> و اشتراکی ساخته نشد.\nاگر واقعاً پرداخت کرده‌اید، با پشتیبانی تماس بگیرید: {}{}", oid, esc(&self.db().get("support")), warn), None).await;
         }
         self.order_msgs.lock().unwrap_or_else(|e| e.into_inner()).remove(&oid);
@@ -5439,24 +5481,24 @@ fn cfg_help(code: &str) -> String {
         "w" => format!("📘 <b>کانفیگ WireGuard</b>\n\n\
             ✅ سازگار با: <b>WireGuard</b>، <b>AmneziaWG</b> و <b>کانکی</b>\n\n\
             <b>نحوه‌ی اتصال با WireGuard</b>\n<blockquote expandable>\
-            ۱. برنامه‌ی WireGuard را از Google Play نصب کنید.\n\
-            ۲. فایل زیر را با یک لمس دانلود کنید.\n\
-            ۳. در برنامه: <code>➕ › Import from file or archive</code> و همین فایل را انتخاب کنید.\n\
-            ۴. کلید کنار نام کانفیگ را روشن کنید ✅</blockquote>{}", easy),
+            1. برنامه‌ی WireGuard را از Google Play نصب کنید.\n\
+            2. فایل زیر را با یک لمس دانلود کنید.\n\
+            3. در برنامه: <code>➕ › Import from file or archive</code> و همین فایل را انتخاب کنید.\n\
+            4. کلید کنار نام کانفیگ را روشن کنید ✅</blockquote>{}", easy),
         "a" => format!("📙 <b>کانفیگ AmneziaWG</b>\n\n\
             ⚠️ این کانفیگ با برنامه‌ی WireGuard معمولی <b>متصل نمی‌شود</b>.\n\
             ✅ فقط با: <b>کانکی</b> یا <b>AmneziaWG</b>\n\n\
             <b>نحوه‌ی اتصال با AmneziaWG</b>\n<blockquote expandable>\
-            ۱. برنامه‌ی AmneziaWG را از Google Play نصب کنید.\n\
-            ۲. فایل زیر را با یک لمس دانلود کنید.\n\
-            ۳. در برنامه: <code>➕ › Import from file or archive</code> و همین فایل را انتخاب کنید.\n\
-            ۴. کلید کنار نام کانفیگ را روشن کنید ✅</blockquote>{}", easy),
+            1. برنامه‌ی AmneziaWG را از Google Play نصب کنید.\n\
+            2. فایل زیر را با یک لمس دانلود کنید.\n\
+            3. در برنامه: <code>➕ › Import from file or archive</code> و همین فایل را انتخاب کنید.\n\
+            4. کلید کنار نام کانفیگ را روشن کنید ✅</blockquote>{}", easy),
         _ => format!("📗 <b>کانفیگ Hysteria2</b>\n\n\
             ✅ سازگار با: <b>کانکی</b>، <b>Hiddify</b> و <b>v2rayNG</b>\n\n\
             <b>نحوه‌ی اتصال با Hiddify یا v2rayNG</b>\n<blockquote expandable>\
-            ۱. برای کپی، روی لینک زیر بزنید.\n\
-            ۲. در برنامه: <code>➕ › Import from clipboard</code>\n\
-            ۳. کانفیگ را انتخاب کنید و دکمه‌ی اتصال را بزنید ✅</blockquote>{}", easy),
+            1. برای کپی، روی لینک زیر بزنید.\n\
+            2. در برنامه: <code>➕ › Import from clipboard</code>\n\
+            3. کانفیگ را انتخاب کنید و دکمه‌ی اتصال را بزنید ✅</blockquote>{}", easy),
     }
 }
 
@@ -5603,12 +5645,12 @@ mod flow_tests {
 
     #[test]
     fn units_digits_and_isolates() {
-        assert_eq!(gb_fa(50.0), "۵۰ گیگ");
-        assert_eq!(gb_fa(12.194), "۱۲٫۱۹ گیگ");
-        assert_eq!(gb_fa(0.0), "۰ گیگ");
-        assert_eq!(mb(38_200_000), "۳۸٫۲ مگابایت");
-        assert_eq!(fa_digits("V2Ray · 20 گیگ · x86"), "V2Ray · ۲۰ گیگ · x86");
-        assert_eq!(fa_price(125000), "۱۲۵,۰۰۰ ت");
+        assert_eq!(gb_fa(50.0), "50 گیگ");
+        assert_eq!(gb_fa(12.194), "12.19 گیگ");
+        assert_eq!(gb_fa(0.0), "0 گیگ");
+        assert_eq!(mb(38_200_000), "38.2 مگابایت");
+        assert_eq!(fa_digits("V2Ray · 20 گیگ · x86"), "V2Ray · 20 گیگ · x86");
+        assert_eq!(fa_price(125000), "125,000 ت");
         assert_eq!(pct_fa(15), "\u{2066}15%\u{2069}");
         assert_eq!(one_icon("🌐 🎛️ ساخت پلن دلخواه"), "🎛️ ساخت پلن دلخواه");
         assert_eq!(one_icon("🌐 💎 فروشگاه ↗"), "💎 فروشگاه");
@@ -5757,7 +5799,8 @@ mod flow_tests {
         let pid = crate::shop::custom_plan(db, "vip", 25, 30, 1).unwrap();
         bot.start_purchase(buyer, pid, 0).await;
         let t = last(&log, buyer);
-        assert!(t.contains("دلخواه VIP · ۲۵ گیگ · ۳۰ روزه") && t.contains("94,000"), "{}", t);
+        let want = toman(crate::shop::pricing(db).price("vip", 25.0, 30, 1, true));
+        assert!(t.contains("دلخواه VIP · 25 گیگ · 30 روزه") && t.contains(&want), "{} / {}", t, want);
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "pay:card" && b.2 == "success"), "{:?}", bs);
         // the custom plan is not listed in the bot; the listed ones have their colours, and the custom-volume button opens the mini app
@@ -5774,9 +5817,9 @@ mod flow_tests {
         assert!(!bs.iter().any(|b| b.0.contains("دلخواه VIP")), "{:?}", bs);
         // the plans only on their buttons (never listed in the text), each with its volume, days, users and price
         let t = last(&log, buyer);
-        assert!(!t.contains("300,000") && !t.contains("۳۰۰,۰۰۰") && !t.contains("GB"), "{}", t);
-        assert!(bs.iter().any(|b| b.0 == "۵۰ گیگ · ۳۰ روزه · ۲ کاربر | ۳۰۰,۰۰۰ ت" && b.2.is_empty()), "{:?}", bs);
-        assert!(bs.iter().any(|b| b.0 == "۱۰ گیگ · ۳۰ روزه · ۱ کاربر | ۹۰,۰۰۰ ت" && b.2 == "danger"), "{:?}", bs);
+        assert!(!t.contains("300,000") && !t.contains("GB"), "{}", t);
+        assert!(bs.iter().any(|b| b.0 == "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 300,000 ت" && b.2.is_empty()), "{:?}", bs);
+        assert!(bs.iter().any(|b| b.0 == "\u{200F}10 گیگ · 30 روزه · 1 کاربر | 90,000 ت" && b.2 == "danger"), "{:?}", bs);
         assert!(bs.iter().any(|b| b.1 == "https://sub.example.com/tg/?buy=1&shop=vip&tab=custom" && b.2 == "primary"), "{:?}", bs);
         assert!(!log.lock().unwrap().iter().any(|(_, v)| v.to_string().contains("\"_k\"")), "the colour key is not sent to Telegram");
         // paid by card: the receipt, the admin approves (green / red buttons), the account has the custom volume and days
@@ -5820,10 +5863,10 @@ mod flow_tests {
         tap(&bot, from(buyer, "Nima", "nima"), "buy").await;
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "psv:b:v") && bs.iter().any(|b| b.1 == "psv:b:p"), "{:?}", bs);
-        assert!(bs.iter().any(|b| b.0 == "🛡️ V2Ray — از ۸۵,۰۰۰ ت") && bs.iter().any(|b| b.0 == "👑 VIP (WG + AWG + Xray + اپ و DNS)"), "{:?}", bs);
+        assert!(bs.iter().any(|b| b.0 == "\u{200F}🛡️ سرویس \u{2066}V2Ray\u{2069} | از 85,000 ت") && bs.iter().any(|b| b.0 == "\u{200F}👑 سرویس \u{2066}VIP\u{2069} (کامل + اپ و \u{2066}DNS\u{2069}) | از 190,000 ت"), "{:?}", bs);
         // the buy screen: no custom-plan button and no price in its text; one icon a button
         assert!(!bs.iter().any(|b| b.0.contains("دلخواه")), "{:?}", bs);
-        assert!(!last(&log, buyer).contains("۸۵,۰۰۰") && !last(&log, buyer).contains("85,000"), "{}", last(&log, buyer));
+        assert!(!last(&log, buyer).contains("85,000") && !last(&log, buyer).contains("85,000"), "{}", last(&log, buyer));
         tap(&bot, from(buyer, "Nima", "nima"), "psv:b:v").await;
         let bs = buttons(&log, buyer);
         let std_id: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE name='Std'", [], |r| r.get(0)).unwrap());
@@ -5911,7 +5954,7 @@ mod flow_tests {
         assert!(buttons(&log, ADMIN).iter().any(|b| b.1 == "a:plans"));
         tap(&bot, from(ADMIN, "Admin", "admin"), "a:plans").await;
         let bs = buttons(&log, ADMIN);
-        assert!(bs.iter().any(|b| b.0 == "🟢 ۵۰ گیگ | یک‌ماهه | 190,000 ت · 👑"), "{:?}", bs);
+        assert!(bs.iter().any(|b| b.0 == "🟢 50 گیگ | یک‌ماهه | 190,000 ت · 👑"), "{:?}", bs);
         // the plan's service can be switched from its page: VIP -> V2Ray -> gaming -> VIP
         let sv = |db: &crate::db::Db| -> String { db.with(|c| c.query_row("SELECT service FROM plans WHERE id=?1", [pro], |r| r.get(0)).unwrap()) };
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("psw:{}", pro)).await;
@@ -6002,7 +6045,8 @@ mod flow_tests {
         let c = 7801;
         say(&bot, from(c, "Sara", "sara"), "/start").await;
         let t = last(&log, c);
-        assert_eq!(t, "✨ <b>به کانکی خوش آمدید</b>\n\nدسترسی ساده، امن و یکپارچه در یک بستر اختصاصی.\nتحویل آنی اشتراک و مدیریت کامل از طریق ربات و اپلیکیشن.\n\n👇 بخش مورد نظر خود را انتخاب کنید:");
+        assert_eq!(t, "✨ <b>به کانکی خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n▫️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n▫️ اپلیکیشن اختصاصی کانکی و پشتیبانی از کلاینت‌های استاندارد\n▫️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:");
+        assert!(!t.chars().any(|c| ('\u{06F0}'..='\u{06F9}').contains(&c)), "English digits only: {}", t);
         for gone in ["Kanki VPN", "KANKI MIX", "قطعی", "آلمان", "پینگ", "لوکیشن"] {
             assert!(!t.contains(gone), "{}: {}", gone, t);
         }
@@ -6042,14 +6086,14 @@ mod flow_tests {
         let tr = db.users_of_tg(c).into_iter().find(|u| u.notes == "trial").unwrap();
         assert!((tr.limit_gb * 1024.0 - 300.0).abs() < 1.0 && tr.max_conn == 1, "{:?}", (tr.limit_gb, tr.max_conn));
         assert!((tr.expires_at - now() - 3 * 3600).abs() < 5);
-        assert!(last(&log, c).contains("۳۰۰ مگابایت") && last(&log, c).contains("۳ ساعت") && !last(&log, c).contains("MB"), "{}", last(&log, c));
+        assert!(last(&log, c).contains("300 مگابایت") && last(&log, c).contains("3 ساعت") && !last(&log, c).contains("MB"), "{}", last(&log, c));
         // not yet: an hour in, volume left
         bot.trial_hook().await;
         assert!(!last(&log, c).contains("TEST15"));
         // two hours in: the offer, once
         db.exec("UPDATE users SET created_at=?1 WHERE id=?2", &[&(now() - 7300), &tr.id]).unwrap();
         bot.trial_hook().await;
-        assert!(last(&log, c).contains("<code>TEST15</code>") && last(&log, c).contains("۱۲ ساعت"), "{}", last(&log, c));
+        assert!(last(&log, c).contains("<code>TEST15</code>") && last(&log, c).contains("12 ساعت"), "{}", last(&log, c));
         let n = log.lock().unwrap().len();
         bot.trial_hook().await;
         assert_eq!(log.lock().unwrap().len(), n, "once");
@@ -6079,7 +6123,7 @@ mod flow_tests {
         let u = bot.create_account(c, 50.0, 30, 1, "order #1").unwrap();
         db.exec("UPDATE users SET expires_at=?1 WHERE id=?2", &[&(now() + 40 * 3600), &u.id]).unwrap();
         bot.retention(now()).await;
-        assert!(last(&log, c).contains("رو به پایان است") && last(&log, c).contains("\u{2066}10%\u{2069} حجم هدیه") && last(&log, c).contains("۵۰ گیگ"), "{}", last(&log, c));
+        assert!(last(&log, c).contains("رو به پایان است") && last(&log, c).contains("\u{2066}10%\u{2069} حجم هدیه") && last(&log, c).contains("50 گیگ"), "{}", last(&log, c));
         let n = log.lock().unwrap().len();
         bot.retention(now()).await;
         assert_eq!(log.lock().unwrap().len(), n, "once a period");
@@ -6088,7 +6132,7 @@ mod flow_tests {
         bot.fulfill(o).await;
         let r = db.user(u.id).unwrap();
         assert!((r.limit_gb - (50.0 + 50.0 + 5.0)).abs() < 1e-6 || (r.limit_gb - (50.0 + 5.0)).abs() < 1e-6, "{}", r.limit_gb);
-        assert!(last(&log, c).contains("۵ گیگ+"), "{}", last(&log, c));
+        assert!(last(&log, c).contains("5 گیگ+"), "{}", last(&log, c));
         // a second renewal gets no second gift
         let lim = r.limit_gb;
         let o = order(&bot, c, plan, "renew", u.id, "approved");
@@ -6160,7 +6204,11 @@ mod flow_tests {
         assert!(rows.iter().all(|r| r.len() == 1), "one button a row: {:?}", rows);
         let bs = buttons(&log, buyer);
         let labels: Vec<&str> = bs.iter().map(|b| b.0.as_str()).collect();
-        assert_eq!(labels, vec!["🛡️ V2Ray — از ۷۵,۰۰۰ ت", "⚡ WireGuard / Amnezia — از ۹۹,۰۰۰ ت", "👑 VIP (WG + AWG + Xray + اپ و DNS)", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        assert_eq!(labels, vec!["\u{200F}🛡️ سرویس \u{2066}V2Ray\u{2069} | از 75,000 ت", "\u{200F}⚡ سرویس \u{2066}WireGuard\u{2069} و \u{2066}Amnezia\u{2069} | از 99,000 ت", "\u{200F}👑 سرویس \u{2066}VIP\u{2069} (کامل + اپ و \u{2066}DNS\u{2069}) | از 125,000 ت", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        // every Latin name inside a Persian button is isolated, and each service button starts right to left
+        for l in labels.iter().take(3) {
+            assert!(l.starts_with('\u{200F}') && l.matches('\u{2066}').count() == l.matches('\u{2069}').count(), "{}", l);
+        }
         assert_eq!(bs.iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), vec!["psv:b:v", "psv:b:g", "psv:b:p", "https://sub.example.com/tg/?buy=1", "home"]);
         for gone in ["ضد فیلتر", "گیمینگ", "ترکیبی", "KankiMix", "Hysteria", "دلخواه"] {
             assert!(!labels.iter().any(|l| l.contains(gone)) && !t.contains(gone), "{}: {:?}", gone, labels);
@@ -6168,12 +6216,12 @@ mod flow_tests {
         // inside each category: its short header (never the plan list), four plan buttons one a row (≤ 38
         // characters, Persian units and digits), then the custom plan and back
         for (code, svc, head, want) in [
-            ("v", "v2ray", "🛡️ <b>سرویس V2Ray</b>\n\nمناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره.\nقابل استفاده در اپلیکیشن کانکی و کلاینت‌های استاندارد.\n\n👇 پلن مورد نظر را انتخاب کنید:",
-                ["۲۰ گیگ · ۳۰ روزه · ۱ کاربر | ۷۵,۰۰۰ ت", "🔥 ۵۰ گیگ · ۳۰ روزه · ۱ کاربر | ۱۲۵,۰۰۰ ت", "۵۰ گیگ · ۳۰ روزه · ۲ کاربر | ۱۵۵,۰۰۰ ت", "⭐ ۱۰۰ گیگ · ۳۰ روزه · ۲ کاربر | ۲۲۵,۰۰۰ ت"]),
-            ("g", "game", "⚡ <b>سرویس WireGuard و Amnezia</b>\n\nاتصال سریع و مستقیم با پروتکل‌های سبک و پایدار.\nقابل استفاده در اپلیکیشن اختصاصی کانکی.\n\n👇 پلن مورد نظر را انتخاب کنید:",
-                ["۲۰ گیگ · ۳۰ روزه · ۱ کاربر | ۹۹,۰۰۰ ت", "🔥 ۵۰ گیگ · ۳۰ روزه · ۱ کاربر | ۱۶۰,۰۰۰ ت", "۵۰ گیگ · ۳۰ روزه · ۲ کاربر | ۱۹۵,۰۰۰ ت", "⭐ ۱۰۰ گیگ · ۳۰ روزه · ۲ کاربر | ۲۷۵,۰۰۰ ت"]),
-            ("p", "vip", "👑 <b>سرویس VIP</b>\n(WG + AWG + Xray + اپلیکیشن کانکی و DNS)\n\nدسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک.\nبیشترین انعطاف و پایداری در هر شرایط شبکه.\n\n👇 پلن مورد نظر را انتخاب کنید:",
-                ["۲۰ گیگ · ۳۰ روزه · ۱ کاربر | ۱۲۵,۰۰۰ ت", "🔥 ۵۰ گیگ · ۳۰ روزه · ۱ کاربر | ۱۸۵,۰۰۰ ت", "۵۰ گیگ · ۳۰ روزه · ۲ کاربر | ۲۳۰,۰۰۰ ت", "⭐ ۱۰۰ گیگ · ۳۰ روزه · ۲ کاربر | ۳۲۰,۰۰۰ ت"]),
+            ("v", "v2ray", "🛡️ <b>سرویس \u{2066}V2Ray\u{2069}</b>\n\nمناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره.\nقابل استفاده در اپلیکیشن کانکی و کلاینت‌های استاندارد.\n\n👇 پلن مورد نظر را انتخاب کنید:",
+                ["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 75,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 125,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 155,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 225,000 ت"]),
+            ("g", "game", "⚡ <b>سرویس \u{2066}WireGuard / Amnezia\u{2069}</b>\n\nاتصال سریع و مستقیم با پروتکل‌های سبک و پایدار.\nقابل استفاده در اپلیکیشن اختصاصی کانکی.\n\n👇 پلن مورد نظر را انتخاب کنید:",
+                ["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 99,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 160,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 195,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 275,000 ت"]),
+            ("p", "vip", "👑 <b>سرویس \u{2066}VIP\u{2069}</b>\n(\u{2066}WG · AWG · Xray\u{2069} + اپلیکیشن کانکی و \u{2066}DNS\u{2069})\n\nدسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک.\nبیشترین انعطاف و پایداری در هر شرایط شبکه.\n\n👇 پلن مورد نظر را انتخاب کنید:",
+                ["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 125,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 185,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 230,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 320,000 ت"]),
         ] {
             tap(&bot, from(buyer, "Sara", "sara"), &format!("psv:b:{}", code)).await;
             assert_eq!(last(&log, buyer), head);
@@ -6183,14 +6231,14 @@ mod flow_tests {
             let plans: Vec<&str> = bs.iter().filter(|b| b.1.starts_with("pl:")).map(|b| b.0.as_str()).collect();
             assert_eq!(plans, want.to_vec());
             // the owner's exact wording: at most 41 characters with the badge, so a phone shows it whole
-            assert!(plans.iter().all(|p| p.chars().count() <= 41 && !p.contains("GB")), "{:?}", plans);
+            assert!(plans.iter().all(|p| p.trim_start_matches('\u{200F}').chars().count() <= 41 && !p.contains("GB")), "{:?}", plans);
             let tail: Vec<(&str, &str)> = bs.iter().skip(4).map(|b| (b.0.as_str(), b.1.as_str())).collect();
             assert_eq!(tail, vec![("🎛️ ساخت پلن دلخواه", format!("https://sub.example.com/tg/?buy=1&shop={}&tab=custom", svc).as_str()), ("↩️ بازگشت", "psv:b")]);
         }
         // the featured plans stand out in green
         tap(&bot, from(buyer, "Sara", "sara"), "psv:b:p").await;
         let bs = buttons(&log, buyer);
-        assert!(bs.iter().filter(|b| b.1.starts_with("pl:")).all(|b| (b.2 == "success") == (b.0.starts_with('🔥') || b.0.starts_with('⭐'))), "{:?}", bs);
+        assert!(bs.iter().filter(|b| b.1.starts_with("pl:")).all(|b| (b.2 == "success") == (b.0.trim_start_matches('\u{200F}').starts_with('🔥') || b.0.trim_start_matches('\u{200F}').starts_with('⭐'))), "{:?}", bs);
         // a first-purchase discount adds one line before the prompt
         db.exec("UPDATE bot_users SET offer_pct=15, offer_until=?1 WHERE tg_id=?2", &[&(now() + 3600), &buyer]).unwrap();
         tap(&bot, from(buyer, "Sara", "sara"), "psv:b:v").await;
@@ -6521,7 +6569,7 @@ mod flow_tests {
         let amz = msgs.iter().rev().find(|x| x["text"].as_str().unwrap_or("").contains("AmneziaVPN")).unwrap();
         assert!(amz["reply_markup"].to_string().contains(AMNEZIA_PLAY) && amz["reply_markup"].to_string().contains("دانلود از Google Play"), "{}", amz);
         let steps = amz["text"].as_str().unwrap();
-        assert!(["۱.", "۲.", "۳.", "۴."].iter().all(|n| steps.contains(n)) && !steps.contains("۵.") && steps.contains("<blockquote expandable>"), "{}", steps);
+        assert!(["1.", "2.", "3.", "4."].iter().all(|n| steps.contains(n)) && !steps.contains("5.") && steps.contains("<blockquote expandable>"), "{}", steps);
         tg_html_ok(steps).unwrap_or_else(|e| panic!("{}: {}", e, steps));
     }
 
@@ -6734,6 +6782,40 @@ mod flow_tests {
     async fn tap_id(bot: &Bot, f: Value, data: &str, qid: &str) {
         let chat = f["id"].clone();
         bot.on_callback(&json!({"id": qid, "from": f, "data": data, "message": {"message_id": 5, "chat": {"id": chat}}})).await;
+    }
+
+    #[tokio::test]
+    async fn a_tap_is_answered_at_once_and_only_an_alert_waits_for_its_handler() {
+        let (bot, log) = bot().await;
+        let c = 7911;
+        bot.touch(c, &from(c, "Sara", "sara"), 0);
+        // a menu tap: one empty answer, sent together with the work (never after the menu was redrawn)
+        tap_id(&bot, from(c, "Sara", "sara"), "buy", "q-buy").await;
+        assert_eq!(answers(&log, "q-buy"), vec![String::new()]);
+        let pos = |m: &str| log.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|(x, v)| x == m && (m != "answerCallbackQuery" || v["callback_query_id"] == "q-buy"));
+        assert!(pos("answerCallbackQuery").is_some() && pos("editMessageText").is_some(), "{:?}", log.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|x| x.0.clone()).collect::<Vec<_>>());
+        // a payment check of an order that is not this customer's: the handler's own alert, still exactly one answer
+        tap_id(&bot, from(c, "Sara", "sara"), "chk:999999", "q-chk").await;
+        let a = answers(&log, "q-chk");
+        assert_eq!(a.len(), 1, "{:?}", a);
+        // an unknown button from an old message is answered too (the button stops loading)
+        tap_id(&bot, from(c, "Sara", "sara"), "zz:1", "q-old").await;
+        assert_eq!(answers(&log, "q-old").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn persian_digits_never_reach_the_chat_and_no_empty_keyboard_is_added() {
+        let (bot, log) = bot().await;
+        let c = 7912;
+        // an admin's own text typed with Persian digits, and a button the same
+        bot.send(c, "تخفیف ۲۰٪ تا ۱۴۰۵/۰۹/۰۵ برای ۱۲٫۵ گیگ", Some(ik(vec![vec![b("۵۰ گیگ | ۷۵,۰۰۰ ت", "buy")]]))).await;
+        let sent = log.lock().unwrap_or_else(|e| e.into_inner()).last().map(|x| x.1.clone()).unwrap_or_default();
+        assert!(sent["text"].as_str().unwrap_or("").contains("تخفیف 20٪ تا 1405/09/05 برای 12.5 گیگ"), "{}", sent);
+        assert_eq!(sent["reply_markup"]["inline_keyboard"][0][0]["text"], "50 گیگ | 75,000 ت");
+        bot.send(c, "سلام", None).await;
+        let sent = log.lock().unwrap_or_else(|e| e.into_inner()).last().map(|x| x.1.clone()).unwrap_or_default();
+        assert!(sent.get("reply_markup").is_none_or(|r| !r.is_null() && r.get("inline_keyboard").is_none_or(|k| !k.is_null())), "{}", sent);
+        assert_eq!(fa_digits("V2Ray · ۲۰ گیگ · x86 · ۱۲٫۵"), "V2Ray · 20 گیگ · x86 · 12.5");
     }
 
     #[tokio::test]
@@ -7043,7 +7125,7 @@ mod flow_tests {
         tap(&bot, from(host, "Host", "host"), "ref").await;
         let t = last(&log, host);
         assert!(t.contains(&format!("https://t.me/kanki_test_bot?start=ref_{}", host)), "{}", t);
-        assert!(t.contains("خریداران: <b>۱</b>") && t.contains("پاداش دریافتی: <b>۱۱ گیگ</b>") && !t.contains("هدیه‌ی گرفته"), "{}", t);
+        assert!(t.contains("خریداران: <b>1</b>") && t.contains("پاداش دریافتی: <b>11 گیگ</b>") && !t.contains("هدیه‌ی گرفته"), "{}", t);
         // the link always names the bot (never «https://t.me/?start=»), with a one-tap copy and a share button
         let bs = buttons(&log, host);
         assert!(bs.iter().any(|b| b.0.contains("ارسال لینک")) && bs.iter().any(|b| b.0 == "📋 کپی لینک دعوت" && b.1.starts_with("copy:https://t.me/") && !b.1.contains("t.me/?")), "{:?}", bs);
@@ -7146,7 +7228,7 @@ mod flow_tests {
         let text = last(&log, 500);
         assert!(text.contains("اپلیکیشن کانکی") && text.contains("1.15.1") && !text.contains("Kanki VPN"), "{}", text);
         let kb = log.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(m, _)| m == "editMessageText").map(|(_, v)| v["reply_markup"].to_string()).unwrap();
-        assert!(kb.contains("apk:arm64-v8a") && kb.contains("۳۸٫۲ مگابایت"), "{}", kb);
+        assert!(kb.contains("apk:arm64-v8a") && kb.contains("38.2 مگابایت"), "{}", kb);
         tap(&bot, u.clone(), "apk:arm64-v8a").await;
         let sent = log.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(m, _)| m == "sendDocument").map(|(_, v)| v.clone()).unwrap();
         assert_eq!(sent["document"], "FILE1");
@@ -7199,7 +7281,7 @@ mod flow_tests {
         assert_eq!(db.user(old.id).unwrap().limit_gb, 5.0, "expired get nothing");
         assert!((db.user(no_tg.id).unwrap().limit_gb - 22.0).abs() < 0.01);
         let msg = last(&log, 701);
-        assert!(msg.contains("کاربر گرامی") && msg.contains("قطعی دیشب") && msg.contains("<b>ali</b>") && !msg.contains("ali2") && msg.contains("➕ <b>۱۰</b> گیگ"), "{}", msg);
+        assert!(msg.contains("کاربر گرامی") && msg.contains("قطعی دیشب") && msg.contains("<b>ali</b>") && !msg.contains("ali2") && msg.contains("➕ <b>10</b> گیگ"), "{}", msg);
         assert!(last(&log, ADMIN).contains("هدیه داده شد"));
         // the yes tapped twice gives nothing more
         tap(&bot, adm.clone(), "gfy").await;
@@ -7210,7 +7292,7 @@ mod flow_tests {
         say(&bot, adm.clone(), "3 0").await;
         let o = db.user(old.id).unwrap();
         assert!(o.active() && o.expires_at > now() + 2 * 86400, "{}", o.expires_at);
-        assert!(last(&log, 703).contains("➕ <b>۳</b> روز"));
+        assert!(last(&log, 703).contains("➕ <b>3</b> روز"));
         assert!(last(&log, ADMIN).contains("پیام برای کاربر رفت"));
     }
 
@@ -7455,7 +7537,7 @@ mod flow_tests {
             assert_eq!(status(&bot, oid), "rejected");
             let t = last(&log, buyer);
             assert!(t.contains("رد شد"), "{}", t);
-            assert_eq!(t.contains("۲۴ ساعت"), i == 1, "{}", t);
+            assert_eq!(t.contains("24 ساعت"), i == 1, "{}", t);
             // an admin tapping approve after the rejection changes nothing
             tap_id(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid), &format!("late{}", i)).await;
             assert_eq!(status(&bot, oid), "rejected");

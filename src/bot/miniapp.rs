@@ -541,9 +541,50 @@ fn account(app: &App, tg: i64, id: i64) -> Result<User, Response> {
     app.db.user(id).filter(|u| u.tg_id == tg && tg > 0 && id > 0).ok_or_else(|| fail(StatusCode::NOT_FOUND, "account"))
 }
 
-async fn page() -> Response {
-    let html = include_str!("../../assets/bot/miniapp.html").replace("{{V}}", crate::VERSION);
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], html).into_response()
+/// The page, made once: (plain, gzipped, ETag). The ETag is the SHA-256 of the page, so a new version (or any
+/// change of the file) is a new tag
+fn page_parts() -> &'static (Vec<u8>, Vec<u8>, String) {
+    static P: std::sync::OnceLock<(Vec<u8>, Vec<u8>, String)> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        use sha2::Digest;
+        use std::io::Write;
+        let html = include_str!("../../assets/bot/miniapp.html").replace("{{V}}", crate::VERSION).into_bytes();
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let gz = match e.write_all(&html).and_then(|_| e.finish()) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!("miniapp: the page is sent without gzip: {}", err);
+                vec![]
+            }
+        };
+        let tag = format!("\"{}\"", hex::encode(&Sha256::digest(&html)[..12]));
+        (html, gz, tag)
+    })
+}
+
+/// 3.74: the page goes gzipped when the WebView takes it, with an ETag: Telegram asks again on every open and an
+/// unchanged page is answered 304 (nothing to download). `no-cache` = always asked again, so an update shows at once.
+async fn page(h: HeaderMap) -> Response {
+    let (plain, gz, tag) = page_parts();
+    let fresh = h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == tag || t.trim() == "*"));
+    let mut r = if fresh {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let takes = h.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("gzip"));
+        if takes && !gz.is_empty() {
+            ([(header::CONTENT_ENCODING, "gzip")], gz.clone()).into_response()
+        } else {
+            plain.clone().into_response()
+        }
+    };
+    let hs = r.headers_mut();
+    hs.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("text/html; charset=utf-8"));
+    hs.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-cache"));
+    hs.insert(header::VARY, header::HeaderValue::from_static("Accept-Encoding"));
+    if let Ok(v) = header::HeaderValue::from_str(tag) {
+        hs.insert(header::ETAG, v);
+    }
+    r
 }
 
 /// What the page shows of one account
@@ -586,7 +627,22 @@ fn account_json(app: &App, u: &User) -> Value {
         // the subscription link, then every Hysteria2 and Xray link (to copy into v2rayNG / Hiddify at once)
         "links": crate::api::links_text(app, u),
         "servers": servers,
+        // 3.74: the Kanki app's Android file to download straight from the page (only for a tier that uses it)
+        "apk": apk_url(app, u),
     })
+}
+
+/// The address of the Kanki app's Android file for this subscriber (`/sub/<code>/app/<abi>`: only a subscriber's
+/// code downloads it): the 64-bit build first, else the universal one; "" for a v2ray account or with no file
+fn apk_url(app: &App, u: &User) -> String {
+    if u.tier() == crate::access::Tier::V2ray {
+        return String::new();
+    }
+    let files: Vec<crate::apps::AppFile> = crate::apps::list(app).into_iter().filter(|f| !f.tg_only).collect();
+    ["arm64-v8a", "universal"].iter()
+        .find(|abi| files.iter().any(|f| f.abi == **abi))
+        .map(|abi| format!("{}/sub/{}/app/{}", crate::api::sub_origin(app), u.sub_code(), abi))
+        .unwrap_or_default()
 }
 
 /// The running bot (it holds the pending purchases), else a fresh one for what needs only the database
@@ -836,6 +892,32 @@ async fn upgrade(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_page_goes_gzipped_with_an_etag_and_an_unchanged_one_is_not_sent_again() {
+        let mut h = HeaderMap::new();
+        h.insert(header::ACCEPT_ENCODING, "gzip, deflate, br".parse().unwrap());
+        let r = page(h.clone()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache");
+        let tag = r.headers()[header::ETAG].to_str().unwrap().to_string();
+        let body = axum::body::to_bytes(r.into_body(), 1 << 22).await.unwrap();
+        let mut plain = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut plain).unwrap();
+        assert!(plain.starts_with("<!doctype html>") && plain.len() > body.len() * 2, "{} → {}", plain.len(), body.len());
+        // the same tag again: 304 and no body
+        h.insert(header::IF_NONE_MATCH, tag.parse().unwrap());
+        let r = page(h.clone()).await;
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        assert!(axum::body::to_bytes(r.into_body(), 1024).await.unwrap().is_empty());
+        // another tag (an older page) and no gzip: the whole page, plain
+        let mut h = HeaderMap::new();
+        h.insert(header::IF_NONE_MATCH, "\"0000\"".parse().unwrap());
+        let r = page(h).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(r.headers().get(header::CONTENT_ENCODING).is_none());
+    }
 
     /// init data signed the way Telegram signs it
     fn signed(token: &str, fields: &[(&str, &str)]) -> String {

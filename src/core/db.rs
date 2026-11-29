@@ -4,7 +4,16 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use std::sync::Mutex;
 
-pub struct Db(pub Mutex<Connection>);
+pub struct Db(pub Mutex<Connection>, pub Memo);
+
+/// Values computed from the database, kept while nothing in it changed (3.74): each is stamped with the
+/// connection's count of changed rows and SQLite's `data_version` (another connection's commit), and is used
+/// again only within its time to live and while both are the same. Any write, here or by another process,
+/// makes the next read compute it afresh, so an admin's save is seen at once.
+#[derive(Default)]
+pub struct Memo(Mutex<std::collections::HashMap<&'static str, MemoEntry>>);
+
+type MemoEntry = (std::time::Instant, (i64, i64), std::sync::Arc<dyn std::any::Any + Send + Sync>);
 
 /// Serialises picking a free user number + inserting it.
 static SLOT: Mutex<()> = Mutex::new(());
@@ -453,7 +462,10 @@ impl Db {
         migrate_phase3(&c).expect("schema: payment ledger, mini app nonces, vip tier (3.70)");
         // keep logs bounded
         trim_logs(&c);
-        let db = Db(Mutex::new(c));
+        if let Err(e) = c.busy_timeout(std::time::Duration::from_secs(5)) {
+            eprintln!("db: busy timeout not set: {}", e);
+        }
+        let db = Db(Mutex::new(c), Memo::default());
         db.fix_services_once();
         db.retire_cores_once();
         db
@@ -558,6 +570,42 @@ impl Db {
         // a panic inside one query must not leave the database locked out for the rest of the run
         let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
         f(&c)
+    }
+
+    /// The stamp of the database's content: rows changed on this connection, and `data_version` (bumped by
+    /// another connection's commit)
+    fn stamp(&self) -> (i64, i64) {
+        self.with(|c| {
+            let n: i64 = c.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap_or(-1);
+            let v: i64 = c.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap_or(-1);
+            (n, v)
+        })
+    }
+
+    /// `f()` kept under `key` for at most `ttl` while the database is unchanged (see `Memo`). `f` may read the
+    /// database; it must not be called while a `with` closure of this database is running.
+    pub fn memo<T: Clone + Send + Sync + 'static>(&self, key: &'static str, ttl: std::time::Duration, f: impl FnOnce() -> T) -> T {
+        let st = self.stamp();
+        if st.0 >= 0 && st.1 >= 0 {
+            let g = self.1 .0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, s, v)) = g.get(key) {
+                if *s == st && at.elapsed() < ttl {
+                    if let Some(x) = v.downcast_ref::<T>() {
+                        return x.clone();
+                    }
+                }
+            }
+        }
+        let v = f();
+        // computed from what the database held at `st`; a write made meanwhile changes the stamp, so the
+        // stored copy is not used again
+        self.1 .0.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (std::time::Instant::now(), st, std::sync::Arc::new(v.clone())));
+        v
+    }
+
+    /// Forgets every kept value (an admin's save; any write already does this through the stamp)
+    pub fn forget(&self) {
+        self.1 .0.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// Runs `f` inside one `BEGIN IMMEDIATE` transaction (the write lock is taken first, so another process on

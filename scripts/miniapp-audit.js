@@ -1,0 +1,318 @@
+#!/usr/bin/env node
+// The mini app's layout and behaviour gate (3.74): headless Chromium at 360, 390 and 430 px, every customer tab
+// (services, shop, custom builder, servers, guide, orders) with a recorded API, asserting no script error, no
+// horizontal overflow, a one-row header, no clipped button text, the custom plan's bar in view, plan entitlements,
+// English digits, the price formula against shop.rs, and the music stopping on hide and on «بستن».
+// Usage: node scripts/miniapp-audit.js   (exit 1 on any failure)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { chromium } = require('playwright');
+
+const ROOT = path.join(__dirname, '..');
+const HTML = fs.readFileSync(path.join(ROOT, 'assets/bot/miniapp.html'), 'utf8').replace(/\{\{V\}\}/g, 'audit');
+const FONT = fs.readFileSync(path.join(ROOT, 'assets/fonts/vazirmatn.woff'));
+const NOW = Math.floor(Date.now() / 1000);
+
+const CURATED = [
+  ['v2ray', 20, 1, 75000, ''], ['v2ray', 50, 1, 125000, '🔥 پرفروش'], ['v2ray', 50, 2, 155000, ''], ['v2ray', 100, 2, 225000, '⭐ ویژه'],
+  ['game', 20, 1, 99000, ''], ['game', 50, 1, 160000, '🔥 پرفروش'], ['game', 50, 2, 195000, ''], ['game', 100, 2, 275000, '⭐ ویژه'],
+  ['vip', 20, 1, 125000, ''], ['vip', 50, 1, 185000, '🔥 پرفروش'], ['vip', 50, 2, 230000, ''], ['vip', 100, 2, 320000, '⭐ ویژه'],
+];
+const PRICING = {
+  tiers: [[20, 1500], [50, 1000], [100, 1200], [0, 800]],
+  services: { v2ray: { base: 25000, factor: 0.9, user: 20000, month: 30000 }, game: { base: 37000, factor: 0.9, user: 20000, month: 30000 }, vip: { base: 50000, factor: 1, user: 25000, month: 35000 } },
+  margin: 20, round: 5000, min_month: 0.65, long_month: 0.85, floor_pct: 15,
+  gb: [10, 300], days: [15, 180, 15], users: 4, on: true,
+};
+const SHOP = {
+  sales: true,
+  plans: CURATED.map((p, i) => ({ id: i + 1, name: p[0], service: p[0], gb: p[1], days: 30, conns: p[2], toman: p[3], badge: p[4], old_toman: 0, usd: 0 })),
+  custom: Object.assign({}, PRICING, { floors: CURATED.map(p => [p[0], p[1], 30, p[2], p[3]]) }),
+  live: { total: 5, online: 5 },
+};
+const srv = (name, cc, iran, protocols) => ({ name, cc, iran, protocols });
+const ACC = (o) => Object.assign({
+  status: 'Active', used_gb: 30.15, limit_gb: 50, expires_ts: NOW + 20 * 86400, days_left: 20, connections: 2,
+  link: 'https://sub.kanki.test/sub/x', v2link: 'https://sub.kanki.test/sub/x/v2', code: 'kanki-1-abcdef', hy2: true, upgrade: null, apk: '',
+}, o);
+const ME = {
+  accounts: [
+    ACC({ id: 1, name: 'sara', service: 'vip', tier: 'vip', wg: true, awg: true, amz: true, links: 'vless://a', apk: 'https://sub.kanki.test/sub/kanki-1-abcdef/app/arm64-v8a',
+      servers: [srv('de1', 'DE', false, ['wireguard', 'amneziawg', 'xray']), srv('nl1', 'NL', true, ['wireguard', 'amneziawg', 'hysteria2']), srv('fi1', 'FI', false, ['xray'])] }),
+    ACC({ id: 2, name: 'nima', service: 'game', tier: 'gaming', wg: true, awg: true, amz: true, links: '', upgrade: 85000, apk: 'https://sub.kanki.test/sub/kanki-2/app/arm64-v8a',
+      servers: [srv('de1', 'DE', false, ['wireguard', 'amneziawg', 'kankimix'])] }),
+    ACC({ id: 3, name: 'mahtab', service: 'v2ray', tier: 'v2ray', wg: false, awg: false, amz: false, links: 'vless://b', upgrade: 60000, connections: 1,
+      servers: [srv('de1', 'DE', false, ['xray', 'hysteria2']), srv('nl1', 'NL', false, ['xray'])] }),
+  ],
+  orders: [
+    { id: 12, plan: 'VIP · 50 گیگ · 30 روزه · 1 کاربر', amount: '185000', status: 'done', method: 'card', created: NOW - 86400, kind: 'new' },
+    { id: 13, plan: 'دلخواه V2Ray · 75 گیگ · 60 روزه · 2 کاربره', amount: '310000', status: 'pending', method: 'card', created: NOW - 3600, kind: 'renew' },
+  ],
+  need_name: false, name_hint: '', trial: false, offer: 0, brand: 'کانکی', android_app: true, app_link: '', win_link: 'https://kanki.test/win', support: '@kanki_support', admin: false,
+};
+// the prices shop.rs pins in its tests (`shop::tests`): formula only, then with the curated floor
+const PINNED_BARE = [['v2ray', 10, 15, 1, 40000], ['vip', 120, 90, 3, 470000], ['game', 75, 45, 2, 195000], ['v2ray', 255, 105, 4, 610000], ['game', 300, 180, 4, 905000]];
+const PINNED_FLOOR = [['vip', 50, 30, 1, 215000], ['v2ray', 20, 30, 1, 90000], ['game', 100, 30, 2, 335000]];
+
+const TG_STUB = `(() => {
+  const ev = {};
+  window.__tg = { closed: false, sent: [] };
+  window.Telegram = { WebApp: {
+    initData: 'query_id=audit&user=%7B%22id%22%3A1%7D&hash=0', platform: 'android', version: '8.0', isActive: true, viewportHeight: 780, colorScheme: 'dark',
+    themeParams: {}, ready() {}, expand() {}, close() { window.__tg.closed = true; },
+    setHeaderColor() {}, setBackgroundColor() {}, setBottomBarColor() {}, openLink() {}, downloadFile() {},
+    isVersionAtLeast() { return true; }, onEvent(n, f) { (ev[n] = ev[n] || []).push(f); }, offEvent() {},
+    HapticFeedback: { impactOccurred() {}, notificationOccurred() {}, selectionChanged() {} },
+    BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
+  } };
+  window.__tgFire = (n) => (ev[n] || []).forEach(f => f());
+  let hidden = false;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' });
+  window.__setHidden = (h) => { hidden = h; document.dispatchEvent(new Event('visibilitychange')); };
+})();`;
+
+const fails = [];
+const fail = (where, what) => { fails.push(`${where}: ${what}`); };
+
+async function page(browser, vp, opt) {
+  opt = opt || {};
+  const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, hasTouch: true, isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
+  await ctx.addInitScript(TG_STUB);
+  const p = await ctx.newPage();
+  const errors = [];
+  p.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });
+  await p.route('**/*', async (r) => {
+    const u = new URL(r.request().url());
+    if (u.hostname === 'telegram.org') return r.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
+    if (u.pathname === '/tg/') return r.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HTML });
+    if (u.pathname === '/assets/vazirmatn.woff') return r.fulfill({ status: 200, contentType: 'font/woff', body: FONT });
+    if (u.pathname === '/tg/api/me') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opt.me || ME) });
+    if (u.pathname === '/tg/api/admin/whoami') return r.fulfill({ status: 200, contentType: 'application/json', body: '{"admin":false}' });
+    if (u.pathname === '/tg/api/shop') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(SHOP) });
+    if (u.pathname.startsWith('/tg/api/')) {
+      const h = r.request().headers();
+      if (r.request().method() !== 'POST' || !h['x-tg-init'] || !/^[0-9a-f]{36}$/.test(h['x-tg-nonce'] || '')) return r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    }
+    return r.fulfill({ status: 404, body: '' });
+  });
+  await p.goto('https://kanki.test/tg/' + (opt.q || '') + '#tgWebAppData=' + encodeURIComponent('query_id=audit&hash=0'));
+  await p.waitForSelector(opt.wait || '.k-svc', { timeout: 10000 });
+  await p.evaluate(() => document.fonts && document.fonts.ready);
+  return { p, ctx, errors };
+}
+
+// the checks every screen must pass
+async function geometry(p, where) {
+  const r = await p.evaluate(() => {
+    const out = { issues: [] };
+    const de = document.documentElement;
+    if (de.scrollWidth > window.innerWidth) out.issues.push(`horizontal overflow ${de.scrollWidth} > ${window.innerWidth}`);
+    const hdr = document.getElementById('hdr').getBoundingClientRect();
+    if (hdr.height > 64) out.issues.push(`header ${hdr.height}px tall`);
+    const parts = ['.hdr .logo', '.hdr .bn', '#snd', '#cls'].map(s => [s, document.querySelector(s)]);
+    for (const [s, e] of parts) {
+      if (!e) { out.issues.push(`${s} missing`); continue; }
+      const b = e.getBoundingClientRect();
+      if (b.top < hdr.top - 1 || b.bottom > hdr.bottom + 1) out.issues.push(`${s} outside the header row`);
+      if (e.scrollWidth > e.clientWidth + 2) out.issues.push(`${s} clipped (${e.scrollWidth} > ${e.clientWidth})`);
+    }
+    const rects = parts.filter(x => x[1]).map(([s, e]) => [s, e.getBoundingClientRect()]);
+    for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+      const a = rects[i][1], b = rects[j][1];
+      if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.issues.push(`header overlap ${rects[i][0]} / ${rects[j][0]}`);
+    }
+    const bn = document.querySelector('.hdr .bn');
+    if (bn && bn.textContent.replace(/\s+/g, ' ').trim() !== 'KANKI PING') out.issues.push('brand is not «KANKI PING»: ' + bn.textContent);
+    if (document.querySelector('#cls') && !/بستن/.test(document.querySelector('#cls').textContent)) out.issues.push('close pill without «بستن»');
+    for (const b of document.querySelectorAll('button, a.k-btn')) {
+      if (!b.offsetParent && getComputedStyle(b).position !== 'fixed') continue;
+      const cs = getComputedStyle(b);
+      if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+      if (b.scrollWidth > b.clientWidth + 2) out.issues.push(`clipped button «${b.textContent.trim().slice(0, 40)}» ${b.scrollWidth}>${b.clientWidth}`);
+      const r = b.getBoundingClientRect();
+      if (r.right > window.innerWidth + 1 || r.left < -1) out.issues.push(`button out of the screen «${b.textContent.trim().slice(0, 30)}»`);
+      for (const s of b.querySelectorAll('span')) if (s.scrollWidth > s.clientWidth + 2 && getComputedStyle(s).overflow === 'hidden') out.issues.push(`clipped label «${s.textContent.trim().slice(0, 30)}»`);
+    }
+    // every icon sits on the middle line of its button (aligned with the Persian label)
+    for (const b of document.querySelectorAll('.k-btn, .pill, .nav button, .seg button')) {
+      if (!b.offsetParent && getComputedStyle(b).position !== 'fixed') continue;
+      const ic = b.querySelector('svg'); const lb = b.querySelector('span');
+      if (!ic || !lb || getComputedStyle(b).flexDirection === 'column') continue;
+      const ri = ic.getBoundingClientRect(), rl = lb.getBoundingClientRect();
+      if (Math.abs((ri.top + ri.bottom) / 2 - (rl.top + rl.bottom) / 2) > 3) out.issues.push(`icon off the text line in «${b.textContent.trim().slice(0, 30)}»`);
+    }
+    // the stat pills of a plan card: light values on a dark tint (never grey on dark)
+    for (const v of document.querySelectorAll('.k-stats b')) {
+      if (getComputedStyle(v).color !== 'rgb(248, 250, 252)') out.issues.push('plan stat value not high-contrast: ' + getComputedStyle(v).color);
+    }
+    const txt = document.body.innerText;
+    if (/[۰-۹]/.test(txt)) out.issues.push('Persian digits on screen: ' + (txt.match(/.{0,12}[۰-۹].{0,12}/) || [''])[0]);
+    return out;
+  });
+  r.issues.forEach(x => fail(where, x));
+}
+
+async function tab(p, t) {
+  await p.click(`[data-nav="${t}"]`);
+  await p.waitForTimeout(420);
+}
+
+(async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  for (const vp of [{ width: 360, height: 780 }, { width: 390, height: 844 }, { width: 430, height: 932 }]) {
+    const w = `${vp.width}x${vp.height}`;
+    const { p, ctx, errors } = await page(browser, vp);
+    // the tab bar: every customer tab, one row
+    const navs = await p.$$eval('[data-nav]', bs => bs.map(b => b.dataset.nav));
+    for (const t of ['sub', 'shop', 'srv', 'app', 'ord']) if (!navs.includes(t)) fail(w, 'tab missing: ' + t);
+    const navH = await p.$eval('#nav', e => e.getBoundingClientRect().height);
+    if (navH > 64) fail(w, 'tab bar wraps: ' + navH);
+
+    await geometry(p, w + ' services');
+    // copy: toast + no error
+    await p.click('[data-copy]');
+    await p.waitForTimeout(150);
+    if (!/کپی شد/.test(await p.$eval('#toast', e => e.textContent))) fail(w, 'copy toast missing');
+    // the folding part opens in place
+    await p.click('.k-svc .acc-h');
+    await p.waitForTimeout(400);
+    if (!(await p.$eval('.k-svc .acc', e => e.classList.contains('open')))) fail(w, 'accordion did not open');
+    await geometry(p, w + ' services (open fold)');
+    // a send-to-chat button is a labelled POST with init data and a nonce
+    await p.click('[data-send]');
+    await p.waitForTimeout(250);
+    if (!/ارسال شد/.test(await p.$eval('#toast', e => e.textContent))) fail(w, 'send to chat did not confirm');
+
+    await tab(p, 'shop');
+    await geometry(p, w + ' shop');
+    if ((await p.$$('.k-plan')).length !== 4) fail(w, 'shop: not 4 plan cards');
+    for (const svc of ['v2ray', 'game']) {
+      await p.click(`[data-svc="${svc}"]`);
+      await p.waitForTimeout(350);
+      await geometry(p, `${w} shop ${svc}`);
+    }
+    // the custom builder: the bar is fixed in view at the top and the bottom of the page, the price moves live
+    await p.click('[data-cat="*custom*"]');
+    await p.waitForTimeout(400);
+    await geometry(p, w + ' builder');
+    const price0 = await p.$eval('#tp', e => e.textContent);
+    await p.$eval('#gr', e => { e.value = String(+e.value + 50); e.dispatchEvent(new Event('input', { bubbles: true })); });
+    const price1 = await p.$eval('#tp', e => e.textContent);
+    if (price0 === price1) fail(w, 'builder price did not change while sliding');
+    for (const y of [0, 100000]) {
+      await p.evaluate(y => window.scrollTo(0, y), y);
+      await p.waitForTimeout(120);
+      const ok = await p.evaluate(() => { const b = document.getElementById('cbar'); if (!b) return false; const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight + 1 && r.height > 40 && getComputedStyle(b).position === 'fixed'; });
+      if (!ok) fail(w, 'builder bar not inside the viewport at scroll ' + y);
+    }
+    // the same prices as shop.rs
+    const bad = await p.evaluate(([bare, floor, P]) => {
+      const out = [];
+      const p0 = Object.assign({}, P, { floors: [] });
+      for (const [s, g, d, u, t] of bare) { const v = window.kankiPrice(s, g, d, u, p0); if (v !== t) out.push(`${s} ${g}/${d}/${u}: ${v} ≠ ${t}`); }
+      for (const [s, g, d, u, t] of floor) { const v = window.kankiPrice(s, g, d, u); if (v !== t) out.push(`${s} ${g}/${d}/${u}: ${v} ≠ ${t}`); }
+      return out;
+    }, [PINNED_BARE, PINNED_FLOOR, SHOP.custom]);
+    bad.forEach(x => fail(w, 'price differs from shop.rs: ' + x));
+    await p.evaluate(() => window.scrollTo(0, 0));
+
+    await tab(p, 'srv');
+    await geometry(p, w + ' servers');
+    // the v2ray-only account: no WireGuard / Amnezia anywhere, no broken «Z» badge
+    await p.click('[data-acc="2"]');
+    await p.waitForTimeout(300);
+    const v2txt = await p.$eval('#app', e => e.innerText);
+    if (/WireGuard|Amnezia|AWG|\bWG\b/.test(v2txt)) fail(w, 'servers: a V2Ray account sees WireGuard / Amnezia');
+    if ((await p.$$eval('#app *', es => es.filter(e => e.children.length === 0 && e.textContent.trim() === 'Z').length)) > 0) fail(w, 'servers: a «Z» badge');
+    if (/توی چت/.test(v2txt)) fail(w, 'servers: informal copy');
+    await geometry(p, w + ' servers v2ray');
+    await tab(p, 'app');
+    const apptxt = await p.$eval('#app', e => e.innerText);
+    if (/WireGuard|Amnezia|اپلیکیشن اختصاصی/.test(apptxt)) fail(w, 'guide: a V2Ray account sees apps of other plans');
+    if (!/دانلود v2rayNG/.test(apptxt)) fail(w, 'guide: «دانلود v2rayNG» missing');
+    await geometry(p, w + ' guide v2ray');
+    await p.click('[data-acc="0"]');
+    await p.waitForTimeout(350);
+    const first = await p.$eval('.acc.app', e => e.innerText);
+    if (!/اپلیکیشن اختصاصی/.test(first) || !/پیشنهادی/.test(first)) fail(w, 'guide: the Kanki app is not first and recommended');
+    if (!(await p.$('.acc.app.open a[href*="/app/arm64-v8a"]'))) fail(w, 'guide: no direct APK download');
+    if ((await p.$$('.ltr-chip')).length < 3) fail(w, 'guide: English UI terms are not isolated');
+    await geometry(p, w + ' guide vip');
+    for (const pl of ['i', 'w']) {
+      await p.click(`[data-p="${pl}"]`);
+      await p.waitForTimeout(350);
+      await geometry(p, `${w} guide ${pl}`);
+    }
+    await tab(p, 'ord');
+    await geometry(p, w + ' orders');
+    const otxt = await p.$eval('#app', e => e.innerText);
+    if (!/185,000/.test(otxt) || !/14\d\d\/\d\d\/\d\d/.test(otxt)) fail(w, 'orders: amounts or dates not in English digits: ' + otxt.slice(0, 120));
+
+    // the music: starts on a tap, stops within 60 ms on hide, comes back, and is gone after «بستن»
+    await tab(p, 'sub');
+    await p.mouse.click(5, 300);
+    await p.waitForTimeout(400);
+    let st = await p.evaluate(() => window.kankiSound.state());
+    if (!st.live || st.ctx !== 'running' || !st.timer) fail(w, 'music did not start: ' + JSON.stringify(st));
+    await p.waitForTimeout(900);
+    st = await p.evaluate(() => window.kankiSound.state());
+    if (st.gain < 0.3) fail(w, 'music too quiet after the fade-in: ' + st.gain);
+    if (!(await p.$('#snd.on svg.eqs'))) fail(w, 'music pill shows no equalizer while playing');
+    await p.evaluate(() => window.__setHidden(true));
+    await p.waitForTimeout(150);
+    st = await p.evaluate(() => window.kankiSound.state());
+    if (st.live || st.timer || st.gain > 0.001 || st.ctx !== 'suspended') fail(w, 'music still playing when hidden: ' + JSON.stringify(st));
+    await p.evaluate(() => window.__setHidden(false));
+    await p.waitForTimeout(400);
+    st = await p.evaluate(() => window.kankiSound.state());
+    if (!st.live) fail(w, 'music did not come back when shown again');
+    await p.evaluate(() => window.__tgFire('deactivated'));
+    await p.waitForTimeout(120);
+    st = await p.evaluate(() => window.kankiSound.state());
+    if (st.live || st.timer) fail(w, 'music still playing after Telegram deactivated');
+    await p.evaluate(() => window.__tgFire('activated'));
+    await p.waitForTimeout(400);
+    await p.click('#cls');
+    st = await p.evaluate(() => window.kankiSound.state());
+    const closed = await p.evaluate(() => window.__tg.closed);
+    if (st.live || st.timer || st.ctx !== 'none' || !closed) fail(w, '«بستن» did not stop the music and close: ' + JSON.stringify(st) + ' closed=' + closed);
+    // muted stays muted
+    await p.click('#snd');
+    await p.mouse.click(5, 300);
+    await p.waitForTimeout(300);
+    st = await p.evaluate(() => window.kankiSound.state());
+    if (st.live || st.on) fail(w, 'muted music started: ' + JSON.stringify(st));
+    if (st.err) fail(w, 'audio error: ' + st.err);
+
+    errors.forEach(e => fail(w, e));
+    await ctx.close();
+  }
+  // a new customer (no service yet): the shop alone, no tab bar; and the admins' page for someone who is not one
+  {
+    const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { me: Object.assign({}, ME, { accounts: [], orders: [], trial: true, offer: 15, need_name: true }), wait: '.k-plan' });
+    if (!(await p.$eval('#nav', e => e.hidden))) fail('new customer', 'a tab bar with a single tab');
+    await geometry(p, 'new customer shop');
+    await p.click('[data-cat="*custom*"]');
+    await p.waitForTimeout(400);
+    await geometry(p, 'new customer builder');
+    errors.forEach(e => fail('new customer', e));
+    await ctx.close();
+  }
+  {
+    const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { q: '?admin=bot', wait: '.empty' });
+    if (!(await p.$eval('#nav', e => e.hidden))) fail('admin page', 'the customer tab bar is shown');
+    await geometry(p, 'admin page');
+    errors.forEach(e => fail('admin page', e));
+    await ctx.close();
+  }
+  await browser.close();
+  if (fails.length) {
+    console.error('mini app audit: ' + fails.length + ' failure(s)\n' + fails.map(x => ' - ' + x).join('\n'));
+    process.exit(1);
+  }
+  console.log('mini app audit: all checks passed (360, 390, 430 px; 6 tabs; audio lifecycle; prices)');
+})().catch(e => { console.error(e); process.exit(1); });
