@@ -107,6 +107,7 @@ async function page(browser, vp, opt) {
 
 // the checks every screen must pass
 async function geometry(p, where) {
+  await p.waitForTimeout(380); // the sliding pills settle
   const r = await p.evaluate(() => {
     const out = { issues: [] };
     const de = document.documentElement;
@@ -149,6 +150,24 @@ async function geometry(p, where) {
     for (const v of document.querySelectorAll('.k-stats b')) {
       if (getComputedStyle(v).color !== 'rgb(248, 250, 252)') out.issues.push('plan stat value not high-contrast: ' + getComputedStyle(v).color);
     }
+    // every switch: its sliding pill lies exactly on the tab that is on, and only the pill is drawn (no second box)
+    for (const sg of document.querySelectorAll('.seg, #nav:not([hidden])')) {
+      const ind = sg.querySelector('.ind'), on = sg.querySelector('button.on'), btns = sg.querySelectorAll('button');
+      if (!ind || !on) { out.issues.push('a switch without its pill or its «on» tab'); continue; }
+      const a = ind.getBoundingClientRect(), b = on.getBoundingClientRect();
+      if (Math.abs(a.left - b.left) > 3 || Math.abs(a.right - b.right) > 3) out.issues.push(`switch pill off its tab «${on.textContent.trim()}»: pill ${a.left | 0}–${a.right | 0}, tab ${b.left | 0}–${b.right | 0}`);
+      const w0 = btns[0].getBoundingClientRect().width;
+      for (const x of btns) if (Math.abs(x.getBoundingClientRect().width - w0) > 1) out.issues.push(`switch tabs of unequal width («${x.textContent.trim()}»)`);
+      const cs = getComputedStyle(on);
+      const clear = cs.backgroundColor === 'rgba(0, 0, 0, 0)' || cs.backgroundColor === 'transparent';
+      if (cs.backgroundImage !== 'none' || !clear || cs.boxShadow !== 'none') out.issues.push(`a second box drawn on «${on.textContent.trim()}»`);
+    }
+    // a one-button row reads right to left: the icon at the right, the button at the left
+    for (const rw of document.querySelectorAll('.k-row.inl')) {
+      if (!rw.offsetParent) continue;
+      const ic = rw.querySelector('.k-ic').getBoundingClientRect(), bt = rw.querySelector('.bs').getBoundingClientRect();
+      if (getComputedStyle(rw).direction !== 'rtl' || ic.left < bt.right) out.issues.push('a download row laid out left to right');
+    }
     const txt = document.body.innerText;
     if (/[۰-۹]/.test(txt)) out.issues.push('Persian digits on screen: ' + (txt.match(/.{0,12}[۰-۹].{0,12}/) || [''])[0]);
     return out;
@@ -182,6 +201,12 @@ async function tab(p, t) {
     await p.waitForTimeout(400);
     if (!(await p.$eval('.k-svc .acc', e => e.classList.contains('open')))) fail(w, 'accordion did not open');
     await geometry(p, w + ' services (open fold)');
+    // opening the second part of a card closes the first
+    await p.$eval('.k-svc', e => e.querySelectorAll(':scope > .acc')[1].querySelector('.acc-h').click());
+    await p.waitForTimeout(400);
+    const folds = await p.$eval('.k-svc', e => Array.from(e.querySelectorAll(':scope > .acc')).map(x => x.classList.contains('open')));
+    if (folds.filter(Boolean).length !== 1 || !folds[folds.length - 1]) fail(w, 'two folding parts open at once: ' + JSON.stringify(folds));
+    await geometry(p, w + ' services (second fold)');
     // a send-to-chat button is a labelled POST with init data and a nonce
     await p.click('[data-send]');
     await p.waitForTimeout(250);
@@ -190,6 +215,12 @@ async function tab(p, t) {
     await tab(p, 'shop');
     await geometry(p, w + ' shop');
     if ((await p.$$('.k-plan')).length !== 4) fail(w, 'shop: not 4 plan cards');
+    for (const [svc, want] of [['v2ray', 'v2rayNG – V2Box – v2rayN'], ['game', 'AmneziaVPN – WireGuard – AmneziaWG'], ['vip', 'Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard']]) {
+      await p.click(`[data-svc="${svc}"]`);
+      await p.waitForTimeout(250);
+      const cl = await p.$eval('.k-cl span', e => e.textContent).catch(() => '');
+      if (cl !== want) fail(w, `shop ${svc}: clients «${cl}»`);
+    }
     for (const svc of ['v2ray', 'game']) {
       await p.click(`[data-svc="${svc}"]`);
       await p.waitForTimeout(350);
@@ -300,8 +331,12 @@ async function tab(p, t) {
 
     // the music: starts on a tap, stops within 60 ms on hide, comes back, and is gone after «بستن»
     await tab(p, 'sub');
+    // the loop was made in the background when the page opened: a tap plays it at once
+    if (!(await p.evaluate(() => window.kankiSound.state().rendered))) fail(w, 'music not ready by the time of the first tap');
+    const tapAt = Date.now();
     await p.mouse.click(5, 300);
     await p.waitForFunction(() => window.kankiSound.state().live, null, { timeout: 8000 }).catch(() => null);
+    if (Date.now() - tapAt > 600) fail(w, `music started ${Date.now() - tapAt} ms after the tap`);
     let st = await p.evaluate(() => window.kankiSound.state());
     if (!st.live || st.ctx !== 'running' || !st.source || st.timer) fail(w, 'music did not start as one looping source: ' + JSON.stringify(st));
     // the pre-rendered loop: 8 bars at 74 BPM, never over 0.75

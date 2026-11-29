@@ -1,5 +1,24 @@
 # STATE
 
+## 3.76.0 — Mini app from the owner's Android screenshots: switch pills on their tabs, music at once, tidy folds, clients per service (done; `main`)
+- Switches («30 روزه / پلن دلخواه», services, devices): a legacy `.seg{grid-template-columns:repeat(3,1fr)}` made a
+  two-tab switch three columns wide, and a legacy `.seg button.on` drew a second glowing box; now exactly `--n` equal
+  columns, the pill uses the switch's own colour (`--c`), the «on» tab draws nothing of its own, height 34 px (services
+  48 px). The audit asserts every pill lies on its tab, equal tab widths and no second box (it fails 18 times on 3.75).
+- Music: 3.75's OfflineAudioContext (≈ 1,000 nodes) took seconds on Android, so the music came late. The same loop is
+  now plain samples made by `kkSynth` (sine table, linear envelopes ≥ 20 ms / ≥ 140 ms, low-pass 1800 Hz, chorus, echo,
+  tail fold with a 180 ms equal-power fade, 0.72 peak) in a Web Worker at 32 kHz the moment the page opens (≈ 0.4 s on a
+  laptop; on the page's thread only without Worker), so the first tap plays at once: one looping buffer source → one
+  gain (0.55, 0.5 s fade-in), unchanged stop on every exit. Measured: peak 0.72, seam 0.005, no clipping.
+- Folds: opening one part of a card closes the others beside it (quick guide ⇄ apps; one app card a device).
+- Download rows: their class was `.in`, the old input style (`direction:ltr`, a border): renamed `.inl`, right to left.
+- Shop: under each service, its clients small with dashes — V2Ray `v2rayNG – V2Box – v2rayN`, WireGuard / Amnezia
+  `AmneziaVPN – WireGuard – AmneziaWG`, VIP `Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard` (the Kanki app only
+  with VIP); the WireGuard / Amnezia copy no longer names the Kanki app.
+- Bot: the welcome's and the name prompt's bullets are small red ♦️ (was ▫️).
+- Audit: music ready before the first tap and playing within 600 ms of it, one open fold a card, RTL download rows,
+  the client lists.
+
 ## 3.75.0 — Mini app fixes from the Android video: crackle-free music, sliders the right way round, square guide icons, stacked rows (done; `main`)
 Only `assets/bot/miniapp.html` and its audit changed: no bot logic, pricing, schema or request security.
 

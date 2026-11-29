@@ -778,9 +778,9 @@ html[dir=ltr] .nav .ind{transform:translateX(calc(var(--i,0) * 100%))}
 .k-row .bs{grid-column:1/-1;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px}
 .k-row .bs .k-btn{min-height:38px;width:100%}
 /* a row with one link button (the apps to download) stays on one line */
-.k-row.in{grid-template-columns:32px minmax(0,1fr) auto;padding:8px 0;min-height:56px}
-.k-row.in .bs{grid-column:auto;display:flex}
-.k-row.in .bs .k-btn{width:auto;min-height:34px}
+.k-row.inl{grid-template-columns:32px minmax(0,1fr) auto;padding:8px 0;min-height:56px;direction:rtl}
+.k-row.inl .bs{grid-column:auto;display:flex}
+.k-row.inl .bs .k-btn{width:auto;min-height:34px}
 
 /* folding sections: the height opens with the grid row, no jump */
 .acc{margin-top:8px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid rgba(148,163,184,.10)}
@@ -812,16 +812,17 @@ html[dir=ltr] .nav .ind{transform:translateX(calc(var(--i,0) * 100%))}
 .k-note svg{color:#fbbf24;width:16px;height:16px;margin-top:3px}
 
 /* a segmented switch (services, kinds of plan, devices) with the same sliding pill */
-.seg{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:4px;margin:0 0 12px;border-radius:16px;background:rgba(13,19,34,.92);border:1px solid var(--edge)}
-.seg .ind{--c:var(--ac,#22d3ee);background:linear-gradient(160deg,color-mix(in srgb,var(--c) 24%,transparent),color-mix(in srgb,var(--c) 8%,transparent));border-color:color-mix(in srgb,var(--c) 50%,transparent);
+.seg{--c:#22d3ee;position:relative;display:grid;grid-template-columns:repeat(var(--n,2),minmax(0,1fr));grid-auto-flow:row;gap:0;padding:3px;margin:0 0 12px;border-radius:14px;background:rgba(13,19,34,.92);border:1px solid var(--edge)}
+.seg .ind{top:3px;bottom:3px;inset-inline-start:3px;width:calc((100% - 6px) / var(--n,1));border-radius:11px;background:linear-gradient(160deg,color-mix(in srgb,var(--c) 24%,transparent),color-mix(in srgb,var(--c) 8%,transparent));border-color:color-mix(in srgb,var(--c) 50%,transparent);
  box-shadow:0 0 18px -6px var(--c);animation:segslide .32s cubic-bezier(.2,.8,.2,1)}
 @keyframes segslide{from{transform:translateX(calc(var(--p,0) * -100%))}to{transform:translateX(calc(var(--i,0) * -100%))}}
-.seg button{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;height:40px;padding:0 4px;border:0;background:none;color:var(--hint);
+.seg button{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;height:34px;padding:0 4px;border:0;background:none;color:var(--hint);
  font:800 12.5px/1.2 Vazirmatn,system-ui,sans-serif;cursor:pointer;white-space:nowrap;transition:color .2s}
 .seg button span{overflow:hidden;text-overflow:clip;min-width:0}
-.seg button.on{color:#f8fafc}.seg button.on svg{color:var(--c,var(--ac))}
-.seg.tall button{height:56px;flex-direction:column;gap:3px;font-size:12px}
-.seg.tall button span{white-space:normal;text-align:center;line-height:1.2;overflow-wrap:anywhere}
+.seg button.on{color:#f8fafc;background:none;box-shadow:none}.seg button.on svg{color:var(--c,var(--ac))}
+.seg.tall button{height:48px;flex-direction:column;gap:2px;font-size:12px}
+.seg.tall button svg{width:16px;height:16px}
+.seg.tall button span{white-space:normal;text-align:center;line-height:1.15;overflow-wrap:anywhere}
 .acc-in .k-acts{grid-template-columns:1fr}
 .seg button:active{transform:scale(.97)}
 
@@ -830,6 +831,9 @@ html[dir=ltr] .nav .ind{transform:translateX(calc(var(--i,0) * 100%))}
 .k-desc{display:flex;gap:10px;align-items:flex-start}
 .k-desc b{display:block;font-size:15px;font-weight:900}
 .k-desc p{margin:2px 0 0;font-size:12.5px;color:var(--hint);line-height:1.8}
+.k-cl{display:flex;align-items:baseline;gap:8px;margin:10px 0 0;padding-top:10px;border-top:1px dashed rgba(148,163,184,.16);font-size:11.5px;color:var(--hint)}
+.k-cl b{flex:none;font-size:11.5px;font-weight:800;color:#cbd5e1}
+.k-cl span{min-width:0;color:#e2e8f0;font-weight:600;letter-spacing:.2px;line-height:1.7}
 .k-plans{display:grid;gap:12px}
 .k-plan{--ac:var(--cy);position:relative;padding:16px 14px 14px;border-radius:20px;background:var(--card);border:1px solid var(--edge);box-shadow:var(--hi),0 18px 40px -30px #000;isolation:isolate}
 .k-plan.feat{border-color:transparent;box-shadow:0 14px 34px -22px var(--ac)}
@@ -1019,11 +1023,11 @@ function dateFa(ts){var d=new Date(ts*1000),s='';
 var SV={v2ray:['🛡️','V2Ray'],game:['⚡','WireGuard / Amnezia'],vip:['👑','VIP']};
 // the three services by the bot's names; each its own accent
 var TIER={
- v2ray:{seg:'V2Ray',short:'V2Ray',c:'#06b6d4',ic:'shield',
+ v2ray:{seg:'V2Ray',short:'V2Ray',c:'#06b6d4',ic:'shield',cl:['v2rayNG','V2Box','v2rayN'],
   d:'مناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره؛ در کلاینت‌های استاندارد '+L('V2Ray')+'.',k:'یک لینک اشتراک برای همه‌ی سرورها'},
- game:{seg:'WireGuard / Amnezia',short:'WireGuard / Amnezia',c:'#10b981',ic:'bolt',
-  d:'اتصال سریع و مستقیم با پروتکل‌های سبک و پایدار؛ در اپلیکیشن اختصاصی کانکی.',k:'اپلیکیشن کانکی با انتخاب خودکار بهترین سرور'},
- vip:{seg:'VIP',short:'VIP',c:'#f59e0b',ic:'crown',
+ game:{seg:'WireGuard / Amnezia',short:'WireGuard / Amnezia',c:'#10b981',ic:'bolt',cl:['AmneziaVPN','WireGuard','AmneziaWG'],
+  d:'اتصال سریع و مستقیم با پروتکل‌های سبک و پایدار؛ در کلاینت‌های استاندارد.',k:'فایل پشتیبان '+L('AmneziaVPN')+' و کانفیگ هر سرور'},
+ vip:{seg:'VIP',short:'VIP',c:'#f59e0b',ic:'crown',cl:['Kanki VPN','v2rayNG','V2Box','AmneziaVPN','WireGuard'],
   d:'دسترسی یکپارچه به تمام سرویس‌ها ('+L('WG · AWG · Xray')+')، اپلیکیشن کانکی و '+L('DNS')+' در یک اشتراک.',k:'همه‌ی پروتکل‌ها، اپلیکیشن و '+L('DNS')+' در یک اشتراک'}};
 var TORDER=['v2ray','game','vip'];
 function tierOf(s){return TIER[s]||TIER.vip}
@@ -1097,7 +1101,7 @@ function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){retu
  if(A.trial&&!mine)h+='<div class="k-card" style="--ac:#a78bfa;display:flex;align-items:center;gap:12px"><span class="k-ic">'+I('gift')+'</span><div style="flex:1;min-width:0"><b style="display:block;font-size:14px">تست رایگان</b><small style="color:var(--hint);font-size:12px">پیش از خرید، سرویس را امتحان کنید؛ یک بار برای هر حساب.</small></div><button class="k-btn sm pri" id="tri">'+I('sparkles')+'<span>دریافت</span></button></div>';
  if(mine)h+='<div class="k-card" style="display:flex;align-items:center;gap:10px"><span class="k-ic">'+I('refresh')+'</span><div style="flex:1;min-width:0;font-size:12.5px;color:#cbd5e1">تمدید سرویس '+L('<b>'+esc(mine.name)+'</b>')+': حجم و زمان به همین سرویس اضافه می‌شود.</div><button class="k-btn sm" id="nr"><span>سرویس جدید</span></button></div>';
  h+=seg('tier',ts.map(function(k){var x=TIER[k];return [k,x.seg,x.ic,x.c]}),A.svc,'data-svc','tall');
- h+='<div class="k-card k-tier" style="--ac:'+T.c+'"><div class="k-desc"><span class="k-ic">'+I(T.ic)+'</span><div><b>سرویس '+L(T.short)+'</b><p>'+T.d+'</p></div></div></div>';
+ h+='<div class="k-card k-tier" style="--ac:'+T.c+'"><div class="k-desc"><span class="k-ic">'+I(T.ic)+'</span><div><b>سرویس '+L(T.short)+'</b><p>'+T.d+'</p></div></div>'+(T.cl?'<div class="k-cl"><b>کلاینت‌ها:</b><span dir="ltr">'+T.cl.join(' – ')+'</span></div>':'')+'</div>';
  if(ks.length>1)h+=seg('kind',ks.map(function(k){return [k,KN(k),KI(k),T.c]}),A.cat,'data-cat');
  if(A.cat=='*custom*'){var b=builder(mine);h+=b[0];A.bar=b[1]}
  else{A.bar='';var list=sh.plans.filter(function(p){return (p.service||'vip')==A.svc&&kindOf(p)==A.cat});
@@ -1175,7 +1179,7 @@ function meter(ic,t,big,sub,p){return '<div class="k-mt"><small>'+I(ic)+t+'</sma
  '<div class="k-bar'+(p<20?' low':'')+'"><span style="--p:'+(Math.max(0,Math.min(100,p))/100).toFixed(3)+'"></span></div></div>'}
 function cpBtn(v,ok){return '<button class="k-btn sm" data-copy="'+esc(v)+'" data-ok="'+esc(ok)+'">'+I('copy')+'<span>کپی</span></button>'}
 function sendBtn(id,what,lbl){return '<button class="k-btn sm" data-send="'+id+'" data-what="'+esc(what)+'">'+I('send')+'<span>'+(lbl||'ارسال به چت')+'</span></button>'}
-function row(ic,title,sub,btns,inline){return '<div class="k-row'+(inline?' in':'')+'"><span class="k-ic">'+I(ic)+'</span><div class="t"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="bs">'+btns+'</div></div>'}
+function row(ic,title,sub,btns,inline){return '<div class="k-row'+(inline?' inl':'')+'"><span class="k-ic">'+I(ic)+'</span><div class="t"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="bs">'+btns+'</div></div>'}
 function quickGuide(u){var e=ent(u),s;
  if(e.v2)s=['یکی از برنامه‌های '+L('V2Ray')+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','در برنامه، لینک را از کلیپ‌بورد وارد و یک سرور را انتخاب کنید.'];
  else s=['اپلیکیشن اختصاصی '+esc(A.brand)+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«کد فعال‌سازی» را کپی و در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور به‌صورت خودکار انتخاب می‌شود.'];
@@ -1275,9 +1279,10 @@ function wire(u){var $=function(s){return document.querySelector(s)},all=functio
  all('[data-upg]').forEach(function(b){b.onclick=function(){upgrade(b.dataset.upg,b)}});
  all('[data-tab]').forEach(function(b){b.onclick=function(){goTab(b.dataset.tab)}});
  all('[data-p],[data-pp]').forEach(function(b){b.onclick=function(){var v=b.dataset.p||b.dataset.pp;if(A.plat==v)return;A.plat=v;buzz2();draw()}});
- // folding parts open and close in place (the grid row animates), one app card open at a time
+ // folding parts open and close in place (the grid row animates); opening one closes the others beside it (one open
+ // part a card, one app card a device), so the page stays short and tidy
  all('.acc>.acc-h').forEach(function(hd){hd.onclick=function(){var d=hd.parentNode,open=!d.classList.contains('open');A.fold=A.fold||{};
-  if(open&&d.classList.contains('app'))all('.acc.app.open').forEach(function(x){if(x!=d){x.classList.remove('open');x.firstChild.setAttribute('aria-expanded','false');A.fold[x.dataset.fold]=false}});
+  if(open)Array.prototype.forEach.call(d.parentNode.children,function(x){if(x!=d&&x.classList&&x.classList.contains('acc')&&x.classList.contains('open')){x.classList.remove('open');x.firstChild.setAttribute('aria-expanded','false');A.fold[x.dataset.fold]=false}});
   d.classList.toggle('open',open);hd.setAttribute('aria-expanded',String(open));A.fold[d.dataset.fold]=open}});
  all('[data-ext]').forEach(function(a){a.onclick=function(e){var w=tg();if(w&&w.openLink){e.preventDefault();w.openLink(a.href)}}});
  all('[data-copy]').forEach(function(b){b.onclick=function(){copyText(b.dataset.copy,b.dataset.ok||'کپی شد')}});
@@ -1664,87 +1669,91 @@ function mTun(){var d=M.d,tl=(d.tunnels||[]).slice().sort(function(a,b){var o={d
 function mErr(){var er=M.d.errors||[];if(!er.length)return '<div class="empty"><b>خطایی در لاگ نیست</b></div>';
  return '<div class="card ad-card">'+er.map(function(x){return '<div class="merow"><small class="ltr">'+esc(String(x.ts||''))+' · '+esc(String(x.u||'').replace(/\.service$/,''))+'</small><code class="ltr">'+esc(x.m)+'</code></div>'}).join('')+'</div>'}
 
-// 3.75 — music, rendered once and played as one looping buffer. The live synth of 3.74 (a timer spawning dozens of
-// oscillators, filters and delays every beat) starved Android's WebView audio thread while the page scrolled: it
-// crackled. Now the whole 8-bar loop (74 BPM, ~26 s: Fmaj7 · Em7 · Dm9 · Cmaj7 → G13sus4; FM Rhodes chords, a soft
-// bell melody, a warm sub-bass, light brushes) is rendered once in an OfflineAudioContext (44.1 kHz, stereo), its
-// tail folded back into its start with a 180 ms equal-power fade (a seamless seam), and normalised to a 0.72 peak.
-// Playback is one AudioBufferSourceNode (loop) → one GainNode → the speakers, in a context asking for a large
-// ("playback") buffer: no timer, no live voice, next to no CPU. Every note has a ≥ 20 ms attack and a ≥ 140 ms release.
-// It plays only while the page is open and in front: hide, blur, close or Telegram deactivation stop it in 40 ms.
-var SND={on:true,ctx:null,out:null,src:null,buf:null,peak:0,rendering:null,live:false,want:false,armed:false,at:0,pos:0,err:''};
+// 3.76 — music: one seamless 8-bar lo-fi loop (74 BPM, 25.95 s: Fmaj7 · Em7 · Dm9 · Cmaj7 → G13sus4; FM Rhodes chords,
+// a soft bell melody, a warm sub-bass, light brushes, a quiet pad), made ONCE as plain samples by `kkSynth` in a Web
+// Worker the moment the page opens (≈ 0.4 s on a laptop, a couple of seconds on a slow phone, never on the page's own
+// thread), so a tap plays it at once. 3.75 rendered it with an OfflineAudioContext of a thousand nodes: correct but
+// several seconds on Android, so the music came late. Every note: linear attack ≥ 20 ms, linear release ≥ 140 ms;
+// low-pass 1800 Hz, chorus, echo; the 1.5 s tail folded into the start (180 ms equal-power fade); peak 0.72.
+// Playback: AudioContext({latencyHint:'playback'}), one looping AudioBufferSourceNode → one GainNode (0.55, 0.5 s
+// fade-in) → speakers. Hide, blur, close or Telegram deactivation stop it in 40 ms.
+var SND={on:true,ctx:null,out:null,src:null,buf:null,pcm:null,peak:0,rendering:null,live:false,want:false,armed:false,at:0,pos:0,err:''};
 try{SND.on=localStorage.getItem('kk_snd')!=='0'}catch(e){SND.err='storage: '+e}
-var SND_VOL=0.55,SND_RATE=44100,SPB=60/74,S16=SPB/4,LOOP_S=32*SPB,TAIL_S=1.5,XF_S=0.18,SND_PEAK=0.72;
-function mf(m){return 440*Math.pow(2,(m-69)/12)}
-var CH={F:[53,57,60,64],E:[52,55,59,62],D:[50,53,57,60,64],C:[48,52,55,59],G:[53,60,62,64,69]};
-var BARS=['F','F','E','E','D','D','C','C'],ROOT={F:41,E:40,D:38,C:36,G:43};
-// the melody: [step of the loop (16ths), MIDI note, length in 16ths, velocity]
-var MEL=[[0,69,4,.9],[4,72,2,.7],[6,76,4,.85],[10,74,2,.6],[12,72,4,.75],
- [18,69,4,.7],[22,67,2,.6],[24,69,4,.75],[28,72,4,.65],
- [32,71,4,.85],[36,74,2,.7],[38,76,4,.85],[42,79,2,.6],[44,76,4,.7],
- [50,74,4,.7],[54,71,2,.6],[56,67,4,.7],[60,71,4,.6],
- [64,69,4,.85],[68,72,2,.7],[70,76,4,.85],[74,77,2,.65],[76,76,4,.7],
- [82,74,4,.7],[86,72,2,.6],[88,69,4,.75],[92,65,4,.6],
- [96,67,4,.85],[100,71,2,.7],[102,76,4,.85],[106,74,2,.6],[108,72,4,.75],
- [114,71,4,.7],[118,67,2,.6],[120,69,3,.7],[123,72,2,.6],[125,74,3,.65]];
-// a fixed "human" touch (the same every render, so the loop never changes): small timing and velocity offsets
-function hum(i){var x=Math.sin(i*12.9898+4.1)*43758.5453;return x-Math.floor(x)}
-// one click-free envelope: 20 ms linear attack (or more), a decay to `sus`, then a ≥ 140 ms release to silence
-function adsr(g,t,peak,att,dec,sus,end,rel){var p=g.gain;p.setValueAtTime(0,t);p.linearRampToValueAtTime(peak,t+att);
- if(t+att+dec<end-0.01){p.linearRampToValueAtTime(peak*sus,t+att+dec);p.linearRampToValueAtTime(peak*sus*0.7,end)}else p.linearRampToValueAtTime(peak*sus,Math.max(end,t+att+0.01));
- p.linearRampToValueAtTime(0,Math.max(end,t+att+0.01)+Math.max(0.14,rel))}
-function oKey(c,bus,m,t,len,vel,pan){var f=mf(m),car=c.createOscillator(),mod=c.createOscillator(),mg=c.createGain(),tri=c.createOscillator(),trg=c.createGain(),env=c.createGain(),p=c.createStereoPanner(),end=t+len,rel=0.6;
- car.frequency.value=f;mod.frequency.value=f;mg.gain.setValueAtTime(f*1.6,t);mg.gain.setTargetAtTime(f*0.2,t,0.35);mod.connect(mg);mg.connect(car.frequency);
- tri.type='triangle';tri.frequency.value=f;tri.detune.value=5;trg.gain.value=0.22;
- adsr(env,t,0.05*vel,0.02,0.45,0.45,end,rel);car.connect(env);tri.connect(trg);trg.connect(env);p.pan.value=pan;env.connect(p);p.connect(bus);
- [car,mod,tri].forEach(function(o){o.start(t);o.stop(end+rel+0.02)})}
-function oBell(c,bus,m,t,len,vel){var f=mf(m),car=c.createOscillator(),mod=c.createOscillator(),mg=c.createGain(),env=c.createGain(),end=t+len,rel=0.9;
- car.frequency.value=f;mod.frequency.value=f*3.5;mg.gain.setValueAtTime(f*1.1,t);mg.gain.setTargetAtTime(f*0.04,t,0.18);mod.connect(mg);mg.connect(car.frequency);
- adsr(env,t,0.085*vel,0.02,0.3,0.5,end,rel);car.connect(env);env.connect(bus);car.start(t);mod.start(t);car.stop(end+rel+0.02);mod.stop(end+rel+0.02)}
-function oBass(c,bus,m,t,len,vel){var o=c.createOscillator(),o2=c.createOscillator(),g2=c.createGain(),g=c.createGain(),end=t+len,rel=0.2;o.frequency.value=mf(m);o2.frequency.value=mf(m+12);g2.gain.value=0.12;
- adsr(g,t,0.16*vel,0.03,0.6,0.8,end,rel);o.connect(g);o2.connect(g2);g2.connect(g);g.connect(bus);o.start(t);o2.start(t);o.stop(end+rel+0.02);o2.stop(end+rel+0.02)}
-function oBrush(c,bus,noise,t,vel){var s=c.createBufferSource(),bp=c.createBiquadFilter(),g=c.createGain();s.buffer=noise;bp.type='bandpass';bp.frequency.value=3000;bp.Q.value=0.6;
- adsr(g,t,0.018*vel,0.02,0.05,0.3,t+0.03,0.14);s.connect(bp);bp.connect(g);g.connect(bus);s.start(t,hum(t*7)*0.5);s.stop(t+0.25)}
-function oPad(c,bus,ch,t,len){CH[ch].forEach(function(m,i){var o=c.createOscillator(),g=c.createGain();o.type=i%2?'triangle':'sine';o.frequency.value=mf(m+12);o.detune.value=i%2?-6:6;
- adsr(g,t,0.007,1.2,2,1,t+len-0.4,0.8);o.connect(g);g.connect(bus);o.start(t);o.stop(t+len+0.45)})}
-// the loop rendered once (a promise of { buffer, peak }); every voice is scheduled at its time, nothing runs live
-function sndRender(){if(SND.rendering)return SND.rendering;
- var OC=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!OC){SND.err='no OfflineAudioContext';return SND.rendering=Promise.reject(new Error(SND.err))}
- var len=Math.ceil((LOOP_S+TAIL_S)*SND_RATE),c;
- try{c=new OC(2,len,SND_RATE)}catch(e){SND.err='offline: '+e;return SND.rendering=Promise.reject(e)}
- var bus=c.createGain(),lp=c.createBiquadFilter(),dry=c.createGain();bus.gain.value=1;lp.type='lowpass';lp.frequency.value=1800;lp.Q.value=0.5;dry.gain.value=1;
- bus.connect(lp);lp.connect(dry);dry.connect(c.destination);
- [[0.013,0.31,-0.6],[0.019,0.23,0.6]].forEach(function(x){var d=c.createDelay(0.05),lfo=c.createOscillator(),dep=c.createGain(),g=c.createGain(),p=c.createStereoPanner();
-  d.delayTime.value=x[0];lfo.frequency.value=x[1];dep.gain.value=0.002;lfo.connect(dep);dep.connect(d.delayTime);lfo.start(0);g.gain.value=0.28;p.pan.value=x[2];lp.connect(d);d.connect(g);g.connect(p);p.connect(c.destination)});
- var ed=c.createDelay(1.5),fb=c.createGain(),ef=c.createBiquadFilter(),ew=c.createGain();ed.delayTime.value=SPB*0.75;fb.gain.value=0.25;ef.type='lowpass';ef.frequency.value=1400;ew.gain.value=0.14;
- lp.connect(ed);ed.connect(ef);ef.connect(fb);fb.connect(ed);ef.connect(ew);ew.connect(c.destination);
- var nb=c.createBuffer(1,SND_RATE,SND_RATE),nd=nb.getChannelData(0);for(var i=0;i<nd.length;i++)nd[i]=hum(i)*2-1;
- for(var s=0;s<128;s++){var t=s*S16,pos=s%16,bar=Math.floor(s/16),ch=bar==7&&pos>=8?'G':BARS[bar],j=(hum(s)-0.5)*0.014;
-  if(pos==0||pos==6||pos==11||s==120){var v=pos==0||s==120?1:pos==6?0.6:0.42,kl=pos==0?SPB*1.4:SPB*0.8;
-   CH[ch].forEach(function(m,k){oKey(c,bus,m,t+Math.max(0,j)+k*0.012,kl,v*(0.9+hum(s*5+k)*0.15),k%2?0.18:-0.18)})}
-  if(pos==0)oBass(c,bus,ROOT[BARS[bar]],t,SPB*2.1,1);
-  if(pos==10)oBass(c,bus,ROOT[BARS[bar]],t,SPB*0.55,0.7);
-  if(s==120)oBass(c,bus,ROOT.G,t,SPB*1.8,0.95);
-  if(pos==4||pos==12)oBrush(c,bus,nb,t+Math.max(0,j),pos==12?0.9:0.75);
-  if(s%32==0)oPad(c,bus,BARS[bar],t,SPB*8)}
- MEL.forEach(function(n,k){oBell(c,bus,n[1],n[0]*S16+Math.max(0,(hum(k+300)-0.5)*0.016),n[2]*S16,n[3]*(0.86+hum(k+500)*0.2))});
- SND.rendering=new Promise(function(ok,no){var done=function(b){if(SND.buf)return ok(SND.buf);try{ok(sndFinish(c,b))}catch(e){no(e)}};
-  c.oncomplete=function(e){done(e.renderedBuffer)};var pr=c.startRendering();if(pr&&pr.then)pr.then(function(b){c.oncomplete=null;done(b)},no)});
+var SND_VOL=0.55,SND_RATE=32000;
+function kkSynth(SR){
+ var SPB=60/74,S16=SPB/4,LOOP=32*SPB,TAIL=1.5,XF=0.18,PEAK=0.72,TAU=Math.PI*2;
+ var TB=4096,SN=new Float32Array(TB+1);for(var q=0;q<=TB;q++)SN[q]=Math.sin(TAU*q/TB);
+ function sn(ph){ph-=Math.floor(ph);var x=ph*TB,a=x|0;return SN[a]+(SN[a+1]-SN[a])*(x-a)}
+ var EV=new Float32Array(Math.ceil(12*SR));
+ var N=Math.round(LOOP*SR),T=Math.ceil((LOOP+TAIL)*SR),L=new Float32Array(T),R=new Float32Array(T);
+ function mf(m){return 440*Math.pow(2,(m-69)/12)}
+ function hum(i){var x=Math.sin(i*12.9898+4.1)*43758.5453;return x-Math.floor(x)}
+ var CH={F:[53,57,60,64],E:[52,55,59,62],D:[50,53,57,60,64],C:[48,52,55,59],G:[53,60,62,64,69]};
+ var BARS=['F','F','E','E','D','D','C','C'],ROOT={F:41,E:40,D:38,C:36,G:43};
+ var MEL=[[0,69,4,.9],[4,72,2,.7],[6,76,4,.85],[10,74,2,.6],[12,72,4,.75],[18,69,4,.7],[22,67,2,.6],[24,69,4,.75],[28,72,4,.65],
+  [32,71,4,.85],[36,74,2,.7],[38,76,4,.85],[42,79,2,.6],[44,76,4,.7],[50,74,4,.7],[54,71,2,.6],[56,67,4,.7],[60,71,4,.6],
+  [64,69,4,.85],[68,72,2,.7],[70,76,4,.85],[74,77,2,.65],[76,76,4,.7],[82,74,4,.7],[86,72,2,.6],[88,69,4,.75],[92,65,4,.6],
+  [96,67,4,.85],[100,71,2,.7],[102,76,4,.85],[106,74,2,.6],[108,72,4,.75],[114,71,4,.7],[118,67,2,.6],[120,69,3,.7],[123,72,2,.6],[125,74,3,.65]];
+ // a piecewise-linear envelope into EV (n samples): 0 → peak (attack) → peak·sus (decay) → peak·sus·0.7 (end) → 0
+ // (release ≥ 140 ms); returns n
+ function seg(from,v0,v1,to){var a=Math.round(from*SR),b=Math.round(to*SR),d=b>a?(v1-v0)/(b-a):0;for(var i=a;i<b;i++)EV[i]=v0+d*(i-a);return b}
+ function env(att,dec,sus,len,rel,pk){var r=Math.max(0.14,rel),e2=att+dec;seg(0,0,pk,att);
+  if(e2<len-0.01){seg(att,pk,pk*sus,e2);seg(e2,pk*sus,pk*sus*0.7,len);return seg(len,pk*sus*0.7,0,len+r)}
+  var e=Math.max(len,att+0.01);seg(att,pk,pk*sus,e);return seg(e,pk*sus,0,e+r)}
+ // one FM voice into the stereo bus: carrier f, modulator f·ratio, index from b0 decaying to b1 (time constant tau)
+ function fm(t0,f,ratio,b0,b1,tau,att,dec,sus,len,rel,pk,pl,pr){var s=Math.round(t0*SR),n=env(att,dec,sus,len,rel,pk),pc=0,pm=0,dc=f/SR,dm=f*ratio/SR,k=Math.exp(-1/(tau*SR)),b=b0-b1,TBp=1/TAU;
+  for(var i=0;i<n&&s+i<T;i++){var y=sn(pc+(b1+b)*sn(pm)*TBp)*EV[i];pc+=dc;pm+=dm;b*=k;L[s+i]+=y*pl;R[s+i]+=y*pr}}
+ function tone(t0,f,tri,att,dec,sus,len,rel,pk){var s=Math.round(t0*SR),n=env(att,dec,sus,len,rel,pk),p=0,d=f/SR;
+  for(var i=0;i<n&&s+i<T;i++){var ph=p-Math.floor(p),w=tri?(ph<0.5?4*ph-1:3-4*ph):sn(ph),y=w*EV[i];p+=d;L[s+i]+=y;R[s+i]+=y}}
+ function brush(t0,vel,seed){var s=Math.round(t0*SR),n=env(0.02,0.05,0.3,0.03,0.14,0.02*vel),w=TAU*3000/SR,al=Math.sin(w)/(2*0.6),c=Math.cos(w),a0=1+al,b0=al/a0,b2=-al/a0,a1=-2*c/a0,a2=(1-al)/a0,x1=0,x2=0,y1=0,y2=0;
+  for(var i=0;i<n&&s+i<T;i++){var x=hum(seed+i)*2-1,y=b0*x+b2*x2-a1*y1-a2*y2;x2=x1;x1=x;y2=y1;y1=y;var o=y*EV[i];L[s+i]+=o;R[s+i]+=o}}
+ var pan=function(v){return [Math.cos((v+1)*Math.PI/4)*Math.SQRT2,Math.sin((v+1)*Math.PI/4)*Math.SQRT2]};
+ for(var st=0;st<128;st++){var t=st*S16,pos=st%16,bar=Math.floor(st/16),ch=bar==7&&pos>=8?'G':BARS[bar],j=Math.max(0,(hum(st)-0.5)*0.014);
+  if(pos==0||pos==6||pos==11||st==120){var v=pos==0||st==120?1:pos==6?0.6:0.42,kl=pos==0?SPB*1.4:SPB*0.8;
+   CH[ch].forEach(function(m,k){var pp=pan(k%2?0.18:-0.18);fm(t+j+k*0.012,mf(m),1,1.7,0.25,0.35,0.02,0.45,0.45,kl,0.6,0.055*v*(0.9+hum(st*5+k)*0.15),pp[0],pp[1])})}
+  if(pos==0)fm(t,mf(ROOT[BARS[bar]]),2,0.12,0.12,1,0.03,0.6,0.8,SPB*2.1,0.2,0.16,1,1);
+  if(pos==10)fm(t,mf(ROOT[BARS[bar]]),2,0.12,0.12,1,0.03,0.6,0.8,SPB*0.55,0.2,0.11,1,1);
+  if(st==120)fm(t,mf(ROOT.G),2,0.12,0.12,1,0.03,0.6,0.8,SPB*1.8,0.2,0.152,1,1);
+  if(pos==4||pos==12)brush(t+j,pos==12?0.9:0.75,st*977);
+  if(st%32==0)CH[BARS[bar]].forEach(function(m,k){tone(t,mf(m+12),k%2==1,1.2,2,1,SPB*8-0.4,0.8,0.007)})}
+ MEL.forEach(function(nt,k){fm(nt[0]*S16+Math.max(0,(hum(k+300)-0.5)*0.016),mf(nt[1]),3.5,0.31,0.012,0.18,0.02,0.3,0.5,nt[2]*S16,0.9,0.085*nt[3]*(0.86+hum(k+500)*0.2),1,1)});
+ // low-pass 1800 Hz, then a stereo chorus (two swaying short delays) and a dotted-eighth echo, darker each time
+ function lp(x,fc,q){var w=TAU*fc/SR,al=Math.sin(w)/(2*q),c=Math.cos(w),a0=1+al,b0=(1-c)/2/a0,b1=(1-c)/a0,a1=-2*c/a0,a2=(1-al)/a0,x1=0,x2=0,y1=0,y2=0;
+  for(var i=0;i<x.length;i++){var v=x[i],y=b0*v+b1*x1+b0*x2-a1*y1-a2*y2;x2=x1;x1=v;y2=y1;y1=y;x[i]=y}}
+ lp(L,1800,0.5);lp(R,1800,0.5);
+ var OL=new Float32Array(T),OR=new Float32Array(T),dl=Math.round(SPB*0.75*SR),eb=new Float32Array(dl),ei=0,ez=0,ek=Math.exp(-TAU*1400/SR);
+ var pa=pan(-0.6),pb=pan(0.6),w1=TAU*0.31/SR,w2=TAU*0.23/SR;
+ for(var i=0;i<T;i++){var m=(L[i]+R[i])*0.5,cl=0,cr=0,p1=i-(0.013+0.002*Math.sin(w1*i))*SR,p2=i-(0.019+0.002*Math.sin(w2*i))*SR,a,f,v;
+  if(p1>=1){a=p1|0;f=p1-a;v=((L[a]+R[a])*(1-f)+(L[a+1]+R[a+1])*f)*0.14;cl+=v*pa[0];cr+=v*pa[1]}
+  if(p2>=1){a=p2|0;f=p2-a;v=((L[a]+R[a])*(1-f)+(L[a+1]+R[a+1])*f)*0.14;cl+=v*pb[0];cr+=v*pb[1]}
+  var e=eb[ei];ez=e+(ez-e)*ek;eb[ei]=m+ez*0.25;ei=(ei+1)%dl;
+  OL[i]=L[i]+cl+ez*0.14;OR[i]=R[i]+cr+ez*0.14}
+ // the seam: the tail folded into the start (its last 180 ms on an equal-power fade); then the 0.72 peak
+ var xf=Math.round(XF*SR),tail=T-N,outL=new Float32Array(N),outR=new Float32Array(N),pk=0;
+ outL.set(OL.subarray(0,N));outR.set(OR.subarray(0,N));
+ for(i=0;i<tail&&i<N;i++){var w2=i<tail-xf?1:Math.cos((i-(tail-xf))/xf*Math.PI/2);outL[i]+=OL[N+i]*w2;outR[i]+=OR[N+i]*w2}
+ for(i=0;i<N;i++){pk=Math.max(pk,Math.abs(outL[i]),Math.abs(outR[i]))}
+ var kf=pk>0?PEAK/pk:1;for(i=0;i<N;i++){outL[i]*=kf;outR[i]*=kf}
+ return {L:outL,R:outR,rate:SR,peak:pk*kf}}
+// the loop's samples (a promise): in a Worker when the browser has one, else here once
+function sndRender(){if(SND.rendering)return SND.rendering;var t0=performance.now();
+ SND.rendering=new Promise(function(ok,no){var done=function(o){SND.pcm=o;SND.peak=o.peak;SND.ms=Math.round(performance.now()-t0);ok(o)};
+  var here=function(){setTimeout(function(){try{done(kkSynth(SND_RATE))}catch(e){no(e)}},0)};
+  if(!window.Worker||!window.Blob||!window.URL)return here();
+  try{var url=URL.createObjectURL(new Blob([kkSynth.toString()+';onmessage=function(e){var o=kkSynth(e.data);postMessage(o,[o.L.buffer,o.R.buffer])}'],{type:'text/javascript'})),w=new Worker(url);
+   w.onmessage=function(e){w.terminate();URL.revokeObjectURL(url);done(e.data)};
+   w.onerror=function(e){e.preventDefault();w.terminate();URL.revokeObjectURL(url);SND.err='worker: '+(e.message||'failed');here()};
+   w.postMessage(SND_RATE)}catch(e){SND.err='worker: '+e;here()}});
  SND.rendering.catch(function(e){SND.err='render: '+e;SND.rendering=null});
  return SND.rendering}
-// the seam and the level: the tail (what rang on after the loop's end) is folded into the start, its last 180 ms
-// fading out on an equal-power curve; then the loop is scaled so its highest sample is exactly 0.72
-function sndFinish(c,b){var n=Math.round(LOOP_S*SND_RATE),tail=b.length-n,xf=Math.round(XF_S*SND_RATE),out=c.createBuffer(2,n,SND_RATE),peak=0,ch,i;
- for(ch=0;ch<2;ch++){var src=b.getChannelData(ch),dst=out.getChannelData(ch);dst.set(src.subarray(0,n));
-  for(i=0;i<tail&&i<n;i++){var w=i<tail-xf?1:Math.cos((i-(tail-xf))/xf*Math.PI/2);dst[i]+=src[n+i]*w}
-  for(i=0;i<n;i++){var a=Math.abs(dst[i]);if(a>peak)peak=a}}
- var k=peak>0?SND_PEAK/peak:1;for(ch=0;ch<2;ch++){var d=out.getChannelData(ch);for(i=0;i<n;i++)d[i]*=k}
- SND.buf=out;SND.peak=peak*k;return out}
+// the samples as an AudioBuffer of the playing context (made once)
+function sndBuf(c){if(SND.buf)return SND.buf;var o=SND.pcm;if(!o)return null;var b=c.createBuffer(2,o.L.length,o.rate);
+ if(b.copyToChannel){b.copyToChannel(o.L,0);b.copyToChannel(o.R,1)}else{b.getChannelData(0).set(o.L);b.getChannelData(1).set(o.R)}return SND.buf=b}
 function sndCtx(){if(SND.ctx&&SND.ctx.state!=='closed')return SND.ctx;var Ctor=window.AudioContext||window.webkitAudioContext;if(!Ctor)return null;
  try{var c;try{c=new Ctor({latencyHint:'playback'})}catch(e){c=new Ctor()}var g=c.createGain();g.gain.value=0.0001;g.connect(c.destination);SND.ctx=c;SND.out=g;return c}catch(e){SND.err='audio: '+e;return null}}
 // one source, from where the loop was left, fading in over 0.5 s
-function sndPlay(){var c=SND.ctx;if(!c||!SND.buf||SND.live||c.state!=='running'||!SND.want||!SND.on||!fg())return;
- var s=c.createBufferSource();s.buffer=SND.buf;s.loop=true;s.connect(SND.out);var t=c.currentTime+0.02,g=SND.out.gain;
+function sndPlay(){var c=SND.ctx;if(!c||!SND.pcm||SND.live||c.state!=='running'||!SND.want||!SND.on||!fg())return;
+ var s=c.createBufferSource();s.buffer=sndBuf(c);s.loop=true;s.connect(SND.out);var t=c.currentTime+0.02,g=SND.out.gain;
  g.cancelScheduledValues(t);g.setValueAtTime(0.0001,t);g.linearRampToValueAtTime(SND_VOL,t+0.5);s.start(t,SND.pos%SND.buf.duration);
  SND.src=s;SND.at=t;SND.live=true;SND.armed=true;sndPill()}
 function sndStart(){if(!SND.on||SND.live||!fg())return;var c=sndCtx();if(!c)return sndPill();SND.want=true;
@@ -1778,15 +1787,15 @@ function sndInit(){var b=document.getElementById('snd');if(!b)return;sndPill();
  window.addEventListener('beforeunload',function(){sndHalt(true)});
  window.addEventListener('blur',sndAway);
  window.addEventListener('focus',sndBack);
- // rendered while the page is idle, so the first tap plays at once
- if(SND.on)setTimeout(function(){var go=function(){sndRender().catch(function(e){SND.err='render: '+e})};if(window.requestIdleCallback)requestIdleCallback(go,{timeout:2500});else go()},900)}
+ // rendered the moment the page opens (on the audio thread, the page is not slowed), so the first tap plays at once
+ if(SND.on)sndRender().catch(function(e){SND.err='render: '+e})}
 function sndTg(w){try{w.onEvent('deactivated',sndAway);w.onEvent('activated',sndBack);
   w.onEvent('viewportChanged',function(){if(w.isActive===false||(w.viewportHeight>0&&w.viewportHeight<120))sndAway()})}catch(e){SND.err='tg events: '+e}}
 window.kankiSound={state:function(){return {on:SND.on,live:SND.live,ctx:SND.ctx?SND.ctx.state:'none',gain:SND.out&&SND.ctx?SND.out.gain.value:0,
- timer:false,rendered:!!SND.buf,peak:SND.peak,length:SND.buf?SND.buf.duration:0,source:!!SND.src,err:SND.err}},
+ timer:false,rendered:!!SND.pcm,ms:SND.ms||0,peak:SND.peak,length:SND.pcm?SND.pcm.L.length/SND.pcm.rate:0,source:!!SND.src,err:SND.err}},
  // the loop's own numbers: its highest sample, the jump across the seam (last sample → first), samples at full scale
- check:function(){var b=SND.buf;if(!b)return null;var pk=0,seam=0,clips=0;for(var ch=0;ch<b.numberOfChannels;ch++){var d=b.getChannelData(ch);
-  for(var i=0;i<d.length;i++){var a=Math.abs(d[i]);if(a>pk)pk=a;if(a>=0.999)clips++}seam=Math.max(seam,Math.abs(d[d.length-1]-d[0]))}return {peak:pk,seam:seam,clips:clips}}};
+ check:function(){var o=SND.pcm;if(!o)return null;var pk=0,seam=0,clips=0;[o.L,o.R].forEach(function(d){
+  for(var i=0;i<d.length;i++){var a=Math.abs(d[i]);if(a>pk)pk=a;if(a>=0.999)clips++}seam=Math.max(seam,Math.abs(d[d.length-1]-d[0]))});return {peak:pk,seam:seam,clips:clips}}};
 // «بستن»: the sound stops first (synchronously), then the mini app closes
 function closeApp(){sndHalt(true);var w=tg();if(w&&w.close)w.close();else window.close()}
 // a light tap under every button, link, tab and folding title (copying says «success» itself)

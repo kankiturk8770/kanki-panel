@@ -435,9 +435,9 @@ const ALERT_HEADS: &[&str] = &["hw", "cfg", "amp", "tchk", "chk", "ren", "upg", 
 /// Buttons of the main menu, in order; each one can also be hidden (`hide_<key>` = 1).
 pub(crate) const MAIN_BTNS: &[&str] = &["buy", "trial", "my", "renew", "app", "guide", "ref", "support"];
 
-/// The welcome (/start and «🏠 منوی اصلی»): short enough for one phone screen
+/// The welcome (/start and «🏠 منوی اصلی»): short enough for one phone screen; small red ♦️ bullets (3.76)
 /// (3.73) `{brand}` is the configured brand name (setting `brand_name`, default «کانکی»)
-const WELCOME: &str = "✨ <b>به {brand} خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n▫️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n▫️ اپلیکیشن اختصاصی {brand} و پشتیبانی از کلاینت‌های استاندارد\n▫️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:";
+const WELCOME: &str = "✨ <b>به {brand} خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی {brand} و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:";
 
 /// The brand name when the admin set none
 pub(crate) const BRAND_DEFAULT: &str = "کانکی";
@@ -2555,7 +2555,7 @@ impl Bot {
 
     /// The "type a name for your config" message
     fn name_prompt(&self, why: &str) -> String {
-        format!("{}✏️ <b>لطفاً یک نام برای اشتراک خود ارسال کنید</b>\n\n▫️ فقط حروف انگلیسی و عدد، 3 تا 12 حرف\n▫️ مانند <code>mahtab87</code> یا <code>ali2</code>\n\n👇 یا از دکمه‌ی زیر استفاده کنید.", why)
+        format!("{}✏️ <b>لطفاً یک نام برای اشتراک خود ارسال کنید</b>\n\n♦️ فقط حروف انگلیسی و عدد، 3 تا 12 حرف\n♦️ مانند <code>mahtab87</code> یا <code>ali2</code>\n\n👇 یا از دکمه‌ی زیر استفاده کنید.", why)
     }
 
     /// After the name was asked: go on with the free trial or the plan list.
@@ -6045,7 +6045,7 @@ mod flow_tests {
         let c = 7801;
         say(&bot, from(c, "Sara", "sara"), "/start").await;
         let t = last(&log, c);
-        assert_eq!(t, "✨ <b>به کانکی خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n▫️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n▫️ اپلیکیشن اختصاصی کانکی و پشتیبانی از کلاینت‌های استاندارد\n▫️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:");
+        assert_eq!(t, "✨ <b>به کانکی خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی کانکی و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:");
         assert!(!t.chars().any(|c| ('\u{06F0}'..='\u{06F9}').contains(&c)), "English digits only: {}", t);
         for gone in ["Kanki VPN", "KANKI MIX", "قطعی", "آلمان", "پینگ", "لوکیشن"] {
             assert!(!t.contains(gone), "{}: {}", gone, t);
