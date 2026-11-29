@@ -163,7 +163,7 @@ async function tab(p, t) {
 
 (async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  for (const vp of [{ width: 360, height: 780 }, { width: 390, height: 844 }, { width: 430, height: 932 }]) {
+  for (const vp of [{ width: 360, height: 780 }, { width: 390, height: 844 }, { width: 412, height: 915 }, { width: 430, height: 932 }]) {
     const w = `${vp.width}x${vp.height}`;
     const { p, ctx, errors } = await page(browser, vp);
     // the tab bar: every customer tab, one row
@@ -195,12 +195,46 @@ async function tab(p, t) {
       await p.waitForTimeout(350);
       await geometry(p, `${w} shop ${svc}`);
     }
+    // 30 روزه ⇄ پلن دلخواه: the next painted frame already holds the new view, fully opaque (never a blank page)
+    for (const k of ['*custom*', '1', '*custom*', '1']) {
+      const blank = await p.evaluate((k) => new Promise((ok) => {
+        document.querySelector(`[data-cat="${k}"]`).click();
+        requestAnimationFrame(() => {
+          const a = document.getElementById('app'), r = a.getBoundingClientRect();
+          const kids = Array.from(a.children);
+          const faded = kids.some(e => +getComputedStyle(e).opacity < 0.99);
+          ok(r.height < 300 || !kids.length || faded || !document.querySelector(k === '1' ? '.k-plan' : '#gr') ? `height ${r.height}, faded ${faded}` : '');
+        });
+      }), k);
+      if (blank) fail(w, `blank frame switching to ${k}: ${blank}`);
+    }
     // the custom builder: the bar is fixed in view at the top and the bottom of the page, the price moves live
     await p.click('[data-cat="*custom*"]');
     await p.waitForTimeout(400);
+    // every slider runs left to right like its labels: a tap at the left end gives the minimum, at the right end the
+    // maximum, and the minimum label sits at the left, the maximum at the right
+    for (const id of ['#gr', '#dr', '#ur']) {
+      const g = await p.$eval(id, (e) => { e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), row = e.parentNode.querySelector('.k-sle');
+        const [a, b] = row ? Array.from(row.children).map(x => x.getBoundingClientRect()) : [null, null];
+        return { l: r.left, r: r.right, y: r.top + r.height / 2, min: e.min, max: e.max, dir: getComputedStyle(e).direction, la: a && a.left, lb: b && b.right, ra: a && a.right, rb: b && b.left }; });
+      if (g.dir !== 'ltr') fail(w, `${id} is not left to right`);
+      if (!(g.ra < g.rb) || g.la > g.l + (g.r - g.l) * 0.25 || g.lb < g.r - (g.r - g.l) * 0.25) fail(w, `${id} labels not at the ends they mean`);
+      await p.mouse.click(g.l + 3, g.y);
+      const vmin = await p.$eval(id, e => e.value);
+      await p.mouse.click(g.r - 3, g.y);
+      const vmax = await p.$eval(id, e => e.value);
+      if (vmin !== g.min || vmax !== g.max) fail(w, `${id}: left end gives ${vmin} (min ${g.min}), right end ${vmax} (max ${g.max})`);
+      const shown = await p.$eval(id, e => e.style.getPropertyValue('--f'));
+      if (shown !== '100%') fail(w, `${id}: the fill does not follow the thumb (${shown})`);
+    }
+    // the last slider («تعداد کاربر») clears the fixed bar when the page is scrolled to its end
+    await p.evaluate(() => window.scrollTo(0, 1e6));
+    await p.waitForTimeout(150);
+    const clear = await p.evaluate(() => { const u = document.getElementById('ur').closest('.k-sl').getBoundingClientRect(), b = document.getElementById('cbar').getBoundingClientRect(); return [u.bottom, b.top]; });
+    if (clear[0] > clear[1] - 4) fail(w, `«تعداد کاربر» under the buy bar: ${clear[0]} > ${clear[1]}`);
     await geometry(p, w + ' builder');
     const price0 = await p.$eval('#tp', e => e.textContent);
-    await p.$eval('#gr', e => { e.value = String(+e.value + 50); e.dispatchEvent(new Event('input', { bubbles: true })); });
+    await p.$eval('#gr', e => { e.value = String(+e.min + 50); e.dispatchEvent(new Event('input', { bubbles: true })); });
     const price1 = await p.$eval('#tp', e => e.textContent);
     if (price0 === price1) fail(w, 'builder price did not change while sliding');
     for (const y of [0, 100000]) {
@@ -242,6 +276,18 @@ async function tab(p, t) {
     if (!(await p.$('.acc.app.open a[href*="/app/arm64-v8a"]'))) fail(w, 'guide: no direct APK download');
     if ((await p.$$('.ltr-chip')).length < 3) fail(w, 'guide: English UI terms are not isolated');
     await geometry(p, w + ' guide vip');
+    // every app card's icon is a square badge, never a stretched bar
+    for (const pl of ['a', 'i', 'w']) {
+      await p.click(`[data-p="${pl}"]`);
+      await p.waitForTimeout(300);
+      const boxes = await p.$$eval('.acc.app .acc-h > .k-ic', es => es.map(e => { const r = e.getBoundingClientRect(); return [r.width, r.height]; }));
+      if (!boxes.length) fail(w, 'guide: no app icons');
+      for (const [bw, bh] of boxes) if (bw > 44 || Math.abs(bw - bh) > 1) fail(w, `guide ${pl}: icon box ${bw}×${bh}`);
+      const pr = await p.$$eval('.k-row:not(.in)', es => es.filter(e => e.offsetParent).map(e => { const t = e.querySelector('.t b'), bs = e.querySelector('.bs'); return [t.getBoundingClientRect().height, bs.getBoundingClientRect().top >= t.getBoundingClientRect().bottom - 1]; }));
+      for (const [h, below] of pr) if (h > 26 || !below) fail(w, 'a stacked row with its title on more than one line or buttons beside it');
+    }
+    await p.click('[data-p="a"]');
+    await p.waitForTimeout(300);
     for (const pl of ['i', 'w']) {
       await p.click(`[data-p="${pl}"]`);
       await p.waitForTimeout(350);
@@ -255,17 +301,22 @@ async function tab(p, t) {
     // the music: starts on a tap, stops within 60 ms on hide, comes back, and is gone after «بستن»
     await tab(p, 'sub');
     await p.mouse.click(5, 300);
-    await p.waitForTimeout(400);
+    await p.waitForFunction(() => window.kankiSound.state().live, null, { timeout: 8000 }).catch(() => null);
     let st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.live || st.ctx !== 'running' || !st.timer) fail(w, 'music did not start: ' + JSON.stringify(st));
-    await p.waitForTimeout(900);
+    if (!st.live || st.ctx !== 'running' || !st.source || st.timer) fail(w, 'music did not start as one looping source: ' + JSON.stringify(st));
+    // the pre-rendered loop: 8 bars at 74 BPM, never over 0.75
+    if (!st.rendered || st.peak > 0.75 || st.peak < 0.5 || Math.abs(st.length - 32 * 60 / 74) > 0.05) fail(w, 'pre-render: ' + JSON.stringify(st));
+    const loop = await p.evaluate(() => { const c = window.kankiSound.check && window.kankiSound.check(); return c; });
+    if (!loop || loop.peak > 0.75 || loop.seam > 0.08 || loop.clips) fail(w, 'loop buffer: ' + JSON.stringify(loop));
+    if (vp.width === 360) console.log('loop: ' + JSON.stringify(Object.assign({ seconds: st.length }, loop)));
+    await p.waitForTimeout(700);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (st.gain < 0.3) fail(w, 'music too quiet after the fade-in: ' + st.gain);
-    if (!(await p.$('#snd.on svg.eqs'))) fail(w, 'music pill shows no equalizer while playing');
+    if (st.gain < 0.5) fail(w, 'music too quiet after the fade-in: ' + st.gain);
+    if (!(await p.$('#snd.on svg path[d^="M18.3"]'))) fail(w, 'music pill shows no speaker with waves while playing');
     await p.evaluate(() => window.__setHidden(true));
     await p.waitForTimeout(150);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (st.live || st.timer || st.gain > 0.001 || st.ctx !== 'suspended') fail(w, 'music still playing when hidden: ' + JSON.stringify(st));
+    if (st.live || st.source || st.gain > 0.001 || st.ctx !== 'suspended') fail(w, 'music still playing when hidden: ' + JSON.stringify(st));
     await p.evaluate(() => window.__setHidden(false));
     await p.waitForTimeout(400);
     st = await p.evaluate(() => window.kankiSound.state());
@@ -314,5 +365,5 @@ async function tab(p, t) {
     console.error('mini app audit: ' + fails.length + ' failure(s)\n' + fails.map(x => ' - ' + x).join('\n'));
     process.exit(1);
   }
-  console.log('mini app audit: all checks passed (360, 390, 430 px; 6 tabs; audio lifecycle; prices)');
+  console.log('mini app audit: all checks passed (360, 390, 412, 430 px; 6 tabs; sliders; audio pre-render and lifecycle; prices)');
 })().catch(e => { console.error(e); process.exit(1); });

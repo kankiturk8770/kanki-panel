@@ -1,5 +1,34 @@
 # STATE
 
+## 3.75.0 — Mini app fixes from the Android video: crackle-free music, sliders the right way round, square guide icons, stacked rows (done; `main`)
+Only `assets/bot/miniapp.html` and its audit changed: no bot logic, pricing, schema or request security.
+
+- Music: the live synth (a 50 ms timer spawning oscillators, filters and delays) starved Android's WebView audio
+  thread while scrolling and crackled. The 8-bar loop (74 BPM, 25.95 s) is now rendered once in an
+  `OfflineAudioContext(2, …, 44100)` at idle (or on the first tap): every note on linear ramps only (≥ 20 ms attack,
+  ≥ 140 ms release, never a jump), conservative voice gains, low-pass 1800 Hz, chorus and echo inside the render; the
+  1.5 s tail is folded back into the start (its last 180 ms on an equal-power fade), then both channels are scaled to a
+  0.72 peak. Playback: `AudioContext({latencyHint:'playback'})`, one looping `AudioBufferSourceNode` → one `GainNode`
+  → destination, gain 0.55 with a 0.5 s fade-in, resumed where it was left. Stop on hide / pagehide / beforeunload /
+  blur / Telegram deactivated / «بستن»: gain to 0.0001 in 40 ms, source stopped, context suspended (closed on exit).
+  Measured: peak 0.72, seam jump 0.003, no full-scale sample. Toggle: an 18 px speaker with waves (steady glow while
+  playing), a speaker with a slash when muted.
+- Builder: each slider and its min / max labels sit in a `dir="ltr"` block (min left, max right, fill from the left),
+  so the thumb is always over the label it means; `.k-builder` has 104 px under it, «تعداد کاربر» clears the fixed bar.
+- Guide: the accordion title has its own class (`.acc-t`); the old `.acc-h>span{flex:1}` had stretched the icon badge
+  and the «پیشنهادی» tag. The icon is a fixed 38 px square with a 20 px icon. v2rayN step 3: «URL».
+- Services / servers: credential rows are two lines — icon, title and subtitle (one line each), then the buttons side
+  by side in equal widths; the app download rows stay inline (`row(..., inline)`). Latin names are `<span dir="ltr">`
+  (`L()`), the per-server note isolates WireGuard / AmneziaWG before «؛».
+- Shop: no blank frame — cards no longer carry `backdrop-filter` (re-rasterising a dozen blurred layers on every
+  switch on Android) and the tab change animates position only (never opacity 0). VIP banner: «دسترسی یکپارچه به تمام
+  سرویس‌ها (WG · AWG · Xray)، اپلیکیشن کانکی و DNS در یک اشتراک.». Plan cards show the volume once (the header); the
+  pills hold days and users.
+- Audit (`scripts/miniapp-audit.js`, now also 412×915): the pre-render (length, peak ≤ 0.75, seam, clipping), one
+  looping source and no timer, the music icon, a tap at each slider end gives min / max with the labels at those ends,
+  «تعداد کاربر» above the bar at the page end, square guide icons on all three platforms, stacked rows with one-line
+  titles, and the next frame after «30 روزه» ⇄ «پلن دلخواه» holding the new, fully opaque view.
+
 ## 3.74.0 — English digits, bidi-locked bot buttons, a profit-floor pricing engine, instant taps, the Dark Luxury mini app (done; `main`)
 Kept as they were: payment verification and settlement, `Db::immediate` transactions, auth, rate limits, callback
 checks, the mini app's POST + one-time nonce + `X-Tg-Init`, the admin pricing / plan pages, the three tiers.
