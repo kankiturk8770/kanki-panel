@@ -39,9 +39,14 @@ pub struct DnsSrv {
     pub ip: String,
     /// relay: the exit server it carries connections to
     pub exit: String,
-    /// relay: Kanki tunnel transport and the port the relay listens on for it
+    /// relay: Kanki tunnel transport and the port the relay listens on for it. "auto" (also "" and the old default
+    /// "tcpmux"): the panel picks it and moves on to the next one while the tunnel stays down (3.77.5)
     pub transport: String,
     pub tunnel_port: u16,
+    /// relay, automatic transport: the one in use now ("" = the first of `RELAY_ORDER`), when it last changed and how
+    pub cur: String,
+    pub switched: i64,
+    pub switch_note: String,
     /// shown to subscribers next to the server ("for Irancell")
     pub note: String,
     /// hidden from subscribers (under repair)
@@ -264,6 +269,109 @@ pub fn cfg_for(app: &App, sid: &str) -> Option<(DnsCfg, String)> {
     Some((c, ver))
 }
 
+/// The transports an automatic relay tunnel tries, in order. tcpmux first: the many short connections of routed
+/// sites and the DNS queries share a few multiplexed links (what every relay ran before 3.77.5, so a working one
+/// does not move); then the masked QUIC with its HTTP/2 fallback, KCP and the rest when it stays down.
+pub const RELAY_ORDER: &[&str] = &["tcpmux", "dual", "kcp", "quic", "ws", "wss", "h2", "tcp"];
+/// a relay tunnel down this long (both servers reporting) moves on to the next transport
+const RELAY_AFTER: i64 = 45;
+/// … and, down this long, the relay is not handed to the apps (they use its exit) until it is back
+const RELAY_HIDE_AFTER: i64 = 30;
+
+fn relay_auto(r: &DnsSrv) -> bool {
+    matches!(r.transport.as_str(), "" | "auto" | "tcpmux")
+}
+
+/// The transport relay `r` runs now
+pub fn relay_transport(r: &DnsSrv) -> String {
+    if !relay_auto(r) {
+        r.transport.clone()
+    } else if RELAY_ORDER.contains(&r.cur.as_str()) {
+        r.cur.clone()
+    } else {
+        RELAY_ORDER[0].to_string()
+    }
+}
+
+fn relay_spec_id(r: &DnsSrv) -> String {
+    format!("dns~{}", r.server)
+}
+
+/// Is the relay's tunnel to its exit up: Some(true/false) once both servers reported in the last 20 s, None before
+pub fn relay_up(r: &DnsSrv) -> Option<bool> {
+    let t = now();
+    let fresh = |sid: &str| crate::tunnel::panel::agent_seen(sid).map(|x| t - x.0 < 20).unwrap_or(false);
+    if !fresh(&r.server) || !fresh(&r.exit) {
+        return None;
+    }
+    let links = |sid: &str| crate::tunnel::panel::status_of(sid, &relay_spec_id(r)).map(|s| s.links).unwrap_or(0);
+    Some(links(&r.server) > 0 && links(&r.exit) > 0)
+}
+
+fn relay_down_since() -> &'static Mutex<HashMap<String, i64>> {
+    static D: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    D.get_or_init(Default::default)
+}
+
+/// Has relay `r`'s tunnel been down at least `secs` seconds (both servers reporting)?
+fn relay_down_for(r: &DnsSrv, secs: i64) -> bool {
+    relay_down_since().lock().unwrap_or_else(|e| e.into_inner()).get(&r.server).is_some_and(|since| now() - since >= secs)
+}
+
+/// Every few seconds (the panel's tunnel loop): note which relay tunnels are down, and move an automatic one that
+/// stayed down onto the next transport both agents know and whose port is free on the relay.
+pub fn relay_tick(app: &App) {
+    let mut s = settings(app);
+    if !s.on {
+        return;
+    }
+    let t = now();
+    let list = crate::tunnel::panel::tunnels(app);
+    let mut changed = false;
+    let mut ds = relay_down_since().lock().unwrap_or_else(|e| e.into_inner());
+    ds.retain(|k, _| s.servers.iter().any(|r| r.role == "relay" && &r.server == k));
+    for r in s.servers.iter_mut().filter(|r| r.role == "relay" && !r.exit.is_empty() && r.exit != r.server) {
+        if relay_up(r) != Some(false) {
+            ds.remove(&r.server);
+            continue;
+        }
+        let since = *ds.entry(r.server.clone()).or_insert(t);
+        if !relay_auto(r) || t - since < RELAY_AFTER || t - r.switched < RELAY_AFTER {
+            continue;
+        }
+        let ver = |sid: &str| crate::tunnel::panel::agent_seen(sid).map(|x| x.1).unwrap_or_default();
+        let cur = relay_transport(r);
+        let me = crate::tunnel::panel::Tunnel {
+            id: relay_spec_id(r),
+            entry: r.server.clone(),
+            exit: r.exit.clone(),
+            mode: "reverse".into(),
+            transport: cur.clone(),
+            port: if r.tunnel_port == 0 { 8446 } else { r.tunnel_port },
+            tcp: vec![format!("{}:{}", RELAY_LOCAL_PORT, INTAKE_PORT)],
+            enabled: true,
+            ..Default::default()
+        };
+        let start = RELAY_ORDER.iter().position(|x| *x == cur).map(|i| i + 1).unwrap_or(0);
+        let next = (0..RELAY_ORDER.len()).map(|k| RELAY_ORDER[(start + k) % RELAY_ORDER.len()]).find(|tr| {
+            *tr != cur
+                && crate::tunnel::panel::agent_knows(&ver(&r.server), tr)
+                && crate::tunnel::panel::agent_knows(&ver(&r.exit), tr)
+                && !crate::tunnel::panel::rotate_clash(app, &list, &me, tr)
+        });
+        let Some(next) = next else { continue };
+        r.switch_note = format!("{} → {}", cur, next);
+        r.cur = next.to_string();
+        r.switched = t;
+        ds.insert(r.server.clone(), t);
+        changed = true;
+    }
+    drop(ds);
+    if changed {
+        save(app, &mut s);
+    }
+}
+
 /// The hidden Kanki tunnel from each relay to its exit, for the agent of server `sid`.
 pub fn relay_specs(app: &App, sid: &str) -> Vec<Spec> {
     let s = settings(app);
@@ -284,7 +392,7 @@ pub fn relay_specs(app: &App, sid: &str) -> Vec<Spec> {
             name: "Kanki DNS relay".into(),
             role: role.into(),
             mode: "reverse".into(),
-            transport: if r.transport.is_empty() { "tcpmux".into() } else { r.transport.clone() },
+            transport: relay_transport(r),
             port,
             remote,
             token: sha256_hex(&format!("kanki-dns-tunnel|{}|{}", s.secret, r.server))[..40].to_string(),
@@ -531,8 +639,38 @@ fn deliverable<'a>(app: &App, s: &'a DnsSettings) -> Vec<&'a DnsSrv> {
         .iter()
         .filter(|x| !x.hidden && runs(&x.server))
         .filter(|x| x.role != "relay" || s.servers.iter().any(|e| e.server == x.exit && e.role == "exit" && runs(&e.server)))
-        .filter(|x| !answer_ip(x).is_empty() || !host_of(s, x).is_empty())
+        // 3.77.5: a relay whose tunnel to its exit is down would answer routed names with its own address and then
+        // have nowhere to carry them: the apps use the exit until it is back
+        .filter(|x| x.role != "relay" || !relay_down_for(x, RELAY_HIDE_AFTER))
+        .filter(|x| match register_way(app, s, x) {
+            RegWay::Https => true,
+            RegWay::PlainHttp => !answer_ip(x).is_empty(),
+            RegWay::None => false,
+        })
         .collect()
+}
+
+#[derive(PartialEq, Debug)]
+pub enum RegWay {
+    Https,
+    PlainHttp,
+    None,
+}
+
+/// How a phone registers its address on server `x` (the server answers nobody it does not know): over HTTPS on its
+/// name once it has a certificate, else over plain HTTP on its address unless the admin closed that (Security)
+pub fn register_way(app: &App, s: &DnsSettings, x: &DnsSrv) -> RegWay {
+    if !host_of(s, x).is_empty() && (!s.cert.trim().is_empty() || ssl_ok(&x.server)) {
+        RegWay::Https
+    } else if app.db.get("allow_plain_http_kdns") != "0" {
+        RegWay::PlainHttp
+    } else {
+        RegWay::None
+    }
+}
+
+fn ssl_ok(sid: &str) -> bool {
+    last_status().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|v| v.1["ssl"].as_bool() == Some(true)).unwrap_or(false)
 }
 
 /// What a subscriber's app needs to use DNS (Null when the user has no DNS). 3.77.3: a plan with DNS while the panel
@@ -642,7 +780,24 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
         .iter()
         .map(|x| {
             let (at, status) = st.get(&x.server).cloned().unwrap_or((0, Value::Null));
+            // 3.77.5: the relay's hidden tunnel to its exit, shown like the other tunnels
+            let tunnel = if x.role == "relay" {
+                let e = crate::tunnel::panel::status_of(&x.server, &relay_spec_id(x)).unwrap_or_default();
+                json!({
+                    "up": relay_up(x), "transport": relay_transport(x), "auto": relay_auto(x), "rtt": e.rtt_ms, "error": e.error,
+                    "switch_note": x.switch_note, "switched": x.switched, "hidden_from_apps": relay_down_for(x, RELAY_HIDE_AFTER),
+                })
+            } else {
+                Value::Null
+            };
+            // how phones register on it (none: the apps cannot use this server)
+            let reg = match register_way(&app, &s, x) {
+                RegWay::Https => "https",
+                RegWay::PlainHttp => "http",
+                RegWay::None => "none",
+            };
             json!({
+                "tunnel": tunnel, "register": reg,
                 "server": x.server, "name": names.get(&x.server).cloned().unwrap_or_default(), "role": x.role, "label": x.label, "domain": x.domain,
                 "ip": x.ip, "answer_ip": answer_ip(x), "exit": x.exit, "transport": x.transport, "tunnel_port": x.tunnel_port,
                 "note": x.note, "hidden": x.hidden, "host": host_of(&s, x), "status": status, "status_at": at,
@@ -762,7 +917,17 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
         x.exit = v.trim().to_string();
     }
     if let Some(v) = b["transport"].as_str() {
-        x.transport = v.trim().to_string();
+        let v = v.trim().to_ascii_lowercase();
+        if v != "auto" && !crate::tunnel::panel::TRANSPORTS.contains(&v.as_str()) {
+            return err(StatusCode::BAD_REQUEST, "transport: auto, or one of the tunnel transports");
+        }
+        if v != x.transport {
+            // a new choice starts over: automatic from the first transport again
+            x.cur.clear();
+            x.switch_note.clear();
+            x.switched = 0;
+        }
+        x.transport = v;
     }
     if let Some(v) = b["tunnel_port"].as_u64() {
         x.tunnel_port = v.min(65535) as u16;
@@ -924,5 +1089,26 @@ mod qlog_tests {
         let mine: Vec<&QEntry> = st.items.iter().filter(|e| e.sid == "test-srv").collect();
         assert_eq!(mine.len(), 2);
         assert_eq!(mine[1].routed, "igamecj.com");
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    #[test]
+    fn an_automatic_relay_runs_the_transport_the_panel_picked_and_a_fixed_one_its_own() {
+        let r = |transport: &str, cur: &str| DnsSrv { server: "ir".into(), role: "relay".into(), exit: "de".into(), transport: transport.into(), cur: cur.into(), ..Default::default() };
+        // the old default (tcpmux) and an empty choice are automatic: a working relay stays on tcpmux
+        assert_eq!(relay_transport(&r("", "")), "tcpmux");
+        assert_eq!(relay_transport(&r("tcpmux", "")), "tcpmux");
+        assert_eq!(relay_transport(&r("auto", "kcp")), "kcp");
+        // a stored name that is no transport any more starts over
+        assert_eq!(relay_transport(&r("auto", "bogus")), "tcpmux");
+        // a transport the admin chose stays, whatever was rotated before
+        assert_eq!(relay_transport(&r("ws", "kcp")), "ws");
+        // a relay whose servers never reported is neither up nor down
+        assert_eq!(relay_up(&r("auto", "")), None);
+        assert!(!relay_down_for(&r("auto", ""), 0));
     }
 }

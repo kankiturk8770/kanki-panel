@@ -190,7 +190,7 @@ fn transport_min_version(tr: &str) -> &'static str {
 }
 
 /// whether an agent of version `ver` knows transport `tr` (an unknown version is let through)
-fn agent_knows(ver: &str, tr: &str) -> bool {
+pub(crate) fn agent_knows(ver: &str, tr: &str) -> bool {
     !is_new_transport(tr) || ver.is_empty() || !ver_lt(ver, transport_min_version(tr))
 }
 
@@ -602,6 +602,11 @@ pub(crate) fn links_of(sid: &str, id: &str) -> usize {
 /// What server `sid` last reported about its tunnel `id` (None = it does not run it, or never reported)
 pub(crate) fn status_of(sid: &str, id: &str) -> Option<super::engine::Status> {
     seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).and_then(|x| x.status.iter().find(|s| s.id == id).cloned())
+}
+
+/// When server `sid` last reported and its agent version (None = never)
+pub(crate) fn agent_seen(sid: &str) -> Option<(i64, String)> {
+    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|x| (x.at, x.version.clone()))
 }
 
 /// The address an agent server last reported from (DNS answers it for routed names).
@@ -1784,12 +1789,14 @@ fn rotate_tick(app: &App) {
     if changed {
         save_tunnels(app, &list);
     }
+    // the hidden Kanki DNS relay tunnels rotate the same way (3.77.5)
+    crate::dns::panel::relay_tick(app);
 }
 
 /// Would tunnel `tu`, switched to transport `tr` (and to reverse mode, as a switch does), need a port that is
 /// taken on its listening server: by another tunnel (its own port or a forwarded one), by its own forwarded
 /// ports, or (as the server last said) by another program?
-fn rotate_clash(app: &App, list: &[Tunnel], tu: &Tunnel, tr: &str) -> bool {
+pub(crate) fn rotate_clash(app: &App, list: &[Tunnel], tu: &Tunnel, tr: &str) -> bool {
     let listener = &tu.entry;
     let (tcp, udp) = port_protos(tr);
     let port = tu.port;

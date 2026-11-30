@@ -1079,6 +1079,15 @@ fn a_plan_with_dns_says_when_the_panel_has_no_dns_server_to_give() {
     // a working server: the plan gets it
     let v = crate::dns::panel::sub_info(&app, &vip);
     assert!(v.get("unavailable").is_none() && v["servers"][0]["ip"] == "198.51.100.9", "{}", v);
+    // 3.77.5: plain-HTTP registration closed and no SSL: the server refuses every phone, so it is not handed out
+    app.db.set("allow_plain_http_kdns", "0");
+    assert_eq!(crate::dns::panel::sub_info(&app, &vip)["unavailable"], true, "a server nobody can register on is no server");
+    // with a certificate for its name the phones register over HTTPS again
+    app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "cert": "PEM", "key": "KEY", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
+    let v = crate::dns::panel::sub_info(&app, &vip);
+    assert!(v["servers"][0]["register"].as_str().unwrap_or("").starts_with("https://de.dns.example.test/r/"), "{}", v);
+    assert_eq!(v["servers"][0]["register_http"], "");
+    app.db.set("allow_plain_http_kdns", "1");
     // a disabled account never gets DNS addresses, even while they exist
     app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&vip.id]).unwrap();
     assert_eq!(crate::dns::panel::sub_info(&app, &app.db.user(vip.id).unwrap()), Value::Null);

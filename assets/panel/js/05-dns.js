@@ -26,6 +26,8 @@ function dnsWarn(d){var w=[];if(!d.on)w.push(t('DNS is off: nothing runs on the 
  if(!d.base&&!d.servers.some(function(x){return x.host}))w.push(t('No DNS domain yet: encrypted DNS (DoT / DoH) needs one.')+' <a href="#dns/settings">'+t('Settings and SSL')+'</a>');
 
  if(!d.servers.some(function(x){return x.role=='exit'}))w.push(t('Add an exit DNS server first'));
+ if(d.on&&d.servers.length&&d.servers.every(function(x){return x.register=='none'}))w.push(t('Phones cannot register on any DNS server: none has SSL yet and plain-HTTP registration is closed (Security).')+' <a href="#security">'+t('Security')+'</a>');
+ d.servers.filter(function(x){return x.tunnel&&x.tunnel.up===false}).forEach(function(x){w.push(esc(x.name||x.server)+': '+t('The tunnel from this relay to its exit is not connected.'))});
  return w.map(function(x){return '<div class="warnbox">'+x+'</div>'}).join('')}
 function dnsOverview(d,el){
  el.innerHTML=dnsWarn(d)+'<div id="dn_kv">'+dnsKpis(d)+'</div>'+
@@ -37,7 +39,7 @@ function dnsOverview(d,el){
 function dnsTopo(d){if(!d.servers.length)return '<p class="muted">'+t('Add an exit DNS server first')+'</p>';
  var dot=function(x){var on=x.status&&x.status.active;return '<span class="dot '+(on?'g':x.status_at?'r':'y')+'"></span> '};
  return d.servers.filter(function(x){return x.role=='exit'}).map(function(e){var rl=d.servers.filter(function(x){return x.role=='relay'&&x.exit==e.server});
-  return '<div class="topo u-mb3">'+(rl.length?rl.map(function(r){return '<span class="nd">'+dot(r)+'🇮🇷 '+esc(r.name||r.server)+'</span>'}).join(' ')+' <span class="ar">⟶</span> ':'')+'<span class="nd">'+dot(e)+'🌍 '+esc(e.name||e.server)+'</span> <span class="ar">⟶</span> <span class="nd">'+t('Internet')+'</span></div>'}).join('')}
+  return '<div class="topo u-mb3">'+(rl.length?rl.map(function(r){var u=r.tunnel||{};return '<span class="nd">'+dot(r)+'🇮🇷 '+esc(r.name||r.server)+'</span> <span class="ar" title="'+esc(u.transport||'')+'">'+(u.up===false?'<span class="dot r"></span> ':'')+'⟶</span>'}).join(' ')+' ':'')+'<span class="nd">'+dot(e)+'🌍 '+esc(e.name||e.server)+'</span> <span class="ar">⟶</span> <span class="nd">'+t('Internet')+'</span></div>'}).join('')}
 function dnsTop(d){var m={};d.servers.forEach(function(x){((x.status||{}).top||[]).forEach(function(p){m[p[0]]=(m[p[0]]||0)+(+p[1]||0)})});
  var l=Object.keys(m).map(function(k){return [k,m[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,10);if(!l.length)return '<p class="muted">'+t('Nothing yet')+'</p>';var mx=l[0][1]||1;
  return '<div class="bars">'+l.map(function(p){return '<div class="br"><span class="ltr" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p[0])+'</span><span class="tk"><i style="width:'+(100*p[1]/mx).toFixed(1)+'%"></i></span><b class="ltr">'+N(p[1])+'</b></div>'}).join('')+'</div>'}
@@ -62,16 +64,22 @@ function dnsCertState(d){var c=d.cert||{};
   :'<div class="vrow"><span class="dot g"></span><div class="nm"><b>'+t('Automatic: certbot on each DNS server')+'</b><small>'+t('Each server gets a Let\'s Encrypt certificate for its own name and renews it by itself')+'</small></div></div>'}
 // (3.42) every DNS server is one item row like the servers of the other cores: status, name and role, its
 // tags, its numbers, then «Edit»; the rarer actions (repair, health, all users, remove) are in «⋯»
+// (3.77.5) the relay's hidden tunnel to its exit, like the other tunnels: up, down or waiting, and its transport
+function dnsTun(x){var u=x.tunnel;if(!u)return '';var c=u.up===true?'g':u.up===false?'r':'y';
+ return kuTag(t('Tunnel')+' · '+(u.up===true?t('Connected'):u.up===false?t('Not connected'):t('Waiting for the server…'))+' · <span class="ltr">'+esc(u.transport)+(u.auto?' ('+t('automatic')+')':'')+(u.up===true&&u.rtt?' '+N(u.rtt)+' ms':'')+'</span>',c)}
+function dnsTunWarn(x){var u=x.tunnel;if(!u||u.up!==false)return '';
+ return '<div class="warnbox u-mt2">'+t('The tunnel from this relay to its exit is not connected.')+(u.hidden_from_apps?' '+t('The apps use the exit directly until it is back.'):'')+(u.auto?' '+t('The panel tries the next transport by itself.'):'')+(u.error?'<br><span class="ltr">'+esc(u.error)+'</span>':'')+(u.switch_note?'<br><span class="muted ltr">'+esc(u.switch_note)+'</span>':'')+'</div>'}
 function dnsServers(d){if(!d.servers.length)return '<p class="muted ku-empty">'+t('Add an exit DNS server first')+'</p>';
  return d.servers.map(function(x){var st=x.status||{},on=st.active,q=st.q||{},errs=(st.errors||[]).concat(st.deploy_error?[st.deploy_error]:[]).concat(st.error?[st.error]:[]),relay=x.role=='relay';
   var hit=q.total?Math.round(100*(q.cache||0)/q.total):0,c=on?'g':x.status_at?'r':'y',id=esc(x.server);
   var tags=kuTag(relay?t('Relay (inside Iran)')+' → '+esc(dnsName(x.exit)):t('Exit (abroad)'),relay?'b':'a')+kuTag(x.status_at?(on?t('Running'):t('Not running')):t('Waiting for the server…'),c)+
-   kuTag('<span class="ltr">'+esc(x.host||t('no name'))+'</span>')+kuTag('<span class="ltr">IP '+esc(x.answer_ip||'?')+'</span>')+(relay?kuTag('<span class="ltr">'+esc(x.transport||'tcpmux')+' :'+(x.tunnel_port||8446)+'</span>'):'')+
+   kuTag('<span class="ltr">'+esc(x.host||t('no name'))+'</span>')+kuTag('<span class="ltr">IP '+esc(x.answer_ip||'?')+'</span>')+(relay?dnsTun(x)+kuTag('<span class="ltr">:'+(x.tunnel_port||8446)+'</span>'):'')+(x.register=='none'?kuTag(t('Phones cannot register'),'r'):'')+
    (x.hidden?kuTag(t('Hidden from subscribers'),'y'):'')+(st.version?kuTag('v'+esc(st.version)):'')+dnsCertChip(x);
   return kuItem({dot:c,name:esc(x.name||x.server),tags:tags,act:'<button type="button" class="b2 sm" onclick="dnsEdit(\''+id+'\')">'+ic('edit',14)+'<span>'+t('Edit')+'</span></button>',menu:'dnsSrvMenu(\''+id+'\')',
    extra:(x.note?'<p class="muted u-mt2 u-mb2">'+esc(x.note)+'</p>':'')+
     '<div class="kmini"><div><small>'+t('Queries')+'</small><b>'+N(q.total||0)+'</b></div><div><small>'+t('routed')+'</small><b>'+N(q.routed||0)+'</b></div><div><small>'+t('From cache')+'</small><b>'+N(hit)+'%</b></div><div><small>'+t('Allowed addresses')+'</small><b>'+N(st.allowed||0)+'</b></div></div>'+
     (q.refused?'<p class="muted u-m0">'+t('Refused (not a subscriber)')+': '+N(q.refused)+' · '+t('Connections')+': '+N(st.conns||0)+'</p>':'')+
+    dnsTunWarn(x)+(x.register=='none'?'<div class="warnbox u-mt2">'+t('Phones cannot register on this server: it has no SSL yet and plain-HTTP registration is closed (Security). Point its domain to it for SSL, or allow plain HTTP.')+'</div>':'')+
     (errs.length?'<div class="warnbox ltr u-mt2">'+errs.map(esc).join('<br>')+'</div>':'')+(st.ssl_error&&!st.ssl?'<div class="warnbox ltr u-mt2">'+esc(st.ssl_error)+'</div>':'')})}).join('')}
 window.dnsSrvMenu=function(id){var x=DN.d.servers.filter(function(s){return s.server==id})[0];if(!x)return;var q="'"+id.replace(/'/g,'')+"'";
  kuMenu(x.name||x.server,'',[[ic('refresh',15)+' '+t('Repair'),"srvRepair('dns',"+q+")"],['♡ '+t('Health'),"srvHealth('dns',"+q+")"],[ic('plus',15)+' '+t('Add to all users'),"protoAll('dns',1)"],
@@ -170,7 +178,7 @@ function dnsForm(x,role){var d=DN.d,exits=d.servers.filter(function(s){return s.
 
   '<div class="g2"><div><label class="f">'+t('Label')+'</label><input id="dx_lb" class="ltr" placeholder="'+(role=='relay'?'ir1':'de')+'" value="'+esc(x?x.label:'')+'"><p class="hint ltr" id="dx_lbh"></p></div><div><label class="f">'+t('Answer IP')+'</label><input id="dx_ip" class="ltr" placeholder="'+t('automatic')+'" value="'+esc(x?x.ip:'')+'"></div></div>';
  if(role=='relay')h+='<label class="f">'+t('Its exit')+'</label><select id="dx_ex">'+exits.map(function(s){return '<option value="'+esc(s.server)+'"'+(x&&x.exit==s.server?' selected':'')+'>'+esc(s.name)+'</option>'}).join('')+'</select>'+
-  '<div class="g2"><div><label class="f">'+t('Transport to the exit')+'</label><select id="dx_tr">'+['tcpmux','dual','h2','hq','wss','ws','kcp','quic','tcp'].map(function(v){return '<option'+((x&&x.transport||'tcpmux')==v?' selected':'')+'>'+v+'</option>'}).join('')+'</select></div><div><label class="f">'+t('Tunnel port on the relay')+'</label><input id="dx_tp" type="number" class="ltr" value="'+((x&&x.tunnel_port)||8446)+'"></div></div>';
+  '<div class="g2"><div><label class="f">'+t('Transport to the exit')+'</label><select id="dx_tr">'+[['auto',t('Automatic (recommended)')],['tcpmux'],['dual'],['h2'],['hq'],['wss'],['ws'],['kcp'],['quic'],['tcp']].map(function(o){var cur=(x&&x.transport)||'auto';if(cur=='tcpmux'&&!(x&&x.tunnel&&x.tunnel.auto===false))cur='auto';return '<option value="'+o[0]+'"'+(cur==o[0]?' selected':'')+'>'+(o[1]||o[0])+'</option>'}).join('')+'</select></div><div><label class="f">'+t('Tunnel port on the relay')+'</label><input id="dx_tp" type="number" class="ltr" value="'+((x&&x.tunnel_port)||8446)+'"></div></div>';
  h+='<label class="f">'+t('Note for subscribers')+'</label><input id="dx_nt" value="'+esc(x?x.note:'')+'" placeholder="'+t('like: best on Irancell')+'"><div class="srow"><div class="tx"><b>'+t('Hidden from subscribers')+'</b><small>'+t('For repairs: the server keeps running but is not offered')+'</small></div><label class="sw"><input type="checkbox" id="dx_hd" '+(x&&x.hidden?'checked':'')+'><span></span></label></div>';
  return h+'<button class="btn u-wfull u-mt3" id="dx_go">'+t('Save')+'</button><div id="dx_out"></div>'}
 function dnsLbHint(){var e=$('#dx_lbh');if(!e)return;var b=DN.d.base;e.textContent=b?(($('#dx_lb').value||'…')+'.'+b):''}
