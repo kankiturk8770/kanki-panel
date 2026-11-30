@@ -1437,8 +1437,8 @@ fn note_ips(sid: &str, st: &Value, now: i64) {
 /// Live Xray connections for the connection limit (user, "x:<server>", "xray", devices), the addresses
 /// of each user's devices oldest first, and the servers that reported lately. A device is an address
 /// with open connections listed in reports at least 10 s apart (an app's ping is one short connection);
-/// devices dropped by the limit are not counted. With an older Xray (no online stats) a user counts as
-/// one device while its traffic keeps moving.
+/// devices dropped by the limit are not counted. With an older Xray (no online stats), or through the Iran tunnel
+/// (no address listed), a user counts as one device while its traffic keeps moving.
 #[allow(clippy::type_complexity)]
 pub fn live_units(now: i64) -> (Vec<(i64, String, String, i64)>, HashMap<(i64, String, String), Vec<String>>, std::collections::HashSet<String>) {
     let (fresh, by_ip): (std::collections::HashSet<String>, std::collections::HashSet<String>) = {
@@ -1466,11 +1466,17 @@ pub fn live_units(now: i64) -> (Vec<(i64, String, String, i64)>, HashMap<(i64, S
         units.push((id, node.clone(), "xray".to_string(), device_nets(&ips) as i64));
         eps.insert((id, node, "xray".to_string()), ips);
     }
+    // 3.77.4: a connection that comes through the Iran tunnel reaches Xray from this server itself (127.0.0.1), which
+    // Xray's online list leaves out: the user had traffic but no address, so the panel showed them offline and never
+    // counted the connection. Moving traffic without a listed address is one device (no address: nothing to drop).
+    let by_addr: std::collections::HashSet<(i64, String)> = units.iter().map(|u| (u.0, u.1.clone())).collect();
     let mut s = seen().lock().unwrap_or_else(|e| e.into_inner());
     s.retain(|(sid, _), e| now - e.2 < 600 || fresh.contains(sid));
     units.extend(
         s.iter()
-            .filter(|((sid, _), e)| fresh.contains(sid) && !by_ip.contains(sid) && e.2 > 0 && now - e.2 < 60 && e.2 - e.1 >= 10)
+            .filter(|((sid, id), e)| {
+                fresh.contains(sid) && !by_addr.contains(&(*id, format!("x:{}", sid))) && e.2 > 0 && now - e.2 < 60 && e.2 - e.1 >= 10
+            })
             .map(|((sid, id), _)| (*id, format!("x:{}", sid), "xray".to_string(), 1)),
     );
     (units, eps, fresh.into_iter().map(|k| format!("x:{}", k)).collect())
@@ -2319,6 +2325,33 @@ mod reality_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_through_the_iran_tunnel_is_online_and_counted() {
+        let sid = "test-tunnel-count";
+        let t = crate::util::now();
+        // user 7 connects directly (Xray lists its address); user 9 comes through the tunnel (127.0.0.1: not listed)
+        let st = |a: u64, b: u64| json!({ "run": "r1", "users": { "7": [a], "9": [b] }, "online_ips": { "7": ["5.120.1.1"] } });
+        last_status().lock().unwrap_or_else(|e| e.into_inner()).insert(sid.to_string(), (t, st(0, 0)));
+        for (k, at) in [(0u64, t - 40), (1, t - 20), (2, t)] {
+            note_traffic(sid, &st(1000 * k, 5000 * k), at);
+        }
+        note_ips(sid, &st(0, 0), t - 15);
+        note_ips(sid, &st(0, 0), t);
+        let (units, eps, _) = live_units(t);
+        let node = format!("x:{}", sid);
+        let mut mine: Vec<(i64, i64)> = units.iter().filter(|u| u.1 == node).map(|u| (u.0, u.3)).collect();
+        mine.sort();
+        // both are one connection; the direct one is not counted twice
+        assert_eq!(mine, vec![(7, 1), (9, 1)]);
+        // only a real address can be dropped by the limit: the tunnel connection has none to give
+        assert_eq!(eps.get(&(7, node.clone(), "xray".to_string())), Some(&vec!["5.120.1.1".to_string()]));
+        assert!(!eps.contains_key(&(9, node.clone(), "xray".to_string())));
+        // a tunnel user whose traffic stopped is offline again
+        let (units, _, _) = live_units(t + 70);
+        assert!(!units.iter().any(|u| u.1 == node && u.0 == 9));
+        last_status().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+    }
 
     #[test]
     fn uuids_are_stable_and_valid() {

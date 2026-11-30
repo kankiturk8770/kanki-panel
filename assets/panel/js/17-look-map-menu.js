@@ -112,8 +112,6 @@ function attention(){var el=$('#att');if(!el)return;var it=[],b=DB.bot,u=DB.upd,
  if(b&&b.mon_set&&!b.mon_online)it.push(['y','bot',t('Report bot'),b.mon_error?esc(b.mon_error):t('Offline'),'#bot']);
  if(b&&b.token_set===false)it.push(['y','bot',t('Sales bot'),t('Not set'),'#bot']);
  var o=DB.ov||{};if(o.pending_orders)it.push(['y','card',t('Pending orders'),N(o.pending_orders)+' '+t('waiting for approval'),'#bot']);
- // (3.77.3) plans with Kanki DNS while no DNS server can be given: the customers' apps get no DNS
- if(o.dns_gap)it.push(['r','dns','Kanki DNS',o.dns_gap=='off'?t('DNS is off: customers with DNS in their plan get none'):t('No DNS server is on with an address: customers with DNS in their plan get none'),'#dns/settings']);
  // (3.71) errors of the last 30 minutes (Caddy, the panel, a VPN service): never «everything is working» while they come
  var rec=(DB.errs||[]).filter(function(x){return x.ts>Date.now()/1000-1800}),byU={};rec.forEach(function(x){var u=errUnit(x);byU[u]=(byU[u]||0)+1});
  Object.keys(byU).slice(0,3).forEach(function(u){var last=rec.filter(function(x){return errUnit(x)==u}).pop();it.push(['y','logs',esc(u),N(byU[u])+' '+t('errors in 30 minutes')+' · '+esc(errText(last)),'#logs'])});

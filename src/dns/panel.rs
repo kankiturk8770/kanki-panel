@@ -535,18 +535,6 @@ fn deliverable<'a>(app: &App, s: &'a DnsSettings) -> Vec<&'a DnsSrv> {
         .collect()
 }
 
-/// 3.77.3: why customers whose plan has Kanki DNS get no DNS server right now (None: they get one)
-pub fn delivery_gap(app: &App) -> Option<&'static str> {
-    let s = settings(app);
-    if !s.on {
-        Some("off")
-    } else if deliverable(app, &s).is_empty() {
-        Some("no_server")
-    } else {
-        None
-    }
-}
-
 /// What a subscriber's app needs to use DNS (Null when the user has no DNS). 3.77.3: a plan with DNS while the panel
 /// has no DNS server to give says so (`unavailable`), so the app does not tell the customer their plan lacks DNS.
 pub fn sub_info(app: &App, u: &User) -> Value {
