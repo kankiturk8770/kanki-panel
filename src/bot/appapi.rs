@@ -5,7 +5,8 @@
 //! - `POST /api/app/trial`: one short free trial per device. The device id is never stored: only its keyed hash
 //!   (HMAC-SHA256 with this panel's own key) under a UNIQUE constraint, claimed in the same transaction that makes the
 //!   account, so a second claim (or two at once) gets 409 `already_claimed`.
-//! - `POST /api/app/orders`: a TON order (Tonkeeper) priced here, with its own memo and exact nanoTON.
+//! - `POST /api/app/orders`: a TON order (Tonkeeper) priced here, with its own memo and exact nanoTON, and the
+//!   cached rates it was priced at (`amount_toman`, `usd_amount`, `usd_toman_rate`, `ton_usd_rate`).
 //! - `GET  /api/app/orders/{id}/status`: read-only; nothing a client sends can mark an order paid.
 //! - `POST /api/app/toman-intent`: a single-use token (30 minutes) the bot turns into the manual toman payment of that
 //!   exact plan (`t.me/<bot>?start=pay_<token>`): no code and no price ever goes into the link.
@@ -340,7 +341,15 @@ async fn order_create(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         "order_id": public_id, "ton_amount": crate::pay::ton_text(nano), "ton_nano": nano.to_string(), "wallet_address": wallet,
         "memo": memo, "tonkeeper_uri": format!("ton://transfer/{}?amount={}&text={}", wallet, nano, memo),
         "toman": toman, "expires_at": now() + PRICE_TTL,
+        "amount_toman": toman, "usd_amount": round_to(toman as f64 / rates.usd_toman, 2),
+        "usd_toman_rate": rates.usd_toman.round() as i64, "ton_usd_rate": round_to(rates.ton_usd, 3),
     }))
+}
+
+/// `x` rounded to `places` decimals (for showing the rates an order was priced at; the nanoTON uses the exact ones)
+fn round_to(x: f64, places: i32) -> f64 {
+    let f = 10f64.powi(places);
+    (x * f).round() / f
 }
 
 /// An app order as the watcher and the status read it

@@ -256,15 +256,34 @@ async fn an_order_is_paid_once_by_one_transaction_and_the_status_is_read_only() 
     assert_eq!(st, StatusCode::OK, "{}", a);
     // 125,000 toman at 100,000 a dollar and 2 dollars a TON: 0.625 TON, rounded up for the owner
     assert_eq!((a["ton_nano"].as_str(), a["ton_amount"].as_str(), a["wallet_address"].as_str()), (Some("625000000"), Some("0.625"), Some(WALLET)));
+    // the rates it was priced at, exactly the panel's cached ones (never the client's)
+    assert_eq!((a["amount_toman"].as_i64(), a["usd_amount"].as_f64(), a["usd_toman_rate"].as_i64(), a["ton_usd_rate"].as_f64()), (Some(125_000), Some(1.25), Some(100_000), Some(2.0)));
     let memo = a["memo"].as_str().unwrap().to_string();
     assert!(memo.starts_with("KANKI-APP-") && a["tonkeeper_uri"].as_str().unwrap().ends_with(&format!("amount=625000000&text={}", memo)));
     let oid = a["order_id"].as_str().unwrap().to_string();
     let (_, b, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, pid)), None).await;
     assert_ne!(b["memo"], a["memo"]);
+    // uneven cached rates: the fields are rounded for showing, and agree with the nanoTON priced at the exact ones
+    app.db.set("rate_usd_toman", "98765.4");
+    app.db.set("rate_ton_usd", "3.45678");
+    app.db.set("rate_at", &now().to_string());
+    let (st, r, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true,"usd_toman_rate":1,"ton_usd_rate":1}}"#, pid)), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "a client rate is refused: {}", r);
+    let (st, r, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, pid)), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", r);
+    assert_eq!((r["amount_toman"].as_i64(), r["toman"].as_i64(), r["usd_amount"].as_f64(), r["usd_toman_rate"].as_i64(), r["ton_usd_rate"].as_f64()), (Some(125_000), Some(125_000), Some(1.27), Some(98_765), Some(3.457)));
+    let nano: u64 = r["ton_nano"].as_str().unwrap().parse().unwrap();
+    assert_eq!(nano, ((125_000.0 / (98_765.4 * 3.45678) * 1000.0f64).ceil() as u64) * 1_000_000);
+    assert_eq!(r["ton_amount"].as_str(), Some(crate::pay::ton_text(nano).as_str()));
+    let shown = r["usd_amount"].as_f64().unwrap() / r["ton_usd_rate"].as_f64().unwrap();
+    assert!((nano as f64 / 1e9 - shown).abs() < 0.002, "{} TON vs {} shown", nano as f64 / 1e9, shown);
+    let saved: (i64, String) = app.db.with(|c| c.query_row("SELECT toman, ton_nano FROM app_orders WHERE public_id=?1", [r["order_id"].as_str().unwrap()], |x| Ok((x.get(0)?, x.get(1)?))).unwrap());
+    assert_eq!(saved, (125_000, nano.to_string()));
     // the status is only read: a POST does nothing, a GET says pending
     assert_eq!(call(&app, Method::POST, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", Some(r#"{"status":"paid"}"#), None).await.0, StatusCode::METHOD_NOT_ALLOWED);
     let (_, s, _) = call(&app, Method::GET, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", None, None).await;
     assert_eq!((s["status"].as_str(), s.get("activation_code")), (Some("pending"), None));
+    assert!(["amount_toman", "usd_amount", "usd_toman_rate", "ton_usd_rate"].iter().all(|k| s.get(k).is_none()), "the status reads no rates: {}", s);
     assert_eq!(call(&app, Method::GET, "/api/app/orders/AAAAAAAAAAAAAAAAAAAAAAAA/status", "198.51.100.71", None, None).await.0, StatusCode::NOT_FOUND);
     let list = pending_orders(&app);
     let (oa, ob) = (list.iter().find(|o| o.memo == memo).unwrap().clone(), list.iter().find(|o| o.memo != memo).unwrap().clone());
