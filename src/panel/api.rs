@@ -80,83 +80,131 @@ const NAME_ERR: &str = "name: English letters and digits only, 3-12 characters, 
 
 /// File name of a WireGuard / AmneziaWG config. Both apps use the file name as the tunnel name and refuse
 /// a name longer than 15 characters or with characters other than letters, digits and _ = + . -
-/// (the import fails with "Invalid name"), so it is <user, up to 9>-<server, 3>-<a | w>, like mahtab87-ger-a.
-pub fn conf_file_name(app: &App, u: &User, n: &Node, proto: &str) -> String {
-    let nodes = user_nodes(app, u);
-    let names: Vec<(&str, &str)> = nodes.iter().map(|x| (x.id.as_str(), x.name.as_str())).collect();
-    conf_name(&u.username, u.id, &n.id, &n.name, &names, proto)
-}
-
-/// The file name of a config, the copy through the tunnel ending in "t" (mahtab87-ger-at): the user part
-/// is one letter shorter so the name still fits WireGuard's 15
+/// (the import fails with "Invalid name"). 3.77: the name says where the config leaves to the internet and how it
+/// gets there, never an address: `Germany.conf` straight, `Iran.Germany.conf` through the Iran tunnel; a long
+/// country name is its code (`NL`, `UK`), and a second config of the same route gets a number (`Iran.DE2.conf`).
+/// `tunnel`: the copy through the server's tunnel.
 pub fn conf_file_name_via(app: &App, u: &User, n: &Node, proto: &str, tunnel: bool) -> String {
-    let f = conf_file_name(app, u, n, proto);
-    if tunnel { tunnel_file(&f) } else { f }
-}
-
-fn tunnel_file(f: &str) -> String {
-    let stem = f.trim_end_matches(".conf");
-    let mut parts = stem.rsplitn(3, '-');
-    let (letter, srv, who) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let who: String = if stem.len() >= 15 { who.chars().take(who.chars().count().saturating_sub(1)).collect() } else { who.to_string() };
-    format!("{}-{}-{}t.conf", who, srv, letter)
-}
-
-/// `nodes`: (id, name) of every server of this user, to tell apart servers whose names start the same way
-fn conf_name(user: &str, uid: i64, node_id: &str, node_name: &str, nodes: &[(&str, &str)], proto: &str) -> String {
-    let code = |name: &str| -> String {
-        let c: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).take(3).collect::<String>().to_lowercase();
-        if c.is_empty() { "srv".into() } else { c }
-    };
-    // two servers of this user with the same first letters get a number instead of their third letter
-    let mine = code(node_name);
-    let mut srv = mine.clone();
-    let same: Vec<&(&str, &str)> = nodes.iter().filter(|x| code(x.1) == mine).collect();
-    if same.len() > 1 {
-        let idx = same.iter().position(|x| x.0 == node_id).unwrap_or(0) + 1;
-        srv = format!("{}{}", mine.chars().take(2).collect::<String>(), idx % 10);
+    let nodes = user_nodes(app, u);
+    // every WireGuard / AmneziaWG config of this account, in one fixed order, so each file always gets the same name
+    let mut keys: Vec<(String, bool, &'static str)> = vec![];
+    let mut routes: Vec<WgRoute> = vec![];
+    for x in &nodes {
+        for t in [false, true] {
+            let has = if t { twin_protos(app, u, x) } else { node_protos(app, u, x) };
+            for p in ["wireguard", "amneziawg"] {
+                if has.contains(&p) {
+                    keys.push((x.id.clone(), t, p));
+                    routes.push(wg_route(app, x, t));
+                }
+            }
+        }
     }
-    let who: String = user.chars().filter(|c| c.is_ascii_alphanumeric() || "_=+.-".contains(*c)).take(9).collect();
-    let who = if who.is_empty() { format!("u{}", uid) } else { who };
-    format!("{}-{}-{}.conf", who, srv, if proto == "amneziawg" { "a" } else { "w" })
+    let want = (n.id.as_str(), tunnel, proto);
+    match keys.iter().position(|k| (k.0.as_str(), k.1, k.2) == want) {
+        Some(i) => wg_names(&routes).swap_remove(i),
+        None => wg_names(&[wg_route(app, n, tunnel)]).swap_remove(0),
+    }
+}
+
+/// Where one config leaves to the internet and whether it gets there through Iran
+#[derive(Clone, Debug, PartialEq)]
+pub struct WgRoute {
+    pub iran: bool,
+    /// the exit's country code ("" while unknown)
+    pub cc: String,
+}
+
+fn wg_route(app: &App, n: &Node, tunnel: bool) -> WgRoute {
+    WgRoute { iran: tunnel || crate::direct::through_tunnel(app, n), cc: crate::exitgeo::cc(app, &n.id) }
+}
+
+/// English country names that fit a WireGuard tunnel name (≤ 10 letters, so «Iran.» still fits); every other
+/// known country goes by its code
+fn wg_country(cc: &str) -> Option<&'static str> {
+    const C: &[(&str, &str)] = &[
+        ("DE", "Germany"), ("SE", "Sweden"), ("TR", "Turkey"), ("FI", "Finland"), ("FR", "France"), ("US", "USA"), ("CA", "Canada"),
+        ("AE", "UAE"), ("AM", "Armenia"), ("GE", "Georgia"), ("AZ", "Azerbaijan"), ("RU", "Russia"), ("PL", "Poland"), ("AT", "Austria"),
+        ("IT", "Italy"), ("ES", "Spain"), ("PT", "Portugal"), ("NO", "Norway"), ("DK", "Denmark"), ("BE", "Belgium"), ("IE", "Ireland"),
+        ("CZ", "Czechia"), ("RO", "Romania"), ("BG", "Bulgaria"), ("HU", "Hungary"), ("GR", "Greece"), ("CY", "Cyprus"), ("LT", "Lithuania"),
+        ("LV", "Latvia"), ("EE", "Estonia"), ("UA", "Ukraine"), ("MD", "Moldova"), ("RS", "Serbia"), ("KZ", "Kazakhstan"), ("QA", "Qatar"),
+        ("BH", "Bahrain"), ("OM", "Oman"), ("IQ", "Iraq"), ("IN", "India"), ("SG", "Singapore"), ("JP", "Japan"), ("KR", "Korea"),
+        ("AU", "Australia"), ("IR", "Iran"), ("LU", "Luxembourg"), ("IS", "Iceland"), ("SK", "Slovakia"), ("SI", "Slovenia"), ("HR", "Croatia"),
+        ("AL", "Albania"), ("HK", "HongKong"),
+    ];
+    let c = cc.trim().to_ascii_uppercase();
+    C.iter().find(|x| x.0 == c).map(|x| x.1)
+}
+
+/// The short code of a country in a file name: UK for Great Britain (what people write), else the ISO code
+fn wg_code(cc: &str) -> String {
+    let c = cc.trim().to_ascii_uppercase();
+    if c == "GB" { "UK".into() } else { c }
+}
+
+/// The file names of a list of configs (same order): `<Country>` or `Iran.<Country>`, a repeat of a route
+/// `<CODE><n>` / `Iran.<CODE><n>`; every stem matches `^[a-zA-Z0-9_.-]{1,15}$` and holds no address.
+pub fn wg_names(routes: &[WgRoute]) -> Vec<String> {
+    let mut seen: Vec<(bool, String)> = vec![];
+    routes.iter().map(|r| {
+        let cc = r.cc.trim().to_ascii_uppercase();
+        let known = cc.len() == 2 && cc.chars().all(|c| c.is_ascii_uppercase());
+        // a server whose exit is not known yet is «Server» (its own name may be an address)
+        let (full, code) = if known {
+            (wg_country(&cc).map(|s| s.to_string()).unwrap_or_else(|| wg_code(&cc)), wg_code(&cc))
+        } else {
+            ("Server".to_string(), "Srv".to_string())
+        };
+        let key = (r.iran, if known { cc.clone() } else { full.clone() });
+        let n = seen.iter().filter(|k| **k == key).count() + 1;
+        seen.push(key);
+        let stem = if n == 1 { full } else { format!("{}{}", code, n) };
+        let stem = if r.iran { format!("Iran.{}", stem) } else { stem };
+        let stem: String = stem.chars().filter(|c| c.is_ascii_alphanumeric() || "_.-".contains(*c)).take(15).collect();
+        format!("{}.conf", stem.trim_end_matches('.'))
+    }).collect()
 }
 
 #[cfg(test)]
 mod conf_name_tests {
-    use super::conf_name;
+    use super::{wg_names, WgRoute};
 
-    /// WireGuard / AmneziaWG: [a-zA-Z0-9_=+.-]{1,15} after ".conf" is cut off
+    /// WireGuard / AmneziaWG: ^[a-zA-Z0-9_.-]{1,15}$ after ".conf" is cut off
     fn ok(f: &str) -> bool {
         let n = f.strip_suffix(".conf").unwrap();
-        (1..=15).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "_=+.-".contains(c))
+        (1..=15).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+    }
+
+    fn r(iran: bool, cc: &str, _server: &str) -> WgRoute {
+        WgRoute { iran, cc: cc.into() }
     }
 
     #[test]
-    fn tunnel_copies_end_in_t_and_still_fit() {
-        let f = |stem: &str| super::tunnel_file(&format!("{}.conf", stem));
-        assert_eq!(f("mahtab87-ger-a"), "mahtab87-ger-at.conf");
-        assert_eq!(f("abcdefghi-ger-w"), "abcdefgh-ger-wt.conf");
-        assert_eq!(f("u9-ab-a"), "u9-ab-at.conf");
-        for x in ["mahtab87-ger-at.conf", "abcdefgh-ger-wt.conf"] {
-            assert!(ok(x), "{}", x);
+    fn readable_names_show_the_route_and_fit_wireguard() {
+        let names = wg_names(&[r(false, "SE", "s1"), r(true, "DE", "de"), r(true, "SE", "s1"), r(true, "TR", "t"), r(true, "NL", "n"), r(false, "NL", "n"), r(false, "GB", "g"), r(false, "DE", "de")]);
+        assert_eq!(names, vec!["Sweden.conf", "Iran.Germany.conf", "Iran.Sweden.conf", "Iran.Turkey.conf", "Iran.NL.conf", "NL.conf", "UK.conf", "Germany.conf"]);
+        for n in &names {
+            assert!(ok(n), "{}", n);
         }
     }
 
     #[test]
-    fn names_fit_wireguard() {
-        let nodes = [("local", "GERMANY-GAMING"), ("node-a", "Finland 1"), ("node-b", "Finland 2"), ("node-c", "🇹🇷 ترکیه")];
-        assert_eq!(conf_name("mahtab87", 2, "local", "GERMANY-GAMING", &nodes, "amneziawg"), "mahtab87-ger-a.conf");
-        assert_eq!(conf_name("mahtab87", 2, "node-a", "Finland 1", &nodes, "wireguard"), "mahtab87-fi1-w.conf");
-        assert_eq!(conf_name("mahtab87", 2, "node-b", "Finland 2", &nodes, "wireguard"), "mahtab87-fi2-w.conf");
-        assert_eq!(conf_name("mahtab87", 2, "node-c", "🇹🇷 ترکیه", &nodes, "wireguard"), "mahtab87-srv-w.conf");
-        assert_eq!(conf_name("USER17-TEST", 17, "local", "GERMANY-GAMING", &nodes, "wireguard"), "USER17-TE-ger-w.conf");
-        assert_eq!(conf_name("علی", 9, "local", "Main", &[("local", "Main")], "amneziawg"), "u9-mai-a.conf");
-        for (id, nm) in nodes {
-            for u in ["abcdefghijkl", "USER123456-TEST", "a.b_c", "x"] {
-                for p in ["wireguard", "amneziawg"] {
-                    let f = conf_name(u, 123456, id, nm, &nodes, p);
-                    assert!(ok(&f), "{}", f);
-                }
+    fn a_second_config_of_a_route_gets_a_number_and_no_name_leaks_an_address() {
+        let names = wg_names(&[r(true, "DE", "a"), r(true, "DE", "b"), r(true, "DE", "c"), r(false, "DE", "a"), r(false, "DE", "b")]);
+        assert_eq!(names, vec!["Iran.Germany.conf", "Iran.DE2.conf", "Iran.DE3.conf", "Germany.conf", "DE2.conf"]);
+        // unknown exits are «Server», never the server's name (it may be its address)
+        let names = wg_names(&[r(false, "", "203.0.113.7"), r(true, "", "Finland-2 🇫🇮"), r(true, "", "سرور"), r(true, "XX", "x"), r(true, "AZ", "a"), r(true, "AZ", "b")]);
+        for n in &names {
+            assert!(ok(n), "{}", n);
+            assert!(!n.chars().any(|c| c.is_ascii_digit()) || n.contains("AZ2") || n.contains("Srv"), "{}", n);
+        }
+        assert_eq!(&names[..4], &["Server.conf", "Iran.Server.conf", "Iran.Srv2.conf", "Iran.XX.conf"]);
+        assert_eq!(names[4], "Iran.Azerbaijan.conf");
+        assert_eq!(names[5], "Iran.AZ2.conf");
+        for i in 0..40 {
+            let many: Vec<WgRoute> = (0..12).map(|j| r(j % 2 == 0, if i % 3 == 0 { "" } else { "LU" }, &format!("server-{}-{}", i, j))).collect();
+            for n in wg_names(&many) {
+                assert!(ok(&n), "{}", n);
             }
         }
     }
@@ -331,6 +379,8 @@ pub fn master_router(app: Arc<App>) -> Router {
         .route("/api/users/:id", axum::routing::put(users_update).delete(users_delete))
         .route("/api/users/:id/:action", post(users_action))
         .route("/api/users/:id/amnezia/:platform", get(users_amnezia))
+        .route("/api/trials", get(trials_list))
+        .route("/api/trials/:id", axum::routing::delete(trials_delete))
         .route("/api/nodes", get(nodes_list).post(nodes_add))
         .route("/api/mtu", get(mtu_report))
         .route("/api/nodes/:id", axum::routing::put(nodes_edit).delete(nodes_delete))
@@ -357,6 +407,9 @@ pub fn master_router(app: Arc<App>) -> Router {
         .route("/sub/:code/xqr/:i", get(sub_xray_qr))
         .route("/sub/:code/xl/:i", get(sub_xray_link))
         .route("/sub/:code/v2qr", get(sub_v2_qr))
+        .route("/sub/:code/v2c/:i", get(sub_v2_country))
+        .route("/sub/:code/qr", get(sub_link_qr))
+        .route("/sub/:code/amnezia/:platform", get(sub_amnezia))
         // the same without the code in the URL (3.65, `sublink`): a hashed link, or the code in a header
         .route("/sub/h/:hash", get(sub_hashed))
         .route("/sub/h/:hash/:kind", get(sub_hashed_kind))
@@ -367,6 +420,7 @@ pub fn master_router(app: Arc<App>) -> Router {
         .route("/hy2/auth", post(hy2_auth))
         .merge(crate::auth::router())
         .merge(crate::miniapp::router())
+        .merge(crate::appapi::router())
         .merge(crate::admin::router())
         .merge(crate::backup::router())
         .merge(crate::apps::router())
@@ -449,7 +503,8 @@ const NODE_REPLY_MAX: usize = 64 << 20;
 
 async fn overview(State(app): St, h: HeaderMap) -> Response {
     let _ = guard!(app, h, "users:read");
-    let us = app.db.users();
+    // 3.77: free trials (bot and app) are never counted with the customers; they have their own number
+    let (trials, us): (Vec<User>, Vec<User>) = app.db.users().into_iter().partition(is_trial);
     let nodes = app.db.nodes();
     // toman: card, bank gateway, TON and Stars (each kept in toman); the dollar orders are not added in
     let sales = {
@@ -471,16 +526,68 @@ async fn overview(State(app): St, h: HeaderMap) -> Response {
         "expired": us.iter().filter(|u| u.enabled && (u.expired() || u.over_quota())).count(),
         "disabled": us.iter().filter(|u| !u.enabled).count(),
         "nodes": nodes.len(), "nodes_online": nodes.iter().filter(|n| n.online).count(),
-        "sales": sales.0, "revenue": sales.1, "pending_orders": pending, "protocols": protos,
+        "sales": sales.0, "revenue": sales.1, "pending_orders": pending, "protocols": protos, "trials": trials.len(),
     })).into_response()
 }
 
 // ============================================================ users
 
+/// A free trial (from the bot or the Kanki app): kept apart from the customers everywhere in the panel
+pub fn is_trial(u: &User) -> bool {
+    u.notes == "trial"
+}
+
+/// The customers: every account of every core in one list, never a free trial (those are under `/api/trials`)
 async fn users_list(State(app): St, h: HeaderMap) -> Response {
     let _ = guard!(app, h, "users:read");
-    let v: Vec<Value> = app.db.users().iter().map(|u| user_json(&app, u)).collect();
+    let v: Vec<Value> = app.db.users().iter().filter(|u| !is_trial(u)).map(|u| user_json(&app, u)).collect();
     Json(json!(v)).into_response()
+}
+
+/// GET /api/trials: the free trials alone, newest first, with where they came from (bot / app), the device's
+/// hash (its first 12 characters, never the device id) and the seconds left
+async fn trials_list(State(app): St, h: HeaderMap) -> Response {
+    let _ = guard!(app, h, "users:read");
+    let devices: HashMap<i64, String> = app.db.with(|c| {
+        let mut m = HashMap::new();
+        if let Ok(mut st) = c.prepare("SELECT user_id, device_hash FROM app_trials") {
+            if let Ok(it) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                m.extend(it.flatten());
+            }
+        }
+        m
+    });
+    let t = now();
+    let all = app.db.users();
+    let mut list: Vec<&User> = all.iter().filter(|u| is_trial(u)).collect();
+    list.sort_by_key(|u| std::cmp::Reverse(u.id));
+    let v: Vec<Value> = list.into_iter().map(|u| {
+        let dev = devices.get(&u.id).map(|d| d.chars().take(12).collect::<String>()).unwrap_or_default();
+        json!({
+            "id": u.id, "username": u.username, "source": if !dev.is_empty() { "app" } else if u.tg_id != 0 { "bot" } else { "panel" },
+            "device": dev, "tg_id": u.tg_id, "quota_mb": (u.limit_gb * 1024.0).round(), "used_mb": (u.used_gb() * 1024.0 * 10.0).round() / 10.0,
+            "expires_ts": u.expires_at, "left_s": if u.expires_at > 0 { (u.expires_at - t).max(0) } else { 0 },
+            "status": u.status(), "online": u.online > 0 || crate::live::of(&app, u.id).as_array().is_some_and(|a| !a.is_empty()),
+            "created_ts": u.created_at,
+        })
+    }).collect();
+    let claimed: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM app_trials", [], |r| r.get(0)).unwrap_or(0));
+    Json(json!({ "trials": v, "devices_claimed": claimed })).into_response()
+}
+
+/// DELETE /api/trials/:id: removes one free trial now (a customer's account is never removed here)
+async fn trials_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    let _ = guard!(app, h, "users:write");
+    match app.db.user(id) {
+        Some(u) if is_trial(&u) => {
+            delete_user(&app, id);
+            let a = app.clone();
+            tokio::spawn(async move { crate::sync::sync_all(&a).await });
+            Json(json!({ "ok": true })).into_response()
+        }
+        Some(_) => err(StatusCode::CONFLICT, "not a trial"),
+        None => err(StatusCode::NOT_FOUND, "trial"),
+    }
 }
 
 fn list_or(v: &Value, def: &str) -> String {
@@ -2143,6 +2250,10 @@ async fn sub_page(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
 }
 
 fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
+    // 3.77: a browser gets the account page (sub.html); the Kanki app (sealed) keeps the page it reads
+    if !sealed {
+        return web_page(app, u);
+    }
     let sub = u.sub_code();
     // server-rendered config links keep the exact URL format the Kanki Android app reads
     let mut nodes_html = String::new();
@@ -2211,13 +2322,9 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         }
         nodes_html.push_str(&format!("<section class=\"node\" data-node=\"dns\"><h3>Kanki DNS</h3>{}</section>", rows));
     }
-    let mut data = sub_data(app, u, sealed);
-    if !sealed {
-        web_only(&mut data);
-    }
-    let data = script_json(&data);
+    let data = script_json(&sub_data(app, u, sealed));
     // one pass over the template: a value that holds «{{…}}» (a server's name) is never filled in again
-    let page = fill(include_str!("../../assets/sub/sub.html"), &[
+    let page = fill(include_str!("../../assets/sub/app-page.html"), &[
         ("TITLE", esc(&u.username)),
         ("SUB", esc(&sub)),
         ("STATUS", u.status().to_string()),
@@ -2228,6 +2335,127 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         ("DATA", data),
     ]);
     ([(header::CACHE_CONTROL, "no-store")], Html(page)).into_response()
+}
+
+/// 3.77: the browser's account page (`assets/sub/sub.html`): a summary card and three folds (one open at a time) —
+/// V2Ray (Xray · Hysteria2) by country, the AmneziaVPN backup, the WireGuard files. Never KANKI MIX or Kanki DNS (the
+/// Kanki app's own, reached with its activation code), never a raw data dump, never a link with a secret in the markup:
+/// every copy fetches its text when it is tapped.
+fn web_page(app: &App, u: &User) -> Response {
+    let page = fill(include_str!("../../assets/sub/sub.html"), &[
+        ("TITLE", esc(&u.username)),
+        ("SUB", esc(&u.sub_code())),
+        ("DATA", script_json(&web_data(app, u))),
+    ]);
+    ([(header::CACHE_CONTROL, "no-store"), (header::REFERRER_POLICY, "no-referrer")], Html(page)).into_response()
+}
+
+/// The exit country's English name for the page («Germany»; the code when it is not in the list)
+fn country_label(cc: &str) -> String {
+    let c = cc.trim().to_ascii_uppercase();
+    match c.as_str() {
+        "" => "Server".into(),
+        "NL" => "Netherlands".into(),
+        "GB" => "United Kingdom".into(),
+        "CH" => "Switzerland".into(),
+        "SA" => "Saudi Arabia".into(),
+        "HK" => "Hong Kong".into(),
+        "MK" => "North Macedonia".into(),
+        _ => wg_country(&c).map(|x| x.to_string()).unwrap_or(c),
+    }
+}
+
+/// The V2Ray links of an account by exit country, in the order they first come: one Hysteria2 link a server
+/// (through its tunnel when it has one, as `v2_links`) and every Xray link
+pub(crate) fn v2_groups(app: &App, u: &User) -> Vec<(String, Vec<String>)> {
+    let mut g: Vec<(String, Vec<String>)> = vec![];
+    let mut push = |cc: String, l: String| match g.iter_mut().find(|x| x.0 == cc) {
+        Some(x) => x.1.push(l),
+        None => g.push((cc, vec![l])),
+    };
+    for n in user_nodes(app, u) {
+        let tw = crate::twin::of_node_core(app, &n, "hy2");
+        let hy = if twin_protos(app, u, &n).contains(&"hysteria2") { hy2_link(app, u, &n, tw.as_ref()) } else { None };
+        if let Some(l) = hy.or_else(|| hy2_uri(app, u, &n)) {
+            push(crate::exitgeo::cc(app, &n.id).to_ascii_uppercase(), l);
+        }
+    }
+    for (l, cc, _) in crate::xray::panel::user_links_geo(app, u) {
+        push(cc.to_ascii_uppercase(), l);
+    }
+    g
+}
+
+/// What the browser's page shows, and nothing more: the account's summary, the V2Ray countries (a count, never a
+/// link), each WireGuard / AmneziaWG file (its readable name, route and fetch address) and whether a backup exists
+pub(crate) fn web_data(app: &App, u: &User) -> Value {
+    let sub = u.sub_code();
+    let v2: Vec<Value> = v2_groups(app, u).into_iter().enumerate().map(|(i, (cc, links))| json!({
+        "i": i, "cc": cc, "flag": crate::amnezia::flag(&cc), "country": country_label(&cc),
+        "xray": links.iter().filter(|l| !l.starts_with("hysteria2://") && !l.starts_with("hy2://")).count(),
+        "hy2": links.iter().filter(|l| l.starts_with("hysteria2://") || l.starts_with("hy2://")).count(),
+    })).collect();
+    let mut wg: Vec<Value> = vec![];
+    for n in user_nodes(app, u) {
+        let cc = crate::exitgeo::cc(app, &n.id).to_ascii_uppercase();
+        for tunnel in [false, true] {
+            let has = if tunnel { twin_protos(app, u, &n) } else { node_protos(app, u, &n) };
+            for p in ["wireguard", "amneziawg"] {
+                if !has.contains(&p) {
+                    continue;
+                }
+                let iran = tunnel || crate::direct::through_tunnel(app, &n);
+                let node = format!("{}{}", n.id, if tunnel { TUNNEL_SUFFIX } else { "" });
+                wg.push(json!({
+                    "file": conf_file_name_via(app, u, &n, p, tunnel), "proto": if p == "amneziawg" { "AWG" } else { "WG" },
+                    "cc": cc, "flag": crate::amnezia::flag(&cc), "country": country_label(&cc), "iran": iran,
+                    "path": format!("/api/config/{}/{}", u.id, p), "q": format!("sub={}&node={}", sub, pct(&node)),
+                }));
+            }
+        }
+    }
+    let backup = u.has_proto("wg") || u.has_proto("awg") || u.has_proto("xray");
+    json!({
+        "sub": sub, "username": u.username, "status": u.status(), "active": u.active(),
+        "tier": u.tier().as_str(), "tier_name": u.tier().label(),
+        "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at, "max_conn": u.max_conn,
+        "brand": "KANKI VPN", "support": app.db.get("support"),
+        // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
+        "link": format!("{}/sub/h/{}", sub_origin(app), crate::sublink::hash_of(app, u)),
+        "v2": v2, "wg": wg, "amnezia": backup,
+    })
+}
+
+/// GET /sub/:code/v2c/:i: every V2Ray link (Xray and Hysteria2) of the account's i-th country, one a line (the
+/// page's «کپی» of that country; the links are never in the page itself)
+async fn sub_v2_country(State(app): St, Path((code, i)): Path<(String, usize)>) -> Response {
+    let u = match sub_user(&app, &code) { Ok(u) => u, Err(r) => return r };
+    match v2_groups(&app, &u).into_iter().nth(i) {
+        Some((_, links)) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], links.join("\n")).into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// GET /sub/:code/qr: the QR code of the account's one subscription link (the page's «QR»)
+async fn sub_link_qr(State(app): St, Path(code): Path<String>) -> Response {
+    let u = match sub_user(&app, &code) { Ok(u) => u, Err(r) => return r };
+    let link = format!("{}/sub/h/{}", sub_origin(&app), crate::sublink::hash_of(&app, &u));
+    match util::qr_svg(&link) {
+        Some(svg) => ([(header::CONTENT_TYPE, "image/svg+xml".to_string()), (header::CACHE_CONTROL, "no-store".to_string())], svg).into_response(),
+        None => (StatusCode::PAYLOAD_TOO_LARGE, "too large for a QR code").into_response(),
+    }
+}
+
+/// GET /sub/:code/amnezia/:platform (i, a, w): the AmneziaVPN backup of the account («🇮🇷→🇩🇪 AWG» names inside)
+async fn sub_amnezia(State(app): St, Path((code, platform)): Path<(String, String)>) -> Response {
+    let u = match sub_user(&app, &code) { Ok(u) => u, Err(r) => return r };
+    let Some(plat) = crate::amnezia::platform(&platform) else { return err(StatusCode::BAD_REQUEST, "platform: i, a or w") };
+    let Some(body) = crate::amnezia::backup(&amnezia_configs(&app, &u).await, plat) else {
+        return err(StatusCode::NOT_FOUND, "no config for AmneziaVPN");
+    };
+    ([(header::CONTENT_TYPE, "application/octet-stream".to_string()),
+      (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", crate::amnezia::file_name(&u.username))),
+      (header::CACHE_CONTROL, "no-store".to_string())], body).into_response()
 }
 
 /// JSON for a `<script type="application/json">` block: `<`, `>`, `&` and the two JS line separators as
@@ -2344,7 +2572,14 @@ async fn sub_json(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
     let u = match sub_user(&app, &code) { Ok(u) => u, Err(r) => return r };
     crate::devices::note(&app, &u, &h);
     let sealed = crate::devices::wants_seal(&h);
-    let data = sub_data(&app, &u, sealed);
+    let mut data = sub_data(&app, &u, sealed);
+    // 3.77: anything but the Kanki app gets no KANKI MIX, no Kanki DNS and no link with a secret
+    if !sealed {
+        web_only(&mut data);
+        if let Some(o) = data.as_object_mut() {
+            o.remove("dns");
+        }
+    }
     crate::devices::reply(&h, &code, Json(data).into_response()).await
 }
 
@@ -2451,8 +2686,16 @@ async fn sub_kind(app: Arc<App>, u: User, kind: &str, h: HeaderMap) -> Response 
     r
 }
 
+/// A V2Ray client (v2rayNG, V2Box, Hiddify, Streisand, NekoBox …) by its User-Agent: the one subscription link of an
+/// account gives it the V2Ray subscription, a browser the account page
+pub(crate) fn v2_client(h: &HeaderMap) -> bool {
+    let ua = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+    matches!(crate::devices::kind_of(ua).1, "v2rayNG" | "V2Box" | "Streisand" | "Shadowrocket" | "FoXray" | "NPV Tunnel" | "NekoBox" | "Hiddify" | "v2rayN" | "NekoRay" | "Happ" | "Karing")
+}
+
 async fn sub_hashed(State(app): St, Path(hash): Path<String>, h: HeaderMap) -> Response {
     match crate::sublink::user_by_hash(&app, &hash) {
+        Some(u) if v2_client(&h) && !crate::devices::wants_seal(&h) => sub_kind(app, u, "v2", h).await,
         Some(u) => sub_kind(app, u, "", h).await,
         None => crate::devices::miss(),
     }
@@ -2596,14 +2839,14 @@ pub async fn bot_config(app: &Arc<App>, u: &User, n: &Node, proto: &str, tunnel:
 
 /// Every config of a user that AmneziaVPN can hold, as (name in the app, .conf text or Xray link), for its backup, in the
 /// order the owner chose (3.34): AmneziaWG straight to each server, then AmneziaWG through the Iran tunnel, then WireGuard,
-/// then the Xray links. The name shows the route with flags: "🇮🇷→🇹🇷 AmneziaWG · TURKEY" through Iran, "🇹🇷 AmneziaWG · TURKEY" straight.
+/// then the Xray links. 3.77: the names are short and visual: «🇩🇪 AWG» straight, «🇮🇷→🇩🇪 AWG» through Iran (WG, AWG, Xray).
 pub async fn amnezia_configs(app: &Arc<App>, u: &User) -> Vec<(String, String)> {
-    let mut out = vec![];
+    let mut out: Vec<(String, String)> = vec![];
     let nodes = user_nodes(app, u);
-    // (protocol, its name, only the configs through Iran / only the straight ones / both)
-    for (proto, title, want) in [("amneziawg", "AmneziaWG", Some(false)), ("amneziawg", "AmneziaWG", Some(true)), ("wireguard", "WireGuard", None)] {
+    // (protocol, its short name, only the configs through Iran / only the straight ones / both)
+    for (proto, title, want) in [("amneziawg", "AWG", Some(false)), ("amneziawg", "AWG", Some(true)), ("wireguard", "WG", None)] {
         for n in &nodes {
-            let to = crate::amnezia::flag(&crate::exitgeo::cc(app, &n.id));
+            let cc = crate::exitgeo::cc(app, &n.id);
             for tunnel in [false, true] {
                 let has = if tunnel { twin_protos(app, u, n) } else { node_protos(app, u, n) };
                 if !has.contains(&proto) {
@@ -2615,22 +2858,50 @@ pub async fn amnezia_configs(app: &Arc<App>, u: &User) -> Vec<(String, String)> 
                     continue;
                 }
                 if let Some((_, text)) = bot_config(app, u, n, proto, tunnel).await {
-                    let route = if via_iran { format!("{}→{}", crate::amnezia::flag("IR"), to) } else { to.clone() };
-                    let name = format!("{} {} · {}", route.trim(), title, n.name).trim().to_string();
-                    out.push((name, text));
+                    out.push((amnezia_name(via_iran, &cc, title), text));
                 }
             }
         }
     }
-    // then every Xray link the app can read (VLESS with Reality or TLS, VMess, Trojan, Shadowsocks); Hysteria2 it cannot.
-    // Their names already carry the server's flag (and the Iran flag first for the tunnel's copy).
-    for (name, link, _) in crate::xray::panel::user_links_on(app, u) {
-        if crate::amnezia::server(&link, &name).is_none() {
+    // then every Xray link the app can read (VLESS with Reality or TLS, VMess, Trojan, Shadowsocks); Hysteria2 it cannot
+    for (link, cc, via) in crate::xray::panel::user_links_geo(app, u) {
+        if crate::amnezia::server(&link, "Xray").is_none() {
             continue;
         }
-        out.push((name, link));
+        out.push((amnezia_name(via == "tunnel", &cc, "Xray"), link));
     }
-    out
+    unique_names(out)
+}
+
+/// «🇩🇪 AWG» / «🇮🇷→🇩🇪 AWG»: the exit's flag (the Iran flag and an arrow first through the tunnel) and WG, AWG or Xray
+pub fn amnezia_name(via_iran: bool, cc: &str, proto: &str) -> String {
+    let to = crate::amnezia::flag(cc);
+    let to = if to.is_empty() { "🌐".to_string() } else { to };
+    if via_iran { format!("{}→{} {}", crate::amnezia::flag("IR"), to, proto) } else { format!("{} {}", to, proto) }
+}
+
+/// A name that repeats gets « 2», « 3» … (two Xray inbounds of one server stay apart in the app)
+fn unique_names(list: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    list.into_iter().map(|(name, v)| {
+        let n = seen.entry(name.clone()).or_insert(0);
+        *n += 1;
+        (if *n == 1 { name } else { format!("{} {}", name, n) }, v)
+    }).collect()
+}
+
+#[cfg(test)]
+mod amnezia_name_tests {
+    #[test]
+    fn short_visual_names_show_the_route() {
+        assert_eq!(super::amnezia_name(true, "DE", "AWG"), "🇮🇷→🇩🇪 AWG");
+        assert_eq!(super::amnezia_name(true, "SE", "WG"), "🇮🇷→🇸🇪 WG");
+        assert_eq!(super::amnezia_name(false, "de", "AWG"), "🇩🇪 AWG");
+        assert_eq!(super::amnezia_name(false, "SE", "Xray"), "🇸🇪 Xray");
+        assert_eq!(super::amnezia_name(true, "", "Xray"), "🇮🇷→🌐 Xray");
+        let l = super::unique_names(vec![("🇩🇪 Xray".into(), "a".into()), ("🇩🇪 Xray".into(), "b".into()), ("🇩🇪 AWG".into(), "c".into())]);
+        assert_eq!(l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["🇩🇪 Xray", "🇩🇪 Xray 2", "🇩🇪 AWG"]);
+    }
 }
 
 /// GET /api/users/:id/amnezia/:platform (i, a, w): the AmneziaVPN backup file of a user
@@ -2873,38 +3144,46 @@ mod account_page_tests {
         String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 22).await.unwrap().to_vec()).unwrap()
     }
 
-    /// 3.71: the account page holds no Hysteria2 / Xray secret in its markup or (browser) data, a value that closes
-    /// the script block or holds a template mark cannot break out, and the page says the account's plan
+    fn data_of(page: &str) -> serde_json::Value {
+        let a = page.find("<script type=\"application/json\" id=\"data\">").unwrap();
+        let rest = &page[a..];
+        let s = rest.find('>').unwrap() + 1;
+        let e = rest.find("</script>").unwrap();
+        let raw = &rest[s..e];
+        assert!(!raw.contains('<') && !raw.contains('>') && !raw.contains('\u{2028}'), "{}", raw);
+        serde_json::from_str(raw).unwrap()
+    }
+
+    /// 3.77: the browser's account page holds no secret in its markup or data, a value that closes the script block
+    /// or holds a template mark cannot break out, its V2Ray links come one country at a time from `/v2c/<i>`, and the
+    /// app's sealed page keeps what the Kanki app reads
     #[tokio::test]
     async fn the_account_page_leaks_no_secret_and_cannot_be_broken_out_of() {
+        use tower::ServiceExt;
         let app = crate::test_app();
         let info = r#"{"hy2_port":"8443","wg_pub":"Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg=","wg_port":"51820"}"#;
-        // a server name that tries to close the data block, open a comment and fill a template mark again
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('local','</script><script>alert(1)</script><!-- {{DATA}} \u{2028}','https://127.0.0.1:9','198.51.100.7','t','custom',?1,1)", &[&info]).unwrap();
+        app.db.set("exit_geo", &serde_json::json!({ "local": { "ip": "198.51.100.7", "cc": "DE" } }).to_string());
         let u = app.db.create_user("hyuser", 10.0, 30, 1, "xray,hy2", "", "", 0).unwrap();
         let n = app.db.node("local").unwrap();
         let link = super::hy2_link(&app, &u, &n, None).expect("a Hysteria2 link");
         let pass = link.split("://").nth(1).unwrap().split('@').next().unwrap().to_string();
         assert!(pass.len() >= 8);
         let web = body(super::sub_page_of(&app, &u, false)).await;
-        // no password anywhere in the browser's page, no «hysteria2://<secret>@»
-        assert!(!web.contains(&pass), "the browser page carries the Hysteria2 password");
-        assert!(!web.contains("obfs-password="), "obfs password in the page");
-        assert!(web.contains("hysteria2://••••@"), "a masked link to read");
-        assert!(web.contains("data-fetch=\"/api/config/"), "the copy button fetches the link");
-        // exactly one data block, closed where the template closes it
-        let a = web.find("<script type=\"application/json\" id=\"data\">").unwrap();
-        let rest = &web[a..];
-        let s = rest.find('>').unwrap() + 1;
-        let e = rest.find("</script>").unwrap();
-        let raw = &rest[s..e];
-        assert!(!raw.contains('<') && !raw.contains('>') && !raw.contains('\u{2028}'), "{}", raw);
-        let d: serde_json::Value = serde_json::from_str(raw).unwrap();
-        assert_eq!(d["nodes"][0]["name"], "</script><script>alert(1)</script><!-- {{DATA}} \u{2028}");
-        assert!(d["nodes"][0].get("hy2").is_none());
-        assert_eq!((d["tier"].as_str(), d["tier_name"].as_str()), (Some("v2ray"), Some("V2Ray")));
-        // the page has no other «<script>» than its own two, and «{{DATA}}» from the name was not filled in
+        assert!(!web.contains(&pass) && !web.contains("obfs-password=") && !web.contains("hysteria2://"), "the browser page carries a link");
+        // the server's address and name never reach the page
+        assert!(!web.contains("198.51.100.7") && !web.contains("alert(1)"));
         assert_eq!(web.matches("<script").count(), 2, "only the page's own scripts");
+        let d = data_of(&web);
+        assert_eq!((d["tier"].as_str(), d["v2"][0]["cc"].as_str(), d["v2"][0]["hy2"].as_i64()), (Some("v2ray"), Some("DE"), Some(1)));
+        assert!(d.get("nodes").is_none() && d.get("dns").is_none() && d.get("xray").is_none(), "no raw data dump: {}", d);
+        assert!(d["link"].as_str().unwrap().contains("/sub/h/"), "the link to copy never holds the code");
+        // the page's «کپی» of the country fetches the real links
+        let r = crate::api::master_router(app.clone()).oneshot(axum::http::Request::get(format!("/sub/{}/v2c/0", u.sub_code())).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), axum::http::StatusCode::OK);
+        assert_eq!(body(r).await, link);
+        let r = crate::api::master_router(app.clone()).oneshot(axum::http::Request::get(format!("/sub/kanki-{}-0000000000/v2c/0", u.id)).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        assert_ne!(r.status(), axum::http::StatusCode::OK, "a wrong code gets nothing");
         // the Kanki app's sealed page keeps the link in its data block (the app reads it there)
         let app_page = body(super::sub_page_of(&app, &u, true)).await;
         assert!(app_page.contains("\"hy2\""));
@@ -2920,41 +3199,61 @@ mod account_page_tests {
         assert_eq!(super::script_json(&serde_json::json!({"a": "</script>&\u{2029}"})), "{\"a\":\"\\u003c/script\\u003e\\u0026\\u2029\"}");
     }
 
-    /// KANKI MIX is the Kanki app's own core: a browser's account page has no row, no address and no data
-    /// of it; the app's sealed page and the app API (`/json`) keep it, and the other cores stay on the page
+    /// KANKI MIX and Kanki DNS are the Kanki app's own: a browser's account page and `/json` without the app's seal
+    /// have none of them; the app's sealed page keeps them; the WireGuard files carry readable names
     #[tokio::test]
-    async fn the_browser_page_never_shows_kanki_mix() {
+    async fn the_browser_page_never_shows_app_only_protocols() {
+        use tower::ServiceExt;
         let app = crate::test_app();
         let info = r#"{"wg_pub":"Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg=","wg_port":"51820","awg_pub":"Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg=","awg_port":"51821","kmix_port":4000}"#;
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info) VALUES('n1','DE','https://127.0.0.1:9','198.51.100.7','t','custom',?1)", &[&info]).unwrap();
-        let u = app.db.create_user("mixer", 10.0, 30, 1, "wg,awg,kmix", "", "", 0).unwrap();
+        app.db.set("exit_geo", &serde_json::json!({ "n1": { "ip": "198.51.100.7", "cc": "SE" } }).to_string());
+        let u = app.db.create_user("mixer", 10.0, 30, 1, "wg,awg,kmix,dns", "", "", 0).unwrap();
         let n = app.db.node("n1").unwrap();
         assert!(crate::kmix::link(&app, &u, &n).is_some(), "the account has a KANKI MIX link to hide");
         let web = body(super::sub_page_of(&app, &u, false)).await;
         let app_page = body(super::sub_page_of(&app, &u, true)).await;
-        assert!(!web.contains("data-proto=\"kankimix\"") && !web.contains("/kankimix?") && !web.contains("kanki://"), "browser page leaks KANKI MIX");
-        assert!(web.contains("data-proto=\"amneziawg\""), "the other cores stay");
+        assert!(!web.contains("kankimix") && !web.contains("kanki://") && !web.contains("KANKI MIX") && !web.contains("\"dns\""), "browser page leaks an app-only protocol");
         assert!(app_page.contains("data-proto=\"kankimix\"") && app_page.contains("/kankimix?"), "the app's page keeps KANKI MIX");
-        // the data block of the browser page: no KANKI MIX link, no «kankimix» protocol
-        let data = |page: &str| -> serde_json::Value {
-            let a = page.find("<script type=\"application/json\" id=\"data\">").unwrap();
-            let rest = &page[a..];
-            let s = rest.find('>').unwrap() + 1;
-            let e = rest.find("</script>").unwrap();
-            serde_json::from_str(&rest[s..e].replace("<\\/", "</")).unwrap()
-        };
-        let d = data(&web);
-        for n in d["nodes"].as_array().unwrap() {
+        let d = data_of(&web);
+        let files: Vec<&str> = d["wg"].as_array().unwrap().iter().map(|x| x["file"].as_str().unwrap()).collect();
+        // AmneziaWG straight to the server (a browser gets no direct WireGuard): the country, never the address
+        assert_eq!(files, vec!["Sweden.conf"]);
+        assert!(d["amnezia"].as_bool().unwrap());
+        // `/json` without the app's seal: no KANKI MIX, no Kanki DNS
+        let r = crate::api::master_router(app.clone()).oneshot(axum::http::Request::get(format!("/sub/{}/json", u.sub_code())).header("user-agent", "Mozilla/5.0").body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        let j: serde_json::Value = serde_json::from_str(&body(r).await).unwrap();
+        assert!(j.get("dns").is_none(), "{}", j);
+        for n in j["nodes"].as_array().unwrap() {
             assert!(n.get("kmix").is_none() && n.get("kmix_tunnel").is_none(), "{}", n);
             assert!(!n["protocols"].as_array().unwrap().iter().any(|p| p == "kankimix"), "{}", n);
         }
-        assert!(data(&app_page)["nodes"].as_array().unwrap().iter().any(|n| n["kmix"].is_string()));
-        // the app API is untouched
-        assert!(super::sub_data(&app, &u, false)["nodes"].as_array().unwrap().iter().any(|n| n["kmix"].is_string()));
         // a node left with only KANKI MIX disappears from the browser's data
         let mut only = serde_json::json!({ "nodes": [{ "id": "a", "protocols": ["kankimix"], "kmix": "kanki://x" }, { "id": "b", "protocols": ["hysteria2", "kankimix"] }] });
         super::web_only(&mut only);
         assert_eq!(only["nodes"], serde_json::json!([{ "id": "b", "protocols": ["hysteria2"] }]));
+    }
+
+    /// The one subscription link (`/sub/h/<hash>`): a V2Ray client gets the V2Ray subscription with the volume
+    /// header, a browser the account page
+    #[tokio::test]
+    async fn the_one_link_serves_v2ray_clients_and_browsers() {
+        use tower::ServiceExt;
+        let app = crate::test_app();
+        let u = app.db.create_user("one1", 10.0, 30, 2, "xray,hy2", "", "", 0).unwrap();
+        let path = format!("/sub/h/{}", crate::sublink::hash_of(&app, &u));
+        let get = |ua: &'static str| {
+            let (app, path) = (app.clone(), path.clone());
+            async move { crate::api::master_router(app).oneshot(axum::http::Request::get(path).header("user-agent", ua).body(axum::body::Body::empty()).unwrap()).await.unwrap() }
+        };
+        let r = get("v2rayNG/1.9.30").await;
+        assert_eq!(r.status(), axum::http::StatusCode::OK);
+        let info = r.headers()["subscription-userinfo"].to_str().unwrap().to_string();
+        assert!(info.contains("total=10737418240") && info.contains(&format!("expire={}", u.expires_at)), "{}", info);
+        assert!(!body(r).await.contains("<html"));
+        let r = get("Mozilla/5.0 (Linux; Android 14)").await;
+        assert!(r.headers().get("subscription-userinfo").is_none());
+        assert!(body(r).await.contains("KANKI VPN"));
     }
 
     /// The QR of the V2Ray subscription link: only for accounts with Xray or Hysteria2, only with a real code
@@ -2973,5 +3272,20 @@ mod account_page_tests {
         assert_eq!(r.headers()["content-type"], "image/svg+xml");
         assert_eq!(get(format!("/sub/{}/v2qr", g.sub_code())).await.status(), axum::http::StatusCode::NOT_FOUND);
         assert_ne!(get(format!("/sub/kanki-{}-{}/v2qr", v.id, g.code)).await.status(), axum::http::StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod users_page_tests {
+    /// 3.77: one «Users» list for every core that opens on «Online» (then Offline, Expired, All), no separate Xray
+    /// users list, and the free trials on their own page of the same section
+    #[test]
+    fn one_users_list_opens_on_online_and_trials_live_apart() {
+        let js = super::PANEL_JS;
+        assert!(js.contains("S.filter=S.goF||'online'"));
+        assert!(js.contains("var c=[['g',on,'Online','online'],['',Math.max(0,n-on),'Offline','offline'],['y',o.expired,'Expired users','finished'],['',n,'All','all']];"));
+        assert!(!js.contains("'Xray users','xray'") && !js.contains("['users','Xray users']") && !js.contains("function xrUsersTab"));
+        assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials']],'Users']") && js.contains("window.p_trials=p_trials"));
+        assert!(js.contains("api('GET','/api/trials')") && js.contains("api('DELETE','/api/trials/'+id)"));
     }
 }

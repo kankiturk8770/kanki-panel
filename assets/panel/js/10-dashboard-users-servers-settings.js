@@ -72,9 +72,8 @@ function ustate(u){if(!u.enabled)return 'disabled';if(u.status!='Active')return 
 function usage(u){var lim=u.traffic_limit_gb;return lim>0?Math.min(100,Math.round(100*u.traffic_used_gb/lim)):-1}
 function findU(id){for(var i=0;i<S.users.length;i++)if(S.users[i].id==id)return S.users[i]}
 function pUsers(){var pg=$('#pg');
- S.size=+localStorage.getItem('kk_size2')||48;S.sort=localStorage.getItem('kk_sort')||'new';S.pf=S.pf||'all';S.filter=S.goF||'all';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
- var fo=[['all','All'],['online','Online'],['active','Active'],['finished','Expired'],['disabled','Disabled'],['offline','Offline']],
-  so=[['new','Newest'],['old','Oldest'],['name','Name'],['usage','Most used'],['expiry','Nearest expiry'],['seen','Last seen']],
+ S.size=+localStorage.getItem('kk_size2')||48;S.sort=localStorage.getItem('kk_sort')||'new';S.pf=S.pf||'all';S.filter=S.goF||'online';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
+ var so=[['new','Newest'],['old','Oldest'],['name','Name'],['usage','Most used'],['expiry','Nearest expiry'],['seen','Last seen']],
   po=[['all','All protocols']].concat(PROTOS);
  var opt=function(a,cur,tr){return a.map(function(x){return '<option value="'+x[0]+'"'+(x[0]==cur?' selected':'')+'>'+(tr===false?esc(x[1]):t(x[1]))+'</option>'}).join('')};
  pg.innerHTML='<div class="ph"><div><h2>'+t('Users')+'</h2><p id="ucount"></p></div><div class="row"><button type="button" class="kib" id="selm" aria-pressed="false" title="'+t('Select')+'" aria-label="'+t('Select')+'">'+ic('sel',18)+'</button><button type="button" class="kib" id="rf" title="'+t('Refresh')+'" aria-label="'+t('Refresh')+'">'+ic('refresh',17)+'</button><button type="button" class="btn" onclick="newUser()">'+ic('plus',16)+'<span>'+t('New user')+'</span></button></div></div>'+
@@ -107,14 +106,13 @@ function pUsers(){var pg=$('#pg');
  loadUsers();api('GET','/api/nodes').then(function(n){S.nodes=n}).catch(function(){});autoRefresh(loadUsers)}
 function loadUsers(){return Promise.all([api('GET','/api/users'),api('GET','/api/overview')]).then(function(r){S.users=r[0];S.ov=r[1];
  var live={};S.users.forEach(function(u){live[u.id]=1});Object.keys(S.sel).forEach(function(k){if(!live[k])delete S.sel[k]});drawStats();drawUsers()}).catch(fail)}
-function ufCount(){var n=(S.filter&&S.filter!='all'?1:0)+(S.pf&&S.pf!='all'?1:0)+(S.sort&&S.sort!='new'?1:0),e=$('#ufn');if(!e)return;e.hidden=!n;e.textContent=N(n)}
+function ufCount(){var n=(S.filter&&S.filter!='online'?1:0)+(S.pf&&S.pf!='all'?1:0)+(S.sort&&S.sort!='new'?1:0),e=$('#ufn');if(!e)return;e.hidden=!n;e.textContent=N(n)}
 function drawStats(){var o=S.ov;if(!o||!$('#ust'))return;
  var on=S.users?S.users.filter(function(u){return u.online_connections>0||liveOf(u).length>0}).length:o.online;
- var xr=S.users?S.users.filter(function(u){return hasP(u,'xray')}).length:0;
- // (3.71) «All» first (and the page opens on it), then the states, then the three plans
- var tc=function(k){return S.users?S.users.filter(function(u){return tierKey(u.tier)==k}).length:0};
- var c=[['',o.users,'All','all'],['g',on,'Online','online'],['',Math.max(0,(S.users?S.users.length:o.users)-on),'Offline','offline'],['g',o.active,'Active','active'],['y',o.expired,'Expired','finished'],['r',o.disabled,'Disabled','disabled'],['x',xr,'Xray users','xray'],
-  ['',tc('v2ray'),'Anti-filter','t:v2ray'],['',tc('gaming'),'Gaming','t:gaming'],['',tc('vip'),'VIP','t:vip']];
+ // (3.77) one list of every core's users: «Online» first (the page opens on it), then Offline, Expired and All;
+ // free trials are never here (their own page, «Trials»)
+ var n=S.users?S.users.length:o.users;
+ var c=[['g',on,'Online','online'],['',Math.max(0,n-on),'Offline','offline'],['y',o.expired,'Expired users','finished'],['',n,'All','all']];
  $('#ust').innerHTML=c.map(function(x){return '<button type="button" aria-pressed="'+(S.filter==x[3])+'" class="uf'+(S.filter==x[3]?' act':'')+'" data-f="'+x[3]+'">'+(x[0]?'<span class="dot '+x[0]+'"></span>':'')+'<span>'+t(x[2])+'</span><b>'+N(x[1]||0)+'</b></button>'}).join('');
  drawLive()}
 // connected right now, by protocol: a count per protocol, a tap filters the list to it
@@ -180,7 +178,10 @@ function sheetCfg(id){var u=findU(id);if(!u)return;var un=u.nodes.split(',').fil
    if(p=='wg'&&inf.wg_pub)b+=cb('WireGuard');if(p=='awg'&&inf.awg_pub)b+=cb('AmneziaWG');
    if(p=='hy2'&&inf.hy2_port)b+=cb('Hysteria2',1);if(p=='kmix'&&inf.kmix_port)b+=cb('KANKI MIX',1)});
   if(b)rows+='<div class="li" style="flex-wrap:wrap"><b>'+esc(n.name)+'</b><span class="row">'+b+'</span></div>'});
- $('#sx').innerHTML='<div class="list" style="margin:8px 0">'+(rows||'<p class="muted">'+t('No configs: user has no nodes or protocols')+'</p>')+'</div>'}
+ // (3.77) the full Xray client configs live with the user (one Users list for every core)
+ if(hasP(u,'xray'))rows+='<div class="li"><b>Xray</b><span class="row"><button type="button" class="cfgb" style="--pc:'+PCOL.xray+'" id="sx_x">'+ic('xray',14)+t('Full client config')+'</button></span></div>';
+ $('#sx').innerHTML='<div class="list" style="margin:8px 0">'+(rows||'<p class="muted">'+t('No configs: user has no nodes or protocols')+'</p>')+'</div>';
+ var xb=$('#sx_x');if(xb)xb.onclick=function(){(XR.d?Promise.resolve(XR.d):api('GET','/api/xray').then(function(d){XR.d=d;return d})).then(function(){xrUserCfgs(u.id)}).catch(fail)}}
 
 // ---- form (create + edit): Jalali expiry, quick add days / GB
 function dateVal(ts){return ts?jdate(ts):''}
@@ -603,3 +604,23 @@ function updateModal(){modal(mhead(t('Update')+' '+((S.me&&S.me.panel_name)||'')
  function chk(){$('#u_m').textContent=t('Checking…');api('GET','/api/update/check').then(function(r){$('#u_l').textContent=r.latest?'v'+r.latest:'—';$('#u_m').textContent=r.error?r.error:(r.available?t('A new version is available.'):t('You are on the latest version.'));$('#u_go').classList.toggle('hide',!r.available)}).catch(fail)}
  autoUpdWire();$('#u_chk').onclick=chk;$('#u_go').onclick=function(){this.disabled=true;api('POST','/api/update/apply').then(function(r){toast('v'+r.version+' ✓');setTimeout(function(){location.reload()},5000)}).catch(fail)};chk()}
 
+
+// ---------------------------------------------------------------- (3.77) free trials, apart from the customers
+// From the bot and the Kanki app: never in «Users» or its counters; the device's hash (app), the time left, and
+// removal (finished ones go by themselves within minutes).
+var TRL={d:null};
+function p_trials(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Trials')+'</h2><p id="trl_n"></p></div><div class="row"><button type="button" class="kib" id="trl_rf" title="'+t('Refresh')+'" aria-label="'+t('Refresh')+'">'+ic('refresh',17)+'</button></div></div>'+
+ '<div class="card"><small class="muted">'+t('Free trials from the bot and the app. They are not counted with the users; one trial per device and per Telegram account, removed automatically when they end.')+'</small></div>'+
+ '<div class="uchips" id="trl_l"><div class="empty2">'+skel()+'</div></div>';
+ $('#trl_rf').onclick=trLoad2;
+ $('#trl_l').onclick=function(e){var b=e.target.closest('[data-trd]');if(!b)return;var id=+b.dataset.trd;confirmDo(function(){api('DELETE','/api/trials/'+id).then(function(){toast(t('Done'));trLoad2()}).catch(fail)})};
+ trLoad2();autoRefresh(trLoad2)}
+function trLeft(s){if(s<=0)return t('Ended');var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return bidi(N(h)+':'+N(('0'+m).slice(-2)))}
+function trLoad2(){return api('GET','/api/trials').then(function(r){TRL.d=r;var el=$('#trl_l');if(!el)return;var l=r.trials||[];
+ $('#trl_n').textContent=N(l.length)+' '+t('trials')+' · '+N(r.devices_claimed||0)+' '+t('devices claimed');
+ el.innerHTML=l.length?l.map(function(x){var src=x.source=='app'?'📱 '+t('App'):x.source=='bot'?'🤖 '+t('Bot'):t('Panel');
+  return '<div class="uchip"><div class="uc-h"><b dir="ltr">'+esc(x.username)+'</b><span class="dot '+(x.online?'g':'')+'"></span></div>'+
+   '<small class="muted">'+src+(x.device?' · <code dir="ltr">'+esc(x.device)+'…</code>':'')+(x.tg_id?' · <span dir="ltr">'+esc(String(x.tg_id))+'</span>':'')+'</small>'+
+   '<div class="muted" style="font-size:12px">'+t('Time left')+': <b>'+trLeft(x.left_s)+'</b> · '+N(x.used_mb)+' / '+N(x.quota_mb)+' MB</div>'+
+   '<div class="row"><button type="button" class="b2 sm bd" data-trd="'+x.id+'">'+t('Delete')+'</button></div></div>'}).join(''):'<div class="empty2">'+t('No trials right now')+'</div>'}).catch(fail)}
+window.p_trials=p_trials;

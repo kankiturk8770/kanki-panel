@@ -1046,7 +1046,7 @@ mod tests {
         assert_eq!((crate::shop::pricing(&app.db).vip.base, crate::shop::pricing(&app.db).vip.user), (60000.0, 25000.0));
         assert_eq!(app.db.get("game_protocols"), "awg");
         let (st, v) = call(500, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await;
-        assert_eq!((st, v["added"].as_i64()), (200, Some(12)));
+        assert_eq!((st, v["added"].as_i64()), (200, Some(4)));
         assert_eq!(call(501, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await.0, 403);
         // discount codes
         assert_eq!(call(500, json!({"method": "POST", "path": "/api/discounts", "body": {"code": "off20", "percent": 20, "uses": 5}})).await.0, 200);

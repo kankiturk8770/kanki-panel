@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// A plan priced in toman, in TON and in Stars at today's rates
+#[derive(Clone)]
 pub struct Rates {
     /// toman for one dollar (USDT on Iranian exchanges)
     pub usd_toman: f64,
@@ -128,7 +129,8 @@ pub async fn rates(app: &crate::App) -> Option<Rates> {
         let at: i64 = db.get("rate_at").parse().ok()?;
         (usd > 0.0 && ton > 0.0).then(|| Rates { usd_toman: usd, ton_usd: ton, src: db.get("rate_src"), at })
     };
-    if let Some(c) = cached() {
+    // the stored prices, kept in memory for `MEMO_TTL` (a write of new prices drops them at once)
+    if let Some(c) = db.memo("pay_rates", crate::db::MEMO_TTL, cached) {
         if now - c.at < 300 {
             return Some(c);
         }

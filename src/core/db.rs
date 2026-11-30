@@ -244,6 +244,10 @@ pub struct Peer {
 }
 
 /// Digits of a new subscription code (3.69: 39 = more than 128 bits; accounts from before keep theirs)
+/// 3.77: how long a kept value (`Db::memo`: plans, price list, brand, rates) lives at most; any write to the
+/// database (an admin's save) drops it at once
+pub const MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub const CODE_DIGITS: usize = 39;
 
 const USER_COLS: &str = "id,username,code,limit_gb,used_bytes,expires_at,max_conn,enabled,protocols,nodes,notes,tg_id,created_at,last_seen,online,warned,tier,cred";
@@ -363,6 +367,26 @@ fn migrate_access(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// 3.77: the Kanki app's own tables. `app_trials`: one row per device (its keyed hash, UNIQUE) that ever took a free
+/// trial, kept after the trial account is gone so a device never gets a second one. `app_orders`: TON orders made from
+/// the app (unique memo, unique transaction hash). `app_intents`: a short single-use token an app hands to the bot for a
+/// toman payment. `app_returns`: a single-use token of the «back to the app» button after a delivery. `orders.src`:
+/// 'app' for an order that came from the app through the bot.
+fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
+    add_column(c, "orders", "src", "TEXT NOT NULL DEFAULT ''")?;
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS app_trials(device_hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL, created INTEGER NOT NULL,
+             expires INTEGER NOT NULL, ip TEXT NOT NULL DEFAULT '');
+         CREATE TABLE IF NOT EXISTS app_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT NOT NULL UNIQUE, plan_id INTEGER NOT NULL,
+             target INTEGER NOT NULL DEFAULT 0, discount TEXT NOT NULL DEFAULT '', toman INTEGER NOT NULL, ton_nano TEXT NOT NULL,
+             memo TEXT NOT NULL UNIQUE, wallet TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', tx_hash TEXT UNIQUE,
+             created INTEGER NOT NULL, paid_at INTEGER NOT NULL DEFAULT 0, user_id INTEGER NOT NULL DEFAULT 0, ip TEXT NOT NULL DEFAULT '');
+         CREATE TABLE IF NOT EXISTS app_intents(token TEXT PRIMARY KEY, plan_id INTEGER NOT NULL, target INTEGER NOT NULL DEFAULT 0,
+             created INTEGER NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, oid INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS app_returns(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);",
+    )
+}
+
 impl Db {
     pub fn open(path: &str) -> Db {
         let c = Connection::open(path).expect("open db");
@@ -460,6 +484,7 @@ impl Db {
         migrate_access(&c).expect("schema: server roles and user tiers");
         migrate_hardening(&c).expect("schema: token expiry and audit chain (3.68)");
         migrate_phase3(&c).expect("schema: payment ledger, mini app nonces, vip tier (3.70)");
+        migrate_app(&c).expect("schema: app trials, app orders, toman handover (3.77)");
         // keep logs bounded
         trim_logs(&c);
         if let Err(e) = c.busy_timeout(std::time::Duration::from_secs(5)) {

@@ -53,11 +53,13 @@ struct Pending {
     percent: i64,
     /// when it was last changed: an entry left for a day is dropped
     at: i64,
+    /// 3.77: the purchase came from the Kanki app (`/start pay_<token>`): its delivery has a «back to the app» button
+    app: bool,
 }
 
 impl Default for Pending {
     fn default() -> Self {
-        Pending { plan: 0, kind: String::new(), target: 0, discount: String::new(), percent: 0, at: now() }
+        Pending { plan: 0, kind: String::new(), target: 0, discount: String::new(), percent: 0, at: now(), app: false }
     }
 }
 
@@ -440,7 +442,7 @@ pub(crate) const MAIN_BTNS: &[&str] = &["buy", "trial", "my", "renew", "app", "g
 const WELCOME: &str = "✨ <b>به {brand} خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی {brand} و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:";
 
 /// The brand name when the admin set none
-pub(crate) const BRAND_DEFAULT: &str = "کانکی";
+pub(crate) const BRAND_DEFAULT: &str = "کانکی وی‌پی‌ان";
 
 /// Messages the admin can rewrite from the bot: (setting key, default, title). HTML (<b>, <i>, <code>) is allowed.
 const TEXTS: &[(&str, &str, &str)] = &[
@@ -855,7 +857,7 @@ fn valid_bot_name(s: &str) -> bool {
 /// The brand as typed (plain text: an invoice title), at most 32 characters
 pub(crate) fn brand_raw(db: &crate::db::Db) -> String {
     // read on every message: kept while the database is unchanged (an admin's new name is seen at once)
-    db.memo("bot_brand", std::time::Duration::from_secs(60), || brand_now(db))
+    db.memo("bot_brand", crate::db::MEMO_TTL, || brand_now(db))
 }
 
 fn brand_now(db: &crate::db::Db) -> String {
@@ -1000,6 +1002,10 @@ const SERVICES: &[(&str, &str, &str, &str)] = &[
      "👑 <b>سرویس \u{2066}VIP\u{2069}</b>\n(\u{2066}WG · AWG · Xray\u{2069} + اپلیکیشن {brand} و \u{2066}DNS\u{2069})\n\nدسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک.\nبیشترین انعطاف و پایداری در هر شرایط شبکه."),
 ];
 
+/// 3.77: the header of the one all-in-one catalog: every plan is the whole service (the Kanki app's activation code,
+/// the one subscription link, the Amnezia / WireGuard files, one volume shared by all of them)
+const UNIFIED_HEAD: &str = "👑 <b>اشتراک یکپارچه‌ی {brand}</b>\n(\u{2066}WG · AWG · Xray\u{2069} + اپلیکیشن {brand})\n\nهر پلن شامل همه‌چیز است: کد فعال‌سازی اپ، لینک اشتراک واحد و کانفیگ‌های \u{2066}Amnezia / WireGuard\u{2069} با یک حجم مشترک.";
+
 /// A service's button in the buy menu with its lowest price: «🛡️ سرویس V2Ray  |  از 75,000 ت»
 fn service_button(label: &str, from: i64) -> String {
     if from > 0 { format!("{} | از {}", label, fa_price(from)) } else { label.to_string() }
@@ -1050,7 +1056,7 @@ pub const STYLE_KEYS: &[(&str, &str)] = &[
 /// Every plan with whether it is on sale (active = 1; custom ones are active = 2)
 fn all_plans(db: &crate::db::Db) -> Vec<(Plan, bool)> {
     // kept while the database is unchanged (a new custom plan, an admin's edit: computed afresh at once)
-    db.memo("bot_all_plans", std::time::Duration::from_secs(60), || all_plans_now(db))
+    db.memo("bot_all_plans", crate::db::MEMO_TTL, || all_plans_now(db))
 }
 
 fn all_plans_now(db: &crate::db::Db) -> Vec<(Plan, bool)> {
@@ -1987,7 +1993,7 @@ impl Bot {
         let mut rows: Kb = vec![];
         for (i, a) in apps.iter().enumerate() {
             let (name, line) = how_app_line(a, os);
-            let name = name.replace(BRAND_DEFAULT, &self.brand());
+            let name = name.replace("کانکی", &self.brand());
             // the tier's apps marked (the first one is the recommended one), the rest with their own icon
             let ok = fit.contains(a);
             let icon = if ok { "✅" } else { app_icon(a) };
@@ -2607,6 +2613,10 @@ impl Bot {
             if let Some(p) = text.split_whitespace().nth(1).and_then(|s| s.strip_prefix("c_")) {
                 return self.claim_prize(uid, chat, p).await;
             }
+            // 3.77: t.me/<bot>?start=pay_<token> from the Kanki app: straight to the toman payment of that plan
+            if let Some(t) = text.split_whitespace().nth(1).and_then(|s| s.strip_prefix("pay_")) {
+                return self.pay_intent(uid, chat, t).await;
+            }
             // t.me/<bot>?start=app (a "download the app" button in the channel): the download menu at once
             if text.split_whitespace().nth(1) == Some("app") {
                 let (t, rows) = self.app_menu(true);
@@ -2859,8 +2869,8 @@ impl Bot {
         }
         self.db().with(|c| {
             let _ = c.execute(
-                "INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                rusqlite::params![uid, p.id, kind, pe.target, method, amount, status, reference, pe.discount, now()],
+                "INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                rusqlite::params![uid, p.id, kind, pe.target, method, amount, status, reference, pe.discount, now(), if pe.app { "app" } else { "" }],
             );
             c.last_insert_rowid()
         })
@@ -3191,6 +3201,10 @@ impl Bot {
         let renew: i64 = if pattern == "pl" { 0 } else { pattern.rsplit(':').next().and_then(|x| x.parse().ok()).unwrap_or(0) };
         let on_sale: Vec<&(&str, &str, &str, &str)> = SERVICES.iter().filter(|s| list.iter().any(|p| p.service == s.0)).collect();
         let back_lbl = self.bt("back");
+        // 3.77: one all-in-one service on sale (the curated catalog): «خرید اشتراک» opens straight on its plans, the
+        // custom plan, the mini app's shop and back (no service menu in between)
+        let single = on_sale.len() == 1;
+        let svc = if single { on_sale[0].0 } else { svc };
         if svc.is_empty() || !on_sale.iter().any(|s| s.0 == svc) {
             if on_sale.is_empty() {
                 return self.edit(chat, mid, "هنوز پلنی تعریف نشده است.", Some(ik(vec![vec![b(&back_lbl, "home")]]))).await;
@@ -3227,14 +3241,14 @@ impl Bot {
             let want = c.1.clone();
             list.retain(|p| p.category == want);
         }
-        let back_to = format!("psv:{}", mode);
+        let back_to = if single { "home".to_string() } else { format!("psv:{}", mode) };
         // ordered by duration, then volume, then users, then price
         list.sort_by(|x, y| (x.days, x.gb, x.conns, x.toman).partial_cmp(&(y.days, y.gb, y.conns, y.toman)).unwrap_or(std::cmp::Ordering::Equal));
         // the header says what the service is; the plans are only on their buttons (one a row), never repeated
         // in the text
         let offer = if pattern == "pl" { self.offer(chat).0 } else { 0 };
         let offer_line = if offer > 0 { format!("🎁 تخفیف {} خرید اول شما هنگام پرداخت اعمال می‌شود.\n", pct_fa(offer)) } else { String::new() };
-        let head = SERVICES.iter().find(|s| s.0 == svc).map(|s| s.3).unwrap_or("").replace("{brand}", &self.brand());
+        let head = if single { UNIFIED_HEAD } else { SERVICES.iter().find(|s| s.0 == svc).map(|s| s.3).unwrap_or("") }.replace("{brand}", &self.brand());
         let title = format!("{}\n\n{}👇 پلن مورد نظر را انتخاب کنید:", head, offer_line);
         let mut rows: Kb = vec![];
         for p in list.iter() {
@@ -3243,6 +3257,11 @@ impl Bot {
         }
         if let Some(r) = self.shop_row(renew, svc) {
             rows.push(r);
+        }
+        if single {
+            if let Some(r) = self.shop_row(renew, "") {
+                rows.push(r);
+            }
         }
         if rows.is_empty() {
             return self.edit(chat, mid, "هنوز پلنی تعریف نشده است.", Some(ik(vec![vec![b(&back_lbl, &back_to)]]))).await;
@@ -3290,6 +3309,34 @@ impl Bot {
             else if offer > 0 { format!("\n\n🎁 تخفیف {} خرید اول شما اعمال شد.", pct_fa(offer)) } else { String::new() }
         );
         self.edit_ok(chat, mid.unwrap_or(0), &txt, Some(ik(rows))).await
+    }
+
+    /// 3.77: the Kanki app handed a purchase to the bot (`/start pay_<token>`): the token is taken once, the price is
+    /// this panel's own for that plan, and the chat opens on the manual toman payment (plan, amount, card, receipt)
+    async fn pay_intent(&self, uid: i64, chat: i64, token: &str) {
+        let home = Some(ik(vec![vec![b(&self.bt("home"), "home")]]));
+        if self.sales_closed(uid) {
+            return self.edit(chat, 0, SALES_CLOSED, home).await;
+        }
+        let Some((pid, target)) = crate::appapi::take_intent(&self.app, token) else {
+            return self.edit(chat, 0, "⚠️ این لینک پرداخت منقضی شده یا قبلاً استفاده شده است.\nاز داخل اپلیکیشن دوباره «پرداخت تومانی» را بزنید.", home).await;
+        };
+        let Some(p) = self.plan_on_sale(pid) else {
+            return self.edit(chat, 0, "⚠️ این پلن دیگر فروخته نمی‌شود؛ از داخل اپلیکیشن پلن دیگری انتخاب کنید.", home).await;
+        };
+        let pe = Pending { plan: p.id, kind: if target > 0 { "renew".into() } else { "new".into() }, target, app: true, ..Default::default() };
+        let (t, u) = self.price(uid, &p, &pe);
+        if !self.method_ok("card", t, u) {
+            return self.edit(chat, 0, "⚠️ پرداخت تومانی الان فعال نیست؛ از داخل اپلیکیشن با \u{2066}TON\u{2069} پرداخت کنید یا با پشتیبانی در تماس باشید.", home).await;
+        }
+        self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, pe);
+        self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::Receipt("card".into()));
+        let db = self.db();
+        let what = if target > 0 { "🔄 تمدید اشتراک" } else { "🛒 خرید اشتراک" };
+        self.edit(chat, 0, &format!(
+            "{} از اپلیکیشن\n\n📦 <b>{}</b>\n📦 حجم: <b>{}</b>\n⏳ مدت: <b>{} روز</b>\n👥 کاربر: <b>{}</b>\n\n💳 <b>کارت به کارت</b>\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
+            what, esc(&p.name), if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() }, p.days, p.conns.max(1), toman(t),
+            esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder"))), home).await;
     }
 
     async fn pay(&self, uid: i64, chat: i64, mid: i64, method: &str) {
@@ -3796,7 +3843,14 @@ impl Bot {
         if out.bonus_gb > 0.0 {
             head.push_str(&format!("\n🎁 هدیه‌ی تمدید به‌موقع: <b>{}+</b>", gb_fa(out.bonus_gb)));
         }
-        let (t, kb) = self.delivery(&head, &u, &p.name);
+        let (t, mut kb) = self.delivery(&head, &u, &p.name);
+        // 3.77: a purchase from the Kanki app: one tap back into the app, signed in to this account
+        let from_app: bool = self.db().with(|c| c.query_row("SELECT COALESCE(src,'')='app' FROM orders WHERE id=?1", [oid], |r| r.get(0)).unwrap_or(false));
+        if from_app {
+            if let (Some(link), Some(rows)) = (crate::appapi::return_link(&self.app, u.id), kb["inline_keyboard"].as_array_mut()) {
+                rows.push(json!([{ "text": "📲 بازگشت به اپلیکیشن", "url": link }]));
+            }
+        }
         // the payment page is done with: the chat ends on what was bought
         self.close_screen(o.1).await;
         self.send(o.1, &t, Some(kb)).await;
@@ -4734,7 +4788,7 @@ impl Bot {
                 for (_, name, _, _, _, t, badge, _) in crate::shop::standard_plans(&pr) {
                     list.push(format!("• {} · {}{}", esc(&name), toman(t), if badge.is_empty() { String::new() } else { format!(" · {}", badge) }));
                 }
-                self.edit(chat, mid, &format!("⚡ <b>پلن‌های منتخب</b> (V2Ray، WireGuard / Amnezia، VIP)\n\n{}\n\nپلن‌های فعلی کنار می‌روند: پلنی که سفارشی به آن اشاره دارد فقط <b>غیرفعال</b> می‌شود (سفارش‌ها و اشتراک‌ها دست نمی‌خورند)، بقیه حذف می‌شوند و این {} پلن اضافه می‌شوند. ادامه؟", list.join("\n"), list.len()),
+                self.edit(chat, mid, &format!("⚡ <b>پلن‌های منتخب</b> (اشتراک یکپارچه)\n\n{}\n\nپلن‌های فعلی کنار می‌روند: پلنی که سفارشی به آن اشاره دارد فقط <b>غیرفعال</b> می‌شود (سفارش‌ها و اشتراک‌ها دست نمی‌خورند)، بقیه حذف می‌شوند و این {} پلن اضافه می‌شوند. ادامه؟", list.join("\n"), list.len()),
                     Some(ik(vec![vec![b("✅ بله، جایگزین کن", "pkpy")], vec![b("⬅️ نه", "a:plans")]]))).await;
             }
             "pkpy" => {
@@ -5693,12 +5747,19 @@ mod flow_tests {
     }
 
     async fn bot() -> (Arc<Bot>, Log) {
+        bot_env(&[]).await
+    }
+
+    /// `bot` with more settings of kanki.env (DOMAIN …)
+    async fn bot_env(extra: &[(&str, &str)]) -> (Arc<Bot>, Log) {
         let dir = std::env::temp_dir().join(format!("kanki-bot-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
         db.set("trial_on", "1");
+        let mut env = HashMap::from([("DATA_DIR".to_string(), dir.to_string_lossy().to_string())]);
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let app = Arc::new(App {
-            db, env: HashMap::from([("DATA_DIR".to_string(), dir.to_string_lossy().to_string())]),
+            db, env,
             hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
             login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
             http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
@@ -5712,6 +5773,45 @@ mod flow_tests {
     }
 
     const ADMIN: i64 = 9000;
+
+    /// 3.77: the Kanki app hands a toman purchase to the bot: `/start pay_<token>` opens straight on the manual payment
+    /// of that plan at this panel's price; the token works once; the admin's approval delivers with a one-time «back to
+    /// the app» link
+    #[tokio::test]
+    async fn an_app_purchase_goes_straight_to_the_toman_payment_and_back_to_the_app() {
+        let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com")]).await;
+        let db = bot.db();
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        db.set("card_holder", "Kanki");
+        kanki_plans_once(db);
+        let pid = crate::appapi::listed_plans(&bot.app)[1].id;
+        let token = "AbCdEfGhIjKlMnOpQrStUv";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)", &[&token, &pid, &now(), &(now() + 1800)]).unwrap();
+        let buyer = 7301;
+        say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
+        let t = last(&log, buyer);
+        assert!(t.contains("185,000") && t.contains("6037000011112222") && t.contains("عکس رسید") && t.contains("50 گیگ") && t.contains("از اپلیکیشن"), "{}", t);
+        assert!(!t.chars().any(|c| ('۰'..='۹').contains(&c)), "English digits only: {}", t);
+        say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
+        let (src, amount): (String, String) = db.with(|c| c.query_row("SELECT src, amount FROM orders ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
+        assert_eq!((src.as_str(), amount.as_str()), ("app", "185000"));
+        let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
+        let kb = log.lock().unwrap().iter().rev().find(|(m, v)| m == "sendMessage" && v["chat_id"] == buyer && v["reply_markup"].is_object()).map(|x| x.1["reply_markup"].clone()).unwrap();
+        let back = kb["inline_keyboard"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().iter()).find(|b| b["text"] == "📲 بازگشت به اپلیکیشن").cloned().unwrap_or_else(|| panic!("{}", kb));
+        assert!(back["url"].as_str().unwrap().starts_with("https://panel.example.com/app/return?t="), "{}", back);
+        // the delivery itself: the activation code to copy with one tap
+        assert!(kb.to_string().contains("copy_text") || kb.to_string().contains("copy:kanki-"), "{}", kb);
+        let acc = db.users_of_tg(buyer);
+        assert_eq!((acc.len(), acc[0].tier().as_str()), (1, "vip"));
+        // the same link again: refused (taken once), nothing new
+        say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
+        assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"), "{}", last(&log, buyer));
+        // a made-up token: the same
+        say(&bot, from(buyer, "Ali", "ali"), "/start pay_ZZZZZZZZZZZZZZZZZZZZZZ").await;
+        assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"));
+    }
 
     /// A purchase enables only its tier's cores; a renewal with the other tier unlocks it on top (combo,
     /// nothing taken away); a trial turned into a purchase takes exactly the plan's tier
@@ -5808,12 +5908,9 @@ mod flow_tests {
         tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
         tap(&bot, from(buyer, "Sara", "sara"), "cfgsk:buy").await;
         assert!(bot.db().with(|c| c.query_row("SELECT cfg_name FROM bot_users WHERE tg_id=?1", [buyer], |r| r.get::<_, String>(0)).unwrap()) == "sara");
-        // first the services (here only VIP is on sale) and the whole shop in the mini app
+        // 3.77: only VIP on sale: straight to its plans, the custom plan and the whole shop in the mini app
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "https://sub.example.com/tg/?buy=1"), "{:?}", bs);
-        let vip = bs.iter().find(|b| b.1.ends_with(":p")).unwrap().1.clone();
-        tap(&bot, from(buyer, "Sara", "sara"), &vip).await;
-        let bs = buttons(&log, buyer);
         assert!(!bs.iter().any(|b| b.0.contains("دلخواه VIP")), "{:?}", bs);
         // the plans only on their buttons (never listed in the text), each with its volume, days, users and price
         let t = last(&log, buyer);
@@ -5926,13 +6023,11 @@ mod flow_tests {
         let u = db.user(acc[0].id).unwrap();
         assert_eq!((u.protocols.as_str(), u.tier(), db.users_of_tg(buyer).len()), ("xray,hy2,kmix,awg,wg,dns", crate::access::Tier::Vip, 1));
         assert!(crate::access::VIP_PROTOS.iter().all(|p| u.has_proto(p)), "{}", u.protocols);
-        // the services first, every time (even with one on sale), then its plans
+        // 3.77: with one service on sale, «buy» opens straight on its plans
         db.exec("UPDATE plans SET active=0 WHERE name='Std'", &[]).unwrap();
         tap(&bot, from(buyer, "Nima", "nima"), "buy").await;
         let bs = buttons(&log, buyer);
-        assert!(!bs.iter().any(|b| b.1 == format!("pl:{}", pro)) && !bs.iter().any(|b| b.0.starts_with("⚡")), "{:?}", bs);
-        tap(&bot, from(buyer, "Nima", "nima"), "psv:b:p").await;
-        assert!(buttons(&log, buyer).iter().any(|b| b.1 == format!("pl:{}", pro)));
+        assert!(bs.iter().any(|b| b.1 == format!("pl:{}", pro)) && !bs.iter().any(|b| b.0.starts_with("⚡")), "{:?}", bs);
         // the admin menu: four groups
         tap(&bot, from(ADMIN, "Admin", "admin"), "adm").await;
         let g: Vec<String> = buttons(&log, ADMIN).into_iter().map(|b| b.1).collect();
@@ -6045,7 +6140,7 @@ mod flow_tests {
         let c = 7801;
         say(&bot, from(c, "Sara", "sara"), "/start").await;
         let t = last(&log, c);
-        assert_eq!(t, "✨ <b>به کانکی خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی کانکی و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:");
+        assert_eq!(t, "✨ <b>به کانکی وی‌پی‌ان خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی کانکی وی‌پی‌ان و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:");
         assert!(!t.chars().any(|c| ('\u{06F0}'..='\u{06F9}').contains(&c)), "English digits only: {}", t);
         for gone in ["Kanki VPN", "KANKI MIX", "قطعی", "آلمان", "پینگ", "لوکیشن"] {
             assert!(!t.contains(gone), "{}: {}", gone, t);
@@ -6178,7 +6273,7 @@ mod flow_tests {
         db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES('Old',30,20,100000,0,2,1)", &[]).unwrap();
         assert!(kanki_plans_once(db));
         let on: i64 = db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE active=1", [], |r| r.get(0)).unwrap());
-        assert_eq!(on, 12);
+        assert_eq!(on, 4);
         // the admin's later changes stay: it does not come again
         db.exec("UPDATE plans SET toman=99000 WHERE active=1 AND service='vip' AND gb=20", &[]).unwrap();
         assert!(!kanki_plans_once(db));
@@ -6186,8 +6281,10 @@ mod flow_tests {
         assert_eq!(t, 99000);
     }
 
+    /// 3.77: «خرید اشتراک» opens straight on the four all-in-one plans (no service menu), then the custom plan, the
+    /// mini app's shop and back; every Latin name isolated, English digits, the featured plans in green
     #[tokio::test]
-    async fn three_services_then_plans_that_read_clearly_by_kind_and_colour() {
+    async fn buy_opens_straight_on_the_four_all_in_one_plans() {
         let (bot, log) = bot().await;
         let db = bot.db();
         db.set("sub_base", "https://sub.example.com");
@@ -6196,53 +6293,29 @@ mod flow_tests {
         bot.touch(buyer, &from(buyer, "Sara", "sara"), 0);
         db.exec("UPDATE bot_users SET cfg_name='sara' WHERE tg_id=?1", &[&buyer]).unwrap();
         tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
-        // the three services, one full-width button each (the lowest price on the V2Ray and WireGuard ones), the
-        // mini app's shop and back; a minimal header with no price and no custom-plan button
         let t = last(&log, buyer);
-        assert_eq!(t, "🛒 <b>خرید اشتراک</b>\n\n👇 نوع سرویس را انتخاب کنید:");
+        assert_eq!(t, format!("{}\n\n👇 پلن مورد نظر را انتخاب کنید:", UNIFIED_HEAD.replace("{brand}", BRAND_DEFAULT)));
         let rows = last_kb(&log, buyer);
         assert!(rows.iter().all(|r| r.len() == 1), "one button a row: {:?}", rows);
         let bs = buttons(&log, buyer);
         let labels: Vec<&str> = bs.iter().map(|b| b.0.as_str()).collect();
-        assert_eq!(labels, vec!["\u{200F}🛡️ سرویس \u{2066}V2Ray\u{2069} | از 75,000 ت", "\u{200F}⚡ سرویس \u{2066}WireGuard\u{2069} و \u{2066}Amnezia\u{2069} | از 99,000 ت", "\u{200F}👑 سرویس \u{2066}VIP\u{2069} (کامل + اپ و \u{2066}DNS\u{2069}) | از 125,000 ت", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
-        // every Latin name inside a Persian button is isolated, and each service button starts right to left
-        for l in labels.iter().take(3) {
-            assert!(l.starts_with('\u{200F}') && l.matches('\u{2066}').count() == l.matches('\u{2069}').count(), "{}", l);
-        }
-        assert_eq!(bs.iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), vec!["psv:b:v", "psv:b:g", "psv:b:p", "https://sub.example.com/tg/?buy=1", "home"]);
-        for gone in ["ضد فیلتر", "گیمینگ", "ترکیبی", "KankiMix", "Hysteria", "دلخواه"] {
+        assert_eq!(labels, vec!["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 125,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 185,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 230,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 320,000 ت",
+            "🎛️ ساخت پلن دلخواه", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        let tail: Vec<&str> = bs.iter().skip(4).map(|b| b.1.as_str()).collect();
+        assert_eq!(tail, vec!["https://sub.example.com/tg/?buy=1&shop=vip&tab=custom", "https://sub.example.com/tg/?buy=1", "home"]);
+        assert!(t.matches('\u{2066}').count() == t.matches('\u{2069}').count() && !t.chars().any(|c| ('۰'..='۹').contains(&c)), "{}", t);
+        for gone in ["ضد فیلتر", "گیمینگ", "نوع سرویس", "KankiMix", "Hysteria"] {
             assert!(!labels.iter().any(|l| l.contains(gone)) && !t.contains(gone), "{}: {:?}", gone, labels);
         }
-        // inside each category: its short header (never the plan list), four plan buttons one a row (≤ 38
-        // characters, Persian units and digits), then the custom plan and back
-        for (code, svc, head, want) in [
-            ("v", "v2ray", "🛡️ <b>سرویس \u{2066}V2Ray\u{2069}</b>\n\nمناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره.\nقابل استفاده در اپلیکیشن کانکی و کلاینت‌های استاندارد.\n\n👇 پلن مورد نظر را انتخاب کنید:",
-                ["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 75,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 125,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 155,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 225,000 ت"]),
-            ("g", "game", "⚡ <b>سرویس \u{2066}WireGuard / Amnezia\u{2069}</b>\n\nاتصال سریع و مستقیم با پروتکل‌های سبک و پایدار.\nقابل استفاده در اپلیکیشن اختصاصی کانکی.\n\n👇 پلن مورد نظر را انتخاب کنید:",
-                ["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 99,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 160,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 195,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 275,000 ت"]),
-            ("p", "vip", "👑 <b>سرویس \u{2066}VIP\u{2069}</b>\n(\u{2066}WG · AWG · Xray\u{2069} + اپلیکیشن کانکی و \u{2066}DNS\u{2069})\n\nدسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک.\nبیشترین انعطاف و پایداری در هر شرایط شبکه.\n\n👇 پلن مورد نظر را انتخاب کنید:",
-                ["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 125,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 185,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 230,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 320,000 ت"]),
-        ] {
-            tap(&bot, from(buyer, "Sara", "sara"), &format!("psv:b:{}", code)).await;
-            assert_eq!(last(&log, buyer), head);
-            let rows = last_kb(&log, buyer);
-            assert!(rows.iter().all(|r| r.len() == 1), "{:?}", rows);
-            let bs = buttons(&log, buyer);
-            let plans: Vec<&str> = bs.iter().filter(|b| b.1.starts_with("pl:")).map(|b| b.0.as_str()).collect();
-            assert_eq!(plans, want.to_vec());
-            // the owner's exact wording: at most 41 characters with the badge, so a phone shows it whole
-            assert!(plans.iter().all(|p| p.trim_start_matches('\u{200F}').chars().count() <= 41 && !p.contains("GB")), "{:?}", plans);
-            let tail: Vec<(&str, &str)> = bs.iter().skip(4).map(|b| (b.0.as_str(), b.1.as_str())).collect();
-            assert_eq!(tail, vec![("🎛️ ساخت پلن دلخواه", format!("https://sub.example.com/tg/?buy=1&shop={}&tab=custom", svc).as_str()), ("↩️ بازگشت", "psv:b")]);
-        }
         // the featured plans stand out in green
-        tap(&bot, from(buyer, "Sara", "sara"), "psv:b:p").await;
-        let bs = buttons(&log, buyer);
         assert!(bs.iter().filter(|b| b.1.starts_with("pl:")).all(|b| (b.2 == "success") == (b.0.trim_start_matches('\u{200F}').starts_with('🔥') || b.0.trim_start_matches('\u{200F}').starts_with('⭐'))), "{:?}", bs);
+        // an old service button (psv:b:v) lands on the same one catalog
+        tap(&bot, from(buyer, "Sara", "sara"), "psv:b:v").await;
+        assert_eq!(buttons(&log, buyer).iter().filter(|b| b.1.starts_with("pl:")).count(), 4);
         // a first-purchase discount adds one line before the prompt
         db.exec("UPDATE bot_users SET offer_pct=15, offer_until=?1 WHERE tg_id=?2", &[&(now() + 3600), &buyer]).unwrap();
-        tap(&bot, from(buyer, "Sara", "sara"), "psv:b:v").await;
-        assert!(last(&log, buyer).ends_with("قابل استفاده در اپلیکیشن کانکی و کلاینت‌های استاندارد.\n\n🎁 تخفیف \u{2066}15%\u{2069} خرید اول شما هنگام پرداخت اعمال می‌شود.\n👇 پلن مورد نظر را انتخاب کنید:"), "{}", last(&log, buyer));
+        tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
+        assert!(last(&log, buyer).ends_with("\n\n🎁 تخفیف \u{2066}15%\u{2069} خرید اول شما هنگام پرداخت اعمال می‌شود.\n👇 پلن مورد نظر را انتخاب کنید:"), "{}", last(&log, buyer));
         let u = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "game").unwrap();
         assert_eq!((u.protocols.as_str(), u.service()), ("kmix,awg,wg,dns", "game"));
         assert!(bot.account_text(&u).contains("⚡ WireGuard / Amnezia") && !bot.account_text(&u).contains("/v2"));
@@ -6474,7 +6547,7 @@ mod flow_tests {
         assert_eq!(bot.how_apps(&u, "w").first(), Some(&"k"));
         tap(&bot, from(tg, "Reza", "reza"), &format!("hw:{}:a", u.id)).await;
         let bs = buttons(&log, tg);
-        assert_eq!((bs[0].0.as_str(), bs[0].2.as_str()), ("✅ اپلیکیشن کانکی (پیشنهادی)", "success"), "{:?}", bs);
+        assert_eq!((bs[0].0.as_str(), bs[0].2.as_str()), ("✅ اپلیکیشن کانکی وی‌پی‌ان (پیشنهادی)", "success"), "{:?}", bs);
         tap(&bot, from(tg, "Reza", "reza"), &format!("hw:{}:a:k", u.id)).await;
         assert!(last(&log, tg).contains(&u.sub_code()), "{}", last(&log, tg));
         // an app that is not offered for this account (no WireGuard server here): refused
@@ -6675,14 +6748,14 @@ mod flow_tests {
         db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES('Sold',30,10,60000,0,1,1)", &[]).unwrap();
         let sold: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE name='Sold'", [], |r| r.get(0)).unwrap());
         order(&bot, 9, sold, "new", 0, "done");
-        assert!(last(&log, ADMIN).contains("12 پلن") && !last(&log, ADMIN).contains("V2Ray · V2Ray"), "{}", last(&log, ADMIN));
+        assert!(last(&log, ADMIN).contains("4 پلن") && !last(&log, ADMIN).contains("V2Ray"), "{}", last(&log, ADMIN));
         tap(&bot, from(ADMIN, "Admin", "admin"), "pkpy").await;
         let on: Vec<(String, i64, String, String, String)> = db.with(|c| { let mut s = c.prepare("SELECT name,toman,badge,category,service FROM plans WHERE active=1 ORDER BY id").unwrap();
             let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().filter_map(|x| x.ok()).collect(); v });
-        assert_eq!(on.len(), 12);
+        assert_eq!(on.len(), 4);
         assert!(on.iter().any(|p| p.1 == 185000 && p.2 == crate::shop::BADGE_OFFER && p.4 == "vip"));
         assert!(on.iter().any(|p| p.1 == 320000 && p.2 == crate::shop::BADGE_BEST && p.4 == "vip"));
-        assert_eq!(on.iter().filter(|p| p.4 == "game").count(), 4);
+        assert!(on.iter().all(|p| p.4 == "vip"), "every listed plan is the whole service: {:?}", on);
         // the plan nobody bought is gone; the sold one stays (retired) for its order
         let left = |n: &str| db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| r.get::<_, i64>(0)).unwrap());
         assert_eq!(left("Old"), 0);
@@ -7232,7 +7305,7 @@ mod flow_tests {
         tap(&bot, u.clone(), "apk:arm64-v8a").await;
         let sent = log.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(m, _)| m == "sendDocument").map(|(_, v)| v.clone()).unwrap();
         assert_eq!(sent["document"], "FILE1");
-        assert!(sent["caption"].as_str().unwrap().contains("کانکی \u{2066}1.15.1\u{2069}") && !sent["caption"].as_str().unwrap().contains("Kanki VPN"), "{}", sent);
+        assert!(sent["caption"].as_str().unwrap().contains("کانکی وی‌پی‌ان \u{2066}1.15.1\u{2069}") && !sent["caption"].as_str().unwrap().contains("Kanki VPN"), "{}", sent);
         // the channel's "download the app" link opens the same menu right away
         say(&bot, from(501, "رضا", ""), "/start app").await;
         let m = log.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(m, v)| m == "sendMessage" && v["chat_id"] == 501).map(|(_, v)| v.clone()).unwrap();

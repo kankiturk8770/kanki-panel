@@ -218,7 +218,8 @@ fn trust_proxy_only(req: &mut Request) {
 }
 
 fn is_admin_surface(path: &str) -> bool {
-    (path.starts_with("/api/") && !path.starts_with("/api/config/")) || path == "/admin" || path.starts_with("/admin/")
+    // 3.77: the Kanki app's own API is for every customer's phone, never behind the admin's address list
+    (path.starts_with("/api/") && !path.starts_with("/api/config/") && !path.starts_with("/api/app/")) || path == "/admin" || path.starts_with("/admin/")
 }
 
 pub fn ip_allowed(app: &App, ip: &str) -> bool {
@@ -315,7 +316,8 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     if limited && (over("sub_miss", &ip, SUB_MISS.0, SUB_MISS.1) || !hit("sub", &ip, SUB.0, SUB.1)) {
         return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")], "too many requests").into_response();
     }
-    let audited = (path.starts_with("/api/") && method != Method::GET && path != "/api/login" && !path.starts_with("/api/config/"))
+    // the Kanki app's API is not the admin's (a flood of phones must not push the admin's rows out of the audit)
+    let audited = (path.starts_with("/api/") && method != Method::GET && path != "/api/login" && !path.starts_with("/api/config/") && !path.starts_with("/api/app/"))
         || sensitive_read(&method, &path)
         || path.starts_with("/move/")
         || (path.starts_with("/join/") && method != Method::GET);

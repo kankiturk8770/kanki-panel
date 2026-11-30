@@ -14,7 +14,7 @@
 // Reports (traffic, the bot) · Settings (settings, security, backup and move)
 var SECS=[
  ['home','Home','dash',[['dash','','Dashboard'],['logs','','Logs']],'Overview'],
- ['users','Users','users',[['users','','Users']],'Users'],
+ ['users','Users','users',[['users','','Users'],['trials','','Trials']],'Users'],
  ['infra','Infrastructure','nodes',[['nodes','','Servers'],['vpn','','Cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['kmix','','KANKI MIX'],['xray','status','Xray'],['dns','','DNS'],['tunnels','','Tunnels'],['ports','','Ports & firewall']],'Infrastructure'],
  ['reports','Reports','traffic',[['traffic','','Traffic'],['bot','','Bot'],['audit','','Audit']],'Reports'],
  ['settings','Settings','settings',[['settings','','Settings'],['security','','Security'],['backup','','Backup & move']],'System']];

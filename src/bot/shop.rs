@@ -256,7 +256,7 @@ fn floors(db: &Db) -> Vec<Floor> {
 /// The shop's price list (setting `pricing`; a broken one falls back to the defaults) with the listed plans
 /// as its floor; kept for a minute while nothing in the database changes
 pub fn pricing(db: &Db) -> Pricing {
-    db.memo("shop_pricing", std::time::Duration::from_secs(60), || {
+    db.memo("shop_pricing", crate::db::MEMO_TTL, || {
         let mut p = serde_json::from_str::<Value>(&db.get("pricing")).ok().and_then(|v| parse(&v).ok()).unwrap_or_default();
         p.floors = floors(db);
         p
@@ -304,12 +304,13 @@ pub fn service_name(s: &str) -> &'static str {
 }
 
 /// The plan row of one custom purchase (an identical earlier one is reused); Err says what is not allowed
-pub fn custom_plan(db: &Db, svc: &str, gb: i64, days: i64, users: i64) -> Result<i64, String> {
+pub fn custom_plan(db: &Db, _requested: &str, gb: i64, days: i64, users: i64) -> Result<i64, String> {
     let p = pricing(db);
     if !custom_on(db) {
         return Err("custom purchase is off".into());
     }
-    let svc = crate::api::plan_service(svc);
+    // 3.77: every plan is the whole service; an old mini app or button that names another one still gets `vip`
+    let svc = "vip".to_string();
     if gb < p.min_gb || gb > p.max_gb || days < p.min_days || days > p.max_days || (days - p.min_days) % p.step_days != 0 || users < 1 || users > p.max_users {
         return Err("that volume, duration or number of users is not offered".into());
     }
@@ -371,17 +372,10 @@ pub fn upgrade_target(category: &str) -> Option<i64> {
 pub const BADGE_OFFER: &str = "🔥 پرفروش";
 pub const BADGE_BEST: &str = "⭐ ویژه";
 
-/// The curated catalog (3.73): four engineered plans a service, twelve in all, at fixed prices:
+/// The curated catalog (3.77): four all-in-one plans at fixed prices, every one the whole service (`vip`: the Kanki
+/// app's activation code, the one subscription link and the Amnezia / WireGuard files on one volume):
 /// (service, gb, users, toman, badge). Every plan is 30 days.
-pub const CURATED: [(&str, f64, i64, i64, &str); 12] = [
-    ("v2ray", 20.0, 1, 75_000, ""),
-    ("v2ray", 50.0, 1, 125_000, BADGE_OFFER),
-    ("v2ray", 50.0, 2, 155_000, ""),
-    ("v2ray", 100.0, 2, 225_000, BADGE_BEST),
-    ("game", 20.0, 1, 99_000, ""),
-    ("game", 50.0, 1, 160_000, BADGE_OFFER),
-    ("game", 50.0, 2, 195_000, ""),
-    ("game", 100.0, 2, 275_000, BADGE_BEST),
+pub const CURATED: [(&str, f64, i64, i64, &str); 4] = [
     ("vip", 20.0, 1, 125_000, ""),
     ("vip", 50.0, 1, 185_000, BADGE_OFFER),
     ("vip", 50.0, 2, 230_000, ""),
@@ -427,18 +421,22 @@ pub fn load_standard(db: &Db) -> usize {
     }
 }
 
-/// The curated catalog replaces the old plans once (meta flag `plans_curated_v1`, set only when the load
+/// The curated catalog replaces the old plans once (meta flag `CURATED_FLAG`, set only when the load
 /// succeeded); after that the admin's own changes are never overwritten. True when it ran now.
 pub fn curated_once(db: &Db) -> bool {
-    if db.get("plans_curated_v1") == "1" {
+    // 3.77: the one all-in-one catalog replaces the three-service one once more (`plans_curated_v2`)
+    if db.get(CURATED_FLAG) == "1" {
         return false;
     }
     if load_standard(db) == CURATED.len() {
-        db.set("plans_curated_v1", "1");
+        db.set(CURATED_FLAG, "1");
         return true;
     }
     false
 }
+
+/// The meta flag of the catalog load that ran
+pub const CURATED_FLAG: &str = "plans_curated_v2";
 
 /// For the mini app: the price list and the custom purchase switch, so the page shows the price while the
 /// buyer chooses
@@ -527,10 +525,10 @@ mod tests {
         }
         // the exact size of a listed plan costs 15 % more, rounded up: 50 GB · 30 days · 1 user of VIP (185,000)
         assert_eq!(p.price("vip", 50.0, 30, 1, true), 215000);
-        assert_eq!(p.price("v2ray", 20.0, 30, 1, true), 90000);
-        assert_eq!(p.price("game", 100.0, 30, 2, true), 335000);
-        // a listed plan of another service is never a floor
-        assert!(p.price("v2ray", 100.0, 30, 2, true) < p.price("game", 100.0, 30, 2, true));
+        assert_eq!(p.price("vip", 20.0, 30, 1, true), 145000);
+        assert_eq!(p.price("vip", 100.0, 30, 2, true), 385000);
+        // a listed plan of another service is never a floor (3.77: every listed plan is the whole service)
+        assert!(p.price("v2ray", 100.0, 30, 2, true) < p.price("vip", 100.0, 30, 2, true));
         // a floor without a matching size (more users than any listed plan) still applies to the bigger plan
         assert!(p.price("vip", 100.0, 60, 3, true) as f64 >= 320000.0 * 1.15);
     }
@@ -560,7 +558,7 @@ mod tests {
         let d = db();
         assert!(curated_once(&d));
         let before = pricing(&d);
-        assert_eq!(before.floors.len(), 12);
+        assert_eq!(before.floors.len(), 4);
         // the admin raises a listed plan: the floor (and the custom price) follows on the very next read
         d.exec("UPDATE plans SET toman=400000 WHERE active=1 AND service='vip' AND gb=50 AND conns=1", &[]).unwrap();
         assert_eq!(pricing(&d).price("vip", 50.0, 30, 1, true), 460000);
@@ -595,12 +593,13 @@ mod tests {
     #[test]
     fn a_custom_plan_is_priced_hidden_and_made_once() {
         let d = db();
-        let a = custom_plan(&d, "game", 25, 30, 1).unwrap();
+        let a = custom_plan(&d, "vip", 25, 30, 1).unwrap();
+        assert_eq!(custom_plan(&d, "vip", 25, 30, 1).unwrap(), a);
+        // 3.77: every plan is the whole service; an old button that names another service gets the same plan
         assert_eq!(custom_plan(&d, "game", 25, 30, 1).unwrap(), a);
-        // the same size of another service is another plan
-        assert_ne!(custom_plan(&d, "vip", 25, 30, 1).unwrap(), a);
+        assert_eq!(custom_plan(&d, "v2ray", 25, 30, 1).unwrap(), a);
         let (toman, active, svc): (i64, i64, String) = d.with(|c| c.query_row("SELECT toman,active,service FROM plans WHERE id=?1", [a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap());
-        assert_eq!((toman, active, svc.as_str()), (pricing(&d).price("game", 25.0, 30, 1, true), 2, "game"));
+        assert_eq!((toman, active, svc.as_str()), (pricing(&d).price("vip", 25.0, 30, 1, true), 2, "vip"));
         // outside what is offered
         assert!(custom_plan(&d, "vip", 5, 30, 1).is_err());
         assert!(custom_plan(&d, "vip", 25, 40, 1).is_err());
@@ -625,12 +624,10 @@ mod tests {
             let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().filter_map(|x| x.ok()).collect();
             v
         });
-        assert_eq!(on.len(), 12);
-        for svc in SERVICES {
-            assert_eq!(on.iter().filter(|x| x.0 == *svc).count(), 4, "{}", svc);
-        }
-        assert!(on.contains(&("v2ray".into(), 20.0, 1, 75000, String::new())));
-        assert!(on.contains(&("game".into(), 50.0, 1, 160000, BADGE_OFFER.into())));
+        assert_eq!(on.len(), 4);
+        assert!(on.iter().all(|x| x.0 == "vip"), "{:?}", on);
+        assert!(on.contains(&("vip".into(), 20.0, 1, 125000, String::new())));
+        assert!(on.contains(&("vip".into(), 50.0, 1, 185000, BADGE_OFFER.into())));
         assert!(on.contains(&("vip".into(), 100.0, 2, 320000, BADGE_BEST.into())));
         // the plan an order points at is retired, not deleted; the others are gone; the custom purchase stays
         let left = |n: &str| d.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| r.get::<_, i64>(0)).unwrap());
@@ -642,9 +639,9 @@ mod tests {
         let name: String = d.with(|c| c.query_row("SELECT COALESCE(p.name,'') FROM orders o LEFT JOIN plans p ON p.id=o.plan_id", [], |r| r.get(0)).unwrap());
         assert_eq!(name, "sold");
         // the admin's change after the migration is never overwritten
-        d.exec("UPDATE plans SET toman=77000 WHERE active=1 AND service='v2ray' AND gb=20", &[]).unwrap();
+        d.exec("UPDATE plans SET toman=77000 WHERE active=1 AND service='vip' AND gb=20", &[]).unwrap();
         assert!(!curated_once(&d));
-        let t: i64 = d.with(|c| c.query_row("SELECT toman FROM plans WHERE active=1 AND service='v2ray' AND gb=20", [], |r| r.get(0)).unwrap());
+        let t: i64 = d.with(|c| c.query_row("SELECT toman FROM plans WHERE active=1 AND service='vip' AND gb=20", [], |r| r.get(0)).unwrap());
         assert_eq!(t, 77000);
     }
 
@@ -657,7 +654,7 @@ mod tests {
         assert!(!curated_once(&d));
         let (n, old): (i64, i64) = d.with(|c| c.query_row("SELECT COUNT(*), SUM(name='old' AND active=1) FROM plans", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
         assert_eq!((n, old), (1, 1));
-        assert_ne!(d.get("plans_curated_v1"), "1");
+        assert_ne!(d.get(CURATED_FLAG), "1");
         d.with(|c| c.execute_batch("DROP TRIGGER no_new;")).unwrap();
         assert!(curated_once(&d));
     }

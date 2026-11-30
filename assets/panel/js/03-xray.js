@@ -3,7 +3,7 @@
 // inbounds, routing, settings. Every user with Xray ticked is a client of every inbound (or of the
 // inbounds that list them).
 var XR={d:null,q:'',srv:'',tab:'status'};
-var XTABS=[['status','Status'],['servers','Servers'],['tunnel','Tunnel'],['inbounds','Inbounds'],['users','Xray users'],['outbounds','Outbounds'],['routing','Routing'],['settings','Settings']];
+var XTABS=[['status','Status'],['servers','Servers'],['tunnel','Tunnel'],['inbounds','Inbounds'],['outbounds','Outbounds'],['routing','Routing'],['settings','Settings']];
 var REALITY_TARGETS=['www.microsoft.com:443','www.apple.com:443','dl.google.com:443','www.speedtest.net:443','www.cloudflare.com:443','www.yahoo.com:443','www.amazon.com:443','addons.mozilla.org:443','www.samsung.com:443','www.nvidia.com:443',
  'www.cisco.com:443','www.mozilla.org:443','www.intel.com:443','www.ebay.com:443','www.bing.com:443','www.asus.com:443','www.digikala.com:443','www.aparat.com:443','divar.ir:443','snapp.ir:443','www.filimo.com:443','www.namava.ir:443'];
 function p_xray(){KAcc.open.xr='';KAcc.open.xrt='';XR.tab=xrTabOf(S.sub);
@@ -23,7 +23,7 @@ function xrLoad(quiet){return api('GET','/api/xray').then(function(d){XR.d=d;if(
   xrDraw(d);return d}).catch(fail)}
 function xrName(id){var a=(XR.d&&XR.d.agents)||[];for(var i=0;i<a.length;i++)if(a[i].id==id)return a[i].name;return id}
 function xrDraw(d){var el=$('#xr');if(!el)return;xrTabs(d);
- ({status:xrStatus,servers:xrSrvTab,tunnel:xrTunTab,inbounds:xrIbTab,users:xrUsersTab,outbounds:xrOutTab,routing:xrRouting,settings:xrSettings}[XR.tab]||xrStatus)(d,el)}
+ ({status:xrStatus,servers:xrSrvTab,tunnel:xrTunTab,inbounds:xrIbTab,outbounds:xrOutTab,routing:xrRouting,settings:xrSettings}[XR.tab]||xrStatus)(d,el)}
 function xrTot(d){return d.inbounds.reduce(function(a,b){return a+(+b.traffic||0)},0)}
 function xrStats(d){var act=d.inbounds.filter(function(x){return x.enabled&&!x.state}).length,run=d.servers.filter(function(x){return x.status&&x.status.active}).length;
  return kuStats([[t('Running servers'),N(run)+' / '+N(d.servers.length),run<d.servers.length?'y':''],[t('Working inbounds'),N(act)+' / '+N(d.inbounds.length)],
@@ -381,23 +381,8 @@ function xrFreePort(sid,random){var used=(XR.d&&XR.d.inbounds||[]).filter(functi
  if(!random&&used.indexOf(443)<0)return 443;for(var i=0;i<200;i++){var p=10000+Math.floor(Math.random()*50000);if(used.indexOf(p)<0&&bad.indexOf(p)<0)return p}return 20000}
 
 
-// ---------------------------------------------------------------- (3.64) Xray users and their full client configs
-// every user with Xray ticked: state, volume, days, and per inbound its link and the complete client config
-// that Xray-core / v2rayNG import (built by the panel from the same link, CDN address included)
-function xrUsersTab(d,el){el.innerHTML='<div class="card"><div class="nh"><div><h3>'+t('Xray users')+'</h3><small class="muted">'+t('Users with Xray ticked; open one for its links and full client configs')+'</small></div>'+
-  '<div class="row"><button class="b2 sm" onclick="goUsers(\'xray\')">'+ic('users',14)+' '+t('Open in Users')+'</button></div></div>'+
-  '<div class="srch u-mb2"><label class="vh" for="xu_q">'+t('Search')+'</label><input id="xu_q" type="search" autocomplete="off" placeholder="'+t('Search by name or note…')+'"></div><div id="xu_l">'+skel()+'</div></div>';
- var draw=function(list){var box=$('#xu_l');if(!box)return;var q=($('#xu_q').value||'').trim().toLowerCase();
-  var l=list.filter(function(u){return hasP(u,'xray')&&(!q||(u.username+' '+(u.notes||'')).toLowerCase().indexOf(q)>=0)});
-  if(!l.length){box.innerHTML='<p class="muted ku-empty">'+t(list.some(function(u){return hasP(u,'xray')})?'Nothing matches':'No users with Xray yet: tick Xray in a user\'s form')+'</p>';return}
-  box.innerHTML=l.map(function(u){var st=ustate(u),p=usage(u);
-   return '<div class="vrow xu"><span class="dot '+(u.online_connections>0?'g':st=='active'?'':st=='finished'?'y':'r')+'"></span><div class="nm"><b class="ltr"><bdi>'+esc(u.username)+'</bdi></b>'+
-    '<small>'+exactB(u.used_bytes)+' / '+(u.traffic_limit_gb>0?N(gbtxt(u.traffic_limit_gb)):'∞')+' · '+leftTxt(u.expires_ts)+' · '+esc(t(TIER_NAMES[tierKey(u.tier)]||'VIP'))+'</small>'+
-    '<div class="trk"><div class="fil '+(p>85?'hot':'')+'" style="width:'+(p<0?100:Math.max(2,p))+'%"></div></div></div>'+
-    '<button class="b2 sm" data-xc="'+u.id+'">'+ic('xray',14)+' '+t('Configs')+'</button><button class="ib" data-xe="'+u.id+'" title="'+t('Edit')+'" aria-label="'+t('Edit')+'">'+ic('edit',15)+'</button></div>'}).join('')};
- var got=function(list){S.users=list;draw(list);$('#xu_q').oninput=function(){draw(S.users||[])};
-  $('#xu_l').onclick=function(e){var c=e.target.closest('[data-xc]'),ed=e.target.closest('[data-xe]');if(c)xrUserCfgs(+c.dataset.xc);if(ed)userEditModal(+ed.dataset.xe)}};
- if(S.users)got(S.users);api('GET','/api/users').then(function(l){if(S.page=='xray'&&XR.tab=='users')got(l)}).catch(fail)}
+// ---------------------------------------------------------------- (3.64) a user's full Xray client configs
+// (3.77) opened from the user's configs in «Users»: every core's users are one list
 // the inbounds a user gets (on, and not limited to other users), each with its link and full config
 function xrUserCfgs(uid){var d=XR.d,u=findU(uid);if(!d||!u)return;
  var ibs=d.inbounds.filter(function(ib){return ib.enabled&&(!ib.only||!ib.only.length||ib.only.indexOf(uid)>=0)});

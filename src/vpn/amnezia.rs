@@ -322,9 +322,11 @@ mod tests {
         let cfgs = crate::api::amnezia_configs(&app, &u).await;
         assert_eq!(cfgs.len(), 1, "{:?}", cfgs);
         let local = app.db.node("local").unwrap();
-        let (_, conf) = crate::api::bot_config(&app, &u, &local, "amneziawg", false).await.unwrap();
+        let (file, conf) = crate::api::bot_config(&app, &u, &local, "amneziawg", false).await.unwrap();
         assert_eq!(cfgs[0].1, conf);
-        assert_eq!(cfgs[0].0, "🇹🇷 AmneziaWG · GERMANY");
+        // 3.77: a short, visual name in the app and a readable file name without an address
+        assert_eq!(cfgs[0].0, "🇹🇷 AWG");
+        assert_eq!(file, "Turkey.conf");
         let (v, list) = servers_of(&backup(&cfgs, "Windows").unwrap());
         assert_eq!(v["AppPlatform"], "Windows");
         assert_eq!(list[0]["defaultContainer"], "amnezia-awg");

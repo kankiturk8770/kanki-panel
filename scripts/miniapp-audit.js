@@ -14,9 +14,8 @@ const HTML = fs.readFileSync(path.join(ROOT, 'assets/bot/miniapp.html'), 'utf8')
 const FONT = fs.readFileSync(path.join(ROOT, 'assets/fonts/vazirmatn.woff'));
 const NOW = Math.floor(Date.now() / 1000);
 
+// 3.77: the one all-in-one catalog (shop.rs CURATED): four plans, every one the whole service
 const CURATED = [
-  ['v2ray', 20, 1, 75000, ''], ['v2ray', 50, 1, 125000, '🔥 پرفروش'], ['v2ray', 50, 2, 155000, ''], ['v2ray', 100, 2, 225000, '⭐ ویژه'],
-  ['game', 20, 1, 99000, ''], ['game', 50, 1, 160000, '🔥 پرفروش'], ['game', 50, 2, 195000, ''], ['game', 100, 2, 275000, '⭐ ویژه'],
   ['vip', 20, 1, 125000, ''], ['vip', 50, 1, 185000, '🔥 پرفروش'], ['vip', 50, 2, 230000, ''], ['vip', 100, 2, 320000, '⭐ ویژه'],
 ];
 const PRICING = {
@@ -53,7 +52,7 @@ const ME = {
 };
 // the prices shop.rs pins in its tests (`shop::tests`): formula only, then with the curated floor
 const PINNED_BARE = [['v2ray', 10, 15, 1, 40000], ['vip', 120, 90, 3, 470000], ['game', 75, 45, 2, 195000], ['v2ray', 255, 105, 4, 610000], ['game', 300, 180, 4, 905000]];
-const PINNED_FLOOR = [['vip', 50, 30, 1, 215000], ['v2ray', 20, 30, 1, 90000], ['game', 100, 30, 2, 335000]];
+const PINNED_FLOOR = [['vip', 50, 30, 1, 215000], ['vip', 20, 30, 1, 145000], ['vip', 100, 30, 2, 385000]];
 
 const TG_STUB = `(() => {
   const ev = {};
@@ -215,16 +214,11 @@ async function tab(p, t) {
     await tab(p, 'shop');
     await geometry(p, w + ' shop');
     if ((await p.$$('.k-plan')).length !== 4) fail(w, 'shop: not 4 plan cards');
-    for (const [svc, want] of [['v2ray', 'v2rayNG – V2Box – v2rayN'], ['game', 'AmneziaVPN – WireGuard – AmneziaWG'], ['vip', 'Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard']]) {
-      await p.click(`[data-svc="${svc}"]`);
-      await p.waitForTimeout(250);
+    // 3.77: one all-in-one service: no service switch, the whole service's clients
+    if ((await p.$$('[data-svc]')).length) fail(w, 'shop: a service switch is shown for one service');
+    {
       const cl = await p.$eval('.k-cl span', e => e.textContent).catch(() => '');
-      if (cl !== want) fail(w, `shop ${svc}: clients «${cl}»`);
-    }
-    for (const svc of ['v2ray', 'game']) {
-      await p.click(`[data-svc="${svc}"]`);
-      await p.waitForTimeout(350);
-      await geometry(p, `${w} shop ${svc}`);
+      if (cl !== 'Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard') fail(w, `shop vip: clients «${cl}»`);
     }
     // 30 روزه ⇄ پلن دلخواه: the next painted frame already holds the new view, fully opaque (never a blank page)
     for (const k of ['*custom*', '1', '*custom*', '1']) {

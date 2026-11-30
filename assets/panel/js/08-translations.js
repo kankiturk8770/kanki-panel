@@ -2,6 +2,15 @@
 "use strict";
 // Persian text of the whole panel
 var FA={
+"Trials":"کاربران تست",
+"Expired users":"منقضی شده",
+"trials":"تست",
+"devices claimed":"دستگاه ثبت‌شده",
+"Free trials from the bot and the app. They are not counted with the users; one trial per device and per Telegram account, removed automatically when they end.":"تست‌های رایگان ربات و اپ. جزو کاربران و آمار آن‌ها حساب نمی‌شوند؛ هر دستگاه و هر حساب تلگرام فقط یک تست، و پس از پایان خودکار حذف می‌شوند.",
+"Ended":"تمام شده",
+"Time left":"زمان باقی‌مانده",
+"No trials right now":"الان تستی فعال نیست",
+"App":"اپ",
 "nothing came back through the tunnel":"چیزی از داخل تانل برنگشت",
 "Direct NAT gets exactly this.":"تانل مستقیم NAT دقیقاً همین را می‌گیرد.",
 "Game score":"امتیاز بازی",

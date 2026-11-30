@@ -1085,7 +1085,8 @@ function cfloor(P,svc,g,d,u){var best=0;(P.floors||[]).forEach(function(f){var f
 function cprice(P,svc,g,d,u,custom){var p=craw(P,svc,g,d,u),rd=P.round>0?+P.round:1000;if(!custom)return Math.max(rd,Math.round(p/rd)*rd);
  p*=1+P.margin/100;p=Math.max(p,cfloor(P,svc,g,d,u)*(1+(P.floor_pct==null?15:+P.floor_pct)/100));return Math.max(1,Math.ceil(p/rd-1e-9))*rd}
 window.kankiPrice=function(svc,g,d,u,P){P=P||(A.shop&&A.shop.custom);return P?cprice(P,svc,g,d,u,true):0};
-function tiersOn(){var sh=A.shop,c=sh.custom;return TORDER.filter(function(k){return c.on||sh.plans.some(function(p){return (p.service||'vip')==k})})}
+// 3.77: every listed and custom plan is the whole service (vip); a switch only while older plans of another service are on sale
+function tiersOn(){var sh=A.shop,c=sh.custom;return TORDER.filter(function(k){return (c.on&&k=='vip')||sh.plans.some(function(p){return (p.service||'vip')==k})})}
 function kindOf(p){return p.days>0&&p.days<=31?'1':'n'}
 function kindsOf(svc){var sh=A.shop,ks=[];['1','n'].forEach(function(k){if(sh.plans.some(function(p){return (p.service||'vip')==svc&&kindOf(p)==k}))ks.push(k)});
  if(sh.custom.on)ks.push('*custom*');return ks}
@@ -1100,7 +1101,7 @@ function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){retu
  if(A.offer>0&&!mine)h+='<div class="k-card k-offer glow2"><span class="ob">'+L(fd(A.offer)+'%')+'</span><div><b>تخفیف خرید اول شما</b><small>هنگام پرداخت در چت، به‌صورت خودکار اعمال می‌شود.</small></div></div>';
  if(A.trial&&!mine)h+='<div class="k-card" style="--ac:#a78bfa;display:flex;align-items:center;gap:12px"><span class="k-ic">'+I('gift')+'</span><div style="flex:1;min-width:0"><b style="display:block;font-size:14px">تست رایگان</b><small style="color:var(--hint);font-size:12px">پیش از خرید، سرویس را امتحان کنید؛ یک بار برای هر حساب.</small></div><button class="k-btn sm pri" id="tri">'+I('sparkles')+'<span>دریافت</span></button></div>';
  if(mine)h+='<div class="k-card" style="display:flex;align-items:center;gap:10px"><span class="k-ic">'+I('refresh')+'</span><div style="flex:1;min-width:0;font-size:12.5px;color:#cbd5e1">تمدید سرویس '+L('<b>'+esc(mine.name)+'</b>')+': حجم و زمان به همین سرویس اضافه می‌شود.</div><button class="k-btn sm" id="nr"><span>سرویس جدید</span></button></div>';
- h+=seg('tier',ts.map(function(k){var x=TIER[k];return [k,x.seg,x.ic,x.c]}),A.svc,'data-svc','tall');
+ if(ts.length>1)h+=seg('tier',ts.map(function(k){var x=TIER[k];return [k,x.seg,x.ic,x.c]}),A.svc,'data-svc','tall');
  h+='<div class="k-card k-tier" style="--ac:'+T.c+'"><div class="k-desc"><span class="k-ic">'+I(T.ic)+'</span><div><b>سرویس '+L(T.short)+'</b><p>'+T.d+'</p></div></div>'+(T.cl?'<div class="k-cl"><b>کلاینت‌ها:</b><span dir="ltr">'+T.cl.join(' – ')+'</span></div>':'')+'</div>';
  if(ks.length>1)h+=seg('kind',ks.map(function(k){return [k,KN(k),KI(k),T.c]}),A.cat,'data-cat');
  if(A.cat=='*custom*'){var b=builder(mine);h+=b[0];A.bar=b[1]}

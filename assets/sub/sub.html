@@ -3,445 +3,175 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="robots" content="noindex">
-<meta name="theme-color" content="#0b0906">
-<title>{{TITLE}}</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23FFE9A6%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23B8862B%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20x%3D%222.5%22%20y%3D%222.5%22%20width%3D%2259%22%20height%3D%2259%22%20rx%3D%2217%22%20fill%3D%22%230f0b06%22%20stroke%3D%22url%28%23g%29%22%20stroke-width%3D%222.2%22%2F%3E%3Cpath%20d%3D%22M23%2017v30M42%2017.5L25.5%2032.5%2042.5%2047%22%20fill%3D%22none%22%20stroke%3D%22url%28%23g%29%22%20stroke-width%3D%226.5%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Ccircle%20cx%3D%2243%22%20cy%3D%2216.5%22%20r%3D%224.4%22%20fill%3D%22%23FFE9A6%22%2F%3E%3Ccircle%20cx%3D%2243.5%22%20cy%3D%2247.5%22%20r%3D%224.4%22%20fill%3D%22%23FFE9A6%22%2F%3E%3C%2Fsvg%3E">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#04130f">
+<title>{{TITLE}} · KANKI VPN</title>
 <style>
-@font-face{font-family:Vazirmatn;src:url(/assets/vazirmatn.woff) format("woff");font-weight:100 900;font-style:normal;font-display:swap}
-
-:root{--g:#F5C451;--gl:#FFE9A6;--gd:#B8862B;--ok:#3ddc97;--warn:#ffb547;--bad:#ff6b6b;--t:#F7F1E3;--s:#A89C82;--ln:rgba(245,196,81,.22);--c1:rgba(28,23,14,.94);--c2:rgba(12,10,6,.96);--bg1:#0c0a06;--bg2:#17110a;--in:rgba(0,0,0,.28)}
-body.light{--g:#c9952f;--gl:#e9c46e;--gd:#94681a;--t:#2b2216;--s:#75664b;--ln:rgba(140,100,30,.25);--c1:#f7f1e5;--c2:#efe6d3;--bg1:#e9e0cd;--bg2:#ddd1b8;--in:rgba(255,255,255,.45);--ok:#12915b;--warn:#b86e00;--bad:#d23c3c}
+@font-face{font-family:Vazirmatn;src:url(/assets/vazirmatn.woff) format("woff");font-display:swap}
+:root{--bg:#04130f;--bg2:#062019;--card:rgba(9,34,27,.92);--line:rgba(110,231,183,.14);--tx:#ecfdf5;--mu:#94b8ab;--em:#10b981;--em2:#34d399;--gold:#fbbf24;--red:#f87171;--r:16px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-[hidden]{display:none!important}
-html:not(.ready) .sub-shell{visibility:hidden;animation:kshow 0s 3s forwards}
-@keyframes kshow{to{visibility:visible}}
-.kload{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none}
-html.ready .kload{display:none}
-.kload i{width:34px;height:34px;border-radius:50%;border:3px solid rgba(245,196,81,.2);border-top-color:#F5C451;animation:kspin .8s linear infinite}
-@keyframes kspin{to{transform:rotate(1turn)}}
-.tier{display:inline-block;margin-top:4px;padding:2px 10px;border-radius:999px;font-size:11px;font-weight:800;background:color-mix(in srgb,var(--g) 18%,transparent);color:var(--g)}
-.tier.t-vip{background:linear-gradient(135deg,var(--gl),var(--gd));color:#1a1206}
-html,body{margin:0}
-body{min-height:100vh;background:linear-gradient(var(--bg1),var(--bg2) 50%,var(--bg1));background-attachment:fixed;color:var(--t);font-family:Vazirmatn,"Segoe UI",Tahoma,sans-serif;font-size:14px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-body:before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(circle at 50% -10%,rgba(245,196,81,.18),transparent 55%)}
-button,input{font:inherit;color:inherit}
-:focus-visible{outline:2px solid var(--gl);outline-offset:2px}
-.sub-shell{max-width:760px;margin:auto;padding:14px 14px calc(34px + env(safe-area-inset-bottom));position:relative}
-.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+html,body{margin:0;background:var(--bg);color:var(--tx)}
+body{font:14px/1.6 Vazirmatn,system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh;background:radial-gradient(120% 60% at 50% -10%,#0b3b2d 0,var(--bg) 60%) fixed;padding:0 16px 40px;overflow-x:hidden}
+.wrap{max-width:560px;margin:0 auto}
+bdi,.ltr{direction:ltr;unicode-bidi:isolate}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:18px 2px 14px}
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
-.logo{flex:none;width:42px;height:42px;border-radius:14px;background:linear-gradient(145deg,var(--gl),var(--g),var(--gd));color:#1a1206;font-weight:900;font-size:20px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 18px rgba(245,196,81,.35)}
-.logo.has-img{background:none;box-shadow:none;padding:0;overflow:hidden}
-.logo img{width:100%;height:100%;object-fit:contain;display:block}
-.brand b{display:block;color:var(--g);letter-spacing:1px;font-size:16px;direction:ltr;text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.brand small{color:var(--s);font-size:11px}
-.tools{display:flex;gap:6px}
-.chip{border:1px solid var(--ln);background:transparent;border-radius:12px;padding:7px 12px;cursor:pointer;min-width:40px}
-.chip:hover{border-color:var(--g)}
-.card{background:linear-gradient(165deg,var(--c1),var(--c2));border:1px solid var(--ln);border-radius:22px;padding:14px;margin-bottom:12px;box-shadow:inset 0 1px 0 rgba(255,233,166,.05),0 10px 30px rgba(0,0,0,.25)}
-.hero{display:flex;align-items:center;gap:12px}
-.av{flex:none;width:54px;height:54px;border-radius:17px;background:linear-gradient(145deg,var(--gl),var(--gd));color:#1a1206;font-weight:900;font-size:24px;display:flex;align-items:center;justify-content:center}
-.hi{flex:1;min-width:0}
-.hi h1{margin:0;font-size:20px;direction:ltr;text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hi p{margin:3px 0 0;color:var(--s);font-size:12px}
-.pill{flex:none;display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 11px;font-size:12px;border:1px solid var(--ok);color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,transparent)}
-.pill:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
-.pill.warn{border-color:var(--warn);color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
-.pill.bad{border-color:var(--bad);color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent)}
-/* stat tiles */
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
-@media(max-width:620px){.stats{grid-template-columns:repeat(2,1fr)}}
-.stat{background:linear-gradient(rgba(245,196,81,.08),transparent);border:1px solid var(--ln);border-radius:16px;padding:10px 8px;text-align:center;min-width:0}
-.stat small{color:var(--s);display:block;font-size:11px;margin-bottom:4px}
-.stat b{font-size:14px;display:block;direction:ltr;unicode-bidi:isolate;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* link card */
-.linkc>b{display:block;margin-bottom:8px}
-.lrow{display:flex;gap:8px;margin-top:8px}
-.lrow input{flex:1;min-width:0;direction:ltr;text-align:left;background:var(--in);border:1px solid var(--ln);border-radius:12px;padding:9px 10px;font-size:12px;color:var(--s)}
-.hint{display:block;color:var(--s);font-size:11px;margin-top:8px}
-.btn,.b2{display:flex;align-items:center;justify-content:center;text-align:center;border-radius:12px;padding:9px 12px;font-size:13px;cursor:pointer;text-decoration:none;white-space:nowrap}
-.btn{background:linear-gradient(var(--gl),var(--g),var(--gd));color:#1a1206;font-weight:800;border:0;box-shadow:inset 0 0 0 1px rgba(255,233,166,.45),0 0 12px rgba(245,196,81,.5),0 0 28px rgba(245,196,81,.2)}
-.btn:hover{box-shadow:inset 0 0 0 1px rgba(255,233,166,.7),0 0 18px rgba(245,196,81,.7),0 0 40px rgba(245,196,81,.3)}
-.b2:hover,.chip:hover{box-shadow:0 0 10px rgba(245,196,81,.35)}
-body.light .btn{box-shadow:0 3px 12px rgba(201,149,47,.4)}
-.logo.svgl{background:none;box-shadow:none;filter:drop-shadow(0 0 8px rgba(245,196,81,.45))}.logo .klogo{width:100%;height:100%;display:block}
-.b2{background:transparent;border:1px solid var(--ln);color:var(--t)}
-.b2:hover{border-color:var(--g);color:var(--g)}
-/* configs */
-.sec{display:flex;justify-content:center;margin:20px 0 12px}
-.sec span{border:1px solid var(--ln);border-radius:12px;padding:6px 16px;background:var(--c1);font-weight:700}
-.nodes{display:grid;grid-template-columns:1fr;gap:12px}
-@media(min-width:700px){.nodes{grid-template-columns:1fr 1fr}}
-.node{background:linear-gradient(165deg,var(--c1),var(--c2));border:1px solid var(--ln);border-radius:22px;padding:12px;box-shadow:inset 0 1px 0 rgba(255,233,166,.05)}
-.node h3{margin:0 0 6px;color:var(--g);font-size:15px;display:flex;flex-direction:column;border-bottom:1px solid var(--ln);padding-bottom:8px}
-.node h3 small{color:var(--s);font-size:11px;font-weight:400}
-.row{border:1px solid var(--ln);border-radius:16px;padding:10px;margin-top:8px;background:var(--in)}
-.ph{display:flex;align-items:center;gap:9px;margin-bottom:9px}
-.ph b{display:block}.ph small{display:block;color:var(--s);font-size:10px}
-.pl{width:30px;height:30px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-style:normal;font-weight:900;color:#fff}
-.pl-wireguard{background:#1fa36b}.pl-amneziawg{background:#7c5cf0}.pl-hysteria2{background:#d1497a}.pl-kankimix{background:#ff7a1a}.pl-xray{background:#e0a020}.pl-dns{background:#2a9df4}
-.acts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.acts .btn,.acts .b2{padding:8px 6px;font-size:12px;white-space:normal}
-.apponly{grid-column:1/-1;margin:0;padding:10px 12px;border-radius:12px;font-size:12.5px;text-align:center;color:var(--pc,var(--t));background:color-mix(in srgb,var(--pc,var(--g)) 10%,transparent);border:1px dashed color-mix(in srgb,var(--pc,var(--g)) 50%,transparent)}
-.uri{grid-column:1/-1;direction:ltr;display:block;word-break:break-all;background:rgba(0,0,0,.25);padding:8px;border-radius:10px;font-size:10px;max-height:64px;overflow:auto}
-body.light .uri{background:rgba(0,0,0,.06)}
-.empty{text-align:center;color:var(--s);padding:22px}
-/* configs by protocol: a row per country, tunnel and direct side by side */
-.pc{background:linear-gradient(165deg,var(--c1),var(--c2));border:1px solid color-mix(in srgb,var(--pc) 45%,transparent);border-radius:22px;padding:12px;margin-bottom:12px;box-shadow:inset 0 1px 0 rgba(255,233,166,.05)}
-.pc[data-p=wireguard]{--pc:#1fa36b}.pc[data-p=amneziawg]{--pc:#7c5cf0}.pc[data-p=hysteria2]{--pc:#d1497a}.pc[data-p=xray]{--pc:#e0a020}.pc[data-p=kankimix]{--pc:#ff7a1a}.pc[data-p=dns]{--pc:#2a9df4}
-.pch{display:flex;align-items:center;gap:10px;margin-bottom:6px}
-.pch b{display:block;color:var(--pc);font-size:15px}.pch small{display:block;color:var(--s);font-size:11px;margin-top:1px}
-.pch .pl{background:var(--pc)}
-.cols{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0 2px;text-align:center;font-size:11.5px;font-weight:800;color:var(--pc)}
-.crow{border:1px solid color-mix(in srgb,var(--pc) 28%,transparent);border-radius:14px;padding:7px 8px;margin-top:6px;background:var(--in)}
-.cn{display:flex;align-items:center;gap:7px;margin-bottom:5px;font-size:13px;font-weight:800}
-.cn .fl{font-size:17px;line-height:1}.cn small{color:var(--s);font-weight:400;font-size:11px;direction:ltr;unicode-bidi:isolate}
-.cells{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.cells.one{grid-template-columns:1fr}
-.cell{display:flex;gap:5px}
-.cell .btn,.cell .b2{flex:1;padding:7px 4px;font-size:11.5px;border-radius:10px;white-space:nowrap}
-.cell .btn{background:var(--pc);color:#fff;box-shadow:0 0 10px color-mix(in srgb,var(--pc) 40%,transparent)}
-.cell .b2{color:var(--pc);border-color:color-mix(in srgb,var(--pc) 50%,transparent);background:color-mix(in srgb,var(--pc) 10%,transparent)}
-.cell.none{align-items:center;justify-content:center;color:var(--s);font-size:12px;border:1px dashed var(--ln);border-radius:10px;min-height:32px}
-.inline{display:flex;align-items:center;gap:8px}.inline .cn{flex:1;margin:0}.inline .cell{flex:none;width:52%}
-.tip{font-size:11.5px;color:var(--s);margin:6px 2px 0;line-height:1.7}
-.kmx{font-size:12.5px;line-height:1.9;margin:4px 0 0}
-.pb{margin-top:auto;padding-top:8px;display:flex;flex-direction:column;gap:6px}.pb .btn,.pb .b2{width:100%;padding:8px 6px;font-size:12px;border-radius:12px}
-.pb .btn{background:var(--pc);color:#fff;box-shadow:0 0 10px color-mix(in srgb,var(--pc) 40%,transparent)}.pb .b2{color:var(--pc);border-color:color-mix(in srgb,var(--pc) 50%,transparent);background:color-mix(in srgb,var(--pc) 10%,transparent)}
-.xn{font-size:11px;margin:6px 2px 0;color:var(--s);text-align:center}
-.pc[data-p=v2]{--pc:#e0a020}.pc[data-p=v2] .pch .pl{background:linear-gradient(135deg,#d1497a,#e0a020)}
-.tgs{display:flex;gap:6px;margin:2px 0 0}.tgs .tg{font-size:11px;font-weight:800;color:var(--pc);border:1px solid color-mix(in srgb,var(--pc) 45%,transparent);border-radius:8px;padding:1px 7px;direction:ltr}
-.pb.two{flex-direction:row}.pb.two>*{flex:1}
-.kfl{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.kfl span{font-size:12px;border:1px solid color-mix(in srgb,var(--pc) 40%,transparent);border-radius:99px;padding:2px 9px}
-/* the app's install files */
-.appc{margin-bottom:4px}
-.ah{display:flex;align-items:center;gap:10px;margin-bottom:6px}
-.ah b{display:block;font-size:15px}.ah small{display:block;color:var(--s);font-size:11.5px;margin-top:2px}
-.aico{width:40px;height:40px;flex:none;border-radius:13px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:20px;color:#1a1206;background:linear-gradient(var(--gl),var(--g),var(--gd));box-shadow:0 0 14px rgba(245,196,81,.45)}
-.aver{font-size:11px;font-weight:700;color:var(--g);border:1px solid var(--ln);border-radius:99px;padding:1px 8px;margin-inline-start:4px;direction:ltr;unicode-bidi:isolate}
-.arow{display:flex;align-items:center;gap:10px;border:1px solid var(--ln);border-radius:16px;padding:10px;margin-top:8px;background:var(--in)}
-.arow.rec{border-color:var(--g);box-shadow:inset 0 0 0 1px rgba(245,196,81,.25),0 0 14px rgba(245,196,81,.12)}
-.arow .ai{flex:1;min-width:0}
-.arow .ai b{display:flex;align-items:center;gap:6px;font-size:13.5px}
-.arow .ai small{display:block;color:var(--s);font-size:11px;margin-top:2px}
-.arow .ai i{font-style:normal;font-size:10.5px;color:var(--s);direction:ltr;unicode-bidi:isolate}
-.arow .tag{font-size:10px;font-weight:800;color:#1a1206;background:var(--g);border-radius:99px;padding:1px 7px}
-.arow .btn{flex:none;padding:9px 14px}
-/* help */
-.help{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
-.help b{display:block}.help small{color:var(--s)}
-.help .go{display:flex;gap:8px;flex-wrap:wrap}
-footer{display:flex;justify-content:space-between;gap:10px;color:var(--s);font-size:11px;margin-top:18px}
-/* modal */
-.modal{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
-.modal.on{display:flex}
-.mbox{background:linear-gradient(var(--c1),var(--c2)),var(--bg1);border:1px solid var(--ln);border-radius:22px;padding:14px;width:min(520px,100%);max-height:90vh;overflow:auto}
-@media(max-width:620px){.modal{align-items:flex-end;padding:0}.mbox{width:100%;border-radius:22px 22px 0 0;padding-bottom:calc(14px + env(safe-area-inset-bottom))}}
-.mbox .mh{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
-.mbox pre{direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all;background:rgba(0,0,0,.3);padding:10px;border-radius:12px;font-size:11px;max-height:55vh;overflow:auto}
-body.light .mbox pre{background:rgba(0,0,0,.06)}
-.qr{background:#fff;border-radius:14px;padding:10px;display:flex;justify-content:center}
-.qr img{width:min(300px,80vw);height:auto}
-.toast{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--g);color:#1a1206;padding:8px 16px;border-radius:12px;font-weight:700;display:none;z-index:10}
-
-/* ---- v2.4.1: compact page, colour per protocol, no white edges ---- */
-html{background:#0c0a06;color-scheme:dark}
-html:has(body.light){background:#e9e0cd;color-scheme:light}
-body.light{color-scheme:light}
-.sub-shell{max-width:620px;padding-top:10px}
-.top{margin-bottom:8px}
-.logo{width:34px;height:34px;border-radius:11px;font-size:16px}
-.brand b{font-size:14px}.brand small{font-size:10px}
-.chip{padding:5px 10px;min-width:34px;font-size:12px;border-radius:10px}
-.card{padding:11px;border-radius:18px;margin-bottom:9px}
-.hero{gap:10px}
-.av{width:40px;height:40px;border-radius:13px;font-size:18px}
-.hi h1{font-size:16px}.hi p{font-size:11px;margin-top:1px}
-.pill{padding:3px 9px;font-size:11px}
-.stats{gap:6px;margin-bottom:9px}
-.stat{padding:7px 6px;border-radius:13px}
-.stat small{font-size:10px;margin-bottom:2px}.stat b{font-size:13px}
-.linkc>b{margin-bottom:4px;font-size:14px}
-.lrow{margin-top:6px}.lrow input{padding:7px 9px;font-size:11px}
-.lrow .btn,.lrow .b2{padding:7px 11px;font-size:12px}
-.sec{margin:12px 0 9px}.sec span{padding:4px 13px;font-size:13px}
-.node{padding:10px;border-radius:18px}
-.node h3{font-size:14px;padding-bottom:6px}
-.row{padding:8px;border-radius:13px;margin-top:7px}
-.ph{margin-bottom:7px}
-.pl{width:26px;height:26px;border-radius:8px;font-size:12px}
-.proto[data-proto=wireguard]{--pc:#1fa36b}.proto[data-proto=amneziawg]{--pc:#7c5cf0}.proto[data-proto=hysteria2]{--pc:#d1497a}.proto[data-proto=kankimix]{--pc:#ff7a1a}
-.proto{border-color:color-mix(in srgb,var(--pc,var(--g)) 35%,transparent)}
-.proto .ph b{color:var(--pc,var(--t))}
-.proto .acts .btn{background:var(--pc,var(--g));color:#fff;box-shadow:0 0 12px color-mix(in srgb,var(--pc,var(--g)) 40%,transparent)}
-.proto .acts .btn:hover{box-shadow:0 0 18px color-mix(in srgb,var(--pc,var(--g)) 60%,transparent)}
-.proto .acts .b2{color:var(--pc,var(--t));border-color:color-mix(in srgb,var(--pc,var(--g)) 50%,transparent);background:color-mix(in srgb,var(--pc,var(--g)) 10%,transparent)}
-.proto .acts .b2:hover{color:var(--pc,var(--g));background:color-mix(in srgb,var(--pc,var(--g)) 20%,transparent);box-shadow:none}
-footer{margin-top:12px}
-/* Vazirmatn for Persian; English a little bolder and clearer */
-input,select,textarea,button{font-family:inherit}
-html[lang=en] body{font-weight:500;letter-spacing:.012em}
-html[lang=en] small,html[lang=en] .muted,html[lang=en] .sub{font-weight:500}
-.ltr,code,pre,[dir=ltr]{font-weight:500;letter-spacing:.012em}
-b .ltr,.ltr b,b.ltr,strong.ltr{font-weight:700}
-/* ---- 3.64: the account at a glance (volume bar, days left) and one card per core */
-.hs{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
-.hc{font-size:11px;padding:4px 9px}
-.usage .uh,.days{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.usage small,.days small{display:block;color:var(--s);font-size:11px}
-.usage .uh b{display:block;font-size:22px;line-height:1.25;direction:ltr;unicode-bidi:isolate;text-align:start}
-.usage .ur{text-align:end}.usage .ur b{font-size:13px}
-.bar{position:relative;height:12px;border-radius:99px;background:rgba(127,127,127,.18);overflow:hidden;margin-top:10px}
-.bar.thin{height:7px;flex-basis:100%;margin-top:4px}
-.bar i{position:absolute;inset-block:0;inset-inline-start:0;width:0;border-radius:inherit;background:linear-gradient(90deg,var(--gd),var(--g),var(--gl));transition:width .9s cubic-bezier(.2,.8,.2,1)}
-.bar.hot i{background:linear-gradient(90deg,#c0392b,var(--bad))}.bar.mid i{background:linear-gradient(90deg,#b86e00,var(--warn))}
-.bl{display:flex;justify-content:space-between;gap:8px;margin-top:6px;font-size:11.5px;color:var(--s)}
-.days .dn{display:flex;align-items:baseline;gap:6px}.days .dn b{font-size:30px;line-height:1;color:var(--g);direction:ltr;unicode-bidi:isolate}
-.days .dn small{font-size:13px;color:var(--t)}.days .dd{text-align:end}.days .dd b{font-size:13px;direction:ltr;unicode-bidi:isolate}
-.stats.two{grid-template-columns:1fr 1fr}
-@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
-.subl{display:flex;gap:6px;margin-top:8px}
-.subl input{flex:1;min-width:0;direction:ltr;text-align:left;background:var(--in);border:1px solid color-mix(in srgb,var(--pc) 35%,transparent);border-radius:12px;padding:8px 10px;font-size:11.5px;color:var(--s)}
-.subl .btn,.subl .b2{flex:none;padding:8px 12px;font-size:12px}
-.pc .subl .btn{background:var(--pc);color:#fff}
-.pc .subl .b2,.xrow .b2,.krow .b2{color:var(--pc);border-color:color-mix(in srgb,var(--pc) 50%,transparent);background:color-mix(in srgb,var(--pc) 10%,transparent)}
-.lsec{margin:12px 2px 2px;font-size:11.5px;font-weight:800;color:var(--pc)}
-.xrow,.krow{display:flex;align-items:center;gap:8px;border:1px solid color-mix(in srgb,var(--pc) 28%,transparent);border-radius:14px;padding:7px 8px;margin-top:6px;background:var(--in)}
-.xrow .xn2,.krow .cn{flex:1;min-width:0;margin:0}
-.xrow .xn2 b{display:block;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.xrow .xn2 small{display:block;color:var(--s);font-size:10.5px;direction:ltr;unicode-bidi:isolate;text-align:start}
-.xrow .xb,.krow .kb{display:flex;gap:5px;flex:none}
-.xrow .b2,.xrow .btn,.krow .b2,.krow .btn{padding:6px 9px;font-size:11.5px;border-radius:10px}
-.krow .btn{background:var(--pc);color:#fff;box-shadow:0 0 10px color-mix(in srgb,var(--pc) 40%,transparent)}
-.krow small.via{color:var(--s);font-size:10.5px;font-weight:400;margin-inline-start:4px}
-@media(max-width:420px){.xrow,.krow{flex-wrap:wrap}.xrow .xb,.krow .kb{width:100%}.xrow .xb>*,.krow .kb>*{flex:1}}
+.logo{width:36px;height:36px;border-radius:11px;background:linear-gradient(145deg,var(--em2),#047857);display:grid;place-items:center;box-shadow:0 6px 20px rgba(16,185,129,.35);flex:none}
+.logo svg{width:20px;height:20px}
+.bn{font-weight:800;letter-spacing:.16em;font-size:15px;direction:ltr;background:linear-gradient(90deg,#ecfdf5,#6ee7b7);-webkit-background-clip:text;background-clip:text;color:transparent;white-space:nowrap}
+.who{color:var(--mu);font-size:12px;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.sum h1{font-size:17px;margin:0;display:flex;align-items:center;gap:8px;min-width:0}
+.sum h1 b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:isolate}
+.pill{font-size:11px;font-weight:700;padding:2px 10px;border-radius:99px;background:rgba(16,185,129,.16);color:var(--em2);border:1px solid rgba(52,211,153,.3);white-space:nowrap}
+.pill.off{background:rgba(248,113,113,.12);color:var(--red);border-color:rgba(248,113,113,.3)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0 12px}
+.st{background:rgba(4,19,15,.55);border:1px solid var(--line);border-radius:12px;padding:9px 6px;text-align:center;min-width:0}
+.st small{display:block;color:var(--mu);font-size:11px}
+.st b{display:block;font-size:15px;direction:ltr;unicode-bidi:isolate;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{height:6px;border-radius:99px;background:rgba(148,184,171,.15);overflow:hidden;margin-bottom:14px}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--em),var(--em2));border-radius:99px;transition:width .6s}
+.acts{display:grid;grid-template-columns:1fr auto;gap:8px}
+button{font:inherit;color:inherit;border:0;cursor:pointer}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:0 14px;border-radius:12px;font-weight:700;background:linear-gradient(135deg,var(--em),#059669);color:#022c22;transition:transform .12s}
+.btn:active,.b2:active{transform:scale(.97)}
+.b2{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;padding:0 12px;border-radius:10px;font-weight:600;font-size:13px;background:rgba(16,185,129,.1);border:1px solid rgba(52,211,153,.28);color:var(--em2);white-space:nowrap;transition:transform .12s}
+.b2 svg,.btn svg{width:16px;height:16px;flex:none}
+.acc{padding:0;overflow:hidden}
+.acc>button.ah{width:100%;display:flex;align-items:center;gap:12px;padding:14px 16px;background:none;text-align:right}
+.ai{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex:none;font-weight:800;font-size:12px;direction:ltr}
+.ai.v{background:rgba(6,182,212,.14);color:#22d3ee}.ai.a{background:rgba(167,139,250,.14);color:#c4b5fd}.ai.w{background:rgba(16,185,129,.14);color:var(--em2)}
+.at{flex:1;min-width:0}.at b{display:block;font-size:15px}.at small{color:var(--mu);font-size:12px}
+.chev{width:18px;height:18px;color:var(--mu);transition:transform .25s;flex:none}
+.acc.open .chev{transform:rotate(180deg)}
+.ab{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s ease}
+.acc.open .ab{grid-template-rows:1fr}
+.ab>div{overflow:hidden}
+.ai2{padding:0 16px 14px}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);min-width:0}
+.row:first-child{border-top:0}
+.fl{font-size:22px;line-height:1;flex:none;width:28px;text-align:center}
+.rt{flex:1;min-width:0}
+.rt b{display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rt small{color:var(--mu);font-size:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tag{font-size:11px;font-weight:700;padding:1px 8px;border-radius:99px;white-space:nowrap}
+.tag.d{background:rgba(16,185,129,.14);color:var(--em2)}
+.tag.t{background:rgba(251,191,36,.14);color:var(--gold)}
+.fn{direction:ltr;unicode-bidi:isolate;font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--mu)}
+.bs{display:flex;gap:6px;flex:none}
+.wgr{flex-wrap:wrap}.wgr .bs{width:100%;display:grid;grid-template-columns:repeat(3,1fr)}
+.empty{color:var(--mu);font-size:13px;padding:4px 0 6px}
+.note{color:var(--mu);font-size:12px;margin:6px 0 0}
+.mod{position:fixed;inset:0;background:rgba(1,10,8,.78);display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
+.mod.on{display:flex}
+.mb{background:var(--bg2);border:1px solid var(--line);border-radius:20px;padding:18px;width:100%;max-width:340px;text-align:center}
+.mb h3{margin:0 0 12px;font-size:15px}
+.qr{background:#fff;border-radius:14px;padding:12px;aspect-ratio:1;display:grid;place-items:center}
+.qr img{width:100%;height:100%;image-rendering:pixelated}
+.mb .b2{margin-top:12px;width:100%}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);background:#065f46;color:#ecfdf5;padding:9px 18px;border-radius:99px;font-weight:600;font-size:13px;opacity:0;transition:.25s;pointer-events:none;z-index:10;white-space:nowrap}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+footer{text-align:center;color:var(--mu);font-size:11px;margin-top:18px;direction:ltr}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
-<noscript><style>.sub-shell{visibility:visible!important}.kload{display:none}</style></noscript>
-<div class="kload" aria-hidden="true"><i></i></div>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><linearGradient id="gg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE9A6"/><stop offset="1" stop-color="#B8862B"/></linearGradient></defs></svg>
-<main class="sub-shell" data-token="{{SUB}}" data-expires="{{EXP}}" data-traffic-limit="{{LIM}}" data-traffic-used="{{USED}}" data-status="{{STATUS}}">
-  <div class="top">
-    <div class="brand"><div class="logo" id="lg">K</div><div><b id="pn">Kanki Panel</b><small data-i18n="vpn_sub">VPN Subscription</small></div></div>
-    <div class="tools"><button class="chip" id="th" aria-label="theme">◐</button><button class="chip" id="lang">EN</button></div>
-  </div>
+<div class="wrap" data-token="{{SUB}}">
+<header>
+ <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#022c22" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg></span><span class="bn">KANKI VPN</span></div>
+ <span class="who"><bdi>{{TITLE}}</bdi></span>
+</header>
 
-  <section class="card hero">
-    <div class="av" id="av">K</div>
-    <div class="hi"><h1 id="un">{{TITLE}}</h1><p data-i18n="ready">Your VPN subscription is ready</p><span class="tier" id="tier" hidden></span></div>
-    <div class="hs"><span class="pill" id="st">{{STATUS}}</span><button class="chip hc" id="cpu" data-act="copy" data-i18n="copy_page">Copy page link</button></div>
-  </section>
+<section class="card sum" aria-label="اشتراک">
+ <h1><b id="un">{{TITLE}}</b><span class="pill" id="st">…</span></h1>
+ <div class="stats">
+  <div class="st"><small>حجم باقی‌مانده</small><b id="left">…</b></div>
+  <div class="st"><small>انقضا</small><b id="exp">…</b></div>
+  <div class="st"><small>کاربر</small><b id="mx">…</b></div>
+ </div>
+ <div class="bar" aria-hidden="true"><i id="bar" style="width:0"></i></div>
+ <div class="acts">
+  <button type="button" class="btn" id="cpl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>کپی لینک اشتراک</button>
+  <button type="button" class="b2" id="qrl" aria-label="QR"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/></svg><bdi>QR</bdi></button>
+ </div>
+</section>
 
-  <section class="card usage" aria-labelledby="ul_h">
-    <div class="uh"><div><small id="ul_h" data-i18n="left_data">Data remaining</small><b id="b_left">—</b></div><div class="ur"><small data-i18n="used">Used</small><b id="b_data">—</b></div></div>
-    <div class="bar" id="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="ul_h"><i id="bar_f"></i></div>
-    <div class="bl"><span id="p_used"></span><span id="p_left"></span></div>
-  </section>
+<div id="accs"></div>
+<footer>KANKI VPN</footer>
+</div>
 
-  <section class="card days" aria-labelledby="dl_h">
-    <div class="dn"><b id="b_time">—</b><small id="u_time"></small></div>
-    <div class="dd"><small id="dl_h" data-i18n="left_time">Time remaining</small><b id="b_exp">—</b></div>
-    <div class="bar thin" id="tbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="dl_h"><i id="tbar_f"></i></div>
-  </section>
+<div class="mod" id="mod" role="dialog" aria-modal="true" aria-labelledby="mt"><div class="mb"><h3 id="mt">QR</h3><div class="qr"><img id="qi" alt="QR"></div><button type="button" class="b2" id="mc">بستن</button></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
-  <div class="stats two">
-    <div class="stat"><small data-i18n="conns">Connections</small><b id="s_conn">—</b></div>
-    <div class="stat"><small data-i18n="last_seen">Last connection</small><b id="s_seen">—</b></div>
-  </div>
-
-  <section class="card appc" id="apps" hidden>
-    <div class="ah"><div class="aico">K</div><div><b><span data-i18n="app_title">Kanki VPN app</span> <span id="a_ver" class="aver"></span></b><small data-i18n="app_sub">Pick the version for your phone, then sign in with your subscription code</small></div></div>
-    <div id="a_list"></div>
-  </section>
-
-  <div class="sec"><span data-i18n="your_configs">Your configs</span></div>
-  <div class="nodes" id="nodes">{{NODES}}</div>
-  <div id="cfg"></div>
-
-  <section class="card help" id="help" hidden style="margin-top:12px">
-    <div><b data-i18n="help">Help</b><small data-i18n="help_sub">Install the app or contact support</small></div>
-    <div class="go"><a class="btn" id="h_app" hidden target="_blank" rel="noopener noreferrer" data-i18n="get_app">Get the app</a><a class="b2" id="h_sup" hidden target="_blank" rel="noopener noreferrer" data-i18n="support">Support</a></div>
-  </section>
-
-  <footer><span data-i18n="footer">Secure · Private · Powerful</span><span id="ver"></span></footer>
-</main>
-<div class="modal" id="m"><div class="mbox"><div class="mh"><b id="mt"></b><button class="chip" id="mx" aria-label="close">✕</button></div><div id="mb"></div></div></div>
-<div class="toast" id="toast"></div>
 <script type="application/json" id="data">{{DATA}}</script>
 <script>
 (function(){
-"use strict";
-var D=JSON.parse(document.getElementById('data').textContent);
-var T={fa:{vpn_sub:'اشتراک VPN',ready:'اشتراک VPN شما آماده استفاده است',left_data:'حجم باقی‌مانده',used:'مصرف‌شده',conns:'اتصال همزمان',last_seen:'آخرین اتصال',exp_date:'تاریخ انقضا',left_time:'زمان باقی‌مانده',your_configs:'کانفیگ‌های شما',dl_conf:'دانلود کانفیگ',show_info:'نمایش اطلاعات',qr:'دانلود QR Code',get_uri:'دریافت URI',copy_uri:'کپی URI',main_server:'سرور اصلی',node:'نود',tunnel:'از راه تانل ایران',unlimited:'نامحدود',expired:'منقضی',never:'هنوز وصل نشده',days:'روز',hours:'ساعت',s_ago:'ثانیه پیش',just_now:'همین الان',footer:'امن · خصوصی · قدرتمند',t_v2ray:'ضد فیلتر V2Ray',t_gaming:'گیمینگ WireGuard',t_vip:'ترکیبی VIP',fetch_fail:'دریافت نشد؛ دوباره امتحان کنید',m_ago:'دقیقه پیش',h_ago:'ساعت پیش',Active:'فعال',Disabled:'غیرفعال',Expired:'منقضی',Limited:'اتمام حجم',copied:'کپی شد',copy:'کپی',no_cfg:'هنوز کانفیگی برای شما فعال نشده',loading:'در حال دریافت…',sub_link:'لینک اشتراک',raw_hint:'لینک دوم برای v2rayNG و Hiddify است',help:'راهنما و پشتیبانی',help_sub:'اپ را نصب کن یا با پشتیبانی در تماس باش',get_app:'دانلود اپ',support:'پشتیبانی',of:'از',c_tunnel:'تانل',c_direct:'مستقیم',dl_s:'دانلود',qr_s:'QR',copy_s:'کپی',wg_sub:'همه از راه تانل',awg_sub:'تانل یا مستقیم؛ هرکدوم بهتر جواب داد',hy_sub:'از راه تانل · کشورهای فعال',xr_sub:'برای v2rayNG و V2Box؛ همه یکجا میاد',copy_all:'کپی همه‌ی کانفیگ‌ها',copy_sub:'کپی لینک ساب',cfgs:'کانفیگ',v2_sub:'برای v2rayNG، V2Box و Hiddify',v2_hint:'لینک اشتراک ترکیبی شامل کانفیگ‌های Xray و Hysteria',all_hint:'همه‌ی کانفیگ‌ها یکجا: «لینک دوم» بالای صفحه رو کپی کن و توی V2Box، v2rayNG یا Hiddify به‌عنوان اشتراک اضافه کن.',km_sub:'پروتکل اختصاصی کانکی',km_txt:'مخصوص گیم و پینگ کم، با کمترین لگ. فقط داخل اپ Kanki VPN کار می‌کنه و کانفیگ‌هاش خودکار میاد: اپ رو باز کن و از دکمه‌ی 🔗 بالای صفحه «بروزرسانی» رو بزن.',app_title:'اپ Kanki VPN',app_sub:'نسخه‌ی گوشی‌ات رو بگیر و با کد اشتراکت وارد شو',dl:'دانلود',rec:'پیشنهادی',a_arm64:'گوشی‌های جدید (۶۴ بیتی)',h_arm64:'بیشتر گوشی‌های امروزی؛ اگر مطمئن نیستی همین رو بگیر',a_armv7:'گوشی‌های قدیمی (۳۲ بیتی)',h_armv7:'اگه نسخه‌ی ۶۴ بیتی نصب نشد، این رو بگیر',a_universal:'همه‌ی گوشی‌ها',h_universal:'روی هر گوشی نصب می‌شه، فقط حجمش بیشتره',a_x86_64:'شبیه‌ساز اندروید (x86)',h_x86_64:'برای شبیه‌ساز اندروید روی کامپیوتر',app_only:'فقط داخل اپ Kanki VPN · اپ رو باز کن و «بروزرسانی» رو بزن',copy_page:'کپی لینک صفحه',used_s:'مصرف شده',left_s:'باقی‌مانده',conf_s:'فایل ‎.conf',keys_s:'کلیدها',v2_title:'اپ‌های V2Ray'},
-en:{vpn_sub:'VPN Subscription',ready:'Your VPN subscription is ready',left_data:'Data remaining',used:'Used',conns:'Connections',last_seen:'Last connection',exp_date:'Expiry',left_time:'Time remaining',your_configs:'Your configs',dl_conf:'Download config',show_info:'Show info',qr:'QR Code',get_uri:'Get URI',copy_uri:'Copy URI',main_server:'Main server',node:'Node',tunnel:'Through the Iran tunnel',unlimited:'Unlimited',expired:'Expired',never:'Never',days:'days',hours:'hours',s_ago:'s ago',just_now:'just now',footer:'Secure · Private · Powerful',t_v2ray:'Anti-filter V2Ray',t_gaming:'Gaming WireGuard',t_vip:'VIP All-in-One',fetch_fail:'Could not get it; try again',m_ago:'min ago',h_ago:'h ago',Active:'Active',Disabled:'Disabled',Expired:'Expired',Limited:'Out of data',copied:'Copied',copy:'Copy',no_cfg:'No configs are active for you yet',loading:'Loading…',sub_link:'Subscription link',raw_hint:'Second link is for v2rayNG / Hiddify',help:'Help',help_sub:'Install the app or contact support',get_app:'Get the app',support:'Support',of:'of',c_tunnel:'Tunnel',c_direct:'Direct',dl_s:'Download',qr_s:'QR',copy_s:'Copy',wg_sub:'All through the tunnel',awg_sub:'Tunnel or direct, whichever works better',hy_sub:'Through the tunnel · these countries',xr_sub:'For v2rayNG and V2Box, all at once',copy_all:'Copy all configs',copy_sub:'Copy sub link',cfgs:'configs',v2_sub:'For v2rayNG, V2Box and Hiddify',v2_hint:'Combined subscription link with the Xray and Hysteria configs',all_hint:'Every config at once: copy the second link at the top and add it as a subscription in V2Box, v2rayNG or Hiddify.',km_sub:'Kanki’s own protocol',km_txt:'Made for games and low ping. It works only in the Kanki VPN app and its configs come by themselves: open the app and tap Refresh (🔗 at the top).',app_title:'Kanki VPN app',app_sub:'Pick the version for your phone, then sign in with your subscription code',dl:'Download',rec:'Recommended',a_arm64:'New phones (64-bit)',h_arm64:'Most phones today; take this one if unsure',a_armv7:'Older phones (32-bit)',h_armv7:'If the 64-bit one does not install, take this one',a_universal:'Every phone',h_universal:'Installs on any phone, only bigger',a_x86_64:'Android emulator (x86)',h_x86_64:'For an Android emulator on a computer',app_only:'Only in the Kanki VPN app · open the app and tap Refresh',copy_page:'Copy page link',used_s:'used',left_s:'left',conf_s:'.conf file',keys_s:'Keys',v2_title:'V2Ray apps'}};
-// browser storage can be closed (private mode, blocked site data): the page works without it
-function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
-function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
-var L=lsGet('kk_lang')||'fa';
-function $(i){return document.getElementById(i)}
-function t(k){return (T[L]&&T[L][k])||k}
-// ---- digits + Jalali (Shamsi) date
-var PD='۰۱۲۳۴۵۶۷۸۹';
-function N(x){x=String(x);return L=='fa'?x.replace(/\d/g,function(d){return PD.charAt(+d)}):x}
-function p2(n){return (n<10?'0':'')+n}
-function dv(a,b){return Math.floor(a/b)}
-function g2j(gy,gm,gd){var gdm=[0,31,59,90,120,151,181,212,243,273,304,334],gy2=gm>2?gy+1:gy,days=355666+365*gy+dv(gy2+3,4)-dv(gy2+99,100)+dv(gy2+399,400)+gd+gdm[gm-1],jy=-1595+33*dv(days,12053);
- days%=12053;jy+=4*dv(days,1461);days%=1461;if(days>365){jy+=dv(days-1,365);days=(days-1)%365}
- return [jy,days<186?1+dv(days,31):7+dv(days-186,30),1+(days<186?days%31:(days-186)%30)]}
-function fmt(ts,time){var d=new Date(ts*1000),s;
- if(L=='fa'){var j=g2j(d.getFullYear(),d.getMonth()+1,d.getDate());s=j[0]+'/'+p2(j[1])+'/'+p2(j[2])}else s=d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate());
- if(time)s+=' '+p2(d.getHours())+':'+p2(d.getMinutes());return N(s)}
-function iso(x){return '\u2068'+x+'\u2069'}
-function ago(ts){var s=Math.max(0,Math.floor(Date.now()/1000-ts));
- if(s<5)return t('just_now');
- if(s<60)return iso(N(s)+' '+t('s_ago'));if(s<3600)return iso(N(Math.floor(s/60))+' '+t('m_ago'));if(s<86400)return iso(N(Math.floor(s/3600))+' '+t('h_ago'));return fmt(ts)}
-function gb(x){return N((x>=100?x.toFixed(0):x.toFixed(2))+' GB')}
-// ---- bars: frac = 0..1 of the bar that is filled (what is left); orange under 30%, red under 10%
-function bar(id,frac){var e=$(id),f=$(id+'_f');frac=Math.max(0,Math.min(1,frac));
- f.style.width=(frac*100).toFixed(1)+'%';e.setAttribute('aria-valuenow',Math.round(frac*100));
- e.className='bar'+(e.classList.contains('thin')?' thin':'')+(frac<=.1?' hot':frac<=.3?' mid':'')}
-var fr={data:0,time:0},first=true;
-// (3.71) the three plans and the sections each shows: v2 = the V2Ray apps card, the rest by core
-var TIER={v2ray:{v2:1},gaming:{wireguard:1,amneziawg:1,dns:1,app:1},vip:{v2:1,wireguard:1,amneziawg:1,dns:1,app:1}};
-function shows(k){var x=TIER[D.tier];return !x||!!x[k]}
-function logoOk(x){return /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+\/=]+$/.test(x||'')}
-function render(){
- document.documentElement.lang=L;document.documentElement.dir=L=='fa'?'rtl':'ltr';
- $('lang').textContent=L=='fa'?'EN':'FA';
- document.querySelectorAll('[data-i18n]').forEach(function(e){e.textContent=t(e.dataset.i18n)});
- var pn=D.panel_name||'Kanki Panel';$('pn').textContent=pn;
- var lg=$('lg');if(logoOk(D.logo)){lg.className='logo has-img';lg.innerHTML='<img alt="" src="'+D.logo+'">'}else{lg.className='logo svgl';lg.innerHTML='<svg class="klogo" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="kg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE9A6"/><stop offset="1" stop-color="#B8862B"/></linearGradient><radialGradient id="kb" cx=".3" cy=".22" r=".95"><stop offset="0" stop-color="#2c2213"/><stop offset="1" stop-color="#0b0906"/></radialGradient></defs><rect x="2.5" y="2.5" width="59" height="59" rx="17" fill="url(#kb)" stroke="url(#kg)" stroke-width="2.2"/><path d="M23 17v30M42 17.5L25.5 32.5 42.5 47" fill="none" stroke="url(#kg)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="43" cy="16.5" r="4.4" fill="#FFE9A6"/><circle cx="43.5" cy="47.5" r="4.4" fill="#FFE9A6"/></svg>'}
- $('av').textContent=(D.username||'K').charAt(0).toUpperCase();
- var tr=$('tier'),tk=TIER[D.tier]?D.tier:'';tr.hidden=!tk;if(tk){tr.textContent=t('t_'+tk);tr.className='tier t-'+tk}
- // status pill: green = active, orange = out of data / expired, red = disabled
- var st=$('st');st.textContent=t(D.status);st.className='pill'+(D.active?'':(D.status=='Disabled'?' bad':' warn'));
- // volume: a bar of what is used, the rest written beside it
- var unl=!(D.limit_gb>0),left=unl?0:Math.max(0,D.limit_gb-D.used_gb),usedF=unl?0:Math.min(1,D.used_gb/D.limit_gb);
- $('b_left').textContent=unl?t('unlimited'):gb(left);
- $('b_data').textContent=gb(D.used_gb)+' / '+(unl?'∞':gb(D.limit_gb));
- $('p_used').textContent=unl?gb(D.used_gb)+' '+t('used_s'):N(Math.round(usedF*100))+'% '+t('used_s');
- $('p_left').textContent=unl?'∞':N(Math.round((1-usedF)*100))+'% '+t('left_s');
- fr.data=unl?1:1-usedF;
- // days: the count down, and a bar of the time that is left
- var now=Date.now()/1000,exp=D.expires_ts;
- if(exp>0){var s=exp-now;
-  if(s<=0){$('b_time').textContent=N(0);$('u_time').textContent=t('expired');fr.time=0}
-  else{var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),span=exp-(D.created_ts||now-30*86400);if(span<=0)span=30*86400;
-   $('b_time').textContent=N(d>0?d:h);$('u_time').textContent=(d>0?t('days'):t('hours'))+' '+t('left_s');fr.time=Math.min(1,s/span)}
-  $('b_exp').textContent=fmt(exp,true)}
- else{$('b_time').textContent='∞';$('u_time').textContent=t('unlimited');$('b_exp').textContent='∞';fr.time=1}
- if(!first){bar('bar',fr.data);bar('tbar',fr.time)}
- $('s_conn').textContent=N(D.online)+' / '+(D.max_conn>0?N(D.max_conn):'∞');
- $('s_seen').textContent=D.last_seen_ts>0?ago(D.last_seen_ts):t('never');
- // this page's own link (the Kanki app signs in with it)
- $('cpu').dataset.text=(D.sub_base||location.origin)+'/sub/'+D.sub;
- $('ver').textContent=pn+' v'+D.version;
- var nodes=$('nodes');nodes.querySelectorAll('.node').forEach(function(n){if(!n.querySelector('.row'))n.remove()});
- if(!nodes.querySelector('.node'))nodes.innerHTML='<div class="card empty">'+t('no_cfg')+'</div>';
- cfgView();
- helpLinks();
- appFiles();
-}
-// ---- configs by core. The server's sections (#nodes) stay in the page as they are (the Kanki app reads
-// them); people see one card per core this account has: V2Ray apps (the subscription link, its QR and
-// every Hysteria2 / Xray config), WireGuard and AmneziaWG (a .conf, a QR and the keys per country),
-// Kanki DNS. KANKI MIX is the Kanki app's own core and never shows here.
-var ALL=[];
-function cfgView(){var box=$('cfg'),src=$('nodes');box.innerHTML='';ALL=[];
- var NB={};(D.nodes||[]).forEach(function(n){NB[n.id]=n});
- var G={},order=[],rows=0;
- src.querySelectorAll('.node').forEach(function(sec){var id=sec.dataset.node||'';if(id=='xray'||id=='dns')return;
-  var info=NB[id]||{},base=info.parent||id.replace(/@tunnel$/,'');if(order.indexOf(base)<0)order.push(base);
-  sec.querySelectorAll('.row.proto').forEach(function(r){var p=r.dataset.proto,acts=r.querySelector('.acts');if(!acts||p=='kankimix')return;
-   var via=(info.via_proto&&info.via_proto[p])||(sec.dataset.via=='tunnel'?'tunnel':'direct');
-   G[p]=G[p]||{};G[p][base]=G[p][base]||{};G[p][base][via]=acts;rows++})});
- var xs=src.querySelector('[data-node=xray]'),ds=src.querySelector('[data-node=dns]');
- if(!rows&&!xs&&!ds){box.innerHTML='<div class="card empty">'+t('no_cfg')+'</div>';src.style.display='none';return}
- // a server's flag and country (where its traffic really leaves), else the name the panel gives it
- var where=function(base){var n=NB[base]||{},cc=String(n.exit_cc||'').toUpperCase(),nm='',ok=/^[A-Z]{2}$/.test(cc);
-  if(ok){nm=(L=='fa'&&{GB:'انگلیس',US:'آمریکا',AE:'امارات'}[cc])||'';if(!nm)try{nm=new Intl.DisplayNames([L],{type:'region'}).of(cc)}catch(e){nm=cc}}
-  return {fl:ok?String.fromCodePoint(127397+cc.charCodeAt(0),127397+cc.charCodeAt(1)):'🌐',nm:nm||n.name||base,city:nm?n.exit_city||'':''}};
- var place=function(base,via){var w=where(base);
-  return '<div class="cn"><span class="fl">'+w.fl+'</span><span>'+esc(w.nm)+'</span>'+(w.city?'<small>'+esc(w.city)+'</small>':'')+(via?'<small class="via">'+t(via=='tunnel'?'c_tunnel':'c_direct')+'</small>':'')+'</div>'};
- var head=function(l,title,subt){return '<div class="pch"><i class="pl">'+l+'</i><div><b>'+title+'</b><small>'+subt+'</small></div></div>'};
- // WireGuard / AmneziaWG: per country (and per way in: tunnel / direct) a .conf, its QR and the keys
- var keyCard=function(p,l,title,subt){var g=G[p];if(!g)return '';var h=head(l,title,subt);
-  order.forEach(function(b){var c=g[b];if(!c)return;['tunnel','direct'].forEach(function(via){var a=c[via];if(!a)return;
-   var dl=a.querySelector('a.btn'),qr=a.querySelector('[data-act=qr]'),inf=a.querySelector('[data-act=info]'),uri=a.querySelector('[data-act=uri]');
-   h+='<div class="krow">'+place(b,c.tunnel&&c.direct?via:'')+'<div class="kb">'+
-    (dl?'<a class="btn" href="'+esc(dl.getAttribute('href'))+'" download>⬇ '+t('conf_s')+'</a>':'')+
-    (qr?'<button class="b2" data-act="qr" data-url="'+esc(qr.dataset.url)+'">'+t('qr_s')+'</button>':'')+
-    (inf?'<button class="b2" data-act="info" data-url="'+esc(inf.dataset.url)+'">🔑 '+t('keys_s')+'</button>':'')+
-    (uri?'<button class="b2" data-act="uri" data-url="'+esc(uri.dataset.url)+'">URI</button>':'')+'</div></div>'})});
-  return '<section class="pc" data-p="'+p+'">'+h+'</section>'};
- var html=(shows('wireguard')?keyCard('wireguard','W','WireGuard',t('wg_sub')):'')+(shows('amneziawg')?keyCard('amneziawg','A','AmneziaWG',t('awg_sub')):'');
- // V2Ray apps: the combined subscription link (copy, QR), then every config of it to copy or scan
- var hy=[],xr=[];
- if(G.hysteria2)order.forEach(function(b){['tunnel','direct'].forEach(function(via){var a=G.hysteria2[b][via],c=a&&a.querySelector('[data-act=copy]'),q=a&&a.querySelector('[data-act=qr]');
-  if(c)hy.push({b:b,via:G.hysteria2[b].tunnel&&G.hysteria2[b].direct?via:'',fetch:c.dataset.fetch||'',text:c.dataset.text||'',qr:q?q.dataset.url:''})})});
- if(xs)xs.querySelectorAll('.row.proto').forEach(function(r){var c=r.querySelector('[data-act=copy]'),q=r.querySelector('[data-act=qr]'),nm=r.querySelector('.ph b'),pr=r.querySelector('.ph small');
-  if(c)xr.push({name:nm?nm.textContent:'Xray',proto:pr?pr.textContent:'',fetch:c.dataset.fetch||'',text:c.dataset.text||'',qr:q?q.dataset.url:''})});
- if(!shows('v2')){hy=[];xr=[]}
- if(hy.length||xr.length){var sp=D.sub_hash?'/sub/h/'+D.sub_hash:'/sub/'+D.sub,sl=(D.sub_base||location.origin)+sp+'/v2';
-  var tags=(hy.length?'<span class="tg">Hysteria2 · '+N(hy.length)+'</span>':'')+(xr.length?'<span class="tg">Xray · '+N(xr.length)+'</span>':'');
-  var line=function(name,sub2,x){return '<div class="xrow"><div class="xn2"><b>'+name+'</b><small>'+esc(sub2)+'</small></div><div class="xb">'+
-   '<button class="b2" data-act="copy"'+(x.fetch?' data-fetch="'+esc(x.fetch)+'"':' data-text="'+esc(x.text)+'"')+'>'+t('copy_s')+'</button>'+(x.qr?'<button class="b2" data-act="qr" data-url="'+esc(x.qr)+'">'+t('qr_s')+'</button>':'')+'</div></div>'};
-  html+='<section class="pc" data-p="v2">'+head('V',t('v2_title'),t('v2_sub'))+'<div class="tgs">'+tags+'</div>'+
-   '<div class="lsec">'+t('sub_link')+'</div><div class="subl"><input readonly value="'+esc(sl)+'" aria-label="'+esc(t('sub_link'))+'">'+
-   '<button class="btn" data-act="copy" data-text="'+esc(sl)+'">'+t('copy_s')+'</button><button class="b2" data-act="qr" data-url="'+esc(sp)+'/v2qr">'+t('qr_s')+'</button></div>'+
-   '<p class="xn">'+t('v2_hint')+'</p>'+
-   (hy.length?'<div class="lsec">Hysteria2</div>'+hy.map(function(x){var w=where(x.b);return line(w.fl+' '+esc(w.nm),x.via?t(x.via=='tunnel'?'c_tunnel':'c_direct'):'hysteria2',x)}).join(''):'')+
-   (xr.length?'<div class="lsec">Xray</div>'+xr.map(function(x){return line(esc(x.name),x.proto,x)}).join(''):'')+
-   '<div class="pb"><button class="b2" data-act="copyall">📋 '+t('copy_all')+'</button></div></section>';ALL=hy.concat(xr)}
- // Kanki DNS: as the server wrote it
- if(ds&&shows('dns')){var dc=ds.cloneNode(true);dc.className='pc';dc.dataset.p='dns';dc.removeAttribute('data-node');html+=dc.outerHTML}
- box.innerHTML=html;src.style.display='none'}
-// ---- the app's install files uploaded in the panel (one per phone type, the first fits most phones)
-function appFiles(){var a=shows('app')?(D.apps||[]):[];$('apps').hidden=!a.length;if(!a.length)return;
- var v=a.map(function(x){return x.version}).filter(Boolean)[0];$('a_ver').textContent=v?'v'+v:'';$('a_ver').hidden=!v;
- $('a_list').innerHTML=a.map(function(x,i){var s=x.short,rec=i==0&&a.length>1;
-  return '<div class="arow'+(rec?' rec':'')+'"><div class="ai"><b>'+esc(t('a_'+s))+(rec?'<span class="tag">'+esc(t('rec'))+'</span>':'')+'</b>'+
-   '<small>'+esc(t('h_'+s))+'</small><i>'+esc(x.name)+' · '+(x.size/1e6).toFixed(1)+' MB</i></div>'+
-   '<a class="btn" href="'+esc(x.url)+'" download="'+esc(x.name)+'">⬇ '+esc(t('dl'))+'</a></div>'}).join('')}
-// ---- app / support buttons (only http(s) links or a Telegram id are accepted)
-function safeUrl(v,tg){v=String(v||'').trim();if(/^https?:\/\//i.test(v))return v;
- if(tg){var id=v.replace(/^@/,'');if(/^[A-Za-z0-9_]{4,32}$/.test(id))return 'https://t.me/'+id}return ''}
-function helpLinks(){var a=safeUrl(D.app_link,false),s=safeUrl(D.support,true);
- $('h_app').hidden=!a;if(a)$('h_app').href=a;$('h_sup').hidden=!s;if(s)$('h_sup').href=s;$('help').hidden=!(a||s)}
-// ---- toast + copy
-function toast(m){var e=$('toast');e.textContent=m;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(function(){e.style.display='none'},1500)}
-function copy(s){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(s).then(function(){toast(t('copied'))})}
- else{var a=document.createElement('textarea');a.value=s;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();toast(t('copied'))}}
-// ---- modal (QR / config info)
-var M=$('m');
-function modal(title,html){$('mt').textContent=title;$('mb').innerHTML=html;M.classList.add('on');document.body.style.overflow='hidden'}
-function closeM(){M.classList.remove('on');document.body.style.overflow=''}
-$('mx').onclick=closeM;M.onclick=function(e){if(e.target===M)closeM()};
-document.addEventListener('keydown',function(e){if(e.key=='Escape')closeM()});
-function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
-function linkOf(x){return x.fetch?fetch(x.fetch,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(s){return s.trim()}):Promise.resolve(x.text)}
-// a link fetched when tapped: copied when the browser still allows it, else shown to copy by hand
-function copyLater(p){p.then(function(s){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(s).then(function(){toast(t('copied'))},function(){show(s)})}else copy(s)},function(){toast(t('fetch_fail'))})}
-function show(s){modal(t('copy'),'<pre id="cfg">'+esc(s)+'</pre><button class="btn" id="cp" style="width:100%">'+t('copy')+'</button>');$('cp').onclick=function(){copy(s)}}
-document.addEventListener('click',function(e){var b=e.target.closest('[data-act]');if(!b)return;var a=b.dataset.act,u=b.dataset.url;
- if(a=='copy'&&b.dataset.fetch)return copyLater(linkOf({fetch:b.dataset.fetch}));
- if(a=='copyall')return copyLater(Promise.all(ALL.map(linkOf)).then(function(l){return l.join('\n')}));
- if(a=='copy')return copy(b.dataset.text);
- if(a=='qr')return modal('QR Code','<div class="qr"><img alt="QR" src="'+u+'"></div>');
- if(a=='info'||a=='uri'){modal(a=='uri'?'URI':t('show_info'),'<p>'+t('loading')+'</p>');
-  fetch(u).then(function(r){return r.text()}).then(function(x){
-   var extra='';
-   $('mb').innerHTML=extra+'<pre id="cfg">'+esc(x)+'</pre><button class="btn" id="cp" style="width:100%">'+t('copy')+'</button>';
-   $('cp').onclick=function(){copy(x)}})}
-});
-$('lang').onclick=function(){L=L=='fa'?'en':'fa';lsSet('kk_lang',L);render()};
-var th=lsGet('kk_theme')||'dark';if(th=='light')document.body.classList.add('light');
-$('th').onclick=function(){document.body.classList.toggle('light');lsSet('kk_theme',document.body.classList.contains('light')?'light':'dark')};
-// first paint: texts now, the bars start empty (CSS) and fill up once (animation)
-render();
-document.documentElement.classList.add('ready');
-requestAnimationFrame(function(){requestAnimationFrame(function(){first=false;bar('bar',fr.data);bar('tbar',fr.time)})});
+'use strict';
+var D={};try{D=JSON.parse(document.getElementById('data').textContent)}catch(e){D={}}
+var $=function(id){return document.getElementById(id)};
+var SUB=encodeURIComponent(D.sub||'');
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function gb(x){x=+x||0;return x>=100?String(Math.round(x)):x.toFixed(x>=10?1:2).replace(/\.?0+$/,'')}
+function toast(m){var t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._t);t._t=setTimeout(function(){t.classList.remove('on')},1800)}
+function copyText(s){if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(s);
+ return new Promise(function(ok,no){var a=document.createElement('textarea');a.value=s;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();
+  var r=false;try{r=document.execCommand('copy')}catch(e){r=false}document.body.removeChild(a);if(r)ok();else no(new Error('copy'))})}
+function copyFrom(url){return fetch(url,{credentials:'omit',cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.text()}).then(copyText)}
+function done(p){p.then(function(){toast('کپی شد ✓')},function(){toast('کپی نشد؛ دوباره امتحان کنید')})}
+function qr(title,src){$('mt').textContent=title;$('qi').src=src;$('mod').classList.add('on')}
+$('mc').onclick=function(){$('mod').classList.remove('on');$('qi').removeAttribute('src')};
+$('mod').onclick=function(e){if(e.target===this)$('mc').onclick()};
+document.addEventListener('keydown',function(e){if(e.key==='Escape')$('mc').onclick()});
+
+// ---- summary (English digits everywhere)
+var on=!!D.active;$('st').textContent=on?'فعال':'غیرفعال';if(!on)$('st').classList.add('off');
+var lim=+D.limit_gb||0,used=+D.used_gb||0;
+$('left').textContent=lim>0?gb(Math.max(0,lim-used))+' GB':'∞';
+$('bar').style.width=(lim>0?Math.max(2,Math.min(100,100*(lim-used)/lim)):100)+'%';
+var ex=+D.expires_ts||0;
+if(!ex)$('exp').textContent='∞';else{var s=ex-Date.now()/1000;$('exp').textContent=s<=0?'0 d':s<86400?Math.ceil(s/3600)+' h':Math.ceil(s/86400)+' d'}
+$('mx').textContent=String(D.max_conn||1);
+$('cpl').onclick=function(){done(copyText(D.link||location.href))};
+$('qrl').onclick=function(){qr('لینک اشتراک','/sub/'+SUB+'/qr')};
+
+// ---- folds: one open at a time
+var I={v:'<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>',
+ dl:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>',
+ cp:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>',
+ qr:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/></svg>'};
+function acc(key,ic,cls,title,sub,body){return '<section class="card acc" data-k="'+key+'"><button type="button" class="ah" aria-expanded="false"><span class="ai '+cls+'">'+ic+'</span><span class="at"><b>'+title+'</b><small>'+sub+'</small></span>'+I.v+'</button><div class="ab"><div><div class="ai2">'+body+'</div></div></div></section>'}
+function route(iran,flag){return iran?'<span class="tag t">🇮🇷→'+esc(flag||'🌐')+' تانل</span>':'<span class="tag d">مستقیم</span>'}
+var tier=D.tier||'vip',h='';
+var v2=D.v2||[],wg=D.wg||[];
+if(v2.length||tier==='v2ray'){
+ h+=acc('v2','V2','v','<bdi>V2Ray</bdi>','<bdi>Xray · Hysteria2</bdi> · '+v2.length+' کشور',
+  v2.length?v2.map(function(g){var n=[];if(g.xray)n.push('<bdi>Xray</bdi> '+g.xray);if(g.hy2)n.push('<bdi>Hysteria2</bdi> '+g.hy2);
+   return '<div class="row"><span class="fl">'+esc(g.flag||'🌐')+'</span><span class="rt"><b><bdi>'+esc(g.country)+'</bdi></b><small>'+n.join(' · ')+'</small></span><span class="bs"><button type="button" class="b2" data-v2="'+(+g.i)+'">'+I.cp+'کپی</button></span></div>'}).join('')
+  :'<p class="empty">فعلاً لینکی برای این اشتراک نیست.</p>')}
+if(D.amnezia&&tier!=='v2ray'){
+ var nI=wg.filter(function(x){return x.iran}).length,nD=wg.length-nI;
+ h+=acc('am','AV','a','پشتیبان <bdi>AmneziaVPN</bdi>','همه‌ی کانفیگ‌ها در یک فایل',
+  '<div class="row"><span class="rt"><b>یک فایل برای برنامه‌ی <bdi>AmneziaVPN</bdi></b><small>'+(nD?'<span class="tag d">مستقیم '+nD+'</span>':'')+(nI?'<span class="tag t">🇮🇷 تانل '+nI+'</span>':'')+'<span class="fn">🇮🇷→🇩🇪 AWG</span></small></span>'+
+  '<span class="bs"><button type="button" class="b2" id="amd">'+I.dl+'دانلود</button></span></div><p class="note">در برنامه: «بازیابی از نسخه‌ی پشتیبان» و این فایل را انتخاب کنید.</p>')}
+if(wg.length&&tier!=='v2ray'){
+ h+=acc('wg','WG','w','<bdi>WireGuard</bdi>',wg.length+' کانفیگ',
+  wg.map(function(x,i){return '<div class="row wgr"><span class="fl">'+esc(x.flag||'🌐')+'</span><span class="rt"><b><bdi>'+esc(x.country)+'</bdi> · <bdi>'+esc(x.proto)+'</bdi></b><small>'+route(x.iran,x.flag)+'<span class="fn">'+esc(x.file)+'</span></small></span>'+
+   '<span class="bs"><button type="button" class="b2" data-wd="'+i+'">'+I.dl+'دانلود</button><button type="button" class="b2" data-wc="'+i+'">'+I.cp+'کپی</button><button type="button" class="b2" data-wq="'+i+'">'+I.qr+'<bdi>QR</bdi></button></span></div>'}).join(''))}
+$('accs').innerHTML=h;
+var accs=[].slice.call(document.querySelectorAll('.acc'));
+accs.forEach(function(a){a.querySelector('.ah').onclick=function(){var open=!a.classList.contains('open');
+ accs.forEach(function(b){b.classList.remove('open');b.querySelector('.ah').setAttribute('aria-expanded','false')});
+ if(open){a.classList.add('open');this.setAttribute('aria-expanded','true')}}});
+if(accs.length===1)accs[0].querySelector('.ah').onclick.call(accs[0].querySelector('.ah'));
+function wgUrl(x,extra){return x.path+(extra?'/'+extra:'')+'?'+x.q}
+$('accs').onclick=function(e){var b=e.target.closest('button');if(!b)return;var d=b.dataset;
+ if(d.v2!=null){done(copyFrom('/sub/'+SUB+'/v2c/'+(+d.v2)));return}
+ if(b.id==='amd'){var ua=navigator.userAgent,p=/iPhone|iPad|iPod|Mac OS/.test(ua)&&/Mobile|iP/.test(ua)?'i':/Android/.test(ua)?'a':'w';location.href='/sub/'+SUB+'/amnezia/'+p;return}
+ var x=wg[+(d.wd!=null?d.wd:d.wc!=null?d.wc:d.wq)];if(!x)return;
+ if(d.wd!=null){var a=document.createElement('a');a.href=wgUrl(x,'');a.download=x.file;document.body.appendChild(a);a.click();a.remove();return}
+ if(d.wc!=null){done(copyFrom(wgUrl(x,'text')));return}
+ if(d.wq!=null)qr(x.file,wgUrl(x,'qr'))};
 })();
 </script>
 </body>

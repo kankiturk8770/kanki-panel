@@ -109,6 +109,8 @@ mod channel;
 mod ai;
 #[path = "bot/pay.rs"]
 mod pay;
+#[path = "bot/appapi.rs"]
+mod appapi;
 #[path = "bot/buttons.rs"]
 mod buttons;
 #[path = "bot/monitor.rs"]
@@ -551,6 +553,8 @@ async fn main() {
     tokio::spawn(cleanup::sweep_loop(app.clone()));
     tokio::spawn(cleanup::offline_loop(app.clone()));
     tokio::spawn(channel::channel_loop(app.clone()));
+    // 3.77: the Kanki app's TON orders (settled only from the chain) and the end of finished trials
+    tokio::spawn(appapi::run(app.clone()));
     if let Some(b) = bot::Bot::new(app.clone()) {
         tokio::spawn(b.run());
         eprintln!("telegram bot started");

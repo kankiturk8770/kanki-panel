@@ -1,5 +1,69 @@
 # STATE
 
+## 3.77.0 — One Users list (Online first) with trials apart, a clean sub page, readable WireGuard names, one all-in-one catalog, the Kanki app's API (done; `main`)
+Kept as they were: payment verification and settlement, `Db::immediate` transactions, auth, rate limits, callback
+checks, the mini app's POST + one-time nonce + `X-Tg-Init`. No rial gateway or checkout URL was added.
+
+Panel
+- «کاربران»: one list of every core's users (the Xray page's separate «Xray users» tab is gone; a user's full Xray client
+  configs open from the user's configs sheet). Tabs `آنلاین` · `آفلاین` · `منقضی شده` · `همه`, opening on `آنلاین`.
+- Trials apart: `/api/users` and `/api/overview` (users, active, online, expired …) never count a free trial (notes
+  `trial`); `/api/overview` has `trials`. New page «کاربران تست» (`#trials`): `GET /api/trials` (source bot / app /
+  panel, the device hash's first 12 characters, MB used / quota, seconds left, online), `DELETE /api/trials/:id` (409 for
+  a customer's account). Finished trials go by themselves (bot loop, `clean_db`, and now `appapi::run` every 20 s).
+
+Subscription
+- Browsers get the new `assets/sub/sub.html` (dark emerald, `KANKI VPN`, English digits): a summary card (status, GB
+  left, expiry, users, one «کپی لینک اشتراک», one QR modal) and three folds, one open at a time: V2Ray (Xray · Hysteria2)
+  by exit country with one «کپی» per country (`GET /sub/:code/v2c/:i`, the links never in the page), the AmneziaVPN
+  backup (`GET /sub/:code/amnezia/:platform`, platform from the browser) with Direct / Tunnel counts, WireGuard / AWG
+  files each with flag, route badge (`مستقیم` / `🇮🇷→🇩🇪 تانل`) and «دانلود» · «کپی» · «QR». No KANKI MIX, no Kanki DNS,
+  no data dump (the data block is a short summary), no address.
+- The Kanki app's sealed page is unchanged (`assets/sub/app-page.html`, the old template: the app reads it).
+- `/sub/:code/json` without the app's seal: no KANKI MIX, no Kanki DNS, no secret link (`web_only` + no `dns`).
+- One link: `/sub/h/<hash>` gives a V2Ray client (v2rayNG, V2Box, Hiddify, Streisand, NekoBox …) the V2Ray subscription
+  with `subscription-userinfo`, a browser the page. `GET /sub/:code/qr`: the QR of that link.
+- WireGuard / AWG file names: `Sweden.conf`, `Iran.Germany.conf`, `Iran.NL.conf`, `UK.conf`; a second config of a
+  route `Iran.DE2.conf`; an unknown exit `Server.conf` (never a server name or address); every stem
+  `^[a-zA-Z0-9_.-]{1,15}$` (`api::wg_names`).
+- AmneziaVPN backup names: `🇩🇪 AWG`, `🇮🇷→🇩🇪 AWG`, `🇸🇪 WG`, `🇮🇷→🇩🇪 Xray` (a repeat gets « 2»).
+
+Bot and mini app
+- Brand default `کانکی وی‌پی‌ان` (setting `brand_name` still wins; «Kanki VPN» counts as unset).
+- Catalog: `CURATED` is four `vip` plans (20 GB·1 125k, 50 GB·1 185k 🔥, 50 GB·2 230k, 100 GB·2 320k ⭐), loaded once more
+  by `curated_once` (flag `plans_curated_v2`). A custom plan is always `vip` (`shop::custom_plan`).
+- «🛒 خرید اشتراک» with one service on sale opens straight on its plans (`UNIFIED_HEAD`), then «🎛️ ساخت پلن دلخواه»,
+  «🛍️ فروشگاه مینی‌اپ», «↩️ بازگشت» (home); the service menu only while older plans of several services are on sale.
+  The mini app shows no service switch with one service.
+- Kept values (`Db::memo`: plans, price list, brand, the stored rates): `db::MEMO_TTL` = 30 s, dropped by any write.
+- `/start pay_<token>` (from the app): the token is taken once, the plan's price is this panel's, the chat opens on
+  the toman card payment (plan, amount, card, receipt); the order has `orders.src = 'app'`; on approval the delivery
+  adds «📲 بازگشت به اپلیکیشن» → `https://<DOMAIN>/app/return?t=<one-time token>` → `kankivpn://activated?code=…`.
+
+The Kanki app's API (`src/bot/appapi.rs`, rate-limited per address, 4 KB bodies, strict fields, `no-store`)
+- `GET /api/app/catalog`: brand, `bot_username`, `ton_enabled`, `toman_enabled`, the four plans, the custom price
+  list, `apk_url` (`app_link`, else `t.me/<bot>?start=app`), the trial's size.
+- `POST /api/app/trial {device_id}`: 16–256 of `[a-z0-9-_.:]` after trim / lower case; HMAC-SHA256(panel key
+  `app_device_key`, id) in `app_trials.device_hash` (UNIQUE), claimed in the same transaction as the account; 409
+  `already_claimed` after (also after the trial is deleted); 5 an hour an address.
+- `POST /api/app/orders` (TON only): `activation_code` or `new_account: true`, `plan_id` or `gb`/`days`/`users`,
+  `discount_code`; priced here; `{order_id, ton_amount, ton_nano, wallet_address, memo (KANKI-APP-…), tonkeeper_uri}`.
+- `GET /api/app/orders/{id}/status`: read only (pending / paid / expired; the activation code once paid).
+- `POST /api/app/toman-intent`: a 22-character single-use token (30 min) → `bot_deep_link`; no code or price in it.
+- Settlement (`appapi::run`, every 20 s): only `pay::incoming` transactions (finalized, not bounced, nothing sent
+  back), into the order's own wallet, ≥ its nanoTON, exactly its memo, within its 2 hours, a hash never used
+  (`pay_tx`, shared with the bot, and UNIQUE `app_orders.tx_hash`); `pending → paid`, the discount use and the
+  account (new, or the code's own renewed, a trial promoted) in one `BEGIN IMMEDIATE` transaction.
+
+Tests added: `appapi::tests::*` (one trial per device and 409, input and rate limit, eight claims at once make one,
+catalog, toman intent single use with no secret in the link, matching payment only (underpaid, wrong memo, wallet, late,
+early), bounced / unfinished never count, one transaction pays one order (replay, forged memo, the bot's ledger,
+UNIQUE), renewal and trial promotion, the return link once), `flow_tests::{an_app_purchase_goes_straight_to_the_toman_
+payment_and_back_to_the_app, buy_opens_straight_on_the_four_all_in_one_plans}`, `conf_name_tests::*`,
+`amnezia_name_tests::*`, `account_page_tests::{the_account_page_leaks_no_secret_and_cannot_be_broken_out_of,
+the_browser_page_never_shows_app_only_protocols, the_one_link_serves_v2ray_clients_and_browsers}`,
+`users_page_tests::*`; the shop / catalog tests follow the four-plan catalog. `scripts/miniapp-audit.js` uses it too.
+
 ## 3.76.0 — Mini app from the owner's Android screenshots: switch pills on their tabs, music at once, tidy folds, clients per service (done; `main`)
 - Switches («30 روزه / پلن دلخواه», services, devices): a legacy `.seg{grid-template-columns:repeat(3,1fr)}` made a
   two-tab switch three columns wide, and a legacy `.seg button.on` drew a second glowing box; now exactly `--n` equal

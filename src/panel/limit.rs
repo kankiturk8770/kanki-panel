@@ -69,6 +69,23 @@ pub fn is_sub_path(path: &str) -> bool {
 /// the installer's files, a move and a join a few; the tunnel agents report often (several servers may share
 /// one address behind NAT).
 pub fn public_path_limit(path: &str) -> Option<(&'static str, u32, i64)> {
+    // 3.77: the Kanki app's API: a trial claim 5 an hour, an order or a toman handover 20 in 10 minutes, a status
+    // read 120 a minute (an app polls while it waits), the catalog and the return link a few a minute
+    if path == "/api/app/trial" {
+        return Some(("app_trial", 5, 3600));
+    }
+    if path.starts_with("/api/app/orders/") {
+        return Some(("app_status", 120, 60));
+    }
+    if path == "/api/app/orders" || path == "/api/app/toman-intent" {
+        return Some(("app_order", 20, 600));
+    }
+    if path.starts_with("/api/app/") {
+        return Some(("app_api", 60, 60));
+    }
+    if path == "/app/return" {
+        return Some(("app_return", 30, 60));
+    }
     if path.starts_with("/sub/") && path.contains("/app/") {
         return Some(("sub_app", 5, 60));
     }
@@ -97,6 +114,9 @@ mod tests {
         assert_eq!(public_path_limit("/join/register").map(|x| x.0), Some("join"));
         assert_eq!(public_path_limit("/dl/kanki-panel").map(|x| x.0), Some("dl"));
         assert!(public_path_limit("/sub/kanki-1-x").is_none() && public_path_limit("/api/users").is_none());
+        assert_eq!(public_path_limit("/api/app/trial"), Some(("app_trial", 5, 3600)));
+        assert_eq!(public_path_limit("/api/app/orders/abc/status").map(|x| x.0), Some("app_status"));
+        assert_eq!(public_path_limit("/api/app/toman-intent").map(|x| x.0), Some("app_order"));
         for _ in 0..5 {
             assert!(hit("sub_app", "198.51.100.9", 5, 60));
         }

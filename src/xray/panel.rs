@@ -1149,15 +1149,19 @@ pub fn user_links(app: &App, u: &User) -> Vec<(String, String)> {
     user_links_at(app, u).into_iter().map(|(n, l, _)| (n, l)).collect()
 }
 
-/// `user_links` with the server id of each link (for its flag)
-pub fn user_links_on(app: &App, u: &User) -> Vec<(String, String, String)> {
-    user_links_at(app, u)
-}
-
 /// (name, link, server id) of each Xray share link of a user; each link of a server that has a tunnel
 /// (Servers page) is followed by its copy through the tunnel's Iran address
 fn user_links_at(app: &App, u: &User) -> Vec<(String, String, String)> {
     links_meta(app, u).into_iter().map(|x| (x.name, x.link, x.server)).collect()
+}
+
+/// (link, exit country code, via) of each Xray share link of a user: via "direct", "cdn" or "tunnel" (the copy
+/// through the Iran address), for names that show the route («🇮🇷→🇩🇪 Xray»)
+pub fn user_links_geo(app: &App, u: &User) -> Vec<(String, String, &'static str)> {
+    links_meta(app, u).into_iter().map(|x| {
+        let cc = crate::exitgeo::fields(app, &crate::exitgeo::xray_key(&x.server))["exit_cc"].as_str().unwrap_or("").to_string();
+        (x.link, cc, x.via)
+    }).collect()
 }
 
 /// One link of a user with what the app needs to place it: `via` ("direct" = the server's own

@@ -1,0 +1,321 @@
+//! The Kanki app's API: one trial per device (409 after), strict input, the toman handover token, and TON orders
+//! settled only by a real, matching, never-used payment on the chain.
+use super::*;
+use axum::http::{Method, Request};
+use tower::ServiceExt;
+
+async fn call(app: &Arc<App>, m: Method, uri: &str, ip: &str, body: Option<&str>, auth: Option<&str>) -> (StatusCode, Value, HeaderMap) {
+    let mut r = Request::builder().method(m).uri(uri).header("content-type", "application/json").header("x-forwarded-for", ip);
+    if let Some(a) = auth {
+        r = r.header("authorization", a);
+    }
+    let res = crate::api::master_router(app.clone()).oneshot(r.body(axum::body::Body::from(body.unwrap_or("").to_string())).unwrap()).await.unwrap();
+    let st = res.status();
+    let h = res.headers().clone();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null), h)
+}
+
+fn admin(app: &App) -> String {
+    let t = format!("test-admin-{}", crate::util::rand_token(16));
+    app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,last_used,expires) VALUES('t',?1,'test',?2,0,0,?3)",
+        &[&crate::util::sha256_hex(&t), &"admin", &(now() + 3600)]).unwrap();
+    format!("Bearer {}", t)
+}
+
+fn shop(app: &App) {
+    app.db.set("trial_on", "1");
+    app.db.set("sales_on", "1");
+    assert!(crate::shop::curated_once(&app.db));
+}
+
+const WALLET: &str = "0:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8";
+
+/// A wallet that takes TON, and today's rates already read (no market is asked in a test)
+fn ton_on(app: &App) {
+    app.db.set("ton_on", "1");
+    app.db.set("ton_address", WALLET);
+    app.db.set("rate_usd_toman", "100000");
+    app.db.set("rate_ton_usd", "2");
+    app.db.set("rate_at", &now().to_string());
+}
+
+#[tokio::test]
+async fn a_device_gets_one_trial_and_a_second_claim_is_409() {
+    let app = crate::test_app();
+    shop(&app);
+    let dev = r#"{"device_id":"a1b2c3d4e5f6a7b8-PIXEL-8"}"#;
+    let (st, v, h) = call(&app, Method::POST, "/api/app/trial", "198.51.100.21", Some(dev), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", v);
+    assert_eq!(h["cache-control"], "no-store");
+    let code = v["activation_code"].as_str().unwrap().to_string();
+    assert!(code.starts_with("kanki-"));
+    assert_eq!(v["quota_mb"], 300);
+    assert!(v["expires_at"].as_i64().unwrap() > now() + 3 * 3600 - 60);
+    // the same device again, written another way (case, spaces), from another address: refused, nothing made
+    let users = app.db.users().len();
+    let (st, v, _) = call(&app, Method::POST, "/api/app/trial", "198.51.100.22", Some(r#"{"device_id":"  A1B2C3D4E5F6A7B8-pixel-8 "}"#), None).await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::CONFLICT, Some("already_claimed")));
+    assert_eq!(app.db.users().len(), users);
+    // the device id itself is never stored: only its keyed hash
+    let stored: String = app.db.with(|c| c.query_row("SELECT device_hash FROM app_trials", [], |r| r.get(0)).unwrap());
+    assert_eq!(stored.len(), 64);
+    assert!(!stored.contains("pixel") && stored != "a1b2c3d4e5f6a7b8-pixel-8");
+    // a trial is never among the customers nor in their counters; it is on its own page
+    let auth = admin(&app);
+    let (st, list, _) = call(&app, Method::GET, "/api/users", "127.0.0.1", None, Some(&auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(list.as_array().unwrap().is_empty(), "{}", list);
+    let (_, ov, _) = call(&app, Method::GET, "/api/overview", "127.0.0.1", None, Some(&auth)).await;
+    assert_eq!((ov["users"].as_i64(), ov["active"].as_i64(), ov["online"].as_i64(), ov["trials"].as_i64()), (Some(0), Some(0), Some(0), Some(1)));
+    let (_, tr, _) = call(&app, Method::GET, "/api/trials", "127.0.0.1", None, Some(&auth)).await;
+    let t0 = &tr["trials"][0];
+    assert_eq!((t0["source"].as_str(), t0["device"].as_str().map(|d| d.len()), t0["quota_mb"].as_f64()), (Some("app"), Some(12), Some(300.0)));
+    assert!(t0["left_s"].as_i64().unwrap() > 3 * 3600 - 60);
+    // without a login the trials page is refused
+    assert_eq!(call(&app, Method::GET, "/api/trials", "127.0.0.1", None, None).await.0, StatusCode::UNAUTHORIZED);
+    // a customer's account is never removed as a trial; the trial is
+    let cust = app.db.create_user("paid1", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+    assert_eq!(call(&app, Method::DELETE, &format!("/api/trials/{}", cust.id), "127.0.0.1", None, Some(&auth)).await.0, StatusCode::CONFLICT);
+    let tid = t0["id"].as_i64().unwrap();
+    assert_eq!(call(&app, Method::DELETE, &format!("/api/trials/{}", tid), "127.0.0.1", None, Some(&auth)).await.0, StatusCode::OK);
+    assert!(app.db.user(tid).is_none() && app.db.user(cust.id).is_some());
+    // the device stays claimed after its trial is gone
+    let (st, _, _) = call(&app, Method::POST, "/api/app/trial", "198.51.100.23", Some(dev), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn trial_input_is_checked_and_each_address_is_limited() {
+    let app = crate::test_app();
+    shop(&app);
+    for (i, bad) in [r#"{"device_id":"short"}"#, r#"{"device_id":"abcdefghijklmnop; DROP TABLE users"}"#, r#"{"device_id":"abcdefghijklmnopqrst","x":1}"#, r#"{"id":"abcdefghijklmnopqrst"}"#, "not json", ""].iter().enumerate() {
+        let (st, v, _) = call(&app, Method::POST, "/api/app/trial", &format!("198.51.101.{}", i), Some(bad), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{}: {}", bad, v);
+    }
+    // a body over the limit is refused before it is read
+    let huge = format!(r#"{{"device_id":"{}"}}"#, "a".repeat(8000));
+    assert_eq!(call(&app, Method::POST, "/api/app/trial", "198.51.100.32", Some(&huge), None).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    // five claims an hour from one address, then 429 (even for new devices)
+    for i in 0..5 {
+        let d = format!(r#"{{"device_id":"rate-limit-device-{:04}"}}"#, i);
+        let st = call(&app, Method::POST, "/api/app/trial", "198.51.100.33", Some(&d), None).await.0;
+        assert!(st == StatusCode::OK || st == StatusCode::CONFLICT, "{}", st);
+    }
+    assert_eq!(call(&app, Method::POST, "/api/app/trial", "198.51.100.33", Some(r#"{"device_id":"rate-limit-device-9999"}"#), None).await.0, StatusCode::TOO_MANY_REQUESTS);
+    // plain HTTP is refused
+    let r = crate::api::master_router(app.clone()).oneshot(Request::post("/api/app/trial").header("x-forwarded-proto", "http").header("x-forwarded-for", "198.51.100.34")
+        .body(axum::body::Body::from(r#"{"device_id":"abcdefghijklmnopqrst"}"#)).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // trials switched off
+    app.db.set("trial_on", "0");
+    assert_eq!(call(&app, Method::POST, "/api/app/trial", "198.51.100.35", Some(r#"{"device_id":"abcdefghijklmnopqrst"}"#), None).await.0, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn claims_of_one_device_at_the_same_moment_make_one_trial() {
+    let app = crate::test_app();
+    app.db.set("trial_on", "1");
+    let hash = device_hash("k".repeat(40).as_str(), "same-device-0000000").unwrap();
+    let made = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                if let Ok(Claim::Made(_)) = claim_trial(&app, &hash, "198.51.100.40") {
+                    made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert_eq!(made.into_inner(), 1);
+    assert_eq!(app.db.users().iter().filter(|u| u.notes == "trial").count(), 1);
+    // another device is another trial; the hash is keyed (another key, another hash)
+    assert!(matches!(claim_trial(&app, &device_hash(&"k".repeat(40), "other-device-00000").unwrap(), "x"), Ok(Claim::Made(_))));
+    assert_ne!(device_hash(&"k".repeat(40), "a-device-000000000"), device_hash(&"j".repeat(40), "a-device-000000000"));
+}
+
+#[tokio::test]
+async fn the_catalog_lists_the_four_all_in_one_plans() {
+    let app = crate::test_app();
+    shop(&app);
+    app.db.set("bot_username", "kanki_test_bot");
+    let (st, v, _) = call(&app, Method::GET, "/api/app/catalog", "198.51.100.50", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!((v["brand"].as_str(), v["bot_username"].as_str(), v["ton_enabled"].as_bool()), (Some("KANKI VPN"), Some("kanki_test_bot"), Some(false)));
+    let tomans: Vec<i64> = v["plans"].as_array().unwrap().iter().map(|p| p["toman"].as_i64().unwrap()).collect();
+    assert_eq!(tomans, vec![125000, 185000, 230000, 320000]);
+    assert_eq!(v["custom"]["margin"].as_f64(), Some(20.0));
+    assert_eq!(v["apk_url"], "https://t.me/kanki_test_bot?start=app");
+    ton_on(&app);
+    assert_eq!(call(&app, Method::GET, "/api/app/catalog", "198.51.100.50", None, None).await.1["ton_enabled"], true);
+}
+
+#[tokio::test]
+async fn a_toman_intent_is_a_short_single_use_token_with_no_code_or_price_in_the_link() {
+    let app = crate::test_app();
+    shop(&app);
+    let pid = listed_plans(&app)[1].id;
+    // no bot known yet: nothing to hand over to
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&format!(r#"{{"plan_id":{}}}"#, pid)), None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    app.db.set("bot_username", "kanki_test_bot");
+    let u = app.db.create_user("renew1", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+    let body = format!(r#"{{"plan_id":{},"activation_code":"{}"}}"#, pid, u.sub_code());
+    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&body), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", v);
+    let link = v["bot_deep_link"].as_str().unwrap();
+    let token = link.strip_prefix("https://t.me/kanki_test_bot?start=pay_").unwrap();
+    assert!(valid_intent_token(token) && link.len() < 80);
+    assert!(!link.contains(&u.code) && !link.contains("185000") && !link.contains("kanki-"), "{}", link);
+    // taken once: (plan, the account to renew); never again
+    assert_eq!(take_intent(&app, token), Some((pid, u.id)));
+    assert_eq!(take_intent(&app, token), None);
+    // an expired one, a made-up one, a wrong-shaped one: nothing
+    let (_, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&format!(r#"{{"plan_id":{}}}"#, pid)), None).await;
+    let t2 = v["intent_token"].as_str().unwrap().to_string();
+    app.db.exec("UPDATE app_intents SET exp=?1 WHERE token=?2", &[&(now() - 1), &t2]).unwrap();
+    assert_eq!(take_intent(&app, &t2), None);
+    assert_eq!(take_intent(&app, "AAAAAAAAAAAAAAAAAAAAAA"), None);
+    assert_eq!(take_intent(&app, "x' OR 1=1 --"), None);
+    // someone else's code, a retired plan, both a plan and a custom size: refused
+    let bad_code = format!(r#"{{"plan_id":{},"activation_code":"kanki-{}-0000000000000"}}"#, pid, u.id);
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&bad_code), None).await.0, StatusCode::NOT_FOUND);
+    app.db.exec("UPDATE plans SET active=0 WHERE id=?1", &[&pid]).unwrap();
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&format!(r#"{{"plan_id":{}}}"#, pid)), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&format!(r#"{{"plan_id":{},"gb":30,"days":30}}"#, pid)), None).await.0, StatusCode::BAD_REQUEST);
+    // a custom size is priced here (the app never sends a price)
+    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(r#"{"gb":30,"days":30,"users":1,"toman":1}"#), None).await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
+    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(r#"{"gb":30,"days":30,"users":1}"#), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", v);
+    let (cp, _) = take_intent(&app, v["intent_token"].as_str().unwrap()).unwrap();
+    let t: i64 = app.db.with(|c| c.query_row("SELECT toman FROM plans WHERE id=?1", [cp], |r| r.get(0)).unwrap());
+    assert_eq!(t, crate::shop::pricing(&app.db).price("vip", 30.0, 30, 1, true));
+}
+
+fn tx(hash: &str, nano: u128, comment: &str, at: i64, account: &str) -> TonIn {
+    TonIn { hash: hash.into(), nano, comment: comment.into(), at, account: account.into() }
+}
+
+fn order(id: i64, created: i64) -> AppOrder {
+    AppOrder { id, plan_id: 0, target: 0, discount: String::new(), ton_nano: 1_250_000_000, memo: format!("KANKI-APP-MEMO{}", id), wallet: WALLET.into(), created }
+}
+
+#[test]
+fn only_a_matching_payment_settles_an_order() {
+    let t = now();
+    let o = order(1, t);
+    let never = |_: &str| false;
+    let good = tx("h-good", 1_250_000_000, "KANKI-APP-MEMO1", t + 60, WALLET);
+    // underpaid by one nanoTON, another memo, a memo in other case, another wallet, too late, before the order
+    for bad in [
+        tx("h1", 1_249_999_999, "KANKI-APP-MEMO1", t + 60, WALLET),
+        tx("h2", 9_000_000_000, "KANKI-APP-MEMO2", t + 60, WALLET),
+        tx("h3", 1_250_000_000, "kanki-app-memo1", t + 60, WALLET),
+        tx("h4", 1_250_000_000, "KANKI-APP-MEMO1", t + 60, "0:0000000000000000000000000000000000000000000000000000000000000001"),
+        tx("h5", 1_250_000_000, "KANKI-APP-MEMO1", t + PRICE_TTL + 1, WALLET),
+        tx("h6", 1_250_000_000, "KANKI-APP-MEMO1", t - 600, WALLET),
+        tx("", 1_250_000_000, "KANKI-APP-MEMO1", t + 60, WALLET),
+    ] {
+        assert!(match_payment(&o, std::slice::from_ref(&bad), &never).is_none(), "{:?}", bad);
+    }
+    assert_eq!(match_payment(&o, std::slice::from_ref(&good), &never).map(|x| x.hash.as_str()), Some("h-good"));
+    // more than the price is fine; a hash that already paid something is not
+    let more = tx("h-more", 2_000_000_000, " KANKI-APP-MEMO1 ", t + 60, WALLET);
+    assert!(match_payment(&o, std::slice::from_ref(&more), &never).is_some());
+    assert!(match_payment(&o, &[good], &|h: &str| h == "h-good").is_none());
+}
+
+#[test]
+fn a_bounced_or_unfinished_transaction_never_counts() {
+    let base = |finality: &str, bounced: bool, out: bool, bounce_ok: bool| json!({"transactions": [{
+        "hash": "aGFzaA==", "account": WALLET, "now": now(), "finality": finality,
+        "in_msg": {"source": "0:AA", "destination": WALLET, "value": "1250000000", "bounced": bounced,
+            "message_content": {"decoded": {"type": "text_comment", "comment": "KANKI-APP-MEMO1"}}},
+        "out_msgs": if out { json!([{"value": "1250000000"}]) } else { json!([]) },
+        "description": {"aborted": bounce_ok, "bounce": if bounce_ok { json!({"type": "ok"}) } else { json!(null) }, "credit_ph": {"credit": "1250000000"}},
+    }]});
+    assert_eq!(crate::pay::incoming(&base("finalized", false, false, false)).len(), 1);
+    for v in [base("confirmed", false, false, false), base("finalized", true, false, false), base("finalized", false, true, false), base("finalized", false, false, true)] {
+        let txs = crate::pay::incoming(&v);
+        assert!(match_payment(&order(1, now()), &txs, &|_| false).is_none(), "{}", v);
+    }
+}
+
+#[tokio::test]
+async fn an_order_is_paid_once_by_one_transaction_and_the_status_is_read_only() {
+    let app = crate::test_app();
+    shop(&app);
+    ton_on(&app);
+    let pid = listed_plans(&app)[0].id;
+    // the client must say which account (or a new one), and may never send a price
+    for bad in [format!(r#"{{"plan_id":{}}}"#, pid), format!(r#"{{"plan_id":{},"new_account":true,"activation_code":"kanki-1-2"}}"#, pid), format!(r#"{{"plan_id":{},"new_account":true,"ton_nano":1}}"#, pid)] {
+        assert_eq!(call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&bad), None).await.0, StatusCode::BAD_REQUEST, "{}", bad);
+    }
+    assert_eq!(call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"activation_code":"kanki-77-123456789012345"}}"#, pid)), None).await.0, StatusCode::NOT_FOUND);
+    let (st, a, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, pid)), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", a);
+    // 125,000 toman at 100,000 a dollar and 2 dollars a TON: 0.625 TON, rounded up for the owner
+    assert_eq!((a["ton_nano"].as_str(), a["ton_amount"].as_str(), a["wallet_address"].as_str()), (Some("625000000"), Some("0.625"), Some(WALLET)));
+    let memo = a["memo"].as_str().unwrap().to_string();
+    assert!(memo.starts_with("KANKI-APP-") && a["tonkeeper_uri"].as_str().unwrap().ends_with(&format!("amount=625000000&text={}", memo)));
+    let oid = a["order_id"].as_str().unwrap().to_string();
+    let (_, b, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, pid)), None).await;
+    assert_ne!(b["memo"], a["memo"]);
+    // the status is only read: a POST does nothing, a GET says pending
+    assert_eq!(call(&app, Method::POST, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", Some(r#"{"status":"paid"}"#), None).await.0, StatusCode::METHOD_NOT_ALLOWED);
+    let (_, s, _) = call(&app, Method::GET, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", None, None).await;
+    assert_eq!((s["status"].as_str(), s.get("activation_code")), (Some("pending"), None));
+    assert_eq!(call(&app, Method::GET, "/api/app/orders/AAAAAAAAAAAAAAAAAAAAAAAA/status", "198.51.100.71", None, None).await.0, StatusCode::NOT_FOUND);
+    let list = pending_orders(&app);
+    let (oa, ob) = (list.iter().find(|o| o.memo == memo).unwrap().clone(), list.iter().find(|o| o.memo != memo).unwrap().clone());
+    // the payment of order A: settles A once; the very same transaction never settles B (even with B's memo forged
+    // into a copy), and a second settle of A changes nothing
+    let pay = tx("dHgtaGFzaC1h", 625_000_000, &memo, now(), WALLET);
+    let u = settle(&app, &oa, &pay).unwrap().expect("delivered");
+    assert_eq!((u.tier().as_str(), u.limit_gb, u.notes.as_str()), ("vip", 20.0, format!("app order #{}", oa.id).as_str()));
+    assert!(settle(&app, &oa, &pay).unwrap().is_none());
+    let forged = tx("dHgtaGFzaC1h", 625_000_000, &ob.memo, now(), WALLET);
+    assert!(match_payment(&ob, std::slice::from_ref(&forged), &|h| tx_used(&app, h)).is_none(), "a used hash is never matched again");
+    assert!(settle(&app, &ob, &forged).unwrap().is_none(), "nor settled");
+    let st_b: String = app.db.with(|c| c.query_row("SELECT status FROM app_orders WHERE id=?1", [ob.id], |r| r.get(0)).unwrap());
+    assert_eq!(st_b, "pending");
+    // a hash a bot order already used (the shared ledger) pays no app order either
+    app.db.with(|c| crate::db::txn::use_payment(c, "Ym90LWhhc2g=", "ton", 99)).unwrap();
+    assert!(settle(&app, &ob, &tx("Ym90LWhhc2g=", 625_000_000, &ob.memo, now(), WALLET)).unwrap().is_none());
+    // the status now carries the account; the account is a customer's (not a trial)
+    let (_, s, _) = call(&app, Method::GET, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", None, None).await;
+    assert_eq!((s["status"].as_str(), s["activation_code"].as_str()), (Some("paid"), Some(u.sub_code().as_str())));
+    // the UNIQUE constraint holds by itself too
+    assert!(app.db.exec("UPDATE app_orders SET tx_hash='dHgtaGFzaC1h' WHERE id=?1", &[&ob.id]).is_err());
+}
+
+#[tokio::test]
+async fn a_renewal_order_extends_the_code_s_own_account_and_a_trial_becomes_a_customer() {
+    let app = crate::test_app();
+    shop(&app);
+    ton_on(&app);
+    let hash = device_hash(&"k".repeat(40), "renew-device-0000000").unwrap();
+    let Ok(Claim::Made(t)) = claim_trial(&app, &hash, "x") else { panic!("no trial") };
+    let pid = listed_plans(&app)[3].id;
+    let (st, a, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.80", Some(&format!(r#"{{"plan_id":{},"activation_code":"{}"}}"#, pid, t.sub_code())), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", a);
+    let o = pending_orders(&app).into_iter().next().unwrap();
+    assert_eq!(o.target, t.id);
+    let u = settle(&app, &o, &tx("cmVuZXc=", o.ton_nano, &o.memo, now(), WALLET)).unwrap().unwrap();
+    assert_eq!((u.id, u.notes.as_str(), u.max_conn), (t.id, "", 2));
+    assert!(u.limit_gb >= 100.0 && u.expires_at > now() + 29 * 86400);
+    assert!(app.db.finished_trials().is_empty());
+}
+
+#[tokio::test]
+async fn the_return_link_opens_the_app_once() {
+    let app = crate::test_app();
+    let u = app.db.create_user("ret1", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+    let link = return_link(&app, u.id).unwrap();
+    let path = link.strip_prefix("https://fi.example.com").unwrap().to_string();
+    let (st, _, h) = call(&app, Method::GET, &path, "198.51.100.90", None, None).await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert_eq!(h["location"].to_str().unwrap(), format!("kankivpn://activated?code={}", u.sub_code()));
+    assert_eq!(call(&app, Method::GET, &path, "198.51.100.90", None, None).await.0, StatusCode::GONE);
+    assert_eq!(call(&app, Method::GET, "/app/return?t=../../etc", "198.51.100.90", None, None).await.0, StatusCode::NOT_FOUND);
+}
