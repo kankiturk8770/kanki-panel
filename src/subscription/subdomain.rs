@@ -77,12 +77,12 @@ pub fn note_agent_host(app: &App, host: &str, path: &str) {
     }
 }
 
-/// The site of the subscription domain. Only the subscription, config, font and Telegram-shop paths pass; the
-/// Telegram admin API and the admin panel's own assets never (3.68).
+/// The site of the subscription domain. Only the subscription, config, font and Telegram-shop paths and (3.77.1) the
+/// Kanki app's own API and its return link pass; the Telegram admin API and the admin panel's own assets never (3.68).
 fn block(domain: &str, port: &str) -> String {
     let legacy = if LEGACY.load(std::sync::atomic::Ordering::Relaxed) { " /tunnel/* /join/* /dl/*" } else { "" };
     format!(
-        "{b}\n{d} {{\n  @deny path /tg/api/admin/* /assets/panel/*\n  handle @deny {{\n    respond 404\n  }}\n  @pub path /sub/* /api/config/* /assets/* /tg/*{l}\n  handle @pub {{\n    reverse_proxy 127.0.0.1:{p}\n  }}\n  handle {{\n    respond 404\n  }}\n  header {{\n    Strict-Transport-Security \"max-age=31536000\"\n    X-Content-Type-Options nosniff\n    Referrer-Policy no-referrer\n    -Server\n  }}\n}}\n{e}\n",
+        "{b}\n{d} {{\n  @deny path /tg/api/admin/* /assets/panel/*\n  handle @deny {{\n    respond 404\n  }}\n  @pub path /sub/* /api/config/* /assets/* /tg/* /api/app/* /app/return{l}\n  handle @pub {{\n    reverse_proxy 127.0.0.1:{p}\n  }}\n  handle {{\n    respond 404\n  }}\n  header {{\n    Strict-Transport-Security \"max-age=31536000\"\n    X-Content-Type-Options nosniff\n    Referrer-Policy no-referrer\n    -Server\n  }}\n}}\n{e}\n",
         b = BEGIN, d = domain, p = port, e = END, l = legacy
     )
 }

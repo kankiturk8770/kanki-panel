@@ -34,7 +34,10 @@ const DEFAULT_PORT: u16 = 2053;
 /// the hidden tunnel's port on the Iran server (the next free one is taken)
 const TUNNEL_PORT: u16 = 8447;
 /// paths that are served (the same as on the separate subscription domain)
-const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/"];
+/// 3.77.1: the Kanki app's own API (catalog, trial, TON orders, toman handover) and its return link too
+const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/", "/app/return"];
+/// The largest request body the relay passes on (only the app API's POSTs have one; the panel takes 4 KB there)
+pub const APP_BODY_MAX: usize = 4096;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -606,15 +609,19 @@ pub fn allowed_path(target: &str) -> bool {
     PUBLIC.iter().any(|p| path.starts_with(p)) && !path.contains("..") && !path.contains("//") && !path.contains('%') && !path.contains('\\')
 }
 
-/// The request head sent on to the panel, or None when it is not a subscription request. One request
-/// per connection: the panel closes it after the answer, so a second request cannot slip through.
-pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<String> {
+/// The request head sent on to the panel and the length of the body that follows it (0 = none), or None when it
+/// is not a subscription request. GET / HEAD on every public path; POST only on the app API (`/api/app/`) with a
+/// `Content-Length` of at most `APP_BODY_MAX` (no chunked body). One request per connection: the panel closes it
+/// after the answer, so a second request cannot slip through.
+pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<(String, usize)> {
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, target, ver) = (first.next()?, first.next()?, first.next()?);
-    if first.next().is_some() || !(method == "GET" || method == "HEAD") || !ver.starts_with("HTTP/1.") || !allowed_path(target) {
+    let post = method == "POST" && target.starts_with("/api/app/");
+    if first.next().is_some() || !(method == "GET" || method == "HEAD" || post) || !ver.starts_with("HTTP/1.") || !allowed_path(target) {
         return None;
     }
+    let mut body = 0usize;
     let mut out = format!("{} {} {}\r\n", method, target, ver);
     for l in lines.filter(|l| !l.is_empty()) {
         // a bare CR or LF inside a line is a line break to the panel's HTTP parser: it would carry a header
@@ -623,6 +630,20 @@ pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<String> {
             return None;
         }
         let name = l.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+        if post && name == "transfer-encoding" {
+            return None;
+        }
+        if post && name == "content-length" {
+            if body != 0 {
+                return None;
+            }
+            let n: usize = l.split_once(':').map(|x| x.1.trim()).unwrap_or("").parse().ok()?;
+            if n > APP_BODY_MAX {
+                return None;
+            }
+            body = n;
+            continue;
+        }
         if ["connection", "keep-alive", "proxy-connection", "upgrade", "x-forwarded-for", "x-forwarded-proto", "x-real-ip", "forwarded", "te", "transfer-encoding", "content-length", RELAY_HEADER].contains(&name.as_str()) {
             continue;
         }
@@ -634,8 +655,11 @@ pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<String> {
     if !key.is_empty() {
         out.push_str(&format!("X-Kanki-Relay: {}\r\n", relay_header(key, client, method, target, crate::util::now())));
     }
+    if post {
+        out.push_str(&format!("Content-Length: {}\r\n", body));
+    }
     out.push_str("Connection: close\r\n\r\n");
-    Some(out)
+    Some((out, body))
 }
 
 async fn handle(tcp: tokio::net::TcpStream, client: String, acc: tokio_rustls::TlsAcceptor, upstream: &str, key: &str) -> Result<(), String> {
@@ -673,11 +697,31 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
     .await
     .map_err(|_| "read timeout")??;
     let reply = |code: &str| format!("HTTP/1.1 {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", code, code.len(), code);
-    let Some(head) = std::str::from_utf8(&buf[..end]).ok().and_then(|h| proxy_head(h, &client, key)) else {
+    let Some((head, body_len)) = std::str::from_utf8(&buf[..end]).ok().and_then(|h| proxy_head(h, &client, key)) else {
         let _ = tls.write_all(reply("404 Not Found").as_bytes()).await;
         let _ = tls.shutdown().await;
         return Ok(());
     };
+    // 3.77.1: the app API's small POST body (what came with the head, then the rest, never more than declared)
+    let mut body: Vec<u8> = buf[end..].iter().copied().take(body_len).collect();
+    if body.len() < body_len {
+        let more = tokio::time::timeout(Duration::from_secs(20), async {
+            while body.len() < body_len {
+                let n = tls.read(&mut tmp).await.map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return Err("closed".to_string());
+                }
+                body.extend_from_slice(&tmp[..n.min(body_len - body.len())]);
+            }
+            Ok(())
+        })
+        .await;
+        if !matches!(more, Ok(Ok(()))) {
+            let _ = tls.write_all(reply("400 Bad Request").as_bytes()).await;
+            let _ = tls.shutdown().await;
+            return Ok(());
+        }
+    }
     let mut up = match tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(upstream)).await {
         Ok(Ok(s)) => s,
         _ => {
@@ -687,7 +731,10 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
         }
     };
     up.write_all(head.as_bytes()).await.map_err(|e| e.to_string())?;
-    // the answer goes back as it comes; GET has no body, so nothing more is sent to the panel
+    if !body.is_empty() {
+        up.write_all(&body).await.map_err(|e| e.to_string())?;
+    }
+    // the answer goes back as it comes; nothing more is sent to the panel
     let (mut ur, _uw) = up.into_split();
     let copied = tokio::time::timeout(ANSWER_MAX, async {
         let mut buf = vec![0u8; 16 << 10];
@@ -1160,6 +1207,53 @@ mod pass_tests {
         tokio_rustls::TlsConnector::from(Arc::new(c))
     }
 
+    /// 3.77.1: the app API's POST goes through the relay with its body, byte for byte, and the panel's answer comes back;
+    /// a body that never arrives gets 400, never a request to the panel
+    #[tokio::test]
+    async fn the_relay_passes_an_app_post_with_its_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = up.local_addr().unwrap().to_string();
+        let panel = tokio::spawn(async move {
+            let (mut s, _) = up.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut b = [0u8; 4096];
+            loop {
+                let n = s.read(&mut b).await.unwrap();
+                got.extend_from_slice(&b[..n]);
+                let t = String::from_utf8_lossy(&got).to_string();
+                if t.contains("\r\n\r\n") && t.ends_with("}") || n == 0 {
+                    break;
+                }
+            }
+            s.write_all(b"HTTP/1.1 409 Conflict\r\nContent-Length: 28\r\n\r\n{\"error\":\"already_claimed\"}").await.unwrap();
+            String::from_utf8(got).unwrap()
+        });
+        let (mut client, server) = tokio::io::duplex(1 << 16);
+        let relay_task = tokio::spawn(super::relay(server, "198.51.100.9".into(), Box::leak(addr.into_boxed_str()), ""));
+        let body = r#"{"device_id":"abcdefghijklmnop0123"}"#;
+        // the head and only half the body first, the rest a moment later
+        client.write_all(format!("POST /api/app/trial HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..10]).as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        client.write_all(&body.as_bytes()[10..]).await.unwrap();
+        let mut ans = Vec::new();
+        client.read_to_end(&mut ans).await.unwrap();
+        let seen = panel.await.unwrap();
+        assert!(seen.starts_with("POST /api/app/trial HTTP/1.1\r\n") && seen.ends_with(body), "{}", seen);
+        assert!(seen.contains("X-Forwarded-For: 198.51.100.9\r\n") && seen.contains(&format!("Content-Length: {}\r\n", body.len())));
+        assert!(String::from_utf8_lossy(&ans).starts_with("HTTP/1.1 409"));
+        let _ = relay_task.await;
+        // a body that is never sent: 400 from the relay itself
+        let (mut c2, s2) = tokio::io::duplex(1 << 16);
+        let t2 = tokio::spawn(super::relay(s2, "198.51.100.9".into(), "127.0.0.1:9", ""));
+        c2.write_all(b"POST /api/app/trial HTTP/1.1\r\nContent-Length: 30\r\n\r\nshort").await.unwrap();
+        c2.shutdown().await.unwrap();
+        let mut a2 = Vec::new();
+        c2.read_to_end(&mut a2).await.unwrap();
+        assert!(String::from_utf8_lossy(&a2).starts_with("HTTP/1.1 400"));
+        let _ = t2.await;
+    }
+
     /// The Iran relay in passthrough: the panel opens TLS, the relay passes only encrypted bytes after the PROXY
     /// header (no code, no header, no path readable there), a wrong server name or a missing PROXY header gets nothing
     #[tokio::test]
@@ -1360,10 +1454,20 @@ mod tests {
         assert!(proxy_head("GET /sub/abc HTTP/1.1\r\nUser-Agent: x\nX-Forwarded-For: 127.0.0.1\r\n\r\n", "5.6.7.8", "").is_none());
         assert!(proxy_head("GET /sub/abc HTTP/1.1\r\nUser-Agent: x\rX-Forwarded-For: 127.0.0.1\r\n\r\n", "5.6.7.8", "").is_none());
         let h = "GET /sub/abc HTTP/1.1\r\nHost: sub.example.com:2053\r\nConnection: keep-alive\r\nX-Forwarded-For: 6.6.6.6\r\nUser-Agent: v2rayNG\r\n\r\n";
-        let out = proxy_head(h, "5.6.7.8", "").unwrap();
+        let (out, _) = proxy_head(h, "5.6.7.8", "").unwrap();
         assert_eq!(out, "GET /sub/abc HTTP/1.1\r\nHost: sub.example.com:2053\r\nUser-Agent: v2rayNG\r\nX-Forwarded-For: 5.6.7.8\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n");
         assert!(proxy_head("GET /admin HTTP/1.1\r\nHost: x\r\n\r\n", "1.1.1.1", "").is_none());
         assert!(proxy_head("POST /sub/abc HTTP/1.1\r\nHost: x\r\n\r\n", "1.1.1.1", "").is_none());
+        // 3.77.1: the app API's POST passes with its small body, never a big or chunked one, never elsewhere
+        let (h2, n) = proxy_head("POST /api/app/trial HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 30\r\n\r\n", "1.1.1.1", "").unwrap();
+        assert_eq!(n, 30);
+        assert!(h2.contains("Content-Length: 30\r\n") && h2.contains("Content-Type: application/json"));
+        assert!(proxy_head("POST /api/app/trial HTTP/1.1\r\nContent-Length: 5000\r\n\r\n", "1.1.1.1", "").is_none());
+        assert!(proxy_head("POST /api/app/trial HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "1.1.1.1", "").is_none());
+        assert!(proxy_head("POST /api/app/trial HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 9\r\n\r\n", "1.1.1.1", "").is_none());
+        assert!(proxy_head("POST /api/users HTTP/1.1\r\nContent-Length: 5\r\n\r\n", "1.1.1.1", "").is_none());
+        assert_eq!(proxy_head("GET /api/app/catalog HTTP/1.1\r\n\r\n", "1.1.1.1", "").map(|x| x.1), Some(0));
+        assert_eq!(proxy_head("GET /app/return?t=x HTTP/1.1\r\n\r\n", "1.1.1.1", "").map(|x| x.1), Some(0));
         assert!(proxy_head("GET /sub/abc HTTP/2\r\n\r\n", "1.1.1.1", "").is_none());
         assert!(proxy_head("GET /sub/abc HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n", "1.1.1.1", "").is_none());
     }

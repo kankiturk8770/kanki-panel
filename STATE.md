@@ -1,5 +1,14 @@
 # STATE
 
+## 3.77.1 — the Kanki app's store reaches the panel through the subscription domain and the Iran relay (done; `main`)
+- Root cause of «پنل خطا داد» in the app's store (1.46.0): the app talks to its subscription host, and that host's Caddy
+  site forwarded only `/sub/* /api/config/* /assets/* /tg/*`, so every `/api/app/*` call got Caddy's 404. Now the site also
+  forwards `/api/app/* /app/return` (`subdomain::block`; `ensure_on_start` rewrites the Caddyfile on the next start).
+- Iran relay (`subiran`): `PUBLIC` has `/api/app/` and `/app/return`; `proxy_head` passes POST only under `/api/app/`, with
+  one `Content-Length` of at most 4 KB (no chunked body), and `relay` forwards exactly that body. GET / HEAD as before.
+- Tests: `the_relay_passes_an_app_post_with_its_body` (split body forwarded byte for byte, 409 passed back, a missing body
+  gets 400 without reaching the panel), `head_is_rewritten_for_the_panel` (POST rules).
+
 ## 3.77.0 — One Users list (Online first) with trials apart, a clean sub page, readable WireGuard names, one all-in-one catalog, the Kanki app's API (done; `main`)
 Kept as they were: payment verification and settlement, `Db::immediate` transactions, auth, rate limits, callback
 checks, the mini app's POST + one-time nonce + `X-Tg-Init`. No rial gateway or checkout URL was added.
