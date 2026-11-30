@@ -523,20 +523,47 @@ pub fn count_usage(app: &App, key: &str, st: &Value) {
 
 // ------------------------------------------------------------------ subscription
 
-/// What a subscriber's app needs to use DNS (Null when the user has no DNS).
-pub fn sub_info(app: &App, u: &User) -> Value {
+/// The DNS servers a subscriber is given: shown, switched on on their server (a relay also needs its exit), and
+/// reachable by an address (a plain one, or a TLS name)
+fn deliverable<'a>(app: &App, s: &'a DnsSettings) -> Vec<&'a DnsSrv> {
+    let runs = |sid: &str| crate::access::server_runs(app, sid, "dns");
+    s.servers
+        .iter()
+        .filter(|x| !x.hidden && runs(&x.server))
+        .filter(|x| x.role != "relay" || s.servers.iter().any(|e| e.server == x.exit && e.role == "exit" && runs(&e.server)))
+        .filter(|x| !answer_ip(x).is_empty() || !host_of(s, x).is_empty())
+        .collect()
+}
+
+/// 3.77.3: why customers whose plan has Kanki DNS get no DNS server right now (None: they get one)
+pub fn delivery_gap(app: &App) -> Option<&'static str> {
     let s = settings(app);
-    if !s.on || !u.has_proto("dns") || !u.active() {
+    if !s.on {
+        Some("off")
+    } else if deliverable(app, &s).is_empty() {
+        Some("no_server")
+    } else {
+        None
+    }
+}
+
+/// What a subscriber's app needs to use DNS (Null when the user has no DNS). 3.77.3: a plan with DNS while the panel
+/// has no DNS server to give says so (`unavailable`), so the app does not tell the customer their plan lacks DNS.
+pub fn sub_info(app: &App, u: &User) -> Value {
+    if !u.has_proto("dns") || !u.active() {
         return Value::Null;
     }
+    let s = settings(app);
+    let mut list = if s.on { deliverable(app, &s) } else { vec![] };
+    if list.is_empty() {
+        return json!({ "unavailable": true, "servers": [] });
+    }
     let token = user_token(&u.code);
-    let mut list: Vec<&DnsSrv> = s.servers.iter().filter(|x| !x.hidden).collect();
     // relays first: inside Iran is the faster and safer way in
     list.sort_by_key(|x| if x.role == "relay" { 0 } else { 1 });
     let names = crate::tunnel::panel::server_names(app);
     let servers: Vec<Value> = list
         .iter()
-        .filter(|x| x.role != "relay" || s.servers.iter().any(|e| e.server == x.exit && e.role == "exit"))
         .map(|x| {
             let host = host_of(&s, x);
             let ip = answer_ip(x);

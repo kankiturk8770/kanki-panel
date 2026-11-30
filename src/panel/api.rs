@@ -528,6 +528,8 @@ async fn overview(State(app): St, h: HeaderMap) -> Response {
         "disabled": us.iter().filter(|u| !u.enabled).count(),
         "nodes": nodes.len(), "nodes_online": nodes.iter().filter(|n| n.online).count(),
         "sales": sales.0, "revenue": sales.1, "pending_orders": pending, "protocols": protos, "trials": trials.len(),
+        // 3.77.3: customers with Kanki DNS in their plan but no DNS server to give them
+        "dns_gap": if protos.get("dns").copied().unwrap_or(0) > 0 { crate::dns::panel::delivery_gap(&app) } else { None },
     })).into_response()
 }
 

@@ -1110,6 +1110,8 @@ var FA={
  "VIP":"VIP",
  "Web server":"وب‌سرور",
  "waiting for approval":"منتظر تأیید",
+ "DNS is off: customers with DNS in their plan get none":"DNS کانکی خاموش است: مشتری‌هایی که DNS در پلنشان هست، DNS نمی‌گیرند",
+ "No DNS server is on with an address: customers with DNS in their plan get none":"هیچ سرور DNS روشن و آدرس‌دار نیست: مشتری‌هایی که DNS در پلنشان هست، DNS نمی‌گیرند",
  "press to update":"برای آپدیت بزنید",
  "New version":"نسخهٔ تازه",
  "The panel, the bot, the servers and the tunnels are fine.":"پنل، ربات، سرورها و تانل‌ها سالم‌اند.",

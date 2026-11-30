@@ -1058,3 +1058,32 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
     let (_, v) = call(&app, Method::GET, "/api/security", Some(&admin), None).await;
     assert_eq!(v["allow_plain_http_kdns"], false);
 }
+
+#[tokio::test]
+async fn a_plan_with_dns_says_when_the_panel_has_no_dns_server_to_give() {
+    let app = crate::test_app();
+    let vip = app.db.user(user(&app, "vipdns", "xray,hy2,kmix,awg,wg,dns", Tier::Vip)).unwrap();
+    let plain = app.db.user(user(&app, "nodns", "xray", Tier::V2ray)).unwrap();
+    let admin = token(&app, "admin");
+    // the DNS core off: the VIP plan is told DNS is unavailable (not «no DNS in your plan»), the dashboard says why
+    app.db.set("dns_cfg", &json!({"on": false, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
+    assert_eq!(crate::dns::panel::sub_info(&app, &vip), json!({"unavailable": true, "servers": []}));
+    assert_eq!(crate::dns::panel::sub_info(&app, &plain), Value::Null);
+    assert_eq!(call(&app, Method::GET, "/api/overview", Some(&admin), None).await.1["dns_gap"], "off");
+    // on, but the only server is hidden: still nothing to give
+    app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9", "hidden": true}]}).to_string());
+    assert_eq!(crate::dns::panel::sub_info(&app, &vip)["unavailable"], true);
+    assert_eq!(call(&app, Method::GET, "/api/overview", Some(&admin), None).await.1["dns_gap"], "no_server");
+    // a relay whose exit is switched off is not handed out either
+    app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
+    crate::access::set_agent_off(&app, "local", "dns", true).unwrap();
+    assert_eq!(crate::dns::panel::sub_info(&app, &vip)["unavailable"], true);
+    crate::access::set_agent_off(&app, "local", "dns", false).unwrap();
+    // a working server: the plan gets it and the dashboard is quiet
+    let v = crate::dns::panel::sub_info(&app, &vip);
+    assert!(v.get("unavailable").is_none() && v["servers"][0]["ip"] == "198.51.100.9", "{}", v);
+    assert_eq!(call(&app, Method::GET, "/api/overview", Some(&admin), None).await.1["dns_gap"], Value::Null);
+    // a disabled account never gets DNS addresses, even while they exist
+    app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&vip.id]).unwrap();
+    assert_eq!(crate::dns::panel::sub_info(&app, &app.db.user(vip.id).unwrap()), Value::Null);
+}

@@ -438,12 +438,22 @@ impl Limits {
                 if take > 0 {
                     *open.entry((n.clone(), p.clone())).or_default() += take;
                 }
+                let xray = p == "xray";
                 let key = (u, n, p);
                 if take < c {
                     if let Some(addrs) = eps.get(&key) {
                         let b = self.blocked.entry(key).or_default();
-                        for a in addrs.iter().skip(take as usize) {
-                            if !b.contains(a) {
+                        // Xray counts networks (3.77.3): the first `take` networks stay, every address of the others goes
+                        let mut nets: Vec<String> = vec![];
+                        for (i, a) in addrs.iter().enumerate() {
+                            let extra = if xray {
+                                let net = crate::xray::panel::ip_net(a);
+                                let k = nets.iter().position(|x| *x == net).unwrap_or_else(|| { nets.push(net); nets.len() - 1 });
+                                k >= take as usize
+                            } else {
+                                i >= take as usize
+                            };
+                            if extra && !b.contains(a) {
                                 b.push(a.clone());
                             }
                         }
@@ -1231,6 +1241,20 @@ mod live_tests {
         let nodes: HashSet<String> = ["x:ir".to_string()].into_iter().collect();
         l.round(&[(1, "x:ir".to_string(), "xray".to_string(), 2)], &eps, &nodes, &max, 1000);
         assert_eq!(l.dropped_on("x:ir", "xray"), vec![(1, "6.6.6.6".to_string())]);
+        // 3.77.3: one phone behind a carrier's NAT (many addresses of one pool) is one device: nothing dropped
+        let mut l2 = Limits::default();
+        let pool: Vec<String> = (1..=11).map(|i| format!("5.120.{}.{}", i, i * 7)).collect();
+        assert_eq!(crate::xray::panel::device_nets(&pool), 1);
+        let eps2: HashMap<(i64, String, String), Vec<String>> = [(key.clone(), pool.clone())].into_iter().collect();
+        l2.round(&[(1, "x:ir".to_string(), "xray".to_string(), 1)], &eps2, &nodes, &max, 1000);
+        assert!(l2.dropped_on("x:ir", "xray").is_empty());
+        // two networks on a one-device plan: every address of the second network goes, the first stays whole
+        let mut both = pool.clone();
+        both.extend(["31.7.1.1".to_string(), "31.7.200.9".to_string()]);
+        let eps3: HashMap<(i64, String, String), Vec<String>> = [(key.clone(), both)].into_iter().collect();
+        let mut l3 = Limits::default();
+        l3.round(&[(1, "x:ir".to_string(), "xray".to_string(), 2)], &eps3, &nodes, &max, 1000);
+        assert_eq!(l3.dropped_on("x:ir", "xray"), vec![(1, "31.7.1.1".to_string()), (1, "31.7.200.9".to_string())]);
         assert!(l.is_dropped(1, "x:ir", "xray", "6.6.6.6") && !l.is_dropped(1, "x:ir", "xray", "5.5.5.5"));
         // Xray drops are not firewall rules
         assert!(l.blocks_on("x:ir").is_empty());

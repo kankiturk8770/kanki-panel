@@ -1459,8 +1459,12 @@ pub fn live_units(now: i64) -> (Vec<(i64, String, String, i64)>, HashMap<(i64, S
     let mut eps = HashMap::new();
     for ((id, node), mut v) in devs {
         v.sort();
-        units.push((id, node.clone(), "xray".to_string(), v.len() as i64));
-        eps.insert((id, node, "xray".to_string()), v.into_iter().map(|x| x.1).collect());
+        // 3.77.3: a device is a network, not an address: a phone behind a carrier's NAT (Iran and Turkey mobile) opens
+        // its connections from many addresses of one pool, and the Iran tunnel's copies arrive from the tunnel's
+        // address. Counting addresses made one phone «11 connections» and the limit then dropped its own addresses.
+        let ips: Vec<String> = v.into_iter().map(|x| x.1).collect();
+        units.push((id, node.clone(), "xray".to_string(), device_nets(&ips) as i64));
+        eps.insert((id, node, "xray".to_string()), ips);
     }
     let mut s = seen().lock().unwrap_or_else(|e| e.into_inner());
     s.retain(|(sid, _), e| now - e.2 < 600 || fresh.contains(sid));
@@ -1470,6 +1474,30 @@ pub fn live_units(now: i64) -> (Vec<(i64, String, String, i64)>, HashMap<(i64, S
             .map(|((sid, id), _)| (*id, format!("x:{}", sid), "xray".to_string(), 1)),
     );
     (units, eps, fresh.into_iter().map(|k| format!("x:{}", k)).collect())
+}
+
+/// The network of an address that counts as one device: IPv4 /16, IPv6 /48 (a carrier's NAT pool or a home's
+/// prefix); private, loopback and carrier-grade NAT ranges (a tunnel arriving from inside) are one network.
+pub fn ip_net(ip: &str) -> String {
+    match ip.trim().trim_start_matches('[').split(']').next().unwrap_or("").parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => {
+            let o = a.octets();
+            if a.is_private() || a.is_loopback() || (o[0] == 100 && (64..128).contains(&o[1])) { "local".into() } else { format!("{}.{}", o[0], o[1]) }
+        }
+        Ok(std::net::IpAddr::V6(a)) => match a.to_ipv4_mapped() {
+            Some(v4) => ip_net(&v4.to_string()),
+            None => { let g = a.segments(); format!("{:x}:{:x}:{:x}", g[0], g[1], g[2]) }
+        },
+        Err(_) => ip.to_string(),
+    }
+}
+
+/// How many devices a list of addresses is: its distinct networks (`ip_net`)
+pub fn device_nets(ips: &[String]) -> usize {
+    let mut n: Vec<String> = ips.iter().map(|i| ip_net(i)).collect();
+    n.sort();
+    n.dedup();
+    n.len()
 }
 
 /// The users whose Xray is shut on server `sid` by the connection limit
