@@ -4,6 +4,7 @@
 - **No Subagents for Routine Work:** Run searches, builds, and tests directly. Redirect noisy command output to `/tmp/run.log` and read only the tail on failure.
 - **Context Hygiene:** Use `rg`, targeted line ranges, and `STATE.md` (when present). Never read lockfiles, binaries, build outputs, or unchanged files. Make surgical edits only.
 - **Concise Output:** Keep any progress notes to 1 short line; no filler or long explanations.
+- **Keep Context Fresh:** Update STATE.md in 3–5 lines after major changes so new sessions avoid re-scanning the codebase.
 
 ## 2. ZERO DUMMY CODE & END-TO-END WIRING
 - **Strictly Banned:** `TODO`, `FIXME`, `todo!()`, `unimplemented!()`, stub functions, hardcoded mocks, or placeholder logic in production paths.
@@ -38,3 +39,4 @@
 - **Changed:** file paths
 - **Wired & Hardened:** 3–5 short bullets
 - **Verified:** build, linter, and test results
+- **Not Verified:** anything not tested live (e.g. physical device or browser)
