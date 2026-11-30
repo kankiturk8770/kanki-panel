@@ -452,6 +452,7 @@ pub async fn run(app: Arc<App>) {
         if crate::migrate::frozen() {
             continue;
         }
+        sweep(&app, now());
         let gone = app.db.finished_trials();
         for u in &gone {
             crate::api::delete_user(&app, u.id);
@@ -482,6 +483,30 @@ pub async fn run(app: Arc<App>) {
         }
         if changed {
             crate::sync::sync_all(&app).await;
+        }
+    }
+}
+
+/// How long an unpaid purchase is kept: the TON watcher looks 3 hours back, a gateway or Stars invoice lives about as long
+pub const UNPAID_TTL: i64 = 6 * 3600;
+
+/// 3.77.1: purchases the customer opened and never paid go by themselves (they never reach the admin's «open orders»):
+/// bot orders still `waiting` and app TON orders still `pending` after `UNPAID_TTL`, toman handover tokens and return links
+/// past their time. An order with a receipt or a payment to check (`pending` in the bot) is never touched.
+pub fn sweep(app: &App, t: i64) -> usize {
+    let cut = t - UNPAID_TTL;
+    let r = app.db.with(|c| -> rusqlite::Result<usize> {
+        let mut n = c.execute("DELETE FROM orders WHERE status='waiting' AND COALESCE(created,0)<?1", [cut])?;
+        n += c.execute("DELETE FROM app_orders WHERE status='pending' AND created<?1", [cut])?;
+        c.execute("DELETE FROM app_intents WHERE exp<?1", [t - 86400])?;
+        c.execute("DELETE FROM app_returns WHERE exp<?1", [t])?;
+        Ok(n)
+    });
+    match r {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("unpaid orders: not cleaned: {}", e);
+            0
         }
     }
 }

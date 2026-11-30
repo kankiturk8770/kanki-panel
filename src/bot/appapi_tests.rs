@@ -319,3 +319,21 @@ async fn the_return_link_opens_the_app_once() {
     assert_eq!(call(&app, Method::GET, &path, "198.51.100.90", None, None).await.0, StatusCode::GONE);
     assert_eq!(call(&app, Method::GET, "/app/return?t=../../etc", "198.51.100.90", None, None).await.0, StatusCode::NOT_FOUND);
 }
+
+#[test]
+fn unpaid_purchases_go_by_themselves_and_receipts_stay() {
+    let app = crate::test_app();
+    let t = now();
+    for (st, age) in [("waiting", UNPAID_TTL + 60), ("waiting", 60), ("pending", UNPAID_TTL + 60), ("done", UNPAID_TTL + 60)] {
+        app.db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(1,1,'new',0,'ton','1',?1,'','',?2)", &[&st, &(t - age)]).unwrap();
+    }
+    app.db.exec("INSERT INTO app_orders(public_id,plan_id,toman,ton_nano,memo,wallet,status,created) VALUES('A',1,1,'1','M1','0:A','pending',?1),('B',1,1,'1','M2','0:A','pending',?2),('C',1,1,'1','M3','0:A','paid',?1)",
+        &[&(t - UNPAID_TTL - 60), &(t - 60)]).unwrap();
+    assert_eq!(sweep(&app, t), 2);
+    let left: Vec<(String, i64)> = app.db.with(|c| { let mut s = c.prepare("SELECT status, created FROM orders ORDER BY id").unwrap();
+        let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect(); v });
+    assert_eq!(left.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["waiting", "pending", "done"], "a fresh unpaid order and every receipt / delivered order stay");
+    let apps: Vec<String> = app.db.with(|c| { let mut s = c.prepare("SELECT public_id FROM app_orders ORDER BY id").unwrap();
+        let v = s.query_map([], |r| r.get(0)).unwrap().flatten().collect(); v });
+    assert_eq!(apps, vec!["B", "C"]);
+}

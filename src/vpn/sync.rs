@@ -1150,6 +1150,15 @@ pub async fn remote_post(app: &App, n: &Node, path: &str) -> Option<Value> {
     }
 }
 
+/// `remote_post` / `remote_post_json` for a server that was deleted from the panel: the same call, but a server that is
+/// gone does not fill the log (the caller decides what a failure means: `api::spawn_node_removal` notes it once)
+pub async fn remote_call_quiet(app: &App, n: &Node, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let raw = match body { Some(b) => Some(serde_json::to_vec(b).map_err(|e| e.to_string())?), None => None };
+    let wait = std::time::Duration::from_secs(if body.is_some() { 60 } else { 120 });
+    let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, raw, wait, node_legacy(app, n)).await.map_err(|e| e.to_string())?;
+    r.json::<Value>().map_err(|e| e.to_string())
+}
+
 pub async fn remote_post_json(app: &App, n: &Node, path: &str, body: &Value) -> Option<Value> {
     let raw = serde_json::to_vec(body).ok()?;
     let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, Some(raw), std::time::Duration::from_secs(60), node_legacy(app, n)).await;

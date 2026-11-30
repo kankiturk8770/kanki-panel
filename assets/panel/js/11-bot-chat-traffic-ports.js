@@ -23,6 +23,8 @@ function drawNodesCard(list){var el=$('#nc');if(!el)return;
 var LG={src:localStorage.getItem('kk_lsrc')||'all',lv:'all',paused:false,lines:[],err:''};
 var LSRC=[['all','All services'],['panel','Kanki Panel'],['wireguard','WireGuard'],['amneziawg','AmneziaWG'],['hysteria2','Hysteria2'],['kankimix','KANKI MIX'],['web','Web (Caddy)']];
 function lgLevel(x){var m=x.m||'';
+ // (3.77.1) Caddy waiting for the panel while it restarts (an update): information, never an error
+ if(x.restart)return 'i';
  if(x.p<=3||/\b(error|err|fatal|panic|fail(ed|ure)?|critical|denied|refused)\b|"level":"(error|fatal)"/i.test(m))return 'e';
  if(x.p>=7||/\b(debug|dbg|trace)\b|"level":"debug"/i.test(m))return 'd';return 'i'}
 function logCard(){return '<section class="card klog" id="lgc"><div class="kc-h"><div><h3>'+t('Live log')+'</h3><small class="muted">'+t('Panel and VPN services on this server')+'</small></div>'+

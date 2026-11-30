@@ -1,5 +1,16 @@
 # STATE
 
+## 3.77.2 — no abandoned orders, a deleted server is forgotten, restart noise is not an error (done; `main`)
+- Dashboard «open orders» counts only orders that need the admin (`status='pending'`: a receipt, a short or late payment).
+  `appapi::sweep` (every 20 s in `appapi::run`) deletes purchases nobody paid after `UNPAID_TTL` (6 h): bot orders still
+  `waiting`, app TON orders still `pending`; expired toman tokens and return links. Receipts and delivered orders stay.
+- A deleted server that does not answer: asked quietly (`sync::remote_call_quiet`) every minute for 15 minutes
+  (`LEFTOVER_TTL`, was 72 h with an error line every 30 minutes), one log line when it is deleted, then forgotten.
+- `/api/logs`: Caddy's «connection refused» to the panel's own port and «aborting with incomplete response» within
+  −15…+60 s of a kanki-panel stop / start are marked `restart` and lowered to info (`admin::mark_restart_noise`); the
+  dashboard and the live log do not count them as errors. A refusal far from a restart stays an error.
+- Tests: `unpaid_purchases_go_by_themselves_and_receipts_stay`, `refusals_while_the_panel_restarts_are_not_errors_but_others_are`.
+
 ## 3.77.1 — the Kanki app's store reaches the panel through the subscription domain and the Iran relay (done; `main`)
 - Root cause of «پنل خطا داد» in the app's store (1.46.0): the app talks to its subscription host, and that host's Caddy
   site forwarded only `/sub/* /api/config/* /assets/* /tg/*`, so every `/api/app/*` call got Caddy's 404. Now the site also

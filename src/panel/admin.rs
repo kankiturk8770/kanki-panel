@@ -588,8 +588,39 @@ async fn logs(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, Stri
     }
     let units: Vec<String> = units.iter().map(|u| u.to_string()).collect();
     let mut lines = tokio::task::spawn_blocking(move || journal(&units, n, false)).await.unwrap_or_default();
+    mark_restart_noise(&mut lines, app.env.get("PANEL_PORT").map(|s| s.trim()).unwrap_or(""));
     redact_lines(&app, &mut lines);
     Json(json!({ "src": src, "lines": lines })).into_response()
+}
+
+/// 3.77.1: Caddy's «connection refused» to the panel's own port (and «aborting with incomplete response») in the
+/// seconds the panel restarts (an update, a restart from the panel): not a fault. Such a line is kept in the log but
+/// marked `restart` and lowered to info, so the dashboard never counts it as an error. A refusal far from any
+/// restart of the panel stays an error (the panel really is down).
+pub fn mark_restart_noise(lines: &mut [Value], panel_port: &str) {
+    let restarts: Vec<i64> = lines.iter().filter(|l| {
+        let m = l["m"].as_str().unwrap_or("");
+        m.contains("kanki-panel.service") && ["Stopping", "Stopped", "Deactivated", "Started", "Scheduled restart"].iter().any(|k| m.contains(k))
+    }).filter_map(|l| l["ts"].as_i64()).collect();
+    if restarts.is_empty() {
+        return;
+    }
+    let own = if panel_port.is_empty() { String::new() } else { format!("127.0.0.1:{}", panel_port) };
+    for l in lines.iter_mut() {
+        if !l["u"].as_str().unwrap_or("").starts_with("caddy") {
+            continue;
+        }
+        let m = l["m"].as_str().unwrap_or("");
+        let refused = m.contains("connect: connection refused") && (own.is_empty() || m.contains(&own));
+        if !(refused || m.contains("aborting with incomplete response")) {
+            continue;
+        }
+        let ts = l["ts"].as_i64().unwrap_or(0);
+        if restarts.iter().any(|r| ts >= r - 15 && ts <= r + 60) {
+            l["p"] = json!(6);
+            l["restart"] = json!(true);
+        }
+    }
 }
 
 /// The panel's own secrets (settings, env): never shown in a log line, whatever printed them
@@ -915,4 +946,28 @@ pub fn drop_legacy_openvpn() {
     let kept: Vec<&str> = t.lines().filter(|l| !l.trim_start().starts_with("OVPN_")).collect();
     let _ = std::fs::write(ENVF, kept.join("\n") + "\n");
     eprintln!("OpenVPN of an old Kanki version removed from this server ({} service(s), {} port(s))", units.len(), ports.len());
+}
+
+#[cfg(test)]
+mod restart_noise_tests {
+    use serde_json::json;
+
+    #[test]
+    fn refusals_while_the_panel_restarts_are_not_errors_but_others_are() {
+        let mut l = vec![
+            json!({"ts": 1000, "p": 6, "u": "init.scope", "m": "kanki-panel.service: Deactivated successfully."}),
+            json!({"ts": 1001, "p": 3, "u": "caddy.service", "m": "{\"level\":\"error\",\"msg\":\"dial tcp 127.0.0.1:29332: connect: connection refused\"}"}),
+            json!({"ts": 1003, "p": 6, "u": "init.scope", "m": "Started kanki-panel.service - Kanki (kanki-panel)."}),
+            json!({"ts": 1040, "p": 3, "u": "caddy.service", "m": "{\"level\":\"error\",\"msg\":\"aborting with incomplete response\"}"}),
+            // long after the restart: the panel is really down
+            json!({"ts": 5000, "p": 3, "u": "caddy.service", "m": "{\"level\":\"error\",\"msg\":\"dial tcp 127.0.0.1:29332: connect: connection refused\"}"}),
+            // another upstream (not the panel) refusing at the restart: a real error
+            json!({"ts": 1002, "p": 3, "u": "caddy.service", "m": "dial tcp 127.0.0.1:8443: connect: connection refused"}),
+        ];
+        super::mark_restart_noise(&mut l, "29332");
+        let p: Vec<i64> = l.iter().map(|x| x["p"].as_i64().unwrap()).collect();
+        assert_eq!(p, vec![6, 6, 6, 6, 3, 3]);
+        assert_eq!(l[1]["restart"], true);
+        assert!(l[4].get("restart").is_none());
+    }
 }

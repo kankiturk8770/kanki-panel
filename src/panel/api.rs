@@ -511,8 +511,9 @@ async fn overview(State(app): St, h: HeaderMap) -> Response {
         let r = crate::bot::revenue(&app.db);
         (r.count, r.toman())
     };
-    // orders still waiting for the customer's payment or the admin's check
-    let pending: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE status IN ('pending','waiting','paid')", [], |r| r.get(0)).unwrap_or(0));
+    // 3.77.1: only orders that need the admin (a receipt to approve, a payment that came short or late); a purchase the
+    // customer opened and never paid is not the admin's business (it is removed by itself, `appapi::sweep`)
+    let pending: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE status='pending'", [], |r| r.get(0)).unwrap_or(0));
     let mut protos: HashMap<&str, usize> = HashMap::new();
     for p in ["wg", "awg", "hy2", "kmix", "xray", "dns"] {
         protos.insert(p, us.iter().filter(|u| u.has_proto(p)).count());
@@ -1017,10 +1018,13 @@ fn save_leftovers(app: &App, v: &[Leftover]) {
 
 /// Asks the node to cut its users off, stop KANKI MIX, remove its VPN services, close their ports and
 /// uninstall its agent (3.6.8+). True when the node confirmed it.
+/// 3.77.1: quiet (a deleted server that is gone must not write an error into the log every time it is asked)
 async fn remove_remote(app: &Arc<App>, n: &Node) -> bool {
     let empty = SyncReq { kmix: Some(crate::kmix::KmixCfg::default()), kcore: Some(json!({})), ..Default::default() };
-    let synced = sync::remote_post_json(app, n, "/agent/sync", &json!(empty)).await.is_some();
-    synced && sync::remote_post(app, n, "/agent/remove").await.map(|v| v["ok"].as_bool() == Some(true)).unwrap_or(false)
+    if sync::remote_call_quiet(app, n, "/agent/sync", Some(&json!(empty))).await.is_err() {
+        return false;
+    }
+    matches!(sync::remote_call_quiet(app, n, "/agent/remove", None).await, Ok(v) if v["ok"].as_bool() == Some(true))
 }
 
 /// Removes a deleted node from its server in the background; when it does not answer it is kept
@@ -1034,6 +1038,7 @@ pub(crate) fn spawn_node_removal(app: &Arc<App>, n: Node) {
             return;
         }
         crate::tunnel::panel::note_node(&n.id, "off");
+        eprintln!("server {} was deleted but did not answer; it is asked to clean itself for {} minutes, then forgotten", n.name, LEFTOVER_TTL / 60);
         let _g = LEFTOVER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = leftovers(&app);
         l.retain(|x| x.id != n.id);
@@ -1042,12 +1047,12 @@ pub(crate) fn spawn_node_removal(app: &Arc<App>, n: Node) {
     });
 }
 
-/// How long a deleted node that does not answer is asked again (3.68: 72 hours, was 10 minutes)
-const LEFTOVER_TTL: i64 = 72 * 3600;
+/// How long a deleted node that does not answer is asked again: 3.77.1 15 minutes (3.68 had 72 hours; a deleted server
+/// has nothing to do with the panel any more, and one that is gone was asked and logged every 30 minutes for days)
+const LEFTOVER_TTL: i64 = 15 * 60;
 
-/// The deleted nodes that did not answer are asked again to remove themselves (every minute for ten minutes,
-/// then every 30 minutes, until `LEFTOVER_TTL`; a server gone for good is not asked forever); one whose address
-/// belongs to a node added again is left alone
+/// The deleted nodes that did not answer are asked again, quietly, to remove themselves: every minute until
+/// `LEFTOVER_TTL`, then forgotten; one whose address belongs to a node added again is left alone
 pub async fn leftover_loop(app: Arc<App>) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -1061,16 +1066,9 @@ pub async fn leftover_loop(app: Arc<App>) {
         let used: Vec<String> = app.db.nodes().into_iter().map(|n| n.address).collect();
         let tried: Vec<String> = list.iter().map(|x| x.id.clone()).collect();
         let mut keep = vec![];
-        let minute = now() / 60;
         for x in list {
             let age = now() - x.at;
-            // 3.68: asked every minute for the first ten, then every 30 minutes, for 72 hours (a server that was
-            // only down for a while still removes its users and services when it comes back)
             if age > LEFTOVER_TTL || used.contains(&x.address) {
-                continue;
-            }
-            if age > 600 && minute % 30 != 0 {
-                keep.push(x);
                 continue;
             }
             let n = Node { id: x.id.clone(), name: x.name.clone(), address: x.address.clone(), token: x.token.clone(), insecure: x.insecure, ..Default::default() };
