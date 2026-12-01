@@ -1,6 +1,6 @@
 # STATE
 
-## 3.77.6 — a Tonkeeper order shows the rates it was priced at (done; `main`)
+## 3.77.7 — a Tonkeeper order shows the rates it was priced at (done; `main`; version bumped so servers update)
 - `POST /api/app/orders` also returns `amount_toman` (int), `usd_amount` (2 dp), `usd_toman_rate` (int toman / USD),
   `ton_usd_rate` (3 dp USD / TON), all from the same cached `pay::rates` used for `ton_nano` (no extra market call; a
   client rate field is refused by `deny_unknown_fields`). `GET …/status` unchanged and read-only (no rate fields).
