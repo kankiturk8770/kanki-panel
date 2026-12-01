@@ -248,7 +248,7 @@ fn service_tx(c: &rusqlite::Connection, id: i64, service: &str, add: &str, upgra
     let next = if upgrade { have.with(bought) } else { bought };
     // 3.82: a strict account of the same tier keeps its list (an admin may have narrowed it); an account from before
     // 3.82 is delivered as a strict tier from this renewal on (PRO: AmneziaWG + WireGuard, no V2Ray)
-    if u.strict && next == have && (upgrade || u.service() == service) {
+    if u.strict && next == have && (upgrade || u.service() == service) && u.protocols == next.strict_clamp(&u.protocols) {
         return Ok(());
     }
     let mut ps = if next == bought { next.strict_clamp(add) } else { next.strict_clamp(&union_list(&u.protocols, add)) };
@@ -883,11 +883,16 @@ fn brand_now(db: &crate::db::Db) -> String {
 /// 3.55: the new welcome and main-menu buttons (the owner's layout) replace what was set before, once; after that
 /// the admin's own changes stay
 fn ux_once(db: &crate::db::Db) -> bool {
-    // 3.82: the strict tiers' buy head replaces a saved one; the V2Ray trial of 3 hours (the old default) is a day
+    // 3.82: the strict tiers' buy head replaces a saved one; the bot's two-service trial is 500 MB for 2 hours
+    // (a saved size of the old defaults moves to it; an admin's own numbers stay)
     if db.get("bot_ux_v11") != "1" {
         db.set("bot_ux_v11", "1");
         db.set("txt_cats", "");
-        if db.get("trial_hours").trim() == "3" { db.set("trial_hours", "24"); }
+    }
+    if db.get("bot_ux_v12") != "1" {
+        db.set("bot_ux_v12", "1");
+        if matches!(db.get("trial_mb").trim(), "300" | "1024") { db.set("trial_mb", "500"); }
+        if matches!(db.get("trial_hours").trim(), "3" | "24") { db.set("trial_hours", "2"); }
     }
     // 3.81: the short TON button replaces a saved long one (its first letter was cut on 360 px phones), once
     if db.get("bot_ux_v10") != "1" {
@@ -932,7 +937,7 @@ fn ux_once(db: &crate::db::Db) -> bool {
         db.set(&format!("btn_{}", k), "");
     }
     // the owner's sales numbers (3.56): a short trial, the offers after it, the invite gift
-    for (k, v) in [("trial_mb", "300"), ("trial_hours", "24"), ("trial_offer_pct", "15"), ("trial_offer_hours", "12"),
+    for (k, v) in [("trial_mb", "500"), ("trial_hours", "2"), ("trial_offer_pct", "15"), ("trial_offer_hours", "12"),
         ("back_pct", "20"), ("back_hours", "48"), ("renew_bonus_pct", "10"), ("ref_gb", "5"), ("ref_days", "7")] {
         db.set(k, v);
     }
@@ -1970,7 +1975,7 @@ impl Bot {
                 parts.push(format!("{}📲 کلاینت‌ها: {}", RLM, ltr("V2Box · v2rayNG · v2rayN")));
             }
         }
-        if u.strict && u.shows_wg() {
+        if (u.strict || u.combo_trial()) && u.shows_wg() {
             let page = crate::api::sub_origin(&self.app);
             let at = if page.starts_with("http") { ltr(&format!("<code>{}/sub/h/{}</code>", esc(&page), crate::sublink::hash_of(&self.app, u))) } else { String::new() };
             parts.push(format!("🛡️ <b>بکاپ یک‌فایلی {} و کانفیگ هر کشور</b>\n{}\n{}📲 کلاینت‌ها: {}", ltr("AmneziaVPN"), at, RLM, ltr("AmneziaVPN · WireGuard")));
@@ -1983,7 +1988,9 @@ impl Bot {
 
     /// 3.82: the line under the box, as for what the account was sent
     fn keys_hint(&self, u: &User) -> &'static str {
-        if !u.strict {
+        if u.combo_trial() {
+            "🧪 هر دو را امتحان کنید: لینک V2Ray را کپی کنید و فایل بکاپ آمنزیا را از دکمه‌ها بگیرید؛ هر کدام بهتر بود، همان را بخرید."
+        } else if !u.strict {
             "📋 کد و لینک را با دکمه‌های زیر با یک لمس کپی کنید."
         } else if u.shows_code() {
             "📋 کد را با دکمه‌ی زیر کپی کنید و داخل اپلیکیشن وارد کنید."
@@ -2022,7 +2029,7 @@ impl Bot {
         }
         let mut rows: Kb = row.into_iter().map(|x| vec![x]).collect();
         // 3.82: a strict PRO account gets the AmneziaVPN backup; a strict VIP the app's downloads (no link at all)
-        if u.strict && u.shows_wg() {
+        if (u.strict || u.combo_trial()) && u.shows_wg() {
             rows.push(vec![b(&self.bt("amz"), &format!("amz:{}", u.id))]);
         }
         if u.strict && u.shows_code() {
@@ -2081,8 +2088,9 @@ impl Bot {
 
     /// The trial's message: what it is, what to copy (as for its tier), the device guide and the account page
     fn trial_delivery(&self, u: &User, mb: i64, hours: i64) -> (String, Value) {
-        let t = format!("🎁 <b>تست رایگان شما فعال شد</b>\n\n📦 حجم: <b>{} مگابایت</b>\n⏳ اعتبار: <b>{} ساعت</b>\n👤 نام اشتراک: <b>{}</b>\n\n{}\n\n{}\n👇 دستگاه خود را انتخاب کنید تا برنامه و راهنما ارسال شود.",
-            fa_digits(&mb.to_string()), fa_digits(&hours.to_string()), esc(&u.username), self.keys_text(u), self.keys_hint(u));
+        let both = if u.combo_trial() { format!("\n🧪 شامل هر دو سرویس: 💠 {} و 💠 آمنزیا و وایرگارد", ltr("V2Ray")) } else { String::new() };
+        let t = format!("🎁 <b>تست رایگان شما فعال شد</b>\n\n📦 حجم: <b>{} مگابایت</b>\n⏳ اعتبار: <b>{} ساعت</b>\n👤 نام اشتراک: <b>{}</b>{}\n\n{}\n\n{}\n👇 دستگاه خود را انتخاب کنید تا برنامه و راهنما ارسال شود.",
+            fa_digits(&mb.to_string()), fa_digits(&hours.to_string()), esc(&u.username), both, self.keys_text(u), self.keys_hint(u));
         let mut rows: Kb = self.copy_rows(u);
         rows.push(self.how_devices_kb(u.id));
         if let Some(a) = self.account_btn(u) {
@@ -3085,9 +3093,9 @@ impl Bot {
                 self.waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&uid);
                 return self.after_name(uid, chat, if d.ends_with("trial") { "trial" } else { "buy" }).await;
             }
-            "trial" => return self.trial_menu(chat, mid).await,
-            "trial:k" => return self.trial_app(chat, mid).await,
-            "trial:v" => {
+            // 3.82: one free trial in the bot, the V2Ray one (the Kanki app has its own VIP trial inside the app);
+            // `trial:v` / `trial:k` of an older message open the same
+            "trial" | "trial:v" | "trial:k" => {
                 if self.db().on("trial_on") && !self.trial_taken(uid) && self.needs_name(uid) {
                     let (t, kb) = self.name_ask(uid, "trial");
                     return self.edit(chat, mid, &t, Some(kb)).await;
@@ -4249,45 +4257,6 @@ impl Bot {
         self.trial_ok(uid, chat, mid).await;
     }
 
-    /// 3.82: the sizes of the two trials as a phone reads them: (VIP app «2 گیگ · 2 روزه», V2Ray «300 مگ · 1 روزه»)
-    fn trial_sizes(&self) -> (String, String) {
-        let size = |mb: i64| if mb >= 1024 && mb % 1024 == 0 { format!("{} گیگ", mb / 1024) } else { format!("{} مگ", mb) };
-        let span = |h: i64| if h % 24 == 0 { format!("{} روزه", h / 24) } else { format!("{} ساعته", h) };
-        let (amb, ah) = crate::appapi::trial_size(&self.app);
-        let (vmb, vh) = (self.num_set("trial_mb", 10, 10240), self.num_set("trial_hours", 1, 720));
-        (format!("{} · {}", size(amb), span(ah)), format!("{} · {}", size(vmb), span(vh)))
-    }
-
-    /// 3.82: «تست رایگان» offers two trials: the Kanki app's VIP trial (taken inside the app, one tap) and the V2Ray one
-    async fn trial_menu(&self, chat: i64, mid: i64) {
-        let back = vec![b(&self.bt("back"), "home")];
-        if !self.db().on("trial_on") {
-            return self.edit(chat, mid, "تست رایگان فعلاً غیرفعال است.", Some(ik(vec![back]))).await;
-        }
-        let (app, v2) = self.trial_sizes();
-        let t = format!("🎁 <b>تست رایگان</b>\n\n{}👑 <b>تست {} رایگان اپلیکیشن {}</b>\n{}{}، با نصب اپ و یک لمس داخل خود اپ\n\n{}💠 <b>تست معمولی {}</b>\n{}{}، لینک ساب همین‌جا تحویل داده می‌شود\n\n👇 یکی را انتخاب کنید:",
-            RLM, ltr("VIP"), ltr("Kanki VPN"), RLM, app, RLM, ltr("V2Ray"), RLM, v2);
-        let rows: Kb = vec![
-            vec![b(&format!("{}👑 تست {} رایگان ({}) — با نصب اپ {}", RLM, ltr("VIP"), app, ltr("Kanki VPN")), "trial:k")],
-            vec![b(&format!("{}💠 تست معمولی {} ({})", RLM, ltr("V2Ray"), v2), "trial:v")],
-            back,
-        ];
-        self.edit(chat, mid, &t, Some(ik(rows))).await
-    }
-
-    /// 3.82: the VIP trial lives in the app: how to take it, and the app's downloads
-    async fn trial_app(&self, chat: i64, mid: i64) {
-        let (app, _) = self.trial_sizes();
-        let t = format!("👑 <b>تست {} رایگان اپلیکیشن {}</b>\n\n{}🎁 {}، بدون خرید\n\n{}1️⃣ اپلیکیشن را با دکمه‌های زیر نصب کنید.\n{}2️⃣ اپ را باز کنید و «تست رایگان» را بزنید؛ با یک لمس فعال می‌شود.\n{}3️⃣ دکمه‌ی اتصال را بزنید ✅\n\n{}📌 هر دستگاه یک بار.",
-            ltr("VIP"), ltr("Kanki VPN"), RLM, app, RLM, RLM, RLM, RLM);
-        let mut rows = self.app_dl_rows();
-        if rows.is_empty() {
-            rows.push(vec![b("💬 دریافت اپ از پشتیبانی", &self.support_link().map(|l| format!("url:{}", l)).unwrap_or_else(|| "support".into()))]);
-        }
-        rows.push(vec![b(&self.bt("back"), "trial")]);
-        self.edit(chat, mid, &t, Some(ik(rows))).await
-    }
-
     /// The free trial; true when the customer got the new account in the chat
     async fn trial_ok(&self, uid: i64, chat: i64, mid: i64) -> bool {
         let back = Some(ik(vec![vec![b(&self.bt("back"), "home")]]));
@@ -4305,8 +4274,10 @@ impl Bot {
         let mb = self.num_set("trial_mb", 10, 10240);
         let hours = self.num_set("trial_hours", 1, 720);
         let name = match self.cfg_name_for(uid) { Some(n) => format!("pick:{}", n), None => "auto-test".to_string() };
-        // 3.82: the bot's trial is the V2Ray one (the VIP trial is taken inside the Kanki app)
-        let protos = self.db().service_protocols("basic");
+        // 3.82: the bot's trial is both services it sells in one account (V2Ray + AmneziaWG / WireGuard), 500 MB for
+        // 2 hours by default: enough to try both and see which suits, too little to live on with several accounts.
+        // The VIP trial is taken inside the Kanki app.
+        let protos = format!("{},{}", self.db().service_protocols("basic"), self.db().service_protocols("pro"));
         // the claim and the account in ONE transaction: a double tap (or the bot and the mini app at once) gets
         // one trial, and a failed account leaves the trial unclaimed
         let made = self.db().immediate(|c| {
@@ -6414,10 +6385,10 @@ mod flow_tests {
         db.exec("UPDATE bot_users SET cfg_name='sara' WHERE tg_id=?1", &[&c]).unwrap();
         tap(&bot, from(c, "Sara", "sara"), "trial:v").await;
         let tr = db.users_of_tg(c).into_iter().find(|u| u.notes == "trial").unwrap();
-        assert!((tr.limit_gb * 1024.0 - 300.0).abs() < 1.0 && tr.max_conn == 1, "{:?}", (tr.limit_gb, tr.max_conn));
-        assert!((tr.expires_at - now() - 24 * 3600).abs() < 5);
-        assert_eq!((tr.tier(), tr.protocols.as_str(), tr.strict), (crate::access::Tier::Basic, "xray,hy2", true));
-        assert!(last(&log, c).contains("300 مگابایت") && last(&log, c).contains("24 ساعت") && !last(&log, c).contains("MB"), "{}", last(&log, c));
+        assert!((tr.limit_gb * 1024.0 - 500.0).abs() < 1.0 && tr.max_conn == 1, "{:?}", (tr.limit_gb, tr.max_conn));
+        assert!((tr.expires_at - now() - 2 * 3600).abs() < 5);
+        assert_eq!((tr.protocols.as_str(), tr.combo_trial(), tr.shows_v2(), tr.shows_wg(), tr.shows_code()), ("xray,hy2,awg,wg", true, true, true, false));
+        assert!(last(&log, c).contains("500 مگابایت") && last(&log, c).contains("2 ساعت") && !last(&log, c).contains("MB"), "{}", last(&log, c));
         // not yet: an hour in, volume left
         bot.trial_hook().await;
         assert!(!last(&log, c).contains("TEST15"));
@@ -6772,33 +6743,38 @@ mod flow_tests {
         };
         assert!(!lines.contains("vless://") && !lines.contains("hysteria2://") && !lines.contains("hy2://"), "{}", lines);
 
-        // «تست رایگان»: two choices; the VIP one makes nothing in the bot and shows the app's downloads
+        // «تست رایگان» in the bot: ONE account with both services the bot sells (V2Ray + AmneziaWG / WireGuard), straight
+        // away, 500 MB for 2 hours; the VIP trial is the Kanki app's own (no VIP choice in the bot). An older
+        // message's «trial:k» / «trial:v» button gives the same trial.
         db.set("trial_on", "1");
-        db.set("app_link", "https://example.com/kanki.apk");
-        db.set("win_link", "https://example.com/KankiVPN-Setup.exe");
         let c = 7362;
         bot.touch(c, &from(c, "Sara", "sara"), 0);
         db.exec("UPDATE bot_users SET cfg_name='sara' WHERE tg_id=?1", &[&c]).unwrap();
         tap(&bot, from(c, "Sara", "sara"), "trial").await;
-        let seen = |x: &str| x.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "");
-        let bs = buttons(&log, c);
-        let labels: Vec<(String, String)> = bs.iter().map(|b| (seen(&b.0), b.1.clone())).collect();
-        assert_eq!(&labels[..2], &[
-            ("👑 تست VIP رایگان (2 گیگ · 2 روزه) — با نصب اپ Kanki VPN".to_string(), "trial:k".to_string()),
-            ("💠 تست معمولی V2Ray (300 مگ · 1 روزه)".to_string(), "trial:v".to_string()),
-        ], "{:?}", labels);
-        assert!(db.users_of_tg(c).is_empty());
-        tap(&bot, from(c, "Sara", "sara"), "trial:k").await;
-        let t = last(&log, c);
-        assert!(seen(&t).contains("2 گیگ · 2 روزه") && t.contains("«تست رایگان»"), "{}", t);
-        let kb = last_kb(&log, c).to_vec();
-        let urls: Vec<String> = kb.iter().flatten().filter_map(|b| b["url"].as_str().map(|u| u.to_string())).collect();
-        assert!(urls.contains(&"https://example.com/kanki.apk".to_string()) && urls.contains(&"https://example.com/KankiVPN-Setup.exe".to_string()), "{:?}", urls);
-        assert!(db.users_of_tg(c).is_empty(), "the VIP trial is taken in the app, not in the bot");
-        tap(&bot, from(c, "Sara", "sara"), "trial:v").await;
+        assert!(!buttons(&log, c).iter().any(|b| b.1 == "trial:k" || b.0.contains("VIP")), "{:?}", buttons(&log, c));
         let tr = db.users_of_tg(c).into_iter().find(|u| u.notes == "trial").unwrap();
-        assert_eq!((tr.tier(), tr.protocols.as_str(), tr.strict), (crate::access::Tier::Basic, "xray,hy2", true));
-        assert!(last(&log, c).contains("لینک اشتراک V2Ray") && !last(&log, c).contains("کد فعال‌سازی"), "{}", last(&log, c));
+        assert_eq!((tr.protocols.as_str(), tr.combo_trial(), tr.shows_code()), ("xray,hy2,awg,wg", true, false));
+        assert!((tr.expires_at - now() - 2 * 3600).abs() < 5 && (tr.limit_gb * 1024.0 - 500.0).abs() < 1.0, "{:?}", (tr.expires_at, tr.limit_gb));
+        let t = last(&log, c);
+        assert!(t.contains("لینک اشتراک V2Ray") && t.contains("AmneziaVPN · WireGuard") && t.contains("شامل هر دو سرویس") && !t.contains("کد فعال‌سازی"), "{}", t);
+        assert!(buttons(&log, c).iter().any(|b| b.1 == format!("amz:{}", tr.id)) && buttons(&log, c).iter().any(|b| b.0 == "📋 کپی لینک V2Ray"), "{:?}", buttons(&log, c));
+        // it lands on the servers of both tiers it tries, and its page shows both (never the app's code)
+        let on: Vec<String> = crate::api::user_nodes(&bot.app, &tr).into_iter().map(|n| n.id).collect();
+        assert!(on.contains(&"de".to_string()) && on.contains(&"nl".to_string()) && !on.contains(&"se".to_string()), "{:?}", on);
+        assert!(!crate::api::v2_groups(&bot.app, &tr).is_empty());
+        let d = crate::api::web_data(&bot.app, &tr);
+        assert!(d["sections"]["v2ray"] == true && d["sections"]["amnezia"] == true && d["code"] == "", "{}", d);
+        // bought as آمنزیا و وایرگارد: the trial account becomes a strict PRO account (its V2Ray goes)
+        bot.set_service(tr.id, "pro", false).unwrap();
+        db.exec("UPDATE users SET notes='' WHERE id=?1", &[&tr.id]).unwrap();
+        let bought = db.user(tr.id).unwrap();
+        assert_eq!((bought.protocols.as_str(), bought.tier(), bought.shows_v2(), bought.shows_wg()), ("awg,wg", crate::access::Tier::Pro, false, true));
+        let c2 = 7363;
+        bot.touch(c2, &from(c2, "Reza", "reza"), 0);
+        db.exec("UPDATE bot_users SET cfg_name='reza' WHERE tg_id=?1", &[&c2]).unwrap();
+        tap(&bot, from(c2, "Reza", "reza"), "trial:k").await;
+        let tr = db.users_of_tg(c2).into_iter().find(|u| u.notes == "trial").unwrap();
+        assert!(tr.combo_trial());
     }
 
     fn last_order(bot: &Bot, buyer: i64) -> (i64, String, String, String) {

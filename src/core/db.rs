@@ -166,11 +166,20 @@ impl User {
     /// files (pro) · the Kanki app's code (vip), never another tier's. An account from before keeps exactly what
     /// 3.81 showed it (the V2Ray link for every tier, the backup and files from PRO up, the code for VIP).
     pub fn shows_v2(&self) -> bool {
+        if self.combo_trial() { return true; }
         if self.strict { self.tier() == crate::access::Tier::Basic } else { true }
     }
 
     pub fn shows_wg(&self) -> bool {
+        if self.combo_trial() { return true; }
         if self.strict { self.tier() == crate::access::Tier::Pro } else { self.tier() != crate::access::Tier::Basic }
+    }
+
+    /// 3.82: the bot's free trial: one account with both services the bot sells, V2Ray and AmneziaWG / WireGuard,
+    /// so the customer tries both and buys the one that suits them (the VIP trial is the Kanki app's own)
+    pub fn combo_trial(&self) -> bool {
+        self.notes == "trial" && self.tier() != crate::access::Tier::Vip
+            && (self.has_proto("xray") || self.has_proto("hy2")) && (self.has_proto("wg") || self.has_proto("awg"))
     }
 
     pub fn shows_code(&self) -> bool {
@@ -179,6 +188,9 @@ impl User {
 
     /// May this account get `proto`? A strict account only its strict tier's protocols, an older one its tier's
     pub fn fits(&self, proto: &str) -> bool {
+        if self.combo_trial() {
+            return crate::access::Tier::Basic.strict_protocols().contains(&proto) || crate::access::Tier::Pro.strict_protocols().contains(&proto);
+        }
         if self.strict { self.tier().strict_protocols().contains(&proto) } else { self.tier().allows(proto) }
     }
 
@@ -191,6 +203,9 @@ impl User {
     pub fn on(&self, n: &Node) -> bool {
         if self.explicit_nodes() {
             self.nodes.split(',').any(|x| x.trim() == n.id)
+        } else if self.combo_trial() {
+            // the two-service trial lands on the servers of both tiers it tries
+            n.accept_all && (n.takes(crate::access::Tier::Basic) || n.takes(crate::access::Tier::Pro))
         } else {
             n.accept_all && n.takes(self.tier())
         }
@@ -1274,9 +1289,10 @@ pub fn default_setting(k: &str) -> &'static str {
         "trial_on" => "1",
         "card_on" => "1",
         "np_coins" => "usdttrc20,trx,ton",
-        "trial_mb" => "300",
-        // 3.82: the V2Ray trial is a day; the Kanki app's own VIP trial 2 GB for 48 hours
-        "trial_hours" => "24",
+        // 3.82: the bot's trial (V2Ray + AmneziaWG / WireGuard in one account): 500 MB for 2 hours; the Kanki app's own
+        // VIP trial 2 GB for 48 hours
+        "trial_mb" => "500",
+        "trial_hours" => "2",
         "app_trial_mb" => "2048",
         "app_trial_hours" => "48",
         "ref_gb" => "5",

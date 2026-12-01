@@ -838,7 +838,7 @@ async fn users_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b)
     let protos = if b["protocols"].is_null() && tier != u.tier() { app.db.service_protocols(tier.service()) } else { protos };
     // 3.82: a strict account (or one moved to another tier, which is a new delivery) has only its strict tier's
     // protocols; an account from before keeps its tier's wider list while it stays in that tier
-    let strict = u.strict || tier != u.tier();
+    let strict = (u.strict && !u.combo_trial()) || tier != u.tier();
     let outside = if strict { tier.strict_outside(&protos) } else { tier.outside(&protos) };
     if !outside.is_empty() {
         return err(StatusCode::BAD_REQUEST, &format!("outside the {} tier: {}", tier.as_str(), outside.join(", ")));
