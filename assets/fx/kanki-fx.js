@@ -1,7 +1,8 @@
 /* Kanki FX (3.79), shared by the mini app (/tg/) and the browser's subscription page (/sub/…):
    - the ambient music: /assets/kanki-ambient.mp3 (57 s seamless loop, -16 LUFS) on one <audio>, volume 0.30 with a
-     400 ms fade, the choice kept in localStorage «kk_snd»; played at once when the browser allows it, else on the first
-     tap (never an unhandled promise, never an AudioContext before a gesture);
+     400 ms fade, the choice kept in localStorage «kk_snd»; muted by default (3.81): it plays only after the speaker is
+     tapped (kk_snd = '1'), then on later visits at once when the browser allows it, else on the first tap (never an
+     unhandled promise, never an AudioContext before a gesture);
    - --beat (0..1) on <html>: the music's bass through an AnalyserNode (fftSize 64), a slow breathing wave while muted,
      paused, blocked or without Web Audio; it drives the aurora, the card edges and the emblem's halo (CSS, opacity and
      transform only);
@@ -203,7 +204,7 @@
 
   function init(opt) {
     F.opt = opt || {};
-    var s = stored(); F.on = s !== '0';
+    var s = stored(); F.on = s === '1';
     F.btn = F.opt.btn || null;
     F.vids = Array.prototype.slice.call(document.querySelectorAll('video.kfx-logo'));
     F.vids.forEach(function (v) { v.muted = true; if (RM.matches) { v.removeAttribute('autoplay'); v.preload = 'none'; } });

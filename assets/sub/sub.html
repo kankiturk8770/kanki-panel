@@ -97,25 +97,38 @@ button,a.bt{font:inherit;color:inherit;border:0;cursor:pointer;text-decoration:n
 .btn:active,.b2:active,.qrb:active,.ib:active,.row-b:active,.seg button:active,a.bt:active{transform:scale(.97)}
 .hint{color:var(--mu);font-size:12px;margin:10px 2px 0;line-height:1.7}
 
-/* ---- sections */
-.sh{display:flex;align-items:center;gap:12px;margin-bottom:12px}
-.si{flex:none;width:40px;height:40px;border-radius:13px;display:grid;place-items:center;background:color-mix(in srgb,var(--ac,var(--em)) 13%,transparent);color:var(--ac,var(--em));
- box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ac,var(--em)) 30%,transparent)}
-.si svg{width:20px;height:20px}
-.sh h2{margin:0;font-size:15.5px;font-weight:900;line-height:1.4}
-.sh p{margin:0;color:var(--mu);font-size:12px}
+/* ---- Kanki VPN (VIP): one slim row; the code is copied, never shown */
+.kbar{display:flex;align-items:center;gap:10px;height:60px;padding-inline:12px 8px;margin-bottom:12px;border-radius:16px;
+ background:linear-gradient(270deg,rgba(245,183,59,.12),transparent 62%),var(--card);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+ border:1px solid rgba(245,183,59,.26);box-shadow:inset 0 1px 0 rgba(253,230,138,.10),0 14px 30px -22px rgba(0,0,0,.95)}
+.kbar .ki{flex:none;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;color:var(--gold);background:rgba(245,183,59,.12);box-shadow:inset 0 0 0 1px rgba(245,183,59,.3)}
+.kbar .ki svg{width:18px;height:18px}
+.kt{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35}
+.kt b{font-size:13.5px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kt small{font-size:11.5px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kb{flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 13px;border-radius:12px;font-weight:800;font-size:13px;white-space:nowrap;color:#1a0d02;
+ background:linear-gradient(135deg,#FDE68A,var(--gold) 55%,#D97706);box-shadow:0 8px 18px -10px rgba(245,183,59,.9),inset 0 1px 0 rgba(255,255,255,.45);transition:transform .12s}
+.kb.ok{background:linear-gradient(135deg,#5EF2B5,var(--em));color:#022c1c}
+.kb svg,.kd svg{width:16px;height:16px;flex:none}
+.kd{flex:none;width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:var(--gold);background:var(--glass2);border:1px solid rgba(245,183,59,.3);transition:transform .12s}
+.kb:active,.kd:active{transform:scale(.96)}
+/* ---- one tabbed glass panel */
+.tp{padding:10px 12px 14px}
+.tbar{display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:3px;padding:3px;border-radius:13px;background:rgba(2,8,6,.6);border:1px solid var(--line);margin-bottom:12px}
+.tbar button{min-height:36px;min-width:0;padding:0 4px;border-radius:10px;background:none;font-weight:800;font-size:12.5px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .2s,background .2s}
+.tbar button[aria-selected=true]{color:var(--tx);background:linear-gradient(160deg,color-mix(in srgb,var(--ac) 26%,transparent),color-mix(in srgb,var(--ac) 7%,transparent));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ac) 42%,transparent)}
+.pane{animation:fin .2s ease both}
+.hint1{display:flex;align-items:center;gap:6px;color:var(--mu);font-size:12px;margin:8px 2px 0;line-height:1.6}
+.hint1 svg{width:15px;height:15px;flex:none;color:var(--em2)}
+.rt b small{display:inline;font-weight:600;color:var(--mu);font-size:12px}
 .b2{text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:46px;padding:0 14px;border-radius:14px;font-weight:800;font-size:14px;width:100%;
  background:color-mix(in srgb,var(--ac,var(--em)) 14%,rgba(3,12,10,.6));border:1px solid color-mix(in srgb,var(--ac,var(--em)) 42%,transparent);color:color-mix(in srgb,var(--ac,var(--em)) 80%,#fff);
  box-shadow:inset 0 1px 0 rgba(255,255,255,.06);transition:transform .12s,background .2s}
 .b2.solid{background:linear-gradient(135deg,color-mix(in srgb,var(--ac) 70%,#fff),var(--ac) 55%,color-mix(in srgb,var(--ac) 70%,#000));color:#1a0d02;border:0;box-shadow:0 12px 24px -12px var(--ac),inset 0 1px 0 rgba(255,255,255,.45)}
 .ib{flex:none;width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:var(--glass2);border:1px solid var(--line);color:var(--em2);transition:transform .12s,border-color .2s}
 .ib:hover{border-color:rgba(0,230,138,.4)}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:700;color:var(--tx);background:var(--glass2);border:1px solid var(--line);white-space:nowrap;unicode-bidi:isolate}
-a.chip{text-decoration:none}a.chip:active{transform:scale(.96)}
-.chip.l{direction:ltr}
 /* a disclosure: the grid row opens (no jump) */
-.dis{margin-top:12px;border-top:1px solid var(--line)}
+.dis{margin-top:10px;border-top:1px solid var(--line)}
 .dis>button{width:100%;display:flex;align-items:center;gap:8px;padding:12px 2px 4px;background:none;text-align:right;font-weight:800;font-size:13.5px;color:var(--tx)}
 .dis>button small{color:var(--mu);font-weight:600;font-size:12px}
 .chev{width:18px;height:18px;color:var(--mu);transition:transform .3s cubic-bezier(.2,.8,.2,1);flex:none;margin-inline-start:auto}
@@ -142,18 +155,6 @@ a.chip{text-decoration:none}a.chip:active{transform:scale(.96)}
 .file{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:12px;background:var(--glass2);border:1px solid rgba(110,231,183,.08);margin-top:6px;min-width:0}
 .file .rt b{font-size:13px}
 .file .bs{display:flex;gap:6px;flex:none}
-.note{display:flex;gap:8px;align-items:flex-start;color:var(--mu);font-size:12px;margin:12px 0 0;padding:10px 12px;border-radius:12px;background:rgba(0,230,138,.05);border:1px dashed rgba(0,230,138,.2);line-height:1.7}
-.note svg{width:16px;height:16px;flex:none;color:var(--em2);margin-top:2px}
-/* AmneziaVPN featured */
-.amz{--ac:var(--orange)}
-.amz .lead{margin:0 0 12px;font-size:13px;color:#d7e9e2;line-height:1.8}
-.amz .chips{margin-top:10px}
-/* Kanki VIP */
-.vip{--ac:var(--gold);background:linear-gradient(160deg,rgba(245,183,59,.08),transparent 45%),var(--card)}
-.code{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border-radius:14px;background:rgba(2,8,6,.7);border:1px solid rgba(245,183,59,.3);margin-bottom:10px}
-.code b{flex:1;min-width:0;direction:ltr;unicode-bidi:isolate;text-align:left;font-size:14px;font-weight:800;letter-spacing:.04em;overflow-wrap:anywhere;color:#FDE68A;font-variant-numeric:tabular-nums}
-.code .ib{color:var(--gold);border-color:rgba(245,183,59,.3)}
-.vip .lead{margin:0 0 12px;font-size:13px;color:#e9e3cf;line-height:1.8}
 /* downloads */
 .seg{position:relative;display:grid;grid-template-columns:repeat(3,1fr);padding:4px;border-radius:14px;background:rgba(2,8,6,.6);border:1px solid var(--line);isolation:isolate;margin-bottom:12px}
 .seg .ind{position:absolute;top:4px;bottom:4px;right:4px;width:calc((100% - 8px)/3);border-radius:10px;z-index:-1;background:linear-gradient(160deg,rgba(0,230,138,.2),rgba(0,230,138,.06));
@@ -238,7 +239,8 @@ footer{text-align:center;color:var(--mu2);font-size:11px;margin-top:20px;directi
  <p class="hint">لینک اشتراک خودکار به‌روز می‌شود؛ یک بار در برنامه وارد کنید و سرورهای جدید خودشان اضافه می‌شوند.</p>
 </section>
 
-<div id="secs"></div>
+<section class="kbar" id="kbar" aria-label="اپلیکیشن Kanki VPN" hidden></section>
+<section class="card tp" aria-label="کانفیگ‌ها و دانلودها"><div class="tbar" role="tablist" id="tbar"></div><div id="secs"></div></section>
 </main>
 <footer>KANKI VPN</footer>
 </div>
@@ -324,8 +326,6 @@ var I={chev:'<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentCo
  key:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></svg>',
  ph:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
  info:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8h.01"/></svg>'};
-function sec(cls,ac,ic,title,sub,body){return '<section class="card '+cls+'"'+(ac?' style="--ac:'+ac+'"':'')+'><div class="sh"><span class="si">'+ic+'</span><div><h2>'+title+'</h2><p>'+sub+'</p></div></div>'+body+'</section>'}
-function chip(t,href,ltr){return href?'<a class="chip'+(ltr?' l':'')+'" href="'+esc(href)+'" target="_blank" rel="noopener noreferrer">'+t+'</a>':'<span class="chip'+(ltr?' l':'')+'">'+t+'</span>'}
 
 // official addresses: stores where they exist, the panel's /dl/* for a direct file of the latest release
 var APP={
@@ -335,44 +335,40 @@ var APP={
  amnezia:{n:'AmneziaVPN',ac:'#F97316',ab:'AV',a:[['https://play.google.com/store/apps/details?id=org.amnezia.vpn','Google Play'],['/dl/amnezia-apk','فایل APK']],i:[['https://apps.apple.com/app/amneziavpn/id1600529900','App Store']],w:[['/dl/amnezia-win','دانلود مستقیم']]},
  kanki:{n:'Kanki VPN',ac:'#F5B73B',ab:'K',a:D.apk?[[D.apk,'دانلود مستقیم']]:[]}};
 
-var h='',S=D.sections||{v2ray:true},v2=D.v2||[],wg=basic?[]:(D.wg||[]);
+var S=D.sections||{v2ray:true},v2=D.v2||[],wg=basic?[]:(D.wg||[]);
 
-// ---- Kanki VPN (VIP only): the activation code and the Android app
+// ---- Kanki VPN (VIP only): one slim bar; the code is copied, never shown
 if(vip&&D.code){
- h+=sec('vip','#F5B73B',crown('vip',22),'اپلیکیشن '+L('Kanki VPN'),'اتصال با یک کد، بدون تنظیمات',
-  '<p class="lead">فقط این کد را داخل اپلیکیشن '+L('Kanki VPN')+' بزنید؛ تمام سرورها خودکار فعال می‌شوند.</p>'+
-  '<div class="code"><b id="kcode">'+esc(D.code)+'</b><button type="button" class="ib" id="kcp" aria-label="کپی کد فعال‌سازی">'+I.cp+'</button></div>'+
-  (D.apk?'<a class="b2 solid" href="'+esc(D.apk)+'" rel="noopener" style="--ac:#F5B73B">'+I.dl+'دانلود '+L('Kanki VPN')+' برای اندروید</a>':''))}
+ $('kbar').innerHTML='<span class="ki">'+I.sh+'</span><span class="kt"><b>اپلیکیشن '+L('Kanki VPN')+'</b><small>کد ورود مستقیم به برنامه</small></span>'+
+  '<button type="button" class="kb" id="kcp">'+I.cp+'<span>کپی کد</span></button>'+
+  (D.apk?'<a class="kd" href="'+esc(D.apk)+'" rel="noopener" aria-label="دانلود Kanki VPN برای اندروید">'+I.dl+'</a>':'');
+ $('kbar').hidden=false;
+ $('kcp').onclick=function(){var b=this,t=b.querySelector('span');copyText(D.code).then(function(){t.textContent='✓ کپی شد';b.classList.add('ok');toast('✓ کپی شد');
+  clearTimeout(b._t);b._t=setTimeout(function(){t.textContent='کپی کد';b.classList.remove('ok')},1800)},function(){toast('کپی نشد؛ دوباره امتحان کنید')})}}
 
-// ---- V2Ray (every tier): copy every config at once, then each country
+// ---- the tabbed panel: V2Ray (every tier), Amnezia and WireGuard (PRO / VIP), downloads
+var P=[];
 if(S.v2ray!==false){
  var body;
  if(v2.length){var tot=v2.reduce(function(a,g){return a+(+g.n||0)},0);
   body='<button type="button" class="b2 solid" id="cpa" style="--ac:#00E68A">'+I.st+'کپی همه کانفیگ‌ها (یکجا)</button>'+
-   '<p class="hint">'+tot+' کانفیگ با یک بار چسباندن وارد '+L('v2rayNG')+'، '+L('V2Box')+' یا '+L('v2rayN')+' می‌شوند. برای به‌روزرسانی خودکار از «کپی لینک اشتراک» بالا استفاده کنید.</p>'+
+   '<p class="hint1">'+tot+' کانفیگ برای '+L('v2rayNG · V2Box · v2rayN')+'</p>'+
    '<div class="dis" id="v2d"><button type="button" aria-expanded="false" aria-controls="v2f">کشورها <small>'+v2.length+' کشور</small>'+I.chev+'</button><div class="fold" id="v2f"><div>'+
-   v2.map(function(g){return '<div class="row"><span class="fl">'+esc(g.flag||'🌐')+'</span><span class="rt"><b>'+esc(g.fa||g.country)+'</b><small>'+(+g.n||0)+' سرور</small></span>'+
+   v2.map(function(g){return '<div class="row"><span class="fl">'+esc(g.flag||'🌐')+'</span><span class="rt"><b>'+esc(g.fa||g.country)+' <small>· '+(+g.n||0)+' سرور</small></b></span>'+
     '<button type="button" class="cpy" data-v2="'+(+g.i)+'" aria-label="کپی کانفیگ‌های '+esc(g.fa||g.country)+'">'+I.cp+'کپی</button></div>'}).join('')+'</div></div></div>'}
  else body='<p class="empty">فعلاً کانفیگی برای این اشتراک فعال نیست.</p>';
- h+=sec('v2','#CBD5E1',crown('basic',20),'کانفیگ‌های '+L('V2Ray'),'برای '+L('v2rayNG')+' · '+L('V2Box')+' · '+L('v2rayN'),body)}
-
-// ---- AmneziaVPN backup (PRO and VIP)
-if(!basic&&S.amnezia&&D.amnezia){
- h+=sec('amz','#F97316',I.sh,'بکاپ یک‌فایلی '+L('AmneziaVPN'),'پایدارترین اتصال؛ همه سرورها در یک فایل',
-  '<p class="lead">یک فایل برای آیفون، اندروید و ویندوز. در برنامه بخش «پشتیبان‌گیری» را باز کنید و با '+L('Restore')+' همین فایل را انتخاب کنید.</p>'+
-  '<button type="button" class="b2 solid" id="amd">'+I.dl+'دانلود فایل بکاپ '+L('AmneziaVPN')+'</button>'+
-  '<div class="chips">'+chip('آیفون',APP.amnezia.i[0][0])+chip('اندروید',APP.amnezia.a[0][0])+chip('ویندوز',APP.amnezia.w[0][0])+'</div>')}
-
-// ---- WireGuard files (PRO and VIP): one row a country, its files under it
+ P.push(['v2','V2Ray','#CBD5E1',body])}
+if(!basic&&S.amnezia&&D.amnezia)
+ P.push(['am','Amnezia','#F97316','<button type="button" class="b2 solid" id="amd" style="--ac:#F97316">'+I.dl+'دانلود فایل بکاپ '+L('AmneziaVPN')+'</button>'+
+  '<p class="hint1">یک فایل برای آیفون، اندروید و ویندوز — در بخش '+L('Restore')+' وارد کنید</p>']);
 if(!basic&&S.wg!==false&&wg.length){
  var by={},ord=[];wg.forEach(function(x,i){var k=x.cc||'?';if(!by[k]){by[k]={x:x,l:[]};ord.push(k)}by[k].l.push(i)});
- h+=sec('wgs','#34D399',I.key,'فایل‌های '+L('WireGuard'),wg.length+' فایل در '+ord.length+' کشور',
-  ord.map(function(k){var g=by[k];
-   return '<div class="grp"><button type="button" class="row-b" aria-expanded="false"><span class="fl">'+esc(g.x.flag||'🌐')+'</span><span class="rt"><b>'+esc(g.x.fa||g.x.country)+'</b><small>'+g.l.length+' فایل</small></span>'+I.chev+'</button>'+
+ P.push(['wg','WireGuard','#34D399',ord.map(function(k){var g=by[k];
+   return '<div class="grp"><button type="button" class="row-b" aria-expanded="false"><span class="fl">'+esc(g.x.flag||'🌐')+'</span><span class="rt"><b>'+esc(g.x.fa||g.x.country)+' <small>· '+g.l.length+' فایل</small></b></span>'+I.chev+'</button>'+
     '<div class="fold"><div><div class="files">'+g.l.map(function(i){var x=wg[i];
      return '<div class="file"><span class="rt"><b>'+(x.iran?'<span class="tag t">تانل ایران</span>':'<span class="tag d">مستقیم</span>')+'</b><small><span class="fn">'+esc(x.file)+'</span></small></span>'+
       '<span class="bs"><button type="button" class="ib" data-wd="'+i+'" aria-label="دانلود '+esc(x.file)+'">'+I.dl+'</button><button type="button" class="ib" data-wc="'+i+'" aria-label="کپی '+esc(x.file)+'">'+I.cp+'</button><button type="button" class="ib" data-wq="'+i+'" aria-label="QR '+esc(x.file)+'">'+I.qr+'</button></span></div>'}).join('')+'</div></div></div></div>'}).join('')+
-  '<div class="note">'+I.info+'<span>بهترین برنامه برای این فایل‌ها '+L('AmneziaVPN')+' است؛ هم فایل‌های عادی و هم نسخه‌ی ضدفیلتر را باز می‌کند.</span></div>')}
+  '<p class="hint1">'+I.info+'بهترین برنامه برای این فایل‌ها '+L('AmneziaVPN')+' است</p>'])}
 
 // ---- downloads and a short guide (only the apps of this tier)
 var ua=navigator.userAgent,OS=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&'ontouchend' in document)?'i':/Android/.test(ua)?'a':'w';
@@ -380,7 +376,7 @@ function appsFor(p){var l=[];if(vip&&p=='a'&&D.apk)l.push('kanki');
  if(!basic)l.push('amnezia');
  if(p=='a')l.push('v2rayng','v2box');else if(p=='i')l.push('v2box');else l.push('v2rayn');return l}
 var GUIDE={
- a:vip&&D.apk?['اپلیکیشن '+L('Kanki VPN')+' را نصب کنید.','کد فعال‌سازی بالا را کپی و در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور خودکار انتخاب می‌شود.']:
+ a:vip&&D.apk?['اپلیکیشن '+L('Kanki VPN')+' را نصب کنید.','«کپی کد» بالا را بزنید و کد را در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور خودکار انتخاب می‌شود.']:
   ['برنامه‌ی '+L('v2rayNG')+' را نصب کنید.','«کپی لینک اشتراک» را بزنید.','در برنامه '+L('+')+' و سپس '+L('Import config from Clipboard')+' را بزنید و وصل شوید.'],
  i:['برنامه‌ی '+L('V2Box')+' را از '+L('App Store')+' نصب کنید.','«کپی لینک اشتراک» را بزنید.','در تب '+L('Configs')+' دکمه‌ی '+L('+')+' و سپس '+L('Import v2ray uri from clipboard')+' را بزنید.'],
  w:['برنامه‌ی '+L('v2rayN')+' را دانلود و از حالت فشرده خارج کنید.','«کپی لینک اشتراک» را بزنید.','در برنامه با '+L('Ctrl+V')+' لینک را وارد و '+L('Set system proxy')+' را روشن کنید.']};
@@ -390,9 +386,12 @@ function appsHtml(p){return '<div class="apps">'+appsFor(p).map(function(k){var 
    ls.map(function(x,j){var ext=/^https:/.test(x[0]);return '<a class="bt'+(j?' alt':'')+'" href="'+esc(x[0])+'"'+(ext?' target="_blank" rel="noopener noreferrer"':' rel="noopener"')+'>'+I.dl+x[1]+'</a>'}).join('')+'</span></div>'}).join('')+'</div>'+
   '<ol class="steps">'+GUIDE[p].map(function(x){return '<li><span>'+x+'</span></li>'}).join('')+'</ol>'}
 var OSN=[['a','اندروید'],['i','آیفون'],['w','ویندوز']];
-h+=sec('dls','#00E68A',I.ph,'دانلود برنامه و راهنمای سریع','فقط برنامه‌هایی که اشتراک شما لازم دارد',
- '<div class="seg" role="tablist" id="seg"><span class="ind" aria-hidden="true"></span>'+OSN.map(function(o){return '<button type="button" role="tab" data-os="'+o[0]+'" aria-selected="'+(o[0]==OS)+'">'+o[1]+'</button>'}).join('')+'</div><div id="osb"></div>');
-$('secs').innerHTML=h;
+P.push(['dl','دانلودها','#00E68A','<div class="seg" role="tablist" id="seg"><span class="ind" aria-hidden="true"></span>'+OSN.map(function(o){return '<button type="button" role="tab" data-os="'+o[0]+'" aria-selected="'+(o[0]==OS)+'">'+o[1]+'</button>'}).join('')+'</div><div id="osb"></div>']);
+var tb=$('tbar');tb.style.setProperty('--n',P.length);
+tb.innerHTML=P.map(function(p,j){return '<button type="button" role="tab" id="t-'+p[0]+'" data-tab="'+p[0]+'" aria-controls="p-'+p[0]+'" aria-selected="'+(!j)+'" style="--ac:'+p[2]+'">'+(/^[A-Za-z]/.test(p[1])?L(p[1]):p[1])+'</button>'}).join('');
+$('secs').innerHTML=P.map(function(p,j){return '<div class="pane" role="tabpanel" id="p-'+p[0]+'" aria-labelledby="t-'+p[0]+'"'+(j?' hidden':'')+'>'+p[3]+'</div>'}).join('');
+function tab(k){[].forEach.call(tb.children,function(b){b.setAttribute('aria-selected',String(b.dataset.tab==k))});[].forEach.call($('secs').children,function(x){x.hidden=x.id!='p-'+k})}
+tb.onclick=function(e){var b=e.target.closest('button');if(b&&b.dataset.tab)tab(b.dataset.tab)};
 function showOS(p){OS=p;$('seg').style.setProperty('--i',OSN.map(function(o){return o[0]}).indexOf(p));
  [].forEach.call($('seg').querySelectorAll('button'),function(b){b.setAttribute('aria-selected',String(b.dataset.os==p))});$('osb').innerHTML=appsHtml(p)}
 showOS(OS);
@@ -403,11 +402,11 @@ function toggle(box,btn){var o=!box.classList.contains('open');box.classList.tog
 function wgUrl(x,extra){return x.path+(extra?'/'+extra:'')+'?'+x.q}
 $('secs').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var d=b.dataset;
  if(b.id==='cpa'){done(copyFrom('/sub/'+SUB+'/v2all'),'همه کانفیگ‌ها کپی شد');return}
- if(b.id==='kcp'){done(copyText(D.code),'کد فعال‌سازی کپی شد');return}
  if(b.parentNode&&b.parentNode.id==='v2d'){toggle(b.parentNode,b);return}
  if(b.classList.contains('row-b')){toggle(b.parentNode,b);return}
  if(d.v2!=null){done(copyFrom('/sub/'+SUB+'/v2c/'+(+d.v2)));return}
  if(b.id==='amd'){var p=OS==='i'?'i':OS==='a'?'a':'w';location.href='/sub/'+SUB+'/amnezia/'+p;return}
+ if(d.wd==null&&d.wc==null&&d.wq==null)return;
  var x=wg[+(d.wd!=null?d.wd:d.wc!=null?d.wc:d.wq)];if(!x)return;
  if(d.wd!=null){var a=document.createElement('a');a.href=wgUrl(x,'');a.download=x.file;document.body.appendChild(a);a.click();a.remove();return}
  if(d.wc!=null){done(copyFrom(wgUrl(x,'text')));return}

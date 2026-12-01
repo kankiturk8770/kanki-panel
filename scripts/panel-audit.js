@@ -7,7 +7,8 @@
 // scrolled shows through), core fields two by two, the quick adds four in a row (English digits), the tier as three
 // cards, only the user's own cores (whole names) until «سایر هسته‌ها (+N)», the servers as a summary until «تغییر
 // سرورها», the save button pinned in view. Plans: three tier tabs in one row. The browser's account page (sub.html,
-// served with the panel's own CSP and media): folds by tier, the tier badge, Persian expiry with English digits, the
+// served with the panel's own CSP and media): 3.81 one tabbed panel by tier (V2Ray · Amnezia · WireGuard · دانلودها), the
+// VIP app bar whose «کپی کد» copies a key that is never shown, a compact first screen, the tier badge, Persian expiry with English digits, the
 // logo loop and its poster, the speaker toggle, the QR modal, no «KANKI PING», no CSP or console error. Everywhere: no
 // horizontal overflow, no clipped button text, no script error.
 // Usage: node scripts/panel-audit.js   (exit 1 on any failure)
@@ -278,7 +279,7 @@ async function form(p, where, isNew) {
     errors.forEach(e => fail(w, e));
     await ctx.close();
     // the browser's account page, by tier
-    for (const [tier, secs, crownName] of [['basic', ['dls', 'v2'], 'V2Ray'], ['pro', ['amz', 'wgs', 'v2', 'dls'].sort(), 'PRO'], ['vip', ['vip', 'amz', 'wgs', 'v2', 'dls'].sort(), 'VIP']]) {
+    for (const [tier, tabs, crownName] of [['basic', ['V2Ray', 'دانلودها'], 'V2Ray'], ['pro', ['V2Ray', 'Amnezia', 'WireGuard', 'دانلودها'], 'PRO'], ['vip', ['V2Ray', 'Amnezia', 'WireGuard', 'دانلودها'], 'VIP']]) {
       const ctx2 = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
       const q = await ctx2.newPage();
       const errs = [];
@@ -301,10 +302,35 @@ async function form(p, where, isNew) {
       });
       await ctx2.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://sub.kanki.test' }).catch(() => null);
       await q.goto('https://sub.kanki.test/sub/kanki-1-x');
-      await q.waitForSelector('#secs .card', { timeout: 5000 });
+      await q.waitForSelector('#tbar button', { timeout: 5000 });
       const where = `${w} sub ${tier}`;
-      const got = await q.$$eval('#secs > .card', es => es.map(e => e.classList[1]));
-      if (got.slice().sort().join() !== secs.join()) fail(where, 'sections ' + JSON.stringify(got));
+      // 3.81: ONE glass card with a segmented tab bar (one row, whole labels), V2Ray open, the other panes hidden
+      const tb = await q.$$eval('#tbar button', es => es.map(e => { const r = e.getBoundingClientRect(); return { t: e.textContent.trim(), top: Math.round(r.top), h: r.height, cut: e.scrollWidth > e.clientWidth + 1, on: e.getAttribute('aria-selected') }; }));
+      if (tb.map(x => x.t).join() !== tabs.join()) fail(where, 'tabs ' + JSON.stringify(tb.map(x => x.t)));
+      if (new Set(tb.map(x => x.top)).size !== 1 || tb.some(x => x.cut || x.h > 44) || tb[0].on !== 'true') fail(where, 'tab bar ' + JSON.stringify(tb));
+      if ((await q.$$('main > section.card')).length !== 2) fail(where, 'more cards than the hero and the tabbed panel');
+      const panes = async () => q.$$eval('#secs > .pane', es => es.map(e => e.id + ':' + (e.hidden || e.getBoundingClientRect().height === 0 ? 0 : 1)).join());
+      const ids = { V2Ray: 'p-v2', Amnezia: 'p-am', WireGuard: 'p-wg', 'دانلودها': 'p-dl' };
+      if ((await panes()) !== tabs.map((t, j) => ids[t] + ':' + (j ? 0 : 1)).join()) fail(where, 'panes at load ' + (await panes()));
+      // compact: the whole first screen (hero, VIP bar, tabbed panel) stays short and never scrolls sideways
+      const ph = await q.evaluate(() => ({ h: document.documentElement.scrollHeight, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+      if (ph.h > 1000 || ph.sw > ph.cw) fail(where, 'initial page ' + JSON.stringify(ph));
+      // the activation key is never a visible text (VIP: one slim bar whose «کپی کد» copies it)
+      const keyText = await q.evaluate(() => { const out = [], tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n;
+        while ((n = tw.nextNode())) { const p = n.parentElement; if (p && p.closest('script')) continue; if (/kanki-/i.test(n.nodeValue)) out.push(n.nodeValue); }
+        return out.concat([...document.querySelectorAll('[aria-label],[title]')].map(e => (e.getAttribute('aria-label') || '') + (e.getAttribute('title') || '')).filter(t => /kanki-/i.test(t))); });
+      if (keyText.length) fail(where, 'the raw key is on the page ' + JSON.stringify(keyText));
+      if (/kanki-1-123456789012/.test(await q.evaluate(() => document.body.innerText))) fail(where, 'the raw key in innerText');
+      if (tier === 'vip') {
+        const kb = await q.evaluate(() => { const b = document.getElementById('kbar'), r = b.getBoundingClientRect(), c = document.getElementById('kcp'), d = b.querySelector('a.kd');
+          return { shown: !b.hidden, h: r.height, t: b.innerText.replace(/\s+/g, ' ').trim(), btn: c && c.textContent.trim(), cr: c && Math.round(c.getBoundingClientRect().top + c.getBoundingClientRect().height / 2), mid: Math.round(r.top + r.height / 2), dl: d && d.getAttribute('href') }; });
+        if (!kb.shown || kb.h < 54 || kb.h > 64 || kb.btn !== 'کپی کد' || Math.abs(kb.cr - kb.mid) > 3 || kb.dl !== data.apk || !/اپلیکیشن Kanki VPN/.test(kb.t) || !/کد ورود مستقیم به برنامه/.test(kb.t)) fail(where, 'VIP bar ' + JSON.stringify(kb));
+        await q.click('#kcp');
+        await q.waitForTimeout(300);
+        const kc = await q.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e));
+        if (kc !== data.code) fail(where, 'copy code ' + JSON.stringify(kc));
+        if ((await q.$eval('#kcp', e => e.textContent.trim())) !== '✓ کپی شد') fail(where, 'copy code: no «✓ کپی شد»');
+      } else if (!(await q.$eval('#kbar', e => e.hidden && e.getBoundingClientRect().height === 0))) fail(where, 'the Kanki bar outside VIP');
       // the hero: name + crown + live dot on one row, the gauge, days + Persian date with English digits, no jargon
       const sum = await q.evaluate(() => { const c = document.querySelector('#crn .kc'), u = document.getElementById('un').getBoundingClientRect(), cr = c.getBoundingClientRect(), l = document.getElementById('live').getBoundingClientRect();
         return { crown: c.querySelector('title').textContent, row: Math.abs((u.top + u.bottom) / 2 - (cr.top + cr.bottom) / 2) < 10 && Math.abs((l.top + l.bottom) / 2 - (cr.top + cr.bottom) / 2) < 10,
@@ -334,11 +360,21 @@ async function form(p, where, isNew) {
       await q.waitForTimeout(400);
       if (!(await q.$eval('#v2d', e => e.classList.contains('open') && getComputedStyle(e.querySelector('.fold')).gridTemplateRows !== '0px'))) fail(where, 'countries did not open');
       if (!basic) {
-        if ((await q.$$('.wgs .grp')).length !== 2) fail(where, 'WireGuard: one row a country');
-        await q.click('.wgs .grp .row-b');
+        // Amnezia: one backup button and one line, no store buttons (those live in «دانلودها»)
+        await q.click('#t-am');
+        if ((await panes()) !== 'p-v2:0,p-am:1,p-wg:0,p-dl:0') fail(where, 'Amnezia tab ' + (await panes()));
+        const am = await q.$eval('#p-am', e => ({ b: e.querySelectorAll('button').length, a: e.querySelectorAll('a').length, t: e.innerText }));
+        if (am.b !== 1 || am.a !== 0 || !/یک فایل برای آیفون، اندروید و ویندوز/.test(am.t)) fail(where, 'Amnezia pane ' + JSON.stringify(am));
+        await q.click('#t-wg');
+        if ((await panes()) !== 'p-v2:0,p-am:0,p-wg:1,p-dl:0') fail(where, 'WireGuard tab ' + (await panes()));
+        if ((await q.$$('#p-wg .grp')).length !== 2) fail(where, 'WireGuard: one row a country');
+        if ((await q.$$eval('#p-wg .grp .fold', es => es.filter(e => e.getBoundingClientRect().height > 2).length)) !== 0) fail(where, 'WireGuard files open by default');
+        await q.click('#p-wg .grp .row-b');
         await q.waitForTimeout(400);
-        if ((await q.$$eval('.wgs .grp.open .file', es => es.filter(e => e.getBoundingClientRect().height > 20).length)) !== 2) fail(where, 'WireGuard country files');
-      } else if (await q.$('.amz, .wgs, .vip')) fail(where, 'BASIC sees PRO / VIP sections');
+        if ((await q.$$eval('#p-wg .grp.open .file', es => es.filter(e => e.getBoundingClientRect().height > 20).length)) !== 2) fail(where, 'WireGuard country files');
+      } else if (await q.$('#p-am, #p-wg, #t-am, #t-wg')) fail(where, 'BASIC sees PRO / VIP tabs');
+      await q.click('#t-dl');
+      if (!(await q.$eval('#p-dl', e => !e.hidden)) || (await q.$eval('#p-v2', e => !e.hidden))) fail(where, 'downloads tab');
       // downloads: only the tier's apps, through /dl/* and the stores
       const apps = await q.$$eval('#osb .app .rt b', es => es.map(e => e.textContent));
       const wantApps = { basic: 'v2rayNG,V2Box', pro: 'AmneziaVPN,v2rayNG,V2Box', vip: 'Kanki VPN,AmneziaVPN,v2rayNG,V2Box' }[tier];
@@ -356,6 +392,8 @@ async function form(p, where, isNew) {
       if (SHOTS) await q.screenshot({ path: `${SHOTS}/sub-${tier}-${w}-qr.png` });
       await q.click('#mc');
       await q.click('#seg [data-os="a"]');
+      await q.click('#t-v2');
+      if (!(await q.$eval('#p-v2', e => !e.hidden))) fail(where, 'back to V2Ray');
       if (SHOTS) await q.screenshot({ path: `${SHOTS}/sub-${tier}-${w}.png`, fullPage: true });
       await clean(q, where, 'body');
       errs.forEach(e => fail(`${w} sub ${tier}`, e));

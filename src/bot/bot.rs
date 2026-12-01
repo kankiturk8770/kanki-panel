@@ -430,7 +430,7 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
     ("pay_zp", "🏦 درگاه بانکی (زرین‌پال)", "صفحه‌ی پرداخت"),
     ("pay_np", "🪙 درگاه ارزی (خودکار)", "صفحه‌ی پرداخت"),
     ("pay_wallet", "💰 ارز دیجیتال (کیف پول)", "صفحه‌ی پرداخت"),
-    ("pay_ton", "💎 پرداخت با \u{2066}TON\u{2069} (تأیید خودکار)", "صفحه‌ی پرداخت"),
+    ("pay_ton", "💎 پرداخت \u{2066}TON\u{2069}", "صفحه‌ی پرداخت"),
     ("pay_stars", "⭐️ پرداخت با استارز تلگرام", "صفحه‌ی پرداخت"),
     ("back", "↩️ بازگشت", "همه‌ی صفحه‌ها"),
     ("home", "🏠 منوی اصلی", "بعد از خرید و زیر آموزش‌ها"),
@@ -876,6 +876,11 @@ fn brand_now(db: &crate::db::Db) -> String {
 /// 3.55: the new welcome and main-menu buttons (the owner's layout) replace what was set before, once; after that
 /// the admin's own changes stay
 fn ux_once(db: &crate::db::Db) -> bool {
+    // 3.81: the short TON button replaces a saved long one (its first letter was cut on 360 px phones), once
+    if db.get("bot_ux_v10") != "1" {
+        db.set("bot_ux_v10", "1");
+        if db.get("btn_pay_ton").contains("تأیید خودکار") { db.set("btn_pay_ton", ""); }
+    }
     // 3.80: the buy menu's head without coloured balls or core names replaces a saved copy of the 3.79 one, once
     let v9 = db.get("bot_ux_v9") != "1";
     if v9 {
@@ -940,6 +945,23 @@ const AMNEZIA_PLAY: &str = "https://play.google.com/store/apps/details?id=org.am
 /// The tier's short name for one line, its Latin name isolated («⚡ PRO»)
 fn tier_name(t: crate::access::Tier) -> String {
     ltr(t.badge())
+}
+
+/// 3.81: the tier on a plan's invoice, one right-to-left line with its Latin name isolated
+fn tier_label(t: crate::access::Tier) -> &'static str {
+    match t {
+        crate::access::Tier::Basic => "▫️ سرویس: \u{2066}V2Ray\u{2069} · اقتصادی",
+        crate::access::Tier::Pro => "🔸 سرویس: \u{2066}PRO\u{2069} · حرفه‌ای",
+        crate::access::Tier::Vip => "👑 سرویس: \u{2066}VIP\u{2069} · اختصاصی",
+    }
+}
+
+/// 3.81: the head of a plan's invoice in pure right-to-left order, built from the plan's numbers (never its stored
+/// name, whose Latin tier word broke the line): «📦 پلن 30 گیگ · 30 روزه · 1 کاربر», then the tier's line
+fn plan_head(p: &Plan) -> String {
+    let vol = if p.gb > 0.0 { format!("{} گیگ", ltr(&fa_amount(p.gb, 2))) } else { "نامحدود".into() };
+    let dur = if p.days > 0 { format!("{} روزه", ltr(&p.days.to_string())) } else { "بی‌پایان".into() };
+    format!("{}📦 <b>پلن {} · {} · {} کاربر</b>\n{}{}", RLM, vol, dur, ltr(&p.conns.max(1).to_string()), RLM, tier_label(crate::access::Tier::of_service(&p.service)))
 }
 
 /// The tier's icon alone (beside a service in «سرویس‌های من»)
@@ -1015,7 +1037,7 @@ const SERVICES: &[(&str, &str, &str, &str)] = &[
     ("pro", "g", "\u{200F}🔸 اشتراک \u{2066}PRO\u{2069} · حرفه‌ای",
      "\u{200F}🔸 <b>اشتراک \u{2066}PRO\u{2069} · حرفه‌ای</b>\n\u{200F}پایداری بالا و ضدقطعی با بکاپ یک‌کلیکه \u{2066}AmneziaVPN\u{2069} + لینک \u{2066}V2Ray\u{2069}\n\n\u{200F}📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک\n\u{200F}کلاینت‌ها: \u{2066}AmneziaVPN · V2Box · v2rayN\u{2069}"),
     ("vip", "p", "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل",
-     "\u{200F}👑 <b>اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل</b>\n\u{200F}سرورهای خلوت و اختصاصی + اپلیکیشن \u{2066}Kanki VPN\u{2069} + دسترسی به تمام سرویس‌ها\n\n\u{200F}📱 اندروید: اپلیکیشن اختصاصی \u{2066}Kanki VPN\u{2069} (فقط کد فعال‌سازی را وارد کنید)\n\u{200F}🍏 آیفون و 💻 ویندوز: \u{2066}AmneziaVPN · V2Box · v2rayN\u{2069}"),
+     "\u{200F}👑 <b>اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل</b>\n\u{200F}سرورهای خلوت و اختصاصی + اپلیکیشن \u{2066}Kanki VPN\u{2069} + دسترسی به تمام سرویس‌ها\n\n\u{200F}📱 اندروید: اپلیکیشن \u{2066}Kanki VPN\u{2069} (ورود با کد)\n\u{200F}🍏 آیفون و 💻 ویندوز:\n\u{2066}AmneziaVPN · V2Box · v2rayN\u{2069}"),
 ];
 
 /// 3.80: the head of «🛒 خرید اشتراک» (the owner's copy, V2Ray first; no coloured balls, no core names; the Latin
@@ -1057,11 +1079,6 @@ fn upgrade_menu(u: &User, bs: &crate::upgrade::Basis, qs: &[crate::upgrade::Quot
     }
     rows.push(vec![b(back_lbl, &format!("acc:{}", u.id))]);
     (t, ik(rows))
-}
-
-/// The short name of a plan's service, for one line ("🛡️ V2Ray")
-fn service_name(svc: &str) -> &'static str {
-    crate::access::Tier::of_service(svc).badge()
 }
 
 /// A plan's button inside its category, one a row, short enough for a phone (≤ 38 characters, never clipped):
@@ -3366,9 +3383,8 @@ impl Bot {
         if crate::upgrade::fresh(&p.category) {
             let credit = (p.old_toman - p.toman).max(0);
             let txt = format!(
-                "⬆️ <b>فاکتور ارتقا</b>\n\u{200F}سطح جدید: <b>{}</b>\n\u{200F}پلن: {}\n\n\u{200F}💰 قیمت پلن: {}\n\u{200F}🎁 اعتبار اشتراک فعلی: {}\n\u{200F}✅ <b>مبلغ قابل پرداخت: {}</b>{}\n\nℹ️ پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره‌ی کامل تازه</b> ({}) با <b>حجم کامل</b> ({}) شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند. لینک و کد اشتراک شما همان می‌ماند.\n\n👇 روش پرداخت را انتخاب کنید:",
-                tier_name(crate::access::Tier::of_service(&p.service)),
-                ltr(&format!("{} GB · {} روز · {} کاربر", fa_amount(p.gb, 2), p.days, p.conns.max(1))),
+                "⬆️ <b>فاکتور ارتقا</b>\n{}\n\n\u{200F}💰 قیمت پلن: {}\n\u{200F}🎁 اعتبار اشتراک فعلی: {}\n\u{200F}✅ <b>مبلغ قابل پرداخت: {}</b>{}\n\nℹ️ پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره‌ی کامل تازه</b> ({}) با <b>حجم کامل</b> ({}) شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند. لینک و کد اشتراک شما همان می‌ماند.\n\n👇 روش پرداخت را انتخاب کنید:",
+                plan_head(&p),
                 ltr(&toman(p.old_toman.max(p.toman))), ltr(&format!("-{}", toman(credit))), ltr(&toman(t)), crypto,
                 ltr(&format!("{} روز", p.days)), ltr(&format!("{} GB", fa_amount(p.gb, 2))),
             );
@@ -3378,9 +3394,9 @@ impl Bot {
             return self.edit_ok(chat, mid.unwrap_or(0), &txt, Some(ik(rows))).await;
         }
         let txt = format!(
-            "📦 <b>{}</b>\n🏷 سرویس: <b>{}</b>\n\n📦 حجم: <b>{}</b>\n⏳ مدت: <b>{} روز</b>\n👥 کاربر: <b>{}</b>{}\n\n💰 قیمت: <b>{}</b>{}{}{}\n\n👇 روش پرداخت را انتخاب کنید:",
-            esc(&fa_digits(&p.name)), service_name(&p.service), if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() }, fa_digits(&p.days.to_string()), fa_digits(&p.conns.max(1).to_string()),
-            if p.countries > 0 { format!("\n🌍 کشور: <b>{}</b>", fa_digits(&p.countries.to_string())) } else { String::new() },
+            "{}{}\n\n💰 قیمت: <b>{}</b>{}{}{}\n\n👇 روش پرداخت را انتخاب کنید:",
+            plan_head(&p),
+            if p.countries > 0 { format!("\n{}🌍 کشور: <b>{}</b>", RLM, ltr(&p.countries.to_string())) } else { String::new() },
             if offer > 0 && p.toman > t { format!("<s>{}</s>  {}", toman(p.old_toman.max(p.toman)), toman(t)) }
             else if p.old_toman > t && pe.percent == 0 { format!("<s>{}</s>  {}", toman(p.old_toman), toman(t)) } else { toman(t) },
             if u > 0.0 { format!("\n💵 معادل: {}", ltr(&format!("{}$", u))) } else { String::new() },
@@ -3414,8 +3430,8 @@ impl Bot {
         let db = self.db();
         let what = if target > 0 { "🔄 تمدید اشتراک" } else { "🛒 خرید اشتراک" };
         self.edit(chat, 0, &format!(
-            "{} از اپلیکیشن\n\n📦 <b>{}</b>\n📦 حجم: <b>{}</b>\n⏳ مدت: <b>{} روز</b>\n👥 کاربر: <b>{}</b>\n\n💳 <b>کارت به کارت</b>\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
-            what, esc(&p.name), if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() }, p.days, p.conns.max(1), toman(t),
+            "{} از اپلیکیشن\n\n{}\n\n💳 <b>کارت به کارت</b>\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
+            what, plan_head(&p), toman(t),
             esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder"))), home).await;
     }
 
@@ -5878,7 +5894,7 @@ mod flow_tests {
         let buyer = 7301;
         say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
         let t = last(&log, buyer);
-        assert!(t.contains("270,000") && t.contains("6037000011112222") && t.contains("عکس رسید") && t.contains("100 گیگ") && t.contains("از اپلیکیشن"), "{}", t);
+        assert!(t.contains("270,000") && t.contains("6037000011112222") && t.contains("عکس رسید") && t.contains("\u{2066}100\u{2069} گیگ") && t.contains("از اپلیکیشن"), "{}", t);
         assert!(!t.chars().any(|c| ('۰'..='۹').contains(&c)), "English digits only: {}", t);
         say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
         let (src, amount): (String, String) = db.with(|c| c.query_row("SELECT src, amount FROM orders ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
@@ -5988,7 +6004,7 @@ mod flow_tests {
         bot.start_purchase(buyer, pid, 0).await;
         let t = last(&log, buyer);
         let want = toman(crate::shop::pricing(db).price("vip", 25.0, 30, 1, true));
-        assert!(t.contains("دلخواه VIP · 25 گیگ · 30 روزه") && t.contains(&want), "{} / {}", t, want);
+        assert!(t.replace(['\u{2066}', '\u{2069}'], "").contains("📦 <b>پلن 25 گیگ · 30 روزه · 1 کاربر</b>\n👑 سرویس: VIP · اختصاصی") && t.contains(&want), "{} / {}", t, want);
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "pay:card" && b.2 == "success"), "{:?}", bs);
         // the custom plan is not listed in the bot; the listed ones have their colours, and the custom-volume button opens the mini app
@@ -6414,7 +6430,7 @@ mod flow_tests {
             let tail: Vec<&str> = bs.iter().skip(4).map(|b| b.1.as_str()).collect();
             assert_eq!(tail, vec![format!("https://sub.example.com/tg/?buy=1&shop={}&tab=custom", tier).as_str(), "psv:b"], "{}", tier);
             let (mark, name, apps) = match tier {
-                "vip" => ("👑", "VIP", "📱 اندروید: اپلیکیشن اختصاصی Kanki VPN (فقط کد فعال‌سازی را وارد کنید)\n🍏 آیفون و 💻 ویندوز: AmneziaVPN · V2Box · v2rayN"),
+                "vip" => ("👑", "VIP", "📱 اندروید: اپلیکیشن Kanki VPN (ورود با کد)\n🍏 آیفون و 💻 ویندوز:\nAmneziaVPN · V2Box · v2rayN"),
                 "pro" => ("🔸", "PRO", "📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک\nکلاینت‌ها: AmneziaVPN · V2Box · v2rayN"),
                 _ => ("▫️", "V2Ray", "📱 اندروید: v2rayNG · V2Box\n🍏 آیفون: V2Box\n💻 ویندوز: v2rayN"),
             };
@@ -6498,6 +6514,53 @@ mod flow_tests {
         let pid: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE toman=80000 AND active=1", [], |r| r.get(0)).unwrap());
         tap(bot, from(buyer, "Ali", "ali"), &format!("pl:{}", pid)).await;
         pid
+    }
+
+    /// 3.81: every curated plan's invoice opens «📦 پلن N گیگ · N روزه · N کاربر» then the tier's new label, never a
+    /// Latin tier word between the number and «گیگ» nor the old 🛡️ BASIC / ⚡ PRO; the TON button is short enough to
+    /// sit beside «💳 کارت به کارت» on a 360 px phone, and a saved long label goes once
+    #[tokio::test]
+    async fn the_invoice_head_reads_right_to_left_and_the_ton_button_fits() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        db.set("ton_on", "1");
+        db.set("ton_address", MY_TON);
+        let buyer = 7351;
+        paying(&bot, buyer).await;
+        let ids: Vec<(i64, String, f64, i64, i64)> = db.with(|c| {
+            let mut st = c.prepare("SELECT id,service,gb,days,conns FROM plans WHERE active=1 ORDER BY id").unwrap();
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        });
+        assert_eq!(ids.len(), crate::shop::CURATED.len());
+        for (id, svc, gb, days, users) in ids {
+            tap(&bot, from(buyer, "Ali", "ali"), &format!("pl:{}", id)).await;
+            let t = last(&log, buyer);
+            let plain = t.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "");
+            let label = match svc.as_str() { "basic" => "▫️ سرویس: V2Ray · اقتصادی", "pro" => "🔸 سرویس: PRO · حرفه‌ای", _ => "👑 سرویس: VIP · اختصاصی" };
+            assert!(plain.starts_with(&format!("📦 <b>پلن {} گیگ · {} روزه · {} کاربر</b>\n{}\n", gb, days, users, label)), "{}", t);
+            for bad in ["· BASIC گیگ", "· PRO گیگ", "· VIP گیگ", "🛡️ BASIC", "⚡ PRO", "BASIC", "تأیید خودکار"] {
+                assert!(!plain.contains(bad), "{} in {}", bad, t);
+            }
+            assert!(t.matches('\u{2066}').count() == t.matches('\u{2069}').count(), "{}", t);
+            let bs = buttons(&log, buyer);
+            let pay: Vec<&str> = bs.iter().filter(|b| b.1.starts_with("pay:")).map(|b| b.1.as_str()).collect();
+            assert_eq!(&pay[..2], &["pay:card", "pay:ton"], "{:?}", bs);
+            let ton = bs.iter().find(|b| b.1 == "pay:ton").map(|b| b.0.clone()).unwrap_or_default();
+            assert_eq!(ton.replace(['\u{2066}', '\u{2069}'], ""), "💎 پرداخت TON");
+            assert!(ton.chars().count() <= 16 && !ton.contains("تأیید خودکار"), "{}", ton);
+            assert!(bs.iter().any(|b| b.1 == "pay:card" && b.0 == "💳 کارت به کارت"), "{:?}", bs);
+        }
+        // a long label saved before 3.81 is cleared once; a short label the admin sets later stays
+        db.set("btn_pay_ton", "💎 پرداخت با TON (تأیید خودکار)");
+        db.set("bot_ux_v10", "");
+        ux_once(db);
+        assert_eq!(db.get("btn_pay_ton"), "");
+        db.set("btn_pay_ton", "💎 TON");
+        ux_once(db);
+        assert_eq!(db.get("btn_pay_ton"), "💎 TON");
     }
 
     fn last_order(bot: &Bot, buyer: i64) -> (i64, String, String, String) {
@@ -7265,7 +7328,7 @@ mod flow_tests {
         // the menu (message 7 of the fake Telegram) is the screen; «buy» edits it in place
         bot.on_callback(&json!({"id": "a", "from": f(), "data": "buy", "message": {"message_id": 7, "chat": {"id": tg}, "text": "menu"}})).await;
         bot.on_callback(&json!({"id": "b", "from": f(), "data": format!("pl:{}", plan), "message": {"message_id": 7, "chat": {"id": tg}, "text": "plans"}})).await;
-        assert!(last(&log, tg).contains("p20"), "{}", last(&log, tg));
+        assert!(last(&log, tg).contains("پلن \u{2066}20\u{2069} گیگ"), "{}", last(&log, tg));
         // a discount code typed: removed, and the plan page comes as the one new screen (the old one goes)
         db.exec("INSERT INTO discounts(code,percent,uses_left) VALUES('OFF20',20,5)", &[]).unwrap();
         bot.on_callback(&json!({"id": "c", "from": f(), "data": "disc", "message": {"message_id": 7, "chat": {"id": tg}, "text": "plan"}})).await;
@@ -7716,7 +7779,7 @@ mod flow_tests {
             [format!("upgrade:{}:{}", v.id, vip50)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap());
         assert_eq!((toman, old, days, gb), (155000, 190000, 30, 50.0));
         let inv = last(&log, buyer);
-        for want in ["فاکتور ارتقا", "\u{2066}190,000 تومان\u{2069}", "\u{2066}-35,000 تومان\u{2069}", "\u{2066}155,000 تومان\u{2069}", "دوره‌ی کامل تازه", "\u{2066}👑 VIP\u{2069}"] {
+        for want in ["فاکتور ارتقا", "\u{2066}190,000 تومان\u{2069}", "\u{2066}-35,000 تومان\u{2069}", "\u{2066}155,000 تومان\u{2069}", "دوره‌ی کامل تازه", "👑 سرویس: \u{2066}VIP\u{2069} · اختصاصی"] {
             assert!(inv.contains(want), "{}: {}", want, inv);
         }
         assert!(!buttons(&log, buyer).iter().any(|b| b.1 == "disc"));

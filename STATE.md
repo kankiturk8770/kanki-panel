@@ -1,5 +1,10 @@
 # STATE
 
+## 3.81.0 — compact layout pass: sub.html tabs + VIP bar, mini-app store rows, bot invoice bidi, music muted by default (done; version bumped)
+- sub.html: hero kept; VIP-only `#kbar` (60 px: shield, «اپلیکیشن Kanki VPN», «کپی کد» → clipboard + «✓ کپی شد», APK icon) — the key is never a text node; ONE `.card.tp` with `#tbar` tabs (basic: V2Ray · دانلودها; pro/vip: + Amnezia · WireGuard), panes `#p-v2/#p-am/#p-wg/#p-dl`.
+- Mini app: nav = sub · shop · ord · app (one row, 42 px; «سرورها» opens from the `.k-guide[data-tab=srv]` link and lights «اشتراک من»), tier bar `.seg.tsw` 40 px, `.k-strip` (≤ 58 px), sub-tabs `all` | `*custom*`, plan rows `.k-prow` (68 px); cards ≤ 125 px with `.k-qa.key` «کپی کد» (VIP), facts moved to the servers tab. kanki-fx.js: `kk_snd` must be '1' to play (muted by default).
+- Bot: `plan_head` / `tier_label` build the invoice head from the plan's numbers (show_plan, upgrade invoice, app card intent); `pay_ton` = «💎 پرداخت TON» (`bot_ux_v10` clears a saved long label); VIP tier head platforms on 3 lines. Test `the_invoice_head_reads_right_to_left_and_the_ton_button_fits`. Audits: `node scripts/panel-audit.js`, `node scripts/miniapp-audit.js`.
+
 ## 3.80.0 — static K emblem, tier crowns, no balls / no core jargon, /dl/* client downloads, sub.html dashboard (done; version bumped)
 - Media: `/assets/kanki-logo.webp` (256 px, 14 KB, `api::media`, week immutable); the MP4 loop and its poster are gone (files, routes, pages). kanki-fx.js unchanged (its `video.kfx-logo` path is now a no-op).
 - `/dl/{v2rayn-win,v2rayng-apk,amnezia-win,amnezia-apk}` (`subscription/clientdl.rs`): 302 to the latest official GitHub release asset (`pick`, github.com/<repo>/releases/download only), cached 6 h, 5 s timeout, fixed fallback kept 10 min; on the sub domain's Caddy `@pub` and the Iran relay `PUBLIC` (exact paths); rate limit `dl`.

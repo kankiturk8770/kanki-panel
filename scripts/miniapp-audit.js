@@ -7,6 +7,8 @@
 // «KANKI VPN», one shared guide / downloads block under the services (the union of the owner's tiers: two BASIC
 // accounts → the V2Ray clients once), the shop's tiers (3.80: crowns, no balls, no core names) with their colour and chips,
 // the music (0.30, 400 ms fades) with its beat and the motes, the emblem pausing when hidden, reduced motion.
+// 3.81: a 40-44 px one-row tab bar, the shop's slim tier strip, two sub-tabs and four plan rows ≤ 96 px (the first within
+// 260 px of the top), «اشتراک من» cards ≤ 125 px whose VIP «کپی کد» copies a key never shown, music muted by default.
 // Usage: node scripts/miniapp-audit.js   (exit 1 on any failure)
 'use strict';
 const fs = require('fs');
@@ -97,6 +99,7 @@ const fail = (where, what) => { fails.push(`${where}: ${what}`); };
 async function page(browser, vp, opt) {
   opt = opt || {};
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, hasTouch: true, isMobile: true, reducedMotion: opt.rm ? 'reduce' : 'no-preference', userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://kanki.test' });
   await ctx.addInitScript(TG_STUB);
   const p = await ctx.newPage();
   const errors = [];
@@ -197,8 +200,17 @@ async function geometry(p, where) {
 }
 
 async function tab(p, t) {
+  // 3.81: «سرورها» is no longer in the bar: it opens from the link under the «اشتراک من» cards
+  if (t === 'srv') { await tab(p, 'sub'); await p.click('.k-guide[data-tab="srv"]'); await p.waitForTimeout(420); return; }
   await p.click(`[data-nav="${t}"]`);
   await p.waitForTimeout(420);
+}
+// no visible text node (nor a label) holds the raw activation key
+async function noKey(p, where) {
+  const hits = await p.evaluate(() => { const out = [], tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n;
+    while ((n = tw.nextNode())) { const e = n.parentElement; if (e && e.closest('script')) continue; if (/kanki-\d/.test(n.nodeValue)) out.push(n.nodeValue.trim()); }
+    return out.concat([...document.querySelectorAll('[aria-label],[title]')].map(e => (e.getAttribute('aria-label') || '') + (e.getAttribute('title') || '')).filter(t => /kanki-\d/.test(t))); });
+  if (hits.length) fail(where, 'the raw activation key is on the page: ' + JSON.stringify(hits));
 }
 
 (async () => {
@@ -208,9 +220,11 @@ async function tab(p, t) {
     const { p, ctx, errors } = await page(browser, vp);
     // the tab bar: every customer tab, one row
     const navs = await p.$$eval('[data-nav]', bs => bs.map(b => b.dataset.nav));
-    for (const t of ['sub', 'shop', 'srv', 'app', 'ord']) if (!navs.includes(t)) fail(w, 'tab missing: ' + t);
-    const navH = await p.$eval('#nav', e => e.getBoundingClientRect().height);
-    if (navH > 64) fail(w, 'tab bar wraps: ' + navH);
+    if (navs.join() !== 'sub,shop,ord,app') fail(w, 'tabs: ' + JSON.stringify(navs));
+    // 3.81: one sleek row, 40-44 px, each icon beside its label (never stacked)
+    const nav = await p.$eval('#nav', e => ({ h: e.getBoundingClientRect().height, side: Array.from(e.querySelectorAll('button')).every(b => { const i = b.querySelector('svg').getBoundingClientRect(), t = b.querySelector('span').getBoundingClientRect();
+      return Math.abs((i.top + i.bottom) / 2 - (t.top + t.bottom) / 2) < 4 && b.getBoundingClientRect().height <= 38; }) }));
+    if (nav.h > 44 || nav.h < 38 || !nav.side) fail(w, 'tab bar: ' + JSON.stringify(nav));
 
     await geometry(p, w + ' services');
     // copy: toast + no error
@@ -227,12 +241,16 @@ async function tab(p, t) {
     if (cards.map(x => x.t).join() !== 'sara,nima,mahtab' || cards.some(x => !x.one || x.cut || x.emoji || x.open || x.qa < 2)) fail(w, 'compact cards: ' + JSON.stringify(cards));
     if (cards.map(x => x.crown).join() !== 'kc kc-vip,kc kc-pro,kc kc-basic') fail(w, 'card crowns: ' + JSON.stringify(cards.map(x => x.crown)));
     if (cards.some(x => !/^\d+(\.\d+)? GB · (\d+ روز|بی‌پایان)$/.test(x.sum.replace(/[\u2066-\u2069]/g, '')))) fail(w, 'card summaries: ' + JSON.stringify(cards.map(x => x.sum)));
-    if (cards.some(x => x.h > 190)) fail(w, 'a card is not compact: ' + JSON.stringify(cards.map(x => x.h)));
-    if ((await p.$$('.k-guide[data-tab="app"]')).length !== 1 || (await p.$$('.k-shared')).length) fail(w, 'not ONE shared guide link');
-    await p.click('.k-mini .k-det .acc-h');
-    await p.waitForTimeout(400);
-    if (!(await p.$eval('.k-mini .k-det', e => e.classList.contains('open')))) fail(w, 'card details did not open');
-    await geometry(p, w + ' services (open details)');
+    if (cards.some(x => x.h > 125)) fail(w, 'a card is taller than 125 px: ' + JSON.stringify(cards.map(x => x.h)));
+    if ((await p.$$('.k-guide[data-tab="srv"]')).length !== 1 || (await p.$$('.k-shared')).length || (await p.$$('.k-mini .k-det')).length) fail(w, 'not ONE servers link, or a details fold');
+    // the actions on one row; VIP copies its code from «کپی کد» without ever showing it
+    const qas = await p.$$eval('.k-mini', es => es.map(e => { const q = Array.from(e.querySelectorAll('.k-qa')); return { n: q.map(b => b.textContent.trim()).join('|'), row: new Set(q.map(b => Math.round(b.getBoundingClientRect().top))).size, cut: q.some(b => { const s = b.querySelector('span'); return s.scrollWidth > s.clientWidth + 1; }) }; }));
+    if (qas[0].n !== 'کپی لینک|ارسال به چت|کپی کد|تمدید' || qas[1].n.includes('کپی کد') || qas[2].n.includes('کپی کد') || qas.some(x => x.row !== 1 || x.cut)) fail(w, 'card actions: ' + JSON.stringify(qas));
+    await noKey(p, w + ' services');
+    await p.click('.k-mini .k-qa.key');
+    await p.waitForTimeout(200);
+    const kc = await p.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e));
+    if (kc !== 'kanki-1-abcdef') fail(w, 'VIP «کپی کد» copied ' + JSON.stringify(kc));
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/mini-services-${w}.png`, fullPage: true });
     // a send-to-chat button is a labelled POST with init data and a nonce
     await p.click('[data-send]');
@@ -248,14 +266,29 @@ async function tab(p, t) {
       if (tabs.map(t => t[0]).join() !== 'basic,pro,vip' || tabs.map(t => t[2]).join() !== 'V2Ray,PRO,VIP' || tabs.some(t => t[4])) fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
       if (tabs.map(t => t[3]).join() !== 'kc kc-basic,kc kc-pro,kc kc-vip') fail(w, 'shop: tab crowns ' + JSON.stringify(tabs.map(t => t[3])));
       if (new Set(tabs.map(t => t[1])).size !== 1) fail(w, 'shop: tier tabs wrap onto two rows');
-      if ((await p.$$('.k-plan')).length !== 2) fail(w, 'shop: VIP opens without its 2 thirty-day plan cards');
-      const want = { vip: 'Kanki VPN|AmneziaVPN|V2Box|v2rayN', pro: 'AmneziaVPN|V2Box|v2rayN', basic: 'v2rayNG|V2Box|v2rayN' };
+      if ((await p.$$('.k-plan')).length !== 4) fail(w, 'shop: VIP opens without its 4 plan cards');
+      const want = { vip: 'Kanki VPN · AmneziaVPN · V2Box', pro: 'AmneziaVPN · V2Box · v2rayN', basic: 'v2rayNG · V2Box · v2rayN' };
+      const name = { vip: 'اشتراک VIP · اختصاصی و کامل', pro: 'اشتراک PRO · حرفه‌ای', basic: 'اشتراک V2Ray · اقتصادی' };
       for (const t of ['pro', 'basic', 'vip']) {
         await p.click(`[data-svc="${t}"]`);
         await p.waitForTimeout(350);
-        if ((await p.$$('.k-plan')).length !== 2) fail(w, `shop ${t}: not 2 thirty-day plan cards`);
-        const chips = await p.$$eval('.k-tier .k-chips', es => es.map(e => Array.from(e.children).map(c => c.textContent).join('|')));
-        if (chips.length !== 2 || chips[1] !== want[t] || !/^اندروید\|آیفون\|ویندوز/.test(chips[0])) fail(w, `shop ${t}: chips ${JSON.stringify(chips)}`);
+        // 3.81: 40 px tier bar, one slim strip (≤ 58 px, two lines), two sub-tabs, four plan rows ≤ 96 px with no tier
+        // pill / stat boxes / filler line, and the first plan within 260 px of the top so 3-4 rows show at once
+        const sh = await p.evaluate(() => {
+          const r = x => x.getBoundingClientRect(), seg = document.querySelector('[data-svc]').closest('.seg'), st = document.querySelector('.k-strip'), pl = Array.from(document.querySelectorAll('.k-plan'));
+          return { seg: r(seg).height, strip: r(st).height, b: st.querySelector('b').textContent.replace(/[\u2066-\u2069]/g, ''), sm: st.querySelector('small').textContent.replace(/[\u2066-\u2069]/g, ''),
+            stripCut: st.querySelector('small span').getBoundingClientRect().width > st.querySelector('small').clientWidth + 1, kinds: Array.from(document.querySelectorAll('[data-cat]')).map(b => b.textContent.trim()).join('|'),
+            first: r(pl[0]).top + window.scrollY, hs: pl.map(e => Math.round(r(e).height)),
+            junk: pl.filter(e => e.querySelector('.k-badge, .k-stats, .k-feat, .k-rib') || /VIP|PRO|V2Ray|اپلیکیشن کانکی|یک لینک اشتراک/.test(e.textContent)).length,
+            row: pl.every(e => { const a = r(e.querySelector('.k-pv')), b = r(e.querySelector('.k-buy')); return Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) < 8 && b.height <= 37; }),
+            sub: pl.map(e => e.querySelector('.k-pv small').textContent.replace(/[\u2066-\u2069]/g, '')), price: pl.map(e => e.querySelector('.k-pp strong').textContent.replace(/[\u2066-\u2069]/g, '')),
+            tags: pl.map(e => (e.querySelector('.k-tag') || { textContent: '' }).textContent).join('|') };
+        });
+        if (sh.seg > 42 || sh.strip > 58 || sh.b !== name[t] || sh.sm !== 'اندروید · آیفون · ویندوز — ' + want[t] || sh.stripCut) fail(w, `shop ${t}: tier bar / strip ${JSON.stringify(sh)}`);
+        if (sh.kinds !== 'پلن‌ها|پلن دلخواه') fail(w, `shop ${t}: sub-tabs ${sh.kinds}`);
+        if (sh.hs.length !== 4 || sh.hs.some(h => h > 96) || sh.junk || !sh.row) fail(w, `shop ${t}: plan rows ${JSON.stringify({ hs: sh.hs, junk: sh.junk, row: sh.row })}`);
+        if (sh.first > 260) fail(w, `shop ${t}: the first plan starts at ${sh.first} px (> 260)`);
+        if (sh.tags !== '|پرفروش||ویژه' || sh.sub.some(x => !/^\d+ روزه · \d کاربر$/.test(x)) || sh.price.some(x => !/^\d{2,3},000 ت$/.test(x))) fail(w, `shop ${t}: plan text ${JSON.stringify(sh)}`);
         const txt = await p.$eval('#app', e => e.innerText);
         for (const bad of ['Xray', 'Hysteria2', 'KankiMix', 'KANKI MIX', 'AWG', 'DNS', '🔵', '🟣', '🟡', 'Basic']) if (txt.includes(bad)) fail(w, `shop ${t}: «${bad}»`);
         const tc = await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--tc').trim());
@@ -266,14 +299,14 @@ async function tab(p, t) {
       }
     }
     // 30 روزه ⇄ پلن دلخواه: the next painted frame already holds the new view, fully opaque (never a blank page)
-    for (const k of ['*custom*', '1', '*custom*', '1']) {
+    for (const k of ['*custom*', 'all', '*custom*', 'all']) {
       const blank = await p.evaluate((k) => new Promise((ok) => {
         document.querySelector(`[data-cat="${k}"]`).click();
         requestAnimationFrame(() => {
           const a = document.getElementById('app'), r = a.getBoundingClientRect();
           const kids = Array.from(a.children);
           const faded = kids.some(e => +getComputedStyle(e).opacity < 0.99);
-          ok(r.height < 300 || !kids.length || faded || !document.querySelector(k === '1' ? '.k-plan' : '#gr') ? `height ${r.height}, faded ${faded}` : '');
+          ok(r.height < 300 || !kids.length || faded || !document.querySelector(k === 'all' ? '.k-plan' : '#gr') ? `height ${r.height}, faded ${faded}` : '');
         });
       }), k);
       if (blank) fail(w, `blank frame switching to ${k}: ${blank}`);
@@ -372,8 +405,15 @@ async function tab(p, t) {
     // the music (kanki-fx.js): the ambient mp3 at 0.30 after a 400 ms fade, its bass as --beat, stops within 150 ms on
     // hide and on Telegram's deactivation, comes back, and is gone after «بستن»; the emblem pauses while hidden
     await tab(p, 'sub');
-    const tapAt = Date.now();
+    // 3.81: muted by default — nothing stored, nothing plays, not even after a tap anywhere; only the speaker starts it
+    let st0 = await p.evaluate(() => Object.assign(window.kankiSound.state(), { kept: localStorage.getItem('kk_snd') }));
     await p.mouse.click(5, 300);
+    await p.waitForTimeout(500);
+    st0 = Object.assign(st0, { after: await p.evaluate(() => window.kankiSound.state()) });
+    if (st0.on || st0.live || st0.kept !== null || st0.after.on || st0.after.live || !st0.after.paused) fail(w, 'music is not muted by default: ' + JSON.stringify(st0));
+    if (!(await p.$('#snd svg path[d^="M16 9.5"]'))) fail(w, 'the speaker does not show muted at first');
+    const tapAt = Date.now();
+    await p.click('#snd');
     await p.waitForFunction(() => window.kankiSound.state().live && window.kankiSound.state().ctx === 'running', null, { timeout: 8000 }).catch(() => null);
     if (Date.now() - tapAt > 1500) fail(w, `music started ${Date.now() - tapAt} ms after the tap`);
     let st = await p.evaluate(() => window.kankiSound.state());
@@ -465,9 +505,10 @@ async function tab(p, t) {
     const two = Object.assign({}, ME, { accounts: [ME.accounts[2], Object.assign({}, ME.accounts[2], { id: 4, name: 'mahtab2' })] });
     const { p, ctx, errors } = await page(browser, vp, { me: two });
     const w = `two basic ${vp.width}`;
-    if ((await p.$$('.k-guide')).length !== 1 || (await p.$$('.k-mini .acc.open')).length) fail(w, 'two cards: ONE guide link, details folded');
-    await p.click('.k-guide');
-    await p.waitForTimeout(400);
+    if ((await p.$$('.k-guide')).length !== 1 || (await p.$$('.k-mini .acc')).length) fail(w, 'two cards: ONE servers link, no folds');
+    await tab(p, 'srv');
+    if (!/لینک اشتراک یکپارچه/.test(await p.$eval('#app', e => e.innerText))) fail(w, 'the servers link');
+    await tab(p, 'app');
     const txt = await p.$eval('#app', e => e.innerText);
     if (!/v2rayNG/.test(txt) || /AmneziaVPN|WireGuard|Kanki VPN/.test(txt)) fail(w, 'BASIC downloads: ' + txt.replace(/\s+/g, ' ').slice(0, 200));
     await geometry(p, w);
@@ -496,5 +537,5 @@ async function tab(p, t) {
     console.error('mini app audit: ' + fails.length + ' failure(s)\n' + fails.map(x => ' - ' + x).join('\n'));
     process.exit(1);
   }
-  console.log('mini app audit: all checks passed (360, 390, 412, 430, 1280 px; 6 tabs; shared guide; tier colours; sliders; music, beat, motes and emblem lifecycle; reduced motion; prices)');
+  console.log('mini app audit: all checks passed (360, 390, 412, 430, 1280 px; 4 tabs + servers; compact shop (plans ≤ 96 px, first ≤ 260 px); muted by default; shared guide; tier colours; sliders; music, beat, motes and emblem lifecycle; reduced motion; prices)');
 })().catch(e => { console.error(e); process.exit(1); });
