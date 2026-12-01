@@ -1,5 +1,13 @@
 # STATE
 
+## 3.82.3 — the app trial's first-purchase offer (done; version bumped)
+- `appapi::device_offer(app, device_id)`: a device with an `app_trials` row (keyed hash) gets `app_offer_pct` (15; 0 = off, ≤ 50) until
+  `expires + app_offer_hours` (24) — tied to the device, not the account (finished trials are deleted within 20 s). `POST /api/app/offer
+  {device_id}` → `{pct, until, plans:[{id, toman, offer_toman}]}` or `{pct:0}`. Quote / orders / toman-intent take `device_id`;
+  `best_discount` = the better of offer and code (never stacked; a code is spent only when used). `app_intents.pct` → `take_intent` →
+  bot `pay_intent` `Pending.percent`. Admin: bot › تست رایگان (درصد / مهلت تخفیف اپ). Tests `the_trial_offer_is_the_devices_own_and_priced_here`,
+  `an_app_handover_with_the_trial_offer_is_priced_with_it`.
+
 ## 3.82.2 — market rates by priority (done; version bumped)
 - `pay::read_markets` lists sources in priority order; `pay::agree` takes the FIRST source within 15% of the median of all that
   answered (was: the median). USD/toman (USDT on Iranian markets): Nobitex → Wallex → Exir. TON/USD: CoinGecko → TonAPI → Exir → Wallex.

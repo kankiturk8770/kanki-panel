@@ -426,6 +426,12 @@ fn migrate_access(c: &Connection) -> rusqlite::Result<()> {
 /// toman payment. `app_returns`: a single-use token of the «back to the app» button after a delivery. `orders.src`:
 /// 'app' for an order that came from the app through the bot.
 fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
+    migrate_app_tables(c)?;
+    // 3.82.3: the app trial's first-purchase offer goes with a toman handover to the bot
+    add_column(c, "app_intents", "pct", "INTEGER NOT NULL DEFAULT 0")
+}
+
+fn migrate_app_tables(c: &Connection) -> rusqlite::Result<()> {
     add_column(c, "orders", "src", "TEXT NOT NULL DEFAULT ''")?;
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS app_trials(device_hash TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL, created INTEGER NOT NULL,
@@ -1295,6 +1301,9 @@ pub fn default_setting(k: &str) -> &'static str {
         "trial_hours" => "2",
         "app_trial_mb" => "2048",
         "app_trial_hours" => "48",
+        // 3.82.3: the app trial's first-purchase offer: 15 % from the claim to 24 hours after the trial ends
+        "app_offer_pct" => "15",
+        "app_offer_hours" => "24",
         "ref_gb" => "5",
         "ref_days" => "7",
         "ref_pct" => "10",

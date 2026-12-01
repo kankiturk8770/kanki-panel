@@ -55,6 +55,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/app/trial", post(trial))
         .route("/api/app/orders", post(order_create))
         .route("/api/app/quote", post(quote))
+        .route("/api/app/offer", post(offer))
         .route("/api/app/orders/:id/status", get(order_status))
         .route("/api/app/toman-intent", post(toman_intent))
         .route("/app/return", get(app_return))
@@ -256,6 +257,9 @@ async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response
 struct OrderReq {
     #[serde(default)]
     activation_code: Option<String>,
+    /// 3.82.3: the device whose app trial may carry the first-purchase offer (`device_offer`)
+    #[serde(default)]
+    device_id: Option<String>,
     #[serde(default)]
     new_account: Option<bool>,
     #[serde(default)]
@@ -293,6 +297,59 @@ fn discount_pct(app: &App, code: &str) -> Option<i64> {
         rusqlite::params![code, now()], |r| r.get::<_, i64>(0)).ok()).filter(|p| (1..=90).contains(p))
 }
 
+/// 3.82.3: the first-purchase offer of a device that took the app's free trial: (percent, until) while it lasts —
+/// from the claim to `app_offer_hours` (24) after the trial's end — at `app_offer_pct` (15, 0 = off, at most 50).
+/// The device is known only by its keyed hash (`app_trials`), never by what the app says about itself: an id that
+/// never claimed a trial gets nothing. None otherwise.
+pub fn device_offer(app: &App, device_id: Option<&str>) -> Option<(i64, i64)> {
+    let pct = app.db.get("app_offer_pct").trim().parse::<i64>().unwrap_or(15).clamp(0, 50);
+    if pct == 0 {
+        return None;
+    }
+    let dev = normalize_device(device_id?)?;
+    let hash = device_hash(&device_key(app), &dev)?;
+    let ends: i64 = app.db.with(|c| c.query_row("SELECT expires FROM app_trials WHERE device_hash=?1", [&hash], |r| r.get(0)).ok())?;
+    let hours = app.db.get("app_offer_hours").trim().parse::<i64>().unwrap_or(24).clamp(1, 168);
+    let until = ends + hours * 3600;
+    (now() < until).then_some((pct, until))
+}
+
+/// The percent a purchase gets and the discount code to spend: the better of the device's offer and a still-usable
+/// code (never both); the code is spent only when it is the one used. Err = the code typed is not usable.
+fn best_discount(app: &App, code: Option<&str>, device_id: Option<&str>) -> Result<(i64, String), Response> {
+    let offer = device_offer(app, device_id).map(|x| x.0).unwrap_or(0);
+    let (c, cp) = match code.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => match discount_pct(app, c) {
+            Some(p) => (c.to_string(), p),
+            None => return Err(fail(StatusCode::BAD_REQUEST, "invalid_discount_code")),
+        },
+        None => (String::new(), 0),
+    };
+    Ok(if cp > offer { (cp, c) } else { (offer, String::new()) })
+}
+
+/// 3.82.3: `POST /api/app/offer {device_id}` — the device's first-purchase offer for the app's robot and store: its
+/// percent, when it ends, and every listed plan's price with it (priced here, exactly as an order of it will be).
+/// `{"pct":0}` when the device has none. Read-only.
+async fn offer(State(app): St, raw: axum::body::Bytes) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OfferReq {
+        device_id: String,
+    }
+    let req: OfferReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    if normalize_device(&req.device_id).is_none() {
+        return fail(StatusCode::BAD_REQUEST, "invalid_device_id");
+    }
+    match device_offer(&app, Some(&req.device_id)).filter(|_| app.db.on("sales_on")) {
+        Some((pct, until)) => {
+            let plans: Vec<Value> = listed_plans(&app).iter().map(|p| json!({ "id": p.id, "toman": p.toman, "offer_toman": discounted(p.toman, pct) })).collect();
+            ok(json!({ "pct": pct, "until": until, "plans": plans }))
+        }
+        None => ok(json!({ "pct": 0 })),
+    }
+}
+
 /// The price after a discount, never under 1,000 toman
 pub fn discounted(toman: i64, pct: i64) -> i64 {
     ((toman as f64) * (100 - pct.clamp(0, 90)) as f64 / 100.0).round().max(1000.0) as i64
@@ -319,13 +376,7 @@ async fn order_create(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     let Some(wallet) = ton_wallet(&app) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "ton_unavailable") };
     let Some(wallet_raw) = crate::pay::raw_address(&wallet) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "ton_unavailable") };
     let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users) { Ok(p) => p, Err(r) => return r };
-    let (discount, pct) = match req.discount_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) => match discount_pct(&app, c) {
-            Some(p) => (c.to_string(), p),
-            None => return fail(StatusCode::BAD_REQUEST, "invalid_discount_code"),
-        },
-        None => (String::new(), 0),
-    };
+    let (pct, discount) = match best_discount(&app, req.discount_code.as_deref(), req.device_id.as_deref()) { Ok(x) => x, Err(r) => return r };
     let toman = discounted(p.toman, pct);
     let Some(rates) = crate::pay::rates(&app).await else { return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable") };
     let nano = crate::pay::ton_nano(toman, &rates);
@@ -352,6 +403,8 @@ async fn order_create(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
 #[serde(deny_unknown_fields)]
 struct QuoteReq {
     #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
     plan_id: Option<i64>,
     #[serde(default)]
     gb: Option<i64>,
@@ -373,13 +426,7 @@ async fn quote(State(app): St, raw: axum::body::Bytes) -> Response {
         return fail(StatusCode::FORBIDDEN, "sales_closed");
     }
     let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users) { Ok(p) => p, Err(r) => return r };
-    let pct = match req.discount_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) => match discount_pct(&app, c) {
-            Some(p) => p,
-            None => return fail(StatusCode::BAD_REQUEST, "invalid_discount_code"),
-        },
-        None => 0,
-    };
+    let (pct, _) = match best_discount(&app, req.discount_code.as_deref(), req.device_id.as_deref()) { Ok(x) => x, Err(r) => return r };
     let toman = discounted(p.toman, pct);
     let Some(rates) = crate::pay::rates(&app).await else { return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable") };
     let nano = crate::pay::ton_nano(toman, &rates);
@@ -600,6 +647,8 @@ struct IntentReq {
     users: Option<i64>,
     #[serde(default)]
     activation_code: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
 }
 
 /// A handover token: 22 letters and digits (with «pay_» it fits Telegram's 64-character start parameter)
@@ -621,9 +670,11 @@ async fn toman_intent(State(app): St, raw: axum::body::Bytes) -> Response {
         None => 0,
     };
     let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users) { Ok(p) => p, Err(r) => return r };
+    // 3.82.3: the device's offer goes with the token (the bot prices the receipt with it)
+    let pct = device_offer(&app, req.device_id.as_deref()).map(|x| x.0).unwrap_or(0);
     let token = crate::util::rand_token(22);
-    let made = app.db.with(|c| c.execute("INSERT INTO app_intents(token, plan_id, target, created, exp) VALUES(?1,?2,?3,?4,?5)",
-        rusqlite::params![token, p.id, target, now(), now() + INTENT_TTL]));
+    let made = app.db.with(|c| c.execute("INSERT INTO app_intents(token, plan_id, target, created, exp, pct) VALUES(?1,?2,?3,?4,?5,?6)",
+        rusqlite::params![token, p.id, target, now(), now() + INTENT_TTL, pct]));
     if let Err(e) = made {
         eprintln!("toman intent: not saved: {}", e);
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
@@ -631,13 +682,14 @@ async fn toman_intent(State(app): St, raw: axum::body::Bytes) -> Response {
     ok(json!({ "intent_token": token, "bot_deep_link": format!("https://t.me/{}?start=pay_{}", bot, token), "expires_at": now() + INTENT_TTL }))
 }
 
-/// Takes a handover token once: (plan id, account to renew or 0) while it is unused and fresh; None otherwise
-pub fn take_intent(app: &App, token: &str) -> Option<(i64, i64)> {
+/// Takes a handover token once: (plan id, account to renew or 0, the app trial's offer percent) while it is unused and
+/// fresh; None otherwise
+pub fn take_intent(app: &App, token: &str) -> Option<(i64, i64, i64)> {
     if !valid_intent_token(token) {
         return None;
     }
-    app.db.with(|c| c.query_row("UPDATE app_intents SET used=1 WHERE token=?1 AND used=0 AND exp>?2 RETURNING plan_id, target",
-        rusqlite::params![token, now()], |r| Ok((r.get(0)?, r.get(1)?))).ok())
+    app.db.with(|c| c.query_row("UPDATE app_intents SET used=1 WHERE token=?1 AND used=0 AND exp>?2 RETURNING plan_id, target, pct",
+        rusqlite::params![token, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?.clamp(0, 50)))).ok())
 }
 
 /// A one-time «back to the app» link for an account delivered through the bot: https://<panel>/app/return?t=<token>

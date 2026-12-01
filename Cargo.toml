@@ -1,6 +1,6 @@
 [package]
 name = "kanki-panel"
-version = "3.82.2"
+version = "3.82.3"
 edition = "2021"
 
 [dependencies]

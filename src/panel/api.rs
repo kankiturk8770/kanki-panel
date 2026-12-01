@@ -1646,7 +1646,7 @@ pub const SETTING_KEYS: &[&str] = &[
     // 3.58.1: what a V2Ray account gets, and plain WireGuard through the Iran tunnels on or off
     "v2ray_protocols", "wg_tunnel_on",
     // 3.56: the short trial, the offers after it, the win-back and the on-time renewal gift (bot.rs)
-    "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
+    "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "app_offer_pct", "app_offer_hours", "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
 ];
 
 /// "owner/repo" with only the characters GitHub allows

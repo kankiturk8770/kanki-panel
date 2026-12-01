@@ -485,7 +485,7 @@ fn is_text_key(k: &str) -> bool {
 /// Which admin page a setting belongs to (where to go back after editing it).
 fn back_view(k: &str) -> &'static str {
     match k {
-        "trial_mb" | "trial_hours" | "app_trial_mb" | "app_trial_hours" => "a:trial",
+        "trial_mb" | "trial_hours" | "app_trial_mb" | "app_trial_hours" | "app_offer_pct" | "app_offer_hours" => "a:trial",
         "card_number" | "card_holder" | "zp_merchant" | "zp_callback" | "np_key" | "np_coins" | "wallet_text" | "ton_address" | "star_usd" => "a:pay",
         "ref_gb" | "ref_days" | "ref_pct" | "ref_new_pct" | "trial_offer_pct" | "trial_offer_hours" | "back_pct" | "back_hours" | "renew_bonus_pct" => "a:ref",
         "app_link" | "win_link" | "support" | "channel" => "a:links",
@@ -514,6 +514,8 @@ fn key_title(k: &str) -> String {
         "trial_hours" => "مدت تست (ساعت)".into(),
         "app_trial_mb" => "حجم تست VIP اپلیکیشن (MB)".into(),
         "app_trial_hours" => "مدت تست VIP اپلیکیشن (ساعت)".into(),
+        "app_offer_pct" => "تخفیف خرید اول بعد از تست اپ (درصد، ۰ = خاموش)".into(),
+        "app_offer_hours" => "مهلت تخفیف بعد از پایان تست اپ (ساعت)".into(),
         "trial_offer_hours" => "اعتبار تخفیف بعد از تست (ساعت)".into(),
         "back_pct" => "درصد تخفیف بازگشت مشتری (BACK)".into(),
         "back_hours" => "اعتبار تخفیف بازگشت (ساعت)".into(),
@@ -3504,13 +3506,14 @@ impl Bot {
         if self.sales_closed(uid) {
             return self.edit(chat, 0, SALES_CLOSED, home).await;
         }
-        let Some((pid, target)) = crate::appapi::take_intent(&self.app, token) else {
+        let Some((pid, target, offer)) = crate::appapi::take_intent(&self.app, token) else {
             return self.edit(chat, 0, "⚠️ این لینک پرداخت منقضی شده یا قبلاً استفاده شده است.\nاز داخل اپلیکیشن دوباره «پرداخت تومانی» را بزنید.", home).await;
         };
         let Some(p) = self.plan_on_sale(pid) else {
             return self.edit(chat, 0, "⚠️ این پلن دیگر فروخته نمی‌شود؛ از داخل اپلیکیشن پلن دیگری انتخاب کنید.", home).await;
         };
-        let pe = Pending { plan: p.id, kind: if target > 0 { "renew".into() } else { "new".into() }, target, app: true, ..Default::default() };
+        // 3.82.3: the app trial's offer (priced by the panel when the token was made) is this receipt's percent
+        let pe = Pending { plan: p.id, kind: if target > 0 { "renew".into() } else { "new".into() }, target, app: true, percent: offer, ..Default::default() };
         let (t, u) = self.price(uid, &p, &pe);
         if !self.method_ok("card", t, u) {
             return self.edit(chat, 0, "⚠️ پرداخت تومانی الان فعال نیست؛ از داخل اپلیکیشن با \u{2066}TON\u{2069} پرداخت کنید یا با پشتیبانی در تماس باشید.", home).await;
@@ -4581,10 +4584,11 @@ impl Bot {
                 self.edit(chat, mid, "🎬 ویدیوی آموزش را بفرستید (یا گیف، فایل، عکس یا یک متن).\nاگر زیر ویدیو متنی بنویسید، خط اولش عنوان آموزش و کلش متن زیر ویدیو می‌شود.", Some(ik(vec![vec![b("⬅️ آموزش‌ها", "a:guides")]]))).await;
                 true
             }
-            "a:trial" => { self.edit(chat, mid, &format!("🎁 <b>تست رایگان</b>\n💠 تست {}: {} MB | {} ساعت\n👑 تست VIP اپلیکیشن: {} MB | {} ساعت", ltr("V2Ray"), db.get("trial_mb"), db.get("trial_hours"), db.get("app_trial_mb"), db.get("app_trial_hours")),
+            "a:trial" => { self.edit(chat, mid, &format!("🎁 <b>تست رایگان</b>\n💠 تست {}: {} MB | {} ساعت\n👑 تست VIP اپلیکیشن: {} MB | {} ساعت\n🎁 تخفیف خرید اول بعد از تست اپ: {}٪ تا {} ساعت بعد از پایان تست", ltr("V2Ray"), db.get("trial_mb"), db.get("trial_hours"), db.get("app_trial_mb"), db.get("app_trial_hours"), db.get("app_offer_pct"), db.get("app_offer_hours")),
                 Some(ik(vec![vec![b(&format!("{} روشن/خاموش", self.onoff("trial_on")), "tg:trial_on")],
                     vec![b("✏️ حجم V2Ray", "set:trial_mb"), b("✏️ مدت V2Ray", "set:trial_hours")],
-                    vec![b("✏️ حجم VIP اپ", "set:app_trial_mb"), b("✏️ مدت VIP اپ", "set:app_trial_hours")], vec![b("⬅️ پنل مدیریت", "adm")]]))).await; true }
+                    vec![b("✏️ حجم VIP اپ", "set:app_trial_mb"), b("✏️ مدت VIP اپ", "set:app_trial_hours")],
+                    vec![b("✏️ درصد تخفیف اپ", "set:app_offer_pct"), b("✏️ مهلت تخفیف اپ", "set:app_offer_hours")], vec![b("⬅️ پنل مدیریت", "adm")]]))).await; true }
             "a:pay" => {
                 let rate = match crate::pay::rates(&self.app).await {
                     Some(r) => format!("\n\n{}\n⭐️ هر استارز ≈ {} تومان", Self::rate_line(&r), crate::pay::group(crate::pay::star_usd(db) * r.usd_toman)),
@@ -5178,7 +5182,7 @@ impl Bot {
                 }
                 // numbers of the referral and offer settings: whole numbers in range (Persian digits too)
                 let digits: String = v.chars().map(|c| match c { '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8), _ => c }).collect();
-                let num_max = match k.as_str() { "ref_pct" | "renew_bonus_pct" => 100, "ref_new_pct" | "trial_offer_pct" | "back_pct" => 90, "ref_days" => 365, "ref_gb" => 1000, "trial_mb" | "app_trial_mb" => 10240, "trial_hours" | "app_trial_hours" | "trial_offer_hours" | "back_hours" => 720, _ => -1 };
+                let num_max = match k.as_str() { "ref_pct" | "renew_bonus_pct" => 100, "ref_new_pct" | "trial_offer_pct" | "back_pct" => 90, "ref_days" => 365, "ref_gb" => 1000, "trial_mb" | "app_trial_mb" => 10240, "trial_hours" | "app_trial_hours" | "trial_offer_hours" | "back_hours" => 720, "app_offer_pct" => 50, "app_offer_hours" => 168, _ => -1 };
                 let v = if num_max >= 0 {
                     match digits.trim().parse::<f64>() {
                         Ok(x) if x >= 0.0 && x <= num_max as f64 && (k.ends_with("_gb") || x.fract() == 0.0) => digits.trim().to_string(),
@@ -5974,6 +5978,24 @@ mod flow_tests {
     /// 3.77: the Kanki app hands a toman purchase to the bot: `/start pay_<token>` opens straight on the manual payment
     /// of that plan at this panel's price; the token works once; the admin's approval delivers with a one-time «back to
     /// the app» link
+    /// 3.82.3: a toman handover from the app carries the app trial's offer: the receipt asks the discounted price
+    #[tokio::test]
+    async fn an_app_handover_with_the_trial_offer_is_priced_with_it() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        kanki_plans_once(db);
+        let p = crate::appapi::listed_plans(&bot.app)[1].clone();
+        let token = "OfFeRtOkEnAbCdEfGhIjKl";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,pct) VALUES(?1,?2,0,?3,?4,15)", &[&token, &p.id, &now(), &(now() + 1800)]).unwrap();
+        let buyer = 7371;
+        say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
+        let t = last(&log, buyer);
+        let want = toman(crate::appapi::discounted(p.toman, 15));
+        assert!(t.contains(&want) && !t.contains(&toman(p.toman)), "{} / {}", want, t);
+    }
+
     #[tokio::test]
     async fn an_app_purchase_goes_straight_to_the_toman_payment_and_back_to_the_app() {
         let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com")]).await;

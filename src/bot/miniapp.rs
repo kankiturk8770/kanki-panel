@@ -140,7 +140,7 @@ async fn admin_monitor(State(app): St, h: HeaderMap) -> Response {
 /// The settings the bot's admins change from the mini app (the web panel keeps only the bot's token)
 pub const BOT_KEYS: &[&str] = &[
     "sales_on", "warn_on", "mini_menu", "brand_name", "support", "app_link", "win_link", "channel", "welcome",
-    "trial_on", "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "ref_gb", "ref_days", "ref_pct", "ref_new_pct", "trial_offer_pct",
+    "trial_on", "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "app_offer_pct", "app_offer_hours", "ref_gb", "ref_days", "ref_pct", "ref_new_pct", "trial_offer_pct",
     "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
     "card_on", "card_number", "card_holder", "wallet_on", "wallet_text", "ton_address", "usdt_address", "usd_rate",
     "np_on", "np_key", "np_coins", "zp_on", "zp_merchant", "zp_callback", "ton_on", "stars_on", "star_usd", "toncenter_key",

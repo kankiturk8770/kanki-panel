@@ -180,7 +180,7 @@ async fn a_toman_intent_is_a_short_single_use_token_with_no_code_or_price_in_the
     assert!(valid_intent_token(token) && link.len() < 80);
     assert!(!link.contains(&u.code) && !link.contains("185000") && !link.contains("kanki-"), "{}", link);
     // taken once: (plan, the account to renew); never again
-    assert_eq!(take_intent(&app, token), Some((pid, u.id)));
+    assert_eq!(take_intent(&app, token), Some((pid, u.id, 0)));
     assert_eq!(take_intent(&app, token), None);
     // an expired one, a made-up one, a wrong-shaped one: nothing
     let (_, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&format!(r#"{{"plan_id":{}}}"#, pid)), None).await;
@@ -200,7 +200,7 @@ async fn a_toman_intent_is_a_short_single_use_token_with_no_code_or_price_in_the
     assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
     let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(r#"{"gb":30,"days":30,"users":1}"#), None).await;
     assert_eq!(st, StatusCode::OK, "{}", v);
-    let (cp, _) = take_intent(&app, v["intent_token"].as_str().unwrap()).unwrap();
+    let (cp, _, _) = take_intent(&app, v["intent_token"].as_str().unwrap()).unwrap();
     let t: i64 = app.db.with(|c| c.query_row("SELECT toman FROM plans WHERE id=?1", [cp], |r| r.get(0)).unwrap());
     assert_eq!(t, crate::shop::pricing(&app.db).price("vip", 30.0, 30, 1, true));
 }
@@ -411,4 +411,66 @@ async fn a_quote_prices_like_an_order_and_changes_nothing() {
     }
     app.db.set("sales_on", "0");
     assert_eq!(q(format!(r#"{{"plan_id":{}}}"#, pid)).await.0, StatusCode::FORBIDDEN);
+}
+
+/// 3.82.3: the app trial's first-purchase offer. A device that claimed the trial gets 15 % on every listed plan from
+/// the claim to 24 hours after the trial ends; a device that never claimed one (or an id made up) gets nothing. The
+/// quote, the TON order and the toman handover all price with it, never stacked with a code: the better of the two,
+/// and the code is spent only when it is the one used. The window, the percent and «off» are the admin's.
+#[tokio::test]
+async fn the_trial_offer_is_the_devices_own_and_priced_here() {
+    let app = crate::test_app();
+    shop(&app);
+    ton_on(&app);
+    let dev = "a1b2c3d4e5f6a7b8-PIXEL-8";
+    let (st, _, _) = call(&app, Method::POST, "/api/app/trial", "198.51.100.30", Some(&format!(r#"{{"device_id":"{}"}}"#, dev)), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let ends: i64 = app.db.with(|c| c.query_row("SELECT expires FROM app_trials", [], |r| r.get(0)).unwrap());
+    let offer = |d: &str| { let app = app.clone(); let b = format!(r#"{{"device_id":"{}"}}"#, d); async move { call(&app, Method::POST, "/api/app/offer", "198.51.100.31", Some(&b), None).await } };
+    // the device's offer: 15 %, until 24 h after the trial, every listed plan priced here
+    let (st, v, _) = offer(dev).await;
+    assert_eq!(st, StatusCode::OK, "{}", v);
+    assert_eq!((v["pct"].as_i64(), v["until"].as_i64()), (Some(15), Some(ends + 24 * 3600)), "{}", v);
+    let plans = listed_plans(&app);
+    let got: Vec<(i64, i64, i64)> = v["plans"].as_array().unwrap().iter().map(|p| (p["id"].as_i64().unwrap(), p["toman"].as_i64().unwrap(), p["offer_toman"].as_i64().unwrap())).collect();
+    assert_eq!(got, plans.iter().map(|p| (p.id, p.toman, discounted(p.toman, 15))).collect::<Vec<_>>());
+    // the same device written another way is the same device; another (never claimed, or made up) gets nothing
+    assert_eq!(offer("  A1B2C3D4E5F6A7B8-pixel-8 ").await.1["pct"].as_i64(), Some(15));
+    assert_eq!(offer("ffffffffffffffff-OTHER-1").await.1["pct"].as_i64(), Some(0));
+    for bad in [r#"{}"#, r#"{"device_id":"short"}"#, r#"{"device_id":"a1b2c3d4e5f6a7b8-PIXEL-8","pct":90}"#, "x"] {
+        assert_eq!(call(&app, Method::POST, "/api/app/offer", "198.51.100.31", Some(bad), None).await.0, StatusCode::BAD_REQUEST, "{}", bad);
+    }
+    // the quote and the order price with it; a weaker code is not spent, a stronger one is used instead
+    app.db.exec("INSERT INTO discounts(code,percent,uses_left) VALUES('OFF10',10,1),('OFF20',20,1)", &[]).unwrap();
+    let pid = plans[1].id;
+    let q = |extra: &str| { let app = app.clone(); let b = format!(r#"{{"plan_id":{},"device_id":"{}"{}}}"#, pid, dev, extra); async move { call(&app, Method::POST, "/api/app/quote", "198.51.100.32", Some(&b), None).await.1 } };
+    assert_eq!((q("").await["amount_toman"].as_i64(), q("").await["discount_pct"].as_i64()), (Some(discounted(plans[1].toman, 15)), Some(15)));
+    assert_eq!(q(r#","discount_code":"OFF10""#).await["discount_pct"].as_i64(), Some(15));
+    assert_eq!(q(r#","discount_code":"OFF20""#).await["discount_pct"].as_i64(), Some(20));
+    let (st, o, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.33", Some(&format!(r#"{{"plan_id":{},"new_account":true,"device_id":"{}","discount_code":"OFF10"}}"#, pid, dev)), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", o);
+    assert_eq!(o["amount_toman"].as_i64(), Some(discounted(plans[1].toman, 15)));
+    let disc: String = app.db.with(|c| c.query_row("SELECT discount FROM app_orders ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap());
+    assert_eq!(disc, "", "the weaker code is not the one used, so it is not spent");
+    let (_, o, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.33", Some(&format!(r#"{{"plan_id":{},"new_account":true,"device_id":"{}","discount_code":"OFF20"}}"#, pid, dev)), None).await;
+    assert_eq!(o["amount_toman"].as_i64(), Some(discounted(plans[1].toman, 20)));
+    // a made-up device id prices at the full price
+    let (_, o, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.33", Some(&format!(r#"{{"plan_id":{},"new_account":true,"device_id":"ffffffffffffffff-OTHER-1"}}"#, pid)), None).await;
+    assert_eq!(o["amount_toman"].as_i64(), Some(plans[1].toman));
+    // the toman handover carries the percent to the bot (and none for another device)
+    app.db.set("bot_username", "KankiBot");
+    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.34", Some(&format!(r#"{{"plan_id":{},"device_id":"{}"}}"#, pid, dev)), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", v);
+    assert_eq!(take_intent(&app, v["intent_token"].as_str().unwrap()).map(|x| x.2), Some(15));
+    let (_, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.34", Some(&format!(r#"{{"plan_id":{},"device_id":"ffffffffffffffff-OTHER-1"}}"#, pid)), None).await;
+    assert_eq!(take_intent(&app, v["intent_token"].as_str().unwrap()).map(|x| x.2), Some(0));
+    // the admin's switch and window: 0 % = off; 24 h after the trial's end it is over
+    app.db.set("app_offer_pct", "0");
+    assert_eq!(offer(dev).await.1["pct"].as_i64(), Some(0));
+    assert_eq!(q("").await["discount_pct"].as_i64(), Some(0));
+    app.db.set("app_offer_pct", "15");
+    app.db.exec("UPDATE app_trials SET expires=?1", &[&(now() - 24 * 3600 - 5)]).unwrap();
+    assert_eq!(offer(dev).await.1["pct"].as_i64(), Some(0));
+    app.db.exec("UPDATE app_trials SET expires=?1", &[&(now() - 23 * 3600)]).unwrap();
+    assert_eq!(offer(dev).await.1["pct"].as_i64(), Some(15), "still inside the 24 h after the trial");
 }
