@@ -35,7 +35,8 @@ const DEFAULT_PORT: u16 = 2053;
 const TUNNEL_PORT: u16 = 8447;
 /// paths that are served (the same as on the separate subscription domain)
 /// 3.77.1: the Kanki app's own API (catalog, trial, TON orders, toman handover) and its return link too
-const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/", "/app/return"];
+/// 3.80: the one-tap client downloads (`clientdl`): their four exact paths, never the agents' /dl/ files
+const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/", "/app/return", "/dl/v2rayn-win", "/dl/v2rayng-apk", "/dl/amnezia-win", "/dl/amnezia-apk"];
 /// The largest request body the relay passes on (only the app API's POSTs have one; the panel takes 4 KB there)
 pub const APP_BODY_MAX: usize = 4096;
 

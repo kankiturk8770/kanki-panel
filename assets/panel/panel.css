@@ -2439,3 +2439,20 @@ html[dir=ltr] #uf_cores .sw input:checked+span:before{transform:translateX(16px)
 .uf-tier button.tier-vip.on,.uf-tier button.on[data-tier="vip"]{background:rgba(245,196,81,.14);color:#f5c451}
 .uf-tier button.tier-vip.on b,.uf-tier button.tier-vip.on small{color:#f5c451}
 html[dir=rtl] .uc-h .nm,html[dir=rtl] .us-h1 .nm{text-align:right}
+
+/* 3.80 user cards: one row — online dot, the whole name, the tier crown; a tiny account-state dot at the end */
+.uc-h{gap:7px;align-items:center}
+.uc-h .uc-on{flex:none;width:8px;height:8px;background:rgba(148,163,184,.35);box-shadow:none}
+.uc-h .uc-on.g{background:#00E68A;box-shadow:0 0 0 2px rgba(0,230,138,.16),0 0 9px rgba(0,230,138,.9)}
+.uc-h .nm{flex:0 1 auto!important}
+.ucr{flex:none;display:inline-grid;place-items:center;width:18px;height:18px;line-height:0}
+.ucr .kc{display:block;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45))}
+.ucr .kc-vip{filter:drop-shadow(0 0 4px rgba(245,183,59,.55)) drop-shadow(0 1px 1px rgba(0,0,0,.5))}
+.uc-sd{flex:none;width:7px;height:7px;border-radius:50%;margin-inline-start:auto;background:#00E68A;box-shadow:0 0 0 2px rgba(0,230,138,.14)}
+.uc-sd.y{background:#F59E0B;box-shadow:0 0 0 2px rgba(245,158,11,.16)}
+.uc-sd.r{background:#EF4444;box-shadow:0 0 0 2px rgba(239,68,68,.16)}
+.uc-h .tick{flex:none}
+.tb-basic{color:#CBD5E1;border-color:rgba(203,213,225,.45);background:rgba(203,213,225,.10)}
+.tb-pro{color:#FB923C;border-color:rgba(249,115,22,.5);background:rgba(249,115,22,.12)}
+.tb-vip{color:#F5B73B;border-color:rgba(245,183,59,.55);background:rgba(245,183,59,.12)}
+b .kc{vertical-align:-3px}

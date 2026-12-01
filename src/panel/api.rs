@@ -405,10 +405,9 @@ pub fn master_router(app: Arc<App>) -> Router {
             ([(header::CONTENT_TYPE, "font/woff"), (header::CACHE_CONTROL, "public, max-age=2592000, immutable")],
              &include_bytes!("../../assets/fonts/vazirmatn.woff")[..])
         }))
-        // 3.79: the animated K shield (a 6 s muted loop, 320 px), its first frame, and the ambient music of the mini
-        // app and the subscription page — all inside the binary
-        .route("/assets/kanki-logo.mp4", get(|h: HeaderMap| async move { media(&h, include_bytes!("../../assets/sub/kanki-logo.mp4"), "video/mp4") }))
-        .route("/assets/kanki-logo-poster.webp", get(|h: HeaderMap| async move { media(&h, include_bytes!("../../assets/sub/kanki-logo-poster.webp"), "image/webp") }))
+        // 3.80: the crisp static K shield (256 px WebP, replaces the 3.79 video loop and its poster) and the ambient
+        // music of the mini app and the subscription page — all inside the binary
+        .route("/assets/kanki-logo.webp", get(|h: HeaderMap| async move { media(&h, include_bytes!("../../assets/sub/kanki-logo.webp"), "image/webp") }))
         // the music, the beat, the motes and the logo's lifecycle of both pages; asked with ?v=<version>
         .route("/assets/kanki-fx.js", get(|h: HeaderMap| async move {
             static GZ: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -462,6 +461,7 @@ pub fn master_router(app: Arc<App>) -> Router {
         .route("/sub/:code/xl/:i", get(sub_xray_link))
         .route("/sub/:code/v2qr", get(sub_v2_qr))
         .route("/sub/:code/v2c/:i", get(sub_v2_country))
+        .route("/sub/:code/v2all", get(sub_v2_all))
         .route("/sub/:code/qr", get(sub_link_qr))
         .route("/sub/:code/amnezia/:platform", get(sub_amnezia))
         // the same without the code in the URL (3.65, `sublink`): a hashed link, or the code in a header
@@ -478,6 +478,7 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::admin::router())
         .merge(crate::backup::router())
         .merge(crate::apps::router())
+        .merge(crate::clientdl::router())
         .merge(crate::subdomain::router())
         .merge(crate::cdn::router())
         .merge(crate::subiran::router())
@@ -2473,10 +2474,9 @@ pub(crate) fn v2_groups(app: &App, u: &User) -> Vec<(String, Vec<String>)> {
 /// link), each WireGuard / AmneziaWG file (its readable name, route and fetch address) and whether a backup exists
 pub(crate) fn web_data(app: &App, u: &User) -> Value {
     let sub = u.sub_code();
+    // 3.80: a country is its Persian name and how many servers it has (no core names on the page)
     let v2: Vec<Value> = v2_groups(app, u).into_iter().enumerate().map(|(i, (cc, links))| json!({
-        "i": i, "cc": cc, "flag": crate::amnezia::flag(&cc), "country": country_label(&cc),
-        "xray": links.iter().filter(|l| !l.starts_with("hysteria2://") && !l.starts_with("hy2://")).count(),
-        "hy2": links.iter().filter(|l| l.starts_with("hysteria2://") || l.starts_with("hy2://")).count(),
+        "i": i, "cc": cc, "flag": crate::amnezia::flag(&cc), "country": country_label(&cc), "fa": country_fa(&cc), "n": links.len(),
     })).collect();
     let mut wg: Vec<Value> = vec![];
     for n in user_nodes(app, u) {
@@ -2491,7 +2491,7 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
                 let node = format!("{}{}", n.id, if tunnel { TUNNEL_SUFFIX } else { "" });
                 wg.push(json!({
                     "file": conf_file_name_via(app, u, &n, p, tunnel), "proto": if p == "amneziawg" { "AWG" } else { "WG" },
-                    "cc": cc, "flag": crate::amnezia::flag(&cc), "country": country_label(&cc), "iran": iran,
+                    "cc": cc, "flag": crate::amnezia::flag(&cc), "country": country_label(&cc), "fa": country_fa(&cc), "iran": iran,
                     "path": format!("/api/config/{}/{}", u.id, p), "q": format!("sub={}&node={}", sub, pct(&node)),
                 }));
             }
@@ -2499,6 +2499,7 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
     }
     // 3.78: BASIC sees only the V2Ray fold; PRO and VIP also the AmneziaVPN backup and the WireGuard files
     let basic = u.tier() == crate::access::Tier::Basic;
+    let vip = u.tier() == crate::access::Tier::Vip;
     let backup = !basic && (u.has_proto("wg") || u.has_proto("awg") || u.has_proto("xray"));
     if basic {
         wg.clear();
@@ -2512,7 +2513,55 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
         // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
         "link": format!("{}/sub/h/{}", sub_origin(app), crate::sublink::hash_of(app, u)),
         "v2": v2, "wg": wg, "amnezia": backup,
+        // 3.80: VIP only — the Kanki app's activation code and its Android file (the panel's own upload through the
+        // subscriber's code, else the admin's https download link); "" for PRO and BASIC
+        "code": if vip { u.sub_code() } else { String::new() },
+        "apk": if vip { kanki_apk(app, u) } else { String::new() },
     })
+}
+
+/// The Kanki app's Android download for a subscriber: the uploaded 64-bit (else universal) build through their code,
+/// else the admin's own `https://` download link; "" with neither
+fn kanki_apk(app: &App, u: &User) -> String {
+    let files: Vec<crate::apps::AppFile> = crate::apps::list(app).into_iter().filter(|f| !f.tg_only).collect();
+    if let Some(abi) = ["arm64-v8a", "universal"].iter().find(|abi| files.iter().any(|f| f.abi == **abi)) {
+        return format!("/sub/{}/app/{}", u.sub_code(), abi);
+    }
+    let l = app.db.get("app_link");
+    let l = l.trim();
+    if l.starts_with("https://") && l.len() <= 300 && !l.chars().any(|c| c.is_whitespace() || c == '"' || c == '<') { l.to_string() } else { String::new() }
+}
+
+/// 3.80: the exit country's Persian name for the page («هلند»; its English name when it is not in the list)
+fn country_fa(cc: &str) -> String {
+    const C: &[(&str, &str)] = &[
+        ("TR", "ترکیه"), ("DE", "آلمان"), ("NL", "هلند"), ("SE", "سوئد"), ("GB", "انگلیس"), ("FI", "فنلاند"), ("FR", "فرانسه"),
+        ("US", "آمریکا"), ("CA", "کانادا"), ("AE", "امارات"), ("IR", "ایران"), ("AM", "ارمنستان"), ("RU", "روسیه"), ("PL", "لهستان"),
+        ("AT", "اتریش"), ("CH", "سوئیس"), ("IT", "ایتالیا"), ("ES", "اسپانیا"), ("RO", "رومانی"), ("BG", "بلغارستان"), ("LV", "لتونی"),
+        ("LT", "لیتوانی"), ("EE", "استونی"), ("NO", "نروژ"), ("DK", "دانمارک"), ("CZ", "چک"), ("HU", "مجارستان"), ("GR", "یونان"),
+        ("CY", "قبرس"), ("GE", "گرجستان"), ("AZ", "آذربایجان"), ("KZ", "قزاقستان"), ("JP", "ژاپن"), ("SG", "سنگاپور"), ("HK", "هنگ‌کنگ"),
+        ("IN", "هند"), ("PT", "پرتغال"), ("BE", "بلژیک"), ("IE", "ایرلند"), ("LU", "لوکزامبورگ"), ("UA", "اوکراین"), ("RS", "صربستان"),
+        ("QA", "قطر"), ("OM", "عمان"), ("IQ", "عراق"), ("BH", "بحرین"), ("SA", "عربستان"), ("KR", "کره جنوبی"), ("AU", "استرالیا"),
+        ("MD", "مولداوی"), ("IS", "ایسلند"), ("SK", "اسلواکی"), ("SI", "اسلوونی"), ("HR", "کرواسی"), ("AL", "آلبانی"), ("MK", "مقدونیه"),
+    ];
+    let c = cc.trim().to_ascii_uppercase();
+    match C.iter().find(|x| x.0 == c) {
+        Some(x) => x.1.to_string(),
+        None if c.is_empty() => "سرور".into(),
+        None => country_label(&c),
+    }
+}
+
+/// GET /sub/:code/v2all: every V2Ray link of the account (every country), one a line — plain `vless://` / `hy2://` /
+/// … URIs, never JSON or base64 — the page's «کپی همه کانفیگ‌ها»: pasted once, a V2Ray client imports them all. The
+/// account's tier and server tags decide which servers are in it (`user_nodes`, as every other builder).
+async fn sub_v2_all(State(app): St, Path(code): Path<String>) -> Response {
+    let u = match sub_user(&app, &code) { Ok(u) => u, Err(r) => return r };
+    let all: Vec<String> = v2_groups(&app, &u).into_iter().flat_map(|(_, l)| l).collect();
+    if all.is_empty() {
+        return (StatusCode::NOT_FOUND, "no V2Ray config").into_response();
+    }
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], all.join("\n")).into_response()
 }
 
 /// GET /sub/:code/v2c/:i: every V2Ray link (Xray and Hysteria2) of the account's i-th country, one a line (the
@@ -3270,7 +3319,10 @@ mod account_page_tests {
         assert_eq!(web.matches("<script").count(), 3, "only the page's own scripts");
         assert!(web.contains("<script src=\"/assets/kanki-fx.js?v=") && !web.contains("<script src=\"http"));
         let d = data_of(&web);
-        assert_eq!((d["tier"].as_str(), d["v2"][0]["cc"].as_str(), d["v2"][0]["hy2"].as_i64()), (Some("basic"), Some("DE"), Some(1)));
+        assert_eq!((d["tier"].as_str(), d["v2"][0]["cc"].as_str(), d["v2"][0]["n"].as_i64(), d["v2"][0]["fa"].as_str()), (Some("basic"), Some("DE"), Some(1), Some("آلمان")));
+        // 3.80: no core names in the page's data or markup; no Kanki app code or file for BASIC
+        assert!(d["v2"][0].get("xray").is_none() && d["v2"][0].get("hy2").is_none());
+        assert_eq!((d["code"].as_str(), d["apk"].as_str()), (Some(""), Some("")));
         // 3.78: a BASIC account's page has only the V2Ray fold
         assert_eq!((d["sections"]["v2ray"].as_bool(), d["sections"]["amnezia"].as_bool(), d["sections"]["wg"].as_bool(), d["amnezia"].as_bool()), (Some(true), Some(false), Some(false), Some(false)));
         assert!(d.get("nodes").is_none() && d.get("dns").is_none() && d.get("xray").is_none(), "no raw data dump: {}", d);
@@ -3284,6 +3336,35 @@ mod account_page_tests {
         // the Kanki app's sealed page keeps the link in its data block (the app reads it there)
         let app_page = body(super::sub_page_of(&app, &u, true)).await;
         assert!(app_page.contains("\"hy2\""));
+        // 3.80: «کپی همه کانفیگ‌ها»: every link, plain URIs one a line (not JSON, not base64); a wrong code gets nothing
+        let all = |code: String| { let app = app.clone(); async move {
+            let r = crate::api::master_router(app).oneshot(axum::http::Request::get(format!("/sub/{}/v2all", code)).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+            (r.status(), r.headers().get("content-type").map(|v| v.to_str().unwrap_or("").to_string()).unwrap_or_default(), body(r).await)
+        } };
+        let (st, ct, txt) = all(u.sub_code()).await;
+        assert_eq!((st, ct.as_str(), txt.as_str()), (axum::http::StatusCode::OK, "text/plain; charset=utf-8", link.as_str()));
+        assert_ne!(all(format!("kanki-{}-0000000000", u.id)).await.0, axum::http::StatusCode::OK);
+        // a second server only for VIP: BASIC never gets its link, VIP gets both, each on its own line
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online,allowed_tiers) VALUES('vp','VIP SE','https://127.0.0.1:9','198.51.100.9','t','custom',?1,1,'vip')", &[&info]).unwrap();
+        let mut geo = serde_json::json!({ "local": { "ip": "198.51.100.7", "cc": "DE" }, "vp": { "ip": "198.51.100.9", "cc": "SE" } });
+        app.db.set("exit_geo", &geo.to_string());
+        let (_, _, txt) = all(u.sub_code()).await;
+        assert_eq!(txt.lines().count(), 1, "BASIC: only its tier's server: {}", txt);
+        assert!(!txt.contains("198.51.100.9"));
+        let v = app.db.create_user("vipuser", 10.0, 30, 1, "xray,hy2,awg,wg,kmix,dns", "", "", 0).unwrap();
+        assert_eq!(v.tier(), crate::access::Tier::Vip);
+        let (st, _, txt) = all(v.sub_code()).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let lines: Vec<&str> = txt.split('\n').collect();
+        assert!(lines.len() >= 2 && lines.iter().all(|l| l.contains("://") && !l.trim().is_empty() && !l.contains('\r')), "{:?}", lines);
+        assert!(txt.contains("198.51.100.9") && !txt.starts_with('{') && !txt.starts_with('['));
+        assert!(lines.iter().all(|l| ["vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://"].iter().any(|p| l.starts_with(p))), "{:?}", lines);
+        // VIP's page: its activation code; its countries in Persian, no core names in the markup's data
+        let d = data_of(&body(super::sub_page_of(&app, &v, false)).await);
+        assert_eq!(d["code"].as_str(), Some(v.sub_code().as_str()));
+        assert!(d["v2"].as_array().unwrap().iter().any(|c| c["fa"] == "سوئد"));
+        geo["vp"]["cc"] = serde_json::json!("NL");
+        app.db.set("exit_geo", &geo.to_string());
     }
 
     #[test]
@@ -3406,9 +3487,19 @@ mod media_tests {
         (parts.status, parts.headers, axum::body::to_bytes(body, 4 << 20).await.unwrap().to_vec())
     }
 
-    const LOGO: &[u8] = include_bytes!("../../assets/sub/kanki-logo.mp4");
-    const POSTER: &[u8] = include_bytes!("../../assets/sub/kanki-logo-poster.webp");
+    const LOGO: &[u8] = include_bytes!("../../assets/sub/kanki-logo.webp");
     const MUSIC: &[u8] = include_bytes!("../../assets/audio/kanki-ambient.mp3");
+
+    /// The width and height in a WebP's first chunk (lossy VP8, lossless VP8L or extended VP8X)
+    fn webp_size(f: &[u8]) -> Option<(u32, u32)> {
+        let le = |b: &[u8]| b.iter().rev().fold(0u32, |a, x| (a << 8) | *x as u32);
+        match f.get(12..16)? {
+            b"VP8 " => Some((le(f.get(26..28)?) & 0x3fff, le(f.get(28..30)?) & 0x3fff)),
+            b"VP8L" => { let b = le(f.get(21..25)?); Some(((b & 0x3fff) + 1, ((b >> 14) & 0x3fff) + 1)) }
+            b"VP8X" => Some((le(f.get(24..27)?) + 1, le(f.get(27..30)?) + 1)),
+            _ => None,
+        }
+    }
 
     /// 3.79: the logo loop, its poster and the ambient music come out of the binary whole (200) or by one byte range
     /// (206, as Safari asks for a video), with their type, `Accept-Ranges` and a week of immutable cache; a range past
@@ -3416,7 +3507,7 @@ mod media_tests {
     #[tokio::test]
     async fn the_media_are_served_whole_or_by_range_with_a_week_of_cache() {
         let app = crate::test_app();
-        for (path, ctype, file) in [("/assets/kanki-logo.mp4", "video/mp4", LOGO), ("/assets/kanki-logo-poster.webp", "image/webp", POSTER), ("/assets/kanki-ambient.mp3", "audio/mpeg", MUSIC)] {
+        for (path, ctype, file) in [("/assets/kanki-logo.webp", "image/webp", LOGO), ("/assets/kanki-ambient.mp3", "audio/mpeg", MUSIC)] {
             let n = file.len();
             let (st, h, b) = get(&app, path, &[]).await;
             assert_eq!(st, StatusCode::OK, "{}", path);
@@ -3440,14 +3531,17 @@ mod media_tests {
                 assert_eq!((st, b.len()), (StatusCode::OK, n), "{} {}", path, whole);
             }
         }
-        // the budget: a 320 px loop, a small poster, a 57 s loop of music
-        assert!(LOGO.len() <= 220 * 1024 && POSTER.len() <= 25 * 1024 && MUSIC.len() <= 600 * 1024, "{} {} {}", LOGO.len(), POSTER.len(), MUSIC.len());
-        // an MP4 that starts playing at once (`moov` before `mdat`), a WebP, an MP3
-        let at = |f: &[u8], tag: &[u8]| f.windows(4).position(|w| w == tag);
-        assert_eq!(&LOGO[4..8], b"ftyp");
-        assert!(at(LOGO, b"moov").unwrap() < at(LOGO, b"mdat").unwrap(), "the loop is not faststart");
-        assert!(at(LOGO, b"soun").is_none(), "the loop has an audio track");
-        assert!(&POSTER[..4] == b"RIFF" && &POSTER[8..12] == b"WEBP");
+        // the budget: a 256 px static emblem (<= 40 KB), a 57 s loop of music
+        assert!(LOGO.len() <= 40 * 1024 && MUSIC.len() <= 600 * 1024, "{} {}", LOGO.len(), MUSIC.len());
+        // a WebP of 256 x 256 (VP8 / VP8L / VP8X header), an MP3
+        assert!(&LOGO[..4] == b"RIFF" && &LOGO[8..12] == b"WEBP");
+        let (w, h) = webp_size(LOGO).expect("a readable WebP header");
+        assert_eq!((w, h), (256, 256));
+        // the old video loop and its poster are gone from the binary and from the router
+        for gone in ["/assets/kanki-logo.mp4", "/assets/kanki-logo-poster.webp"] {
+            let (st, _, _) = get(&app, gone, &[]).await;
+            assert_ne!(st, StatusCode::OK, "{}", gone);
+        }
         assert!(&MUSIC[..3] == b"ID3" || (MUSIC[0] == 0xFF && MUSIC[1] & 0xE0 == 0xE0));
         // the shared effects script, gzipped for a browser that takes it
         let (st, h, _) = get(&app, "/assets/kanki-fx.js", &[("accept-encoding", "gzip")]).await;
@@ -3466,15 +3560,29 @@ mod media_tests {
         let (st, h, b) = get(&app, "/tg/", &[]).await;
         assert_eq!((st, h["content-security-policy"].to_str().unwrap()), (StatusCode::OK, crate::miniapp::MINIAPP_CSP));
         let mini = String::from_utf8(b).unwrap();
-        assert!(mini.contains("KANKI <span>VPN</span>") && mini.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION)) && mini.contains("poster=\"/assets/kanki-logo-poster.webp\""));
+        assert!(mini.contains("KANKI <span>VPN</span>") && mini.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION)) && mini.contains("<img src=\"/assets/kanki-logo.webp\""));
         let u = app.db.create_user("vpn1", 10.0, 30, 1, "xray,hy2", "", "", 0).unwrap();
         let path = format!("/sub/h/{}", crate::sublink::hash_of(&app, &u));
         let (st, h, b) = get(&app, &path, &[("user-agent", "Mozilla/5.0 (Linux; Android 14)")]).await;
         assert_eq!((st, h["content-security-policy"].to_str().unwrap()), (StatusCode::OK, super::SUB_CSP));
         let page = String::from_utf8(b).unwrap();
-        assert!(page.contains("src=\"/assets/kanki-logo.mp4\"") && page.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION)) && !page.contains("{{V}}"));
+        assert!(page.contains("<img src=\"/assets/kanki-logo.webp\"") && page.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION)) && !page.contains("{{V}}"));
         for (name, html) in [("miniapp", mini.as_str()), ("sub", page.as_str()), ("miniapp.html", include_str!("../../assets/bot/miniapp.html")), ("sub.html", include_str!("../../assets/sub/sub.html"))] {
             assert!(!html.to_ascii_uppercase().contains("KANKI PING") && html.contains("KANKI"), "{}", name);
+            // 3.80: the static emblem only — no video loop, no poster, no coloured balls anywhere
+            assert!(!html.contains("kanki-logo.mp4") && !html.contains("kanki-logo-poster") && !html.contains("<video"), "{}", name);
+            for ball in ["🔵", "🟣", "🟡"] {
+                assert!(!html.contains(ball), "{} {}", name, ball);
+            }
         }
+        // 3.80: the browser page's own copy never names a core (the template; its data is checked in the sub tests)
+        let tpl = include_str!("../../assets/sub/sub.html");
+        for bad in ["Xray", "Hysteria2", "KankiMix", "KANKI MIX", "AWG", "github.com"] {
+            assert!(!tpl.contains(bad), "sub.html says {}", bad);
+        }
+        // the copy-all button fetches the plain list; every download goes through /dl/ or an official store
+        assert!(tpl.contains("'/sub/'+SUB+'/v2all'") && tpl.contains("/dl/v2rayn-win") && tpl.contains("/dl/v2rayng-apk") && tpl.contains("/dl/amnezia-win") && tpl.contains("/dl/amnezia-apk"));
+        let mini_tpl = include_str!("../../assets/bot/miniapp.html");
+        assert!(mini_tpl.contains("['sub','اشتراک من','shield']") && !mini_tpl.contains("github.com/2dust") && !mini_tpl.contains("github.com/amnezia"));
     }
 }

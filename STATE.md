@@ -1,5 +1,12 @@
 # STATE
 
+## 3.80.0 — static K emblem, tier crowns, no balls / no core jargon, /dl/* client downloads, sub.html dashboard (done; version bumped)
+- Media: `/assets/kanki-logo.webp` (256 px, 14 KB, `api::media`, week immutable); the MP4 loop and its poster are gone (files, routes, pages). kanki-fx.js unchanged (its `video.kfx-logo` path is now a no-op).
+- `/dl/{v2rayn-win,v2rayng-apk,amnezia-win,amnezia-apk}` (`subscription/clientdl.rs`): 302 to the latest official GitHub release asset (`pick`, github.com/<repo>/releases/download only), cached 6 h, 5 s timeout, fixed fallback kept 10 min; on the sub domain's Caddy `@pub` and the Iran relay `PUBLIC` (exact paths); rate limit `dl`.
+- `GET /sub/:code/v2all`: every V2Ray URI of the account, plain newline list (tier / server tags via `user_nodes`). `web_data`: v2 `{fa, n}` (no xray/hy2 counts), wg `fa`, VIP `code` + `apk` (`kanki_apk`).
+- Crowns `crown(k)` (Silver V2Ray / Orange PRO / jeweled Gold VIP, gradients `#kcg-*`) in panel (`01-vpn-and-user-form.js`), mini app and sub.html. Panel user card = one row (online dot, name, crown, 7 px state dot `.uc-sd g|y|r`; no pills).
+- Bot: `SERVICES` / `BUY_HEAD` ▫️ V2Ray · 🔸 PRO · 👑 VIP, no core names (`bot_ux_v9` clears a saved `txt_cats`). Mini app: «اشتراک من» compact cards (`svcCard`, `.k-qa`, details fold when 2+), one `.k-guide` link, shop chips, guide via /dl + stores. Audits: `node scripts/panel-audit.js`, `node scripts/miniapp-audit.js`.
+
 ## 3.79.0 — Cyber-Glass + audio-reactive mini app / sub page, compact panel users, V2Ray-first storefront (done; version bumped)
 - Media in the binary (`api::media`: one byte range → 206, bad → 416, week-long immutable cache): `/assets/kanki-logo.mp4` (ADMIN pill removed, 320 px 24 fps, 119 KB), `/assets/kanki-logo-poster.webp`, `/assets/kanki-ambient.mp3` (Sweet.mp3 1:11–2:08, 1.5 s loop crossfade, −16 LUFS, 64 kbps), `/assets/kanki-fx.js` (music 0.30 / 400 ms fades / `kk_snd`, analyser → `--beat`, 28 motes, emblem pause). CSP: `miniapp::MINIAPP_CSP`, `api::SUB_CSP` (media-src / img-src 'self').
 - Mini app: `KANKI VPN`, video emblem, synth engine replaced by kanki-fx; cards without guide/downloads, ONE `.k-shared` block from `entAll()` (union of tiers); shop order `TORDER` basic,pro,vip (🔵 #38BDF8 / 🟣 #A855F7 / 🟡 #F5B73B) with `pl` platform line, `fxTint()` colours page. sub.html: emblem, speaker, tier badge, «N روز», QR frame.

@@ -77,6 +77,8 @@ mod subdomain;
 mod devices;
 #[path = "subscription/apps.rs"]
 mod apps;
+#[path = "subscription/clientdl.rs"]
+mod clientdl;
 #[path = "subscription/sublink.rs"]
 mod sublink;
 

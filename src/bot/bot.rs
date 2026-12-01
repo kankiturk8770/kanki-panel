@@ -876,6 +876,12 @@ fn brand_now(db: &crate::db::Db) -> String {
 /// 3.55: the new welcome and main-menu buttons (the owner's layout) replace what was set before, once; after that
 /// the admin's own changes stay
 fn ux_once(db: &crate::db::Db) -> bool {
+    // 3.80: the buy menu's head without coloured balls or core names replaces a saved copy of the 3.79 one, once
+    let v9 = db.get("bot_ux_v9") != "1";
+    if v9 {
+        db.set("bot_ux_v9", "1");
+        db.set("txt_cats", "");
+    }
     // 3.78: the three-tier buy menu replaces a saved head of the old one, once
     let v8 = db.get("bot_ux_v8") != "1";
     if v8 {
@@ -899,7 +905,7 @@ fn ux_once(db: &crate::db::Db) -> bool {
         }
     }
     if db.get("bot_ux_v5") == "1" {
-        return v6 || v7 || v8;
+        return v6 || v7 || v8 || v9;
     }
     db.set("bot_ux_v5", "1");
     db.set("bot_ux_v4", "1");
@@ -997,22 +1003,24 @@ pub(crate) fn revenue(db: &crate::db::Db) -> Revenue {
     r
 }
 
-/// The three tiers a plan can sell, in the shop's order (3.79: V2Ray first, then PRO, then VIP, each with its colour dot
-/// 🔵 / 🟣 / 🟡): (tier, callback code, full-width button, the head of its plans). Every button starts with a
+/// The three tiers a plan can sell, in the shop's order (V2Ray first, then PRO, then VIP): (tier, callback code,
+/// full-width button, the head of its plans). 3.80: no coloured balls and no core names (Xray, Hysteria2, KankiMix,
+/// AWG, WG) in the customer's copy — ▫️ V2Ray, 🔸 PRO, 👑 VIP and what each one does for them. Every line starts with a
 /// right-to-left mark and each Latin name is isolated (U+2066 … U+2069), so Telegram on Android, iOS and desktop never
-/// reverses it. The codes `v` / `g` / `p` of the buttons before 3.78 still open the same tier.
+/// reverses it; the platforms sit on short lines of their own. The codes `v` / `g` / `p` of the buttons before 3.78
+/// still open the same tier.
 const SERVICES: &[(&str, &str, &str, &str)] = &[
-    ("basic", "v", "\u{200F}🔵 \u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})",
-     "🔵 <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})</b>\n\u{200F}ضدفیلتر سریع و کم‌هزینه با \u{2066}Xray\u{2069} و \u{2066}Hysteria2\u{2069}\n\n\u{200F}📱 اندروید (\u{2066}v2rayNG\u{2069}) · 🍏 آیفون (\u{2066}V2Box\u{2069}) · 💻 ویندوز (\u{2066}v2rayN\u{2069})"),
-    ("pro", "g", "\u{200F}🟣 \u{2066}PRO\u{2069} · آمنزیا و وایرگارد",
-     "🟣 <b>اشتراک \u{2066}PRO\u{2069} · آمنزیا و وایرگارد</b>\n\u{200F}پایداری بالا با بکاپ \u{2066}AmneziaVPN\u{2069}، فایل‌های \u{2066}WireGuard\u{2069} و لینک \u{2066}V2Ray\u{2069}\n\n\u{200F}📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک (\u{2066}AmneziaVPN · WireGuard · V2Box\u{2069})"),
-    ("vip", "p", "\u{200F}🟡 \u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه",
-     "🟡 <b>اشتراک \u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه</b>\n\u{200F}اپلیکیشن کانکی وی‌پی‌ان (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + تمام پروتکل‌ها\n\n\u{200F}📱 اپلیکیشن کانکی (اندروید) · 🍏 آیفون و 💻 ویندوز (همه کلاینت‌ها)"),
+    ("basic", "v", "\u{200F}▫️ اشتراک \u{2066}V2Ray\u{2069} · اقتصادی",
+     "\u{200F}▫️ <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی</b>\n\u{200F}سریع و به‌صرفه برای استفاده روزمره و شبکه‌های اجتماعی\n\n\u{200F}📱 اندروید: \u{2066}v2rayNG · V2Box\u{2069}\n\u{200F}🍏 آیفون: \u{2066}V2Box\u{2069}\n\u{200F}💻 ویندوز: \u{2066}v2rayN\u{2069}"),
+    ("pro", "g", "\u{200F}🔸 اشتراک \u{2066}PRO\u{2069} · حرفه‌ای",
+     "\u{200F}🔸 <b>اشتراک \u{2066}PRO\u{2069} · حرفه‌ای</b>\n\u{200F}پایداری بالا و ضدقطعی با بکاپ یک‌کلیکه \u{2066}AmneziaVPN\u{2069} + لینک \u{2066}V2Ray\u{2069}\n\n\u{200F}📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک\n\u{200F}کلاینت‌ها: \u{2066}AmneziaVPN · V2Box · v2rayN\u{2069}"),
+    ("vip", "p", "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل",
+     "\u{200F}👑 <b>اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل</b>\n\u{200F}سرورهای خلوت و اختصاصی + اپلیکیشن \u{2066}Kanki VPN\u{2069} + دسترسی به تمام سرویس‌ها\n\n\u{200F}📱 اندروید: اپلیکیشن اختصاصی \u{2066}Kanki VPN\u{2069} (فقط کد فعال‌سازی را وارد کنید)\n\u{200F}🍏 آیفون و 💻 ویندوز: \u{2066}AmneziaVPN · V2Box · v2rayN\u{2069}"),
 ];
 
-/// 3.79: the head of «🛒 خرید اشتراک» (the owner's copy, V2Ray first; the Latin names isolated, the descriptions opened
-/// right to left)
-const BUY_HEAD: &str = "🛒 <b>انتخاب نوع سرویس</b>\n\n🔵 <b>\u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})</b>\n\u{200F}ضدفیلتر سریع و به‌صرفه برای وب‌گردی، تلگرام و اینستاگرام\n\n🟣 <b>\u{2066}PRO\u{2069} · آمنزیا و وایرگارد</b>\n\u{200F}پایداری بالا با بکاپ \u{2066}AmneziaVPN\u{2069}، وایرگارد و لینک \u{2066}V2Ray\u{2069}\n\n🟡 <b>\u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه</b>\n\u{200F}اپلیکیشن کانکی وی‌پی‌ان (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + همه پروتکل‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
+/// 3.80: the head of «🛒 خرید اشتراک» (the owner's copy, V2Ray first; no coloured balls, no core names; the Latin
+/// names isolated, every line opened right to left)
+const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\n\n\u{200F}▫️ <b>اشتراک \u{2066}V2Ray\u{2069} (اقتصادی)</b>\n\u{200F}سریع و به‌صرفه برای وب‌گردی، تلگرام، اینستاگرام و یوتیوب\n\n\u{200F}🔸 <b>اشتراک \u{2066}PRO\u{2069} (حرفه‌ای)</b>\n\u{200F}پایداری بالا و ضدقطعی با بکاپ یک‌کلیکه \u{2066}AmneziaVPN\u{2069} و لینک \u{2066}V2Ray\u{2069}\n\n\u{200F}👑 <b>اشتراک \u{2066}VIP\u{2069} (کامل و اختصاصی)</b>\n\u{200F}بهترین کیفیت و سرورهای اختصاصی + اپلیکیشن کانکی (اتصال با یک کد) + تمام سرویس‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
 
 /// The button of a mid-cycle upgrade under an account (3.78)
 const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر";
@@ -6040,7 +6048,7 @@ mod flow_tests {
         tap(&bot, from(buyer, "Nima", "nima"), "buy").await;
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "psv:b:v") && bs.iter().any(|b| b.1 == "psv:b:p"), "{:?}", bs);
-        assert!(bs.iter().any(|b| b.0 == "\u{200F}🔵 \u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})") && bs.iter().any(|b| b.0 == "\u{200F}🟡 \u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه"), "{:?}", bs);
+        assert!(bs.iter().any(|b| b.0 == "\u{200F}▫️ اشتراک \u{2066}V2Ray\u{2069} · اقتصادی") && bs.iter().any(|b| b.0 == "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل"), "{:?}", bs);
         // only the tiers on sale (no PRO plan here); no price in the text or on a tier button
         assert!(!bs.iter().any(|b| b.1 == "psv:b:g") && !bs.iter().any(|b| b.0.contains("85,000")), "{:?}", bs);
         assert!(!last(&log, buyer).contains("85,000") && !last(&log, buyer).contains("85,000"), "{}", last(&log, buyer));
@@ -6361,9 +6369,9 @@ mod flow_tests {
         assert_eq!(t, 99000);
     }
 
-    /// 3.79: «خرید اشتراک» shows the owner's three-tier head and one full-width button a tier (🔵 V2Ray, 🟣 PRO, 🟡 VIP),
+    /// 3.80: «خرید اشتراک» shows the owner's three-tier head and one full-width button a tier (▫️ V2Ray, 🔸 PRO, 👑 VIP),
     /// then the mini app's shop, then back — no custom plan up there; a tier opens its four plans, its own custom plan
-    /// (locked to it) and back. English digits, isolated Latin.
+    /// (locked to it) and back. No coloured balls, no core names, English digits, isolated Latin.
     #[tokio::test]
     async fn buy_shows_the_three_tiers_v2ray_first_then_each_tiers_four_plans() {
         let (bot, log) = bot().await;
@@ -6376,12 +6384,17 @@ mod flow_tests {
         tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
         let t = last(&log, buyer);
         let seen = |x: &str| x.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "").replace("<b>", "").replace("</b>", "");
-        assert_eq!(seen(&t), "🛒 انتخاب نوع سرویس\n\n🔵 V2Ray · اقتصادی (Basic)\nضدفیلتر سریع و به‌صرفه برای وب‌گردی، تلگرام و اینستاگرام\n\n🟣 PRO · آمنزیا و وایرگارد\nپایداری بالا با بکاپ AmneziaVPN، وایرگارد و لینک V2Ray\n\n🟡 VIP · اپلیکیشن اختصاصی + همه\nاپلیکیشن کانکی وی‌پی‌ان (KankiMix و DNS) + سرورهای VIP + همه پروتکل‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:");
+        assert_eq!(seen(&t), "🛒 انتخاب نوع اشتراک\n\n▫️ اشتراک V2Ray (اقتصادی)\nسریع و به‌صرفه برای وب‌گردی، تلگرام، اینستاگرام و یوتیوب\n\n🔸 اشتراک PRO (حرفه‌ای)\nپایداری بالا و ضدقطعی با بکاپ یک‌کلیکه AmneziaVPN و لینک V2Ray\n\n👑 اشتراک VIP (کامل و اختصاصی)\nبهترین کیفیت و سرورهای اختصاصی + اپلیکیشن کانکی (اتصال با یک کد) + تمام سرویس‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:");
+        // every Persian line of the head opens right to left (a mark or a Persian first letter)
+        for line in t.lines().filter(|l| !l.is_empty()) {
+            let first = line.trim_start_matches(|c: char| !c.is_alphabetic() && c != '\u{200F}' && c != '\u{2066}' && c != '<').chars().next();
+            assert!(matches!(first, Some('\u{200F}') | Some('<')) || first.map(|c| ('\u{0600}'..='\u{06FF}').contains(&c)).unwrap_or(false), "{:?}", line);
+        }
         let rows = last_kb(&log, buyer);
         assert_eq!(rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![1, 1, 1, 1, 1], "{:?}", rows);
         let bs = buttons(&log, buyer);
         let labels: Vec<String> = bs.iter().map(|b| seen(&b.0)).collect();
-        assert_eq!(labels, vec!["🔵 V2Ray · اقتصادی (Basic)", "🟣 PRO · آمنزیا و وایرگارد", "🟡 VIP · اپلیکیشن اختصاصی + همه", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        assert_eq!(labels, vec!["▫️ اشتراک V2Ray · اقتصادی", "🔸 اشتراک PRO · حرفه‌ای", "👑 اشتراک VIP · اختصاصی و کامل", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
         assert!(!labels.iter().any(|l| l.contains("ساخت پلن دلخواه")), "{:?}", labels);
         let data: Vec<&str> = bs.iter().map(|b| b.1.as_str()).collect();
         assert_eq!(data, vec!["psv:b:v", "psv:b:g", "psv:b:p", "https://sub.example.com/tg/?buy=1", "home"]);
@@ -6400,9 +6413,14 @@ mod flow_tests {
             assert_eq!(plans, want, "{}", tier);
             let tail: Vec<&str> = bs.iter().skip(4).map(|b| b.1.as_str()).collect();
             assert_eq!(tail, vec![format!("https://sub.example.com/tg/?buy=1&shop={}&tab=custom", tier).as_str(), "psv:b"], "{}", tier);
-            let (dot, name, apps) = match tier { "vip" => ("🟡", "VIP", "اپلیکیشن کانکی (اندروید)"), "pro" => ("🟣", "PRO", "AmneziaVPN · WireGuard · V2Box"), _ => ("🔵", "V2Ray", "v2rayNG") };
+            let (mark, name, apps) = match tier {
+                "vip" => ("👑", "VIP", "📱 اندروید: اپلیکیشن اختصاصی Kanki VPN (فقط کد فعال‌سازی را وارد کنید)\n🍏 آیفون و 💻 ویندوز: AmneziaVPN · V2Box · v2rayN"),
+                "pro" => ("🔸", "PRO", "📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک\nکلاینت‌ها: AmneziaVPN · V2Box · v2rayN"),
+                _ => ("▫️", "V2Ray", "📱 اندروید: v2rayNG · V2Box\n🍏 آیفون: V2Box\n💻 ویندوز: v2rayN"),
+            };
             let head = last(&log, buyer);
-            assert!(head.starts_with(dot) && head.contains(&format!("\u{2066}{}\u{2069}", name)) && seen(&head).contains(apps), "{}", head);
+            assert!(head.trim_start_matches('\u{200F}').starts_with(mark) && head.contains(&format!("\u{2066}{}\u{2069}", name)) && seen(&head).contains(apps), "{}", head);
+            assert!(head.ends_with("\n\n👇 پلن مورد نظر را انتخاب کنید:"), "{}", head);
             assert!(head.matches('\u{2066}').count() == head.matches('\u{2069}').count(), "{}", head);
             // the featured plans stand out in green
             assert!(bs.iter().filter(|b| b.1.starts_with("pl:")).all(|b| (b.2 == "success") == (b.0.trim_start_matches('\u{200F}').starts_with('🔥') || b.0.trim_start_matches('\u{200F}').starts_with('⭐'))), "{:?}", bs);
@@ -6416,6 +6434,20 @@ mod flow_tests {
         assert_eq!((u.protocols.as_str(), u.service(), u.tier()), ("xray,hy2,awg,wg", "pro", crate::access::Tier::Pro));
         let at = bot.account_text(&u);
         assert!(at.contains("\u{2066}⚡ PRO\u{2069}") && at.contains("/sub/h/") && !at.contains("کد فعال‌سازی"), "{}", at);
+    }
+
+    /// 3.80: the storefront (the buy head, each tier's button and head) never shows a coloured ball or a core's name
+    #[test]
+    fn the_storefront_has_no_coloured_balls_and_no_core_jargon() {
+        let all = std::iter::once(BUY_HEAD).chain(SERVICES.iter().flat_map(|s| [s.2, s.3]));
+        for x in all {
+            for bad in ["🔵", "🟣", "🟡", "Xray", "Hysteria2", "KankiMix", "KANKI MIX", "AWG", "WireGuard", "Basic"] {
+                assert!(!x.contains(bad), "{:?} in {:?}", bad, x);
+            }
+            assert!(!x.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "WG"), "{}", x);
+            assert_eq!(x.matches('\u{2066}').count(), x.matches('\u{2069}').count(), "{}", x);
+            assert!(!x.chars().any(|c| ('۰'..='۹').contains(&c)), "{}", x);
+        }
     }
 
     /// A fake toncenter (v3): /transactions lists `txs`, or the one whose hash is asked for

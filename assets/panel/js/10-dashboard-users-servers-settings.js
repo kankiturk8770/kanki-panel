@@ -673,7 +673,7 @@ function p_plans(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Plans')+'</
 function plLoad(){return api('GET','/api/plans').then(function(r){PLN.d=r||[];plDraw()}).catch(fail)}
 function plDraw(){var tb=$('#pl_tabs'),el=$('#pl_l');if(!tb||!el||!PLN.d)return;var by={};TIER_KEYS.forEach(function(k){by[k]=[]});
  PLN.d.forEach(function(p){var k=tierKey(p.service)||'vip';by[k].push(p)});
- tb.innerHTML=['vip','pro','basic'].map(function(k){var on=k==PLN.tab;return '<button type="button" role="tab" aria-selected="'+on+'" data-pt="'+k+'" class="tb-'+k+(on?' on':'')+'"><b dir="ltr">'+TIER_NAMES[k]+'</b><small>'+N(by[k].filter(function(p){return p.active}).length)+' / '+N(by[k].length)+'</small></button>'}).join('');
+ tb.innerHTML=['vip','pro','basic'].map(function(k){var on=k==PLN.tab;return '<button type="button" role="tab" aria-selected="'+on+'" data-pt="'+k+'" class="tb-'+k+(on?' on':'')+'"><b dir="ltr">'+crown(k,15)+' '+TIER_NAMES[k]+'</b><small>'+N(by[k].filter(function(p){return p.active}).length)+' / '+N(by[k].length)+'</small></button>'}).join('');
  var l=by[PLN.tab].slice().sort(function(a,b){return (b.active-a.active)||(a.days-b.days)||(a.gb-b.gb)||(a.toman-b.toman)});
  el.innerHTML=l.length?l.map(function(p){
   return '<form class="card pl-c'+(p.active?'':' off')+'" data-pl="'+p.id+'"><div class="pl-h">'+tierBadge(p.service)+'<input name="name" aria-label="'+esc(t('Title'))+'" value="'+esc(p.name)+'" maxlength="80">'+

@@ -30,8 +30,7 @@ const SUB_CSP = (API_RS.match(/pub const SUB_CSP: &str = "([^"]+)";/) || [])[1];
 if (!SUB_CSP) throw new Error('SUB_CSP not found in src/panel/api.rs');
 const MEDIA = {
   '/assets/kanki-fx.js': ['application/javascript', 'assets/fx/kanki-fx.js'],
-  '/assets/kanki-logo.mp4': ['video/mp4', 'assets/sub/kanki-logo.mp4'],
-  '/assets/kanki-logo-poster.webp': ['image/webp', 'assets/sub/kanki-logo-poster.webp'],
+  '/assets/kanki-logo.webp': ['image/webp', 'assets/sub/kanki-logo.webp'],
   '/assets/kanki-ambient.mp3': ['audio/mpeg', 'assets/audio/kanki-ambient.mp3'],
   '/assets/vazirmatn.woff': ['font/woff', 'assets/fonts/vazirmatn.woff'],
 };
@@ -214,17 +213,19 @@ async function form(p, where, isNew) {
     if (!(await p.$eval('#ust .uf.act', e => e.dataset.f === 'online'))) fail(w, 'the list does not open on «Online»');
     await p.click('#ust [data-f="all"]');
     await p.waitForTimeout(150);
-    const badges = await p.$$eval('#ul .uchip', es => es.map(e => { const b = e.querySelector('.uc-h2 .tb'), c = e.getBoundingClientRect(); if (!b) return 'none'; const r = b.getBoundingClientRect(); return b.textContent + (r.right > c.right + 1 || r.left < c.left - 1 ? ' (out)' : ''); }));
+    // (3.80) one row a card: online dot, the whole name, the tier crown; a 7 px state dot at the end; no text pill
+    const rows = await p.$$eval('#ul .uchip', es => es.map(e => { const h = e.querySelector('.uc-h'), n = h.querySelector('.nm'), c = h.querySelector('.ucr .kc'), d = h.querySelector('.uc-sd'),
+      hr = h.getBoundingClientRect(), r = n.getBoundingClientRect(), card = e.getBoundingClientRect(), cr = c && c.getBoundingClientRect(), dr = d && d.getBoundingClientRect();
+      return { t: n.textContent, crown: c ? c.getAttribute('class') : 'none', tip: c ? (c.querySelector('title') || {}).textContent : '', state: d ? d.className : 'none', dw: dr ? Math.round(dr.width) : 0,
+        cut: n.scrollWidth > n.clientWidth + 1 || getComputedStyle(n).textOverflow === 'ellipsis', pills: e.querySelectorAll('.uc-h2,.u-st,.tb').length,
+        one: !!cr && Math.abs((cr.top + cr.bottom) / 2 - (dr.top + dr.bottom) / 2) < 12 && cr.top >= hr.top - 1 && cr.bottom <= hr.bottom + 1, inside: !!cr && cr.left >= card.left - 1 && cr.right <= card.right + 1 && dr.left >= card.left - 1 }; }));
+    for (const n of rows) if (n.cut || !n.one || !n.inside || n.pills || n.dw !== 7 || !/^uc-sd (g|y|r)$/.test(n.state)) fail(w, 'user card row: ' + JSON.stringify(n));
     const want = ['VIP', 'PRO', 'V2Ray', 'V2Ray', 'PRO', 'V2Ray', 'VIP'];
-    // every name whole on row 1 (never «s…»), the badge and the status on row 2
-    const names = await p.$$eval('#ul .uchip', es => es.map(e => { const n = e.querySelector('.uc-h .nm'), r = n.getBoundingClientRect(), b = e.querySelector('.uc-h2').getBoundingClientRect();
-      return { t: n.textContent, cut: n.scrollWidth > n.clientWidth + 1 || getComputedStyle(n).textOverflow === 'ellipsis', below: b.top >= r.bottom - 1 }; }));
-    for (const n of names) if (n.cut || !n.below) fail(w, 'user name cut or badge row not below it: ' + JSON.stringify(n));
-    if (names.map(n => n.t).sort().join() !== USERS.map(u => u.username).sort().join()) fail(w, 'names on the cards: ' + JSON.stringify(names.map(n => n.t)));
+    if (rows.map(n => n.tip).sort().join() !== want.slice().sort().join()) fail(w, 'tier crowns: ' + JSON.stringify(rows.map(n => n.tip)));
+    if (!rows.some(n => n.crown === 'kc kc-vip') || !rows.some(n => n.crown === 'kc kc-pro') || !rows.some(n => n.crown === 'kc kc-basic')) fail(w, 'crown colours');
+    if (rows.find(n => n.t === 'nima').state !== 'uc-sd y' || rows.find(n => n.t === 'mahtab87').state !== 'uc-sd g') fail(w, 'state dots: ' + JSON.stringify(rows.map(n => n.t + ':' + n.state)));
+    if (rows.map(n => n.t).sort().join() !== USERS.map(u => u.username).sort().join()) fail(w, 'names on the cards: ' + JSON.stringify(rows.map(n => n.t)));
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/panel-users-${w}.png` });
-    if (badges.slice().sort().join() !== want.slice().sort().join()) fail(w, 'tier badges: ' + JSON.stringify(badges));
-    const cls = await p.$$eval('#ul .uchip .tb', es => es.map(e => e.className));
-    if (!cls.includes('tb tb-vip') || !cls.includes('tb tb-pro') || !cls.includes('tb tb-basic')) fail(w, 'badge colours: ' + JSON.stringify(cls));
     await clean(p, w + ' users', 'body');
     // edit a user, then a new one
     // the user's sheet: its tier badge and the in-place raise to the tiers above (PRO → VIP only)
@@ -277,54 +278,84 @@ async function form(p, where, isNew) {
     errors.forEach(e => fail(w, e));
     await ctx.close();
     // the browser's account page, by tier
-    for (const [tier, folds, badge] of [['basic', ['v2'], '🔵 V2Ray'], ['pro', ['v2', 'am', 'wg'], '🟣 PRO'], ['vip', ['v2', 'am', 'wg'], '🟡 VIP']]) {
-      const ctx2 = await browser.newContext({ viewport: vp, deviceScaleFactor: 1 });
+    for (const [tier, secs, crownName] of [['basic', ['dls', 'v2'], 'V2Ray'], ['pro', ['amz', 'wgs', 'v2', 'dls'].sort(), 'PRO'], ['vip', ['vip', 'amz', 'wgs', 'v2', 'dls'].sort(), 'VIP']]) {
+      const ctx2 = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
       const q = await ctx2.newPage();
       const errs = [];
       q.on('pageerror', e => errs.push(e.message));
       q.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
       const basic = tier === 'basic';
-      const data = { sub: 'kanki-1-x', username: 'mahtab87', status: 'Active', active: true, tier, tier_name: tier, limit_gb: 50, used_gb: 12.5, expires_ts: NOW + 20 * 86400, max_conn: 2, brand: 'KANKI VPN', support: '@kanki', link: 'https://sub.kanki.test/sub/h/abc',
-        v2: [{ i: 0, cc: 'DE', flag: '🇩🇪', country: 'Germany', xray: 2, hy2: 1 }, { i: 1, cc: 'NL', flag: '🇳🇱', country: 'Netherlands', xray: 1, hy2: 0 }],
-        wg: basic ? [] : [{ file: 'Iran.Germany.conf', proto: 'AWG', cc: 'DE', flag: '🇩🇪', country: 'Germany', iran: true, path: '/api/config/1/amneziawg', q: 'sub=x&node=n1' }, { file: 'Sweden.conf', proto: 'WG', cc: 'SE', flag: '🇸🇪', country: 'Sweden', iran: false, path: '/api/config/1/wireguard', q: 'sub=x&node=n4' }],
-        amnezia: !basic, sections: { v2ray: true, amnezia: !basic, wg: !basic } };
+      const data = { sub: 'kanki-1-x', username: 'mahtab87', status: 'Active', active: true, tier, tier_name: tier, limit_gb: 30, used_gb: 24.46, expires_ts: NOW + 12 * 86400 - 60, max_conn: 1, brand: 'KANKI VPN', support: '@kanki', link: 'https://sub.kanki.test/sub/h/abc',
+        v2: [{ i: 0, cc: 'NL', flag: '🇳🇱', country: 'Netherlands', fa: 'هلند', n: 1 }, { i: 1, cc: 'SE', flag: '🇸🇪', country: 'Sweden', fa: 'سوئد', n: 6 }, { i: 2, cc: 'TR', flag: '🇹🇷', country: 'Turkey', fa: 'ترکیه', n: 1 }],
+        wg: basic ? [] : [{ file: 'Iran.Germany.conf', proto: 'AWG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: true, path: '/api/config/1/amneziawg', q: 'sub=x&node=n1' }, { file: 'Germany.conf', proto: 'WG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: false, path: '/api/config/1/wireguard', q: 'sub=x&node=n2' }, { file: 'Sweden.conf', proto: 'WG', cc: 'SE', flag: '🇸🇪', country: 'Sweden', fa: 'سوئد', iran: false, path: '/api/config/1/wireguard', q: 'sub=x&node=n4' }],
+        amnezia: !basic, sections: { v2ray: true, amnezia: !basic, wg: !basic }, code: tier === 'vip' ? 'kanki-1-123456789012' : '', apk: tier === 'vip' ? '/sub/kanki-1-x/app/arm64-v8a' : '' };
       const html = SUB.replace(/\{\{TITLE\}\}/g, 'mahtab87').replace(/\{\{SUB\}\}/g, 'kanki-1-x').replace(/\{\{V\}\}/g, 'audit').replace('{{DATA}}', JSON.stringify(data).replace(/</g, '\\u003c'));
+      const ALL = 'vless://a@1.2.3.4:443#NL\nhy2://b@5.6.7.8:8443#SE';
       await q.route('**/*', r => {
         const pn = new URL(r.request().url()).pathname;
         if (pn === '/sub/kanki-1-x') return r.fulfill({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': SUB_CSP }, body: html });
         if (MEDIA[pn]) return r.fulfill({ status: 200, headers: { 'content-type': MEDIA[pn][0], 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=604800, immutable' }, body: MEDIA[pn][2] });
         if (pn === '/sub/kanki-1-x/qr') return r.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="1" height="1"/></svg>' });
+        if (pn === '/sub/kanki-1-x/v2all') return r.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: ALL });
         return r.fulfill({ status: 404, body: '' });
       });
+      await ctx2.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://sub.kanki.test' }).catch(() => null);
       await q.goto('https://sub.kanki.test/sub/kanki-1-x');
-      await q.waitForSelector('.acc', { timeout: 5000 });
+      await q.waitForSelector('#secs .card', { timeout: 5000 });
       const where = `${w} sub ${tier}`;
-      const got = await q.$$eval('.acc', es => es.map(e => e.dataset.k));
-      if (got.join() !== folds.join()) fail(where, 'folds ' + JSON.stringify(got));
-      // the tier's badge beside the name, the expiry in Persian with English digits, the brand, no KANKI PING
-      const sum = await q.evaluate(() => ({ tier: document.getElementById('tier').textContent, exp: document.getElementById('exp').textContent, txt: document.body.innerText, html: document.documentElement.outerHTML }));
-      if (sum.tier !== badge) fail(where, 'tier badge ' + JSON.stringify(sum.tier));
-      if (!/^\d+ روز$/.test(sum.exp)) fail(where, 'expiry ' + JSON.stringify(sum.exp));
+      const got = await q.$$eval('#secs > .card', es => es.map(e => e.classList[1]));
+      if (got.slice().sort().join() !== secs.join()) fail(where, 'sections ' + JSON.stringify(got));
+      // the hero: name + crown + live dot on one row, the gauge, days + Persian date with English digits, no jargon
+      const sum = await q.evaluate(() => { const c = document.querySelector('#crn .kc'), u = document.getElementById('un').getBoundingClientRect(), cr = c.getBoundingClientRect(), l = document.getElementById('live').getBoundingClientRect();
+        return { crown: c.querySelector('title').textContent, row: Math.abs((u.top + u.bottom) / 2 - (cr.top + cr.bottom) / 2) < 10 && Math.abs((l.top + l.bottom) / 2 - (cr.top + cr.bottom) / 2) < 10,
+          left: document.getElementById('left').textContent, of: document.getElementById('of').textContent, days: document.getElementById('days').textContent, date: document.getElementById('date').textContent,
+          arc: +document.getElementById('arc').getAttribute('stroke-dashoffset'), txt: document.body.innerText, html: document.documentElement.outerHTML,
+          img: (() => { const i = document.querySelector('.emb img'); const r = i.getBoundingClientRect(); return { ok: i.complete && i.naturalWidth === 256, round: getComputedStyle(i).borderRadius, w: r.width }; })() }; });
+      if (sum.crown !== crownName || !sum.row) fail(where, 'hero row ' + JSON.stringify({ c: sum.crown, row: sum.row }));
+      if (sum.left !== '5.54GB' || !/^از\s*30 GB$/.test(sum.of) || sum.days !== '12 روز' || !/^تا \d{1,2} \S+ \d{4}$/.test(sum.date)) fail(where, 'telemetry ' + JSON.stringify([sum.left, sum.of, sum.days, sum.date]));
       if (/KANKI PING/i.test(sum.html) || !/KANKI VPN/.test(sum.txt) || /[۰-۹]/.test(sum.txt)) fail(where, 'brand or digits');
-      // the emblem: the loop plays (or keeps its poster), circular, no hard box; the toggle and the motes are there
-      await q.waitForFunction(() => { const v = document.querySelector('video.kfx-logo'); return v && v.readyState >= 2; }, null, { timeout: 5000 }).catch(() => null);
-      const fx = await q.evaluate(() => { const v = document.querySelector('video.kfx-logo'), e = v.parentNode.getBoundingClientRect();
-        return { ready: v.readyState, poster: v.poster, round: getComputedStyle(v).borderRadius, w: e.width, st: window.KankiFX && window.KankiFX.state(), snd: !!document.querySelector('#snd svg'), cv: !!document.querySelector('canvas.kfx-motes') }; });
-      if (fx.ready < 2 || !/kanki-logo-poster\.webp$/.test(fx.poster) || fx.round !== '50%' || fx.w < 64 || fx.w > 84) fail(where, 'emblem ' + JSON.stringify(fx));
+      for (const bad of ['Xray', 'Hysteria2', 'KankiMix', 'KANKI MIX', 'AWG', '🔵', '🟣', '🟡']) if (sum.txt.includes(bad)) fail(where, 'jargon or ball on the page: ' + bad);
+      if (!/هلند\s*1 سرور/.test(sum.txt.replace(/\n/g, ' ')) && !(await q.$('#v2d'))) fail(where, 'countries');
+      if (!sum.img.ok || sum.img.round !== '50%' || sum.img.w < 48 || sum.img.w > 56) fail(where, 'emblem ' + JSON.stringify(sum.img));
+      if (await q.$('video')) fail(where, 'a video is still on the page');
+      await q.waitForTimeout(1500);
+      const arc = await q.evaluate(() => +document.getElementById('arc').getAttribute('stroke-dashoffset'));
+      if (Math.abs(arc - 389.56 * (1 - 5.54 / 30)) > 1) fail(where, 'gauge ' + arc);
+      const fx = await q.evaluate(() => ({ st: window.KankiFX && window.KankiFX.state(), snd: !!document.querySelector('#snd svg'), cv: !!document.querySelector('canvas.kfx-motes') }));
       if (!fx.st || fx.st.err || !fx.snd || !fx.cv || fx.st.motes < 26 || fx.st.motes > 32 || fx.st.dpr > 1.5) fail(where, 'fx ' + JSON.stringify(fx));
-      // the primary copy, then the QR modal with its frame and scan line
-      await q.click('#cpl').catch(() => null);
+      // copy all: the plain newline list of the endpoint, then the toast
+      await q.click('#cpa');
+      await q.waitForTimeout(400);
+      const clip = await q.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e));
+      if (clip !== ALL) fail(where, 'copy all ' + JSON.stringify(clip));
+      if (!(await q.$eval('#toast', e => e.classList.contains('on') && /کپی شد/.test(e.textContent)))) fail(where, 'copy toast');
+      // countries open; WireGuard countries open their files (PRO / VIP)
+      await q.click('#v2d > button');
+      await q.waitForTimeout(400);
+      if (!(await q.$eval('#v2d', e => e.classList.contains('open') && getComputedStyle(e.querySelector('.fold')).gridTemplateRows !== '0px'))) fail(where, 'countries did not open');
+      if (!basic) {
+        if ((await q.$$('.wgs .grp')).length !== 2) fail(where, 'WireGuard: one row a country');
+        await q.click('.wgs .grp .row-b');
+        await q.waitForTimeout(400);
+        if ((await q.$$eval('.wgs .grp.open .file', es => es.filter(e => e.getBoundingClientRect().height > 20).length)) !== 2) fail(where, 'WireGuard country files');
+      } else if (await q.$('.amz, .wgs, .vip')) fail(where, 'BASIC sees PRO / VIP sections');
+      // downloads: only the tier's apps, through /dl/* and the stores
+      const apps = await q.$$eval('#osb .app .rt b', es => es.map(e => e.textContent));
+      const wantApps = { basic: 'v2rayNG,V2Box', pro: 'AmneziaVPN,v2rayNG,V2Box', vip: 'Kanki VPN,AmneziaVPN,v2rayNG,V2Box' }[tier];
+      if (apps.join() !== wantApps) fail(where, 'android apps ' + JSON.stringify(apps));
+      const hrefs = await q.$$eval('#osb a.bt', es => es.map(e => e.getAttribute('href')));
+      if (!hrefs.includes('/dl/v2rayng-apk') || hrefs.some(h => /github\.com/.test(h))) fail(where, 'download links ' + JSON.stringify(hrefs));
+      await q.click('#seg [data-os="w"]');
+      const win = await q.$$eval('#osb a.bt', es => es.map(e => e.getAttribute('href')));
+      if (!win.includes('/dl/v2rayn-win') || (basic ? win.includes('/dl/amnezia-win') : !win.includes('/dl/amnezia-win'))) fail(where, 'windows links ' + JSON.stringify(win));
+      // the QR modal with its frame and scan line
       await q.click('#qrl');
       await q.waitForTimeout(250);
       const qr = await q.evaluate(() => ({ on: document.getElementById('mod').classList.contains('on'), corners: document.querySelectorAll('.qf i').length, scan: !!document.querySelector('.qr .scan'), src: document.getElementById('qi').getAttribute('src') }));
       if (!qr.on || qr.corners !== 4 || !qr.scan || qr.src !== '/sub/kanki-1-x/qr') fail(where, 'QR modal ' + JSON.stringify(qr));
       if (SHOTS) await q.screenshot({ path: `${SHOTS}/sub-${tier}-${w}-qr.png` });
       await q.click('#mc');
-      // one fold open at a time, opened with the grid-row transition
-      // (a single fold opens by itself)
-      if (!(await q.$eval('.acc', e => e.classList.contains('open')))) await q.click('.acc .ah');
-      await q.waitForTimeout(420);
-      if (!(await q.$eval('.acc', e => e.classList.contains('open') && getComputedStyle(e.querySelector('.ab')).gridTemplateRows !== '0px'))) fail(where, 'the first fold did not open');
+      await q.click('#seg [data-os="a"]');
       if (SHOTS) await q.screenshot({ path: `${SHOTS}/sub-${tier}-${w}.png`, fullPage: true });
       await clean(q, where, 'body');
       errs.forEach(e => fail(`${w} sub ${tier}`, e));

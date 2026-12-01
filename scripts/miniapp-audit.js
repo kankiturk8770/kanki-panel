@@ -5,7 +5,7 @@
 // English digits, the price formula against shop.rs, and the music stopping on hide and on «بستن».
 // 3.79: served with the binary's own CSP and media (kanki-fx.js, the logo loop and poster, the ambient mp3): the brand
 // «KANKI VPN», one shared guide / downloads block under the services (the union of the owner's tiers: two BASIC
-// accounts → the V2Ray clients once), the shop's tiers 🔵 V2Ray | 🟣 PRO | 🟡 VIP with their colour and platform line,
+// accounts → the V2Ray clients once), the shop's tiers (3.80: crowns, no balls, no core names) with their colour and chips,
 // the music (0.30, 400 ms fades) with its beat and the motes, the emblem pausing when hidden, reduced motion.
 // Usage: node scripts/miniapp-audit.js   (exit 1 on any failure)
 'use strict';
@@ -21,8 +21,7 @@ const CSP = (MINI_RS.match(/pub const MINIAPP_CSP: &str = "([^"]+)";/) || [])[1]
 if (!CSP) throw new Error('MINIAPP_CSP not found in src/bot/miniapp.rs');
 const MEDIA = {
   '/assets/kanki-fx.js': ['application/javascript', 'assets/fx/kanki-fx.js'],
-  '/assets/kanki-logo.mp4': ['video/mp4', 'assets/sub/kanki-logo.mp4'],
-  '/assets/kanki-logo-poster.webp': ['image/webp', 'assets/sub/kanki-logo-poster.webp'],
+  '/assets/kanki-logo.webp': ['image/webp', 'assets/sub/kanki-logo.webp'],
   '/assets/kanki-ambient.mp3': ['audio/mpeg', 'assets/audio/kanki-ambient.mp3'],
 };
 for (const k of Object.keys(MEDIA)) MEDIA[k].push(fs.readFileSync(path.join(ROOT, MEDIA[k][1])));
@@ -218,26 +217,22 @@ async function tab(p, t) {
     await p.click('[data-copy]');
     await p.waitForTimeout(150);
     if (!/کپی شد/.test(await p.$eval('#toast', e => e.textContent))) fail(w, 'copy toast missing');
-    // 3.79: no guide or download list inside a service card; one shared block under all of them
-    if ((await p.$$('.k-svc .acc')).length) fail(w, 'a service card repeats the guide / downloads');
-    const shared = await p.$$eval('.k-shared', es => es.map(e => Array.from(e.querySelectorAll(':scope > .acc .acc-t')).map(x => x.textContent)));
-    if (shared.length !== 1 || shared[0].join('|') !== 'راهنمای اتصال سریع|دانلود اپلیکیشن‌ها') fail(w, 'shared block: ' + JSON.stringify(shared));
-    // every card: its whole name with a live dot
-    const nms = await p.$$eval('.k-svc .k-nm', es => es.map(e => ({ t: e.textContent, dot: !!e.querySelector('.k-dot'), cut: e.scrollWidth > e.clientWidth + 1 })));
-    if (nms.map(x => x.t).join() !== 'sara,nima,mahtab' || nms.some(x => !x.dot || x.cut)) fail(w, 'card names: ' + JSON.stringify(nms));
-    // the folding part opens in place; opening the second closes the first
-    await p.click('.k-shared .acc-h');
+    // 3.80 «اشتراک من»: compact cards — name, crown, state dot and «GB · روز» on one row; the details fold away
+    // when there are two or more; ONE shared link to the guide at the bottom (no guide / downloads in the cards)
+    if (!(await p.$eval('[data-nav="sub"]', e => /اشتراک من/.test(e.textContent)))) fail(w, 'first tab is not «اشتراک من»');
+    const cards = await p.$$eval('.k-mini', es => es.map(e => { const h = e.querySelector('.k-ch'), n = h.querySelector('.k-cn'), c = h.querySelector('.kc'), d = h.querySelector('.k-dot'), s = h.querySelector('.k-sum');
+      const mid = x => { const r = x.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+      return { t: n.textContent, crown: c ? c.getAttribute('class') : '', sum: s.textContent, one: Math.abs(mid(c) - mid(d)) < 8 && Math.abs(mid(d) - mid(s)) < 10, cut: n.scrollWidth > n.clientWidth + 1,
+        h: Math.round(e.getBoundingClientRect().height), open: !!e.querySelector('.acc.open'), emoji: /[🔵🟣🟡]/u.test(e.textContent), qa: e.querySelectorAll('.k-qa').length }; }));
+    if (cards.map(x => x.t).join() !== 'sara,nima,mahtab' || cards.some(x => !x.one || x.cut || x.emoji || x.open || x.qa < 2)) fail(w, 'compact cards: ' + JSON.stringify(cards));
+    if (cards.map(x => x.crown).join() !== 'kc kc-vip,kc kc-pro,kc kc-basic') fail(w, 'card crowns: ' + JSON.stringify(cards.map(x => x.crown)));
+    if (cards.some(x => !/^\d+(\.\d+)? GB · (\d+ روز|بی‌پایان)$/.test(x.sum.replace(/[\u2066-\u2069]/g, '')))) fail(w, 'card summaries: ' + JSON.stringify(cards.map(x => x.sum)));
+    if (cards.some(x => x.h > 190)) fail(w, 'a card is not compact: ' + JSON.stringify(cards.map(x => x.h)));
+    if ((await p.$$('.k-guide[data-tab="app"]')).length !== 1 || (await p.$$('.k-shared')).length) fail(w, 'not ONE shared guide link');
+    await p.click('.k-mini .k-det .acc-h');
     await p.waitForTimeout(400);
-    if (!(await p.$eval('.k-shared .acc', e => e.classList.contains('open')))) fail(w, 'accordion did not open');
-    await geometry(p, w + ' services (open fold)');
-    await p.$eval('.k-shared', e => e.querySelectorAll(':scope > .acc')[1].querySelector('.acc-h').click());
-    await p.waitForTimeout(400);
-    const folds = await p.$eval('.k-shared', e => Array.from(e.querySelectorAll(':scope > .acc')).map(x => x.classList.contains('open')));
-    if (folds.filter(Boolean).length !== 1 || !folds[folds.length - 1]) fail(w, 'two folding parts open at once: ' + JSON.stringify(folds));
-    // the union of a VIP, a PRO and a BASIC account: the Kanki app, AmneziaVPN, WireGuard and a V2Ray client, once each
-    const apps = await p.$eval('.k-shared', e => e.innerText);
-    for (const a of ['اپلیکیشن', 'AmneziaVPN', 'WireGuard', 'v2rayNG']) if (!apps.includes(a)) fail(w, 'shared downloads miss ' + a);
-    await geometry(p, w + ' services (second fold)');
+    if (!(await p.$eval('.k-mini .k-det', e => e.classList.contains('open')))) fail(w, 'card details did not open');
+    await geometry(p, w + ' services (open details)');
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/mini-services-${w}.png`, fullPage: true });
     // a send-to-chat button is a labelled POST with init data and a nonce
     await p.click('[data-send]');
@@ -246,26 +241,26 @@ async function tab(p, t) {
 
     await tab(p, 'shop');
     await geometry(p, w + ' shop');
-    // 3.79: three tier tabs in one row, 🔵 V2Ray | 🟣 PRO | 🟡 VIP; each tier its own two 30-day plans, its clients,
-    // its platform line and its colour on the page (aurora, motes, tab glow)
+    // 3.80: three tier tabs in one row, crowns only (Silver V2Ray | Orange PRO | jeweled Gold VIP), no balls or emojis;
+    // each tier its own two 30-day plans, plain copy (no core names), platform / app chips and its colour on the page
     {
-      const tabs = await p.$$eval('[data-svc]', bs => bs.map(b => [b.dataset.svc, Math.round(b.getBoundingClientRect().top), b.textContent.trim()]));
-      if (tabs.map(t => t[0]).join() !== 'basic,pro,vip' || tabs.map(t => t[2]).join() !== '🔵 V2Ray,🟣 PRO,🟡 VIP') fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
+      const tabs = await p.$$eval('[data-svc]', bs => bs.map(b => { const c = b.querySelector('.kc'); return [b.dataset.svc, Math.round(b.getBoundingClientRect().top), b.querySelector('span').textContent.trim(), c ? c.getAttribute('class') : '', /\p{Extended_Pictographic}/u.test(b.querySelector('span').textContent)]; }));
+      if (tabs.map(t => t[0]).join() !== 'basic,pro,vip' || tabs.map(t => t[2]).join() !== 'V2Ray,PRO,VIP' || tabs.some(t => t[4])) fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
+      if (tabs.map(t => t[3]).join() !== 'kc kc-basic,kc kc-pro,kc kc-vip') fail(w, 'shop: tab crowns ' + JSON.stringify(tabs.map(t => t[3])));
       if (new Set(tabs.map(t => t[1])).size !== 1) fail(w, 'shop: tier tabs wrap onto two rows');
       if ((await p.$$('.k-plan')).length !== 2) fail(w, 'shop: VIP opens without its 2 thirty-day plan cards');
-      const want = { vip: 'Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard', pro: 'AmneziaVPN – WireGuard – v2rayNG – V2Box', basic: 'v2rayNG – V2Box – v2rayN' };
+      const want = { vip: 'Kanki VPN|AmneziaVPN|V2Box|v2rayN', pro: 'AmneziaVPN|V2Box|v2rayN', basic: 'v2rayNG|V2Box|v2rayN' };
       for (const t of ['pro', 'basic', 'vip']) {
         await p.click(`[data-svc="${t}"]`);
         await p.waitForTimeout(350);
         if ((await p.$$('.k-plan')).length !== 2) fail(w, `shop ${t}: not 2 thirty-day plan cards`);
-        const cl = await p.$eval('.k-cl span', e => e.textContent).catch(() => '');
-        if (cl !== want[t]) fail(w, `shop ${t}: clients «${cl}»`);
-        const pl = await p.$eval('.k-pl', e => e.textContent).catch(() => '');
-        const plw = { basic: /v2rayNG.*V2Box.*v2rayN/, pro: /AmneziaVPN · WireGuard · V2Box/, vip: /اپلیکیشن کانکی/ }[t];
-        if (!plw.test(pl)) fail(w, `shop ${t}: platform line «${pl}»`);
-        const tc = await p.evaluate(() => ({ root: getComputedStyle(document.documentElement).getPropertyValue('--tc').trim(), fx: window.KankiFX && window.KankiFX.state() }));
-        const col = { basic: '#38BDF8', pro: '#A855F7', vip: '#F5B73B' }[t];
-        if (tc.root.toUpperCase() !== col) fail(w, `shop ${t}: page colour ${tc.root}`);
+        const chips = await p.$$eval('.k-tier .k-chips', es => es.map(e => Array.from(e.children).map(c => c.textContent).join('|')));
+        if (chips.length !== 2 || chips[1] !== want[t] || !/^اندروید\|آیفون\|ویندوز/.test(chips[0])) fail(w, `shop ${t}: chips ${JSON.stringify(chips)}`);
+        const txt = await p.$eval('#app', e => e.innerText);
+        for (const bad of ['Xray', 'Hysteria2', 'KankiMix', 'KANKI MIX', 'AWG', 'DNS', '🔵', '🟣', '🟡', 'Basic']) if (txt.includes(bad)) fail(w, `shop ${t}: «${bad}»`);
+        const tc = await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--tc').trim());
+        const col = { basic: '#CBD5E1', pro: '#F97316', vip: '#F5B73B' }[t];
+        if (tc.toUpperCase() !== col) fail(w, `shop ${t}: page colour ${tc}`);
         if (SHOTS && vp.width === 360) await p.screenshot({ path: `${SHOTS}/mini-shop-${t}.png` });
         await geometry(p, `${w} shop ${t}`);
       }
@@ -341,15 +336,16 @@ async function tab(p, t) {
     await geometry(p, w + ' servers v2ray');
     await tab(p, 'app');
     const apptxt = await p.$eval('#app', e => e.innerText);
-    if (/WireGuard|Amnezia|اپلیکیشن اختصاصی/.test(apptxt)) fail(w, 'guide: a V2Ray account sees apps of other plans');
-    if (!/دانلود v2rayNG/.test(apptxt)) fail(w, 'guide: «دانلود v2rayNG» missing');
+    if (/WireGuard|Amnezia|Kanki VPN/.test(apptxt)) fail(w, 'guide: a V2Ray account sees apps of other plans');
+    if (!/v2rayNG/.test(apptxt) || !(await p.$('a[href="/dl/v2rayng-apk"]')) || (await p.$('a[href*="github.com"]'))) fail(w, 'guide: the direct v2rayNG download is missing');
     await geometry(p, w + ' guide v2ray');
     await p.click('[data-acc="0"]');
     await p.waitForTimeout(350);
     const first = await p.$eval('.acc.app', e => e.innerText);
-    if (!/اپلیکیشن اختصاصی/.test(first) || !/پیشنهادی/.test(first)) fail(w, 'guide: the Kanki app is not first and recommended');
+    if (!/Kanki VPN/.test(first) || !/پیشنهادی/.test(first)) fail(w, 'guide: the Kanki app is not first and recommended');
     if (!(await p.$('.acc.app.open a[href*="/app/arm64-v8a"]'))) fail(w, 'guide: no direct APK download');
-    if ((await p.$$('.ltr-chip')).length < 3) fail(w, 'guide: English UI terms are not isolated');
+    if ((await p.$$('.ltr-chip')).length < 1) fail(w, 'guide: English UI terms are not isolated');
+    if (!(await p.$('a[href="/dl/amnezia-apk"]')) || (await p.$('a[href*="github.com"]'))) fail(w, 'guide: AmneziaVPN APK through /dl/');
     await geometry(p, w + ' guide vip');
     // every app card's icon is a square badge, never a stretched bar
     for (const pl of ['a', 'i', 'w']) {
@@ -393,15 +389,16 @@ async function tab(p, t) {
     if (st.motes < 26 || st.motes > 32 || st.dpr > 1.5 || !st.raf) fail(w, 'motes: ' + JSON.stringify(st));
     const cv = await p.$eval('canvas.kfx-motes', e => { const c = getComputedStyle(e); return c.position + ' ' + c.pointerEvents + ' ' + c.zIndex; }).catch(() => '');
     if (cv !== 'fixed none -1') fail(w, 'motes canvas: ' + cv);
-    if (!st.logos || !st.logoPlaying) fail(w, 'the K emblem does not play: ' + JSON.stringify(st));
+    if (!(await p.$eval('.hdr .logo img', e => e.complete && e.naturalWidth === 256 && getComputedStyle(e).borderRadius === '50%'))) fail(w, 'the static K emblem');
+    if (await p.$('video')) fail(w, 'a video is still on the page');
     await p.evaluate(() => window.__setHidden(true));
     await p.waitForTimeout(150);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (st.live || !st.paused || st.gain > 0.01 || st.raf || st.logoPlaying) fail(w, 'music, motes or emblem still running when hidden: ' + JSON.stringify(st));
+    if (st.live || !st.paused || st.gain > 0.01 || st.raf) fail(w, 'music, motes or emblem still running when hidden: ' + JSON.stringify(st));
     await p.evaluate(() => window.__setHidden(false));
     await p.waitForTimeout(500);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.live || !st.raf || !st.logoPlaying) fail(w, 'music, motes or emblem did not come back when shown again: ' + JSON.stringify(st));
+    if (!st.live || !st.raf) fail(w, 'music, motes or emblem did not come back when shown again: ' + JSON.stringify(st));
     await p.evaluate(() => window.__tgFire('deactivated'));
     await p.waitForTimeout(150);
     st = await p.evaluate(() => window.kankiSound.state());
@@ -468,12 +465,11 @@ async function tab(p, t) {
     const two = Object.assign({}, ME, { accounts: [ME.accounts[2], Object.assign({}, ME.accounts[2], { id: 4, name: 'mahtab2' })] });
     const { p, ctx, errors } = await page(browser, vp, { me: two });
     const w = `two basic ${vp.width}`;
-    const n = await p.$$eval('.acc-t', es => es.map(e => e.textContent));
-    if (n.filter(x => x === 'دانلود اپلیکیشن‌ها').length !== 1 || n.filter(x => x === 'راهنمای اتصال سریع').length !== 1 || (await p.$$('.k-shared')).length !== 1) fail(w, 'not ONE shared block: ' + JSON.stringify(n));
-    await p.click('.k-shared .acc:nth-of-type(2) .acc-h');
+    if ((await p.$$('.k-guide')).length !== 1 || (await p.$$('.k-mini .acc.open')).length) fail(w, 'two cards: ONE guide link, details folded');
+    await p.click('.k-guide');
     await p.waitForTimeout(400);
-    const txt = await p.$eval('.k-shared', e => e.innerText);
-    if (!/v2rayNG/.test(txt) || /AmneziaVPN|WireGuard|اپلیکیشن کانکی|اپلیکیشن اختصاصی/.test(txt)) fail(w, 'BASIC downloads: ' + txt.replace(/\s+/g, ' ').slice(0, 200));
+    const txt = await p.$eval('#app', e => e.innerText);
+    if (!/v2rayNG/.test(txt) || /AmneziaVPN|WireGuard|Kanki VPN/.test(txt)) fail(w, 'BASIC downloads: ' + txt.replace(/\s+/g, ' ').slice(0, 200));
     await geometry(p, w);
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/mini-two-basic-${vp.width}.png`, fullPage: true });
     errors.forEach(e => fail(w, e));
@@ -484,7 +480,7 @@ async function tab(p, t) {
     const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { rm: true });
     await p.waitForTimeout(400);
     const st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.rm || st.motes || st.raf || st.logoPlaying || (await p.$('canvas.kfx-motes'))) fail('reduced motion', JSON.stringify(st));
+    if (!st.rm || st.motes || st.raf || (await p.$('canvas.kfx-motes'))) fail('reduced motion', JSON.stringify(st));
     errors.forEach(e => fail('reduced motion', e));
     await ctx.close();
   }
