@@ -99,10 +99,14 @@ function vhGrid(nodes,o,xr,dn){var el=$('#vh_g');if(!el)return;var pr=o.protocol
 // (the server refuses it too). Servers: «Auto» = every server tagged for the tier; a tap on one picks them by hand.
 var TIER_KEYS=['basic','pro','vip'];
 // (3.80) the plain tier names (no coloured balls); beside a user's name the tier is its crown alone (crown())
-var TIER_NAMES={basic:'V2Ray',pro:'PRO',vip:'VIP'};
-var TIER_SHORT={basic:'V2Ray',pro:'PRO',vip:'VIP'};
-var TIER_CORES={basic:['xray','hy2'],pro:['xray','hy2','awg','wg'],vip:['xray','hy2','kmix','awg','wg','dns']};
-var TIER_HINT={basic:'Xray · Hy2',pro:'+ AWG · WG',vip:'+ MIX · DNS · App'};
+// 3.82: the three strict tiers by what they are (the keys basic / pro / vip stay)
+var TIER_NAMES={basic:'V2Ray',pro:'آمنزیا و وایرگارد',vip:'Kanki VPN'};
+var TIER_SHORT={basic:'V2Ray',pro:'آمنزیا/وایرگارد',vip:'Kanki VPN'};
+var TIER_CORES={basic:['xray','hy2'],pro:['awg','wg'],vip:['xray','hy2','kmix','awg','wg','dns']};
+// an account from before 3.82 keeps its tier's older, wider set while it stays in that tier (PRO still had V2Ray)
+var TIER_WIDE={basic:['xray','hy2'],pro:['xray','hy2','awg','wg'],vip:['xray','hy2','kmix','awg','wg','dns']};
+var UF_KEEP=null,UF_HAD=[];
+var TIER_HINT={basic:'Xray · Hy2',pro:'AWG · WG',vip:'App · MIX · DNS'};
 // the names before 3.78 still read: v2ray = basic, gaming / game = pro, combo = vip
 function tierKey(k){k=String(k||'').toLowerCase();return k=='v2ray'?'basic':(k=='gaming'||k=='game')?'pro':k=='combo'?'vip':(TIER_CORES[k]?k:'')}
 // 3.80: the three tier crowns (the same drawing in the panel, the mini app and the subscription page): Silver = V2Ray,
@@ -112,7 +116,7 @@ var KC_DEFS='<svg width="0" height="0" style="position:absolute;width:0;height:0
  '<linearGradient id="kcg-pro" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FED7AA"/><stop offset=".45" stop-color="#FB923C"/><stop offset="1" stop-color="#F97316"/></linearGradient>'+
  '<linearGradient id="kcg-vip" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FDE047"/><stop offset=".5" stop-color="#FBBF24"/><stop offset="1" stop-color="#F59E0B"/></linearGradient>'+
  '</defs></svg>';
-var KC_NAME={basic:'V2Ray',pro:'PRO',vip:'VIP'};
+var KC_NAME={basic:'V2Ray',pro:'آمنزیا و وایرگارد',vip:'Kanki VPN'};
 function crown(k,sz){k=k=='pro'||k=='vip'?k:'basic';var s=sz||16,g='url(#kcg-'+k+')',ed={basic:'#64748B',pro:'#C2410C',vip:'#B45309'}[k],n=KC_NAME[k];
  var h='<svg class="kc kc-'+k+'" width="'+s+'" height="'+s+'" viewBox="0 0 24 24" role="img" aria-label="'+n+'"><title>'+n+'</title>'+
   '<path d="M3.2 8.7 7.5 12.4 12 5.6l4.5 6.8 4.3-3.7-1.6 8.6H4.8z" fill="'+g+'" stroke="'+ed+'" stroke-width=".9" stroke-linejoin="round"/>'+
@@ -126,13 +130,13 @@ function crown(k,sz){k=k=='pro'||k=='vip'?k:'basic';var s=sz||16,g='url(#kcg-'+k
 function kcDefs(){if(!document.getElementById('kc-defs')){var d=document.createElement('div');d.id='kc-defs';d.innerHTML=KC_DEFS;document.body.appendChild(d)}}
 if(document.body)kcDefs();else document.addEventListener('DOMContentLoaded',kcDefs);
 function tierCrown(k,sz){k=tierKey(k)||'vip';return '<span class="ucr" title="'+TIER_SHORT[k]+'">'+crown(k,sz||17)+'</span>'}
-function tierBadge(k){k=tierKey(k)||'vip';return '<span class="tb tb-'+k+'" dir="ltr">'+TIER_SHORT[k]+'</span>'}
+function tierBadge(k){k=tierKey(k)||'vip';return '<span class="tb tb-'+k+'" dir="auto">'+TIER_SHORT[k]+'</span>'}
 function nodeTiers(n){var l=(n&&n.allowed_tiers)||[];l=l.map(tierKey).filter(Boolean);return l.length?l:TIER_KEYS.slice()}
 var UF_CORES=[['xray','Xray','xray'],['hy2','Hysteria2','globe'],['awg','AmneziaWG','security'],['wg','WireGuard','shield2'],['kmix','KANKI MIX','game'],['dns','Kanki DNS','dns']];
 function tierOfProtos(protos){var ps=protos.filter(Boolean);
- if(!ps.length||ps.some(function(p){return TIER_CORES.pro.indexOf(p)<0}))return 'vip';
+ if(!ps.length||ps.some(function(p){return TIER_WIDE.pro.indexOf(p)<0}))return 'vip';
  return ps.some(function(p){return p=='wg'||p=='awg'})?'pro':'basic'}
-function ufServices(protos,un,tier){tier=tierKey(tier)||(protos.length?tierOfProtos(protos):'');
+function ufServices(protos,un,tier,strict){tier=tierKey(tier)||(protos.length?tierOfProtos(protos):'');UF_KEEP=strict===false&&tier?tier:null;UF_HAD=protos.slice();
  // only servers that carry users (never the panel-only machine or an Iran entry)
  var nodes=(S.nodes||[]).filter(function(n){return n.role!='panel'&&n.role!='iran'});
  // a new user: the «New user» default tier with exactly its cores (never every core by default)
@@ -140,7 +144,7 @@ function ufServices(protos,un,tier){tier=tierKey(tier)||(protos.length?tierOfPro
  var has=function(p){return protos.indexOf(p)>=0};
  var h='<div class="uf-sec"><label class="f" id="uf_tl">'+t('Subscription tier')+'</label>'+
   '<div class="uf-tier" id="uf_tier" role="radiogroup" aria-labelledby="uf_tl">'+TIER_KEYS.map(function(k){
-   return '<button type="button" role="radio" data-tier="'+k+'" aria-checked="'+(k==tier)+'" class="tier-'+k+(k==tier?' on':'')+'"><b dir="ltr">'+crown(k,15)+' '+TIER_NAMES[k]+'</b><small dir="ltr">'+TIER_HINT[k]+'</small></button>'}).join('')+'</div></div>'+
+   return '<button type="button" role="radio" data-tier="'+k+'" aria-checked="'+(k==tier)+'" class="tier-'+k+(k==tier?' on':'')+'"><b dir="auto">'+crown(k,15)+' '+TIER_NAMES[k]+'</b><small dir="ltr">'+TIER_HINT[k]+'</small></button>'}).join('')+'</div></div>'+
   // (3.79) the cores: only the user's own by default (compact chips, whole names), the others behind one toggle
   '<div class="uf-sec"><label class="f" id="uf_cl">'+t('Cores of this user')+'</label><div class="uf-cores" id="uf_cores" role="group" aria-labelledby="uf_cl">'+UF_CORES.map(function(c){
    return '<label class="uf-core" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'" data-core="'+c[0]+'"><span class="ni">'+ic(c[2],15)+'</span><span class="nm"><b dir="ltr">'+c[1]+'</b><small class="uf-out">'+t('Outside the tier')+'</small></span>'+
@@ -152,13 +156,13 @@ function ufServices(protos,un,tier){tier=tierKey(tier)||(protos.length?tierOfPro
    '<div class="uf-sbox" id="uf_sbox" hidden><button type="button" class="uf-auto'+(un.length?'':' on')+'" id="uf_auto" aria-pressed="'+(!un.length)+'">'+t('Auto (by tier)')+'</button>'+
    '<div class="uf-srvs" id="uf_srvs" role="group" aria-labelledby="uf_sl" data-auto="'+(un.length?'0':'1')+'">'+nodes.map(function(n){var tg=nodeTiers(n);
     return '<label class="uf-srv" data-tiers="'+tg.join(',')+'" data-acc="'+(n.accept_all!==false?'1':'0')+'"><input type="checkbox" class="f_nd" value="'+esc(n.id)+'" '+(un.indexOf(n.id)>=0?'checked':'')+'>'+
-     '<span class="fl">'+(n.cc?flagOf(n.cc):'🌐')+'</span><span class="nm"><b>'+esc(n.name)+'</b><small dir="ltr">'+tg.map(function(k){return TIER_SHORT[k]}).join(' · ')+'</small></span></label>'}).join('')+'</div></div></div>':'');
+     '<span class="fl">'+(n.cc?flagOf(n.cc):'🌐')+'</span><span class="nm"><b>'+esc(n.name)+'</b><small dir="auto">'+tg.map(function(k){return TIER_SHORT[k]}).join(' · ')+'</small></span></label>'}).join('')+'</div></div></div>':'');
  setTimeout(ufWire,0);return h}
 function ufTier(){var b=$('#uf_tier [aria-checked=true]');return b?b.dataset.tier:'vip'}
 // the servers the account is on: «Auto» = []; else the ticked ones
 function ufNodes(){var g=$('#uf_srvs');if(!g||g.dataset.auto=='1')return [];return $$('.f_nd',g).filter(function(x){return x.checked}).map(function(x){return x.value})}
 function ufWire(){if(!$('#uf_tier'))return;
- var mark=function(){var k=ufTier();$$('.uf-core').forEach(function(c){var x=$('.f_pr',c),out=TIER_CORES[k].indexOf(c.dataset.core)<0;
+ var mark=function(){var k=ufTier(),set=(k===UF_KEEP?TIER_WIDE:TIER_CORES)[k];$$('.uf-core').forEach(function(c){var x=$('.f_pr',c),out=set.indexOf(c.dataset.core)<0;
   if(out)x.checked=false;x.disabled=out;c.classList.toggle('on',x.checked);c.classList.toggle('out',out)});
   var g=$('#uf_srvs');if(!g)return;var auto=g.dataset.auto=='1';
   $$('.uf-srv',g).forEach(function(l){var x=$('.f_nd',l),fits=l.dataset.tiers.split(',').indexOf(k)>=0;
@@ -170,7 +174,8 @@ function ufWire(){if(!$('#uf_tier'))return;
     return '<span class="uf-chip" title="'+esc(nm)+'"><span class="fl">'+f+'</span>'+(auto?'':'<bdi>'+esc(nm)+'</bdi>')+'</span>'}).join(''):'<span class="uf-chip none">—</span>')}};
  $$('#uf_tier [data-tier]').forEach(function(b){b.onclick=function(){var k=b.dataset.tier;
   $$('#uf_tier [data-tier]').forEach(function(x){var on=x==b;x.classList.toggle('on',on);x.setAttribute('aria-checked',on)});
-  $$('.uf-core .f_pr').forEach(function(x){x.checked=TIER_CORES[k].indexOf(x.value)>=0});mark()}});
+  // back on the tier an older account has: its own cores again (never a silent loss of its V2Ray)
+  var set=k===UF_KEEP?UF_HAD:TIER_CORES[k];$$('.uf-core .f_pr').forEach(function(x){x.checked=set.indexOf(x.value)>=0});mark()}});
  // «Other cores (+N)»: how many cores are not on; open = every core with its switch
  var coresMore=function(){var b=$('#uf_cmore'),box=$('#uf_cores');if(!b||!box)return;var open=box.classList.contains('open'),n=$$('.uf-core',box).filter(function(c){return !c.classList.contains('on')}).length;
   b.hidden=!n&&!open;b.setAttribute('aria-expanded',open);b.textContent=open?t('Fewer')+' ▴':t('Other cores')+' (+'+N(n)+') ▾'};

@@ -1021,7 +1021,7 @@ body,html[data-scheme] body{background:transparent}
 .nav button svg{width:16px;height:16px;flex:none}
 .seg.tsw{margin-bottom:6px}
 .seg.tsw button,.seg.kinds2 button{height:32px;min-height:0}
-.seg.tsw button{gap:6px;font-size:13px;font-weight:900}
+.seg.tsw button{gap:5px;font-size:12.5px;font-weight:900}
 .seg.tsw button .kc{width:17px;height:17px}
 .seg.kinds2{margin-bottom:6px}
 .k-strip{--ac:var(--tc);display:flex;flex-direction:column;gap:1px;max-height:58px;padding:7px 12px;margin:0 0 6px;border-radius:14px;overflow:hidden;
@@ -1047,6 +1047,10 @@ body,html[data-scheme] body{background:transparent}
 .k-qa svg{width:15px;height:15px;flex:none}
 @media (max-width:479px){.k-qa svg{display:none}}
 .k-qa.key{border-color:rgba(245,183,59,.45);background:rgba(245,183,59,.09)}.k-qa.key svg{color:#F5B73B}
+.k-qa.wg{border-color:rgba(249,115,22,.42);background:rgba(249,115,22,.08)}.k-qa.wg svg{color:#F97316}
+a.k-qa{text-decoration:none}
+.k-strip b{display:flex;align-items:center;gap:8px;min-width:0}.k-strip b .t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k-locs{margin-inline-start:auto;flex:none;font-size:13px;letter-spacing:1px;line-height:1}
 .k-facts.top{margin:0 2px 12px}
 @media (max-width:370px){.k-strip{padding-inline:10px}.k-strip small{font-size:11px}.k-qa{padding:0 4px;font-size:11px}.k-pv b{font-size:16px}.k-pp strong{font-size:15px}.k-btn.k-buy{padding:0 12px}.nav button svg{width:15px;height:15px}}
 </style>
@@ -1127,6 +1131,8 @@ function I(k,cls){if(/^kc-/.test(k))return crown(k.slice(3),18);return '<svg cla
 function ico(k){return I(k)}
 // a Latin run inside Persian text: kept in one piece and one direction
 function L(x){return '<span dir="ltr" class="lw">'+x+'</span>'}
+// a Latin name isolated left to right; a Persian one (آمنزیا و وایرگارد) left as it is
+function LN(x){return /^[A-Za-z]/.test(x)?L(x):x}
 // an English word of an app's screen inside a Persian step, as the app shows it
 function C(x){return '<span dir="ltr" class="ltr-chip">'+x+'</span>'}
 // every number in English digits (3.74): «75,000», «20 گیگ», «1405/09/05»
@@ -1161,16 +1167,18 @@ function crown(k,sz){k=k=='pro'||k=='vip'?k:'basic';var s=sz||16,g='url(#kcg-'+k
 // 3.80: the three tiers in the shop's order (V2Ray, PRO, VIP), each its crown (Silver / Orange / jeweled Gold), its
 // colour (the aurora, the tab glow, the slider) and its motes' tint (fx: silver-cyan, orange-amber, gold-emerald), what
 // it does for the customer in plain Persian (no core names) and the platforms / apps as isolated chips
+// 3.82: three strict, independent tiers — V2Ray (the sub link) · آمنزیا و وایرگارد (one backup file and the files of
+// each country) · Kanki VPN (the app and its activation code)
 var TIER={
- basic:{seg:'V2Ray',short:'V2Ray',name:'اقتصادی',c:'#CBD5E1',fx:'#67E8F9',ic:'kc-basic',
-  d:'سریع و به‌صرفه برای وب‌گردی، تلگرام، اینستاگرام و یوتیوب.',k:'یک لینک اشتراک برای همه سرورها',
-  os:['اندروید','آیفون','ویندوز'],apps:['v2rayNG','V2Box','v2rayN']},
- pro:{seg:'PRO',short:'PRO',name:'حرفه‌ای',c:'#F97316',fx:'#F59E0B',ic:'kc-pro',
-  d:'پایداری بالا و ضدقطعی با بکاپ یک‌کلیکه '+L('AmneziaVPN')+' و لینک '+L('V2Ray')+'.',k:'بکاپ یک‌کلیکه و لینک اشتراک',
-  os:['اندروید','آیفون','ویندوز','مک'],apps:['AmneziaVPN','V2Box','v2rayN']},
- vip:{seg:'VIP',short:'VIP',name:'اختصاصی و کامل',c:'#F5B73B',fx:'#34D399',ic:'kc-vip',
-  d:'سرورهای خلوت و اختصاصی، اپلیکیشن '+L('Kanki VPN')+' (اتصال با یک کد) و دسترسی به تمام سرویس‌ها.',k:'اپلیکیشن کانکی و همه سرویس‌ها',
-  os:['اندروید','آیفون','ویندوز'],apps:['Kanki VPN','AmneziaVPN','V2Box','v2rayN']}};
+ basic:{seg:'V2Ray',short:'V2Ray',title:'اشتراک '+L('V2Ray')+' · اقتصادی',name:'اقتصادی',c:'#CBD5E1',fx:'#67E8F9',ic:'kc-basic',
+  d:'لینک ساب اختصاصی و پرسرعت؛ مناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام.',k:'لینک ساب اختصاصی و پرسرعت',
+  os:['آیفون','اندروید','ویندوز'],apps:['V2Box','v2rayNG','v2rayN']},
+ pro:{seg:'آمنزیا / وایرگارد',short:'آمنزیا و وایرگارد',title:'اشتراک آمنزیا و وایرگارد · حرفه‌ای',name:'حرفه‌ای',c:'#F97316',fx:'#F59E0B',ic:'kc-pro',
+  d:'اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب وب‌گردی، گیم و اختلالات شدید.',k:'یک فایل آماده برای همه سرورها',
+  os:['اندروید','آیفون','ویندوز'],apps:['AmneziaVPN','WireGuard']},
+ vip:{seg:'Kanki VPN',short:'Kanki VPN',title:'اپلیکیشن '+L('Kanki VPN')+' · اختصاصی',name:'اختصاصی',c:'#F5B73B',fx:'#34D399',ic:'kc-vip',
+  d:'اتصال با یک کلیک، پینگ پایین برای گیم، دی‌ان‌اس گیمینگ و سرورهای خلوت اختصاصی.',k:'اپلیکیشن و کد فعال‌سازی',
+  os:['اندروید','ویندوز'],apps:['Kanki VPN']}};
 var TORDER=['basic','pro','vip'];
 function tk(s){s=String(s||'vip').toLowerCase();return s=='v2ray'?'basic':(s=='game'||s=='gaming')?'pro':s=='combo'?'vip':(TIER[s]?s:'vip')}
 function tierOf(s){return TIER[tk(s)]}
@@ -1236,7 +1244,9 @@ function kindsOf(svc){var sh=A.shop,ks=[];if(sh.plans.some(function(p){return tk
 function KN(k){return k=='*custom*'?'پلن دلخواه':'پلن‌ها'}
 function KI(k){return k=='*custom*'?'sliders':'bag'}
 // the tier in one slim strip: a crisp benefit, then the devices and the clients on one muted line
-function tierStrip(T){return '<div class="k-strip" style="--ac:'+T.c+'"><b>اشتراک '+L(T.short)+' · '+T.name+'</b><small><span>'+T.os.slice(0,3).join(' · ')+' — '+L(T.apps.slice(0,3).join(' · '))+'</span></small></div>'}
+function tierStrip(T,k){var lo=((A.shop&&A.shop.locs)||{})[k]||[];
+ return '<div class="k-strip" style="--ac:'+T.c+'"><b><span class="t">'+T.title+'</span>'+(lo.length?'<span class="k-locs" title="'+esc(lo.map(function(x){return x.fa}).join(' · '))+'">'+lo.slice(0,6).map(function(x){return esc(x.flag)}).join('')+'</span>':'')+'</b>'+
+  '<small><span>'+T.os.slice(0,3).join(' · ')+' — '+L(T.apps.slice(0,3).join(' · '))+'</span></small></div>'}
 
 function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){return x.id==A.renew})[0],h='';
  if(A.list.length&&A.renew)backBtn(function(){A.view='acc';A.renew=0;render();window.scrollTo(0,0)});
@@ -1247,7 +1257,7 @@ function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){retu
  if(A.trial&&!mine)h+='<div class="k-card" style="--ac:#a78bfa;display:flex;align-items:center;gap:12px"><span class="k-ic">'+I('gift')+'</span><div style="flex:1;min-width:0"><b style="display:block;font-size:14px">تست رایگان</b><small style="color:var(--hint);font-size:12px">پیش از خرید، سرویس را امتحان کنید؛ یک بار برای هر حساب.</small></div><button class="k-btn sm pri" id="tri">'+I('sparkles')+'<span>دریافت</span></button></div>';
  if(mine)h+='<div class="k-card" style="display:flex;align-items:center;gap:10px"><span class="k-ic">'+I('refresh')+'</span><div style="flex:1;min-width:0;font-size:12.5px;color:#cbd5e1">تمدید سرویس '+L('<b>'+esc(mine.name)+'</b>')+': حجم و زمان به همین سرویس اضافه می‌شود.</div><button class="k-btn sm" id="nr"><span>سرویس جدید</span></button></div>';
  if(ts.length>1)h+=seg('tier',ts.map(function(k){var x=TIER[k];return [k,x.seg,x.ic,x.c]}),A.svc,'data-svc','tsw');
- h+=tierStrip(T);
+ h+=tierStrip(T,A.svc);
  if(ks.length>1)h+=seg('kind',ks.map(function(k){return [k,KN(k),KI(k),T.c]}),A.cat,'data-cat','kinds2');
  if(A.cat=='*custom*'){var b=builder(mine);h+=b[0];A.bar=b[1]}
  else{A.bar='';var list=sh.plans.filter(function(p){return tk(p.service)==A.svc});
@@ -1260,7 +1270,7 @@ function builder(mine){var c=A.shop.custom,gmin=c.gb[0],gmax=c.gb[1],dmin=c.days
  var cb=A.cb||(A.cb={g:Math.min(gmax,Math.max(gmin,50)),d:Math.min(dmax,Math.max(dmin,30)),u:1});
  var from=mine?Math.max(1,Math.min(c.users,mine.connections||1)):1;if(cb.u<from)cb.u=from;if(cb.u>c.users)cb.u=c.users;
  var sl=function(id,ic,lbl,min,max,step,v,out,a,b){return '<div class="k-sl"><div class="k-slh"><span>'+I(ic)+lbl+'</span><b id="'+out+'">'+v+'</b></div><div class="k-trk" dir="ltr"><input class="k-range" type="range" id="'+id+'" min="'+min+'" max="'+max+'" step="'+step+'" value="'+(id=='gr'?cb.g:id=='dr'?cb.d:cb.u)+'" aria-label="'+lbl+'"><div class="k-sle"><span>'+a+'</span><span>'+b+'</span></div></div></div>'};
- var card='<div class="k-builder"><div class="k-card" style="--ac:'+T.c+'"><div class="k-h">'+I('sliders')+'ساخت پلن دلخواه '+L(T.short)+'</div><p class="k-sub">حجم، مدت و تعداد کاربر را انتخاب کنید؛ قیمت همزمان به‌روز می‌شود.</p>'+
+ var card='<div class="k-builder"><div class="k-card" style="--ac:'+T.c+'"><div class="k-h">'+I('sliders')+'ساخت پلن دلخواه '+LN(T.short)+'</div><p class="k-sub">حجم، مدت و تعداد کاربر را انتخاب کنید؛ قیمت همزمان به‌روز می‌شود.</p>'+
   sl('gr','data','حجم',gmin,gmax,5,fd(cb.g)+' گیگ','cg',fd(gmin)+' گیگ',fd(gmax)+' گیگ')+
   sl('dr','cal','مدت',dmin,dmax,dst,dur3(cb.d),'cd',dur3(dmin),dur3(dmax))+
   (c.users>from?sl('ur','users','تعداد کاربر',from,c.users,1,fd(cb.u)+' کاربر','cu',fd(from)+' کاربر',fd(c.users)+' کاربر'):'')+'</div></div>';
@@ -1301,7 +1311,9 @@ function copyText(t,ok,fallback){var done=function(){buzz('success');toast('✓ 
  if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,old);else old()}
 // what an account is entitled to (3.78, the panel's three tiers): basic = the V2Ray link only; pro = the V2Ray link,
 // AmneziaVPN and the WireGuard / AmneziaWG files; vip = all of them, the Kanki app and its activation code
-function ent(u){var k=tk(u.tier||u.service),b=k=='basic';return {v2:b,k:k,link:true,code:k=='vip',wg:!b&&!!u.wg,awg:!b&&!!u.awg,amz:!b&&!!u.amz}}
+// 3.82: what the server says the account is delivered (`show`: an account from before keeps what it had)
+function ent(u){var k=tk(u.tier||u.service),b=k=='basic',s=u.show||{v2:true,wg:!b,code:k=='vip'};
+ return {v2:b,k:k,link:!!s.v2&&!!u.v2link,code:!!s.code&&!!u.code,wg:!!s.wg&&!!u.wg,awg:!!s.wg&&!!u.awg,amz:!!s.wg&&!!u.amz,strict:!!u.strict}}
 
 function accSwitch(){return A.list.length>1?'<div class="k-acc">'+A.list.map(function(x,i){return '<button class="'+(i==A.cur?'on':'')+'" data-acc="'+i+'">'+I(tierOf(x.tier).ic)+'<span>'+esc(x.name)+'</span></button>'}).join('')+'</div>':''}
 function draw(){var u=A.list[A.cur],h='';
@@ -1326,13 +1338,19 @@ function sendBtn(id,what,lbl){return '<button class="k-btn sm" data-send="'+id+'
 function row(ic,title,sub,btns,inline){return '<div class="k-row'+(inline?' inl':'')+'"><span class="k-ic">'+I(ic)+'</span><div class="t"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="bs">'+btns+'</div></div>'}
 function platSeg(attr){return seg('plat'+attr,[['a','اندروید','phone','#34d399'],['i','آیفون','phone','#93c5fd'],['w','ویندوز','desk','#38bdf8']],A.plat,'data-'+attr)}
 function qa(ic,lbl,attrs,cls){return '<button type="button" class="k-qa'+(cls?' '+cls:'')+'" '+attrs+'>'+I(ic)+'<span>'+lbl+'</span></button>'}
+function qaLink(ic,lbl,href,cls){return '<a class="k-qa'+(cls?' '+cls:'')+'" href="'+esc(href)+'" data-ext="1" target="_blank" rel="noopener">'+I(ic)+'<span>'+lbl+'</span></a>'}
 function svcCard(u,i){var e=ent(u),st=ST[u.status]||ST.Active,T=TIER[e.k],lim=u.limit_gb>0,left=lim?Math.max(0,u.limit_gb-u.used_gb):0;
  var vp=lim?left/u.limit_gb*100:100,dl=u.days_left;
  var sum=L(lim?gbf(left)+' GB':'∞')+' · '+(dl<0?'بی‌پایان':fd(dl)+' روز');
  var up=u.upgrade&&u.upgrade.plans&&u.upgrade.plans.length;
  // the activation code is copied from the button, never written on the page
+ // 3.82: only the tier's own: V2Ray link · the configs page and the AmneziaVPN backup · the code and the app
+ var app=u.apk||u.win;
  var acts=(e.link?qa('copy','کپی لینک','data-copy="'+esc(u.v2link)+'" data-ok="لینک اشتراک کپی شد"')+qa('send','ارسال به چت','data-send="'+u.id+'" data-what="cfg:v"'):'')+
-  (e.code&&u.code?qa('key','کپی کد','data-copy="'+esc(u.code)+'" data-ok="کپی شد"','key'):'')+
+  (e.strict&&e.amz?qa('download','بکاپ آمنزیا',canDownload()?'data-dl="'+u.id+'"':'data-send="'+u.id+'" data-what="amz:'+A.plat+'"','wg'):'')+
+  (e.strict&&(e.wg||e.awg||e.amz)&&u.page?qaLink('server','کانفیگ‌ها',u.page,'wg'):'')+
+  (e.code?qa('key','کپی کد','data-copy="'+esc(u.code)+'" data-ok="کپی شد"','key'):'')+
+  (e.strict&&e.code&&app?qaLink('download','دانلود اپ',app,'key'):'')+
   (sales()?qa('refresh','تمدید','data-renew="'+u.id+'"','pri'):'')+(sales()&&up?qa('up','ارتقا','data-upv="'+u.id+'"','up'):'');
  return '<article class="k-card k-svc k-mini" style="--ac:'+T.c+'">'+
   '<div class="k-ch" data-acc="'+i+'"><b class="k-cn"><bdi>'+esc(u.name)+'</bdi></b><span class="k-crn" title="'+T.short+'">'+crown(e.k,18)+'</span><i class="k-dot" style="--pc:'+st[1]+'" role="img" title="'+st[0]+'" aria-label="'+st[0]+'"></i><span class="k-sum">'+sum+'</span></div>'+
@@ -1399,10 +1417,10 @@ function canDownload(){var w=tg();return !!(w&&w.downloadFile&&w.isVersionAtLeas
 // panel) and what is paid; the panel sends the invoice and the payment methods to the chat
 function upgradeView(u){var g=u.upgrade,cur=tierOf(u.tier);
  var h='<div class="k-card k-tier" style="--ac:'+cur.c+'"><div class="k-desc"><span class="k-ic">'+I('up')+'</span><div><b>ارتقای اشتراک '+L(esc(u.name))+'</b>'+
-  '<p>سطح فعلی: '+L(cur.seg)+' · باقی‌مانده: '+L(fd(Math.max(0,g.days_left))+' روز')+'</p></div></div>'+
+  '<p>سطح فعلی: '+LN(cur.short)+' · باقی‌مانده: '+L(fd(Math.max(0,g.days_left))+' روز')+'</p></div></div>'+
   '<p class="k-sub" style="margin:8px 2px 0">اعتبار باقی‌مانده‌ی همین اشتراک از قیمت پلن جدید کم می‌شود (حداکثر '+L('50%')+' قیمت پلن). پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره و حجم کامل تازه</b> شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند.</p></div>';
  h+=g.plans.length?'<div class="k-plans">'+g.plans.map(function(q){var T=tierOf(q.tier);
-  return '<div class="k-plan k-upq" style="--ac:'+T.c+'"><div class="k-ph"><b>'+fd(Math.round(q.gb*10)/10)+' <small>گیگ</small></b><span class="k-badge">'+I(T.ic)+L(T.seg)+'</span></div>'+
+  return '<div class="k-plan k-upq" style="--ac:'+T.c+'"><div class="k-ph"><b>'+fd(Math.round(q.gb*10)/10)+' <small>گیگ</small></b><span class="k-badge">'+I(T.ic)+LN(T.short)+'</span></div>'+
    '<div class="k-stats two"><div><small>'+I('cal')+'مدت</small><b>'+dur3(q.days)+'</b></div><div><small>'+I('users')+'کاربر</small><b>'+fd(q.users)+' کاربر</b></div></div>'+
    '<div class="k-inv"><div><span>قیمت پلن</span><b>'+tmn(q.price)+' <small>تومان</small></b></div><div class="cr"><span>اعتبار اشتراک فعلی</span><b>'+L('-'+tmn(q.credit))+' <small>تومان</small></b></div><div class="tot"><span>مبلغ قابل پرداخت</span><b>'+tmn(q.payable)+' <small>تومان</small></b></div></div>'+
    '<div class="k-pb"><button class="k-btn pri" data-upq="'+q.plan_id+'">'+I('up')+'<span>ارتقا و پرداخت</span></button></div></div>'}).join('')+'</div>':

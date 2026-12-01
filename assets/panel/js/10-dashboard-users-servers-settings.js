@@ -217,7 +217,7 @@ function ufForm(u){var protos=u?u.protocols.split(','):[],un=u?u.nodes.split(','
  '</div>';
  h+='<div class="uf-q"><span class="uf-ql">'+t('Quick add volume')+'</span><div class="q4" id="qg">'+[20,50,100].map(function(n){return '<button type="button" data-qg="'+n+'"><bdi dir="ltr">+'+n+' GB</bdi></button>'}).join('')+'<button type="button" data-qg="0">'+t('Unlimited')+'</button></div></div>';
  h+='<div class="uf-q"><span class="uf-ql">'+t('Quick add days')+'</span><div class="q4" id="qd">'+[30,60,90,365].map(function(n){return '<button type="button" data-qd="'+n+'"><bdi dir="ltr">+'+n+'</bdi> '+t('days')+'</button>'}).join('')+'</div></div>';
- h+=ufServices(protos,un,u?u.tier:'');
+ h+=ufServices(protos,un,u?u.tier:'',u?u.strict!==false:true);
  h+='<div class="uf-sec"><label class="f" for="f_note">'+t('Note')+'</label><textarea id="f_note" rows="2" placeholder="'+esc(t('Note'))+'">'+esc(u?u.notes:'')+'</textarea></div>';
  return h+'</div>'}
 function wireForm(u){$('#f_date').oninput=prevExp;$('#f_time').oninput=prevExp;

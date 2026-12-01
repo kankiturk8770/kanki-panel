@@ -246,11 +246,16 @@ fn service_tx(c: &rusqlite::Connection, id: i64, service: &str, add: &str, upgra
     let have = u.tier();
     let bought = crate::access::Tier::of_service(service);
     let next = if upgrade { have.with(bought) } else { bought };
-    if next == have && (upgrade || u.service() == service) {
+    // 3.82: a strict account of the same tier keeps its list (an admin may have narrowed it); an account from before
+    // 3.82 is delivered as a strict tier from this renewal on (PRO: AmneziaWG + WireGuard, no V2Ray)
+    if u.strict && next == have && (upgrade || u.service() == service) {
         return Ok(());
     }
-    let ps = if upgrade { next.clamp(&union_list(&u.protocols, add)) } else { next.clamp(add) };
-    c.execute("UPDATE users SET protocols=?1, tier=?2 WHERE id=?3", rusqlite::params![ps, next.as_str(), id]).map(|_| ()).map_err(sqlerr)
+    let mut ps = if next == bought { next.strict_clamp(add) } else { next.strict_clamp(&union_list(&u.protocols, add)) };
+    if ps.is_empty() {
+        ps = next.strict_protocols().join(",");
+    }
+    c.execute("UPDATE users SET protocols=?1, tier=?2, strict=1 WHERE id=?3", rusqlite::params![ps, next.as_str(), id]).map(|_| ()).map_err(sqlerr)
 }
 
 /// The gifts kept in `tg`'s bank go to account `uid` (taken once; kept when the account cannot take them)
@@ -480,7 +485,7 @@ fn is_text_key(k: &str) -> bool {
 /// Which admin page a setting belongs to (where to go back after editing it).
 fn back_view(k: &str) -> &'static str {
     match k {
-        "trial_mb" | "trial_hours" => "a:trial",
+        "trial_mb" | "trial_hours" | "app_trial_mb" | "app_trial_hours" => "a:trial",
         "card_number" | "card_holder" | "zp_merchant" | "zp_callback" | "np_key" | "np_coins" | "wallet_text" | "ton_address" | "star_usd" => "a:pay",
         "ref_gb" | "ref_days" | "ref_pct" | "ref_new_pct" | "trial_offer_pct" | "trial_offer_hours" | "back_pct" | "back_hours" | "renew_bonus_pct" => "a:ref",
         "app_link" | "win_link" | "support" | "channel" => "a:links",
@@ -507,6 +512,8 @@ fn key_title(k: &str) -> String {
         "channel" => "کانال اجباری (مثل @mychannel)".into(),
         "trial_mb" => "حجم تست (MB)".into(),
         "trial_hours" => "مدت تست (ساعت)".into(),
+        "app_trial_mb" => "حجم تست VIP اپلیکیشن (MB)".into(),
+        "app_trial_hours" => "مدت تست VIP اپلیکیشن (ساعت)".into(),
         "trial_offer_hours" => "اعتبار تخفیف بعد از تست (ساعت)".into(),
         "back_pct" => "درصد تخفیف بازگشت مشتری (BACK)".into(),
         "back_hours" => "اعتبار تخفیف بازگشت (ساعت)".into(),
@@ -876,6 +883,12 @@ fn brand_now(db: &crate::db::Db) -> String {
 /// 3.55: the new welcome and main-menu buttons (the owner's layout) replace what was set before, once; after that
 /// the admin's own changes stay
 fn ux_once(db: &crate::db::Db) -> bool {
+    // 3.82: the strict tiers' buy head replaces a saved one; the V2Ray trial of 3 hours (the old default) is a day
+    if db.get("bot_ux_v11") != "1" {
+        db.set("bot_ux_v11", "1");
+        db.set("txt_cats", "");
+        if db.get("trial_hours").trim() == "3" { db.set("trial_hours", "24"); }
+    }
     // 3.81: the short TON button replaces a saved long one (its first letter was cut on 360 px phones), once
     if db.get("bot_ux_v10") != "1" {
         db.set("bot_ux_v10", "1");
@@ -919,7 +932,7 @@ fn ux_once(db: &crate::db::Db) -> bool {
         db.set(&format!("btn_{}", k), "");
     }
     // the owner's sales numbers (3.56): a short trial, the offers after it, the invite gift
-    for (k, v) in [("trial_mb", "300"), ("trial_hours", "3"), ("trial_offer_pct", "15"), ("trial_offer_hours", "12"),
+    for (k, v) in [("trial_mb", "300"), ("trial_hours", "24"), ("trial_offer_pct", "15"), ("trial_offer_hours", "12"),
         ("back_pct", "20"), ("back_hours", "48"), ("renew_bonus_pct", "10"), ("ref_gb", "5"), ("ref_days", "7")] {
         db.set(k, v);
     }
@@ -942,17 +955,18 @@ const V2RAYNG_UNIVERSAL: &str = "https://github.com/2dust/v2rayNG/releases/downl
 /// AmneziaVPN for Android, on Google Play
 const AMNEZIA_PLAY: &str = "https://play.google.com/store/apps/details?id=org.amnezia.vpn";
 
-/// The tier's short name for one line, its Latin name isolated («⚡ PRO»)
+/// The tier's short name for one line (3.82: «💠 V2Ray», «💠 آمنزیا و وایرگارد», «👑 Kanki VPN»), a Latin name isolated
 fn tier_name(t: crate::access::Tier) -> String {
-    ltr(t.badge())
+    let (icon, name) = t.badge().split_once(' ').unwrap_or(("", t.badge()));
+    if name.is_ascii() { format!("{} {}", icon, ltr(name)) } else { t.badge().to_string() }
 }
 
 /// 3.81: the tier on a plan's invoice, one right-to-left line with its Latin name isolated
 fn tier_label(t: crate::access::Tier) -> &'static str {
     match t {
         crate::access::Tier::Basic => "▫️ سرویس: \u{2066}V2Ray\u{2069} · اقتصادی",
-        crate::access::Tier::Pro => "🔸 سرویس: \u{2066}PRO\u{2069} · حرفه‌ای",
-        crate::access::Tier::Vip => "👑 سرویس: \u{2066}VIP\u{2069} · اختصاصی",
+        crate::access::Tier::Pro => "▫️ سرویس: آمنزیا و وایرگارد · حرفه‌ای",
+        crate::access::Tier::Vip => "▫️ سرویس: اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی",
     }
 }
 
@@ -1032,17 +1046,29 @@ pub(crate) fn revenue(db: &crate::db::Db) -> Revenue {
 /// reverses it; the platforms sit on short lines of their own. The codes `v` / `g` / `p` of the buttons before 3.78
 /// still open the same tier.
 const SERVICES: &[(&str, &str, &str, &str)] = &[
-    ("basic", "v", "\u{200F}▫️ اشتراک \u{2066}V2Ray\u{2069} · اقتصادی",
-     "\u{200F}▫️ <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی</b>\n\u{200F}سریع و به‌صرفه برای استفاده روزمره و شبکه‌های اجتماعی\n\n\u{200F}📱 اندروید: \u{2066}v2rayNG · V2Box\u{2069}\n\u{200F}🍏 آیفون: \u{2066}V2Box\u{2069}\n\u{200F}💻 ویندوز: \u{2066}v2rayN\u{2069}"),
-    ("pro", "g", "\u{200F}🔸 اشتراک \u{2066}PRO\u{2069} · حرفه‌ای",
-     "\u{200F}🔸 <b>اشتراک \u{2066}PRO\u{2069} · حرفه‌ای</b>\n\u{200F}پایداری بالا و ضدقطعی با بکاپ یک‌کلیکه \u{2066}AmneziaVPN\u{2069} + لینک \u{2066}V2Ray\u{2069}\n\n\u{200F}📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک\n\u{200F}کلاینت‌ها: \u{2066}AmneziaVPN · V2Box · v2rayN\u{2069}"),
-    ("vip", "p", "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل",
-     "\u{200F}👑 <b>اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل</b>\n\u{200F}سرورهای خلوت و اختصاصی + اپلیکیشن \u{2066}Kanki VPN\u{2069} + دسترسی به تمام سرویس‌ها\n\n\u{200F}📱 اندروید: اپلیکیشن \u{2066}Kanki VPN\u{2069} (ورود با کد)\n\u{200F}🍏 آیفون و 💻 ویندوز:\n\u{2066}AmneziaVPN · V2Box · v2rayN\u{2069}"),
+    ("basic", "v", "\u{200F}💠 اشتراک 🔸 \u{2066}V2Ray\u{2069} 🔸 اقتصادی",
+     "\u{200F}💠 <b>اشتراک 🔸 \u{2066}V2Ray\u{2069} 🔸 اقتصادی</b>\n\n\u{200F}🌐 لینک ساب اختصاصی و پرسرعت\n\u{200F}مناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}⚙️ پروتکل: \u{2066}Xray\u{2069}\n\n\u{200F}📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n\n\u{200F}📲 کلاینت‌ها: \u{2066}V2Box · v2rayNG · v2rayN\u{2069}"),
+    ("pro", "g", "\u{200F}💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای",
+     "\u{200F}💠 <b>اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای</b>\n\n\u{200F}🛡️ اتصال پایدار و ضدقطعی با یک فایل آماده\n\u{200F}مناسب وب‌گردی، گیم و عبور از اختلالات شدید اینترنت\n\n\u{200F}📱 دستگاه‌ها: اندروید · آیفون · ویندوز\n\n\u{200F}📲 کلاینت‌ها: \u{2066}AmneziaVPN · WireGuard\u{2069}"),
+    ("vip", "p", "\u{200F}👑 اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی",
+     "\u{200F}👑 <b>اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی</b>\n\n\u{200F}⚡ اتصال با یک کلیک، بدون دردسر کپی کانفیگ\n\u{200F}پینگ پایین و ثابت برای گیم، دی‌ان‌اس گیمینگ و سرورهای خلوت اختصاصی\n\n\u{200F}✨ امکانات:\n\u{200F}▫️ حالت گیمینگ (پینگ پایین و بدون نوسان)\n\u{200F}▫️ ضد فیلترینگ هوشمند\n\u{200F}▫️ دی‌ان‌اس گیمینگ اختصاصی\n\u{200F}▫️ سرورهای خلوت و پرسرعت\n\n\u{200F}💻 قابل نصب روی: اندروید و ویندوز\n\u{200F}🔑 تحویل فوری کد فعال‌سازی بعد از خرید"),
 ];
+
+/// 3.82: a tier's head with its locations: the exit countries of the servers tagged for it in the panel
+/// (`allowed_tiers`), flag and Persian name, «   ·   » between them; no block when the tier has no server yet
+fn tier_head(app: &crate::App, svc: &str) -> String {
+    let head = SERVICES.iter().find(|s| s.0 == svc).map(|s| s.3).unwrap_or("");
+    let locs = crate::api::tier_locations(app, crate::access::Tier::of_service(svc));
+    if locs.is_empty() {
+        return head.to_string();
+    }
+    let line = locs.iter().map(|(_, f, n)| format!("{} {}", f, n)).collect::<Vec<_>>().join("   ·   ");
+    format!("{}\n\n{}📍 لوکیشن‌ها:\n{}{}", head, RLM, RLM, line)
+}
 
 /// 3.80: the head of «🛒 خرید اشتراک» (the owner's copy, V2Ray first; no coloured balls, no core names; the Latin
 /// names isolated, every line opened right to left)
-const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\n\n\u{200F}▫️ <b>اشتراک \u{2066}V2Ray\u{2069} (اقتصادی)</b>\n\u{200F}سریع و به‌صرفه برای وب‌گردی، تلگرام، اینستاگرام و یوتیوب\n\n\u{200F}🔸 <b>اشتراک \u{2066}PRO\u{2069} (حرفه‌ای)</b>\n\u{200F}پایداری بالا و ضدقطعی با بکاپ یک‌کلیکه \u{2066}AmneziaVPN\u{2069} و لینک \u{2066}V2Ray\u{2069}\n\n\u{200F}👑 <b>اشتراک \u{2066}VIP\u{2069} (کامل و اختصاصی)</b>\n\u{200F}بهترین کیفیت و سرورهای اختصاصی + اپلیکیشن کانکی (اتصال با یک کد) + تمام سرویس‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
+const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\n\n\u{200F}💠 <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی</b>\n\u{200F}لینک ساب پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}💠 <b>اشتراک آمنزیا و وایرگارد · حرفه‌ای</b>\n\u{200F}اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب گیم\n\n\u{200F}👑 <b>اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی</b>\n\u{200F}اتصال با یک کلیک، پینگ پایین و سرورهای خلوت اختصاصی\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
 
 /// The button of a mid-cycle upgrade under an account (3.78)
 const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر";
@@ -1933,22 +1959,76 @@ impl Bot {
         let mut parts: Vec<String> = vec![];
         let code = format!("📱 <b>کد فعال‌سازی اپلیکیشن {}</b>\n{}", self.brand(), ltr(&format!("<code>{}</code>", esc(&u.sub_code()))));
         let link = || format!("🔗 <b>لینک اشتراک V2Ray</b>\n{}", ltr(&format!("<code>{}</code>", esc(&crate::api::v2_sub_link(&self.app, u)))));
-        // 3.78: every tier has the V2Ray link; only VIP has the Kanki app and its activation code
-        if u.tier() == crate::access::Tier::Vip {
+        // 3.82: each tier only its own (V2Ray link · AmneziaVPN backup and WireGuard files · the app's code); an
+        // account from before keeps what 3.81 sent it (the code for VIP and the V2Ray link)
+        if u.shows_code() {
             parts.push(code);
         }
-        parts.push(link());
+        if u.shows_v2() {
+            parts.push(link());
+            if u.strict {
+                parts.push(format!("{}📲 کلاینت‌ها: {}", RLM, ltr("V2Box · v2rayNG · v2rayN")));
+            }
+        }
+        if u.strict && u.shows_wg() {
+            let page = crate::api::sub_origin(&self.app);
+            let at = if page.starts_with("http") { ltr(&format!("<code>{}/sub/h/{}</code>", esc(&page), crate::sublink::hash_of(&self.app, u))) } else { String::new() };
+            parts.push(format!("🛡️ <b>بکاپ یک‌فایلی {} و کانفیگ هر کشور</b>\n{}\n{}📲 کلاینت‌ها: {}", ltr("AmneziaVPN"), at, RLM, ltr("AmneziaVPN · WireGuard")));
+        }
+        if u.strict && u.shows_code() {
+            parts.push(format!("{}💻 قابل نصب روی: اندروید و ویندوز", RLM));
+        }
         format!("<blockquote expandable>{}</blockquote>", parts.join("\n\n"))
+    }
+
+    /// 3.82: the line under the box, as for what the account was sent
+    fn keys_hint(&self, u: &User) -> &'static str {
+        if !u.strict {
+            "📋 کد و لینک را با دکمه‌های زیر با یک لمس کپی کنید."
+        } else if u.shows_code() {
+            "📋 کد را با دکمه‌ی زیر کپی کنید و داخل اپلیکیشن وارد کنید."
+        } else if u.shows_wg() {
+            "📦 فایل بکاپ یا کانفیگ هر کشور را از دکمه‌های زیر بگیرید."
+        } else {
+            "📋 لینک را با دکمه‌ی زیر با یک لمس کپی کنید."
+        }
+    }
+
+    /// 3.82: the Kanki app's downloads for Android and Windows (the files sent by the bot, else the admin's links)
+    fn app_dl_rows(&self) -> Kb {
+        let mut rows: Kb = vec![];
+        let phones = crate::apps::phones(&self.app);
+        if let Some(f) = phones.iter().find(|f| f.abi == "arm64-v8a").or_else(|| phones.first()) {
+            rows.push(vec![b(&format!("🤖 دانلود برای اندروید · {}", mb(f.size)), &format!("apk:{}", f.abi))]);
+        } else if self.db().get("app_link").trim().starts_with("https://") {
+            rows.push(vec![b("🤖 دانلود برای اندروید", &format!("url:{}", self.db().get("app_link").trim()))]);
+        }
+        if let Some(f) = crate::apps::get_file(&self.app, "windows") {
+            rows.push(vec![b(&format!("💻 دانلود برای ویندوز · {}", mb(f.size)), "apk:windows")]);
+        } else if self.db().get("win_link").trim().starts_with("https://") {
+            rows.push(vec![b("💻 دانلود برای ویندوز", &format!("url:{}", self.db().get("win_link").trim()))]);
+        }
+        rows
     }
 
     /// The one-tap copy buttons under a delivery or the service details (Bot API `copy_text`), as for the tier
     fn copy_rows(&self, u: &User) -> Kb {
         let mut row: Vec<(String, String)> = vec![];
-        if u.tier() == crate::access::Tier::Vip {
+        if u.shows_code() {
             row.push(b("📋 کپی کد فعال‌سازی اپ", &format!("copy:{}", u.sub_code())));
         }
-        row.push(b("📋 کپی لینک V2Ray", &format!("copy:{}", crate::api::v2_sub_link(&self.app, u))));
-        row.into_iter().map(|x| vec![x]).collect()
+        if u.shows_v2() {
+            row.push(b("📋 کپی لینک V2Ray", &format!("copy:{}", crate::api::v2_sub_link(&self.app, u))));
+        }
+        let mut rows: Kb = row.into_iter().map(|x| vec![x]).collect();
+        // 3.82: a strict PRO account gets the AmneziaVPN backup; a strict VIP the app's downloads (no link at all)
+        if u.strict && u.shows_wg() {
+            rows.push(vec![b(&self.bt("amz"), &format!("amz:{}", u.id))]);
+        }
+        if u.strict && u.shows_code() {
+            rows.append(&mut self.app_dl_rows());
+        }
+        rows
     }
 
     /// The button to the account's own page (hashed link, the code is not in it), when the panel has an address
@@ -1974,8 +2054,8 @@ impl Bot {
     /// one-tap copy buttons, then the device chooser, the account page, the mini app, a tutorial and support.
     fn delivery(&self, head: &str, u: &User, plan: &str) -> (String, Value) {
         let exp = if u.expires_at > 0 { fa_num(&crate::channel::fa_datetime(u.expires_at).0) } else { "نامحدود".into() };
-        let t = format!("{}\n\n📦 پلن: <b>{}</b>\n🏷 سرویس: <b>{}</b>\n📅 انقضا: <b>{}</b>\n\n{}\n\n📋 کد و لینک را با دکمه‌های زیر با یک لمس کپی کنید.\n👇 برای دریافت برنامه و راهنما، دستگاه خود را انتخاب کنید.",
-            head, esc(&fa_digits(plan)), tier_name(u.tier()), exp, self.keys_text(u));
+        let t = format!("{}\n\n📦 پلن: <b>{}</b>\n🏷 سرویس: <b>{}</b>\n📅 انقضا: <b>{}</b>\n\n{}\n\n{}\n👇 برای دریافت برنامه و راهنما، دستگاه خود را انتخاب کنید.",
+            head, esc(&fa_digits(plan)), tier_name(u.tier()), exp, self.keys_text(u), self.keys_hint(u));
         let mut rows: Kb = self.copy_rows(u);
         rows.push(self.how_devices_kb(u.id));
         let mut mid: Vec<(String, String)> = vec![];
@@ -2001,8 +2081,8 @@ impl Bot {
 
     /// The trial's message: what it is, what to copy (as for its tier), the device guide and the account page
     fn trial_delivery(&self, u: &User, mb: i64, hours: i64) -> (String, Value) {
-        let t = format!("🎁 <b>تست رایگان شما فعال شد</b>\n\n📦 حجم: <b>{} مگابایت</b>\n⏳ اعتبار: <b>{} ساعت</b>\n👤 نام اشتراک: <b>{}</b>\n\n{}\n\n📋 کد و لینک را با دکمه‌های زیر با یک لمس کپی کنید.\n👇 دستگاه خود را انتخاب کنید تا برنامه و راهنما ارسال شود.",
-            fa_digits(&mb.to_string()), fa_digits(&hours.to_string()), esc(&u.username), self.keys_text(u));
+        let t = format!("🎁 <b>تست رایگان شما فعال شد</b>\n\n📦 حجم: <b>{} مگابایت</b>\n⏳ اعتبار: <b>{} ساعت</b>\n👤 نام اشتراک: <b>{}</b>\n\n{}\n\n{}\n👇 دستگاه خود را انتخاب کنید تا برنامه و راهنما ارسال شود.",
+            fa_digits(&mb.to_string()), fa_digits(&hours.to_string()), esc(&u.username), self.keys_text(u), self.keys_hint(u));
         let mut rows: Kb = self.copy_rows(u);
         rows.push(self.how_devices_kb(u.id));
         if let Some(a) = self.account_btn(u) {
@@ -2029,20 +2109,20 @@ impl Bot {
         let have = self.protos_of(u);
         let wg = have.contains(&"wireguard") || have.contains(&"amneziawg");
         let v2 = u.tier() == crate::access::Tier::Basic;
-        let links = v2 || crate::api::links_text(&self.app, u).is_some();
-        let kanki = u.tier() == crate::access::Tier::Vip && match os {
+        let links = u.shows_v2() && (v2 || crate::api::links_text(&self.app, u).is_some());
+        let kanki = u.shows_code() && match os {
             "a" => !crate::apps::phones(&self.app).is_empty() || self.db().get("app_link").trim().starts_with("https://"),
             "w" => crate::apps::get_file(&self.app, "windows").is_some() || self.db().get("win_link").trim().starts_with("https://"),
             _ => false,
         };
         // AmneziaVPN holds WireGuard, AmneziaWG and the Xray links (not Hysteria2): one backup file
-        let amz = !v2 && (wg || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some()));
+        let amz = u.shows_wg() && (wg || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some()));
         // in the order most customers use: a V2Ray app first, then AmneziaVPN, the Kanki app, WireGuard
         let mut v: Vec<&'static str> = vec![];
         if links { v.push("v"); }
         if amz { v.push("z"); }
         if kanki { v.push("k"); }
-        if have.contains(&"wireguard") && !v2 { v.push("g"); }
+        if have.contains(&"wireguard") && u.shows_wg() { v.push("g"); }
         // the apps of the account's tier first, in the tier's order (3.66); the rest keep theirs
         let fit = tier_apps(u.tier());
         v.sort_by_key(|a| fit.iter().position(|f| f == a).unwrap_or(fit.len()));
@@ -2188,7 +2268,7 @@ impl Bot {
         }
         // every WireGuard / AmneziaWG config and Xray link in one AmneziaVPN restore file
         // 3.78: the AmneziaVPN backup is PRO and VIP
-        if u.tier() != crate::access::Tier::Basic && (have.contains(&"wireguard") || have.contains(&"amneziawg") || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some())) {
+        if u.shows_wg() && (have.contains(&"wireguard") || have.contains(&"amneziawg") || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some())) {
             rows.push(vec![b(&self.bt("amz"), &format!("amz:{}", u.id))]);
         }
         if let Some(a) = self.account_btn(u) {
@@ -2200,18 +2280,18 @@ impl Bot {
         if crate::upgrade::refusal(u).is_none() && self.db().on("sales_on") {
             rows.push(vec![b(UPGRADE_BTN, &format!("upg:{}", u.id))]);
         }
-        if crate::api::links_text(&self.app, u).is_some() || u.tier() == crate::access::Tier::Basic {
+        if u.shows_v2() && (crate::api::links_text(&self.app, u).is_some() || u.tier() == crate::access::Tier::Basic) {
             rows.push(vec![b("🚀 لینک اشتراک V2Ray (v2rayNG · V2Box)", &format!("cfg:{}:v", u.id))]);
         }
         // the WireGuard / AmneziaWG files of each server, side by side
-        let files: Vec<(String, String)> = [("wireguard", "w"), ("amneziawg", "a")].iter().filter(|(p, _)| have.contains(p))
+        let files: Vec<(String, String)> = [("wireguard", "w"), ("amneziawg", "a")].iter().filter(|(p, _)| u.shows_wg() && have.contains(p))
             .map(|(_, c)| b(&self.bt(&format!("cfg_{}", c)), &format!("cfg:{}:{}", u.id, c))).collect();
         if !files.is_empty() {
             rows.push(files);
         }
         // the app's install files (sent as a new message, so this account message stays); a v2ray account
         // connects with a v2ray app, not the Kanki app. No rename here: the admin renames when it is needed.
-        if !crate::apps::phones(&self.app).is_empty() && u.tier() == crate::access::Tier::Vip {
+        if !crate::apps::phones(&self.app).is_empty() && u.shows_code() {
             rows.push(vec![b("📱 دانلود اپ کانکی", "app2")]);
         }
         rows.append(&mut extra);
@@ -3005,7 +3085,9 @@ impl Bot {
                 self.waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&uid);
                 return self.after_name(uid, chat, if d.ends_with("trial") { "trial" } else { "buy" }).await;
             }
-            "trial" => {
+            "trial" => return self.trial_menu(chat, mid).await,
+            "trial:k" => return self.trial_app(chat, mid).await,
+            "trial:v" => {
                 if self.db().on("trial_on") && !self.trial_taken(uid) && self.needs_name(uid) {
                     let (t, kb) = self.name_ask(uid, "trial");
                     return self.edit(chat, mid, &t, Some(kb)).await;
@@ -3022,7 +3104,7 @@ impl Bot {
                 // «🟢 sara · 👑»: the state, the name and the category's icon
                 let mut rows: Kb = grid(accs.iter().map(|u| b(&format!("{} {} · {}", if u.active() { "🟢" } else { "🔴" }, u.username, tier_icon(u.tier())), &format!("{}:{}", pre, u.id))).collect(), 2);
                 rows.push(back("home"));
-                return self.edit(chat, mid, if d == "my" { "📦 <b>سرویس‌های من</b>\n\n🛡️ V2Ray · ⚡ WireGuard / Amnezia · 👑 VIP\n\n👇 سرویس مورد نظر را انتخاب کنید:" } else { "🔁 <b>تمدید اشتراک</b>\n\n👇 سرویسی را که می‌خواهید تمدید کنید انتخاب کنید:" }, Some(ik(rows))).await;
+                return self.edit(chat, mid, if d == "my" { "📦 <b>سرویس‌های من</b>\n\n💠 V2Ray · 💠 آمنزیا و وایرگارد · 👑 Kanki VPN\n\n👇 سرویس مورد نظر را انتخاب کنید:" } else { "🔁 <b>تمدید اشتراک</b>\n\n👇 سرویسی را که می‌خواهید تمدید کنید انتخاب کنید:" }, Some(ik(rows))).await;
             }
             "ref" => {
                 let (t, kb) = self.ref_page(uid).await;
@@ -3331,7 +3413,7 @@ impl Bot {
         // in the text
         let offer = if pattern == "pl" { self.offer(chat).0 } else { 0 };
         let offer_line = if offer > 0 { format!("🎁 تخفیف {} خرید اول شما هنگام پرداخت اعمال می‌شود.\n", pct_fa(offer)) } else { String::new() };
-        let head = SERVICES.iter().find(|s| s.0 == svc).map(|s| s.3).unwrap_or("").replace("{brand}", &self.brand());
+        let head = tier_head(&self.app, svc);
         let title = format!("{}\n\n{}👇 پلن مورد نظر را انتخاب کنید:", head, offer_line);
         let mut rows: Kb = vec![];
         for p in list.iter() {
@@ -3932,7 +4014,7 @@ impl Bot {
         let mut head = if o.3 == "upgrade" {
             if crate::upgrade::fresh(&p.category) {
                 format!("⬆️ <b>اشتراک شما به {} ارتقا یافت</b>\n\u{200F}همان لینک و کد اشتراک؛ دوره‌ی تازه‌ی کامل: {} و {}.",
-                    ltr(u.tier().badge()), ltr(&format!("{} روز", p.days)), ltr(&format!("{} GB", fa_amount(p.gb, 2))))
+                    tier_name(u.tier()), ltr(&format!("{} روز", p.days)), ltr(&format!("{} GB", fa_amount(p.gb, 2))))
             } else {
                 format!("⬆️ <b>اشتراک شما به {} ارتقا یافت</b>\nهمان کد اشتراک، همان حجم و همان تاریخ پایان؛ پروتکل‌های جدید باز شد.", ltr(u.tier().badge()))
             }
@@ -4167,6 +4249,45 @@ impl Bot {
         self.trial_ok(uid, chat, mid).await;
     }
 
+    /// 3.82: the sizes of the two trials as a phone reads them: (VIP app «2 گیگ · 2 روزه», V2Ray «300 مگ · 1 روزه»)
+    fn trial_sizes(&self) -> (String, String) {
+        let size = |mb: i64| if mb >= 1024 && mb % 1024 == 0 { format!("{} گیگ", mb / 1024) } else { format!("{} مگ", mb) };
+        let span = |h: i64| if h % 24 == 0 { format!("{} روزه", h / 24) } else { format!("{} ساعته", h) };
+        let (amb, ah) = crate::appapi::trial_size(&self.app);
+        let (vmb, vh) = (self.num_set("trial_mb", 10, 10240), self.num_set("trial_hours", 1, 720));
+        (format!("{} · {}", size(amb), span(ah)), format!("{} · {}", size(vmb), span(vh)))
+    }
+
+    /// 3.82: «تست رایگان» offers two trials: the Kanki app's VIP trial (taken inside the app, one tap) and the V2Ray one
+    async fn trial_menu(&self, chat: i64, mid: i64) {
+        let back = vec![b(&self.bt("back"), "home")];
+        if !self.db().on("trial_on") {
+            return self.edit(chat, mid, "تست رایگان فعلاً غیرفعال است.", Some(ik(vec![back]))).await;
+        }
+        let (app, v2) = self.trial_sizes();
+        let t = format!("🎁 <b>تست رایگان</b>\n\n{}👑 <b>تست {} رایگان اپلیکیشن {}</b>\n{}{}، با نصب اپ و یک لمس داخل خود اپ\n\n{}💠 <b>تست معمولی {}</b>\n{}{}، لینک ساب همین‌جا تحویل داده می‌شود\n\n👇 یکی را انتخاب کنید:",
+            RLM, ltr("VIP"), ltr("Kanki VPN"), RLM, app, RLM, ltr("V2Ray"), RLM, v2);
+        let rows: Kb = vec![
+            vec![b(&format!("{}👑 تست {} رایگان ({}) — با نصب اپ {}", RLM, ltr("VIP"), app, ltr("Kanki VPN")), "trial:k")],
+            vec![b(&format!("{}💠 تست معمولی {} ({})", RLM, ltr("V2Ray"), v2), "trial:v")],
+            back,
+        ];
+        self.edit(chat, mid, &t, Some(ik(rows))).await
+    }
+
+    /// 3.82: the VIP trial lives in the app: how to take it, and the app's downloads
+    async fn trial_app(&self, chat: i64, mid: i64) {
+        let (app, _) = self.trial_sizes();
+        let t = format!("👑 <b>تست {} رایگان اپلیکیشن {}</b>\n\n{}🎁 {}، بدون خرید\n\n{}1️⃣ اپلیکیشن را با دکمه‌های زیر نصب کنید.\n{}2️⃣ اپ را باز کنید و «تست رایگان» را بزنید؛ با یک لمس فعال می‌شود.\n{}3️⃣ دکمه‌ی اتصال را بزنید ✅\n\n{}📌 هر دستگاه یک بار.",
+            ltr("VIP"), ltr("Kanki VPN"), RLM, app, RLM, RLM, RLM, RLM);
+        let mut rows = self.app_dl_rows();
+        if rows.is_empty() {
+            rows.push(vec![b("💬 دریافت اپ از پشتیبانی", &self.support_link().map(|l| format!("url:{}", l)).unwrap_or_else(|| "support".into()))]);
+        }
+        rows.push(vec![b(&self.bt("back"), "trial")]);
+        self.edit(chat, mid, &t, Some(ik(rows))).await
+    }
+
     /// The free trial; true when the customer got the new account in the chat
     async fn trial_ok(&self, uid: i64, chat: i64, mid: i64) -> bool {
         let back = Some(ik(vec![vec![b(&self.bt("back"), "home")]]));
@@ -4184,7 +4305,8 @@ impl Bot {
         let mb = self.num_set("trial_mb", 10, 10240);
         let hours = self.num_set("trial_hours", 1, 720);
         let name = match self.cfg_name_for(uid) { Some(n) => format!("pick:{}", n), None => "auto-test".to_string() };
-        let protos = self.db().service_protocols("vip");
+        // 3.82: the bot's trial is the V2Ray one (the VIP trial is taken inside the Kanki app)
+        let protos = self.db().service_protocols("basic");
         // the claim and the account in ONE transaction: a double tap (or the bot and the mini app at once) gets
         // one trial, and a failed account leaves the trial unclaimed
         let made = self.db().immediate(|c| {
@@ -4376,7 +4498,7 @@ impl Bot {
                 kb.push(vec![b("➕ افزودن پلن", "pa"), b("📂 دسته‌بندی‌ها", "a:cats")]);
                 kb.push(vec![b("⚡ ساخت دوباره‌ی پلن‌ها از جدول قیمت", "pkp")]);
                 kb.push(vec![b("⬅️ پنل مدیریت", "adm")]);
-                { self.edit(chat, mid, "📦 <b>پلن‌ها</b>\n🟢 فعال · ⚪️ غیرفعال · 🛡️ \u{2066}BASIC\u{2069} · ⚡ \u{2066}PRO\u{2069} · 👑 \u{2066}VIP\u{2069}\nروی هر پلن بزنید تا همه‌چیزش (نام، نوع سرویس، مدت، حجم، قیمت، تعداد کاربر، کشورها، دسته) را عوض کنید، روشن/خاموش یا حذفش کنید.", Some(ik(kb))).await; true }
+                { self.edit(chat, mid, "📦 <b>پلن‌ها</b>\n🟢 فعال · ⚪️ غیرفعال · 💠 \u{2066}V2Ray\u{2069} · 💠 آمنزیا و وایرگارد · 👑 \u{2066}Kanki VPN\u{2069}\nروی هر پلن بزنید تا همه‌چیزش (نام، نوع سرویس، مدت، حجم، قیمت، تعداد کاربر، کشورها، دسته) را عوض کنید، روشن/خاموش یا حذفش کنید.", Some(ik(kb))).await; true }
             }
             "pa" => { set_wait(Wait::Plan); { self.edit(chat, mid, "بفرستید:\n<code>نام | روز | گیگ | تومان | دلار | اتصال | دسته</code>\n(دسته اختیاری است)\nمثلاً:\n<code>یک‌ماهه | 30 | 50 | 150000 | 2.5 | 1 | اقتصادی</code>", back).await; true } }
             "a:cats" => {
@@ -4488,9 +4610,10 @@ impl Bot {
                 self.edit(chat, mid, "🎬 ویدیوی آموزش را بفرستید (یا گیف، فایل، عکس یا یک متن).\nاگر زیر ویدیو متنی بنویسید، خط اولش عنوان آموزش و کلش متن زیر ویدیو می‌شود.", Some(ik(vec![vec![b("⬅️ آموزش‌ها", "a:guides")]]))).await;
                 true
             }
-            "a:trial" => { self.edit(chat, mid, &format!("🎁 <b>تست رایگان</b>\nحجم: {} MB | مدت: {} ساعت", db.get("trial_mb"), db.get("trial_hours")),
+            "a:trial" => { self.edit(chat, mid, &format!("🎁 <b>تست رایگان</b>\n💠 تست {}: {} MB | {} ساعت\n👑 تست VIP اپلیکیشن: {} MB | {} ساعت", ltr("V2Ray"), db.get("trial_mb"), db.get("trial_hours"), db.get("app_trial_mb"), db.get("app_trial_hours")),
                 Some(ik(vec![vec![b(&format!("{} روشن/خاموش", self.onoff("trial_on")), "tg:trial_on")],
-                    vec![b("✏️ حجم", "set:trial_mb"), b("✏️ مدت", "set:trial_hours")], vec![b("⬅️ پنل مدیریت", "adm")]]))).await; true }
+                    vec![b("✏️ حجم V2Ray", "set:trial_mb"), b("✏️ مدت V2Ray", "set:trial_hours")],
+                    vec![b("✏️ حجم VIP اپ", "set:app_trial_mb"), b("✏️ مدت VIP اپ", "set:app_trial_hours")], vec![b("⬅️ پنل مدیریت", "adm")]]))).await; true }
             "a:pay" => {
                 let rate = match crate::pay::rates(&self.app).await {
                     Some(r) => format!("\n\n{}\n⭐️ هر استارز ≈ {} تومان", Self::rate_line(&r), crate::pay::group(crate::pay::star_usd(db) * r.usd_toman)),
@@ -4653,7 +4776,7 @@ impl Bot {
         let txt = format!(
             "📦 <b>{}</b>  {}\n\n🛍 نوع سرویس: <b>{}</b>\n📅 مدت: {} روز\n📊 حجم: {}\n💰 قیمت: {} · {}$\n👤 تعداد کاربر: {}\n🌍 کشورها: {}\n📂 دسته: {}\n🏷 برچسب: {}\n💸 قیمت خط‌خورده: {}",
             esc(&p.name), if active { "🟢 فعال" } else { "⚪️ غیرفعال" },
-            match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "🛡️ BASIC: لینک اشتراک V2Ray", crate::access::Tier::Pro => "⚡ PRO: آمنزیا، وایرگارد و V2Ray", crate::access::Tier::Vip => "👑 VIP: همه‌ی سرویس‌ها و اپ کانکی" }, p.days,
+            match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "💠 V2Ray: لینک ساب V2Ray", crate::access::Tier::Pro => "💠 آمنزیا و وایرگارد: بکاپ آمنزیا و کانفیگ وایرگارد", crate::access::Tier::Vip => "👑 Kanki VPN: اپلیکیشن و کد فعال‌سازی" }, p.days,
             if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() }, toman(p.toman), p.usd, p.conns,
             if p.countries > 0 { p.countries.to_string() } else { "همه".into() },
             if p.category.is_empty() { "بدون دسته".to_string() } else { esc(&p.category) },
@@ -4667,7 +4790,7 @@ impl Bot {
             vec![e("toman", "✏️ قیمت تومان"), e("usd", "✏️ قیمت دلار")],
             vec![e("countries", "✏️ تعداد کشور"), e("category", "📂 دسته")],
             vec![e("badge", "🏷 برچسب"), e("old_toman", "✏️ قیمت خط‌خورده")],
-            vec![b(match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "🔁 تبدیل به ⚡ PRO", crate::access::Tier::Pro => "🔁 تبدیل به 👑 VIP", crate::access::Tier::Vip => "🔁 تبدیل به 🛡️ BASIC" }, &format!("psw:{}", id))],
+            vec![b(match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "🔁 تبدیل به 💠 آمنزیا و وایرگارد", crate::access::Tier::Pro => "🔁 تبدیل به 👑 Kanki VPN", crate::access::Tier::Vip => "🔁 تبدیل به 💠 V2Ray" }, &format!("psw:{}", id))],
             // a custom purchase's plan has no on/off (it is never on sale, only payable once)
             if p.custom { vec![b("🗑 حذف", &format!("pd:{}", id))] } else { vec![b(if active { "⏸ غیرفعال کن" } else { "▶️ فعال کن" }, &format!("pt:{}", id)), b("🗑 حذف", &format!("pd:{}", id))] },
             vec![b("⬅️ پلن‌ها", "a:plans")],
@@ -5084,7 +5207,7 @@ impl Bot {
                 }
                 // numbers of the referral and offer settings: whole numbers in range (Persian digits too)
                 let digits: String = v.chars().map(|c| match c { '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8), _ => c }).collect();
-                let num_max = match k.as_str() { "ref_pct" | "renew_bonus_pct" => 100, "ref_new_pct" | "trial_offer_pct" | "back_pct" => 90, "ref_days" => 365, "ref_gb" => 1000, "trial_mb" => 10240, "trial_hours" | "trial_offer_hours" | "back_hours" => 720, _ => -1 };
+                let num_max = match k.as_str() { "ref_pct" | "renew_bonus_pct" => 100, "ref_new_pct" | "trial_offer_pct" | "back_pct" => 90, "ref_days" => 365, "ref_gb" => 1000, "trial_mb" | "app_trial_mb" => 10240, "trial_hours" | "app_trial_hours" | "trial_offer_hours" | "back_hours" => 720, _ => -1 };
                 let v = if num_max >= 0 {
                     match digits.trim().parse::<f64>() {
                         Ok(x) if x >= 0.0 && x <= num_max as f64 && (k.ends_with("_gb") || x.fract() == 0.0) => digits.trim().to_string(),
@@ -5925,23 +6048,31 @@ mod flow_tests {
         let v = bot.create_account_svc(7201, 20.0, 30, 1, "", 0, "basic").unwrap();
         assert_eq!((v.protocols.as_str(), v.tier()), ("xray,hy2", Tier::Basic));
         let g = bot.create_account_svc(7202, 20.0, 30, 1, "", 0, "pro").unwrap();
-        assert_eq!((g.protocols.as_str(), g.tier()), ("xray,hy2,awg,wg", Tier::Pro));
+        assert_eq!((g.protocols.as_str(), g.tier()), ("awg,wg", Tier::Pro));
         // the same tier again: an admin's own change of the list stays
         bot.db().exec("UPDATE users SET protocols='xray' WHERE id=?1", &[&v.id]).unwrap();
         bot.set_service(v.id, "basic", true).unwrap();
         assert_eq!(bot.db().user(v.id).unwrap().protocols, "xray");
-        // BASIC renewed with a PRO plan: pro, Xray kept and WireGuard / AmneziaWG added
+        // 3.82: BASIC renewed with a PRO plan: a strict PRO account (AmneziaWG + WireGuard, no V2Ray)
         bot.set_service(v.id, "pro", true).unwrap();
         let u = bot.db().user(v.id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier_raw.as_str()), ("xray,hy2,awg,wg", "pro"));
+        assert_eq!((u.protocols.as_str(), u.tier_raw.as_str(), u.strict), ("awg,wg", "pro", true));
         // a PRO account renewed with a BASIC plan stays PRO and keeps its list
         bot.set_service(v.id, "basic", true).unwrap();
         let u = bot.db().user(v.id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,hy2,awg,wg", Tier::Pro));
+        assert_eq!((u.protocols.as_str(), u.tier()), ("awg,wg", Tier::Pro));
         // PRO renewed with VIP: vip with KANKI MIX and DNS added
         bot.set_service(g.id, "vip", true).unwrap();
         let u = bot.db().user(g.id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,hy2,awg,wg,kmix,dns", Tier::Vip));
+        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,hy2,kmix,awg,wg,dns", Tier::Vip));
+        // 3.82: an account from before keeps its list until its renewal, then it is delivered as its strict tier
+        let old = bot.create_account_svc(7204, 20.0, 30, 1, "", 0, "pro").unwrap();
+        bot.db().exec("UPDATE users SET protocols='xray,hy2,awg,wg', strict=0 WHERE id=?1", &[&old.id]).unwrap();
+        let o = bot.db().user(old.id).unwrap();
+        assert!(!o.strict && o.has_proto("xray") && o.shows_v2() && o.shows_wg() && !o.shows_code());
+        bot.set_service(old.id, "pro", true).unwrap();
+        let o = bot.db().user(old.id).unwrap();
+        assert_eq!((o.protocols.as_str(), o.tier(), o.strict, o.shows_v2()), ("awg,wg", Tier::Pro, true, false));
         // a trial (every core) bought as BASIC: only Xray and Hysteria2
         let t = bot.create_account_svc(7203, 1.0, 1, 1, "trial", 0, "vip").unwrap();
         bot.set_service(t.id, "basic", false).unwrap();
@@ -6004,7 +6135,7 @@ mod flow_tests {
         bot.start_purchase(buyer, pid, 0).await;
         let t = last(&log, buyer);
         let want = toman(crate::shop::pricing(db).price("vip", 25.0, 30, 1, true));
-        assert!(t.replace(['\u{2066}', '\u{2069}'], "").contains("📦 <b>پلن 25 گیگ · 30 روزه · 1 کاربر</b>\n👑 سرویس: VIP · اختصاصی") && t.contains(&want), "{} / {}", t, want);
+        assert!(t.replace(['\u{2066}', '\u{2069}'], "").contains("📦 <b>پلن 25 گیگ · 30 روزه · 1 کاربر</b>\n▫️ سرویس: اپلیکیشن Kanki VPN · اختصاصی") && t.contains(&want), "{} / {}", t, want);
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "pay:card" && b.2 == "success"), "{:?}", bs);
         // the custom plan is not listed in the bot; the listed ones have their colours, and the custom-volume button opens the mini app
@@ -6064,7 +6195,7 @@ mod flow_tests {
         tap(&bot, from(buyer, "Nima", "nima"), "buy").await;
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "psv:b:v") && bs.iter().any(|b| b.1 == "psv:b:p"), "{:?}", bs);
-        assert!(bs.iter().any(|b| b.0 == "\u{200F}▫️ اشتراک \u{2066}V2Ray\u{2069} · اقتصادی") && bs.iter().any(|b| b.0 == "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · اختصاصی و کامل"), "{:?}", bs);
+        assert!(bs.iter().any(|b| b.0 == "\u{200F}💠 اشتراک 🔸 \u{2066}V2Ray\u{2069} 🔸 اقتصادی") && bs.iter().any(|b| b.0 == "\u{200F}👑 اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی"), "{:?}", bs);
         // only the tiers on sale (no PRO plan here); no price in the text or on a tier button
         assert!(!bs.iter().any(|b| b.1 == "psv:b:g") && !bs.iter().any(|b| b.0.contains("85,000")), "{:?}", bs);
         assert!(!last(&log, buyer).contains("85,000") && !last(&log, buyer).contains("85,000"), "{}", last(&log, buyer));
@@ -6182,7 +6313,7 @@ mod flow_tests {
         step("/start");
         say(&bot, from(c, "Sara", "sara"), "/start").await;
         step("🎁 تست رایگان");
-        tap(&bot, from(c, "Sara", "sara"), "trial").await;
+        tap(&bot, from(c, "Sara", "sara"), "trial:v").await;
         tap(&bot, from(c, "Sara", "sara"), "cfgsk:trial").await;
         let tr = db.users_of_tg(c).into_iter().find(|u| u.notes == "trial").unwrap();
         step("دو ساعت بعد از تست (قیف خرید)");
@@ -6281,11 +6412,12 @@ mod flow_tests {
         let c = 7951;
         bot.touch(c, &from(c, "Sara", "sara"), 0);
         db.exec("UPDATE bot_users SET cfg_name='sara' WHERE tg_id=?1", &[&c]).unwrap();
-        tap(&bot, from(c, "Sara", "sara"), "trial").await;
+        tap(&bot, from(c, "Sara", "sara"), "trial:v").await;
         let tr = db.users_of_tg(c).into_iter().find(|u| u.notes == "trial").unwrap();
         assert!((tr.limit_gb * 1024.0 - 300.0).abs() < 1.0 && tr.max_conn == 1, "{:?}", (tr.limit_gb, tr.max_conn));
-        assert!((tr.expires_at - now() - 3 * 3600).abs() < 5);
-        assert!(last(&log, c).contains("300 مگابایت") && last(&log, c).contains("3 ساعت") && !last(&log, c).contains("MB"), "{}", last(&log, c));
+        assert!((tr.expires_at - now() - 24 * 3600).abs() < 5);
+        assert_eq!((tr.tier(), tr.protocols.as_str(), tr.strict), (crate::access::Tier::Basic, "xray,hy2", true));
+        assert!(last(&log, c).contains("300 مگابایت") && last(&log, c).contains("24 ساعت") && !last(&log, c).contains("MB"), "{}", last(&log, c));
         // not yet: an hour in, volume left
         bot.trial_hook().await;
         assert!(!last(&log, c).contains("TEST15"));
@@ -6400,7 +6532,18 @@ mod flow_tests {
         tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
         let t = last(&log, buyer);
         let seen = |x: &str| x.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "").replace("<b>", "").replace("</b>", "");
-        assert_eq!(seen(&t), "🛒 انتخاب نوع اشتراک\n\n▫️ اشتراک V2Ray (اقتصادی)\nسریع و به‌صرفه برای وب‌گردی، تلگرام، اینستاگرام و یوتیوب\n\n🔸 اشتراک PRO (حرفه‌ای)\nپایداری بالا و ضدقطعی با بکاپ یک‌کلیکه AmneziaVPN و لینک V2Ray\n\n👑 اشتراک VIP (کامل و اختصاصی)\nبهترین کیفیت و سرورهای اختصاصی + اپلیکیشن کانکی (اتصال با یک کد) + تمام سرویس‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:");
+        assert_eq!(seen(&t), "🛒 انتخاب نوع اشتراک
+
+💠 اشتراک V2Ray · اقتصادی
+لینک ساب پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام
+
+💠 اشتراک آمنزیا و وایرگارد · حرفه‌ای
+اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب گیم
+
+👑 اپلیکیشن Kanki VPN · اختصاصی
+اتصال با یک کلیک، پینگ پایین و سرورهای خلوت اختصاصی
+
+👇 سرویس مورد نظرت رو انتخاب کن:");
         // every Persian line of the head opens right to left (a mark or a Persian first letter)
         for line in t.lines().filter(|l| !l.is_empty()) {
             let first = line.trim_start_matches(|c: char| !c.is_alphabetic() && c != '\u{200F}' && c != '\u{2066}' && c != '<').chars().next();
@@ -6410,7 +6553,7 @@ mod flow_tests {
         assert_eq!(rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![1, 1, 1, 1, 1], "{:?}", rows);
         let bs = buttons(&log, buyer);
         let labels: Vec<String> = bs.iter().map(|b| seen(&b.0)).collect();
-        assert_eq!(labels, vec!["▫️ اشتراک V2Ray · اقتصادی", "🔸 اشتراک PRO · حرفه‌ای", "👑 اشتراک VIP · اختصاصی و کامل", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        assert_eq!(labels, vec!["💠 اشتراک 🔸 V2Ray 🔸 اقتصادی", "💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای", "👑 اپلیکیشن 🔸 Kanki VPN 🔸 اختصاصی", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
         assert!(!labels.iter().any(|l| l.contains("ساخت پلن دلخواه")), "{:?}", labels);
         let data: Vec<&str> = bs.iter().map(|b| b.1.as_str()).collect();
         assert_eq!(data, vec!["psv:b:v", "psv:b:g", "psv:b:p", "https://sub.example.com/tg/?buy=1", "home"]);
@@ -6429,13 +6572,14 @@ mod flow_tests {
             assert_eq!(plans, want, "{}", tier);
             let tail: Vec<&str> = bs.iter().skip(4).map(|b| b.1.as_str()).collect();
             assert_eq!(tail, vec![format!("https://sub.example.com/tg/?buy=1&shop={}&tab=custom", tier).as_str(), "psv:b"], "{}", tier);
-            let (mark, name, apps) = match tier {
-                "vip" => ("👑", "VIP", "📱 اندروید: اپلیکیشن Kanki VPN (ورود با کد)\n🍏 آیفون و 💻 ویندوز:\nAmneziaVPN · V2Box · v2rayN"),
-                "pro" => ("🔸", "PRO", "📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک\nکلاینت‌ها: AmneziaVPN · V2Box · v2rayN"),
-                _ => ("▫️", "V2Ray", "📱 اندروید: v2rayNG · V2Box\n🍏 آیفون: V2Box\n💻 ویندوز: v2rayN"),
+            // 3.82: the owner's exact copy of each tier (no server here, so no «📍 لوکیشن‌ها» block)
+            let want_head = match tier {
+                "vip" => "👑 اپلیکیشن 🔸 Kanki VPN 🔸 اختصاصی\n\n⚡ اتصال با یک کلیک، بدون دردسر کپی کانفیگ\nپینگ پایین و ثابت برای گیم، دی‌ان‌اس گیمینگ و سرورهای خلوت اختصاصی\n\n✨ امکانات:\n▫️ حالت گیمینگ (پینگ پایین و بدون نوسان)\n▫️ ضد فیلترینگ هوشمند\n▫️ دی‌ان‌اس گیمینگ اختصاصی\n▫️ سرورهای خلوت و پرسرعت\n\n💻 قابل نصب روی: اندروید و ویندوز\n🔑 تحویل فوری کد فعال‌سازی بعد از خرید\n\n",
+                "pro" => "💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای\n\n🛡️ اتصال پایدار و ضدقطعی با یک فایل آماده\nمناسب وب‌گردی، گیم و عبور از اختلالات شدید اینترنت\n\n📱 دستگاه‌ها: اندروید · آیفون · ویندوز\n\n📲 کلاینت‌ها: AmneziaVPN · WireGuard\n\n",
+                _ => "💠 اشتراک 🔸 V2Ray 🔸 اقتصادی\n\n🌐 لینک ساب اختصاصی و پرسرعت\nمناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n⚙️ پروتکل: Xray\n\n📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n\n📲 کلاینت‌ها: V2Box · v2rayNG · v2rayN\n\n",
             };
             let head = last(&log, buyer);
-            assert!(head.trim_start_matches('\u{200F}').starts_with(mark) && head.contains(&format!("\u{2066}{}\u{2069}", name)) && seen(&head).contains(apps), "{}", head);
+            assert!(seen(&head).starts_with(want_head) && !head.contains("📍"), "{}", head);
             assert!(head.ends_with("\n\n👇 پلن مورد نظر را انتخاب کنید:"), "{}", head);
             assert!(head.matches('\u{2066}').count() == head.matches('\u{2069}').count(), "{}", head);
             // the featured plans stand out in green
@@ -6445,11 +6589,11 @@ mod flow_tests {
         db.exec("UPDATE bot_users SET offer_pct=15, offer_until=?1 WHERE tg_id=?2", &[&(now() + 3600), &buyer]).unwrap();
         tap(&bot, from(buyer, "Sara", "sara"), "psv:b:p").await;
         assert!(last(&log, buyer).ends_with("\n\n🎁 تخفیف \u{2066}15%\u{2069} خرید اول شما هنگام پرداخت اعمال می‌شود.\n👇 پلن مورد نظر را انتخاب کنید:"), "{}", last(&log, buyer));
-        // a PRO account: its name in the account message, the V2Ray link and no app code
+        // 3.82: a PRO account: its name in the account message, the configs page, no V2Ray link and no app code
         let u = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "pro").unwrap();
-        assert_eq!((u.protocols.as_str(), u.service(), u.tier()), ("xray,hy2,awg,wg", "pro", crate::access::Tier::Pro));
+        assert_eq!((u.protocols.as_str(), u.service(), u.tier()), ("awg,wg", "pro", crate::access::Tier::Pro));
         let at = bot.account_text(&u);
-        assert!(at.contains("\u{2066}⚡ PRO\u{2069}") && at.contains("/sub/h/") && !at.contains("کد فعال‌سازی"), "{}", at);
+        assert!(at.contains("💠 آمنزیا و وایرگارد") && at.contains("/sub/h/") && !at.contains("لینک اشتراک V2Ray") && !at.contains("کد فعال‌سازی"), "{}", at);
     }
 
     /// 3.80: the storefront (the buy head, each tier's button and head) never shows a coloured ball or a core's name
@@ -6457,7 +6601,8 @@ mod flow_tests {
     fn the_storefront_has_no_coloured_balls_and_no_core_jargon() {
         let all = std::iter::once(BUY_HEAD).chain(SERVICES.iter().flat_map(|s| [s.2, s.3]));
         for x in all {
-            for bad in ["🔵", "🟣", "🟡", "Xray", "Hysteria2", "KankiMix", "KANKI MIX", "AWG", "WireGuard", "Basic"] {
+            // 3.82: the owner's copy names Xray (the V2Ray head's protocol) and WireGuard (the PRO head's client)
+            for bad in ["🔵", "🟣", "🟡", "Hysteria2", "KankiMix", "KANKI MIX", "AWG", "Basic", "BASIC", "⚡ PRO"] {
                 assert!(!x.contains(bad), "{:?} in {:?}", bad, x);
             }
             assert!(!x.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "WG"), "{}", x);
@@ -6539,7 +6684,7 @@ mod flow_tests {
             tap(&bot, from(buyer, "Ali", "ali"), &format!("pl:{}", id)).await;
             let t = last(&log, buyer);
             let plain = t.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "");
-            let label = match svc.as_str() { "basic" => "▫️ سرویس: V2Ray · اقتصادی", "pro" => "🔸 سرویس: PRO · حرفه‌ای", _ => "👑 سرویس: VIP · اختصاصی" };
+            let label = match svc.as_str() { "basic" => "▫️ سرویس: V2Ray · اقتصادی", "pro" => "▫️ سرویس: آمنزیا و وایرگارد · حرفه‌ای", _ => "▫️ سرویس: اپلیکیشن Kanki VPN · اختصاصی" };
             assert!(plain.starts_with(&format!("📦 <b>پلن {} گیگ · {} روزه · {} کاربر</b>\n{}\n", gb, days, users, label)), "{}", t);
             for bad in ["· BASIC گیگ", "· PRO گیگ", "· VIP گیگ", "🛡️ BASIC", "⚡ PRO", "BASIC", "تأیید خودکار"] {
                 assert!(!plain.contains(bad), "{} in {}", bad, t);
@@ -6561,6 +6706,99 @@ mod flow_tests {
         db.set("btn_pay_ton", "💎 TON");
         ux_once(db);
         assert_eq!(db.get("btn_pay_ton"), "💎 TON");
+    }
+
+    /// 3.82: three strict, independent tiers. PRO has no V2Ray config at all; each tier head lists the countries of
+    /// the servers tagged for it (a server's role must run the tier's cores; an Iran entry never counts; no block
+    /// when a tier has none); «تست رایگان» offers the app's VIP trial (nothing made in the bot) and the V2Ray one
+    #[tokio::test]
+    async fn the_three_strict_tiers_deliver_only_their_own() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        db.set("sub_base", "https://sub.example.com");
+        kanki_plans_once(db);
+        ux_once(db);
+        // no server yet: no locations block in any tier head
+        for svc in ["basic", "pro", "vip"] {
+            assert!(!tier_head(&bot.app, svc).contains("📍"), "{}", svc);
+        }
+        let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443","kmix_port":4000}"#;
+        db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online,role,allowed_tiers) VALUES
+            ('de','DE','https://x','198.51.100.8','t','custom',?1,1,'hybrid','basic,pro,vip'),
+            ('nl','NL','https://y','198.51.100.9','t','custom',?1,1,'antifilter','basic,pro,vip'),
+            ('se','SE','https://z','198.51.100.10','t','custom',?1,1,'gaming','vip'),
+            ('ir','IR','https://w','198.51.100.11','t','custom',?1,1,'iran','basic,pro,vip'),
+            ('fi','FI','https://v','198.51.100.12','t','custom',?1,1,'hybrid','basic,pro,vip')", &[&info]).unwrap();
+        db.exec("UPDATE nodes SET enabled=0 WHERE id='fi'", &[]).unwrap();
+        db.set("exit_geo", &json!({"de": {"cc": "DE"}, "nl": {"cc": "NL"}, "se": {"cc": "SE"}, "ir": {"cc": "IR"}, "fi": {"cc": "FI"}}).to_string());
+        let f = crate::amnezia::flag;
+        let block = |svc: &str| tier_head(&bot.app, svc).split("📍 لوکیشن‌ها:\n\u{200F}").nth(1).unwrap_or("").to_string();
+        assert_eq!(block("basic"), format!("{} آلمان   ·   {} هلند", f("DE"), f("NL")));
+        assert_eq!(block("pro"), format!("{} آلمان", f("DE")));
+        assert_eq!(block("vip"), format!("{} آلمان   ·   {} هلند   ·   {} سوئد", f("DE"), f("NL"), f("SE")));
+        // the head the customer sees carries them
+        let buyer = 7361;
+        bot.touch(buyer, &from(buyer, "Ali", "ali"), 0);
+        db.exec("UPDATE bot_users SET cfg_name='ali' WHERE tg_id=?1", &[&buyer]).unwrap();
+        tap(&bot, from(buyer, "Ali", "ali"), "psv:b:g").await;
+        let head = last(&log, buyer);
+        assert!(head.replace('\u{200F}', "").contains(&format!("📍 لوکیشن‌ها:\n{} آلمان", f("DE"))) && !head.contains("هلند") && !head.contains("سوئد"), "{}", head);
+
+        // PRO never receives a V2Ray config or link; V2Ray never AmneziaVPN / WireGuard; VIP only the app
+        let b = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "basic").unwrap();
+        let p = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "pro").unwrap();
+        let v = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "vip").unwrap();
+        assert!(b.strict && p.strict && v.strict);
+        assert!(!crate::api::v2_groups(&bot.app, &b).is_empty());
+        assert!(crate::api::v2_groups(&bot.app, &p).is_empty() && crate::xray::panel::user_links(&bot.app, &p).is_empty(), "{}", p.protocols);
+        assert!(crate::api::links_text(&bot.app, &p).is_none());
+        for (u, v2, wg, code) in [(&b, true, false, false), (&p, false, true, false), (&v, false, false, true)] {
+            assert_eq!((u.shows_v2(), u.shows_wg(), u.shows_code()), (v2, wg, code), "{:?}", u.tier());
+            let d = crate::api::web_data(&bot.app, u);
+            assert_eq!(d["sections"]["v2ray"].as_bool(), Some(v2), "{}", d);
+            assert_eq!(d["v2"].as_array().map(|a| a.is_empty()), Some(!v2), "{}", d);
+            assert_eq!(d["code"].as_str().map(|c| !c.is_empty()), Some(code), "{}", d);
+            let t = bot.account_text(u);
+            assert_eq!(t.contains("لینک اشتراک V2Ray"), v2, "{}", t);
+            assert_eq!(t.contains(&u.sub_code()), code, "{}", t);
+        }
+        // the V2Ray link of the PRO account answers nothing to a V2Ray client (no config in it)
+        let (_, _, lines) = {
+            use tower::ServiceExt;
+            let r = crate::api::master_router(bot.app.clone()).oneshot(axum::http::Request::get(format!("/sub/{}/v2all", p.sub_code())).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+            let st = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            (st, (), String::from_utf8_lossy(&bytes).to_string())
+        };
+        assert!(!lines.contains("vless://") && !lines.contains("hysteria2://") && !lines.contains("hy2://"), "{}", lines);
+
+        // «تست رایگان»: two choices; the VIP one makes nothing in the bot and shows the app's downloads
+        db.set("trial_on", "1");
+        db.set("app_link", "https://example.com/kanki.apk");
+        db.set("win_link", "https://example.com/KankiVPN-Setup.exe");
+        let c = 7362;
+        bot.touch(c, &from(c, "Sara", "sara"), 0);
+        db.exec("UPDATE bot_users SET cfg_name='sara' WHERE tg_id=?1", &[&c]).unwrap();
+        tap(&bot, from(c, "Sara", "sara"), "trial").await;
+        let seen = |x: &str| x.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "");
+        let bs = buttons(&log, c);
+        let labels: Vec<(String, String)> = bs.iter().map(|b| (seen(&b.0), b.1.clone())).collect();
+        assert_eq!(&labels[..2], &[
+            ("👑 تست VIP رایگان (2 گیگ · 2 روزه) — با نصب اپ Kanki VPN".to_string(), "trial:k".to_string()),
+            ("💠 تست معمولی V2Ray (300 مگ · 1 روزه)".to_string(), "trial:v".to_string()),
+        ], "{:?}", labels);
+        assert!(db.users_of_tg(c).is_empty());
+        tap(&bot, from(c, "Sara", "sara"), "trial:k").await;
+        let t = last(&log, c);
+        assert!(seen(&t).contains("2 گیگ · 2 روزه") && t.contains("«تست رایگان»"), "{}", t);
+        let kb = last_kb(&log, c).to_vec();
+        let urls: Vec<String> = kb.iter().flatten().filter_map(|b| b["url"].as_str().map(|u| u.to_string())).collect();
+        assert!(urls.contains(&"https://example.com/kanki.apk".to_string()) && urls.contains(&"https://example.com/KankiVPN-Setup.exe".to_string()), "{:?}", urls);
+        assert!(db.users_of_tg(c).is_empty(), "the VIP trial is taken in the app, not in the bot");
+        tap(&bot, from(c, "Sara", "sara"), "trial:v").await;
+        let tr = db.users_of_tg(c).into_iter().find(|u| u.notes == "trial").unwrap();
+        assert_eq!((tr.tier(), tr.protocols.as_str(), tr.strict), (crate::access::Tier::Basic, "xray,hy2", true));
+        assert!(last(&log, c).contains("لینک اشتراک V2Ray") && !last(&log, c).contains("کد فعال‌سازی"), "{}", last(&log, c));
     }
 
     fn last_order(bot: &Bot, buyer: i64) -> (i64, String, String, String) {
@@ -6775,8 +7013,11 @@ mod flow_tests {
         let g = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "pro").unwrap();
         let c = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "vip").unwrap();
         let code_of = |u: &User| format!("<code>{}</code>", u.sub_code());
-        // 3.78: every tier gets the V2Ray link; only VIP the Kanki app's activation code; the AmneziaVPN backup is PRO and VIP
-        for (u, sub, app) in [(&v, true, false), (&g, true, false), (&c, true, true)] {
+        // 3.82: V2Ray only the V2Ray link; آمنزیا و وایرگارد only the AmneziaVPN backup and the configs page; Kanki VPN
+        // only the app's activation code and its downloads (no subscription link at all)
+        bot.db().set("app_link", "https://example.com/kanki.apk");
+        bot.db().set("win_link", "https://example.com/KankiVPN-Setup.exe");
+        for (u, sub, app) in [(&v, true, false), (&g, false, false), (&c, false, true)] {
             let (t, kb) = bot.delivery("✅ <b>خرید</b>", u, "P");
             tg_html_ok(&t).unwrap_or_else(|e| panic!("{}: {}", e, t));
             // the code and the link in one collapsible box, each isolated left to right outside its <code>
@@ -6790,6 +7031,15 @@ mod flow_tests {
             let copies: Vec<(String, String)> = rows.iter().flat_map(|r| r.as_array().unwrap().clone()).filter_map(|b| b["copy_text"]["text"].as_str().map(|x| (b["text"].as_str().unwrap_or("").to_string(), x.to_string()))).collect();
             assert_eq!(copies.iter().any(|x| x.0 == "📋 کپی کد فعال‌سازی اپ" && x.1 == u.sub_code()), app, "{:?}", copies);
             assert_eq!(copies.iter().any(|x| x.0 == "📋 کپی لینک V2Ray" && x.1 == link), sub, "{:?}", copies);
+            let datas: Vec<String> = rows.iter().flat_map(|r| r.as_array().unwrap().clone()).map(|b| b.to_string()).collect();
+            let pro = u.tier() == crate::access::Tier::Pro;
+            assert_eq!(datas.iter().any(|x| x.contains(&format!("amz:{}", u.id))), pro, "{:?}", datas);
+            assert_eq!(t.contains("AmneziaVPN · WireGuard") && t.contains("/sub/h/"), pro, "{}", t);
+            assert_eq!(datas.iter().any(|x| x.contains("kanki.apk")) && datas.iter().any(|x| x.contains("KankiVPN-Setup.exe")), app, "{:?}", datas);
+            assert_eq!(t.contains("V2Box · v2rayNG · v2rayN"), sub, "{}", t);
+            if app {
+                assert!(!t.contains("/sub/") && !copies.iter().any(|x| x.1.contains("/sub/")), "VIP gets no sublink: {}", t);
+            }
             // the account page: a URL button, hashed, never the code
             let urls: Vec<String> = rows.iter().flat_map(|r| r.as_array().unwrap().clone()).filter_map(|b| b["url"].as_str().map(|x| x.to_string())).collect();
             assert!(urls.iter().any(|x| x.contains("/sub/h/")) && !urls.iter().any(|x| x.contains(&u.code)), "{:?}", urls);
@@ -6812,11 +7062,9 @@ mod flow_tests {
         let marked = rtl_lines(&bot.delivery("✅ <b>خرید</b>", &c, "P").0);
         assert!(marked.contains("<blockquote expandable>\u{200F}📱") && !marked.contains("\u{200F}<blockquote"), "{}", marked);
         tg_html_ok(&marked).unwrap();
-        // the device menu of a PRO account: AmneziaVPN first (this server has only AmneziaWG, so no V2Ray link yet),
-        // never the Kanki app (VIP only)
-        bot.db().set("app_link", "https://example.com/kanki.apk");
+        // the device menu of a PRO account: AmneziaVPN first, never a V2Ray app nor the Kanki app (VIP only)
         let (t, rows) = bot.how_device(&g, "a");
-        assert!(t.contains("\u{2066}⚡ PRO\u{2069}") && t.contains("✅"), "{}", t);
+        assert!(t.contains("💠 آمنزیا و وایرگارد") && t.contains("✅"), "{}", t);
         let first = &rows[0][0];
         assert!(first.0.starts_with("✅ ") && first.0.contains("(پیشنهادی)") && first.1.starts_with("@success@") && first.1.ends_with(":z"), "{:?}", rows);
         assert!(!rows.iter().flatten().any(|b| b.1.ends_with(":k")), "{:?}", rows);
@@ -6946,7 +7194,7 @@ mod flow_tests {
         db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES('Sold',30,10,60000,0,1,1)", &[]).unwrap();
         let sold: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE name='Sold'", [], |r| r.get(0)).unwrap());
         order(&bot, 9, sold, "new", 0, "done");
-        assert!(last(&log, ADMIN).contains("12 پلن") && last(&log, ADMIN).contains("BASIC") && last(&log, ADMIN).contains("PRO"), "{}", last(&log, ADMIN));
+        assert!(last(&log, ADMIN).contains("12 پلن"), "{}", last(&log, ADMIN));
         tap(&bot, from(ADMIN, "Admin", "admin"), "pkpy").await;
         let on: Vec<(String, i64, String, String, String)> = db.with(|c| { let mut s = c.prepare("SELECT name,toman,badge,category,service FROM plans WHERE active=1 ORDER BY id").unwrap();
             let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().filter_map(|x| x.ok()).collect(); v });
@@ -7342,7 +7590,7 @@ mod flow_tests {
         bot.fulfill(o).await;
         assert!(deleted(&log, tg).len() > before);
         let t = last(&log, tg);
-        assert!(t.contains("خرید شما") && t.contains("/sub/"), "{}", t);
+        assert!(t.contains("خرید شما") && t.contains("کد فعال‌سازی") && !t.contains("لینک اشتراک V2Ray"), "{}", t);
         // the menu from under the delivery is a new message; the delivery is not deleted by the next screens
         let n = deleted(&log, tg).len();
         bot.on_callback(&json!({"id": "d", "from": f(), "data": "home", "message": {"message_id": 7, "chat": {"id": tg}, "text": t}})).await;
@@ -7578,7 +7826,7 @@ mod flow_tests {
 
         // A: a Telegram name with nothing usable (only emoji / fancy letters) is asked for a name first
         let a = from(100, "🌙✨ 𝓜𝓪𝓱", "");
-        tap(&bot, a.clone(), "trial").await;
+        tap(&bot, a.clone(), "trial:v").await;
         assert!(last(&log, 100).contains("یک نام برای اشتراک خود"), "{}", last(&log, 100));
         assert!(accounts(&bot, 100).is_empty());
         say(&bot, a.clone(), "ma tab!").await;
@@ -7589,14 +7837,14 @@ mod flow_tests {
 
         // B: asked too, with the English letters of the Telegram name as a one-tap answer; a taken name gets a number
         let bb = from(200, "Mahtab87 ✨", "");
-        tap(&bot, bb.clone(), "trial").await;
+        tap(&bot, bb.clone(), "trial:v").await;
         assert!(accounts(&bot, 200).is_empty());
         assert!(buttons(&log, 200).iter().any(|b| b.0 == "⏭ استفاده از نام تلگرام: mahtab87" && b.1 == "cfgsk:trial"), "{:?}", buttons(&log, 200));
         tap(&bot, bb.clone(), "cfgsk:trial").await;
         assert_eq!(accounts(&bot, 200), vec![(2, "mahtab872".into(), "trial".into())]);
 
         // one trial per person
-        tap(&bot, a.clone(), "trial").await;
+        tap(&bot, a.clone(), "trial:v").await;
         assert!(last(&log, 100).contains("قبلاً تست رایگان"));
 
         // A's trial ends: it is deleted and A is told; number 1 is free again
@@ -7604,7 +7852,7 @@ mod flow_tests {
         bot.clean_trials().await;
         assert!(accounts(&bot, 100).is_empty());
         assert!(last(&log, 100).contains("به پایان رسید"));
-        tap(&bot, a.clone(), "trial").await;
+        tap(&bot, a.clone(), "trial:v").await;
         assert!(last(&log, 100).contains("قبلاً تست رایگان"), "a finished trial cannot be taken again");
 
         // C buys: the account takes the freed number 1 and C's own name
@@ -7764,7 +8012,7 @@ mod flow_tests {
         let ups: Vec<&(String, String, String)> = bs.iter().filter(|b| b.1.starts_with("upq:")).collect();
         assert_eq!(ups.len(), 8, "{:?}", ups);
         let vip_btn = ups.iter().find(|b| b.1 == format!("upq:{}:{}", v.id, vip50)).unwrap();
-        assert!(vip_btn.0.contains("👑 VIP") && vip_btn.0.ends_with("155,000 ت"), "{}", vip_btn.0);
+        assert!(vip_btn.0.contains("👑 Kanki VPN") && vip_btn.0.ends_with("155,000 ت"), "{}", vip_btn.0);
         let pro_btn = ups.iter().find(|b| b.1 == format!("upq:{}:{}", v.id, pro40)).unwrap();
         assert!(pro_btn.0.ends_with("105,000 ت"), "{}", pro_btn.0);
         assert!(!bs.iter().any(|b| b.1 == format!("upq:{}:{}", v.id, basic30)));
@@ -7779,7 +8027,7 @@ mod flow_tests {
             [format!("upgrade:{}:{}", v.id, vip50)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap());
         assert_eq!((toman, old, days, gb), (155000, 190000, 30, 50.0));
         let inv = last(&log, buyer);
-        for want in ["فاکتور ارتقا", "\u{2066}190,000 تومان\u{2069}", "\u{2066}-35,000 تومان\u{2069}", "\u{2066}155,000 تومان\u{2069}", "دوره‌ی کامل تازه", "👑 سرویس: \u{2066}VIP\u{2069} · اختصاصی"] {
+        for want in ["فاکتور ارتقا", "\u{2066}190,000 تومان\u{2069}", "\u{2066}-35,000 تومان\u{2069}", "\u{2066}155,000 تومان\u{2069}", "دوره‌ی کامل تازه", "▫️ سرویس: اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی"] {
             assert!(inv.contains(want), "{}: {}", want, inv);
         }
         assert!(!buttons(&log, buyer).iter().any(|b| b.1 == "disc"));

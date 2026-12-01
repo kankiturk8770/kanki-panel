@@ -317,7 +317,7 @@ pub fn custom_plan(db: &Db, requested: &str, gb: i64, days: i64, users: i64) -> 
         return Err("that volume, duration or number of users is not offered".into());
     }
     let toman = p.price(&svc, gb as f64, days, users, true);
-    let name = format!("دلخواه {} · {} گیگ · {} روزه{}", service_name(&svc), gb, days, if users > 1 { format!(" · {} کاربره", users) } else { String::new() });
+    let name = format!("دلخواه {} گیگ · {} روزه{}", gb, days, if users > 1 { format!(" · {} کاربره", users) } else { String::new() });
     let old: Option<i64> = db.with(|c| {
         c.query_row("SELECT id FROM plans WHERE active=2 AND name=?1 AND toman=?2 AND gb=?3 AND days=?4 AND conns=?5 AND service=?6",
             rusqlite::params![name, toman, gb as f64, days, users, svc], |r| r.get(0)).ok()
@@ -355,7 +355,8 @@ pub const CURATED: [(&str, f64, i64, i64, i64, &str); 12] = [
 /// The listed plans of every tier: (tier, name, days, gb, users, toman, badge, category)
 pub fn standard_plans(_p: &Pricing) -> Vec<(&'static str, String, i64, f64, i64, i64, &'static str, &'static str)> {
     CURATED.iter().map(|(svc, gb, days, users, toman, badge)| {
-        let name = format!("{} · {} گیگ · {} روزه · {} کاربر", service_name(svc), gb, days, users);
+        // 3.82: Persian first (a Latin tier word before the volume broke the line in Telegram); the tier is the plan's service
+        let name = format!("{} گیگ · {} روزه · {} کاربر", gb, days, users);
         (*svc, name, *days, *gb, *users, *toman, *badge, "")
     }).collect()
 }

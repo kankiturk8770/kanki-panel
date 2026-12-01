@@ -175,14 +175,14 @@ async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
     let admin = token(&app, "users:write");
     let has = |id: i64, p: &str| app.db.user(id).unwrap().has_proto(p);
 
-    // 3.78: KANKI MIX and Kanki DNS are VIP only; WireGuard is PRO and VIP; Xray every tier
+    // 3.78: KANKI MIX and Kanki DNS are VIP only; WireGuard is PRO and VIP; 3.82: Xray is V2Ray and VIP, never PRO
     let (st, v) = call(&app, Method::POST, "/api/protocols/kmix/assign-all", Some(&admin), None).await;
     assert_eq!((st, v["changed"].as_i64()), (StatusCode::OK, Some(1)));
     assert!(!has(v2, "kmix") && !has(gm, "kmix") && has(co, "kmix"));
     call(&app, Method::POST, "/api/protocols/wg/assign-all", Some(&admin), None).await;
     assert!(!has(v2, "wg") && has(gm, "wg") && has(co, "wg"));
     call(&app, Method::POST, "/api/protocols/xray/assign-all", Some(&admin), None).await;
-    assert!(has(v2, "xray") && has(gm, "xray") && has(co, "xray"));
+    assert!(has(v2, "xray") && !has(gm, "xray") && has(co, "xray"));
     call(&app, Method::POST, "/api/protocols/dns/assign-all", Some(&admin), None).await;
     assert!(!has(v2, "dns") && !has(gm, "dns") && has(co, "dns"));
 
@@ -236,7 +236,7 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
     for id in &gms {
         let u = app.db.user(*id).unwrap();
         assert!(["kmix", "dns"].iter().all(|p| !u.has_proto(p)), "{}: {}", u.username, u.protocols);
-        assert!(u.has_proto("wg") && u.has_proto("xray"));
+        assert!(u.has_proto("wg") && !u.has_proto("xray") && !u.has_proto("hy2"), "{}: {}", u.username, u.protocols);
         assert_eq!(u.tier(), Tier::Pro);
     }
 }
@@ -250,7 +250,10 @@ async fn new_users_take_the_protocols_of_their_tier() {
     assert_eq!(st, StatusCode::OK, "{}", v);
     assert_eq!((v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (Some("xray,hy2"), Some("basic")));
     let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "gonly", "tier": "pro"}))).await;
-    assert_eq!((st, v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (StatusCode::OK, Some("xray,hy2,awg,wg"), Some("pro")));
+    assert_eq!((st, v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (StatusCode::OK, Some("awg,wg"), Some("pro")));
+    // 3.82: a new PRO account with V2Ray typed in is refused (PRO is AmneziaWG + WireGuard only)
+    let (st, _) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "gxray", "tier": "pro", "protocols": "xray,awg"}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     // the form's Active / Disabled switch: made disabled
     let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "waits", "tier": "basic", "enabled": false}))).await;
     assert_eq!((st, v[0]["enabled"].as_bool()), (StatusCode::OK, Some(false)));
@@ -262,9 +265,9 @@ async fn new_users_take_the_protocols_of_their_tier() {
     app.db.set("default_tier", "v2ray");
     let (_, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "plain2"}))).await;
     assert_eq!((v[0]["tier"].as_str(), v[0]["protocols"].as_str()), (Some("basic"), Some("xray,hy2")));
-    // every tier has Xray (3.78): the «Xray users» count is every account
+    // 3.82: Xray is V2Ray and VIP; a PRO account has none (the «Xray users» count leaves «gonly» out)
     let xray_users = app.db.users().iter().filter(|u| u.has_proto("xray")).count();
-    assert_eq!(xray_users, 4);
+    assert_eq!(xray_users, 3);
     // cores outside the tier are refused, nothing is made
     let before = app.db.users().len();
     let (st, _) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "mixed2", "tier": "pro", "protocols": ["wg", "kmix"]}))).await;
@@ -963,10 +966,10 @@ async fn the_panel_upgrades_an_account_in_place() {
     let v2 = user(&app, "vup", "xray,hy2", Tier::Basic);
     assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "basic"}))).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(app.db.user(v2).unwrap().tier(), Tier::Basic);
-    // 3.78: basic → pro in place adds WireGuard / AmneziaWG; pro → basic is refused
+    // 3.78: basic → pro in place; 3.82: as a strict PRO account (AmneziaWG + WireGuard, no V2Ray); pro → basic is refused
     let (st, _) = call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "pro"}))).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!((app.db.user(v2).unwrap().tier(), app.db.user(v2).unwrap().protocols), (Tier::Pro, "xray,hy2,awg,wg".to_string()));
+    assert_eq!((app.db.user(v2).unwrap().tier(), app.db.user(v2).unwrap().protocols), (Tier::Pro, "awg,wg".to_string()));
     assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "basic"}))).await.0, StatusCode::BAD_REQUEST);
     // two upgrades at once: one changes it
     let v3 = user(&app, "vup3", "xray", Tier::Basic);
@@ -1128,13 +1131,13 @@ async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
     // protocols per server: BASIC Hysteria2 only, PRO + AmneziaWG, VIP + KANKI MIX
     let de = app.db.node("de").unwrap();
     assert_eq!(crate::api::node_protos(&app, &b, &de), vec!["hysteria2"]);
-    assert_eq!(crate::api::node_protos(&app, &p, &de), vec!["amneziawg", "hysteria2"]);
+    assert_eq!(crate::api::node_protos(&app, &p, &de), vec!["amneziawg"]);
     assert_eq!(crate::api::node_protos(&app, &v, &de), vec!["amneziawg", "hysteria2", "kankimix"]);
-    // the browser page: BASIC only the V2Ray fold; PRO and VIP the AmneziaVPN backup and the files too
-    let sec = |u: &crate::db::User| { let d = crate::api::web_data(&app, u); (d["sections"]["v2ray"].as_bool(), d["sections"]["amnezia"].as_bool(), d["sections"]["wg"].as_bool(), d["wg"].as_array().map(|a| a.len()).unwrap_or(0)) };
-    assert_eq!(sec(&b), (Some(true), Some(false), Some(false), 0));
-    assert_eq!(sec(&p), (Some(true), Some(true), Some(true), 1));
-    assert_eq!(sec(&v), (Some(true), Some(true), Some(true), 2));
+    // 3.82: the browser page: V2Ray only the V2Ray tab; PRO only the AmneziaVPN backup and the files; VIP only the app
+    let sec = |u: &crate::db::User| { let d = crate::api::web_data(&app, u); (d["sections"]["v2ray"].as_bool(), d["sections"]["amnezia"].as_bool(), d["sections"]["wg"].as_bool(), d["wg"].as_array().map(|a| a.len()).unwrap_or(0), d["code"].as_str().unwrap_or("").is_empty()) };
+    assert_eq!(sec(&b), (Some(true), Some(false), Some(false), 0, true));
+    assert_eq!(sec(&p), (Some(false), Some(true), Some(true), 1, true));
+    assert_eq!(sec(&v), (Some(false), Some(false), Some(false), 0, false));
     // the AmneziaVPN backup: nothing for BASIC (its download answers 404); PRO and VIP have it (the sections above)
     assert!(crate::api::amnezia_configs(&app, &b).await.is_empty());
     let (st, _) = call(&app, Method::GET, &format!("/sub/{}/amnezia/a", b.sub_code()), None, None).await;

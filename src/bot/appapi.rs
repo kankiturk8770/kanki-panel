@@ -188,10 +188,10 @@ pub fn device_hash(key: &str, normalized: &str) -> Option<String> {
     Some(hex::encode(m.finalize().into_bytes()))
 }
 
-/// The trial's size: (MB, hours), the bot's own settings (300 MB, 3 hours by default)
-fn trial_size(app: &App) -> (i64, i64) {
+/// The app's VIP trial size: (MB, hours) — 3.82: its own settings, 2 GB for 48 hours by default
+pub(crate) fn trial_size(app: &App) -> (i64, i64) {
     let n = |k: &str, d: i64, lo: i64, hi: i64| app.db.get(k).trim().parse::<i64>().unwrap_or(d).clamp(lo, hi);
-    (n("trial_mb", 300, 10, 10240), n("trial_hours", 3, 1, 720))
+    (n("app_trial_mb", 2048, 10, 10240), n("app_trial_hours", 48, 1, 720))
 }
 
 #[derive(Deserialize)]

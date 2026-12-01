@@ -2347,7 +2347,7 @@ body.light .kcb-t.on{background:linear-gradient(180deg,rgba(245,196,81,.32),rgba
 .uf-sec{display:flex;flex-direction:column;min-width:0}
 .uf-tier,#uf_tier{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px}
 .uf-tier button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:0;min-height:48px;padding:4px;border:1px solid var(--ln);border-radius:12px;background:var(--in);color:var(--t);font:inherit;cursor:pointer}
-.uf-tier button b{font-size:12.5px;white-space:nowrap}.uf-tier button small{font-size:10px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.uf-tier button b{font-size:12.5px;white-space:normal;text-align:center;line-height:1.25}.uf-tier button small{font-size:10px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .uf-tier button.tier-vip.on{border-color:#f5c451;background:rgba(245,196,81,.14)}
 .uf-tier button.tier-pro.on{border-color:#a77dff;background:rgba(167,125,255,.14)}
 .uf-tier button.tier-basic.on{border-color:#50a5ff;background:rgba(80,165,255,.14)}

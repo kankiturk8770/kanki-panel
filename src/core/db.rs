@@ -76,6 +76,9 @@ pub struct User {
     /// before (every account made earlier)
     #[serde(skip)]
     pub cred: i64,
+    /// 3.82: true = delivered as a strict tier (V2Ray only / AmneziaWG + WireGuard only / the Kanki app only);
+    /// false = an account delivered before 3.82, which keeps what it has and how it was shown until its next renewal
+    pub strict: bool,
 }
 
 impl User {
@@ -99,6 +102,7 @@ impl User {
             warned: r.get(15)?,
             tier_raw: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
             cred: r.get::<_, Option<i64>>(17)?.unwrap_or(0),
+            strict: r.get::<_, Option<i64>>(18)?.unwrap_or(1) == 1,
         })
     }
 
@@ -156,6 +160,26 @@ impl User {
         } else {
             "basic"
         }
+    }
+
+    /// 3.82: what the account is shown and sent. A strict account: V2Ray (basic) · AmneziaVPN backup + WireGuard
+    /// files (pro) · the Kanki app's code (vip), never another tier's. An account from before keeps exactly what
+    /// 3.81 showed it (the V2Ray link for every tier, the backup and files from PRO up, the code for VIP).
+    pub fn shows_v2(&self) -> bool {
+        if self.strict { self.tier() == crate::access::Tier::Basic } else { true }
+    }
+
+    pub fn shows_wg(&self) -> bool {
+        if self.strict { self.tier() == crate::access::Tier::Pro } else { self.tier() != crate::access::Tier::Basic }
+    }
+
+    pub fn shows_code(&self) -> bool {
+        self.tier() == crate::access::Tier::Vip
+    }
+
+    /// May this account get `proto`? A strict account only its strict tier's protocols, an older one its tier's
+    pub fn fits(&self, proto: &str) -> bool {
+        if self.strict { self.tier().strict_protocols().contains(&proto) } else { self.tier().allows(proto) }
     }
 
     pub fn explicit_nodes(&self) -> bool {
@@ -263,7 +287,7 @@ pub const MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub const CODE_DIGITS: usize = 39;
 
-const USER_COLS: &str = "id,username,code,limit_gb,used_bytes,expires_at,max_conn,enabled,protocols,nodes,notes,tg_id,created_at,last_seen,online,warned,tier,cred";
+const USER_COLS: &str = "id,username,code,limit_gb,used_bytes,expires_at,max_conn,enabled,protocols,nodes,notes,tg_id,created_at,last_seen,online,warned,tier,cred,strict";
 const NODE_COLS: &str = "id,name,address,endpoint,token,enabled,online,last_sync,info,note,insecure,drain,maint,accept_all,endpoint_mode,sync_state,role,allowed_tiers";
 
 /// The tier an account's protocol list makes: what the plans' services gave (`User::service`)
@@ -401,6 +425,51 @@ fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// 3.82: the strict tiers. `users.strict` is 1 for every account made from now on (the column's default) and 0 for
+/// every account that exists when the column arrives (once): those keep what they have until their next renewal.
+/// The stored plan names with a Latin tier word in the middle («BASIC · 30 گیگ · …», «دلخواه VIP · 25 گیگ …»,
+/// whose bidi broke in Telegram) are renamed once to Persian-first titles («30 گیگ · 30 روزه · 1 کاربر»).
+fn migrate_strict(c: &Connection) -> rusqlite::Result<()> {
+    let mut st = c.prepare("PRAGMA table_info(users)")?;
+    let have = st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<String>>>()?;
+    drop(st);
+    let tx = c.unchecked_transaction()?;
+    if !have.iter().any(|n| n == "strict") {
+        tx.execute("ALTER TABLE users ADD COLUMN strict INTEGER NOT NULL DEFAULT 1", [])?;
+        tx.execute("UPDATE users SET strict=0", [])?;
+    }
+    let done: Option<String> = tx.query_row("SELECT v FROM settings WHERE k='plan_names_v382'", [], |r| r.get(0)).optional()?;
+    if done.as_deref() != Some("1") {
+        let rows: Vec<(i64, String)> = {
+            let mut st = tx.prepare("SELECT id, COALESCE(name,'') FROM plans")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+            v
+        };
+        for (id, name) in rows {
+            if let Some(clean) = clean_plan_name(&name) {
+                tx.execute("UPDATE plans SET name=?1 WHERE id=?2", params![clean, id])?;
+            }
+        }
+        tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('plan_names_v382','1')", [])?;
+    }
+    tx.commit()
+}
+
+/// A stored plan name with a Latin tier word before the volume, Persian first (None = already clean)
+pub fn clean_plan_name(name: &str) -> Option<String> {
+    const WORDS: &[&str] = &["BASIC", "PRO", "VIP", "V2Ray", "Basic", "Pro", "Vip"];
+    let n = name.trim();
+    for w in WORDS {
+        if let Some(rest) = n.strip_prefix(&format!("{} · ", w)).filter(|r| r.contains(" گیگ")) {
+            return Some(rest.to_string());
+        }
+        if let Some(rest) = n.strip_prefix(&format!("دلخواه {} · ", w)).filter(|r| r.contains(" گیگ")) {
+            return Some(format!("دلخواه {}", rest));
+        }
+    }
+    None
+}
+
 /// 3.78: the three nested tiers. Servers get their tier tags (`nodes.allowed_tiers`, every tier on every server that
 /// exists, so nobody moves); plans sell `basic` / `pro` / `vip` (the old names `v2ray` / `game` renamed in place, the
 /// orders keep their plans); the «new user» default tier follows. The accounts' tiers are renamed by `migrate_phase3`.
@@ -514,6 +583,7 @@ impl Db {
         migrate_phase3(&c).expect("schema: payment ledger, mini app nonces, vip tier (3.70)");
         migrate_app(&c).expect("schema: app trials, app orders, toman handover (3.77)");
         migrate_tiers(&c).expect("schema: basic / pro / vip tiers and server tier tags (3.78)");
+        migrate_strict(&c).expect("schema: strict tiers and clean plan names (3.82)");
         // keep logs bounded
         trim_logs(&c);
         if let Err(e) = c.busy_timeout(std::time::Duration::from_secs(5)) {
@@ -702,7 +772,8 @@ impl Db {
                 if ok.is_empty() {
                     ok = vec!["awg", "wg"];
                 }
-                format!("{},{}", basic, ok.join(","))
+                // 3.82: no V2Ray in PRO
+                ok.join(",")
             }
             crate::access::Tier::Vip => crate::access::VIP_PROTOS.join(","),
         }
@@ -1135,9 +1206,12 @@ pub mod txn {
                 list.push(p.to_string());
             }
         }
-        let ps = to.clamp(&list.join(","));
-        // only from the tier read above: two upgrades at once change it once
-        let n = c.execute("UPDATE users SET protocols=?1, tier=?2 WHERE id=?3 AND tier=?4", params![ps, to.as_str(), id, u.tier_raw])
+        let mut ps = to.strict_clamp(&list.join(","));
+        if ps.is_empty() {
+            ps = to.strict_protocols().join(",");
+        }
+        // only from the tier read above: two upgrades at once change it once (3.82: as a strict account)
+        let n = c.execute("UPDATE users SET protocols=?1, tier=?2, strict=1 WHERE id=?3 AND tier=?4", params![ps, to.as_str(), id, u.tier_raw])
             .map_err(|e| e.to_string())?;
         if n != 1 {
             return Err("the account changed meanwhile".into());
@@ -1201,7 +1275,10 @@ pub fn default_setting(k: &str) -> &'static str {
         "card_on" => "1",
         "np_coins" => "usdttrc20,trx,ton",
         "trial_mb" => "300",
-        "trial_hours" => "3",
+        // 3.82: the V2Ray trial is a day; the Kanki app's own VIP trial 2 GB for 48 hours
+        "trial_hours" => "24",
+        "app_trial_mb" => "2048",
+        "app_trial_hours" => "48",
         "ref_gb" => "5",
         "ref_days" => "7",
         "ref_pct" => "10",
@@ -1224,6 +1301,32 @@ pub fn default_setting(k: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 3.82: every account that exists when `users.strict` arrives keeps what it has (0); every account made after
+    /// is strict (1, the column's default); the old plan names with a Latin tier word before the volume are renamed
+    /// Persian first, once (the admin's own names stay)
+    #[test]
+    fn the_strict_column_keeps_old_accounts_and_plan_names_are_cleaned_once() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, protocols TEXT);
+            CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE plans(id INTEGER PRIMARY KEY, name TEXT);
+            INSERT INTO users(username, protocols) VALUES('oldpro','xray,hy2,awg,wg'),('oldvip','xray,hy2,kmix,awg,wg,dns');
+            INSERT INTO plans(name) VALUES('BASIC · 30 گیگ · 30 روزه · 1 کاربر'),('دلخواه VIP · 25 گیگ · 30 روزه'),('Std'),('PRO · 40 گیگ · 30 روزه · 1 کاربر'),('VIP Gold');").unwrap();
+        migrate_strict(&c).unwrap();
+        let strict = |name: &str| c.query_row("SELECT strict FROM users WHERE username=?1", [name], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((strict("oldpro"), strict("oldvip")), (0, 0));
+        c.execute("INSERT INTO users(username, protocols) VALUES('newpro','awg,wg')", []).unwrap();
+        assert_eq!(strict("newpro"), 1);
+        let names: Vec<String> = c.prepare("SELECT name FROM plans ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+        assert_eq!(names, vec!["30 گیگ · 30 روزه · 1 کاربر", "دلخواه 25 گیگ · 30 روزه", "Std", "40 گیگ · 30 روزه · 1 کاربر", "VIP Gold"]);
+        // once: a name the admin writes later in the old shape stays, and a second run changes no account
+        c.execute("UPDATE plans SET name='BASIC · 99 گیگ · 30 روزه · 1 کاربر' WHERE id=3", []).unwrap();
+        migrate_strict(&c).unwrap();
+        assert_eq!(c.query_row("SELECT name FROM plans WHERE id=3", [], |r| r.get::<_, String>(0)).unwrap(), "BASIC · 99 گیگ · 30 روزه · 1 کاربر");
+        assert_eq!((strict("oldpro"), strict("newpro")), (0, 1));
+        assert_eq!(clean_plan_name("30 گیگ · 30 روزه · 1 کاربر"), None);
+    }
 
     fn temp_db() -> (std::path::PathBuf, Db) {
         let dir = std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
@@ -1302,13 +1405,13 @@ mod tests {
         assert_eq!((u.service(), u.tier()), ("basic", crate::access::Tier::Basic));
         let u = db.create_user("hy", 10.0, 30, 1, "hy2", "", "", 0).unwrap();
         assert_eq!(u.service(), "basic");
-        // pro = basic + the admin's WireGuard / AmneziaWG choice; never KANKI MIX or Kanki DNS
-        assert_eq!(db.service_protocols("pro"), "xray,hy2,awg,wg");
-        assert_eq!(db.service_protocols("game"), "xray,hy2,awg,wg");
+        // 3.82: pro = the admin's WireGuard / AmneziaWG choice only (no V2Ray); never KANKI MIX or Kanki DNS
+        assert_eq!(db.service_protocols("pro"), "awg,wg");
+        assert_eq!(db.service_protocols("game"), "awg,wg");
         db.set("game_protocols", "awg,kmix,dns");
-        assert_eq!(db.service_protocols("pro"), "xray,hy2,awg");
+        assert_eq!(db.service_protocols("pro"), "awg");
         db.set("game_protocols", "kmix");
-        assert_eq!(db.service_protocols("pro"), "xray,hy2,awg,wg");
+        assert_eq!(db.service_protocols("pro"), "awg,wg");
         let u = db.create_user("gm", 10.0, 30, 1, "wg,awg", "", "", 0).unwrap();
         assert_eq!(u.service(), "pro");
         let u = db.create_user("gm2", 10.0, 30, 1, "xray,hy2,awg", "", "", 0).unwrap();

@@ -140,7 +140,7 @@ async fn admin_monitor(State(app): St, h: HeaderMap) -> Response {
 /// The settings the bot's admins change from the mini app (the web panel keeps only the bot's token)
 pub const BOT_KEYS: &[&str] = &[
     "sales_on", "warn_on", "mini_menu", "brand_name", "support", "app_link", "win_link", "channel", "welcome",
-    "trial_on", "trial_mb", "trial_hours", "ref_gb", "ref_days", "ref_pct", "ref_new_pct", "trial_offer_pct",
+    "trial_on", "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "ref_gb", "ref_days", "ref_pct", "ref_new_pct", "trial_offer_pct",
     "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
     "card_on", "card_number", "card_holder", "wallet_on", "wallet_text", "ton_address", "usdt_address", "usd_rate",
     "np_on", "np_key", "np_coins", "zp_on", "zp_merchant", "zp_callback", "ton_on", "stars_on", "star_usd", "toncenter_key",
@@ -615,6 +615,7 @@ fn account_json(app: &App, u: &User) -> Value {
         }
     }
     let left = if u.expires_at > 0 { ((u.expires_at - now()) as f64 / 86400.0).ceil().max(0.0) as i64 } else { -1 };
+    let (show_v2, show_wg, show_code) = (u.shows_v2(), u.shows_wg(), u.shows_code());
     json!({
         "id": u.id, "name": u.username, "status": u.status(),
         "used_gb": (u.used_gb() * 100.0).round() / 100.0, "limit_gb": u.limit_gb,
@@ -624,15 +625,20 @@ fn account_json(app: &App, u: &User) -> Value {
         "service": u.service(),
         // 3.78: the account's tier and, for basic / pro, the upgrades on offer with their trade-in credit (priced here;
         // the page only shows them and sends back the plan's id)
-        "tier": u.tier().as_str(), "tier_name": u.tier().badge(),
+        "tier": u.tier().as_str(), "tier_name": u.tier().label(),
         "upgrade": upgrade_json(app, u),
-        "v2link": crate::api::v2_sub_link(app, u),
-        "code": u.sub_code(),
-        "wg": protos.contains(&"wireguard"), "awg": protos.contains(&"amneziawg"), "hy2": protos.contains(&"hysteria2"),
+        // 3.82: only what the account's tier delivers (an account from before keeps what it had): the V2Ray link
+        // (basic), the AmneziaVPN backup and the WireGuard files (pro), the app's code (vip)
+        "strict": u.strict, "show": { "v2": show_v2, "wg": show_wg, "code": show_code },
+        "page": format!("{}/sub/h/{}", crate::api::sub_origin(app), crate::sublink::hash_of(app, u)),
+        "v2link": if show_v2 { crate::api::v2_sub_link(app, u) } else { String::new() },
+        "code": if show_code { u.sub_code() } else { String::new() },
+        "wg": show_wg && protos.contains(&"wireguard"), "awg": show_wg && protos.contains(&"amneziawg"), "hy2": show_v2 && protos.contains(&"hysteria2"),
         // an AmneziaVPN backup can be made (WireGuard, AmneziaWG or an Xray link the app reads)
-        "amz": protos.contains(&"wireguard") || protos.contains(&"amneziawg") || crate::xray::panel::user_links(app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some()),
+        "amz": show_wg && (protos.contains(&"wireguard") || protos.contains(&"amneziawg") || crate::xray::panel::user_links(app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some())),
         // the subscription link, then every Hysteria2 and Xray link (to copy into v2rayNG / Hiddify at once)
-        "links": crate::api::links_text(app, u),
+        "links": if show_v2 { crate::api::links_text(app, u) } else { None },
+        "win": if show_code { crate::api::kanki_win(app, u) } else { String::new() },
         "servers": servers,
         // 3.74: the Kanki app's Android file to download straight from the page (only for a tier that uses it)
         "apk": apk_url(app, u),
@@ -654,7 +660,7 @@ fn upgrade_json(app: &App, u: &User) -> Value {
 /// The address of the Kanki app's Android file for this subscriber (`/sub/<code>/app/<abi>`: only a subscriber's
 /// code downloads it): the 64-bit build first, else the universal one; "" for a v2ray account or with no file
 fn apk_url(app: &App, u: &User) -> String {
-    if u.tier() == crate::access::Tier::Basic {
+    if !u.shows_code() {
         return String::new();
     }
     let files: Vec<crate::apps::AppFile> = crate::apps::list(app).into_iter().filter(|f| !f.tg_only).collect();
@@ -845,7 +851,10 @@ async fn shop(State(app): St, h: HeaderMap) -> Response {
     let (up, all): (i64, i64) = app.db.with(|c| c.query_row(
         "SELECT COALESCE(SUM(CASE WHEN online=1 THEN 1 ELSE 0 END),0), COUNT(*) FROM nodes WHERE COALESCE(enabled,1)=1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0)));
     let live = json!({ "online": up, "total": all, "gaming": app.db.get("kmix_on") != "0" });
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "sales": on, "plans": plans, "custom": crate::shop::custom_json(&app.db), "live": live }))).into_response()
+    // 3.82: each tier's locations (the servers tagged for it in the panel): flag and Persian name
+    let locs: serde_json::Map<String, Value> = crate::access::TIERS.iter().map(|t| (t.as_str().to_string(),
+        Value::Array(crate::api::tier_locations(&app, *t).into_iter().map(|(cc, f, n)| json!({ "cc": cc, "flag": f, "fa": n })).collect()))).collect();
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "sales": on, "plans": plans, "custom": crate::shop::custom_json(&app.db), "live": live, "locs": locs }))).into_response()
 }
 
 /// POST /tg/api/buy {pid} or {svc, gb, days, users} (+ renew: <account>, name): the bot shows that plan and the
@@ -915,6 +924,28 @@ async fn upgrade(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Respon
 
 #[cfg(test)]
 mod tests {
+    /// 3.82: «اشتراک من» gets only what the account's tier delivers: V2Ray the link (no code); آمنزیا و وایرگارد the
+    /// backup and the configs page (no V2Ray link, no code); Kanki VPN the code (no link); an account from before 3.82
+    /// keeps what it had (the V2Ray link next to its backup)
+    #[test]
+    fn my_subscription_cards_get_only_their_tier() {
+        let app = crate::test_app();
+        let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443"}"#;
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('de','DE','https://x','198.51.100.8','t','custom',?1,1)", &[&info]).unwrap();
+        let mk = |name: &str, svc: &str| app.db.create_user(name, 10.0, 30, 1, &app.db.service_protocols(svc), "", "", 0).unwrap();
+        let (b, p, v) = (mk("bas", "basic"), mk("pro", "pro"), mk("vip", "vip"));
+        let j = |u: &User| account_json(&app, u);
+        let (jb, jp, jv) = (j(&b), j(&p), j(&v));
+        assert!(!jb["v2link"].as_str().unwrap().is_empty() && jb["code"] == "" && jb["amz"] == false && jb["show"]["v2"] == true, "{}", jb);
+        assert!(jp["v2link"] == "" && jp["code"] == "" && jp["links"].is_null() && jp["amz"] == true && jp["show"]["wg"] == true && jp["hy2"] == false, "{}", jp);
+        assert!(jp["page"].as_str().unwrap().contains("/sub/h/") && !jp["page"].as_str().unwrap().contains(&p.sub_code()), "{}", jp);
+        assert!(jv["v2link"] == "" && jv["code"] == v.sub_code().as_str() && jv["amz"] == false && jv["links"].is_null() && jv["show"]["code"] == true, "{}", jv);
+        assert_eq!((jb["tier_name"].as_str(), jp["tier_name"].as_str(), jv["tier_name"].as_str()), (Some("V2Ray"), Some("آمنزیا و وایرگارد"), Some("Kanki VPN")));
+        app.db.exec("UPDATE users SET protocols='xray,hy2,awg,wg', strict=0 WHERE id=?1", &[&p.id]).unwrap();
+        let old = j(&app.db.user(p.id).unwrap());
+        assert!(!old["v2link"].as_str().unwrap().is_empty() && old["amz"] == true && old["code"] == "" && old["strict"] == false, "{}", old);
+    }
+
     use super::*;
 
     #[tokio::test]

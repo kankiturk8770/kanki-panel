@@ -50,8 +50,10 @@ async fn a_device_gets_one_trial_and_a_second_claim_is_409() {
     assert_eq!(h["cache-control"], "no-store");
     let code = v["activation_code"].as_str().unwrap().to_string();
     assert!(code.starts_with("kanki-"));
-    assert_eq!(v["quota_mb"], 300);
-    assert!(v["expires_at"].as_i64().unwrap() > now() + 3 * 3600 - 60);
+    // 3.82: the app's VIP trial is 2 GB for 48 hours by default (its own settings, not the bot's V2Ray trial)
+    assert_eq!(v["quota_mb"], 2048);
+    let exp = v["expires_at"].as_i64().unwrap();
+    assert!(exp > now() + 48 * 3600 - 60 && exp <= now() + 48 * 3600 + 5, "{}", exp);
     // the same device again, written another way (case, spaces), from another address: refused, nothing made
     let users = app.db.users().len();
     let (st, v, _) = call(&app, Method::POST, "/api/app/trial", "198.51.100.22", Some(r#"{"device_id":"  A1B2C3D4E5F6A7B8-pixel-8 "}"#), None).await;
@@ -70,8 +72,8 @@ async fn a_device_gets_one_trial_and_a_second_claim_is_409() {
     assert_eq!((ov["users"].as_i64(), ov["active"].as_i64(), ov["online"].as_i64(), ov["trials"].as_i64()), (Some(0), Some(0), Some(0), Some(1)));
     let (_, tr, _) = call(&app, Method::GET, "/api/trials", "127.0.0.1", None, Some(&auth)).await;
     let t0 = &tr["trials"][0];
-    assert_eq!((t0["source"].as_str(), t0["device"].as_str().map(|d| d.len()), t0["quota_mb"].as_f64()), (Some("app"), Some(12), Some(300.0)));
-    assert!(t0["left_s"].as_i64().unwrap() > 3 * 3600 - 60);
+    assert_eq!((t0["source"].as_str(), t0["device"].as_str().map(|d| d.len()), t0["quota_mb"].as_f64()), (Some("app"), Some(12), Some(2048.0)));
+    assert!(t0["left_s"].as_i64().unwrap() > 48 * 3600 - 60);
     // without a login the trials page is refused
     assert_eq!(call(&app, Method::GET, "/api/trials", "127.0.0.1", None, None).await.0, StatusCode::UNAUTHORIZED);
     // a customer's account is never removed as a trial; the trial is

@@ -2720,7 +2720,7 @@ mod emit {
         User {
             id: 0, username: String::new(), code: String::new(), limit_gb: 0.0, used_bytes: 0, expires_at: 0, max_conn: 0, enabled: true,
             protocols: String::new(), nodes: String::new(), notes: String::new(), tg_id: 0, created_at: 0, last_seen: 0, online: 0, warned: 0,
-            tier_raw: String::new(), cred: 0,
+            tier_raw: String::new(), cred: 0, strict: true,
         }
     }
 }

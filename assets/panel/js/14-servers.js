@@ -198,7 +198,7 @@ function srvCores(s){var sw=(s.switches&&s.switches.cores)||{},live={};coresOf(s
   (roles.length?'<label class="f" for="srole_'+esc(s.key)+'">'+t('Role')+'</label><select id="srole_'+esc(s.key)+'" data-srole="'+esc(s.key)+'">'+roles.map(function(r){return '<option value="'+r+'"'+(r==role?' selected':'')+'>'+esc(t(r))+'</option>'}).join('')+'</select>':'')+
   // (3.78) which tiers' accounts this server takes (a dedicated VIP server, one server per protocol, …)
   (s.node&&role!='panel'&&role!='iran'?'<label class="f">'+t('Tiers on this server')+'</label><div class="srv-tiers" role="group" data-stiers="'+esc(s.key)+'">'+TIER_KEYS.map(function(k){var on=nodeTiers(s.node).indexOf(k)>=0;
-   return '<label class="stc tb-'+k+(on?' on':'')+'"><input type="checkbox" value="'+k+'"'+(on?' checked':'')+'><b dir="ltr">'+TIER_NAMES[k]+'</b></label>'}).join('')+'</div>':'')+
+   return '<label class="stc tb-'+k+(on?' on':'')+'"><input type="checkbox" value="'+k+'"'+(on?' checked':'')+'><b dir="auto">'+TIER_NAMES[k]+'</b></label>'}).join('')+'</div>':'')+
   '<div class="core-sw" role="group" aria-label="'+esc(t('Cores on this server'))+'">'+SW_CORES.map(function(c){var x=sw[c[0]]||{can:false,on:false,why:''},l=live[c[0]];
    return '<label class="csw'+(x.on?' on':'')+(x.can?'':' dis')+'" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'"'+(x.why?' title="'+esc(t(x.why))+'"':'')+'>'+
     '<span class="nm"><b>'+c[1]+'</b><small>'+(x.can?(l&&l[3]?'<span class="ltr">'+esc(String(l[3]))+'</span>':t(x.on?'On':'Off')):esc(t(x.why||'Not available')))+'</small></span>'+

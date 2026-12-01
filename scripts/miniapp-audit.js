@@ -47,6 +47,9 @@ const SHOP = {
   plans: CURATED.map((p, i) => ({ id: i + 1, name: p[0], service: p[0], gb: p[1], days: p[2], conns: p[3], toman: p[4], badge: p[5], old_toman: 0, usd: 0 })),
   custom: Object.assign({}, PRICING, { floors: CURATED.map(p => [p[0], p[1], p[2], p[3], p[4]]) }),
   live: { total: 5, online: 5 },
+  // 3.82: each tier's locations (the servers tagged for it in the panel)
+  locs: { basic: [{ cc: 'DE', flag: '🇩🇪', fa: 'آلمان' }, { cc: 'NL', flag: '🇳🇱', fa: 'هلند' }], pro: [{ cc: 'DE', flag: '🇩🇪', fa: 'آلمان' }],
+    vip: [{ cc: 'DE', flag: '🇩🇪', fa: 'آلمان' }, { cc: 'NL', flag: '🇳🇱', fa: 'هلند' }, { cc: 'SE', flag: '🇸🇪', fa: 'سوئد' }] },
 };
 const srv = (name, cc, iran, protocols) => ({ name, cc, iran, protocols });
 const ACC = (o) => Object.assign({
@@ -55,12 +58,15 @@ const ACC = (o) => Object.assign({
 }, o);
 const ME = {
   accounts: [
-    ACC({ id: 1, name: 'sara', service: 'vip', tier: 'vip', wg: true, awg: true, amz: true, links: 'vless://a', apk: 'https://sub.kanki.test/sub/kanki-1-abcdef/app/arm64-v8a',
+    ACC({ id: 1, name: 'sara', service: 'vip', tier: 'vip', strict: true, show: { v2: false, wg: false, code: true }, v2link: '', hy2: false, wg: false, awg: false, amz: false, links: null,
+      apk: 'https://sub.kanki.test/sub/kanki-1-abcdef/app/arm64-v8a', win: 'https://kanki.test/win', page: 'https://sub.kanki.test/sub/h/s1',
       servers: [srv('de1', 'DE', false, ['wireguard', 'amneziawg', 'xray']), srv('nl1', 'NL', true, ['wireguard', 'amneziawg', 'hysteria2']), srv('fi1', 'FI', false, ['xray'])] }),
-    ACC({ id: 2, name: 'nima', service: 'pro', tier: 'pro', wg: true, awg: true, amz: true, links: 'vless://p',
+    ACC({ id: 2, name: 'nima', service: 'pro', tier: 'pro', strict: true, show: { v2: false, wg: true, code: false }, v2link: '', code: '', hy2: false, wg: true, awg: true, amz: true, links: null,
+      page: 'https://sub.kanki.test/sub/h/n2',
       upgrade: { days_left: 20, ratio: 0.4, plans: [{ plan_id: 9, tier: 'vip', tier_name: '👑 VIP', name: 'VIP', gb: 50, days: 30, users: 1, price: 190000, credit: 55000, payable: 135000 }, { plan_id: 12, tier: 'vip', tier_name: '👑 VIP', name: 'VIP', gb: 300, days: 90, users: 3, price: 680000, credit: 55000, payable: 625000 }] },
       servers: [srv('de1', 'DE', false, ['wireguard', 'amneziawg', 'xray'])] }),
-    ACC({ id: 3, name: 'mahtab', service: 'basic', tier: 'basic', wg: false, awg: false, amz: false, links: 'vless://b', connections: 1,
+    ACC({ id: 3, name: 'mahtab', service: 'basic', tier: 'basic', strict: true, show: { v2: true, wg: false, code: false }, code: '', wg: false, awg: false, amz: false, links: 'vless://b', connections: 1,
+      page: 'https://sub.kanki.test/sub/h/m3',
       upgrade: { days_left: 12, ratio: 0.3, plans: [{ plan_id: 5, tier: 'pro', tier_name: '⚡ PRO', name: 'PRO', gb: 40, days: 30, users: 1, price: 140000, credit: 20000, payable: 120000 }, { plan_id: 9, tier: 'vip', tier_name: '👑 VIP', name: 'VIP', gb: 50, days: 30, users: 1, price: 190000, credit: 20000, payable: 170000 }] },
       servers: [srv('de1', 'DE', false, ['xray', 'hysteria2']), srv('nl1', 'NL', false, ['xray'])] }),
   ],
@@ -245,7 +251,12 @@ async function noKey(p, where) {
     if ((await p.$$('.k-guide[data-tab="srv"]')).length !== 1 || (await p.$$('.k-shared')).length || (await p.$$('.k-mini .k-det')).length) fail(w, 'not ONE servers link, or a details fold');
     // the actions on one row; VIP copies its code from «کپی کد» without ever showing it
     const qas = await p.$$eval('.k-mini', es => es.map(e => { const q = Array.from(e.querySelectorAll('.k-qa')); return { n: q.map(b => b.textContent.trim()).join('|'), row: new Set(q.map(b => Math.round(b.getBoundingClientRect().top))).size, cut: q.some(b => { const s = b.querySelector('span'); return s.scrollWidth > s.clientWidth + 1; }) }; }));
-    if (qas[0].n !== 'کپی لینک|ارسال به چت|کپی کد|تمدید' || qas[1].n.includes('کپی کد') || qas[2].n.includes('کپی کد') || qas.some(x => x.row !== 1 || x.cut)) fail(w, 'card actions: ' + JSON.stringify(qas));
+    // 3.82: strictly the tier's own — Kanki VPN: the code and the app; آمنزیا و وایرگارد: the backup and the configs page;
+    // V2Ray: the link. Never another tier's action, never a raw key
+    const wantQa = ['کپی کد|دانلود اپ|تمدید', 'بکاپ آمنزیا|کانفیگ‌ها|تمدید|ارتقا', 'کپی لینک|ارسال به چت|تمدید|ارتقا'];
+    if (qas.map(x => x.n).join(' / ') !== wantQa.join(' / ') || qas.some(x => x.row !== 1 || x.cut)) fail(w, 'card actions: ' + JSON.stringify(qas));
+    const links = await p.$$eval('.k-mini a.k-qa', es => es.map(e => e.getAttribute('href')));
+    if (links.join() !== 'https://sub.kanki.test/sub/kanki-1-abcdef/app/arm64-v8a,https://sub.kanki.test/sub/h/n2') fail(w, 'card links: ' + JSON.stringify(links));
     await noKey(p, w + ' services');
     await p.click('.k-mini .k-qa.key');
     await p.waitForTimeout(200);
@@ -263,12 +274,13 @@ async function noKey(p, where) {
     // each tier its own two 30-day plans, plain copy (no core names), platform / app chips and its colour on the page
     {
       const tabs = await p.$$eval('[data-svc]', bs => bs.map(b => { const c = b.querySelector('.kc'); return [b.dataset.svc, Math.round(b.getBoundingClientRect().top), b.querySelector('span').textContent.trim(), c ? c.getAttribute('class') : '', /\p{Extended_Pictographic}/u.test(b.querySelector('span').textContent)]; }));
-      if (tabs.map(t => t[0]).join() !== 'basic,pro,vip' || tabs.map(t => t[2]).join() !== 'V2Ray,PRO,VIP' || tabs.some(t => t[4])) fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
+      if (tabs.map(t => t[0]).join() !== 'basic,pro,vip' || tabs.map(t => t[2].replace(/[\u2066-\u2069]/g, '')).join() !== 'V2Ray,آمنزیا / وایرگارد,Kanki VPN' || tabs.some(t => t[4])) fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
       if (tabs.map(t => t[3]).join() !== 'kc kc-basic,kc kc-pro,kc kc-vip') fail(w, 'shop: tab crowns ' + JSON.stringify(tabs.map(t => t[3])));
       if (new Set(tabs.map(t => t[1])).size !== 1) fail(w, 'shop: tier tabs wrap onto two rows');
       if ((await p.$$('.k-plan')).length !== 4) fail(w, 'shop: VIP opens without its 4 plan cards');
-      const want = { vip: 'Kanki VPN · AmneziaVPN · V2Box', pro: 'AmneziaVPN · V2Box · v2rayN', basic: 'v2rayNG · V2Box · v2rayN' };
-      const name = { vip: 'اشتراک VIP · اختصاصی و کامل', pro: 'اشتراک PRO · حرفه‌ای', basic: 'اشتراک V2Ray · اقتصادی' };
+      const want = { vip: 'اندروید · ویندوز — Kanki VPN', pro: 'اندروید · آیفون · ویندوز — AmneziaVPN · WireGuard', basic: 'آیفون · اندروید · ویندوز — V2Box · v2rayNG · v2rayN' };
+      const name = { vip: 'اپلیکیشن Kanki VPN · اختصاصی', pro: 'اشتراک آمنزیا و وایرگارد · حرفه‌ای', basic: 'اشتراک V2Ray · اقتصادی' };
+      const flags = { vip: '🇩🇪🇳🇱🇸🇪', pro: '🇩🇪', basic: '🇩🇪🇳🇱' };
       for (const t of ['pro', 'basic', 'vip']) {
         await p.click(`[data-svc="${t}"]`);
         await p.waitForTimeout(350);
@@ -276,7 +288,7 @@ async function noKey(p, where) {
         // pill / stat boxes / filler line, and the first plan within 260 px of the top so 3-4 rows show at once
         const sh = await p.evaluate(() => {
           const r = x => x.getBoundingClientRect(), seg = document.querySelector('[data-svc]').closest('.seg'), st = document.querySelector('.k-strip'), pl = Array.from(document.querySelectorAll('.k-plan'));
-          return { seg: r(seg).height, strip: r(st).height, b: st.querySelector('b').textContent.replace(/[\u2066-\u2069]/g, ''), sm: st.querySelector('small').textContent.replace(/[\u2066-\u2069]/g, ''),
+          return { seg: r(seg).height, strip: r(st).height, b: st.querySelector('b .t').textContent.replace(/[\u2066-\u2069]/g, ''), locs: (st.querySelector('.k-locs') || { textContent: '' }).textContent, sm: st.querySelector('small').textContent.replace(/[\u2066-\u2069]/g, ''),
             stripCut: st.querySelector('small span').getBoundingClientRect().width > st.querySelector('small').clientWidth + 1, kinds: Array.from(document.querySelectorAll('[data-cat]')).map(b => b.textContent.trim()).join('|'),
             first: r(pl[0]).top + window.scrollY, hs: pl.map(e => Math.round(r(e).height)),
             junk: pl.filter(e => e.querySelector('.k-badge, .k-stats, .k-feat, .k-rib') || /VIP|PRO|V2Ray|اپلیکیشن کانکی|یک لینک اشتراک/.test(e.textContent)).length,
@@ -284,7 +296,7 @@ async function noKey(p, where) {
             sub: pl.map(e => e.querySelector('.k-pv small').textContent.replace(/[\u2066-\u2069]/g, '')), price: pl.map(e => e.querySelector('.k-pp strong').textContent.replace(/[\u2066-\u2069]/g, '')),
             tags: pl.map(e => (e.querySelector('.k-tag') || { textContent: '' }).textContent).join('|') };
         });
-        if (sh.seg > 42 || sh.strip > 58 || sh.b !== name[t] || sh.sm !== 'اندروید · آیفون · ویندوز — ' + want[t] || sh.stripCut) fail(w, `shop ${t}: tier bar / strip ${JSON.stringify(sh)}`);
+        if (sh.seg > 42 || sh.strip > 58 || sh.b !== name[t] || sh.sm !== want[t] || sh.locs !== flags[t] || sh.stripCut) fail(w, `shop ${t}: tier bar / strip ${JSON.stringify(sh)}`);
         if (sh.kinds !== 'پلن‌ها|پلن دلخواه') fail(w, `shop ${t}: sub-tabs ${sh.kinds}`);
         if (sh.hs.length !== 4 || sh.hs.some(h => h > 96) || sh.junk || !sh.row) fail(w, `shop ${t}: plan rows ${JSON.stringify({ hs: sh.hs, junk: sh.junk, row: sh.row })}`);
         if (sh.first > 260) fail(w, `shop ${t}: the first plan starts at ${sh.first} px (> 260)`);
@@ -374,12 +386,18 @@ async function noKey(p, where) {
     await geometry(p, w + ' guide v2ray');
     await p.click('[data-acc="0"]');
     await p.waitForTimeout(350);
-    const first = await p.$eval('.acc.app', e => e.innerText);
-    if (!/Kanki VPN/.test(first) || !/پیشنهادی/.test(first)) fail(w, 'guide: the Kanki app is not first and recommended');
+    // 3.82: a Kanki VPN account's guide is the app alone (no AmneziaVPN, no V2Ray app), opened, with its APK
+    const vipApps = await p.$$eval('.acc.app .nm b', es => es.map(e => e.textContent.trim()));
+    if (vipApps.join() !== 'Kanki VPN') fail(w, 'guide vip: apps ' + JSON.stringify(vipApps));
     if (!(await p.$('.acc.app.open a[href*="/app/arm64-v8a"]'))) fail(w, 'guide: no direct APK download');
+    await geometry(p, w + ' guide vip');
+    // the آمنزیا و وایرگارد account: AmneziaVPN only (no V2Ray app, no Kanki app), its APK through /dl/
+    await p.click('[data-acc="1"]');
+    await p.waitForTimeout(350);
+    const proApps = await p.$$eval('.acc.app .nm b', es => es.map(e => e.textContent.trim()));
+    if (proApps.join() !== 'AmneziaVPN') fail(w, 'guide pro: apps ' + JSON.stringify(proApps));
     if ((await p.$$('.ltr-chip')).length < 1) fail(w, 'guide: English UI terms are not isolated');
     if (!(await p.$('a[href="/dl/amnezia-apk"]')) || (await p.$('a[href*="github.com"]'))) fail(w, 'guide: AmneziaVPN APK through /dl/');
-    await geometry(p, w + ' guide vip');
     // every app card's icon is a square badge, never a stretched bar
     for (const pl of ['a', 'i', 'w']) {
       await p.click(`[data-p="${pl}"]`);

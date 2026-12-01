@@ -21,6 +21,9 @@ pub const BASIC_PROTOS: &[&str] = &["xray", "hy2"];
 pub const PRO_PROTOS: &[&str] = &["xray", "hy2", "awg", "wg"];
 /// Every user protocol, in the order a full (vip) account lists them
 pub const VIP_PROTOS: &[&str] = &["xray", "hy2", "kmix", "awg", "wg", "dns"];
+/// 3.82: the strict tiers delivered from now on (new accounts, renewals, upgrades): PRO is AmneziaWG + WireGuard only,
+/// no V2Ray. An account delivered before 3.82 (`users.strict` = 0) keeps the protocols it has until its next renewal.
+pub const STRICT_PRO_PROTOS: &[&str] = &["awg", "wg"];
 /// Every tier, lowest first (the order of `Tier::rank`)
 pub const TIERS: &[Tier] = &[Tier::Basic, Tier::Pro, Tier::Vip];
 
@@ -50,22 +53,47 @@ impl Tier {
         }
     }
 
-    /// The name customers see
+    /// The name customers see (3.82: what each tier really is)
     pub fn label(self) -> &'static str {
         match self {
-            Tier::Basic => "BASIC",
-            Tier::Pro => "PRO",
-            Tier::Vip => "VIP",
+            Tier::Basic => "V2Ray",
+            Tier::Pro => "آمنزیا و وایرگارد",
+            Tier::Vip => "Kanki VPN",
         }
     }
 
-    /// The name with its icon («🛡️ BASIC», «⚡ PRO», «👑 VIP»)
+    /// The name with its icon («💠 V2Ray», «💠 آمنزیا و وایرگارد», «👑 Kanki VPN»)
     pub fn badge(self) -> &'static str {
         match self {
-            Tier::Basic => "🛡️ BASIC",
-            Tier::Pro => "⚡ PRO",
-            Tier::Vip => "👑 VIP",
+            Tier::Basic => "💠 V2Ray",
+            Tier::Pro => "💠 آمنزیا و وایرگارد",
+            Tier::Vip => "👑 Kanki VPN",
         }
+    }
+
+    /// 3.82: the protocols a strict account of this tier gets (new accounts, renewals, upgrades)
+    pub fn strict_protocols(self) -> &'static [&'static str] {
+        match self {
+            Tier::Basic => BASIC_PROTOS,
+            Tier::Pro => STRICT_PRO_PROTOS,
+            Tier::Vip => VIP_PROTOS,
+        }
+    }
+
+    /// `list` without what a strict account of this tier may not have (order kept, no duplicates)
+    pub fn strict_clamp(self, list: &str) -> String {
+        let mut out: Vec<&str> = vec![];
+        for p in list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
+            if self.strict_protocols().contains(&p) && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out.join(",")
+    }
+
+    /// The protocols of `list` a strict account of this tier may not have
+    pub fn strict_outside(self, list: &str) -> Vec<String> {
+        list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && !self.strict_protocols().contains(x)).map(|x| x.to_string()).collect()
     }
 
     /// 0 basic, 1 pro, 2 vip

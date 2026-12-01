@@ -94,7 +94,7 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
   // paid upgrade from the bot starts a fresh period instead)
   (function(){var k=tierKey(u.tier)||'vip',up=TIER_KEYS.slice(TIER_KEYS.indexOf(k)+1);
    return '<div class="us-upg"><span>'+tierBadge(k)+'<small>'+t(up.length?'Same account, code, volume and end date; the other cores are added.':'The highest tier')+'</small></span>'+
-    up.map(function(x){return '<button type="button" class="btn sm" data-upg="'+x+'">⬆️ <bdi dir="ltr">'+TIER_NAMES[x]+'</bdi></button>'}).join('')+'</div>'})()+
+    up.map(function(x){return '<button type="button" class="btn sm" data-upg="'+x+'">⬆️ <bdi dir="auto">'+TIER_NAMES[x]+'</bdi></button>'}).join('')+'</div>'})()+
   '<div class="qb5 us-q" id="us_q"><button data-t="edit">'+ic('edit',18)+'<span>'+t('Edit')+'</span></button><button data-t="link">'+ic('link',18)+'<span>'+t('Link')+'</span></button><button data-t="qr">'+ic('qr',18)+'<span>QR</span></button>'+
   '<button data-t="reset">'+ic('reset',18)+'<span>'+t('Reset')+'</span></button><button data-t="del" class="x">'+ic('trash',18)+'<span>'+t('Delete')+'</span></button></div>'+
   '<div id="us_p"></div>','usheet');

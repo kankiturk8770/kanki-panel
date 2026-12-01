@@ -252,9 +252,13 @@ pub fn fulfil(c: &rusqlite::Connection, id: i64, to: Tier, add: &str, f: Fresh, 
             list.push(p);
         }
     }
-    let ps = to.clamp(&list.join(","));
+    // 3.82: the upgraded account is a strict account of its new tier
+    let mut ps = to.strict_clamp(&list.join(","));
+    if ps.is_empty() {
+        ps = to.strict_protocols().join(",");
+    }
     let n = c.execute(
-        "UPDATE users SET tier=?1, protocols=?2, expires_at=?3, limit_gb=?4, used_bytes=0, max_conn=?5, warned=0, enabled=1 WHERE id=?6 AND tier=?7",
+        "UPDATE users SET tier=?1, protocols=?2, expires_at=?3, limit_gb=?4, used_bytes=0, max_conn=?5, warned=0, enabled=1, strict=1 WHERE id=?6 AND tier=?7",
         rusqlite::params![to.as_str(), ps, now + days * 86400, gb, users.max(1), id, u.tier_raw],
     ).map_err(|e| e.to_string())?;
     if n != 1 {

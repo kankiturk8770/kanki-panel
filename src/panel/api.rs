@@ -351,7 +351,7 @@ pub fn user_json(app: &App, u: &User) -> Value {
         "traffic_limit_gb": u.limit_gb, "traffic_used_gb": (u.used_gb() * 100.0).round() / 100.0, "used_bytes": u.used_bytes,
         "expires_at": iso(u.expires_at), "expires_ts": u.expires_at,
         "max_connections": u.max_conn, "online_connections": u.online, "enabled": u.enabled,
-        "status": u.status(), "protocols": u.protocols, "nodes": u.nodes, "notes": u.notes, "tier": u.tier().as_str(),
+        "status": u.status(), "protocols": u.protocols, "nodes": u.nodes, "notes": u.notes, "tier": u.tier().as_str(), "strict": u.strict,
         "tg_id": u.tg_id, "created_at": iso(u.created_at), "last_seen_at": iso(u.last_seen), "last_seen_ts": u.last_seen,
         // connected right now: [{ "p": protocol, "s": server }]
         "live": crate::live::of(app, u.id),
@@ -739,7 +739,7 @@ async fn users_create(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
         None => crate::access::Tier::parse(&app.db.get("default_tier")).unwrap_or(crate::access::Tier::Vip),
     };
     let protos = if typed_protos.is_empty() { app.db.service_protocols(tier.service()) } else { typed_protos };
-    let outside = tier.outside(&protos);
+    let outside = tier.strict_outside(&protos);
     if !outside.is_empty() {
         return err(StatusCode::BAD_REQUEST, &format!("outside the {} tier: {}", tier.as_str(), outside.join(", ")));
     }
@@ -836,7 +836,10 @@ async fn users_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b)
     };
     // 3.70: an account has only its tier's protocols. A new tier without a list gets that tier's protocols.
     let protos = if b["protocols"].is_null() && tier != u.tier() { app.db.service_protocols(tier.service()) } else { protos };
-    let outside = tier.outside(&protos);
+    // 3.82: a strict account (or one moved to another tier, which is a new delivery) has only its strict tier's
+    // protocols; an account from before keeps its tier's wider list while it stays in that tier
+    let strict = u.strict || tier != u.tier();
+    let outside = if strict { tier.strict_outside(&protos) } else { tier.outside(&protos) };
     if !outside.is_empty() {
         return err(StatusCode::BAD_REQUEST, &format!("outside the {} tier: {}", tier.as_str(), outside.join(", ")));
     }
@@ -855,8 +858,8 @@ async fn users_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b)
     // a trial that gets more time or data from the admin is not a trial any more (it must not be deleted when it ends)
     let changed_credit = exp != u.expires_at || (gb - u.limit_gb).abs() > f64::EPSILON;
     let r = app.db.exec(
-        "UPDATE users SET username=?1, limit_gb=?2, expires_at=?3, max_conn=?4, protocols=?5, nodes=?6, notes=?7, enabled=?8, warned=0, tier=?10 WHERE id=?9",
-        &[&username, &gb, &exp, &conns, &protos, &nodes, &notes, &enabled, &id, &tier.as_str()],
+        "UPDATE users SET username=?1, limit_gb=?2, expires_at=?3, max_conn=?4, protocols=?5, nodes=?6, notes=?7, enabled=?8, warned=0, tier=?10, strict=?11 WHERE id=?9",
+        &[&username, &gb, &exp, &conns, &protos, &nodes, &notes, &enabled, &id, &tier.as_str(), &(strict as i64)],
     );
     if let Err(e) = r {
         return err(StatusCode::BAD_REQUEST, &e);
@@ -1284,7 +1287,7 @@ async fn proto_all(State(app): St, h: HeaderMap, Path((proto, action)): Path<(St
 /// a `gaming` one never gets Xray; else a V2Ray account turned into VIP and the bot handed it WireGuard and
 /// the app's code, 3.58.1). `combo` accounts take anything. One user's own list can still be changed by hand.
 pub(crate) fn assign_fits(_app: &App, u: &User, proto: &str) -> bool {
-    u.tier().allows(proto)
+    u.fits(proto)
 }
 
 /// The protocol list with `p` added or removed; None when it is already that way.
@@ -1643,7 +1646,7 @@ pub const SETTING_KEYS: &[&str] = &[
     // 3.58.1: what a V2Ray account gets, and plain WireGuard through the Iran tunnels on or off
     "v2ray_protocols", "wg_tunnel_on",
     // 3.56: the short trial, the offers after it, the win-back and the on-time renewal gift (bot.rs)
-    "trial_mb", "trial_hours", "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
+    "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
 ];
 
 /// "owner/repo" with only the characters GitHub allows
@@ -2497,17 +2500,18 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
             }
         }
     }
-    // 3.78: BASIC sees only the V2Ray fold; PRO and VIP also the AmneziaVPN backup and the WireGuard files
-    let basic = u.tier() == crate::access::Tier::Basic;
-    let vip = u.tier() == crate::access::Tier::Vip;
-    let backup = !basic && (u.has_proto("wg") || u.has_proto("awg") || u.has_proto("xray"));
-    if basic {
+    // 3.82: each tier only its own: V2Ray (basic) · the AmneziaVPN backup and the WireGuard files (pro) · the Kanki
+    // app's code (vip); an account from before keeps what 3.81 showed it (`User::shows_*`)
+    let (show_v2, show_wg, vip) = (u.shows_v2(), u.shows_wg(), u.shows_code());
+    let backup = show_wg && (u.has_proto("wg") || u.has_proto("awg") || u.has_proto("xray"));
+    if !show_wg {
         wg.clear();
     }
+    let v2 = if show_v2 { v2 } else { vec![] };
     json!({
         "sub": sub, "username": u.username, "status": u.status(), "active": u.active(),
-        "tier": u.tier().as_str(), "tier_name": u.tier().badge(),
-        "sections": { "v2ray": true, "amnezia": backup, "wg": !wg.is_empty() },
+        "tier": u.tier().as_str(), "tier_name": u.tier().label(), "strict": u.strict,
+        "sections": { "v2ray": show_v2, "amnezia": backup, "wg": !wg.is_empty() },
         "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at, "max_conn": u.max_conn,
         "brand": "KANKI VPN", "support": app.db.get("support"),
         // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
@@ -2517,7 +2521,19 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
         // subscriber's code, else the admin's https download link); "" for PRO and BASIC
         "code": if vip { u.sub_code() } else { String::new() },
         "apk": if vip { kanki_apk(app, u) } else { String::new() },
+        "win": if vip { kanki_win(app, u) } else { String::new() },
     })
+}
+
+/// 3.82: the Kanki app's Windows download for a subscriber: the uploaded installer through their code, else the
+/// admin's own `https://` link; "" with neither
+pub(crate) fn kanki_win(app: &App, u: &User) -> String {
+    if crate::apps::list(app).into_iter().any(|f| f.abi == "windows" && !f.tg_only) {
+        return format!("/sub/{}/app/windows", u.sub_code());
+    }
+    let l = app.db.get("win_link");
+    let l = l.trim();
+    if l.starts_with("https://") && l.len() <= 300 && !l.chars().any(|c| c.is_whitespace() || c == '"' || c == '<') { l.to_string() } else { String::new() }
 }
 
 /// The Kanki app's Android download for a subscriber: the uploaded 64-bit (else universal) build through their code,
@@ -2532,8 +2548,26 @@ fn kanki_apk(app: &App, u: &User) -> String {
     if l.starts_with("https://") && l.len() <= 300 && !l.chars().any(|c| c.is_whitespace() || c == '"' || c == '<') { l.to_string() } else { String::new() }
 }
 
+/// 3.82: the exit countries of the servers that serve a tier (enabled, taking users, tagged for the tier in
+/// `allowed_tiers` and running at least one of its cores), each once, in the panel's order: (code, flag, Persian name)
+pub(crate) fn tier_locations(app: &App, t: crate::access::Tier) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = vec![];
+    for n in app.db.nodes() {
+        let role = n.role();
+        if !n.enabled || !role.serves_users() || !n.takes(t) || !t.strict_protocols().iter().any(|p| role.allows(p)) {
+            continue;
+        }
+        let cc = crate::exitgeo::cc(app, &n.id).to_ascii_uppercase();
+        if cc.len() != 2 || cc == "IR" || out.iter().any(|x| x.0 == cc) {
+            continue;
+        }
+        out.push((cc.clone(), crate::amnezia::flag(&cc), country_fa(&cc)));
+    }
+    out
+}
+
 /// 3.80: the exit country's Persian name for the page («هلند»; its English name when it is not in the list)
-fn country_fa(cc: &str) -> String {
+pub(crate) fn country_fa(cc: &str) -> String {
     const C: &[(&str, &str)] = &[
         ("TR", "ترکیه"), ("DE", "آلمان"), ("NL", "هلند"), ("SE", "سوئد"), ("GB", "انگلیس"), ("FI", "فنلاند"), ("FR", "فرانسه"),
         ("US", "آمریکا"), ("CA", "کانادا"), ("AE", "امارات"), ("IR", "ایران"), ("AM", "ارمنستان"), ("RU", "روسیه"), ("PL", "لهستان"),
@@ -3359,10 +3393,16 @@ mod account_page_tests {
         assert!(lines.len() >= 2 && lines.iter().all(|l| l.contains("://") && !l.trim().is_empty() && !l.contains('\r')), "{:?}", lines);
         assert!(txt.contains("198.51.100.9") && !txt.starts_with('{') && !txt.starts_with('['));
         assert!(lines.iter().all(|l| ["vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://"].iter().any(|p| l.starts_with(p))), "{:?}", lines);
-        // VIP's page: its activation code; its countries in Persian, no core names in the markup's data
+        // 3.82: VIP's page: its activation code only (no V2Ray countries, no sublink tab); the same account from
+        // before 3.82 keeps its countries in Persian, no core names in the markup's data
         let d = data_of(&body(super::sub_page_of(&app, &v, false)).await);
         assert_eq!(d["code"].as_str(), Some(v.sub_code().as_str()));
-        assert!(d["v2"].as_array().unwrap().iter().any(|c| c["fa"] == "سوئد"));
+        assert!(d["v2"].as_array().unwrap().is_empty() && d["sections"]["v2ray"] == false && d["wg"].as_array().unwrap().is_empty(), "{}", d);
+        app.db.exec("UPDATE users SET strict=0 WHERE id=?1", &[&v.id]).unwrap();
+        let old = app.db.user(v.id).unwrap();
+        let d = data_of(&body(super::sub_page_of(&app, &old, false)).await);
+        assert_eq!(d["code"].as_str(), Some(v.sub_code().as_str()));
+        assert!(d["v2"].as_array().unwrap().iter().any(|c| c["fa"] == "سوئد") && d["sections"]["v2ray"] == true);
         geo["vp"]["cc"] = serde_json::json!("NL");
         app.db.set("exit_geo", &geo.to_string());
     }
@@ -3387,6 +3427,10 @@ mod account_page_tests {
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info) VALUES('n1','DE','https://127.0.0.1:9','198.51.100.7','t','custom',?1)", &[&info]).unwrap();
         app.db.set("exit_geo", &serde_json::json!({ "n1": { "ip": "198.51.100.7", "cc": "SE" } }).to_string());
         let u = app.db.create_user("mixer", 10.0, 30, 1, "wg,awg,kmix,dns", "", "", 0).unwrap();
+        // 3.82: a strict VIP account's page lists no file at all (the app only); one from before keeps its files
+        assert!(crate::api::web_data(&app, &u)["wg"].as_array().unwrap().is_empty());
+        app.db.exec("UPDATE users SET strict=0 WHERE id=?1", &[&u.id]).unwrap();
+        let u = app.db.user(u.id).unwrap();
         let n = app.db.node("n1").unwrap();
         assert!(crate::kmix::link(&app, &u, &n).is_some(), "the account has a KANKI MIX link to hide");
         let web = body(super::sub_page_of(&app, &u, false)).await;
