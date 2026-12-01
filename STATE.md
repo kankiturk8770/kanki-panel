@@ -1,5 +1,12 @@
 # STATE
 
+## 3.79.0 — Cyber-Glass + audio-reactive mini app / sub page, compact panel users, V2Ray-first storefront (done; version bumped)
+- Media in the binary (`api::media`: one byte range → 206, bad → 416, week-long immutable cache): `/assets/kanki-logo.mp4` (ADMIN pill removed, 320 px 24 fps, 119 KB), `/assets/kanki-logo-poster.webp`, `/assets/kanki-ambient.mp3` (Sweet.mp3 1:11–2:08, 1.5 s loop crossfade, −16 LUFS, 64 kbps), `/assets/kanki-fx.js` (music 0.30 / 400 ms fades / `kk_snd`, analyser → `--beat`, 28 motes, emblem pause). CSP: `miniapp::MINIAPP_CSP`, `api::SUB_CSP` (media-src / img-src 'self').
+- Mini app: `KANKI VPN`, video emblem, synth engine replaced by kanki-fx; cards without guide/downloads, ONE `.k-shared` block from `entAll()` (union of tiers); shop order `TORDER` basic,pro,vip (🔵 #38BDF8 / 🟣 #A855F7 / 🟡 #F5B73B) with `pl` platform line, `fxTint()` colours page. sub.html: emblem, speaker, tier badge, «N روز», QR frame.
+- Bot: `SERVICES` / `BUY_HEAD` V2Ray → PRO → VIP; top menu = 3 tiers + «🛍️ فروشگاه مینی‌اپ» + back (custom plan only inside a tier, locked to it; `shop_pair(renew, svc)` for a single tier).
+- Panel: `#ust` one-line pills (CSS dots), cards name row + `.uc-h2` badge row (`TIER_SHORT`), sheet `.us-h1/.us-h2`, devices 1 + «+N دستگاه دیگر», edit form opaque head, cores chips (`#uf_cores`, «سایر هسته‌ها (+N)»), servers summary (`#uf_ssum`, «تغییر سرورها»).
+- Tests: `api::media_tests` (ranges, budgets, faststart, CSP, no KANKI PING), bot `buy_shows_the_three_tiers_v2ray_first…`; audits `node scripts/panel-audit.js`, `node scripts/miniapp-audit.js` (SHOTS=dir for screenshots).
+
 ## 3.78.0 — three nested tiers (BASIC / PRO / VIP), server tier tags, panel overhaul, trade-in upgrades (done; version bumped)
 - Tiers (`access::Tier` = basic < pro < vip; old names v2ray / gaming / game / combo still parse): basic = xray,hy2;
   pro = + awg,wg; vip = + kmix,dns + Kanki app code. Migration (`db::migrate_tiers`, `migrate_phase3`): plans

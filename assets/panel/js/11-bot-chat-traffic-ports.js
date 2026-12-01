@@ -66,8 +66,11 @@ function logDraw(){var tb=$('#lg_tabs'),bx=$('#lg_box');if(!tb||!bx)return;
 function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return userEditModal(id);var p=usage(u),st=ustate(u),
   tg=(u.protocols||'').split(',').filter(function(x){return x}).map(function(x){return '<span class="ptag" style="--pc:'+(PCOL[x]||'#999')+'">'+esc(pname(x))+'</span>'}).join(''),
   cls=st=='active'?'g':st=='finished'?'y':'r',lbl=t(st=='active'?'Active':st=='finished'?(u.status=='Limited'?'Limited':'Expired'):'Disabled'),cur='';
- modal('<div class="us-h"><span class="dot '+((u.online_connections>0||liveOf(u).length)?'g':'')+'"></span><b class="ltr nm">'+esc(u.username)+'</b><span class="u-st '+cls+'" id="e_badge">'+lbl+'</span><span class="sp"></span>'+
+ // (3.79) the sticky head in two rows that never overlap: the dot, the whole name, the switch and ✕; then the status,
+ // the tier and the time left
+ modal('<div class="us-h"><div class="us-h1"><span class="dot '+((u.online_connections>0||liveOf(u).length)?'g':'')+'"></span><b class="ltr nm">'+esc(u.username)+'</b>'+
   '<label class="sw"><input type="checkbox" id="e_sw" '+(u.enabled?'checked':'')+' aria-label="'+t('Enable')+'"><span></span></label><button class="ib" onclick="closeModal()" aria-label="close">✕</button></div>'+
+  '<div class="us-h2"><span class="u-st '+cls+'" id="e_badge">'+lbl+'</span>'+tierBadge(u.tier)+'<span class="us-exp">'+ic('clock',13)+'<span>'+(u.expires_ts?leftTxt(u.expires_ts):'∞')+'</span></span></div></div>'+
   '<div class="us-tags">'+(tg||'<span class="ptag none">—</span>')+'</div>'+
   (liveOf(u).length?'<div class="lvlist"><small class="muted" style="width:100%">'+t('Connected now')+'</small>'+liveOf(u).map(function(c){return '<span style="--pc:'+(PCOL[c.p]||'#888')+'"><b>'+esc(pname(c.p))+'</b>'+(c.cc?flagOf(c.cc)+' ':'')+esc(c.s)+(c.t?' · '+flagOf('IR')+' '+t('through Iran'):'')+'</span>'}).join('')+'</div>':'<div class="lvlist"><small class="muted">'+t('Not connected right now')+'</small></div>')+
   '<div class="us-st"><div><small>'+t('Used')+'</small><b class="ltr">'+exactB(u.used_bytes)+' / '+(u.traffic_limit_gb>0?N(gbtxt(u.traffic_limit_gb)):'∞')+'</b><div class="trk"><div class="fil '+(p>85?'hot':'')+'" style="width:'+(p<0?100:Math.max(2,p))+'%"></div></div></div>'+
@@ -78,10 +81,14 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
   (function(){var al=u.after_limit||{},src=al.src||{},k=Object.keys(src);if(!k.length)return '';
    return '<div class="warnbox u-mt2"><b>'+t('Data used after the account ended')+'</b><br>'+k.map(function(x){return '<span class="ltr">'+esc(x)+'</span>: <b class="ltr">'+exactB(src[x])+'</b>'}).join('<br>')+'</div>'})()+
   // (3.40) what is only in the details: note, Telegram ID and the devices that opened the link
-  (function(){var dv=u.devices||[],rows=[];
+  // (3.79) the devices: the latest one in one compact row (app, how long ago, IP); up to 4 more behind «+N»
+  (function(){var dv=(u.devices||[]).slice().sort(function(a,b){return (+b.last||0)-(+a.last||0)}),seen={},rows=[];
+   dv=dv.filter(function(x){var k=(x.app||x.kind||'')+'|'+(x.kanki?1:0)+'|'+(x.ip||'');if(seen[k])return false;seen[k]=1;return true}).slice(0,5);
+   var drow=function(x){return '<span class="us-dev"><b>'+esc(x.app||x.kind||'—')+(x.kanki?' · Kanki':'')+'</b><small>'+(x.last?ago(x.last):'')+'</small><small class="ltr">'+esc(x.ip||'')+'</small></span>'};
    if(u.notes)rows.push('<div><small>'+t('Note')+'</small><span>'+esc(u.notes)+'</span></div>');
    if(u.tg_id)rows.push('<div><small>'+t('Telegram ID')+'</small><span class="ltr">'+esc(String(u.tg_id))+'</span></div>');
-   if(dv.length)rows.push('<div class="wide"><small>'+t('Devices')+' ('+N(dv.length)+')</small>'+dv.map(function(x){return '<span class="us-dev">'+esc(x.app||x.kind||'—')+(x.kanki?' · Kanki':'')+'<small class="ltr">'+esc(x.ip||'')+(x.last?' · '+ago(x.last):'')+'</small></span>'}).join('')+'</div>');
+   if(dv.length)rows.push('<div class="wide us-devs"><small>'+t('Devices')+' ('+N(dv.length)+')</small>'+drow(dv[0])+
+    (dv.length>1?'<div class="us-dmore" id="us_dm" hidden>'+dv.slice(1).map(drow).join('')+'</div><button type="button" class="uf-more" id="us_dmb" data-n="'+(dv.length-1)+'" aria-expanded="false" aria-controls="us_dm"><bdi dir="ltr">+'+N(dv.length-1)+'</bdi> '+t('more devices')+' ▾</button>':'')+'</div>');
    return rows.length?'<div class="us-info">'+rows.join('')+'</div>':''})()+
   // (3.78) the admin raises a BASIC / PRO account in place: same account, code, volume and end date (a customer's
   // paid upgrade from the bot starts a fresh period instead)
@@ -106,6 +113,8 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
  $$('[data-upg]').forEach(function(ug){ug.onclick=function(){confirmDo(function(){ug.disabled=true;api('POST','/api/users/'+u.id+'/upgrade',{tier:ug.dataset.upg}).then(function(){toast(t('Done'));closeModal();loadUsers()}).catch(function(e){ug.disabled=false;fail(e)})})}});
  $('#us_q').onclick=function(e){var b=e.target.closest('[data-t]');if(!b)return;var k=b.dataset.t;
   if(k=='reset')return resetU(u.id);if(k=='del')return delU(u.id);show(cur==k?'':k)};
+ var dmb=$('#us_dmb');if(dmb)dmb.onclick=function(){var m=$('#us_dm'),open=m.hidden;m.hidden=!open;dmb.setAttribute('aria-expanded',open);
+  dmb.innerHTML=open?t('Fewer')+' ▴':'<bdi dir="ltr">+'+N(+dmb.dataset.n)+'</bdi> '+t('more devices')+' ▾'};
  $('#e_sw').onchange=function(){var cb=this;cb.disabled=true;api('POST','/api/users/'+u.id+'/toggle').then(function(r){cb.disabled=false;u.enabled=r.enabled;u.status=r.status;var s2=ustate(u),b=$('#e_badge');
    if(b){b.className='u-st '+(s2=='active'?'g':s2=='finished'?'y':'r');b.textContent=t(s2=='active'?'Active':s2=='finished'?(u.status=='Limited'?'Limited':'Expired'):'Disabled')}toast(t('Done'));loadUsers()}).catch(function(e){cb.checked=!cb.checked;cb.disabled=false;fail(e)})};
  if(tab)show(tab)}

@@ -3,6 +3,10 @@
 // (services, shop, custom builder, servers, guide, orders) with a recorded API, asserting no script error, no
 // horizontal overflow, a one-row header, no clipped button text, the custom plan's bar in view, plan entitlements,
 // English digits, the price formula against shop.rs, and the music stopping on hide and on «بستن».
+// 3.79: served with the binary's own CSP and media (kanki-fx.js, the logo loop and poster, the ambient mp3): the brand
+// «KANKI VPN», one shared guide / downloads block under the services (the union of the owner's tiers: two BASIC
+// accounts → the V2Ray clients once), the shop's tiers 🔵 V2Ray | 🟣 PRO | 🟡 VIP with their colour and platform line,
+// the music (0.30, 400 ms fades) with its beat and the motes, the emblem pausing when hidden, reduced motion.
 // Usage: node scripts/miniapp-audit.js   (exit 1 on any failure)
 'use strict';
 const fs = require('fs');
@@ -12,6 +16,17 @@ const { chromium } = require('playwright');
 const ROOT = path.join(__dirname, '..');
 const HTML = fs.readFileSync(path.join(ROOT, 'assets/bot/miniapp.html'), 'utf8').replace(/\{\{V\}\}/g, 'audit');
 const FONT = fs.readFileSync(path.join(ROOT, 'assets/fonts/vazirmatn.woff'));
+const MINI_RS = fs.readFileSync(path.join(ROOT, 'src/bot/miniapp.rs'), 'utf8');
+const CSP = (MINI_RS.match(/pub const MINIAPP_CSP: &str = "([^"]+)";/) || [])[1];
+if (!CSP) throw new Error('MINIAPP_CSP not found in src/bot/miniapp.rs');
+const MEDIA = {
+  '/assets/kanki-fx.js': ['application/javascript', 'assets/fx/kanki-fx.js'],
+  '/assets/kanki-logo.mp4': ['video/mp4', 'assets/sub/kanki-logo.mp4'],
+  '/assets/kanki-logo-poster.webp': ['image/webp', 'assets/sub/kanki-logo-poster.webp'],
+  '/assets/kanki-ambient.mp3': ['audio/mpeg', 'assets/audio/kanki-ambient.mp3'],
+};
+for (const k of Object.keys(MEDIA)) MEDIA[k].push(fs.readFileSync(path.join(ROOT, MEDIA[k][1])));
+const SHOTS = process.env.SHOTS || '';
 const NOW = Math.floor(Date.now() / 1000);
 
 // 3.78: the three tiers' catalog (shop.rs CURATED): four plans a tier: [tier, gb, days, users, toman, badge]
@@ -82,16 +97,18 @@ const fail = (where, what) => { fails.push(`${where}: ${what}`); };
 
 async function page(browser, vp, opt) {
   opt = opt || {};
-  const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, hasTouch: true, isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
+  const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, hasTouch: true, isMobile: true, reducedMotion: opt.rm ? 'reduce' : 'no-preference', userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
   await ctx.addInitScript(TG_STUB);
   const p = await ctx.newPage();
   const errors = [];
   p.on('pageerror', e => errors.push('pageerror: ' + e.message));
   p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });
+  p.on('requestfailed', rq => { if (/\/assets\//.test(rq.url())) errors.push('asset failed: ' + rq.url()); });
   await p.route('**/*', async (r) => {
     const u = new URL(r.request().url());
     if (u.hostname === 'telegram.org') return r.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
-    if (u.pathname === '/tg/') return r.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HTML });
+    if (u.pathname === '/tg/') return r.fulfill({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP }, body: HTML });
+    if (MEDIA[u.pathname]) return r.fulfill({ status: 200, headers: { 'content-type': MEDIA[u.pathname][0], 'accept-ranges': 'bytes' }, body: MEDIA[u.pathname][2] });
     if (u.pathname === '/assets/vazirmatn.woff') return r.fulfill({ status: 200, contentType: 'font/woff', body: FONT });
     if (u.pathname === '/tg/api/me') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opt.me || ME) });
     if (u.pathname === '/tg/api/admin/whoami') return r.fulfill({ status: 200, contentType: 'application/json', body: '{"admin":false}' });
@@ -131,7 +148,8 @@ async function geometry(p, where) {
       if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.issues.push(`header overlap ${rects[i][0]} / ${rects[j][0]}`);
     }
     const bn = document.querySelector('.hdr .bn');
-    if (bn && bn.textContent.replace(/\s+/g, ' ').trim() !== 'KANKI PING') out.issues.push('brand is not «KANKI PING»: ' + bn.textContent);
+    if (bn && bn.textContent.replace(/\s+/g, ' ').trim() !== 'KANKI VPN') out.issues.push('brand is not «KANKI VPN»: ' + bn.textContent);
+    if (/KANKI PING/i.test(document.documentElement.outerHTML)) out.issues.push('«KANKI PING» in the page');
     if (document.querySelector('#cls') && !/بستن/.test(document.querySelector('#cls').textContent)) out.issues.push('close pill without «بستن»');
     for (const b of document.querySelectorAll('button, a.k-btn')) {
       if (!b.offsetParent && getComputedStyle(b).position !== 'fixed') continue;
@@ -200,17 +218,27 @@ async function tab(p, t) {
     await p.click('[data-copy]');
     await p.waitForTimeout(150);
     if (!/کپی شد/.test(await p.$eval('#toast', e => e.textContent))) fail(w, 'copy toast missing');
-    // the folding part opens in place
-    await p.click('.k-svc .acc-h');
+    // 3.79: no guide or download list inside a service card; one shared block under all of them
+    if ((await p.$$('.k-svc .acc')).length) fail(w, 'a service card repeats the guide / downloads');
+    const shared = await p.$$eval('.k-shared', es => es.map(e => Array.from(e.querySelectorAll(':scope > .acc .acc-t')).map(x => x.textContent)));
+    if (shared.length !== 1 || shared[0].join('|') !== 'راهنمای اتصال سریع|دانلود اپلیکیشن‌ها') fail(w, 'shared block: ' + JSON.stringify(shared));
+    // every card: its whole name with a live dot
+    const nms = await p.$$eval('.k-svc .k-nm', es => es.map(e => ({ t: e.textContent, dot: !!e.querySelector('.k-dot'), cut: e.scrollWidth > e.clientWidth + 1 })));
+    if (nms.map(x => x.t).join() !== 'sara,nima,mahtab' || nms.some(x => !x.dot || x.cut)) fail(w, 'card names: ' + JSON.stringify(nms));
+    // the folding part opens in place; opening the second closes the first
+    await p.click('.k-shared .acc-h');
     await p.waitForTimeout(400);
-    if (!(await p.$eval('.k-svc .acc', e => e.classList.contains('open')))) fail(w, 'accordion did not open');
+    if (!(await p.$eval('.k-shared .acc', e => e.classList.contains('open')))) fail(w, 'accordion did not open');
     await geometry(p, w + ' services (open fold)');
-    // opening the second part of a card closes the first
-    await p.$eval('.k-svc', e => e.querySelectorAll(':scope > .acc')[1].querySelector('.acc-h').click());
+    await p.$eval('.k-shared', e => e.querySelectorAll(':scope > .acc')[1].querySelector('.acc-h').click());
     await p.waitForTimeout(400);
-    const folds = await p.$eval('.k-svc', e => Array.from(e.querySelectorAll(':scope > .acc')).map(x => x.classList.contains('open')));
+    const folds = await p.$eval('.k-shared', e => Array.from(e.querySelectorAll(':scope > .acc')).map(x => x.classList.contains('open')));
     if (folds.filter(Boolean).length !== 1 || !folds[folds.length - 1]) fail(w, 'two folding parts open at once: ' + JSON.stringify(folds));
+    // the union of a VIP, a PRO and a BASIC account: the Kanki app, AmneziaVPN, WireGuard and a V2Ray client, once each
+    const apps = await p.$eval('.k-shared', e => e.innerText);
+    for (const a of ['اپلیکیشن', 'AmneziaVPN', 'WireGuard', 'v2rayNG']) if (!apps.includes(a)) fail(w, 'shared downloads miss ' + a);
     await geometry(p, w + ' services (second fold)');
+    if (SHOTS) await p.screenshot({ path: `${SHOTS}/mini-services-${w}.png`, fullPage: true });
     // a send-to-chat button is a labelled POST with init data and a nonce
     await p.click('[data-send]');
     await p.waitForTimeout(250);
@@ -218,10 +246,11 @@ async function tab(p, t) {
 
     await tab(p, 'shop');
     await geometry(p, w + ' shop');
-    // 3.78: three tier tabs in one row, VIP first; each tier its own two 30-day plans and its clients
+    // 3.79: three tier tabs in one row, 🔵 V2Ray | 🟣 PRO | 🟡 VIP; each tier its own two 30-day plans, its clients,
+    // its platform line and its colour on the page (aurora, motes, tab glow)
     {
-      const tabs = await p.$$eval('[data-svc]', bs => bs.map(b => [b.dataset.svc, Math.round(b.getBoundingClientRect().top)]));
-      if (tabs.map(t => t[0]).join() !== 'vip,pro,basic') fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
+      const tabs = await p.$$eval('[data-svc]', bs => bs.map(b => [b.dataset.svc, Math.round(b.getBoundingClientRect().top), b.textContent.trim()]));
+      if (tabs.map(t => t[0]).join() !== 'basic,pro,vip' || tabs.map(t => t[2]).join() !== '🔵 V2Ray,🟣 PRO,🟡 VIP') fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
       if (new Set(tabs.map(t => t[1])).size !== 1) fail(w, 'shop: tier tabs wrap onto two rows');
       if ((await p.$$('.k-plan')).length !== 2) fail(w, 'shop: VIP opens without its 2 thirty-day plan cards');
       const want = { vip: 'Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard', pro: 'AmneziaVPN – WireGuard – v2rayNG – V2Box', basic: 'v2rayNG – V2Box – v2rayN' };
@@ -231,6 +260,13 @@ async function tab(p, t) {
         if ((await p.$$('.k-plan')).length !== 2) fail(w, `shop ${t}: not 2 thirty-day plan cards`);
         const cl = await p.$eval('.k-cl span', e => e.textContent).catch(() => '');
         if (cl !== want[t]) fail(w, `shop ${t}: clients «${cl}»`);
+        const pl = await p.$eval('.k-pl', e => e.textContent).catch(() => '');
+        const plw = { basic: /v2rayNG.*V2Box.*v2rayN/, pro: /AmneziaVPN · WireGuard · V2Box/, vip: /اپلیکیشن کانکی/ }[t];
+        if (!plw.test(pl)) fail(w, `shop ${t}: platform line «${pl}»`);
+        const tc = await p.evaluate(() => ({ root: getComputedStyle(document.documentElement).getPropertyValue('--tc').trim(), fx: window.KankiFX && window.KankiFX.state() }));
+        const col = { basic: '#38BDF8', pro: '#A855F7', vip: '#F5B73B' }[t];
+        if (tc.root.toUpperCase() !== col) fail(w, `shop ${t}: page colour ${tc.root}`);
+        if (SHOTS && vp.width === 360) await p.screenshot({ path: `${SHOTS}/mini-shop-${t}.png` });
         await geometry(p, `${w} shop ${t}`);
       }
     }
@@ -337,43 +373,47 @@ async function tab(p, t) {
     const otxt = await p.$eval('#app', e => e.innerText);
     if (!/185,000/.test(otxt) || !/14\d\d\/\d\d\/\d\d/.test(otxt)) fail(w, 'orders: amounts or dates not in English digits: ' + otxt.slice(0, 120));
 
-    // the music: starts on a tap, stops within 60 ms on hide, comes back, and is gone after «بستن»
+    // the music (kanki-fx.js): the ambient mp3 at 0.30 after a 400 ms fade, its bass as --beat, stops within 150 ms on
+    // hide and on Telegram's deactivation, comes back, and is gone after «بستن»; the emblem pauses while hidden
     await tab(p, 'sub');
-    // the loop was made in the background when the page opened: a tap plays it at once
-    if (!(await p.evaluate(() => window.kankiSound.state().rendered))) fail(w, 'music not ready by the time of the first tap');
     const tapAt = Date.now();
     await p.mouse.click(5, 300);
-    await p.waitForFunction(() => window.kankiSound.state().live, null, { timeout: 8000 }).catch(() => null);
-    if (Date.now() - tapAt > 600) fail(w, `music started ${Date.now() - tapAt} ms after the tap`);
+    await p.waitForFunction(() => window.kankiSound.state().live && window.kankiSound.state().ctx === 'running', null, { timeout: 8000 }).catch(() => null);
+    if (Date.now() - tapAt > 1500) fail(w, `music started ${Date.now() - tapAt} ms after the tap`);
     let st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.live || st.ctx !== 'running' || !st.source || st.timer) fail(w, 'music did not start as one looping source: ' + JSON.stringify(st));
-    // the pre-rendered loop: 8 bars at 74 BPM, never over 0.75
-    if (!st.rendered || st.peak > 0.75 || st.peak < 0.5 || Math.abs(st.length - 32 * 60 / 74) > 0.05) fail(w, 'pre-render: ' + JSON.stringify(st));
-    const loop = await p.evaluate(() => { const c = window.kankiSound.check && window.kankiSound.check(); return c; });
-    if (!loop || loop.peak > 0.75 || loop.seam > 0.08 || loop.clips) fail(w, 'loop buffer: ' + JSON.stringify(loop));
-    if (vp.width === 360) console.log('loop: ' + JSON.stringify(Object.assign({ seconds: st.length }, loop)));
+    if (!st.live || st.ctx !== 'running' || !/\/assets\/kanki-ambient\.mp3$/.test(st.src) || st.paused) fail(w, 'music did not start from the ambient loop: ' + JSON.stringify(st));
     await p.waitForTimeout(700);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (st.gain < 0.5) fail(w, 'music too quiet after the fade-in: ' + st.gain);
+    if (Math.abs(st.gain - 0.30) > 0.03) fail(w, 'music not at 0.30 after the fade-in: ' + st.gain);
     if (!(await p.$('#snd.on svg path[d^="M18.3"]'))) fail(w, 'music pill shows no speaker with waves while playing');
+    // the beat moves with the music; the motes are drawn behind the glass
+    const beats = [];
+    for (let i = 0; i < 10; i++) { beats.push(await p.evaluate(() => +getComputedStyle(document.documentElement).getPropertyValue('--beat'))); await p.waitForTimeout(90); }
+    if (beats.some(b => !(b >= 0 && b <= 1)) || Math.max(...beats) - Math.min(...beats) < 0.01) fail(w, '--beat does not follow the music: ' + JSON.stringify(beats));
+    if (st.motes < 26 || st.motes > 32 || st.dpr > 1.5 || !st.raf) fail(w, 'motes: ' + JSON.stringify(st));
+    const cv = await p.$eval('canvas.kfx-motes', e => { const c = getComputedStyle(e); return c.position + ' ' + c.pointerEvents + ' ' + c.zIndex; }).catch(() => '');
+    if (cv !== 'fixed none -1') fail(w, 'motes canvas: ' + cv);
+    if (!st.logos || !st.logoPlaying) fail(w, 'the K emblem does not play: ' + JSON.stringify(st));
     await p.evaluate(() => window.__setHidden(true));
     await p.waitForTimeout(150);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (st.live || st.source || st.gain > 0.001 || st.ctx !== 'suspended') fail(w, 'music still playing when hidden: ' + JSON.stringify(st));
+    if (st.live || !st.paused || st.gain > 0.01 || st.raf || st.logoPlaying) fail(w, 'music, motes or emblem still running when hidden: ' + JSON.stringify(st));
     await p.evaluate(() => window.__setHidden(false));
-    await p.waitForTimeout(400);
+    await p.waitForTimeout(500);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.live) fail(w, 'music did not come back when shown again');
+    if (!st.live || !st.raf || !st.logoPlaying) fail(w, 'music, motes or emblem did not come back when shown again: ' + JSON.stringify(st));
     await p.evaluate(() => window.__tgFire('deactivated'));
-    await p.waitForTimeout(120);
+    await p.waitForTimeout(150);
     st = await p.evaluate(() => window.kankiSound.state());
-    if (st.live || st.timer) fail(w, 'music still playing after Telegram deactivated');
+    if (st.live || !st.paused) fail(w, 'music still playing after Telegram deactivated');
     await p.evaluate(() => window.__tgFire('activated'));
-    await p.waitForTimeout(400);
+    await p.waitForTimeout(500);
+    st = await p.evaluate(() => window.kankiSound.state());
+    if (!st.live) fail(w, 'music did not come back after Telegram activated');
     await p.click('#cls');
     st = await p.evaluate(() => window.kankiSound.state());
     const closed = await p.evaluate(() => window.__tg.closed);
-    if (st.live || st.timer || st.ctx !== 'none' || !closed) fail(w, '«بستن» did not stop the music and close: ' + JSON.stringify(st) + ' closed=' + closed);
+    if (st.live || !st.paused || st.ctx !== 'none' || !closed) fail(w, '«بستن» did not stop the music and close: ' + JSON.stringify(st) + ' closed=' + closed);
     // muted stays muted
     await p.click('#snd');
     await p.mouse.click(5, 300);
@@ -381,6 +421,8 @@ async function tab(p, t) {
     st = await p.evaluate(() => window.kankiSound.state());
     if (st.live || st.on) fail(w, 'muted music started: ' + JSON.stringify(st));
     if (st.err) fail(w, 'audio error: ' + st.err);
+    // the choice is kept: a new page of the same browser opens muted
+    if ((await p.evaluate(() => localStorage.getItem('kk_snd'))) !== '0') fail(w, 'the muted choice is not kept');
 
     errors.forEach(e => fail(w, e));
     await ctx.close();
@@ -421,6 +463,31 @@ async function tab(p, t) {
     errors.forEach(e => fail('new customer', e));
     await ctx.close();
   }
+  // two BASIC accounts: one shared guide / downloads block with the V2Ray clients only (no PRO / VIP apps)
+  for (const vp of [{ width: 360, height: 780 }, { width: 430, height: 932 }, { width: 1280, height: 800 }]) {
+    const two = Object.assign({}, ME, { accounts: [ME.accounts[2], Object.assign({}, ME.accounts[2], { id: 4, name: 'mahtab2' })] });
+    const { p, ctx, errors } = await page(browser, vp, { me: two });
+    const w = `two basic ${vp.width}`;
+    const n = await p.$$eval('.acc-t', es => es.map(e => e.textContent));
+    if (n.filter(x => x === 'دانلود اپلیکیشن‌ها').length !== 1 || n.filter(x => x === 'راهنمای اتصال سریع').length !== 1 || (await p.$$('.k-shared')).length !== 1) fail(w, 'not ONE shared block: ' + JSON.stringify(n));
+    await p.click('.k-shared .acc:nth-of-type(2) .acc-h');
+    await p.waitForTimeout(400);
+    const txt = await p.$eval('.k-shared', e => e.innerText);
+    if (!/v2rayNG/.test(txt) || /AmneziaVPN|WireGuard|اپلیکیشن کانکی|اپلیکیشن اختصاصی/.test(txt)) fail(w, 'BASIC downloads: ' + txt.replace(/\s+/g, ' ').slice(0, 200));
+    await geometry(p, w);
+    if (SHOTS) await p.screenshot({ path: `${SHOTS}/mini-two-basic-${vp.width}.png`, fullPage: true });
+    errors.forEach(e => fail(w, e));
+    await ctx.close();
+  }
+  // reduced motion: no motes, the emblem still (its poster), the beat fixed
+  {
+    const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { rm: true });
+    await p.waitForTimeout(400);
+    const st = await p.evaluate(() => window.kankiSound.state());
+    if (!st.rm || st.motes || st.raf || st.logoPlaying || (await p.$('canvas.kfx-motes'))) fail('reduced motion', JSON.stringify(st));
+    errors.forEach(e => fail('reduced motion', e));
+    await ctx.close();
+  }
   {
     const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { q: '?admin=bot', wait: '.empty' });
     if (!(await p.$eval('#nav', e => e.hidden))) fail('admin page', 'the customer tab bar is shown');
@@ -433,5 +500,5 @@ async function tab(p, t) {
     console.error('mini app audit: ' + fails.length + ' failure(s)\n' + fails.map(x => ' - ' + x).join('\n'));
     process.exit(1);
   }
-  console.log('mini app audit: all checks passed (360, 390, 412, 430, 1280 px; 6 tabs; sliders; audio pre-render and lifecycle; prices)');
+  console.log('mini app audit: all checks passed (360, 390, 412, 430, 1280 px; 6 tabs; shared guide; tier colours; sliders; music, beat, motes and emblem lifecycle; reduced motion; prices)');
 })().catch(e => { console.error(e); process.exit(1); });

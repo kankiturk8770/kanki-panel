@@ -2,6 +2,7 @@
 "use strict";
 // Persian text of the whole panel
 var FA={
+"Other cores":"سایر هسته‌ها","Fewer":"کمتر","Change servers":"تغییر سرورها","more devices":"دستگاه دیگر",
 "Quota (GB)":"حجم (گیگ)",
 "Max concurrent users":"حداکثر کاربر همزمان",
 "Auto (by tier)":"خودکار (بر اساس سطح)",

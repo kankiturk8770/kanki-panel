@@ -997,21 +997,22 @@ pub(crate) fn revenue(db: &crate::db::Db) -> Revenue {
     r
 }
 
-/// The three tiers a plan can sell, in the shop's order (VIP first): (tier, callback code, full-width button, the
-/// head of its plans). 3.78: every button starts with a right-to-left mark and each Latin name is isolated
-/// (U+2066 … U+2069), so Telegram on Android, iOS and desktop never reverses it. The codes `v` / `g` / `p` of the
-/// buttons before 3.78 still open the same tier.
+/// The three tiers a plan can sell, in the shop's order (3.79: V2Ray first, then PRO, then VIP, each with its colour dot
+/// 🔵 / 🟣 / 🟡): (tier, callback code, full-width button, the head of its plans). Every button starts with a
+/// right-to-left mark and each Latin name is isolated (U+2066 … U+2069), so Telegram on Android, iOS and desktop never
+/// reverses it. The codes `v` / `g` / `p` of the buttons before 3.78 still open the same tier.
 const SERVICES: &[(&str, &str, &str, &str)] = &[
-    ("vip", "p", "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · همه‌کاره و اپلیکیشن",
-     "👑 <b>اشتراک \u{2066}VIP\u{2069}</b> · کامل و همه‌کاره\n\u{200F}اپلیکیشن اختصاصی {brand} (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + تمام پروتکل‌ها"),
-    ("pro", "g", "\u{200F}⚡ اشتراک \u{2066}PRO\u{2069} · آمنزیا و وایرگارد",
-     "⚡ <b>اشتراک \u{2066}PRO\u{2069}</b> · حرفه‌ای و چندپروتکله\n\u{200F}بکاپ \u{2066}AmneziaVPN\u{2069} + فایل‌های \u{2066}WireGuard\u{2069} + لینک اشتراک \u{2066}V2Ray\u{2069}"),
-    ("basic", "v", "\u{200F}🛡️ اشتراک \u{2066}BASIC\u{2069} · ضدفیلتر \u{2066}V2Ray\u{2069}",
-     "🛡️ <b>اشتراک \u{2066}BASIC\u{2069}</b> · ضدفیلتر استاندارد\n\u{200F}مخصوص وب‌گردی، تلگرام و اینستاگرام با \u{2066}Xray\u{2069} و \u{2066}Hysteria2\u{2069}"),
+    ("basic", "v", "\u{200F}🔵 \u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})",
+     "🔵 <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})</b>\n\u{200F}ضدفیلتر سریع و کم‌هزینه با \u{2066}Xray\u{2069} و \u{2066}Hysteria2\u{2069}\n\n\u{200F}📱 اندروید (\u{2066}v2rayNG\u{2069}) · 🍏 آیفون (\u{2066}V2Box\u{2069}) · 💻 ویندوز (\u{2066}v2rayN\u{2069})"),
+    ("pro", "g", "\u{200F}🟣 \u{2066}PRO\u{2069} · آمنزیا و وایرگارد",
+     "🟣 <b>اشتراک \u{2066}PRO\u{2069} · آمنزیا و وایرگارد</b>\n\u{200F}پایداری بالا با بکاپ \u{2066}AmneziaVPN\u{2069}، فایل‌های \u{2066}WireGuard\u{2069} و لینک \u{2066}V2Ray\u{2069}\n\n\u{200F}📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک (\u{2066}AmneziaVPN · WireGuard · V2Box\u{2069})"),
+    ("vip", "p", "\u{200F}🟡 \u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه",
+     "🟡 <b>اشتراک \u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه</b>\n\u{200F}اپلیکیشن کانکی وی‌پی‌ان (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + تمام پروتکل‌ها\n\n\u{200F}📱 اپلیکیشن کانکی (اندروید) · 🍏 آیفون و 💻 ویندوز (همه کلاینت‌ها)"),
 ];
 
-/// 3.78: the head of «🛒 خرید اشتراک» (the owner's copy; the Latin names isolated, the descriptions opened right to left)
-const BUY_HEAD: &str = "🛒 <b>انتخاب نوع سرویس</b>\n\n👑 <b>\u{2066}VIP\u{2069} (کامل و همه‌کاره)</b>\n\u{200F}اپلیکیشن اختصاصی کانکی (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + تمام پروتکل‌ها\n\n⚡ <b>\u{2066}PRO\u{2069} (حرفه‌ای و چندپروتکله)</b>\n\u{200F}بکاپ \u{2066}AmneziaVPN\u{2069} + فایل‌های \u{2066}WireGuard\u{2069} + لینک اشتراک \u{2066}V2Ray\u{2069}\n\n🛡️ <b>\u{2066}BASIC\u{2069} (ضدفیلتر استاندارد)</b>\n\u{200F}مخصوص وب‌گردی، تلگرام و اینستاگرام با \u{2066}Xray\u{2069} و \u{2066}Hysteria2\u{2069}\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
+/// 3.79: the head of «🛒 خرید اشتراک» (the owner's copy, V2Ray first; the Latin names isolated, the descriptions opened
+/// right to left)
+const BUY_HEAD: &str = "🛒 <b>انتخاب نوع سرویس</b>\n\n🔵 <b>\u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})</b>\n\u{200F}ضدفیلتر سریع و به‌صرفه برای وب‌گردی، تلگرام و اینستاگرام\n\n🟣 <b>\u{2066}PRO\u{2069} · آمنزیا و وایرگارد</b>\n\u{200F}پایداری بالا با بکاپ \u{2066}AmneziaVPN\u{2069}، وایرگارد و لینک \u{2066}V2Ray\u{2069}\n\n🟡 <b>\u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه</b>\n\u{200F}اپلیکیشن کانکی وی‌پی‌ان (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + همه پروتکل‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
 
 /// The button of a mid-cycle upgrade under an account (3.78)
 const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر";
@@ -1281,10 +1282,10 @@ impl Bot {
         }
     }
 
-    /// 3.78: the buy menu's row 4: «🎛️ ساخت پلن دلخواه» (the mini app's tier-aware builder, VIP first) beside
+    /// The only tier on sale (no tier menu in between): «🎛️ ساخت پلن دلخواه» locked to that tier beside
     /// «🛍️ فروشگاه مینی‌اپ»; only the shop when custom plans are off
-    fn shop_pair(&self, renew: i64) -> Option<Vec<(String, String)>> {
-        let mut row = self.shop_row(renew, "vip").unwrap_or_default();
+    fn shop_pair(&self, renew: i64, svc: &str) -> Option<Vec<(String, String)>> {
+        let mut row = self.shop_row(renew, svc).unwrap_or_default();
         row.extend(self.shop_row(renew, "")?);
         Some(row)
     }
@@ -3267,13 +3268,14 @@ impl Bot {
             if on_sale.is_empty() {
                 return self.edit(chat, mid, "هنوز پلنی تعریف نشده است.", Some(ik(vec![vec![b(&back_lbl, "home")]]))).await;
             }
-            // 3.78: the head says the three tiers; one full-width button a tier (VIP first, no price on it so a
-            // phone never cuts it), then the custom plan and the mini app's shop side by side, then back
+            // 3.79: the head says the three tiers; one full-width button a tier (V2Ray, PRO, VIP; no price on it so
+            // a phone never cuts it), then the mini app's shop, then back. The custom plan lives only inside a tier
+            // (locked to it), never here.
             let mut rows: Kb = vec![];
             for s in &on_sale {
                 rows.push(vec![b(s.2, &format!("psv:{}:{}", mode, s.1))]);
             }
-            if let Some(r) = self.shop_pair(renew) {
+            if let Some(r) = self.shop_row(renew, "") {
                 rows.push(r);
             }
             rows.push(vec![b(&back_lbl, "home")]);
@@ -3312,7 +3314,7 @@ impl Bot {
             rows.push(vec![b(&plan_button(p, p.toman), &data)]);
         }
         if single {
-            if let Some(r) = self.shop_pair(renew) {
+            if let Some(r) = self.shop_pair(renew, svc) {
                 rows.push(r);
             }
         } else if let Some(r) = self.shop_row(renew, svc) {
@@ -6038,7 +6040,7 @@ mod flow_tests {
         tap(&bot, from(buyer, "Nima", "nima"), "buy").await;
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "psv:b:v") && bs.iter().any(|b| b.1 == "psv:b:p"), "{:?}", bs);
-        assert!(bs.iter().any(|b| b.0 == "\u{200F}🛡️ اشتراک \u{2066}BASIC\u{2069} · ضدفیلتر \u{2066}V2Ray\u{2069}") && bs.iter().any(|b| b.0 == "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · همه‌کاره و اپلیکیشن"), "{:?}", bs);
+        assert!(bs.iter().any(|b| b.0 == "\u{200F}🔵 \u{2066}V2Ray\u{2069} · اقتصادی (\u{2066}Basic\u{2069})") && bs.iter().any(|b| b.0 == "\u{200F}🟡 \u{2066}VIP\u{2069} · اپلیکیشن اختصاصی + همه"), "{:?}", bs);
         // only the tiers on sale (no PRO plan here); no price in the text or on a tier button
         assert!(!bs.iter().any(|b| b.1 == "psv:b:g") && !bs.iter().any(|b| b.0.contains("85,000")), "{:?}", bs);
         assert!(!last(&log, buyer).contains("85,000") && !last(&log, buyer).contains("85,000"), "{}", last(&log, buyer));
@@ -6359,10 +6361,11 @@ mod flow_tests {
         assert_eq!(t, 99000);
     }
 
-    /// 3.78: «خرید اشتراک» shows the owner's three-tier head and one full-width button a tier (VIP first), then the
-    /// custom plan beside the mini app's shop, then back; a tier opens its four plans. English digits, isolated Latin.
+    /// 3.79: «خرید اشتراک» shows the owner's three-tier head and one full-width button a tier (🔵 V2Ray, 🟣 PRO, 🟡 VIP),
+    /// then the mini app's shop, then back — no custom plan up there; a tier opens its four plans, its own custom plan
+    /// (locked to it) and back. English digits, isolated Latin.
     #[tokio::test]
-    async fn buy_shows_the_three_tiers_vip_first_then_each_tiers_four_plans() {
+    async fn buy_shows_the_three_tiers_v2ray_first_then_each_tiers_four_plans() {
         let (bot, log) = bot().await;
         let db = bot.db();
         db.set("sub_base", "https://sub.example.com");
@@ -6373,14 +6376,15 @@ mod flow_tests {
         tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
         let t = last(&log, buyer);
         let seen = |x: &str| x.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "").replace("<b>", "").replace("</b>", "");
-        assert_eq!(seen(&t), "🛒 انتخاب نوع سرویس\n\n👑 VIP (کامل و همه‌کاره)\nاپلیکیشن اختصاصی کانکی (KankiMix و DNS) + سرورهای VIP + تمام پروتکل‌ها\n\n⚡ PRO (حرفه‌ای و چندپروتکله)\nبکاپ AmneziaVPN + فایل‌های WireGuard + لینک اشتراک V2Ray\n\n🛡️ BASIC (ضدفیلتر استاندارد)\nمخصوص وب‌گردی، تلگرام و اینستاگرام با Xray و Hysteria2\n\n👇 سرویس مورد نظرت رو انتخاب کن:");
+        assert_eq!(seen(&t), "🛒 انتخاب نوع سرویس\n\n🔵 V2Ray · اقتصادی (Basic)\nضدفیلتر سریع و به‌صرفه برای وب‌گردی، تلگرام و اینستاگرام\n\n🟣 PRO · آمنزیا و وایرگارد\nپایداری بالا با بکاپ AmneziaVPN، وایرگارد و لینک V2Ray\n\n🟡 VIP · اپلیکیشن اختصاصی + همه\nاپلیکیشن کانکی وی‌پی‌ان (KankiMix و DNS) + سرورهای VIP + همه پروتکل‌ها\n\n👇 سرویس مورد نظرت رو انتخاب کن:");
         let rows = last_kb(&log, buyer);
-        assert_eq!(rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![1, 1, 1, 2, 1], "{:?}", rows);
+        assert_eq!(rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![1, 1, 1, 1, 1], "{:?}", rows);
         let bs = buttons(&log, buyer);
         let labels: Vec<String> = bs.iter().map(|b| seen(&b.0)).collect();
-        assert_eq!(labels, vec!["👑 اشتراک VIP · همه‌کاره و اپلیکیشن", "⚡ اشتراک PRO · آمنزیا و وایرگارد", "🛡️ اشتراک BASIC · ضدفیلتر V2Ray", "🎛️ ساخت پلن دلخواه", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        assert_eq!(labels, vec!["🔵 V2Ray · اقتصادی (Basic)", "🟣 PRO · آمنزیا و وایرگارد", "🟡 VIP · اپلیکیشن اختصاصی + همه", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        assert!(!labels.iter().any(|l| l.contains("ساخت پلن دلخواه")), "{:?}", labels);
         let data: Vec<&str> = bs.iter().map(|b| b.1.as_str()).collect();
-        assert_eq!(data, vec!["psv:b:p", "psv:b:g", "psv:b:v", "https://sub.example.com/tg/?buy=1&shop=vip&tab=custom", "https://sub.example.com/tg/?buy=1", "home"]);
+        assert_eq!(data, vec!["psv:b:v", "psv:b:g", "psv:b:p", "https://sub.example.com/tg/?buy=1", "home"]);
         for x in std::iter::once(t.as_str()).chain(bs.iter().map(|b| b.0.as_str())) {
             assert!(x.matches('\u{2066}').count() == x.matches('\u{2069}').count() && !x.chars().any(|c| ('۰'..='۹').contains(&c)), "{}", x);
         }
@@ -6396,7 +6400,10 @@ mod flow_tests {
             assert_eq!(plans, want, "{}", tier);
             let tail: Vec<&str> = bs.iter().skip(4).map(|b| b.1.as_str()).collect();
             assert_eq!(tail, vec![format!("https://sub.example.com/tg/?buy=1&shop={}&tab=custom", tier).as_str(), "psv:b"], "{}", tier);
-            assert!(last(&log, buyer).contains(&format!("\u{2066}{}\u{2069}", tier.to_uppercase())), "{}", last(&log, buyer));
+            let (dot, name, apps) = match tier { "vip" => ("🟡", "VIP", "اپلیکیشن کانکی (اندروید)"), "pro" => ("🟣", "PRO", "AmneziaVPN · WireGuard · V2Box"), _ => ("🔵", "V2Ray", "v2rayNG") };
+            let head = last(&log, buyer);
+            assert!(head.starts_with(dot) && head.contains(&format!("\u{2066}{}\u{2069}", name)) && seen(&head).contains(apps), "{}", head);
+            assert!(head.matches('\u{2066}').count() == head.matches('\u{2069}').count(), "{}", head);
             // the featured plans stand out in green
             assert!(bs.iter().filter(|b| b.1.starts_with("pl:")).all(|b| (b.2 == "success") == (b.0.trim_start_matches('\u{200F}').starts_with('🔥') || b.0.trim_start_matches('\u{200F}').starts_with('⭐'))), "{:?}", bs);
         }

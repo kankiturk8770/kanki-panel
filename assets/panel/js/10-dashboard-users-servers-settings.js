@@ -112,10 +112,11 @@ function drawStats(){var o=S.ov;if(!o||!$('#ust'))return;
  // (3.77) one list of every core's users: «Online» first (the page opens on it), then Offline, Expired and All;
  // free trials are never here (their own page, «Trials»)
  var n=S.users?S.users.length:o.users;
- // (3.78) three tabs in one row that never wraps: 🟢 Online (the page opens on it) · 👥 All · 🟠 Expired
+ // (3.79) three compact single-line pills in one row that never wraps: a glowing CSS dot (never an emoji box), the
+ // label and the count — Online (the page opens on it) · All · Expired
  var exp=S.users?S.users.filter(function(u){return ustate(u)=='finished'}).length:o.expired;
- var c=[['🟢',on,'Online','online'],['👥',n,'All','all'],['🟠',exp,'Expired','finished']];
- $('#ust').innerHTML=c.map(function(x){return '<button type="button" aria-pressed="'+(S.filter==x[3])+'" class="uf'+(S.filter==x[3]?' act':'')+'" data-f="'+x[3]+'"><span class="ufe" aria-hidden="true">'+x[0]+'</span><span class="ufl">'+t(x[2])+'</span><b>'+N(x[1]||0)+'</b></button>'}).join('');
+ var c=[['g',on,'Online','online'],['',n,'All','all'],['y',exp,'Expired','finished']];
+ $('#ust').innerHTML=c.map(function(x){return '<button type="button" aria-pressed="'+(S.filter==x[3])+'" class="uf'+(S.filter==x[3]?' act':'')+'" data-f="'+x[3]+'">'+(x[0]?'<i class="ufd '+x[0]+'" aria-hidden="true"></i>':'')+'<span class="ufl">'+t(x[2])+'</span><b>'+N(x[1]||0)+'</b></button>'}).join('');
  drawLive()}
 // connected right now, by protocol: a count per protocol, a tap filters the list to it
 function liveOf(u){return u.live||[]}

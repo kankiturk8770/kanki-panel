@@ -246,6 +246,46 @@ pub const PANEL_JS: &str = concat!(
     include_str!("../../assets/panel/js/18-start.js")
 );
 
+/// 3.79: the media of the binary (the logo loop, its poster, the ambient music): one byte range when asked (Safari and
+/// the Telegram WebView on iOS play a video only through ranges), the whole file otherwise, 416 for a range past the
+/// end; a week in every cache (`immutable`: a new file comes with a new version of the binary and a new page).
+pub(crate) fn media(h: &HeaderMap, body: &'static [u8], ctype: &'static str) -> Response {
+    let len = body.len();
+    // one byte range is served; several ranges or another unit get the whole file (RFC 9110 lets a server ignore them)
+    let asked = h.get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| v.starts_with("bytes=") && !v.contains(','));
+    let (status, part, range) = match asked.map(|v| byte_range(v, len)) {
+        None => (StatusCode::OK, body, None),
+        Some(Some((a, b))) => (StatusCode::PARTIAL_CONTENT, &body[a..=b], Some(format!("bytes {}-{}/{}", a, b, len))),
+        Some(None) => (StatusCode::RANGE_NOT_SATISFIABLE, &body[..0], Some(format!("bytes */{}", len))),
+    };
+    let mut r = (status, part).into_response();
+    let hs = r.headers_mut();
+    hs.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(ctype));
+    hs.insert(header::ACCEPT_RANGES, header::HeaderValue::from_static("bytes"));
+    hs.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("public, max-age=604800, immutable"));
+    if let Some(v) = range.and_then(|v| header::HeaderValue::from_str(&v).ok()) {
+        hs.insert(header::CONTENT_RANGE, v);
+    }
+    r
+}
+
+/// One `bytes=a-b`, `bytes=a-` or `bytes=-n` range of a body of `len` bytes, inclusive and inside it; None when it
+/// cannot be served (a unit other than bytes, a start past the end, an end before the start, a number too long)
+pub(crate) fn byte_range(v: &str, len: usize) -> Option<(usize, usize)> {
+    let (a, b) = v.strip_prefix("bytes=")?.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    if len == 0 || a.len() > 15 || b.len() > 15 {
+        return None;
+    }
+    if a.is_empty() {
+        let n: usize = b.parse().ok().filter(|n| *n > 0)?;
+        return Some((len.saturating_sub(n), len - 1));
+    }
+    let s: usize = a.parse().ok().filter(|s| *s < len)?;
+    let e = if b.is_empty() { len - 1 } else { b.parse::<usize>().ok()?.min(len - 1) };
+    (e >= s).then_some((s, e))
+}
+
 /// The gzipped copy when the browser takes gzip, else the plain one
 fn maybe_gzip(h: &HeaderMap, plain: &'static [u8], gz: &'static [u8], ctype: &'static str, cache: &'static str, deny_frame: bool) -> Response {
     let takes = h.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(|v| v.contains("gzip")).unwrap_or(false);
@@ -326,6 +366,9 @@ pub fn user_json(app: &App, u: &User) -> Value {
 /// The admin page's Content-Security-Policy (3.68): only this panel's own script, styles, fonts and API; no
 /// frames, plugins or other origins. (The panel's markup still has inline handlers, hence 'unsafe-inline'.)
 pub const ADMIN_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+/// 3.79: the browser's subscription page (`assets/sub/sub.html`): its own inline script and styles, its own font, the
+/// logo loop and its poster, the ambient music and the QR image of its own origin; nothing from elsewhere, never framed
+pub const SUB_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 /// Every SVG answer (QR codes) is a sandboxed document: a script inside one can never run on the panel's origin
 pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
@@ -362,6 +405,17 @@ pub fn master_router(app: Arc<App>) -> Router {
             ([(header::CONTENT_TYPE, "font/woff"), (header::CACHE_CONTROL, "public, max-age=2592000, immutable")],
              &include_bytes!("../../assets/fonts/vazirmatn.woff")[..])
         }))
+        // 3.79: the animated K shield (a 6 s muted loop, 320 px), its first frame, and the ambient music of the mini
+        // app and the subscription page — all inside the binary
+        .route("/assets/kanki-logo.mp4", get(|h: HeaderMap| async move { media(&h, include_bytes!("../../assets/sub/kanki-logo.mp4"), "video/mp4") }))
+        .route("/assets/kanki-logo-poster.webp", get(|h: HeaderMap| async move { media(&h, include_bytes!("../../assets/sub/kanki-logo-poster.webp"), "image/webp") }))
+        // the music, the beat, the motes and the logo's lifecycle of both pages; asked with ?v=<version>
+        .route("/assets/kanki-fx.js", get(|h: HeaderMap| async move {
+            static GZ: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+            let js = include_str!("../../assets/fx/kanki-fx.js").as_bytes();
+            maybe_gzip(&h, js, GZ.get_or_init(|| gzip(js)), "application/javascript; charset=utf-8", "public, max-age=31536000, immutable", false)
+        }))
+        .route("/assets/kanki-ambient.mp3", get(|h: HeaderMap| async move { media(&h, include_bytes!("../../assets/audio/kanki-ambient.mp3"), "audio/mpeg") }))
         // the look of the panel, out of the page so a phone keeps it until the next update (?v=<version>)
         .route("/assets/kanki-panel.css", get(|h: HeaderMap| async move {
             static GZ: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -2374,8 +2428,9 @@ fn web_page(app: &App, u: &User) -> Response {
         ("TITLE", esc(&u.username)),
         ("SUB", esc(&u.sub_code())),
         ("DATA", script_json(&web_data(app, u))),
+        ("V", crate::VERSION.to_string()),
     ]);
-    ([(header::CACHE_CONTROL, "no-store"), (header::REFERRER_POLICY, "no-referrer")], Html(page)).into_response()
+    ([(header::CACHE_CONTROL, "no-store"), (header::REFERRER_POLICY, "no-referrer"), (header::CONTENT_SECURITY_POLICY, SUB_CSP)], Html(page)).into_response()
 }
 
 /// The exit country's English name for the page («Germany»; the code when it is not in the list)
@@ -3211,7 +3266,9 @@ mod account_page_tests {
         assert!(!web.contains(&pass) && !web.contains("obfs-password=") && !web.contains("hysteria2://"), "the browser page carries a link");
         // the server's address and name never reach the page
         assert!(!web.contains("198.51.100.7") && !web.contains("alert(1)"));
-        assert_eq!(web.matches("<script").count(), 2, "only the page's own scripts");
+        // 3.79: the data, the same-origin effects script and the page's own script; nothing from elsewhere
+        assert_eq!(web.matches("<script").count(), 3, "only the page's own scripts");
+        assert!(web.contains("<script src=\"/assets/kanki-fx.js?v=") && !web.contains("<script src=\"http"));
         let d = data_of(&web);
         assert_eq!((d["tier"].as_str(), d["v2"][0]["cc"].as_str(), d["v2"][0]["hy2"].as_i64()), (Some("basic"), Some("DE"), Some(1)));
         // 3.78: a BASIC account's page has only the V2Ray fold
@@ -3322,14 +3379,102 @@ mod users_page_tests {
     #[test]
     fn one_users_list_opens_on_online_and_trials_live_apart() {
         let js = super::PANEL_JS;
-        // 3.78: three tabs in one row (Online first, then All and Expired; no Offline tab)
+        // 3.79: three compact one-line pills in one row (Online first, then All and Expired; no Offline tab), CSS dots
         assert!(js.contains("S.filter=['online','all','finished'].indexOf(S.goF)>=0?S.goF:'online'"));
-        assert!(js.contains("var c=[['🟢',on,'Online','online'],['👥',n,'All','all'],['🟠',exp,'Expired','finished']];"));
+        assert!(js.contains("var c=[['g',on,'Online','online'],['',n,'All','all'],['y',exp,'Expired','finished']];") && js.contains("<i class=\"ufd "));
         assert!(!js.contains("'Offline','offline']"));
         assert!(!js.contains("'Xray users','xray'") && !js.contains("['users','Xray users']") && !js.contains("function xrUsersTab"));
         assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials'],['plans','','Plans']],'Users']") && js.contains("window.p_trials=p_trials") && js.contains("window.p_plans=p_plans"));
         // the router knows both pages (a page it does not know opens the dashboard)
         assert!(js.contains("['trials','Trials','users'],['plans','Plans','bot']"));
         assert!(js.contains("api('GET','/api/trials')") && js.contains("api('DELETE','/api/trials/'+id)"));
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    async fn get(app: &std::sync::Arc<crate::App>, path: &str, hs: &[(&str, &str)]) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let mut r = Request::get(path);
+        for (k, v) in hs {
+            r = r.header(*k, *v);
+        }
+        let res = super::master_router(app.clone()).oneshot(r.body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        let (parts, body) = res.into_parts();
+        (parts.status, parts.headers, axum::body::to_bytes(body, 4 << 20).await.unwrap().to_vec())
+    }
+
+    const LOGO: &[u8] = include_bytes!("../../assets/sub/kanki-logo.mp4");
+    const POSTER: &[u8] = include_bytes!("../../assets/sub/kanki-logo-poster.webp");
+    const MUSIC: &[u8] = include_bytes!("../../assets/audio/kanki-ambient.mp3");
+
+    /// 3.79: the logo loop, its poster and the ambient music come out of the binary whole (200) or by one byte range
+    /// (206, as Safari asks for a video), with their type, `Accept-Ranges` and a week of immutable cache; a range past
+    /// the end or backwards is 416, several ranges or another unit get the whole file; the files stay in their budget
+    #[tokio::test]
+    async fn the_media_are_served_whole_or_by_range_with_a_week_of_cache() {
+        let app = crate::test_app();
+        for (path, ctype, file) in [("/assets/kanki-logo.mp4", "video/mp4", LOGO), ("/assets/kanki-logo-poster.webp", "image/webp", POSTER), ("/assets/kanki-ambient.mp3", "audio/mpeg", MUSIC)] {
+            let n = file.len();
+            let (st, h, b) = get(&app, path, &[]).await;
+            assert_eq!(st, StatusCode::OK, "{}", path);
+            assert_eq!((h["content-type"].to_str().unwrap(), h["accept-ranges"].to_str().unwrap()), (ctype, "bytes"), "{}", path);
+            assert_eq!(h["cache-control"], "public, max-age=604800, immutable");
+            assert_eq!(b, file, "{}", path);
+            let (st, h, b) = get(&app, path, &[("range", "bytes=0-99")]).await;
+            assert_eq!((st, h["content-range"].to_str().unwrap(), b.as_slice()), (StatusCode::PARTIAL_CONTENT, format!("bytes 0-99/{}", n).as_str(), &file[..100]));
+            let (st, h, b) = get(&app, path, &[("range", "bytes=-10")]).await;
+            assert_eq!((st, h["content-range"].to_str().unwrap(), b.as_slice()), (StatusCode::PARTIAL_CONTENT, format!("bytes {}-{}/{}", n - 10, n - 1, n).as_str(), &file[n - 10..]));
+            let (st, _, b) = get(&app, path, &[("range", &format!("bytes={}-", n - 1))]).await;
+            assert_eq!((st, b.as_slice()), (StatusCode::PARTIAL_CONTENT, &file[n - 1..]));
+            let (st, _, b) = get(&app, path, &[("range", &format!("bytes=100-{}", n + 5000))]).await;
+            assert_eq!((st, b.len()), (StatusCode::PARTIAL_CONTENT, n - 100), "an end past the file is cut to it");
+            for bad in [format!("bytes={}-", n), "bytes=5-2".to_string(), "bytes=-0".to_string(), "bytes=99999999999999999999-".to_string(), "bytes=a-b".to_string()] {
+                let (st, h, b) = get(&app, path, &[("range", &bad)]).await;
+                assert_eq!((st, h["content-range"].to_str().unwrap(), b.len()), (StatusCode::RANGE_NOT_SATISFIABLE, format!("bytes */{}", n).as_str(), 0), "{} {}", path, bad);
+            }
+            for whole in ["bytes=0-1,5-6", "items=0-1"] {
+                let (st, _, b) = get(&app, path, &[("range", whole)]).await;
+                assert_eq!((st, b.len()), (StatusCode::OK, n), "{} {}", path, whole);
+            }
+        }
+        // the budget: a 320 px loop, a small poster, a 57 s loop of music
+        assert!(LOGO.len() <= 220 * 1024 && POSTER.len() <= 25 * 1024 && MUSIC.len() <= 600 * 1024, "{} {} {}", LOGO.len(), POSTER.len(), MUSIC.len());
+        // an MP4 that starts playing at once (`moov` before `mdat`), a WebP, an MP3
+        let at = |f: &[u8], tag: &[u8]| f.windows(4).position(|w| w == tag);
+        assert_eq!(&LOGO[4..8], b"ftyp");
+        assert!(at(LOGO, b"moov").unwrap() < at(LOGO, b"mdat").unwrap(), "the loop is not faststart");
+        assert!(at(LOGO, b"soun").is_none(), "the loop has an audio track");
+        assert!(&POSTER[..4] == b"RIFF" && &POSTER[8..12] == b"WEBP");
+        assert!(&MUSIC[..3] == b"ID3" || (MUSIC[0] == 0xFF && MUSIC[1] & 0xE0 == 0xE0));
+        // the shared effects script, gzipped for a browser that takes it
+        let (st, h, _) = get(&app, "/assets/kanki-fx.js", &[("accept-encoding", "gzip")]).await;
+        assert_eq!((st, h["content-type"].to_str().unwrap(), h["content-encoding"].to_str().unwrap()), (StatusCode::OK, "application/javascript; charset=utf-8", "gzip"));
+    }
+
+    /// 3.79: the mini app and the browser's account page are sent with a CSP that lets in their own media (the logo
+    /// loop, its poster, the music) and images and nothing from elsewhere; both say «KANKI VPN», never «KANKI PING»
+    #[tokio::test]
+    async fn the_pages_take_their_own_media_and_say_kanki_vpn() {
+        let app = crate::test_app();
+        for csp in [super::SUB_CSP, crate::miniapp::MINIAPP_CSP] {
+            assert!(csp.contains("media-src 'self'") && csp.contains("img-src 'self'") && csp.contains("default-src 'self'") && csp.contains("object-src 'none'"), "{}", csp);
+            assert!(!csp.contains('*') && !csp.contains("http:"), "{}", csp);
+        }
+        let (st, h, b) = get(&app, "/tg/", &[]).await;
+        assert_eq!((st, h["content-security-policy"].to_str().unwrap()), (StatusCode::OK, crate::miniapp::MINIAPP_CSP));
+        let mini = String::from_utf8(b).unwrap();
+        assert!(mini.contains("KANKI <span>VPN</span>") && mini.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION)) && mini.contains("poster=\"/assets/kanki-logo-poster.webp\""));
+        let u = app.db.create_user("vpn1", 10.0, 30, 1, "xray,hy2", "", "", 0).unwrap();
+        let path = format!("/sub/h/{}", crate::sublink::hash_of(&app, &u));
+        let (st, h, b) = get(&app, &path, &[("user-agent", "Mozilla/5.0 (Linux; Android 14)")]).await;
+        assert_eq!((st, h["content-security-policy"].to_str().unwrap()), (StatusCode::OK, super::SUB_CSP));
+        let page = String::from_utf8(b).unwrap();
+        assert!(page.contains("src=\"/assets/kanki-logo.mp4\"") && page.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION)) && !page.contains("{{V}}"));
+        for (name, html) in [("miniapp", mini.as_str()), ("sub", page.as_str()), ("miniapp.html", include_str!("../../assets/bot/miniapp.html")), ("sub.html", include_str!("../../assets/sub/sub.html"))] {
+            assert!(!html.to_ascii_uppercase().contains("KANKI PING") && html.contains("KANKI"), "{}", name);
+        }
     }
 }

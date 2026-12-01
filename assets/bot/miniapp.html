@@ -677,7 +677,7 @@ svg.i.lg{width:20px;height:20px}
 .ltr-chip{display:inline-block;direction:ltr;unicode-bidi:isolate;padding:0 6px;margin:0 1px;border-radius:6px;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.16);color:#e2e8f0;font:600 12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;vertical-align:baseline}
 bdi.lw,.lw{unicode-bidi:isolate;direction:ltr}
 
-/* the header: one locked row of 52 px — the logo and KANKI PING, then the sound and close pills */
+/* the header: one locked row of 52 px — the logo and KANKI VPN, then the sound and close pills */
 .hdr{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:8px;height:52px;margin:0 -16px;padding:0 16px;
  background:rgba(9,14,26,.82);-webkit-backdrop-filter:blur(14px) saturate(1.3);backdrop-filter:blur(14px) saturate(1.3);border-bottom:1px solid rgba(148,163,184,.10)}
 .hdr .hb{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;overflow:hidden}
@@ -938,13 +938,58 @@ body.has-bar #toast{bottom:calc(92px + env(safe-area-inset-bottom))}
  .k-bar span{transform:scaleX(var(--p))}.nav .ind,.seg .ind{transform:translateX(calc(var(--i,0) * -100%))}}
 .eqs rect{fill:currentColor;stroke:none;transform-box:fill-box;transform-origin:50% 100%;animation:eq 1s ease-in-out infinite}
 .eqs rect:nth-child(2){animation-delay:-.35s;animation-duration:.8s}.eqs rect:nth-child(3){animation-delay:-.6s;animation-duration:1.15s}
+/* ===================================================== 3.79 — Cyber-Glass
+   Deep obsidian glass over a faint technical grid; the aurora, the motes (kanki-fx.js), the cards' top edge and the
+   emblem's halo breathe with --beat (0..1, the music's bass or a slow wave); --tc is the colour of the moment (the
+   shop's tier, else emerald). Motion is opacity / transform only. */
+html,html[data-scheme]{background:
+ repeating-linear-gradient(0deg,rgba(110,231,183,.026) 0 1px,transparent 1px 28px),
+ repeating-linear-gradient(90deg,rgba(110,231,183,.026) 0 1px,transparent 1px 28px),
+ radial-gradient(120% 55% at 50% -8%,#0a2d25 0,#050b0a 62%) fixed,#050b0a}
+body,html[data-scheme] body{background:transparent}
+:root{--tc:#34D399;--tint:#34d399;--beat:.3}
+.kfx-aura{position:fixed;left:-25vw;right:-25vw;top:-30vh;height:100vh;z-index:-2;pointer-events:none;
+ background:radial-gradient(36% 32% at 30% 36%,rgba(52,211,153,.2),transparent 70%),radial-gradient(30% 28% at 74% 24%,rgba(245,183,59,.08),transparent 70%);
+ background:radial-gradient(36% 32% at 30% 36%,color-mix(in srgb,var(--tc) 24%,transparent),transparent 70%),radial-gradient(30% 28% at 74% 24%,color-mix(in srgb,var(--tc) 10%,transparent),transparent 70%);
+ opacity:calc(.5 + .5 * var(--beat));transform:scale(calc(1 + .05 * var(--beat)));will-change:opacity,transform;transition:background .6s}
+.kfx-motes{position:fixed;inset:0;width:100vw;height:100vh;z-index:-1;pointer-events:none}
+.hdr{background:rgba(5,12,11,.78);border-bottom-color:rgba(110,231,183,.12)}
+.hdr .logo{position:relative;width:38px;height:38px;filter:none;border-radius:50%;isolation:isolate}
+.hdr .logo:before{content:"";position:absolute;inset:0;border-radius:50%;z-index:-1;box-shadow:0 0 12px 3px rgba(52,211,153,.55),0 0 22px 6px color-mix(in srgb,var(--tc) 30%,transparent);
+ opacity:calc(.3 + .7 * var(--beat));will-change:opacity}
+.hdr .logo video{display:block;width:38px;height:38px;border-radius:50%;object-fit:cover;background:#0b0d08;
+ -webkit-mask-image:radial-gradient(closest-side,#000 86%,transparent 100%);mask-image:radial-gradient(closest-side,#000 86%,transparent 100%)}
+.hdr .bn span{background:linear-gradient(90deg,#6ee7b7,#34d399 45%,#F5B73B);-webkit-background-clip:text;background-clip:text;color:transparent;background-size:200% 100%}
+.pill.snd.on{border-color:color-mix(in srgb,var(--tc) 55%,transparent);color:var(--tc);background:color-mix(in srgb,var(--tc) 14%,transparent);
+ box-shadow:var(--hi),0 0 0 3px color-mix(in srgb,var(--tc) 12%,transparent),0 0 14px -2px var(--tc)}
+.k-card{background:rgba(8,18,16,.74);-webkit-backdrop-filter:blur(14px) saturate(1.2);backdrop-filter:blur(14px) saturate(1.2);
+ border-color:rgba(110,231,183,.11);border-top-color:rgba(110,231,183,.28);box-shadow:inset 0 1px 0 rgba(110,231,183,.07),0 18px 40px -28px #000}
+.k-card:after{content:"";position:absolute;top:-1px;left:16%;right:16%;height:1px;border-radius:1px;pointer-events:none;
+ background:linear-gradient(90deg,transparent,var(--ac,var(--tc)),transparent);opacity:calc(.25 + .6 * var(--beat))}
+.nav{background:rgba(6,14,12,.86);border-color:rgba(110,231,183,.12)}
+.nav .ind{background:linear-gradient(160deg,color-mix(in srgb,var(--tc) 20%,transparent),color-mix(in srgb,var(--tc) 6%,transparent));
+ border-color:color-mix(in srgb,var(--tc) 45%,transparent);box-shadow:0 0 18px -6px var(--tc)}
+.nav button.on svg{color:var(--tc)}
+/* a service card: the name on its own line (never cut), its live dot before it */
+.k-nm{display:flex;align-items:center;gap:8px;direction:rtl;white-space:normal;overflow:visible;overflow-wrap:anywhere;line-height:1.35}
+.k-nm bdi{min-width:0}
+.k-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--pc);box-shadow:0 0 0 2px color-mix(in srgb,var(--pc) 22%,transparent),0 0 10px var(--pc)}
+.k-shared{padding:6px 14px}
+.k-shared .acc+.acc{border-top:1px solid rgba(110,231,183,.09)}
+/* the tier's devices and clients, in one line under its description */
+.k-pl{margin:10px 0 0;padding:8px 10px;border-radius:12px;font-size:12px;font-weight:700;line-height:1.7;color:#e2e8f0;
+ background:color-mix(in srgb,var(--ac,#34d399) 8%,rgba(255,255,255,.02));border:1px solid color-mix(in srgb,var(--ac,#34d399) 24%,transparent)}
+#toast{background:rgba(8,26,21,.86);color:#ecfdf5;border:1px solid rgba(52,211,153,.4);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);box-shadow:0 14px 34px -14px #000,0 0 22px -8px rgba(52,211,153,.7)}
+@media (prefers-reduced-motion:reduce){.kfx-aura{transform:none}}
 </style>
 </head>
 <body>
-<header class="hdr" id="hdr"><div class="hb"><span class="logo"><svg viewBox="0 0 24 26" aria-hidden="true"><defs><linearGradient id="sg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7CF5FF"/><stop offset=".5" stop-color="#00D2FF"/><stop offset="1" stop-color="#00E676"/></linearGradient></defs><path d="M12 1 22 4.5v8c0 6-4.4 10.4-10 12.5C6.4 22.9 2 18.5 2 12.5v-8z" fill="url(#sg)"/><path d="M12 3.6 19.6 6.3v6.2c0 4.7-3.3 8.2-7.6 10C7.7 20.7 4.4 17.2 4.4 12.5V6.3z" fill="#090e1a"/><path d="M8.6 7.5h2.4v4l3.4-4h3l-4 4.5 4.2 5.5h-3l-2.8-3.8-.8.9v2.9H8.6z" fill="url(#sg)"/></svg></span><b class="bn" id="bn" dir="ltr">KANKI <span>PING</span></b></div><div class="hc"><button class="pill snd" id="snd" type="button" aria-pressed="false" aria-label="موسیقی"></button><button class="pill cls" id="cls" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg><span>بستن</span></button></div></header>
+<div class="kfx-aura" aria-hidden="true"></div>
+<header class="hdr" id="hdr"><div class="hb"><span class="logo"><video class="kfx-logo" autoplay loop muted playsinline preload="auto" disablepictureinpicture aria-hidden="true" poster="/assets/kanki-logo-poster.webp" src="/assets/kanki-logo.mp4"></video></span><b class="bn" id="bn" dir="ltr">KANKI <span>VPN</span></b></div><div class="hc"><button class="pill snd" id="snd" type="button" aria-pressed="false" aria-label="موسیقی"></button><button class="pill cls" id="cls" type="button" data-kfx-skip><svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg><span>بستن</span></button></div></header>
 <nav class="nav" id="nav" role="tablist" hidden></nav>
 <div id="app"><div class="skel"><div class="sk" style="height:64px"></div><div class="sk" style="height:230px"></div><div class="sk" style="height:150px"></div></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="/assets/kanki-fx.js?v={{V}}"></script>
 <script>
 (function(){
 var Q=new URLSearchParams(location.search);
@@ -1025,15 +1070,19 @@ function dateFa(ts){var d=new Date(ts*1000),s='';
  try{s=d.toLocaleDateString('fa-IR-u-nu-latn',{year:'numeric',month:'2-digit',day:'2-digit'})}catch(e){s=d.toISOString().slice(0,10)}
  return fd(s).replace(/[‎‏]/g,'')}
 var SV={basic:['🛡️','BASIC'],pro:['⚡','PRO'],vip:['👑','VIP']};
-// 3.78: the three tiers by the panel's names (VIP first); each its own accent. The names before 3.78 read as theirs.
+// 3.79: the three tiers in the shop's order (🔵 V2Ray, 🟣 PRO, 🟡 VIP), each its own colour (the aurora, the motes, the tab
+// glow and the slider follow it) and the line of devices and clients it is used with. The names before 3.78 read as theirs.
 var TIER={
- vip:{seg:'👑 VIP',short:'VIP',c:'#f59e0b',ic:'crown',cl:['Kanki VPN','v2rayNG','V2Box','AmneziaVPN','WireGuard'],
-  d:'کامل و همه‌کاره: اپلیکیشن اختصاصی کانکی ('+L('KankiMix')+' و '+L('DNS')+') + سرورهای '+L('VIP')+' + تمام پروتکل‌ها.',k:'اپلیکیشن، '+L('DNS')+' و همه‌ی پروتکل‌ها'},
- pro:{seg:'⚡ PRO',short:'PRO',c:'#a78bfa',ic:'bolt',cl:['AmneziaVPN','WireGuard','v2rayNG','V2Box'],
-  d:'حرفه‌ای و چندپروتکله: بکاپ '+L('AmneziaVPN')+' + فایل‌های '+L('WireGuard')+' + لینک اشتراک '+L('V2Ray')+'.',k:'آمنزیا، وایرگارد و لینک '+L('V2Ray')},
- basic:{seg:'🛡️ BASIC',short:'BASIC',c:'#38bdf8',ic:'shield',cl:['v2rayNG','V2Box','v2rayN'],
-  d:'ضدفیلتر استاندارد: مخصوص وب‌گردی، تلگرام و اینستاگرام با '+L('Xray')+' و '+L('Hysteria2')+'.',k:'یک لینک اشتراک '+L('V2Ray')+' برای همه‌ی سرورها'}};
-var TORDER=['vip','pro','basic'];
+ basic:{seg:'🔵 V2Ray',short:'V2Ray',c:'#38BDF8',ic:'shield',cl:['v2rayNG','V2Box','v2rayN'],
+  pl:'📱 اندروید ('+L('v2rayNG')+') · 🍏 آیفون ('+L('V2Box')+') · 💻 ویندوز ('+L('v2rayN')+')',
+  d:'اقتصادی ('+L('Basic')+'): ضدفیلتر سریع و کم‌هزینه با '+L('Xray')+' و '+L('Hysteria2')+' برای وب‌گردی، تلگرام و اینستاگرام.',k:'یک لینک اشتراک '+L('V2Ray')+' برای همه‌ی سرورها'},
+ pro:{seg:'🟣 PRO',short:'PRO',c:'#A855F7',ic:'bolt',cl:['AmneziaVPN','WireGuard','v2rayNG','V2Box'],
+  pl:'📱 اندروید · 🍏 آیفون · 💻 ویندوز و مک ('+L('AmneziaVPN · WireGuard · V2Box')+')',
+  d:'آمنزیا و وایرگارد: پایداری بالا با بکاپ '+L('AmneziaVPN')+'، فایل‌های '+L('WireGuard')+' و لینک '+L('V2Ray')+'.',k:'آمنزیا، وایرگارد و لینک '+L('V2Ray')},
+ vip:{seg:'🟡 VIP',short:'VIP',c:'#F5B73B',ic:'crown',cl:['Kanki VPN','v2rayNG','V2Box','AmneziaVPN','WireGuard'],
+  pl:'📱 اپلیکیشن کانکی (اندروید) · 🍏 آیفون و 💻 ویندوز (همه کلاینت‌ها)',
+  d:'اپلیکیشن اختصاصی + همه: اپلیکیشن کانکی وی‌پی‌ان ('+L('KankiMix')+' و '+L('DNS')+') + سرورهای '+L('VIP')+' + تمام پروتکل‌ها.',k:'اپلیکیشن، '+L('DNS')+' و همه‌ی پروتکل‌ها'}};
+var TORDER=['basic','pro','vip'];
 function tk(s){s=String(s||'vip').toLowerCase();return s=='v2ray'?'basic':(s=='game'||s=='gaming')?'pro':s=='combo'?'vip':(TIER[s]?s:'vip')}
 function tierOf(s){return TIER[tk(s)]}
 
@@ -1050,7 +1099,7 @@ function navSync(){var el=document.getElementById('nav');if(!el)return;var ts=(A
  Array.prototype.forEach.call(el.querySelectorAll('[data-nav]'),function(b){var on=b.dataset.nav==cur;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on))})}
 function goTab(t){if(t==curTab()&&!A.upg)return;A.upg=0;if(t=='shop'){A.view='buy';A.renew=0}else{A.view='acc';A.tab=t}A.va=1;buzz2();render();window.scrollTo(0,0)}
 // the page's content: one write, the bottom bar only with the custom plan, a soft fade when the tab changed
-function setApp(h,bar){var a=document.getElementById('app');a.innerHTML=h;document.body.classList.toggle('has-bar',!!bar);
+function setApp(h,bar){var a=document.getElementById('app');a.innerHTML=h;document.body.classList.toggle('has-bar',!!bar);fxTint();
  if(A.va){A.va=0;a.classList.remove('vin');void a.offsetWidth;a.classList.add('vin')}}
 // a segmented switch with a sliding pill (from the last choice to this one)
 function seg(name,items,cur,attr,cls){var i=Math.max(0,items.map(function(x){return x[0]}).indexOf(cur)),p=A.segp&&A.segp[name]!=null?A.segp[name]:i;
@@ -1090,7 +1139,7 @@ function cfloor(P,svc,g,d,u){var best=0;(P.floors||[]).forEach(function(f){var f
 function cprice(P,svc,g,d,u,custom){var p=craw(P,svc,g,d,u),rd=P.round>0?+P.round:1000;if(!custom)return Math.max(rd,Math.round(p/rd)*rd);
  var sm=(P.services[tk(svc)]||P.services.vip||{}).mult;p*=(1+P.margin/100)*(sm>0?+sm:1);p=Math.max(p,cfloor(P,tk(svc),g,d,u)*(1+(P.floor_pct==null?15:+P.floor_pct)/100));return Math.max(1,Math.ceil(p/rd-1e-9))*rd}
 window.kankiPrice=function(svc,g,d,u,P){P=P||(A.shop&&A.shop.custom);return P?cprice(P,svc,g,d,u,true):0};
-// 3.78: a tab a tier (VIP first): every tier with a plan on sale, and all three while custom plans are on
+// 3.79: a tab a tier (V2Ray, PRO, VIP): every tier with a plan on sale, and all three while custom plans are on
 function tiersOn(){var sh=A.shop,c=sh.custom;return TORDER.filter(function(k){return c.on||sh.plans.some(function(p){return tk(p.service)==k})})}
 function kindOf(p){return p.days>0&&p.days<=31?'1':'n'}
 function kindsOf(svc){var sh=A.shop,ks=[];['1','n'].forEach(function(k){if(sh.plans.some(function(p){return tk(p.service)==svc&&kindOf(p)==k}))ks.push(k)});
@@ -1107,7 +1156,7 @@ function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){retu
  if(A.trial&&!mine)h+='<div class="k-card" style="--ac:#a78bfa;display:flex;align-items:center;gap:12px"><span class="k-ic">'+I('gift')+'</span><div style="flex:1;min-width:0"><b style="display:block;font-size:14px">تست رایگان</b><small style="color:var(--hint);font-size:12px">پیش از خرید، سرویس را امتحان کنید؛ یک بار برای هر حساب.</small></div><button class="k-btn sm pri" id="tri">'+I('sparkles')+'<span>دریافت</span></button></div>';
  if(mine)h+='<div class="k-card" style="display:flex;align-items:center;gap:10px"><span class="k-ic">'+I('refresh')+'</span><div style="flex:1;min-width:0;font-size:12.5px;color:#cbd5e1">تمدید سرویس '+L('<b>'+esc(mine.name)+'</b>')+': حجم و زمان به همین سرویس اضافه می‌شود.</div><button class="k-btn sm" id="nr"><span>سرویس جدید</span></button></div>';
  if(ts.length>1)h+=seg('tier',ts.map(function(k){var x=TIER[k];return [k,x.seg,x.ic,x.c]}),A.svc,'data-svc','tall');
- h+='<div class="k-card k-tier" style="--ac:'+T.c+'"><div class="k-desc"><span class="k-ic">'+I(T.ic)+'</span><div><b>سرویس '+L(T.short)+'</b><p>'+T.d+'</p></div></div>'+(T.cl?'<div class="k-cl"><b>کلاینت‌ها:</b><span dir="ltr">'+T.cl.join(' – ')+'</span></div>':'')+'</div>';
+ h+='<div class="k-card k-tier" style="--ac:'+T.c+'"><div class="k-desc"><span class="k-ic">'+I(T.ic)+'</span><div><b>سرویس '+L(T.short)+'</b><p>'+T.d+'</p></div></div>'+(T.pl?'<div class="k-pl">'+T.pl+'</div>':'')+(T.cl?'<div class="k-cl"><b>کلاینت‌ها:</b><span dir="ltr">'+T.cl.join(' – ')+'</span></div>':'')+'</div>';
  if(ks.length>1)h+=seg('kind',ks.map(function(k){return [k,KN(k),KI(k),T.c]}),A.cat,'data-cat');
  if(A.cat=='*custom*'){var b=builder(mine);h+=b[0];A.bar=b[1]}
  else{A.bar='';var list=sh.plans.filter(function(p){return tk(p.service)==A.svc&&kindOf(p)==A.cat});
@@ -1180,7 +1229,7 @@ function fold(key,ic,t,body,cls,extra){var open=!!(A.fold&&A.fold[key]);
  return '<div class="acc'+(cls?' '+cls:'')+(open?' open':'')+'" data-fold="'+esc(key)+'"><button type="button" class="acc-h" aria-expanded="'+open+'">'+(ic?ic:'')+'<span class="acc-t">'+t+'</span>'+(extra||'')+I('chev','chev')+'</button><div class="acc-b"><div><div class="acc-in">'+body+'</div></div></div></div>'}
 
 // tab 1: the dashboard — a card per service
-var CAT={basic:['shield','🛡️ BASIC','#38bdf8'],pro:['bolt','⚡ PRO','#a78bfa'],vip:['crown','👑 VIP','#f59e0b']};
+var CAT={basic:['shield','🔵 V2Ray','#38BDF8'],pro:['bolt','🟣 PRO','#A855F7'],vip:['crown','🟡 VIP','#F5B73B']};
 var ST={Active:['فعال','#34d399'],Limited:['حجم تمام شده','#fbbf24'],Expired:['زمان تمام شده','#fbbf24'],Disabled:['غیرفعال','#f87171']};
 function gbf(x){x=+x||0;return fd(x>=100?Math.round(x):Math.round(x*100)/100)}
 function meter(ic,t,big,sub,p){return '<div class="k-mt"><small>'+I(ic)+t+'</small><strong>'+big+'</strong><em>'+(sub||'&nbsp;')+'</em>'+
@@ -1188,13 +1237,13 @@ function meter(ic,t,big,sub,p){return '<div class="k-mt"><small>'+I(ic)+t+'</sma
 function cpBtn(v,ok){return '<button class="k-btn sm" data-copy="'+esc(v)+'" data-ok="'+esc(ok)+'">'+I('copy')+'<span>کپی</span></button>'}
 function sendBtn(id,what,lbl){return '<button class="k-btn sm" data-send="'+id+'" data-what="'+esc(what)+'">'+I('send')+'<span>'+(lbl||'ارسال به چت')+'</span></button>'}
 function row(ic,title,sub,btns,inline){return '<div class="k-row'+(inline?' inl':'')+'"><span class="k-ic">'+I(ic)+'</span><div class="t"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="bs">'+btns+'</div></div>'}
-function quickGuide(u){var e=ent(u),s;
+function quickGuide(e){var s;
  if(!e.code)s=['یکی از برنامه‌های '+L('V2Ray')+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','در برنامه، لینک را از کلیپ‌بورد وارد و یک سرور را انتخاب کنید.'];
  else s=['اپلیکیشن اختصاصی '+esc(A.brand)+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«کد فعال‌سازی» را کپی و در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور به‌صورت خودکار انتخاب می‌شود.'];
  if(e.k=='vip')s.push('برای کلاینت‌های '+L('V2Ray')+' هم می‌توانید از لینک اشتراک استفاده کنید.');
  if(e.k=='pro')s.push('برای '+L('AmneziaVPN')+' فایل پشتیبان و برای '+L('WireGuard')+' فایل هر سرور را از همین صفحه بگیرید.');
  return '<ol class="k-steps">'+s.map(function(x){return '<li><span>'+x+'</span></li>'}).join('')+'</ol><div class="k-acts one"><button class="k-btn" data-tab="app">'+I('book')+'<span>راهنمای کامل دستگاه‌ها</span></button></div>'}
-function appsBox(u){var e=ent(u),p=A.plat,rows=[];
+function appsBox(e){var u=e.u,p=A.plat,rows=[];
  var lnk=function(name,href){return '<a class="k-btn sm" href="'+esc(href)+'" data-ext="1" target="_blank" rel="noopener">'+I('download')+'<span>دانلود</span></a>'};
  if(e.code){if(p=='a'&&u.apk)rows.push(row('phone','اپلیکیشن '+esc(A.brand),'پیشنهادی · نصب مستقیم',lnk('',u.apk),1));
   else if(p=='a'&&A.androidApp)rows.push(row('phone','اپلیکیشن '+esc(A.brand),'فایل نصب به چت تلگرام ارسال می‌شود',sendBtn(u.id,'app:a'),1));
@@ -1213,17 +1262,22 @@ function svcCard(u,i){var e=ent(u),st=ST[u.status]||ST.Active,c=CAT[e.k]||CAT.vi
   ((e.wg||e.awg)?row('file','کانفیگ '+L('WireGuard')+' و '+L('Amnezia'),'به چت تلگرام ارسال می‌شود',(e.amz&&canDownload()?'<button class="k-btn sm" data-dl="'+u.id+'">'+I('download')+'<span>دانلود</span></button>':'')+sendBtn(u.id,u.wg?'cfg:w':'cfg:a')):'');
  var h='<article class="k-card k-svc" style="--ac:'+c[2]+'">'+
   '<div class="k-svc-hd" data-acc="'+i+'"><span class="k-badge">'+I(c[0])+L(c[1])+'</span><span class="k-st" style="--pc:'+st[1]+'"><i></i>'+st[0]+'</span></div>'+
-  '<b class="k-nm">'+esc(u.name)+'</b>'+
+  '<b class="k-nm"><i class="k-dot" style="--pc:'+st[1]+'"></i><bdi>'+esc(u.name)+'</bdi></b>'+
   '<div class="k-meters">'+meter('data','حجم باقی‌مانده',lim?gbf(left)+' <em>گیگ</em>':'نامحدود',lim?'از '+gbf(u.limit_gb)+' گیگ':'',vp)+
    meter('time','زمان باقی‌مانده',dl<0?'نامحدود':fd(dl)+' <em>روز</em>','',tp)+'</div>'+
   '<div class="k-facts"><span>'+I('cal')+'انقضا: <b>'+exp+'</b></span><span>'+I('users')+'کاربر: <b>'+fd(u.connections||1)+'</b></span></div>'+
-  (creds?'<div class="k-rows">'+creds+'</div>':'')+
-  fold(u.id+':g',I('sparkles'),'راهنمای اتصال سریع',quickGuide(u))+
-  fold(u.id+':d',I('download'),'دانلود اپلیکیشن‌ها',appsBox(u));
+  (creds?'<div class="k-rows">'+creds+'</div>':'');
  var up=u.upgrade&&u.upgrade.plans&&u.upgrade.plans.length;
  if(sales())h+='<div class="k-acts one"><button class="k-btn pri" data-renew="'+u.id+'">'+I('refresh')+'<span>تمدید یا افزایش حجم</span></button>'+(up?'<button class="k-btn" data-upv="'+u.id+'" style="--ac:#f59e0b">'+I('up')+'<span>⬆️ ارتقا به سطح بالاتر</span></button>':'')+'</div>';
  return h+'</article>'}
-function subTab(){return A.list.map(svcCard).join('')}
+// 3.79: what the owner's services need together (the union of their tiers): one guide and one download list for all
+// of them, never repeated in each card (two V2Ray services → the V2Ray clients once, no PRO / VIP apps)
+function entAll(){var r={basic:0,pro:1,vip:2},e={k:'basic',link:true,code:false,wg:false,awg:false,amz:false,u:null};
+ A.list.forEach(function(u){var x=ent(u);if(r[x.k]>r[e.k])e.k=x.k;e.code=e.code||x.code;e.wg=e.wg||x.wg;e.awg=e.awg||x.awg;e.amz=e.amz||x.amz;if(x.code&&!e.u)e.u=u});
+ e.v2=e.k=='basic';e.u=e.u||A.list[0];return e}
+function sharedBox(){if(!A.list.length)return '';var e=entAll();
+ return '<section class="k-card k-shared" aria-label="راهنما و دانلود">'+fold('all:g',I('sparkles'),'راهنمای اتصال سریع',quickGuide(e))+fold('all:d',I('download'),'دانلود اپلیکیشن‌ها',appsBox(e))+'</section>'}
+function subTab(){return A.list.map(svcCard).join('')+sharedBox()}
 
 // tab 2: servers — the unified access an account has (one link, one code, one backup for every server), then the
 // per-server files only where they are really separate (WireGuard / AmneziaWG); a V2Ray account sees only its link
@@ -1695,135 +1749,21 @@ function mTun(){var d=M.d,tl=(d.tunnels||[]).slice().sort(function(a,b){var o={d
 function mErr(){var er=M.d.errors||[];if(!er.length)return '<div class="empty"><b>خطایی در لاگ نیست</b></div>';
  return '<div class="card ad-card">'+er.map(function(x){return '<div class="merow"><small class="ltr">'+esc(String(x.ts||''))+' · '+esc(String(x.u||'').replace(/\.service$/,''))+'</small><code class="ltr">'+esc(x.m)+'</code></div>'}).join('')+'</div>'}
 
-// 3.76 — music: one seamless 8-bar lo-fi loop (74 BPM, 25.95 s: Fmaj7 · Em7 · Dm9 · Cmaj7 → G13sus4; FM Rhodes chords,
-// a soft bell melody, a warm sub-bass, light brushes, a quiet pad), made ONCE as plain samples by `kkSynth` in a Web
-// Worker the moment the page opens (≈ 0.4 s on a laptop, a couple of seconds on a slow phone, never on the page's own
-// thread), so a tap plays it at once. 3.75 rendered it with an OfflineAudioContext of a thousand nodes: correct but
-// several seconds on Android, so the music came late. Every note: linear attack ≥ 20 ms, linear release ≥ 140 ms;
-// low-pass 1800 Hz, chorus, echo; the 1.5 s tail folded into the start (180 ms equal-power fade); peak 0.72.
-// Playback: AudioContext({latencyHint:'playback'}), one looping AudioBufferSourceNode → one GainNode (0.55, 0.5 s
-// fade-in) → speakers. Hide, blur, close or Telegram deactivation stop it in 40 ms.
-var SND={on:true,ctx:null,out:null,src:null,buf:null,pcm:null,peak:0,rendering:null,live:false,want:false,armed:false,at:0,pos:0,err:''};
-try{SND.on=localStorage.getItem('kk_snd')!=='0'}catch(e){SND.err='storage: '+e}
-var SND_VOL=0.55,SND_RATE=32000;
-function kkSynth(SR){
- var SPB=60/74,S16=SPB/4,LOOP=32*SPB,TAIL=1.5,XF=0.18,PEAK=0.72,TAU=Math.PI*2;
- var TB=4096,SN=new Float32Array(TB+1);for(var q=0;q<=TB;q++)SN[q]=Math.sin(TAU*q/TB);
- function sn(ph){ph-=Math.floor(ph);var x=ph*TB,a=x|0;return SN[a]+(SN[a+1]-SN[a])*(x-a)}
- var EV=new Float32Array(Math.ceil(12*SR));
- var N=Math.round(LOOP*SR),T=Math.ceil((LOOP+TAIL)*SR),L=new Float32Array(T),R=new Float32Array(T);
- function mf(m){return 440*Math.pow(2,(m-69)/12)}
- function hum(i){var x=Math.sin(i*12.9898+4.1)*43758.5453;return x-Math.floor(x)}
- var CH={F:[53,57,60,64],E:[52,55,59,62],D:[50,53,57,60,64],C:[48,52,55,59],G:[53,60,62,64,69]};
- var BARS=['F','F','E','E','D','D','C','C'],ROOT={F:41,E:40,D:38,C:36,G:43};
- var MEL=[[0,69,4,.9],[4,72,2,.7],[6,76,4,.85],[10,74,2,.6],[12,72,4,.75],[18,69,4,.7],[22,67,2,.6],[24,69,4,.75],[28,72,4,.65],
-  [32,71,4,.85],[36,74,2,.7],[38,76,4,.85],[42,79,2,.6],[44,76,4,.7],[50,74,4,.7],[54,71,2,.6],[56,67,4,.7],[60,71,4,.6],
-  [64,69,4,.85],[68,72,2,.7],[70,76,4,.85],[74,77,2,.65],[76,76,4,.7],[82,74,4,.7],[86,72,2,.6],[88,69,4,.75],[92,65,4,.6],
-  [96,67,4,.85],[100,71,2,.7],[102,76,4,.85],[106,74,2,.6],[108,72,4,.75],[114,71,4,.7],[118,67,2,.6],[120,69,3,.7],[123,72,2,.6],[125,74,3,.65]];
- // a piecewise-linear envelope into EV (n samples): 0 → peak (attack) → peak·sus (decay) → peak·sus·0.7 (end) → 0
- // (release ≥ 140 ms); returns n
- function seg(from,v0,v1,to){var a=Math.round(from*SR),b=Math.round(to*SR),d=b>a?(v1-v0)/(b-a):0;for(var i=a;i<b;i++)EV[i]=v0+d*(i-a);return b}
- function env(att,dec,sus,len,rel,pk){var r=Math.max(0.14,rel),e2=att+dec;seg(0,0,pk,att);
-  if(e2<len-0.01){seg(att,pk,pk*sus,e2);seg(e2,pk*sus,pk*sus*0.7,len);return seg(len,pk*sus*0.7,0,len+r)}
-  var e=Math.max(len,att+0.01);seg(att,pk,pk*sus,e);return seg(e,pk*sus,0,e+r)}
- // one FM voice into the stereo bus: carrier f, modulator f·ratio, index from b0 decaying to b1 (time constant tau)
- function fm(t0,f,ratio,b0,b1,tau,att,dec,sus,len,rel,pk,pl,pr){var s=Math.round(t0*SR),n=env(att,dec,sus,len,rel,pk),pc=0,pm=0,dc=f/SR,dm=f*ratio/SR,k=Math.exp(-1/(tau*SR)),b=b0-b1,TBp=1/TAU;
-  for(var i=0;i<n&&s+i<T;i++){var y=sn(pc+(b1+b)*sn(pm)*TBp)*EV[i];pc+=dc;pm+=dm;b*=k;L[s+i]+=y*pl;R[s+i]+=y*pr}}
- function tone(t0,f,tri,att,dec,sus,len,rel,pk){var s=Math.round(t0*SR),n=env(att,dec,sus,len,rel,pk),p=0,d=f/SR;
-  for(var i=0;i<n&&s+i<T;i++){var ph=p-Math.floor(p),w=tri?(ph<0.5?4*ph-1:3-4*ph):sn(ph),y=w*EV[i];p+=d;L[s+i]+=y;R[s+i]+=y}}
- function brush(t0,vel,seed){var s=Math.round(t0*SR),n=env(0.02,0.05,0.3,0.03,0.14,0.02*vel),w=TAU*3000/SR,al=Math.sin(w)/(2*0.6),c=Math.cos(w),a0=1+al,b0=al/a0,b2=-al/a0,a1=-2*c/a0,a2=(1-al)/a0,x1=0,x2=0,y1=0,y2=0;
-  for(var i=0;i<n&&s+i<T;i++){var x=hum(seed+i)*2-1,y=b0*x+b2*x2-a1*y1-a2*y2;x2=x1;x1=x;y2=y1;y1=y;var o=y*EV[i];L[s+i]+=o;R[s+i]+=o}}
- var pan=function(v){return [Math.cos((v+1)*Math.PI/4)*Math.SQRT2,Math.sin((v+1)*Math.PI/4)*Math.SQRT2]};
- for(var st=0;st<128;st++){var t=st*S16,pos=st%16,bar=Math.floor(st/16),ch=bar==7&&pos>=8?'G':BARS[bar],j=Math.max(0,(hum(st)-0.5)*0.014);
-  if(pos==0||pos==6||pos==11||st==120){var v=pos==0||st==120?1:pos==6?0.6:0.42,kl=pos==0?SPB*1.4:SPB*0.8;
-   CH[ch].forEach(function(m,k){var pp=pan(k%2?0.18:-0.18);fm(t+j+k*0.012,mf(m),1,1.7,0.25,0.35,0.02,0.45,0.45,kl,0.6,0.055*v*(0.9+hum(st*5+k)*0.15),pp[0],pp[1])})}
-  if(pos==0)fm(t,mf(ROOT[BARS[bar]]),2,0.12,0.12,1,0.03,0.6,0.8,SPB*2.1,0.2,0.16,1,1);
-  if(pos==10)fm(t,mf(ROOT[BARS[bar]]),2,0.12,0.12,1,0.03,0.6,0.8,SPB*0.55,0.2,0.11,1,1);
-  if(st==120)fm(t,mf(ROOT.G),2,0.12,0.12,1,0.03,0.6,0.8,SPB*1.8,0.2,0.152,1,1);
-  if(pos==4||pos==12)brush(t+j,pos==12?0.9:0.75,st*977);
-  if(st%32==0)CH[BARS[bar]].forEach(function(m,k){tone(t,mf(m+12),k%2==1,1.2,2,1,SPB*8-0.4,0.8,0.007)})}
- MEL.forEach(function(nt,k){fm(nt[0]*S16+Math.max(0,(hum(k+300)-0.5)*0.016),mf(nt[1]),3.5,0.31,0.012,0.18,0.02,0.3,0.5,nt[2]*S16,0.9,0.085*nt[3]*(0.86+hum(k+500)*0.2),1,1)});
- // low-pass 1800 Hz, then a stereo chorus (two swaying short delays) and a dotted-eighth echo, darker each time
- function lp(x,fc,q){var w=TAU*fc/SR,al=Math.sin(w)/(2*q),c=Math.cos(w),a0=1+al,b0=(1-c)/2/a0,b1=(1-c)/a0,a1=-2*c/a0,a2=(1-al)/a0,x1=0,x2=0,y1=0,y2=0;
-  for(var i=0;i<x.length;i++){var v=x[i],y=b0*v+b1*x1+b0*x2-a1*y1-a2*y2;x2=x1;x1=v;y2=y1;y1=y;x[i]=y}}
- lp(L,1800,0.5);lp(R,1800,0.5);
- var OL=new Float32Array(T),OR=new Float32Array(T),dl=Math.round(SPB*0.75*SR),eb=new Float32Array(dl),ei=0,ez=0,ek=Math.exp(-TAU*1400/SR);
- var pa=pan(-0.6),pb=pan(0.6),w1=TAU*0.31/SR,w2=TAU*0.23/SR;
- for(var i=0;i<T;i++){var m=(L[i]+R[i])*0.5,cl=0,cr=0,p1=i-(0.013+0.002*Math.sin(w1*i))*SR,p2=i-(0.019+0.002*Math.sin(w2*i))*SR,a,f,v;
-  if(p1>=1){a=p1|0;f=p1-a;v=((L[a]+R[a])*(1-f)+(L[a+1]+R[a+1])*f)*0.14;cl+=v*pa[0];cr+=v*pa[1]}
-  if(p2>=1){a=p2|0;f=p2-a;v=((L[a]+R[a])*(1-f)+(L[a+1]+R[a+1])*f)*0.14;cl+=v*pb[0];cr+=v*pb[1]}
-  var e=eb[ei];ez=e+(ez-e)*ek;eb[ei]=m+ez*0.25;ei=(ei+1)%dl;
-  OL[i]=L[i]+cl+ez*0.14;OR[i]=R[i]+cr+ez*0.14}
- // the seam: the tail folded into the start (its last 180 ms on an equal-power fade); then the 0.72 peak
- var xf=Math.round(XF*SR),tail=T-N,outL=new Float32Array(N),outR=new Float32Array(N),pk=0;
- outL.set(OL.subarray(0,N));outR.set(OR.subarray(0,N));
- for(i=0;i<tail&&i<N;i++){var w2=i<tail-xf?1:Math.cos((i-(tail-xf))/xf*Math.PI/2);outL[i]+=OL[N+i]*w2;outR[i]+=OR[N+i]*w2}
- for(i=0;i<N;i++){pk=Math.max(pk,Math.abs(outL[i]),Math.abs(outR[i]))}
- var kf=pk>0?PEAK/pk:1;for(i=0;i<N;i++){outL[i]*=kf;outR[i]*=kf}
- return {L:outL,R:outR,rate:SR,peak:pk*kf}}
-// the loop's samples (a promise): in a Worker when the browser has one, else here once
-function sndRender(){if(SND.rendering)return SND.rendering;var t0=performance.now();
- SND.rendering=new Promise(function(ok,no){var done=function(o){SND.pcm=o;SND.peak=o.peak;SND.ms=Math.round(performance.now()-t0);ok(o)};
-  var here=function(){setTimeout(function(){try{done(kkSynth(SND_RATE))}catch(e){no(e)}},0)};
-  if(!window.Worker||!window.Blob||!window.URL)return here();
-  try{var url=URL.createObjectURL(new Blob([kkSynth.toString()+';onmessage=function(e){var o=kkSynth(e.data);postMessage(o,[o.L.buffer,o.R.buffer])}'],{type:'text/javascript'})),w=new Worker(url);
-   w.onmessage=function(e){w.terminate();URL.revokeObjectURL(url);done(e.data)};
-   w.onerror=function(e){e.preventDefault();w.terminate();URL.revokeObjectURL(url);SND.err='worker: '+(e.message||'failed');here()};
-   w.postMessage(SND_RATE)}catch(e){SND.err='worker: '+e;here()}});
- SND.rendering.catch(function(e){SND.err='render: '+e;SND.rendering=null});
- return SND.rendering}
-// the samples as an AudioBuffer of the playing context (made once)
-function sndBuf(c){if(SND.buf)return SND.buf;var o=SND.pcm;if(!o)return null;var b=c.createBuffer(2,o.L.length,o.rate);
- if(b.copyToChannel){b.copyToChannel(o.L,0);b.copyToChannel(o.R,1)}else{b.getChannelData(0).set(o.L);b.getChannelData(1).set(o.R)}return SND.buf=b}
-function sndCtx(){if(SND.ctx&&SND.ctx.state!=='closed')return SND.ctx;var Ctor=window.AudioContext||window.webkitAudioContext;if(!Ctor)return null;
- try{var c;try{c=new Ctor({latencyHint:'playback'})}catch(e){c=new Ctor()}var g=c.createGain();g.gain.value=0.0001;g.connect(c.destination);SND.ctx=c;SND.out=g;return c}catch(e){SND.err='audio: '+e;return null}}
-// one source, from where the loop was left, fading in over 0.5 s
-function sndPlay(){var c=SND.ctx;if(!c||!SND.pcm||SND.live||c.state!=='running'||!SND.want||!SND.on||!fg())return;
- var s=c.createBufferSource();s.buffer=sndBuf(c);s.loop=true;s.connect(SND.out);var t=c.currentTime+0.02,g=SND.out.gain;
- g.cancelScheduledValues(t);g.setValueAtTime(0.0001,t);g.linearRampToValueAtTime(SND_VOL,t+0.5);s.start(t,SND.pos%SND.buf.duration);
- SND.src=s;SND.at=t;SND.live=true;SND.armed=true;sndPill()}
-function sndStart(){if(!SND.on||SND.live||!fg())return;var c=sndCtx();if(!c)return sndPill();SND.want=true;
- // the context is resumed inside the tap (the browser's rule); the loop may still be rendering
- var go=function(){sndRender().then(sndPlay,function(e){SND.err='render: '+e;sndPill()})};
- if(c.state==='running')go();else c.resume().then(go,function(e){SND.err='resume: '+e;sndPill()})}
-// stops in 40 ms: the gain to 0.0001, the source stopped, the context suspended (or closed for good)
-function sndHalt(hard){var c=SND.ctx,s=SND.src;SND.live=false;SND.src=null;
- if(c&&c.state!=='closed'){var g=SND.out.gain,t=c.currentTime;if(s&&SND.buf)SND.pos=(SND.pos+Math.max(0,t-SND.at))%SND.buf.duration;
-  g.cancelScheduledValues(t);
-  if(hard){g.setValueAtTime(0.0001,t);if(s){s.stop();s.disconnect()}SND.out.disconnect();SND.ctx=null;c.close().catch(function(e){SND.err='close: '+e})}
-  else{g.setValueAtTime(Math.max(0.0001,g.value),t);g.linearRampToValueAtTime(0.0001,t+0.04);if(s){s.stop(t+0.045);s.onended=function(){s.disconnect()}}
-   setTimeout(function(){if(!SND.live&&c.state==='running')c.suspend().catch(function(e){SND.err='suspend: '+e})},50)}}
- sndPill()}
-function fg(){var w=tg();return !document.hidden&&!(w&&w.isActive===false)}
-function sndAway(){if(SND.live)SND.want=true;sndHalt(false)}
-function sndBack(){if(SND.on&&SND.want&&fg())sndStart()}
-// the toggle: a speaker with waves while it plays (with a steady glow), a speaker with a slash when muted
-var SPK='<path d="M4 9.5h3.4L12 5.6v12.8l-4.6-3.9H4z" fill="currentColor" fill-opacity=".18"/>';
-function sndPill(){var b=document.getElementById('snd');if(!b)return;var live=SND.live;
- b.innerHTML='<svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+SPK+
-  (SND.on?'<path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18.3 6.6a7.6 7.6 0 0 1 0 10.8"/>':'<path d="M16 9.5l5 5M21 9.5l-5 5"/>')+'</svg>';
- b.classList.toggle('on',live);b.classList.toggle('off',!SND.on);b.setAttribute('aria-pressed',String(SND.on));b.setAttribute('aria-label',SND.on?'موسیقی: روشن':'موسیقی: خاموش')}
-function sndInit(){var b=document.getElementById('snd');if(!b)return;sndPill();
- b.onclick=function(){SND.on=!SND.on;try{localStorage.setItem('kk_snd',SND.on?'1':'0')}catch(e){SND.err='storage: '+e}
-  if(SND.on){SND.want=true;sndStart()}else{SND.want=false;sndHalt(false)}};
- var first=function(e){if(SND.armed||(e.target&&e.target.closest&&e.target.closest('#snd,#cls')))return;if(SND.on){SND.want=true;sndStart()}};
- ['pointerdown','touchstart','keydown','scroll'].forEach(function(k){document.addEventListener(k,first,{capture:true,passive:true})});
- document.addEventListener('visibilitychange',function(){if(document.hidden)sndAway();else sndBack()});
- window.addEventListener('pagehide',function(){sndHalt(true)});
- window.addEventListener('beforeunload',function(){sndHalt(true)});
- window.addEventListener('blur',sndAway);
- window.addEventListener('focus',sndBack);
- // rendered the moment the page opens (on the audio thread, the page is not slowed), so the first tap plays at once
- if(SND.on)sndRender().catch(function(e){SND.err='render: '+e})}
-function sndTg(w){try{w.onEvent('deactivated',sndAway);w.onEvent('activated',sndBack);
-  w.onEvent('viewportChanged',function(){if(w.isActive===false||(w.viewportHeight>0&&w.viewportHeight<120))sndAway()})}catch(e){SND.err='tg events: '+e}}
-window.kankiSound={state:function(){return {on:SND.on,live:SND.live,ctx:SND.ctx?SND.ctx.state:'none',gain:SND.out&&SND.ctx?SND.out.gain.value:0,
- timer:false,rendered:!!SND.pcm,ms:SND.ms||0,peak:SND.peak,length:SND.pcm?SND.pcm.L.length/SND.pcm.rate:0,source:!!SND.src,err:SND.err}},
- // the loop's own numbers: its highest sample, the jump across the seam (last sample → first), samples at full scale
- check:function(){var o=SND.pcm;if(!o)return null;var pk=0,seam=0,clips=0;[o.L,o.R].forEach(function(d){
-  for(var i=0;i<d.length;i++){var a=Math.abs(d[i]);if(a>pk)pk=a;if(a>=0.999)clips++}seam=Math.max(seam,Math.abs(d[d.length-1]-d[0]))});return {peak:pk,seam:seam,clips:clips}}};
+// 3.79 — music and light: kanki-fx.js plays the ambient loop (/assets/kanki-ambient.mp3: 57 s, -16 LUFS, volume 0.30,
+// 400 ms fades, the choice kept in «kk_snd»), turns its bass into --beat and draws the motes behind the glass; here
+// only the mini app's own moments: Telegram hiding or showing the app, «بستن», and the colour of the shop's tier
+var FX=null;
+function fxInit(){var b=document.getElementById('snd');
+ if(!window.KankiFX){if(b)b.hidden=true;A.err='fx: not loaded';return}
+ FX=window.KankiFX.init({btn:b,active:function(){var w=tg();return !(w&&w.isActive===false)}});
+ window.addEventListener('blur',function(){FX.away()});window.addEventListener('focus',function(){FX.back()})}
+function fxTg(w){if(!FX)return;try{w.onEvent('deactivated',FX.away);w.onEvent('activated',FX.back);
+  w.onEvent('viewportChanged',function(){if(w.isActive===false||(w.viewportHeight>0&&w.viewportHeight<120))FX.away()})}catch(e){A.err='tg events: '+e}}
+// the shop takes its tier's colour (aurora, motes, tab glow, slider); every other view the emerald
+function fxTint(){var c=A.view=='buy'&&A.svc?tierOf(A.svc).c:'#34D399';document.documentElement.style.setProperty('--tc',c);if(FX)FX.tint(c)}
+window.kankiSound={state:function(){return FX?FX.state():{on:false,live:false,ctx:'none',gain:0,err:A.err||'fx missing'}}};
 // «بستن»: the sound stops first (synchronously), then the mini app closes
-function closeApp(){sndHalt(true);var w=tg();if(w&&w.close)w.close();else window.close()}
+function closeApp(){if(FX)FX.halt(true);var w=tg();if(w&&w.close)w.close();else window.close()}
 // a light tap under every button, link, tab and folding title (copying says «success» itself)
 function hapticInit(){document.addEventListener('click',function(e){var t=e.target&&e.target.closest&&e.target.closest('button,a,summary,[role=tab]');if(!t||t.disabled)return;
  var w=tg();if(!w||!w.HapticFeedback)return;try{w.HapticFeedback.impactOccurred('light')}catch(x){A.herr=String(x)}},true)}
@@ -1831,8 +1771,8 @@ function hapticInit(){document.addEventListener('click',function(e){var t=e.targ
 function tgReady(){var w=tg();if(!w||A.tgOn)return;A.tgOn=1;document.documentElement.setAttribute('data-scheme','dark');
  try{w.ready();w.expand()}catch(e){A.err='ready: '+e}
  try{w.setHeaderColor('#090e1a');w.setBackgroundColor('#090e1a');if(w.setBottomBarColor)w.setBottomBarColor('#090e1a')}catch(e){A.err='colors: '+e}
- sndTg(w);var p=w.platform||'';if(!A.platSet&&p&&p!='unknown'){var np=/ios|macos/.test(p)?'i':/tdesktop|windows|weba|webk/.test(p)?'w':'a';if(np!=A.plat){A.plat=np;if(A.view=='acc'&&A.list.length&&(A.tab=='app'||A.tab=='sub'))draw()}}}
-function headInit(){var c=document.getElementById('cls');if(c)c.onclick=closeApp;var bn=document.getElementById('bn');if(bn)bn.innerHTML='KANKI <span>PING</span>'}
+ fxTg(w);var p=w.platform||'';if(!A.platSet&&p&&p!='unknown'){var np=/ios|macos/.test(p)?'i':/tdesktop|windows|weba|webk/.test(p)?'w':'a';if(np!=A.plat){A.plat=np;if(A.view=='acc'&&A.list.length&&(A.tab=='app'||A.tab=='sub'))draw()}}}
+function headInit(){var c=document.getElementById('cls');if(c)c.onclick=closeApp;var bn=document.getElementById('bn');if(bn)bn.innerHTML='KANKI <span>VPN</span>'}
 function load(){if(Q.get('mon')){A.mon=true;A.view='mon';M.tab=['sum','srv','tun','paths','err'].indexOf(Q.get('tab'))>=0?Q.get('tab'):'sum';return render()}
  if(A.adm)return api('/tg/api/admin/whoami').then(function(r){A.admin=!!r.admin;render()}).catch(function(e){empty('!','باز نشد',e.message=='open this page from the bot'?'لطفاً این صفحه را از ربات باز کنید.':'اتصال برقرار نشد؛ کمی بعد دوباره باز کنید.')});
  // both calls at once
@@ -1841,7 +1781,7 @@ function load(){if(Q.get('mon')){A.mon=true;A.view='mon';M.tab=['sum','srv','tun
   A.support=m.support||'';A.admin=!!m.admin;A.offer=+m.offer||0;A.brand=m.brand||A.brand;document.title='پنل کاربری · '+A.brand;A.shop=r[1];
   if(['sub','srv','app','ord'].indexOf(A.tab)<0)A.tab='sub';A.va=1;render()}).catch(function(e){empty('!','باز نشد',e.message=='open this page from the bot'?'لطفاً این صفحه را از ربات باز کنید.':'اتصال برقرار نشد؛ کمی بعد دوباره باز کنید.')})}
 function start(){var ua=navigator.userAgent||'';A.plat=/iPhone|iPad|Mac/.test(ua)?'i':/Windows/.test(ua)?'w':'a';
- hapticInit();sndInit();headInit();tgReady();
+ hapticInit();fxInit();headInit();tgReady();
  // Telegram's script may come late (or not at all in Iran): the data does not wait for it
  var n=0;(function wt(){tgReady();if(!A.tgOn&&n++<30)setTimeout(wt,100)})();
  var k=0;(function go(){if(initData())return load();if(k++<16&&!tg())return setTimeout(go,100);empty('K','این صفحه را از ربات باز کنید','مینی‌اپ کانکی فقط از داخل ربات تلگرام باز می‌شود.')})()}
