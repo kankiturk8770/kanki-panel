@@ -72,7 +72,7 @@ function ustate(u){if(!u.enabled)return 'disabled';if(u.status!='Active')return 
 function usage(u){var lim=u.traffic_limit_gb;return lim>0?Math.min(100,Math.round(100*u.traffic_used_gb/lim)):-1}
 function findU(id){for(var i=0;i<S.users.length;i++)if(S.users[i].id==id)return S.users[i]}
 function pUsers(){var pg=$('#pg');
- S.size=+localStorage.getItem('kk_size2')||48;S.sort=localStorage.getItem('kk_sort')||'new';S.pf=S.pf||'all';S.filter=S.goF||'online';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
+ S.size=+localStorage.getItem('kk_size2')||48;S.sort=localStorage.getItem('kk_sort')||'new';S.pf=S.pf||'all';S.filter=['online','all','finished'].indexOf(S.goF)>=0?S.goF:'online';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
  var so=[['new','Newest'],['old','Oldest'],['name','Name'],['usage','Most used'],['expiry','Nearest expiry'],['seen','Last seen']],
   po=[['all','All protocols']].concat(PROTOS);
  var opt=function(a,cur,tr){return a.map(function(x){return '<option value="'+x[0]+'"'+(x[0]==cur?' selected':'')+'>'+(tr===false?esc(x[1]):t(x[1]))+'</option>'}).join('')};
@@ -112,8 +112,10 @@ function drawStats(){var o=S.ov;if(!o||!$('#ust'))return;
  // (3.77) one list of every core's users: «Online» first (the page opens on it), then Offline, Expired and All;
  // free trials are never here (their own page, «Trials»)
  var n=S.users?S.users.length:o.users;
- var c=[['g',on,'Online','online'],['',Math.max(0,n-on),'Offline','offline'],['y',o.expired,'Expired users','finished'],['',n,'All','all']];
- $('#ust').innerHTML=c.map(function(x){return '<button type="button" aria-pressed="'+(S.filter==x[3])+'" class="uf'+(S.filter==x[3]?' act':'')+'" data-f="'+x[3]+'">'+(x[0]?'<span class="dot '+x[0]+'"></span>':'')+'<span>'+t(x[2])+'</span><b>'+N(x[1]||0)+'</b></button>'}).join('');
+ // (3.78) three tabs in one row that never wraps: 🟢 Online (the page opens on it) · 👥 All · 🟠 Expired
+ var exp=S.users?S.users.filter(function(u){return ustate(u)=='finished'}).length:o.expired;
+ var c=[['🟢',on,'Online','online'],['👥',n,'All','all'],['🟠',exp,'Expired','finished']];
+ $('#ust').innerHTML=c.map(function(x){return '<button type="button" aria-pressed="'+(S.filter==x[3])+'" class="uf'+(S.filter==x[3]?' act':'')+'" data-f="'+x[3]+'"><span class="ufe" aria-hidden="true">'+x[0]+'</span><span class="ufl">'+t(x[2])+'</span><b>'+N(x[1]||0)+'</b></button>'}).join('');
  drawLive()}
 // connected right now, by protocol: a count per protocol, a tap filters the list to it
 function liveOf(u){return u.live||[]}
@@ -199,25 +201,36 @@ function qGB(n,u){var cur=+$('#f_gb').value||0,used=u?u.traffic_used_gb:0,base=c
 // user / config names: English letters and digits, 3-12, starting with a letter (WireGuard apps refuse other names)
 var NAME_ERR='name: English letters and digits only, 3-12 characters, starting with a letter (like mahtab87)';
 function nameOk(v){return /^[A-Za-z][A-Za-z0-9]{2,11}$/.test(v)}
+// (3.78) one compact form: core fields two by two, quick adds four in a row (English digits, «+» isolated left to
+// right), the tier as three cards in one row, cores and servers as chip grids, the note with its label, the save
+// button pinned at the bottom of the window
 function ufForm(u){var protos=u?u.protocols.split(','):[],un=u?u.nodes.split(',').filter(Boolean):[],
-  me0=S.me||{},dd=Math.max(1,+me0.def_days||30),exp=u?u.expires_ts:Math.floor(Date.now()/1000)+dd*86400,h='<div class="g2f">';
- h+='<div class="full"><label class="f">'+t('Username')+'</label><input id="f_name" class="ltr" autocomplete="off" value="'+esc(u?u.username:'')+'" placeholder="'+(u?'':t('Optional, created if empty'))+'" maxlength="12"><small class="muted">'+t('English letters and digits, 3-12, starting with a letter (like mahtab87). No spaces, emoji or symbols.')+'</small></div>';
- h+='<div class="full"><label class="f">'+t('Expiry date')+' <small>('+t(S.lang=='fa'?'Date (Jalali)':'Date')+')</small></label><div class="jd"><input id="f_date" class="ltr" inputmode="numeric" autocomplete="off" placeholder="'+N(S.lang=='fa'?'1405/01/01':'2026-01-31')+'" value="'+esc(dateVal(exp))+'"><input id="f_time" type="time" value="'+timeVal(exp)+'"><button type="button" class="ib" id="f_inf" title="'+t('Unlimited')+'">∞</button></div><div class="muted" id="f_prev" style="margin-top:5px"></div>'+
-  '<div class="qchips" id="qd"><span class="muted">'+t('Quick add days')+'</span>'+[7,30,60,90,180,365].map(function(n){return '<button type="button" data-qd="'+n+'">+'+N(n)+'</button>'}).join('')+'</div></div>';
- h+='<div><label class="f">'+t('Total volume (0 = unlimited)')+'</label><div class="row" style="flex-wrap:nowrap"><input type="number" min="0" step="0.5" id="f_gb" value="'+(u?u.traffic_limit_gb:(me0.def_gb!=null&&me0.def_gb!==''?+me0.def_gb:30))+'"><button type="button" class="ib" id="f_gbinf" title="'+t('Unlimited')+'">∞</button></div></div>';
- h+='<div><label class="f">'+t('Connections')+'</label><input type="number" min="0" id="f_conn" value="'+(u?u.max_connections:Math.max(1,+me0.def_conns||1))+'"></div>';
- h+='<div class="full"><div class="qchips" id="qg" style="margin-top:0"><span class="muted">'+t('Quick add volume')+'</span>'+[5,10,20,50,100].map(function(n){return '<button type="button" data-qg="'+n+'">+'+N(n)+' GB</button>'}).join('')+'</div></div>';
- if(!u)h+='<div><label class="f">'+t('Count')+'</label><input type="number" min="1" max="200" id="f_count" value="1"></div><div></div>';
- h+='</div>'+ufServices(protos,un,u?u.tier:'');
- return h+'<input id="f_note" placeholder="'+t('Note')+'" value="'+esc(u?u.notes:'')+'" style="margin-top:8px">'}
+  me0=S.me||{},dd=Math.max(1,+me0.def_days||30),exp=u?u.expires_ts:Math.floor(Date.now()/1000)+dd*86400,en=u?u.enabled!==false:true,h='<div class="uf">';
+ h+='<div class="uf-g2">'+
+  '<div><label class="f" for="f_name">'+t('Username')+'</label><input id="f_name" class="ltr" autocomplete="off" value="'+esc(u?u.username:'')+'" placeholder="'+(u?'':t('Optional, created if empty'))+'" maxlength="12" title="'+esc(t('English letters and digits, 3-12, starting with a letter (like mahtab87). No spaces, emoji or symbols.'))+'"></div>'+
+  '<div><label class="f" for="f_en">'+t('Status')+'</label><label class="uf-en'+(en?' on':'')+'"><span class="sw"><input type="checkbox" id="f_en" '+(en?'checked':'')+'><span></span></span><b id="f_enl">'+t(en?'Active':'Disabled')+'</b></label></div>'+
+  '<div><label class="f" for="f_gb">'+t('Quota (GB)')+'</label><div class="uf-in"><input type="number" min="0" step="0.5" id="f_gb" class="ltr" value="'+(u?u.traffic_limit_gb:(me0.def_gb!=null&&me0.def_gb!==''?+me0.def_gb:30))+'"><button type="button" class="ib" id="f_gbinf" title="'+t('Unlimited')+'" aria-label="'+t('Unlimited')+'">∞</button></div></div>'+
+  '<div><label class="f" for="f_conn">'+t('Max concurrent users')+'</label><input type="number" min="0" id="f_conn" class="ltr" value="'+(u?u.max_connections:Math.max(1,+me0.def_conns||1))+'"></div>'+
+  '<div class="full"><label class="f" for="f_date">'+t('Expiry date')+' <small>('+t(S.lang=='fa'?'Date (Jalali)':'Date')+')</small></label><div class="jd"><input id="f_date" class="ltr" inputmode="numeric" autocomplete="off" placeholder="'+(S.lang=='fa'?'1405/01/01':'2026-01-31')+'" value="'+esc(dateVal(exp))+'"><input id="f_time" type="time" value="'+timeVal(exp)+'"><button type="button" class="ib" id="f_inf" title="'+t('Unlimited')+'" aria-label="'+t('Unlimited')+'">∞</button></div><div class="muted uf-prev" id="f_prev"></div></div>'+
+  (u?'':'<div><label class="f" for="f_count">'+t('Count')+'</label><input type="number" min="1" max="200" id="f_count" class="ltr" value="1"></div>')+
+ '</div>';
+ h+='<div class="uf-q"><span class="uf-ql">'+t('Quick add volume')+'</span><div class="q4" id="qg">'+[20,50,100].map(function(n){return '<button type="button" data-qg="'+n+'"><bdi dir="ltr">+'+n+' GB</bdi></button>'}).join('')+'<button type="button" data-qg="0">'+t('Unlimited')+'</button></div></div>';
+ h+='<div class="uf-q"><span class="uf-ql">'+t('Quick add days')+'</span><div class="q4" id="qd">'+[30,60,90,365].map(function(n){return '<button type="button" data-qd="'+n+'"><bdi dir="ltr">+'+n+'</bdi> '+t('days')+'</button>'}).join('')+'</div></div>';
+ h+=ufServices(protos,un,u?u.tier:'');
+ h+='<div class="uf-sec"><label class="f" for="f_note">'+t('Note')+'</label><textarea id="f_note" rows="2" placeholder="'+esc(t('Note'))+'">'+esc(u?u.notes:'')+'</textarea></div>';
+ return h+'</div>'}
 function wireForm(u){$('#f_date').oninput=prevExp;$('#f_time').oninput=prevExp;
  $('#f_inf').onclick=function(){$('#f_date').value='';prevExp()};$('#f_gbinf').onclick=function(){$('#f_gb').value=0};
  $('#qd').onclick=function(e){var b=e.target.closest('[data-qd]');if(b)qDays(+b.dataset.qd)};
- $('#qg').onclick=function(e){var b=e.target.closest('[data-qg]');if(b)qGB(+b.dataset.qg,u)};prevExp()}
+ // «نامحدود» (0): no volume limit; else the GB on top of what is left
+ $('#qg').onclick=function(e){var b=e.target.closest('[data-qg]');if(!b)return;var n=+b.dataset.qg;if(n>0)qGB(n,u);else $('#f_gb').value=0};
+ var en=$('#f_en');if(en)en.onchange=function(){var l=$('#f_enl');if(l)l.textContent=t(en.checked?'Active':'Disabled');en.closest('.uf-en').classList.toggle('on',en.checked)};prevExp()}
 function formBody(){var ts=readExp();if(isNaN(ts)){toast(t('Invalid date'),1);return null}
- var pr=$$('.f_pr').filter(function(x){return x.checked}).map(function(x){return x.value}),nd=$$('.f_nd'),ns=nd.filter(function(x){return x.checked}).map(function(x){return x.value});if(ns.length==nd.length)ns=[];
- return {expires_ts:ts,traffic_limit_gb:+$('#f_gb').value||0,max_connections:+$('#f_conn').value||0,protocols:pr,nodes:ns,notes:$('#f_note').value,tier:ufTier()}}
-function newUser(){modal(mhead(t('New user'))+ufForm(null)+'<button class="btn" style="width:100%;margin-top:12px" id="f_save">'+t('Create')+'</button>','wide');wireForm(null);
+ var pr=$$('.f_pr').filter(function(x){return x.checked}).map(function(x){return x.value}),ns=ufNodes();
+ if(!pr.length){toast(t('Pick at least one core'),1);return null}
+ if($('#uf_srvs')&&$('#uf_srvs').dataset.auto=='0'&&!ns.length){toast(t('Pick at least one server, or Auto'),1);return null}
+ return {expires_ts:ts,traffic_limit_gb:+$('#f_gb').value||0,max_connections:+$('#f_conn').value||0,protocols:pr,nodes:ns,notes:$('#f_note').value,tier:ufTier(),enabled:!!($('#f_en')&&$('#f_en').checked)}}
+function newUser(){modal(mhead(t('New user'))+ufForm(null)+'<div class="uf-save"><button class="btn" id="f_save">'+t('Create')+'</button></div>','wide uedit');wireForm(null);
  $('#f_save').onclick=function(){var b=formBody();if(!b)return;b.username=$('#f_name').value.trim();if(b.username&&!nameOk(b.username))return toast(t(NAME_ERR),1);b.count=+$('#f_count').value||1;var me=this;me.disabled=true;
   api('POST','/api/users',b).then(function(r){toast(t('Saved'));return loadUsers().then(function(){var u=r&&r.length==1&&findU(r[0].id);if(u)editUser(u.id,'link');else closeModal()})}).catch(function(e){me.disabled=false;fail(e)})}}
 
@@ -433,6 +446,7 @@ var STSEC=[
  ['net','Addresses','globe','Panel address, the public VPN address and subscription links',['endpoint','sub_base']],
  ['vpn','VPN & protocols','shield2','DNS, MTU and protocol behaviour on every server',['dns','mtu','mtu_auto','mtu_budget','awg_compat','conn_limit_on','wg_tunnel_on']],
  ['newu','New users','users','Ready values for the “New user” form',['default_tier','def_gb','def_days','def_conns']],
+ ['shop','Shop & upgrades','bot','Upgrade credit and the price multiplier of each tier\'s custom plans',['upgrade_credit_pct','mult_basic','mult_pro','mult_vip']],
  ['srv','Servers','nodes','What happens to a server that stays offline',['autodel_on','autodel_hours','autodel_iran']],
  ['upd','Update & version','refresh','Version, update source and installing updates',['update_repo']]];
 function stSw(k,title,desc){return '<div class="srow"><div class="tx"><b>'+t(title)+'</b><small>'+t(desc)+'</small></div><label class="sw"><input type="checkbox" data-k="'+k+'"><span></span></label></div>'}
@@ -469,9 +483,12 @@ function stBody(id,s){var addr='https://'+(s.domain||'')+(s.https_port&&s.https_
   '<div class="full box"><b>'+t('MTU of every config')+'</b><div class="hint">'+t('Worked out again with every subscription refresh and server sync, so a tunnel that changes type changes the MTU by itself.')+'</div><div id="mtu_rep">'+skel()+'</div></div>'+
   '<div class="full" style="margin-top:6px">'+stSw('awg_compat','AmneziaWG compatibility mode','Only Jc/Jmin/Jmax/S1/S2/H1-H4, for old AmneziaWG apps.')+stSw('conn_limit_on','Enforce the connection limit','A user cannot connect from more devices than their limit, on every protocol.')+stSw('wg_tunnel_on','Plain WireGuard through the Iran tunnels','Off: no plain WireGuard config goes through the tunnels; AmneziaWG through them stays. Iran can drop plain WireGuard handshakes.')+'</div></div>';
  case 'newu':return '<label class="f" style="margin-top:0" for="st_dtier">'+t('Default tier for new users')+'</label><select id="st_dtier" data-k="default_tier">'+
-  ['v2ray','gaming','vip'].map(function(k){return '<option value="'+k+'">'+t(TIER_NAMES[k])+' · '+TIER_CORES[k].join(', ')+'</option>'}).join('')+'</select>'+
+  TIER_KEYS.map(function(k){return '<option value="'+k+'">'+TIER_NAMES[k]+' · '+TIER_CORES[k].join(', ')+'</option>'}).join('')+'</select>'+
   '<div class="hint">'+t('A new user gets exactly the cores of its tier; the tier is never widened by a default.')+'</div>'+
   '<div class="g3" style="margin-top:6px">'+stIn('def_gb','Volume (GB)','30','0 = unlimited','', 'number')+stIn('def_days','Days','30','','', 'number')+stIn('def_conns','Connections','1','','', 'number')+'</div>';
+ case 'shop':return '<div class="sgrid">'+stIn('upgrade_credit_pct','Upgrade credit (%)','85','Share of what is left of the paid price that a mid-cycle upgrade deducts (never more than 50% of the new plan). 0 = no credit.','full','number')+
+  TIER_KEYS.map(function(k){return '<div><label class="f">'+TIER_NAMES[k]+' · '+t('Custom plan multiplier')+'</label><input data-k="mult_'+k+'" type="number" min="0.5" max="5" step="0.05" class="ltr" placeholder="1"></div>'}).join('')+
+  '<div class="full hint">'+t('1 = the price formula as it is; 1.1 = custom plans of that tier cost 10% more. Listed plans keep their own prices (Plans page).')+'</div></div>';
  case 'upd':return '<div class="vcard"><div><small>'+t('Current version')+'</small><b>v'+esc(S.me.version)+'</b></div><div><small>'+t('Latest version')+'</small><b id="st_lv">…</b></div></div><div class="vmsg" id="st_um">'+t('Checking…')+'</div>'+autoUpdBox()+
   '<div class="row" style="margin-top:10px"><button class="b2" type="button" id="st_chk">'+ic('refresh',15)+' '+t('Check for update')+'</button><button class="btn hide" type="button" id="st_go">'+t('Install update')+'</button></div>'+
   '<div class="sgrid" style="margin-top:8px">'+stIn('update_repo','Update source (GitHub repo)','owner/kanki-panel','Releases of this repository are used for updates, for “Update all” and for new tunnel servers.','full')+'</div>'+
@@ -489,6 +506,8 @@ function stVal(el){return el.type=='checkbox'?(el.checked?'1':'0'):el.value}
 function stFill(s){$$('#st [data-k]').forEach(function(el){var k=el.dataset.k,v=s[k]==null?'':String(s[k]);
   if(k=='refresh'&&!v)v='10';if(k=='lang'&&!v)v='fa';if(k=='theme'&&!v)v='dark';if(k=='color'&&!v)v='gold';
   if(k=='conn_limit_on'||k=='mtu_auto'||k=='wg_tunnel_on')v=v=='0'?'0':'1';
+  if(k.indexOf('mult_')==0){var pr={};try{pr=JSON.parse(s.pricing||'{}')||{}}catch(e){pr={}}var sv=(pr.services||{})[k.slice(5)]||{};v=String(sv.mult!=null?sv.mult:1)}
+  if(k=='upgrade_credit_pct'&&!v)v='85';
   if(el.type=='checkbox')el.checked=v=='1';else el.value=v;el._orig=stVal(el)});
  stSync($('#st'))}
 // pickers and protocol chips follow their hidden input
@@ -520,6 +539,13 @@ function stWire(){
 }
 function stSave(sec,btn){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEach(function(el){body[el.dataset.k]=stVal(el)});
  if(id=='newu'&&!TIER_CORES[body.default_tier])return toast(t('Choose a tier'),1);
+ // (3.78) the multipliers live in the price list (setting `pricing`): each tier's part keeps its other values
+ if(id=='shop'){var cp=+body.upgrade_credit_pct;if(!(cp>=0&&cp<=100))return toast(t('Upgrade credit (%)')+': 0-100',1);
+  var pr={};try{pr=JSON.parse((S.st&&S.st.pricing)||'{}')||{}}catch(e){pr={}}pr.services=pr.services||{};
+  var bad=TIER_KEYS.some(function(k){var m=+body['mult_'+k];if(!(m>=0.5&&m<=5))return true;var old={basic:'v2ray',pro:'game',vip:'vip'}[k];
+   pr.services[k]=Object.assign({},pr.services[old]||{},pr.services[k]||{},{mult:m});return false});
+  if(bad)return toast(t('Custom plan multiplier')+': 0.5-5',1);
+  body={upgrade_credit_pct:String(Math.round(cp)),pricing:JSON.stringify(pr),mult_basic:body.mult_basic,mult_pro:body.mult_pro,mult_vip:body.mult_vip}}
  if(id=='upd'&&body.update_repo&&!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.update_repo))return toast(t('Write it as owner/repo'),1);
  if(id=='vpn'&&body.mtu&&!(+body.mtu>=1200&&+body.mtu<=1500))return toast(t('MTU must be between 1200 and 1500'),1);
  if(id=='vpn'&&body.mtu_budget&&!(+body.mtu_budget>=1300&&+body.mtu_budget<=1500))return toast(t('The largest packet must be between 1300 and 1500'),1);
@@ -624,3 +650,36 @@ function trLoad2(){return api('GET','/api/trials').then(function(r){TRL.d=r;var 
    '<div class="muted" style="font-size:12px">'+t('Time left')+': <b>'+trLeft(x.left_s)+'</b> · '+N(x.used_mb)+' / '+N(x.quota_mb)+' MB</div>'+
    '<div class="row"><button type="button" class="b2 sm bd" data-trd="'+x.id+'">'+t('Delete')+'</button></div></div>'}).join(''):'<div class="empty2">'+t('No trials right now')+'</div>'}).catch(fail)}
 window.p_trials=p_trials;
+
+// ---------------------------------------------------------------- (3.78) plans, by tier
+// The plans on sale in the bot and the mini app (the Kanki app's store shows only VIP), under three tabs. Each plan is
+// edited whole (title, GB, days, users, price in toman, tier, on sale) and saved on its own.
+var PLN={d:null,tab:'vip'};
+function p_plans(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Plans')+'</h2><p>'+t('Plans on sale in the bot and the mini app, by tier. The Kanki app sells only VIP plans.')+'</p></div>'+
+ '<div class="row"><button type="button" class="b2" id="pl_std">'+t('Load the 12 curated plans')+'</button><button type="button" class="btn" id="pl_add">'+ic('plus',16)+'<span>'+t('New plan')+'</span></button></div></div>'+
+ '<div class="pl-tabs" id="pl_tabs" role="tablist" aria-label="'+esc(t('Plans'))+'"></div><div class="pl-list" id="pl_l"><div class="empty2">'+skel()+'</div></div>';
+ $('#pl_tabs').onclick=function(e){var b=e.target.closest('[data-pt]');if(!b)return;PLN.tab=b.dataset.pt;plDraw()};
+ $('#pl_add').onclick=function(){var me=this;me.disabled=true;
+  api('POST','/api/plans',{name:TIER_NAMES[PLN.tab].replace(/^\S+\s/,'')+' · '+t('New plan'),service:PLN.tab,gb:50,days:30,conns:1,toman:0}).then(function(){me.disabled=false;toast(t('Saved'));plLoad()}).catch(function(e){me.disabled=false;fail(e)})};
+ $('#pl_std').onclick=function(){if(!confirm(t('Put the 12 curated plans (4 a tier) on sale in place of the plans on sale now? Plans with orders are only hidden.')))return;var me=this;me.disabled=true;
+  api('POST','/api/plans/standard').then(function(r){me.disabled=false;toast(N(r.added||0)+' '+t('plans'));plLoad()}).catch(function(e){me.disabled=false;fail(e)})};
+ $('#pl_l').onsubmit=function(e){e.preventDefault();var f=e.target.closest('[data-pl]');if(!f)return;var v=function(n){return f.elements[n]},b={name:v('name').value.trim(),gb:+v('gb').value,days:+v('days').value,conns:+v('conns').value,toman:+v('toman').value,service:v('service').value,active:v('active').checked};
+  if(!b.name)return toast(t('Title'),1);if(!(b.days>=1)||!(b.conns>=1)||b.gb<0||b.toman<0)return toast(t('Check the numbers'),1);
+  var sb=f.querySelector('[type=submit]');sb.disabled=true;api('PUT','/api/plans/'+f.dataset.pl,b).then(function(){sb.disabled=false;toast(t('Saved'));plLoad()}).catch(function(err){sb.disabled=false;fail(err)})};
+ $('#pl_l').onclick=function(e){var d=e.target.closest('[data-pdel]');if(!d)return;if(!confirm(t('Delete this plan? A plan with orders is only hidden.')))return;
+  api('DELETE','/api/plans/'+d.dataset.pdel).then(function(){toast(t('Done'));plLoad()}).catch(fail)};
+ plLoad()}
+function plLoad(){return api('GET','/api/plans').then(function(r){PLN.d=r||[];plDraw()}).catch(fail)}
+function plDraw(){var tb=$('#pl_tabs'),el=$('#pl_l');if(!tb||!el||!PLN.d)return;var by={};TIER_KEYS.forEach(function(k){by[k]=[]});
+ PLN.d.forEach(function(p){var k=tierKey(p.service)||'vip';by[k].push(p)});
+ tb.innerHTML=['vip','pro','basic'].map(function(k){var on=k==PLN.tab;return '<button type="button" role="tab" aria-selected="'+on+'" data-pt="'+k+'" class="tb-'+k+(on?' on':'')+'"><b dir="ltr">'+TIER_NAMES[k]+'</b><small>'+N(by[k].filter(function(p){return p.active}).length)+' / '+N(by[k].length)+'</small></button>'}).join('');
+ var l=by[PLN.tab].slice().sort(function(a,b){return (b.active-a.active)||(a.days-b.days)||(a.gb-b.gb)||(a.toman-b.toman)});
+ el.innerHTML=l.length?l.map(function(p){
+  return '<form class="card pl-c'+(p.active?'':' off')+'" data-pl="'+p.id+'"><div class="pl-h">'+tierBadge(p.service)+'<input name="name" aria-label="'+esc(t('Title'))+'" value="'+esc(p.name)+'" maxlength="80">'+
+   '<label class="sw" title="'+esc(t('On sale'))+'"><input type="checkbox" name="active"'+(p.active?' checked':'')+' aria-label="'+esc(t('On sale'))+'"><span></span></label></div>'+
+   '<div class="pl-g"><label><small>GB</small><input name="gb" type="number" min="0" step="0.5" class="ltr" value="'+p.gb+'"></label><label><small>'+t('Days')+'</small><input name="days" type="number" min="1" class="ltr" value="'+p.days+'"></label>'+
+   '<label><small>'+t('Users')+'</small><input name="conns" type="number" min="1" max="100" class="ltr" value="'+p.conns+'"></label><label><small>'+t('Price (Toman)')+'</small><input name="toman" type="number" min="0" step="1000" class="ltr" value="'+p.toman+'"></label></div>'+
+   '<div class="pl-f"><select name="service" aria-label="'+esc(t('Subscription tier'))+'">'+TIER_KEYS.map(function(k){return '<option value="'+k+'"'+(k==(tierKey(p.service)||'vip')?' selected':'')+'>'+TIER_NAMES[k]+'</option>'}).join('')+'</select>'+
+   '<button type="button" class="b2 sm bd" data-pdel="'+p.id+'">'+t('Delete')+'</button><button type="submit" class="btn sm">'+t('Save')+'</button></div></form>'}).join(''):
+  '<div class="empty2">'+t('No plans in this tier yet')+'</div>'}
+window.p_plans=p_plans;

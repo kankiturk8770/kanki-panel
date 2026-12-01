@@ -100,7 +100,8 @@ pub fn listed_plans(app: &App) -> Vec<AppPlan> {
     })
 }
 
-/// The plan an app may pay for: a listed one, or a custom purchase (made here at the price list's price)
+/// The plan an app may pay for: a listed VIP one (3.78: the Kanki app sells only VIP, its own plans), or a custom VIP
+/// purchase (made here at the price list's price)
 fn plan_for(app: &App, plan_id: Option<i64>, gb: Option<i64>, days: Option<i64>, users: Option<i64>) -> Result<AppPlan, Response> {
     let id = match (plan_id, gb, days) {
         (Some(id), None, None) => id,
@@ -108,7 +109,7 @@ fn plan_for(app: &App, plan_id: Option<i64>, gb: Option<i64>, days: Option<i64>,
         _ => return Err(fail(StatusCode::BAD_REQUEST, "plan_required")),
     };
     let row: Option<(AppPlan, i64)> = app.db.with(|c| c.query_row(
-        "SELECT id, COALESCE(name,''), COALESCE(days,0), COALESCE(gb,0), COALESCE(conns,1), COALESCE(toman,0), COALESCE(badge,''), COALESCE(active,1) FROM plans WHERE id=?1 AND COALESCE(category,'') NOT LIKE 'upgrade:%'",
+        "SELECT id, COALESCE(name,''), COALESCE(days,0), COALESCE(gb,0), COALESCE(conns,1), COALESCE(toman,0), COALESCE(badge,''), COALESCE(active,1) FROM plans WHERE id=?1 AND COALESCE(category,'') NOT LIKE 'upgrade:%' AND COALESCE(service,'vip')='vip'",
         [id], |r| Ok((AppPlan { id: r.get(0)?, name: r.get(1)?, days: r.get(2)?, gb: r.get(3)?, users: r.get::<_, i64>(4)?.max(1), toman: r.get(5)?, badge: r.get(6)? }, r.get(7)?))).ok());
     match row {
         // a listed plan (active 1) or the custom purchase just made (active 2); never a retired one

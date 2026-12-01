@@ -312,7 +312,7 @@ fn deliver_tx(c: &rusqlite::Connection, d: &Deliver, p: &Plan) -> Result<Option<
     use crate::db::txn;
     // an upgrade plan pays only the upgrade of its own account, and an upgrade only with such a plan (never a
     // new account with «no end, no limit» for the price of an upgrade)
-    match (d.kind == "upgrade", crate::shop::upgrade_target(&p.category)) {
+    match (d.kind == "upgrade", crate::upgrade::target(&p.category)) {
         (true, Some(t)) if t == d.target => {}
         (false, None) => {}
         _ => return Err("the plan and the order do not match (upgrade)".into()),
@@ -324,12 +324,18 @@ fn deliver_tx(c: &rusqlite::Connection, d: &Deliver, p: &Plan) -> Result<Option<
     }
     let mut bonus_gb = 0.0;
     let user = if d.kind == "upgrade" {
-        // the same account, the same code, volume and end date: only the tier and its protocols
         let u = txn::user(c, d.target).ok_or("the account to upgrade is gone")?;
         if u.tg_id != d.tg {
             return Err("the account to upgrade is not the buyer's".into());
         }
-        txn::upgrade_tier(c, d.target, crate::access::Tier::of_service(&p.service), &d.vip_protocols)?
+        let to = crate::access::Tier::of_service(&p.service);
+        if crate::upgrade::fresh(&p.category) {
+            // 3.78: the same account and code with the new tier's cores and a fresh full period (no leftover days)
+            crate::upgrade::fulfil(c, d.target, to, &d.protocols, crate::upgrade::Fresh { days: p.days, gb: p.gb, users: p.conns }, now())?
+        } else {
+            // an upgrade bought before 3.78: the same code, volume and end date, only the tier and its protocols
+            txn::upgrade_tier(c, d.target, to, &d.vip_protocols)?
+        }
     } else if d.kind == "renew" && d.target > 0 {
         txn::renew_plan(c, d.target, p.days, p.gb)?;
         // a plan for more users raises the account to it (a renewal never lowers it)
@@ -432,7 +438,7 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
 
 /// Buttons whose handler may answer the tap with its own alert (a payment check, a missing config, an admin's
 /// review): only these wait for the handler's answer; every other tap is answered the moment it arrives
-const ALERT_HEADS: &[&str] = &["hw", "cfg", "amp", "tchk", "chk", "ren", "upg", "ap", "rj"];
+const ALERT_HEADS: &[&str] = &["hw", "cfg", "amp", "tchk", "chk", "ren", "upg", "upq", "ap", "rj"];
 
 /// Buttons of the main menu, in order; each one can also be hidden (`hide_<key>` = 1).
 pub(crate) const MAIN_BTNS: &[&str] = &["buy", "trial", "my", "renew", "app", "guide", "ref", "support"];
@@ -448,7 +454,7 @@ pub(crate) const BRAND_DEFAULT: &str = "کانکی وی‌پی‌ان";
 const TEXTS: &[(&str, &str, &str)] = &[
     ("welcome", WELCOME, "پیام خوش‌آمد (منوی اصلی)"),
     ("txt_menu", "👇 لطفاً از منوی زیر استفاده کنید.", "جواب پیام‌های بی‌ربط"),
-    ("txt_cats", "🛒 <b>خرید اشتراک</b>\n\n👇 نوع سرویس را انتخاب کنید:", "بالای دسته‌بندی پلن‌ها"),
+    ("txt_cats", BUY_HEAD, "بالای دسته‌بندی پلن‌ها"),
     ("txt_plans", "👇 پلن مورد نظر را انتخاب کنید:", "بالای فهرست پلن‌ها"),
     ("txt_trial_ready", "🎁 <b>اکانت تست شما آماده است</b>", "بالای پیام اکانت تست"),
     ("txt_bought", "✅ <b>خرید شما با موفقیت انجام شد!</b>", "بالای پیام بعد از خرید"),
@@ -773,7 +779,7 @@ fn plan_label(p: &Plan, active: bool) -> String {
     let price = if p.toman > 0 { format!("{} ت", fa_num(&toman(p.toman).replace(" تومان", ""))) } else { format!("{}$", p.usd) };
     let users = if p.conns > 1 { format!(" | {}کاربره", fa_num(&p.conns.to_string())) } else { String::new() };
     // one icon a button: the state first, the service's icon after the price
-    format!("{} {} | {}{} | {} · {}", if active { "🟢" } else { "⚪️" }, vol, dur, users, price, match p.service.as_str() { "v2ray" => "🛡️", "game" => "⚡", _ => "👑" })
+    format!("{} {} | {}{} | {} · {}", if active { "🟢" } else { "⚪️" }, vol, dur, users, price, tier_icon(crate::access::Tier::of_service(&p.service)))
 }
 
 fn fa_num(s: &str) -> String {
@@ -810,8 +816,8 @@ struct Plan {
     style: String,
     /// made for one custom purchase (any volume and days, from the mini app): never listed, still payable
     custom: bool,
-    /// what it sells: "vip" (every protocol and the Kanki app), "game" (WireGuard and AmneziaWG) or "v2ray" (only
-    /// the v2ray subscription)
+    /// the tier it sells (3.78): "vip" (every protocol and the Kanki app), "pro" (+ AmneziaVPN / WireGuard) or
+    /// "basic" (only the V2Ray subscription)
     service: String,
     /// its label in the shop («🔥 پیشنهاد ویژه»), '' = none
     badge: String,
@@ -870,6 +876,12 @@ fn brand_now(db: &crate::db::Db) -> String {
 /// 3.55: the new welcome and main-menu buttons (the owner's layout) replace what was set before, once; after that
 /// the admin's own changes stay
 fn ux_once(db: &crate::db::Db) -> bool {
+    // 3.78: the three-tier buy menu replaces a saved head of the old one, once
+    let v8 = db.get("bot_ux_v8") != "1";
+    if v8 {
+        db.set("bot_ux_v8", "1");
+        db.set("txt_cats", "");
+    }
     // 3.74: the new welcome and the buttons whose Latin names are now isolated replace the saved ones, once
     let v7 = db.get("bot_ux_v7") != "1";
     if v7 {
@@ -887,7 +899,7 @@ fn ux_once(db: &crate::db::Db) -> bool {
         }
     }
     if db.get("bot_ux_v5") == "1" {
-        return v6 || v7;
+        return v6 || v7 || v8;
     }
     db.set("bot_ux_v5", "1");
     db.set("bot_ux_v4", "1");
@@ -919,27 +931,22 @@ const V2RAYNG_UNIVERSAL: &str = "https://github.com/2dust/v2rayNG/releases/downl
 /// AmneziaVPN for Android, on Google Play
 const AMNEZIA_PLAY: &str = "https://play.google.com/store/apps/details?id=org.amnezia.vpn";
 
-/// The tier's short name for one line ("⚡ WireGuard / Amnezia")
-fn tier_name(t: crate::access::Tier) -> &'static str {
-    match t { crate::access::Tier::V2ray => "🛡️ V2Ray", crate::access::Tier::Gaming => "⚡ WireGuard / Amnezia", crate::access::Tier::Vip => "👑 VIP" }
+/// The tier's short name for one line, its Latin name isolated («⚡ PRO»)
+fn tier_name(t: crate::access::Tier) -> String {
+    ltr(t.badge())
 }
 
 /// The tier's icon alone (beside a service in «سرویس‌های من»)
 fn tier_icon(t: crate::access::Tier) -> &'static str {
-    match t { crate::access::Tier::V2ray => "🛡️", crate::access::Tier::Gaming => "⚡", crate::access::Tier::Vip => "👑" }
+    match t { crate::access::Tier::Basic => "🛡️", crate::access::Tier::Pro => "⚡", crate::access::Tier::Vip => "👑" }
 }
 
-/// Whether an account of this tier gets the V2Ray subscription link (a gaming one connects without it)
-fn tier_has_sub(t: crate::access::Tier) -> bool {
-    matches!(t, crate::access::Tier::V2ray | crate::access::Tier::Vip)
-}
-
-/// The apps that fit a tier, in the order they are recommended: v = a V2Ray app, k = the Kanki app,
-/// z = AmneziaVPN, g = WireGuard
+/// The apps that fit a tier, in the order they are recommended: v = a V2Ray app, k = the Kanki app (VIP only),
+/// z = AmneziaVPN, g = WireGuard (PRO and VIP)
 fn tier_apps(t: crate::access::Tier) -> &'static [&'static str] {
     match t {
-        crate::access::Tier::V2ray => &["v"],
-        crate::access::Tier::Gaming => &["k", "z", "g"],
+        crate::access::Tier::Basic => &["v"],
+        crate::access::Tier::Pro => &["z", "v", "g"],
         crate::access::Tier::Vip => &["k", "z", "v", "g"],
     }
 }
@@ -990,30 +997,62 @@ pub(crate) fn revenue(db: &crate::db::Db) -> Revenue {
     r
 }
 
-/// The three services a plan can sell, in the shop's order: (database value, callback code, button, what it is
-/// in the buy menu). 3.74: every button starts with a right-to-left mark and its Persian word, and each Latin
-/// name is isolated (U+2066 … U+2069), so Telegram on Android, iOS and desktop never reverses it.
+/// The three tiers a plan can sell, in the shop's order (VIP first): (tier, callback code, full-width button, the
+/// head of its plans). 3.78: every button starts with a right-to-left mark and each Latin name is isolated
+/// (U+2066 … U+2069), so Telegram on Android, iOS and desktop never reverses it. The codes `v` / `g` / `p` of the
+/// buttons before 3.78 still open the same tier.
 const SERVICES: &[(&str, &str, &str, &str)] = &[
-    ("v2ray", "v", "\u{200F}🛡️ سرویس \u{2066}V2Ray\u{2069}",
-     "🛡️ <b>سرویس \u{2066}V2Ray\u{2069}</b>\n\nمناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره.\nقابل استفاده در اپلیکیشن {brand} و کلاینت‌های استاندارد."),
-    ("game", "g", "\u{200F}⚡ سرویس \u{2066}WireGuard\u{2069} و \u{2066}Amnezia\u{2069}",
-     "⚡ <b>سرویس \u{2066}WireGuard / Amnezia\u{2069}</b>\n\nاتصال سریع و مستقیم با پروتکل‌های سبک و پایدار.\nقابل استفاده در اپلیکیشن اختصاصی {brand}."),
-    ("vip", "p", "\u{200F}👑 سرویس \u{2066}VIP\u{2069} (کامل + اپ و \u{2066}DNS\u{2069})",
-     "👑 <b>سرویس \u{2066}VIP\u{2069}</b>\n(\u{2066}WG · AWG · Xray\u{2069} + اپلیکیشن {brand} و \u{2066}DNS\u{2069})\n\nدسترسی یکپارچه به تمام سرویس‌ها و امکانات با یک اشتراک.\nبیشترین انعطاف و پایداری در هر شرایط شبکه."),
+    ("vip", "p", "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · همه‌کاره و اپلیکیشن",
+     "👑 <b>اشتراک \u{2066}VIP\u{2069}</b> · کامل و همه‌کاره\n\u{200F}اپلیکیشن اختصاصی {brand} (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + تمام پروتکل‌ها"),
+    ("pro", "g", "\u{200F}⚡ اشتراک \u{2066}PRO\u{2069} · آمنزیا و وایرگارد",
+     "⚡ <b>اشتراک \u{2066}PRO\u{2069}</b> · حرفه‌ای و چندپروتکله\n\u{200F}بکاپ \u{2066}AmneziaVPN\u{2069} + فایل‌های \u{2066}WireGuard\u{2069} + لینک اشتراک \u{2066}V2Ray\u{2069}"),
+    ("basic", "v", "\u{200F}🛡️ اشتراک \u{2066}BASIC\u{2069} · ضدفیلتر \u{2066}V2Ray\u{2069}",
+     "🛡️ <b>اشتراک \u{2066}BASIC\u{2069}</b> · ضدفیلتر استاندارد\n\u{200F}مخصوص وب‌گردی، تلگرام و اینستاگرام با \u{2066}Xray\u{2069} و \u{2066}Hysteria2\u{2069}"),
 ];
 
-/// 3.77: the header of the one all-in-one catalog: every plan is the whole service (the Kanki app's activation code,
-/// the one subscription link, the Amnezia / WireGuard files, one volume shared by all of them)
-const UNIFIED_HEAD: &str = "👑 <b>اشتراک یکپارچه‌ی {brand}</b>\n(\u{2066}WG · AWG · Xray\u{2069} + اپلیکیشن {brand})\n\nهر پلن شامل همه‌چیز است: کد فعال‌سازی اپ، لینک اشتراک واحد و کانفیگ‌های \u{2066}Amnezia / WireGuard\u{2069} با یک حجم مشترک.";
+/// 3.78: the head of «🛒 خرید اشتراک» (the owner's copy; the Latin names isolated, the descriptions opened right to left)
+const BUY_HEAD: &str = "🛒 <b>انتخاب نوع سرویس</b>\n\n👑 <b>\u{2066}VIP\u{2069} (کامل و همه‌کاره)</b>\n\u{200F}اپلیکیشن اختصاصی کانکی (\u{2066}KankiMix\u{2069} و \u{2066}DNS\u{2069}) + سرورهای \u{2066}VIP\u{2069} + تمام پروتکل‌ها\n\n⚡ <b>\u{2066}PRO\u{2069} (حرفه‌ای و چندپروتکله)</b>\n\u{200F}بکاپ \u{2066}AmneziaVPN\u{2069} + فایل‌های \u{2066}WireGuard\u{2069} + لینک اشتراک \u{2066}V2Ray\u{2069}\n\n🛡️ <b>\u{2066}BASIC\u{2069} (ضدفیلتر استاندارد)</b>\n\u{200F}مخصوص وب‌گردی، تلگرام و اینستاگرام با \u{2066}Xray\u{2069} و \u{2066}Hysteria2\u{2069}\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
 
-/// A service's button in the buy menu with its lowest price: «🛡️ سرویس V2Ray  |  از 75,000 ت»
-fn service_button(label: &str, from: i64) -> String {
-    if from > 0 { format!("{} | از {}", label, fa_price(from)) } else { label.to_string() }
+/// The button of a mid-cycle upgrade under an account (3.78)
+const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر";
+
+/// Why an upgrade cannot be offered, for the customer (`crate::upgrade::refusal` / `quote`)
+fn upgrade_why(e: &str) -> &'static str {
+    match e {
+        "trial" => "اکانت تست قابل ارتقا نیست؛ یک پلن بخرید.",
+        "top" => "این اشتراک در بالاترین سطح (👑 VIP) است.",
+        "inactive" => "اول اشتراک را تمدید کنید، بعد ارتقا دهید.",
+        "plan" => "این پلن برای ارتقای این اشتراک ارائه نمی‌شود.",
+        _ => "این اشتراک پیدا نشد.",
+    }
+}
+
+/// The upgrade menu of account `u` (3.78): what is left of it, how the credit works, one full-width button a target
+/// plan with the price to pay (each Latin name and number isolated, English digits)
+fn upgrade_menu(u: &User, bs: &crate::upgrade::Basis, qs: &[crate::upgrade::Quote], back_lbl: &str) -> (String, Value) {
+    let left_gb = if u.limit_gb > 0.0 { format!("{} GB", fa_amount((u.limit_gb - u.used_gb()).max(0.0), 2)) } else { "نامحدود".into() };
+    let mut t = format!(
+        "⬆️ <b>ارتقا به سطح بالاتر</b>\n\u{200F}اشتراک {} · سطح فعلی {}\n\u{200F}باقی‌مانده: {} · {}\n\n<blockquote expandable>\u{200F}اعتبار باقی‌مانده‌ی همین اشتراک از قیمت پلن جدید کم می‌شود (حداکثر {} قیمت پلن). با کمتر از {} یا کمتر از {} باقی‌مانده، اعتباری تعلق نمی‌گیرد.\n\u{200F}پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره و حجم کامل تازه</b> شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند.</blockquote>",
+        ltr(&esc(&u.username)), tier_name(u.tier()), ltr(&format!("{} روز", bs.remaining_days.floor() as i64)), ltr(&left_gb),
+        pct_fa(50), ltr("3 روز"), pct_fa(10),
+    );
+    let mut rows: Kb = vec![];
+    for q in qs {
+        rows.push(vec![b(&format!("{}{} · {} GB · {} روز · {} کاربر | {}", RLM, q.tier.badge(), fa_amount(q.gb, 2), q.days, q.users, fa_price(q.payable)),
+            &format!("upq:{}:{}", u.id, q.plan_id))]);
+    }
+    if qs.is_empty() {
+        t.push_str("\n\n⚠️ فعلاً پلنی برای ارتقای این اشتراک در فروش نیست.");
+    } else {
+        t.push_str("\n\n👇 پلن مقصد را انتخاب کن (مبلغ قابل پرداخت روی هر دکمه):");
+    }
+    rows.push(vec![b(back_lbl, &format!("acc:{}", u.id))]);
+    (t, ik(rows))
 }
 
 /// The short name of a plan's service, for one line ("🛡️ V2Ray")
 fn service_name(svc: &str) -> &'static str {
-    match svc { "v2ray" => "🛡️ V2Ray", "game" => "⚡ WireGuard / Amnezia", _ => "👑 VIP" }
+    crate::access::Tier::of_service(svc).badge()
 }
 
 /// A plan's button inside its category, one a row, short enough for a phone (≤ 38 characters, never clipped):
@@ -1242,10 +1281,18 @@ impl Bot {
         }
     }
 
+    /// 3.78: the buy menu's row 4: «🎛️ ساخت پلن دلخواه» (the mini app's tier-aware builder, VIP first) beside
+    /// «🛍️ فروشگاه مینی‌اپ»; only the shop when custom plans are off
+    fn shop_pair(&self, renew: i64) -> Option<Vec<(String, String)>> {
+        let mut row = self.shop_row(renew, "vip").unwrap_or_default();
+        row.extend(self.shop_row(renew, "")?);
+        Some(row)
+    }
+
     /// The «custom volume and days» row that opens the mini app's shop (on renewing account `renew` when
     /// > 0); none when the mini app cannot open (no https address) or custom purchase is off
-    /// > The mini app's shop: with `svc` its custom-plan tab of that service («🧮 دلخواه»), without it the whole shop
-    /// > Under the service menu: the custom plan (volume and days of one's own) and the mini app's shop
+    /// > The mini app's shop: with `svc` its custom-plan tab of that tier («🧮 دلخواه»), without it the whole shop
+    /// > Under the tier menu: the custom plan (volume and days of one's own) and the mini app's shop
     fn shop_row(&self, renew: i64, svc: &str) -> Option<Vec<(String, String)>> {
         let mini = crate::miniapp::url(&self.app);
         if !mini.starts_with("https://") || !self.db().on("sales_on") || (!svc.is_empty() && !crate::shop::custom_on(self.db())) {
@@ -1316,11 +1363,12 @@ impl Bot {
     /// From the mini app: buy plan `pid` (a new account, or more for the buyer's account `renew`); the bot
     /// shows the plan and the payment methods in the chat, exactly as after tapping the plan in the bot.
     /// False when the bot could not message the customer.
-    /// An in-place upgrade of the customer's account `id` to vip: the price difference as a hidden plan, then the
+    /// 3.78: an upgrade of the customer's account `id` to listed plan `plan` of a higher tier: the payable price
+    /// (the plan's price less the trade-in credit, `crate::upgrade`) as a hidden plan, then the invoice and the
     /// payment methods in the chat as for any plan. Err says why it cannot be upgraded.
-    pub(crate) async fn start_upgrade(&self, uid: i64, id: i64) -> Result<bool, String> {
+    pub(crate) async fn start_upgrade(&self, uid: i64, id: i64, plan: i64) -> Result<bool, String> {
         let u = self.app.db.user(id).filter(|u| u.tg_id == uid && uid > 0).ok_or("account")?;
-        let (pid, _) = crate::shop::upgrade_plan(self.db(), &u)?;
+        let (pid, _) = crate::upgrade::invoice(self.db(), &u, plan, now())?;
         self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Pending { plan: pid, kind: "upgrade".into(), target: u.id, ..Default::default() });
         Ok(self.show_plan(uid, None, uid, pid).await)
     }
@@ -1328,7 +1376,7 @@ impl Bot {
     /// Whether a pending purchase may pay plan `p`: an upgrade plan only as the upgrade of its own account, and an
     /// upgrade only with its plan
     fn plan_fits(p: &Plan, pe: &Pending) -> bool {
-        match crate::shop::upgrade_target(&p.category) {
+        match crate::upgrade::target(&p.category) {
             Some(t) => pe.kind == "upgrade" && pe.target == t,
             None => pe.kind != "upgrade",
         }
@@ -1859,26 +1907,21 @@ impl Bot {
         let mut parts: Vec<String> = vec![];
         let code = format!("📱 <b>کد فعال‌سازی اپلیکیشن {}</b>\n{}", self.brand(), ltr(&format!("<code>{}</code>", esc(&u.sub_code()))));
         let link = || format!("🔗 <b>لینک اشتراک V2Ray</b>\n{}", ltr(&format!("<code>{}</code>", esc(&crate::api::v2_sub_link(&self.app, u)))));
-        match u.tier() {
-            crate::access::Tier::V2ray => parts.push(link()),
-            crate::access::Tier::Gaming => parts.push(code),
-            crate::access::Tier::Vip => {
-                parts.push(code);
-                parts.push(link());
-            }
+        // 3.78: every tier has the V2Ray link; only VIP has the Kanki app and its activation code
+        if u.tier() == crate::access::Tier::Vip {
+            parts.push(code);
         }
+        parts.push(link());
         format!("<blockquote expandable>{}</blockquote>", parts.join("\n\n"))
     }
 
     /// The one-tap copy buttons under a delivery or the service details (Bot API `copy_text`), as for the tier
     fn copy_rows(&self, u: &User) -> Kb {
         let mut row: Vec<(String, String)> = vec![];
-        if u.tier() != crate::access::Tier::V2ray {
+        if u.tier() == crate::access::Tier::Vip {
             row.push(b("📋 کپی کد فعال‌سازی اپ", &format!("copy:{}", u.sub_code())));
         }
-        if tier_has_sub(u.tier()) {
-            row.push(b("📋 کپی لینک V2Ray", &format!("copy:{}", crate::api::v2_sub_link(&self.app, u))));
-        }
+        row.push(b("📋 کپی لینک V2Ray", &format!("copy:{}", crate::api::v2_sub_link(&self.app, u))));
         row.into_iter().map(|x| vec![x]).collect()
     }
 
@@ -1959,15 +2002,15 @@ impl Bot {
     fn how_apps(&self, u: &User, os: &str) -> Vec<&'static str> {
         let have = self.protos_of(u);
         let wg = have.contains(&"wireguard") || have.contains(&"amneziawg");
-        let v2 = u.service() == "v2ray";
+        let v2 = u.tier() == crate::access::Tier::Basic;
         let links = v2 || crate::api::links_text(&self.app, u).is_some();
-        let kanki = !v2 && match os {
+        let kanki = u.tier() == crate::access::Tier::Vip && match os {
             "a" => !crate::apps::phones(&self.app).is_empty() || self.db().get("app_link").trim().starts_with("https://"),
             "w" => crate::apps::get_file(&self.app, "windows").is_some() || self.db().get("win_link").trim().starts_with("https://"),
             _ => false,
         };
         // AmneziaVPN holds WireGuard, AmneziaWG and the Xray links (not Hysteria2): one backup file
-        let amz = (wg && !v2) || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some());
+        let amz = !v2 && (wg || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some()));
         // in the order most customers use: a V2Ray app first, then AmneziaVPN, the Kanki app, WireGuard
         let mut v: Vec<&'static str> = vec![];
         if links { v.push("v"); }
@@ -2068,7 +2111,7 @@ impl Bot {
                     _ => ("1️⃣ v2rayNG را با یکی از دکمه‌های پایین دانلود و نصب کنید.\nاگر مطمئن نیستید، «نسخه عمومی» را بگیرید.\n2️⃣ لینک اشتراک را با دکمه‌ی «📋 کپی لینک V2Ray» کپی کنید.\n3️⃣ در v2rayNG دکمه‌ی <b>➕</b> و بعد <code>Import config from Clipboard</code> را بزنید.\n4️⃣ از منوی <b>⋮</b> گزینه‌ی <code>Update subscription</code> را بزنید، یک سرور انتخاب کنید و ▶️ را بزنید ✅",
                         vec![store("⬇️ دانلود مستقیم v2rayNG (arm64)", V2RAYNG_ARM64), store("⬇️ دانلود نسخه عمومی (Universal)", V2RAYNG_UNIVERSAL), store("📄 صفحه‌ی دانلود در GitHub", V2RAYNG_RELEASE)]),
                 };
-                let note = if u.tier() == crate::access::Tier::V2ray { String::new() } else { "\n\nℹ️ این برنامه کانفیگ‌های Xray و Hysteria2 را متصل می‌کند.\nبرای WireGuard و AmneziaWG، «AmneziaVPN» را انتخاب کنید.".to_string() };
+                let note = if u.tier() == crate::access::Tier::Basic { String::new() } else { "\n\nℹ️ این برنامه کانفیگ‌های Xray و Hysteria2 را متصل می‌کند.\nبرای WireGuard و AmneziaWG، «AmneziaVPN» را انتخاب کنید.".to_string() };
                 rows.insert(0, vec![b("📋 کپی لینک V2Ray", &format!("copy:{}", link))]);
                 rows.push(back);
                 self.send(chat, &format!("🚀 <b>{}</b>\n\n<blockquote expandable>{}</blockquote>\n\n🔗 <b>لینک اشتراک شما</b>\n{}{}", name, steps, ltr(&format!("<code>{}</code>", esc(&link))), note),
@@ -2096,7 +2139,7 @@ impl Bot {
 
     /// What the customer gets after a purchase / trial / "my service": the account plus a hint about the config buttons.
     fn account_msg(&self, u: &User) -> String {
-        if u.service() == "v2ray" {
+        if u.tier() == crate::access::Tier::Basic {
             return format!("{}\n\n{}", self.account_text(u), V2RAY_HELP);
         }
         format!("{}\n\n{}", self.account_text(u), self.tx("txt_cfg"))
@@ -2118,7 +2161,8 @@ impl Bot {
             rows.push(vec![b(&self.bt("miniapp"), &format!("webapp:miniapp:{}", mini))]);
         }
         // every WireGuard / AmneziaWG config and Xray link in one AmneziaVPN restore file
-        if have.contains(&"wireguard") || have.contains(&"amneziawg") || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some()) {
+        // 3.78: the AmneziaVPN backup is PRO and VIP
+        if u.tier() != crate::access::Tier::Basic && (have.contains(&"wireguard") || have.contains(&"amneziawg") || crate::xray::panel::user_links(&self.app, u).iter().any(|(_, l)| crate::amnezia::server(l, "").is_some())) {
             rows.push(vec![b(&self.bt("amz"), &format!("amz:{}", u.id))]);
         }
         if let Some(a) = self.account_btn(u) {
@@ -2126,11 +2170,11 @@ impl Bot {
         }
         // one subscription link brings every Xray and Hysteria2 config into a V2Ray app (no separate configs); only a
         // V2Ray or combined account is offered it
-        // 3.70: a v2ray / gaming account can become vip in place (same code, volume and end date)
-        if u.tier().upgrades_to(crate::access::Tier::Vip) && u.active() && u.notes != "trial" && self.db().on("sales_on") {
-            rows.push(vec![b("⬆️ ارتقا به VIP (همین اشتراک)", &format!("upg:{}", u.id))]);
+        // 3.78: a BASIC / PRO account can go up a tier with a trade-in credit (same code, a fresh full period)
+        if crate::upgrade::refusal(u).is_none() && self.db().on("sales_on") {
+            rows.push(vec![b(UPGRADE_BTN, &format!("upg:{}", u.id))]);
         }
-        if tier_has_sub(u.tier()) && (crate::api::links_text(&self.app, u).is_some() || u.service() == "v2ray") {
+        if crate::api::links_text(&self.app, u).is_some() || u.tier() == crate::access::Tier::Basic {
             rows.push(vec![b("🚀 لینک اشتراک V2Ray (v2rayNG · V2Box)", &format!("cfg:{}:v", u.id))]);
         }
         // the WireGuard / AmneziaWG files of each server, side by side
@@ -2141,7 +2185,7 @@ impl Bot {
         }
         // the app's install files (sent as a new message, so this account message stays); a v2ray account
         // connects with a v2ray app, not the Kanki app. No rename here: the admin renames when it is needed.
-        if !crate::apps::phones(&self.app).is_empty() && u.service() != "v2ray" {
+        if !crate::apps::phones(&self.app).is_empty() && u.tier() == crate::access::Tier::Vip {
             rows.push(vec![b("📱 دانلود اپ کانکی", "app2")]);
         }
         rows.append(&mut extra);
@@ -2163,11 +2207,7 @@ impl Bot {
             return self.send_links(chat, qid, u).await;
         }
         if code == "v" {
-            // a gaming account has no V2Ray subscription (3.66): an old button of it gets the reason
-            if !tier_has_sub(u.tier()) {
-                self.answer(qid, "سرویس شما لینک اشتراک V2Ray ندارد؛ از راهنمای اتصال، اپ کانکی یا AmneziaVPN را بگیرید.", true).await;
-                return false;
-            }
+            // 3.78: every tier has the V2Ray subscription
             return self.send_v2_sub(chat, u).await;
         }
         let (proto, title) = match code { "w" => ("wireguard", "WireGuard"), "a" => ("amneziawg", "AmneziaWG"), _ => ("hysteria2", "Hysteria2") };
@@ -2370,7 +2410,8 @@ impl Bot {
 
     /// The price of a plan for this buyer: a discount code, else (on a new purchase) their first-purchase offer
     fn price(&self, uid: i64, p: &Plan, pe: &Pending) -> (i64, f64) {
-        let pct = if pe.percent > 0 { pe.percent } else if pe.kind == "new" || pe.kind.is_empty() { self.offer(uid).0 } else { 0 };
+        // 3.78: an upgrade's price is its invoice (the trade-in credit already off it): no code or offer on top
+        let pct = if pe.kind == "upgrade" { 0 } else if pe.percent > 0 { pe.percent } else if pe.kind == "new" || pe.kind.is_empty() { self.offer(uid).0 } else { 0 };
         let f = (100 - pct.clamp(0, 100)) as f64 / 100.0;
         (((p.toman as f64) * f).round() as i64, ((plan_usd(self.db(), p) * f) * 100.0).round() / 100.0)
     }
@@ -2843,7 +2884,7 @@ impl Bot {
         let offer = if pe.discount.is_empty() && pe.kind != "renew" { self.offer(uid).0 } else { 0 };
         let cap = format!(
             "🧾 <b>سفارش جدید #{}</b>\n👤 {} · <code>{}</code>\n📦 {} ({})\n💳 {} · {}{}{}",
-            oid, esc(name), uid, esc(&p.name), match pe.kind.as_str() { "renew" => "تمدید", "upgrade" => "ارتقا به VIP", _ => "جدید" }, method, amount,
+            oid, esc(name), uid, esc(&p.name), match pe.kind.as_str() { "renew" => "تمدید", "upgrade" => "ارتقای سطح", _ => "جدید" }, method, amount,
             if offer > 0 { format!("\n🎁 تخفیف خرید اول {}%", offer) } else { String::new() },
             if pe.discount.is_empty() { String::new() } else {
                 format!("\n🎟 {} ({}%){}", esc(&pe.discount), pe.percent, if code_ok { "" } else { "\n⚠️ این کد تخفیف دیگر معتبر نیست (تمام، حذف یا منقضی شده)" })
@@ -3169,15 +3210,33 @@ impl Bot {
                 return self.plans_menu(chat, mid, &format!("rpl:{{}}:{}", id)).await;
             }
             "ap" | "rj" if self.admin(uid) => return self.review(chat, mid, q, head == "ap", rest.parse().unwrap_or(0)).await,
-            // 3.70: upgrade one of the customer's own accounts to vip in place
+            // 3.78: an upgrade of one of the customer's own accounts: the plans of the tiers above with their credit
             "upg" => {
                 let id: i64 = rest.parse().unwrap_or(0);
                 if !self.db().on("sales_on") {
                     return self.answer(&qid, "فروش فعلاً بسته است.", true).await;
                 }
-                if let Err(e) = self.start_upgrade(uid, id).await {
-                    let why = if e.contains("already vip") { "این اشتراک هم‌اکنون VIP است." } else if e.contains("active") { "اول اشتراک را تمدید کنید، بعد ارتقا دهید." } else { "این اشتراک پیدا نشد." };
-                    return self.answer(&qid, why, true).await;
+                let Some(u) = self.app.db.user(id).filter(|u| u.tg_id == uid && uid > 0) else {
+                    return self.answer(&qid, "این اشتراک پیدا نشد.", true).await;
+                };
+                match crate::upgrade::quotes(self.db(), &u, now()) {
+                    Ok((bs, qs)) => {
+                        let (t, kb) = upgrade_menu(&u, &bs, &qs, &self.bt("back"));
+                        return self.edit(chat, mid, &t, Some(kb)).await;
+                    }
+                    Err(e) => return self.answer(&qid, upgrade_why(&e), true).await,
+                }
+            }
+            // upq:<account>:<target plan>: the invoice of that upgrade, then the payment methods
+            "upq" => {
+                let mut parts = rest.split(':');
+                let id: i64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let plan: i64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                if !self.db().on("sales_on") {
+                    return self.answer(&qid, "فروش فعلاً بسته است.", true).await;
+                }
+                if let Err(e) = self.start_upgrade(uid, id, plan).await {
+                    return self.answer(&qid, upgrade_why(&e), true).await;
                 }
                 return;
             }
@@ -3193,31 +3252,28 @@ impl Bot {
     }
 
     /// sel: "m" = category menu (or the flat list when there are no categories), "o" = plans without a category, "<n>" = n-th category.
-    /// svc: the service chosen first ("v2ray" / "game" / "vip"); "" = not chosen yet. The customer always picks
-    /// the service first (each said in a few lines) and then sees only its plans.
+    /// svc: the tier chosen first ("vip" / "pro" / "basic"); "" = not chosen yet. The customer always picks the
+    /// tier first (3.78: the three tiers said in the buy menu's head) and then sees only its plans.
     async fn plans_menu_sel(&self, chat: i64, mid: i64, pattern: &str, sel: &str, svc: &str) {
         let mut list: Vec<Plan> = self.plans(true).into_iter().map(|x| x.0).collect();
         let mode = if pattern == "pl" { "b".to_string() } else { format!("r{}", pattern.rsplit(':').next().unwrap_or("0")) };
         let renew: i64 = if pattern == "pl" { 0 } else { pattern.rsplit(':').next().and_then(|x| x.parse().ok()).unwrap_or(0) };
         let on_sale: Vec<&(&str, &str, &str, &str)> = SERVICES.iter().filter(|s| list.iter().any(|p| p.service == s.0)).collect();
         let back_lbl = self.bt("back");
-        // 3.77: one all-in-one service on sale (the curated catalog): «خرید اشتراک» opens straight on its plans, the
-        // custom plan, the mini app's shop and back (no service menu in between)
+        // only one tier on sale: «خرید اشتراک» opens straight on its plans (no tier menu in between)
         let single = on_sale.len() == 1;
         let svc = if single { on_sale[0].0 } else { svc };
         if svc.is_empty() || !on_sale.iter().any(|s| s.0 == svc) {
             if on_sale.is_empty() {
                 return self.edit(chat, mid, "هنوز پلنی تعریف نشده است.", Some(ik(vec![vec![b(&back_lbl, "home")]]))).await;
             }
-            // 3.73: a minimal header, one full-width button a service (its lowest price on the button, never in
-            // the text), the mini app's shop and back; the custom plan lives inside each category
+            // 3.78: the head says the three tiers; one full-width button a tier (VIP first, no price on it so a
+            // phone never cuts it), then the custom plan and the mini app's shop side by side, then back
             let mut rows: Kb = vec![];
             for s in &on_sale {
-                let from = list.iter().filter(|p| p.service == s.0).map(|p| p.toman).filter(|t| *t > 0).min().unwrap_or(0);
-                let label = service_button(s.2, from);
-                rows.push(vec![b(&label, &format!("psv:{}:{}", mode, s.1))]);
+                rows.push(vec![b(s.2, &format!("psv:{}:{}", mode, s.1))]);
             }
-            if let Some(r) = self.shop_row(renew, "") {
+            if let Some(r) = self.shop_pair(renew) {
                 rows.push(r);
             }
             rows.push(vec![b(&back_lbl, "home")]);
@@ -3248,20 +3304,19 @@ impl Bot {
         // in the text
         let offer = if pattern == "pl" { self.offer(chat).0 } else { 0 };
         let offer_line = if offer > 0 { format!("🎁 تخفیف {} خرید اول شما هنگام پرداخت اعمال می‌شود.\n", pct_fa(offer)) } else { String::new() };
-        let head = if single { UNIFIED_HEAD } else { SERVICES.iter().find(|s| s.0 == svc).map(|s| s.3).unwrap_or("") }.replace("{brand}", &self.brand());
+        let head = SERVICES.iter().find(|s| s.0 == svc).map(|s| s.3).unwrap_or("").replace("{brand}", &self.brand());
         let title = format!("{}\n\n{}👇 پلن مورد نظر را انتخاب کنید:", head, offer_line);
         let mut rows: Kb = vec![];
         for p in list.iter() {
             let data = if pattern.contains("{}") { pattern.replace("{}", &p.id.to_string()) } else { format!("{}:{}", pattern, p.id) };
             rows.push(vec![b(&plan_button(p, p.toman), &data)]);
         }
-        if let Some(r) = self.shop_row(renew, svc) {
-            rows.push(r);
-        }
         if single {
-            if let Some(r) = self.shop_row(renew, "") {
+            if let Some(r) = self.shop_pair(renew) {
                 rows.push(r);
             }
+        } else if let Some(r) = self.shop_row(renew, svc) {
+            rows.push(r);
         }
         if rows.is_empty() {
             return self.edit(chat, mid, "هنوز پلنی تعریف نشده است.", Some(ik(vec![vec![b(&back_lbl, &back_to)]]))).await;
@@ -3296,6 +3351,21 @@ impl Bot {
                 if ton_on { crypto.push_str(&format!("\n💎 معادل: {}", ltr(&format!("{} TON", crate::pay::ton_text(crate::pay::ton_nano(t, &r)))))); }
                 if stars_on { crypto.push_str(&format!("\n⭐️ معادل: {}", ltr(&format!("{} Stars", crate::pay::stars_for(t, &r, crate::pay::star_usd(self.db())))))); }
             }
+        }
+        // 3.78: an upgrade's transparent invoice: the plan's price, the trade-in credit, what is paid, the fresh period
+        if crate::upgrade::fresh(&p.category) {
+            let credit = (p.old_toman - p.toman).max(0);
+            let txt = format!(
+                "⬆️ <b>فاکتور ارتقا</b>\n\u{200F}سطح جدید: <b>{}</b>\n\u{200F}پلن: {}\n\n\u{200F}💰 قیمت پلن: {}\n\u{200F}🎁 اعتبار اشتراک فعلی: {}\n\u{200F}✅ <b>مبلغ قابل پرداخت: {}</b>{}\n\nℹ️ پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره‌ی کامل تازه</b> ({}) با <b>حجم کامل</b> ({}) شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند. لینک و کد اشتراک شما همان می‌ماند.\n\n👇 روش پرداخت را انتخاب کنید:",
+                tier_name(crate::access::Tier::of_service(&p.service)),
+                ltr(&format!("{} GB · {} روز · {} کاربر", fa_amount(p.gb, 2), p.days, p.conns.max(1))),
+                ltr(&toman(p.old_toman.max(p.toman))), ltr(&format!("-{}", toman(credit))), ltr(&toman(t)), crypto,
+                ltr(&format!("{} روز", p.days)), ltr(&format!("{} GB", fa_amount(p.gb, 2))),
+            );
+            // no discount code on an upgrade (its price is the invoice): only back under the payment methods
+            rows.pop();
+            rows.push(vec![b(&self.bt("back"), "home")]);
+            return self.edit_ok(chat, mid.unwrap_or(0), &txt, Some(ik(rows))).await;
         }
         let txt = format!(
             "📦 <b>{}</b>\n🏷 سرویس: <b>{}</b>\n\n📦 حجم: <b>{}</b>\n⏳ مدت: <b>{} روز</b>\n👥 کاربر: <b>{}</b>{}\n\n💰 قیمت: <b>{}</b>{}{}{}\n\n👇 روش پرداخت را انتخاب کنید:",
@@ -3834,7 +3904,12 @@ impl Bot {
         let u = out.user;
         let renewed = o.3 == "renew" && o.4 > 0;
         let mut head = if o.3 == "upgrade" {
-            format!("⬆️ <b>اشتراک شما به {} ارتقا یافت</b>\nهمان کد اشتراک، همان حجم و همان تاریخ پایان؛ پروتکل‌های جدید باز شد.", crate::access::Tier::Vip.label())
+            if crate::upgrade::fresh(&p.category) {
+                format!("⬆️ <b>اشتراک شما به {} ارتقا یافت</b>\n\u{200F}همان لینک و کد اشتراک؛ دوره‌ی تازه‌ی کامل: {} و {}.",
+                    ltr(u.tier().badge()), ltr(&format!("{} روز", p.days)), ltr(&format!("{} GB", fa_amount(p.gb, 2))))
+            } else {
+                format!("⬆️ <b>اشتراک شما به {} ارتقا یافت</b>\nهمان کد اشتراک، همان حجم و همان تاریخ پایان؛ پروتکل‌های جدید باز شد.", ltr(u.tier().badge()))
+            }
         } else if renewed {
             self.tx("txt_renewed")
         } else {
@@ -4275,7 +4350,7 @@ impl Bot {
                 kb.push(vec![b("➕ افزودن پلن", "pa"), b("📂 دسته‌بندی‌ها", "a:cats")]);
                 kb.push(vec![b("⚡ ساخت دوباره‌ی پلن‌ها از جدول قیمت", "pkp")]);
                 kb.push(vec![b("⬅️ پنل مدیریت", "adm")]);
-                { self.edit(chat, mid, "📦 <b>پلن‌ها</b>\n🟢 فعال · ⚪️ غیرفعال · 🛡️ V2Ray · ⚡ WireGuard / Amnezia · 👑 VIP\nروی هر پلن بزنید تا همه‌چیزش (نام، نوع سرویس، مدت، حجم، قیمت، تعداد کاربر، کشورها، دسته) را عوض کنید، روشن/خاموش یا حذفش کنید.", Some(ik(kb))).await; true }
+                { self.edit(chat, mid, "📦 <b>پلن‌ها</b>\n🟢 فعال · ⚪️ غیرفعال · 🛡️ \u{2066}BASIC\u{2069} · ⚡ \u{2066}PRO\u{2069} · 👑 \u{2066}VIP\u{2069}\nروی هر پلن بزنید تا همه‌چیزش (نام، نوع سرویس، مدت، حجم، قیمت، تعداد کاربر، کشورها، دسته) را عوض کنید، روشن/خاموش یا حذفش کنید.", Some(ik(kb))).await; true }
             }
             "pa" => { set_wait(Wait::Plan); { self.edit(chat, mid, "بفرستید:\n<code>نام | روز | گیگ | تومان | دلار | اتصال | دسته</code>\n(دسته اختیاری است)\nمثلاً:\n<code>یک‌ماهه | 30 | 50 | 150000 | 2.5 | 1 | اقتصادی</code>", back).await; true } }
             "a:cats" => {
@@ -4552,7 +4627,7 @@ impl Bot {
         let txt = format!(
             "📦 <b>{}</b>  {}\n\n🛍 نوع سرویس: <b>{}</b>\n📅 مدت: {} روز\n📊 حجم: {}\n💰 قیمت: {} · {}$\n👤 تعداد کاربر: {}\n🌍 کشورها: {}\n📂 دسته: {}\n🏷 برچسب: {}\n💸 قیمت خط‌خورده: {}",
             esc(&p.name), if active { "🟢 فعال" } else { "⚪️ غیرفعال" },
-            match p.service.as_str() { "v2ray" => "🛡️ V2Ray (لینک اشتراک)", "game" => "⚡ WireGuard / Amnezia", _ => "👑 VIP: همه‌ی سرویس‌ها و اپ کانکی" }, p.days,
+            match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "🛡️ BASIC: لینک اشتراک V2Ray", crate::access::Tier::Pro => "⚡ PRO: آمنزیا، وایرگارد و V2Ray", crate::access::Tier::Vip => "👑 VIP: همه‌ی سرویس‌ها و اپ کانکی" }, p.days,
             if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() }, toman(p.toman), p.usd, p.conns,
             if p.countries > 0 { p.countries.to_string() } else { "همه".into() },
             if p.category.is_empty() { "بدون دسته".to_string() } else { esc(&p.category) },
@@ -4566,7 +4641,7 @@ impl Bot {
             vec![e("toman", "✏️ قیمت تومان"), e("usd", "✏️ قیمت دلار")],
             vec![e("countries", "✏️ تعداد کشور"), e("category", "📂 دسته")],
             vec![e("badge", "🏷 برچسب"), e("old_toman", "✏️ قیمت خط‌خورده")],
-            vec![b(match p.service.as_str() { "v2ray" => "🔁 تبدیل به WireGuard / Amnezia", "game" => "🔁 تبدیل به VIP", _ => "🔁 تبدیل به V2Ray" }, &format!("psw:{}", id))],
+            vec![b(match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "🔁 تبدیل به ⚡ PRO", crate::access::Tier::Pro => "🔁 تبدیل به 👑 VIP", crate::access::Tier::Vip => "🔁 تبدیل به 🛡️ BASIC" }, &format!("psw:{}", id))],
             // a custom purchase's plan has no on/off (it is never on sale, only payable once)
             if p.custom { vec![b("🗑 حذف", &format!("pd:{}", id))] } else { vec![b(if active { "⏸ غیرفعال کن" } else { "▶️ فعال کن" }, &format!("pt:{}", id)), b("🗑 حذف", &format!("pd:{}", id))] },
             vec![b("⬅️ پلن‌ها", "a:plans")],
@@ -4788,7 +4863,7 @@ impl Bot {
                 for (_, name, _, _, _, t, badge, _) in crate::shop::standard_plans(&pr) {
                     list.push(format!("• {} · {}{}", esc(&name), toman(t), if badge.is_empty() { String::new() } else { format!(" · {}", badge) }));
                 }
-                self.edit(chat, mid, &format!("⚡ <b>پلن‌های منتخب</b> (اشتراک یکپارچه)\n\n{}\n\nپلن‌های فعلی کنار می‌روند: پلنی که سفارشی به آن اشاره دارد فقط <b>غیرفعال</b> می‌شود (سفارش‌ها و اشتراک‌ها دست نمی‌خورند)، بقیه حذف می‌شوند و این {} پلن اضافه می‌شوند. ادامه؟", list.join("\n"), list.len()),
+                self.edit(chat, mid, &format!("⚡ <b>پلن‌های منتخب</b> (چهار پلن برای هر سطح)\n\n{}\n\nپلن‌های فعلی کنار می‌روند: پلنی که سفارشی به آن اشاره دارد فقط <b>غیرفعال</b> می‌شود (سفارش‌ها و اشتراک‌ها دست نمی‌خورند)، بقیه حذف می‌شوند و این {} پلن اضافه می‌شوند. ادامه؟", list.join("\n"), list.len()),
                     Some(ik(vec![vec![b("✅ بله، جایگزین کن", "pkpy")], vec![b("⬅️ نه", "a:plans")]]))).await;
             }
             "pkpy" => {
@@ -4797,9 +4872,11 @@ impl Bot {
                 self.edit(chat, mid, &msg, Some(ik(vec![vec![b("📦 پلن‌ها", "a:plans")]]))).await;
             }
             "psw" => {
-                // the plan's service: v2ray -> game -> vip -> v2ray (accounts already sold keep what they have)
+                // the plan's tier: basic -> pro -> vip -> basic (accounts already sold keep what they have)
                 let id: i64 = rest.parse().unwrap_or(0);
-                let _ = db.exec("UPDATE plans SET service=CASE COALESCE(service,'vip') WHEN 'v2ray' THEN 'game' WHEN 'game' THEN 'vip' ELSE 'v2ray' END WHERE id=?1", &[&id]);
+                if let Err(e) = db.exec("UPDATE plans SET service=CASE COALESCE(service,'vip') WHEN 'basic' THEN 'pro' WHEN 'pro' THEN 'vip' ELSE 'basic' END WHERE id=?1", &[&id]) {
+                    eprintln!("bot: plan {} tier not changed: {}", id, e);
+                }
                 self.plan_view(chat, mid, id).await;
             }
             "pt" => {
@@ -5791,11 +5868,11 @@ mod flow_tests {
         let buyer = 7301;
         say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
         let t = last(&log, buyer);
-        assert!(t.contains("185,000") && t.contains("6037000011112222") && t.contains("عکس رسید") && t.contains("50 گیگ") && t.contains("از اپلیکیشن"), "{}", t);
+        assert!(t.contains("270,000") && t.contains("6037000011112222") && t.contains("عکس رسید") && t.contains("100 گیگ") && t.contains("از اپلیکیشن"), "{}", t);
         assert!(!t.chars().any(|c| ('۰'..='۹').contains(&c)), "English digits only: {}", t);
         say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
         let (src, amount): (String, String) = db.with(|c| c.query_row("SELECT src, amount FROM orders ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
-        assert_eq!((src.as_str(), amount.as_str()), ("app", "185000"));
+        assert_eq!((src.as_str(), amount.as_str()), ("app", "270000"));
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
         let kb = log.lock().unwrap().iter().rev().find(|(m, v)| m == "sendMessage" && v["chat_id"] == buyer && v["reply_markup"].is_object()).map(|x| x.1["reply_markup"].clone()).unwrap();
@@ -5813,38 +5890,39 @@ mod flow_tests {
         assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"));
     }
 
-    /// A purchase enables only its tier's cores; a renewal with the other tier unlocks it on top (combo,
-    /// nothing taken away); a trial turned into a purchase takes exactly the plan's tier
+    /// 3.78: a purchase enables only its tier's cores; a renewal with a higher tier raises the account to it (nothing
+    /// taken away), a lower one never lowers it; a trial turned into a purchase takes exactly the plan's tier
     #[tokio::test]
-    async fn purchases_follow_the_tier_and_upgrades_unlock_the_other_one() {
+    async fn purchases_follow_the_tier_and_a_higher_renewal_raises_it() {
         use crate::access::Tier;
         let (bot, _log) = bot().await;
-        let v = bot.create_account_svc(7201, 20.0, 30, 1, "", 0, "v2ray").unwrap();
-        assert_eq!((v.protocols.as_str(), v.tier()), ("xray,hy2", Tier::V2ray));
-        let g = bot.create_account_svc(7202, 20.0, 30, 1, "", 0, "game").unwrap();
-        assert_eq!((g.protocols.as_str(), g.tier()), ("kmix,awg,wg,dns", Tier::Gaming));
+        let v = bot.create_account_svc(7201, 20.0, 30, 1, "", 0, "basic").unwrap();
+        assert_eq!((v.protocols.as_str(), v.tier()), ("xray,hy2", Tier::Basic));
+        let g = bot.create_account_svc(7202, 20.0, 30, 1, "", 0, "pro").unwrap();
+        assert_eq!((g.protocols.as_str(), g.tier()), ("xray,hy2,awg,wg", Tier::Pro));
         // the same tier again: an admin's own change of the list stays
         bot.db().exec("UPDATE users SET protocols='xray' WHERE id=?1", &[&v.id]).unwrap();
-        bot.set_service(v.id, "v2ray", true).unwrap();
+        bot.set_service(v.id, "basic", true).unwrap();
         assert_eq!(bot.db().user(v.id).unwrap().protocols, "xray");
-        // V2Ray renewed with a gaming plan: vip, Xray kept and the gaming cores (with DNS) added
-        bot.set_service(v.id, "game", true).unwrap();
+        // BASIC renewed with a PRO plan: pro, Xray kept and WireGuard / AmneziaWG added
+        bot.set_service(v.id, "pro", true).unwrap();
         let u = bot.db().user(v.id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier_raw.as_str()), ("xray,kmix,awg,wg,dns", "vip"));
-        // a vip account renewed with a V2Ray plan stays vip and keeps its list as it is
-        bot.set_service(v.id, "v2ray", true).unwrap();
+        assert_eq!((u.protocols.as_str(), u.tier_raw.as_str()), ("xray,hy2,awg,wg", "pro"));
+        // a PRO account renewed with a BASIC plan stays PRO and keeps its list
+        bot.set_service(v.id, "basic", true).unwrap();
         let u = bot.db().user(v.id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,kmix,awg,wg,dns", Tier::Vip));
-        // gaming renewed with V2Ray: vip
-        bot.set_service(g.id, "v2ray", true).unwrap();
-        assert_eq!(bot.db().user(g.id).unwrap().protocols, "kmix,awg,wg,dns,xray,hy2");
-        // a trial (every core) bought as V2Ray: only Xray and Hysteria2
+        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,hy2,awg,wg", Tier::Pro));
+        // PRO renewed with VIP: vip with KANKI MIX and DNS added
+        bot.set_service(g.id, "vip", true).unwrap();
+        let u = bot.db().user(g.id).unwrap();
+        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,hy2,awg,wg,kmix,dns", Tier::Vip));
+        // a trial (every core) bought as BASIC: only Xray and Hysteria2
         let t = bot.create_account_svc(7203, 1.0, 1, 1, "trial", 0, "vip").unwrap();
-        bot.set_service(t.id, "v2ray", false).unwrap();
+        bot.set_service(t.id, "basic", false).unwrap();
         let t = bot.db().user(t.id).unwrap();
-        assert_eq!((t.protocols.as_str(), t.tier()), ("xray,hy2", Tier::V2ray));
+        assert_eq!((t.protocols.as_str(), t.tier()), ("xray,hy2", Tier::Basic));
         // an account that is gone is an error, not a silent no-op
-        assert!(bot.set_service(99_999, "v2ray", true).is_err());
+        assert!(bot.set_service(99_999, "basic", true).is_err());
     }
 
     /// The buttons of the last message to a chat: (text, callback data or web app url, colour)
@@ -5952,7 +6030,7 @@ mod flow_tests {
         db.set("card_on", "1");
         db.set("card_number", "6037000011112222");
         db.set("sub_base", "https://sub.example.com");
-        db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active,service) VALUES('Std',30,30,85000,0,1,1,'v2ray'),('Pro',30,50,190000,0,1,1,'vip')", &[]).unwrap();
+        db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active,service) VALUES('Std',30,30,85000,0,1,1,'basic'),('Pro',30,50,190000,0,1,1,'vip')", &[]).unwrap();
         let buyer = 7101;
         bot.touch(buyer, &from(buyer, "Nima", "nima"), 0);
         db.exec("UPDATE bot_users SET cfg_name='nima' WHERE tg_id=?1", &[&buyer]).unwrap();
@@ -5960,9 +6038,9 @@ mod flow_tests {
         tap(&bot, from(buyer, "Nima", "nima"), "buy").await;
         let bs = buttons(&log, buyer);
         assert!(bs.iter().any(|b| b.1 == "psv:b:v") && bs.iter().any(|b| b.1 == "psv:b:p"), "{:?}", bs);
-        assert!(bs.iter().any(|b| b.0 == "\u{200F}🛡️ سرویس \u{2066}V2Ray\u{2069} | از 85,000 ت") && bs.iter().any(|b| b.0 == "\u{200F}👑 سرویس \u{2066}VIP\u{2069} (کامل + اپ و \u{2066}DNS\u{2069}) | از 190,000 ت"), "{:?}", bs);
-        // the buy screen: no custom-plan button and no price in its text; one icon a button
-        assert!(!bs.iter().any(|b| b.0.contains("دلخواه")), "{:?}", bs);
+        assert!(bs.iter().any(|b| b.0 == "\u{200F}🛡️ اشتراک \u{2066}BASIC\u{2069} · ضدفیلتر \u{2066}V2Ray\u{2069}") && bs.iter().any(|b| b.0 == "\u{200F}👑 اشتراک \u{2066}VIP\u{2069} · همه‌کاره و اپلیکیشن"), "{:?}", bs);
+        // only the tiers on sale (no PRO plan here); no price in the text or on a tier button
+        assert!(!bs.iter().any(|b| b.1 == "psv:b:g") && !bs.iter().any(|b| b.0.contains("85,000")), "{:?}", bs);
         assert!(!last(&log, buyer).contains("85,000") && !last(&log, buyer).contains("85,000"), "{}", last(&log, buyer));
         tap(&bot, from(buyer, "Nima", "nima"), "psv:b:v").await;
         let bs = buttons(&log, buyer);
@@ -5987,7 +6065,7 @@ mod flow_tests {
         assert!(edits.iter().any(|e| e["message_id"] == 7) && edits.iter().any(|e| e["message_id"] == 5));
         let acc = db.users_of_tg(buyer);
         assert_eq!(acc.len(), 1);
-        assert_eq!((acc[0].protocols.as_str(), acc[0].service()), ("xray,hy2", "v2ray"));
+        assert_eq!((acc[0].protocols.as_str(), acc[0].service()), ("xray,hy2", "basic"));
         let t = last(&log, buyer);
         assert!(t.contains("خرید شما با موفقیت انجام شد") && t.contains("/v2") && t.contains("📦 پلن: <b>Std</b>"), "{}", t);
         // the link sits in the collapsible box, isolated left to right outside its <code>
@@ -6050,12 +6128,12 @@ mod flow_tests {
         tap(&bot, from(ADMIN, "Admin", "admin"), "a:plans").await;
         let bs = buttons(&log, ADMIN);
         assert!(bs.iter().any(|b| b.0 == "🟢 50 گیگ | یک‌ماهه | 190,000 ت · 👑"), "{:?}", bs);
-        // the plan's service can be switched from its page: VIP -> V2Ray -> gaming -> VIP
+        // the plan's tier can be switched from its page: VIP -> BASIC -> PRO -> VIP
         let sv = |db: &crate::db::Db| -> String { db.with(|c| c.query_row("SELECT service FROM plans WHERE id=?1", [pro], |r| r.get(0)).unwrap()) };
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("psw:{}", pro)).await;
-        assert_eq!(sv(db), "v2ray");
+        assert_eq!(sv(db), "basic");
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("psw:{}", pro)).await;
-        assert_eq!(sv(db), "game");
+        assert_eq!(sv(db), "pro");
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("psw:{}", pro)).await;
         assert_eq!(sv(db), "vip");
     }
@@ -6273,18 +6351,18 @@ mod flow_tests {
         db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES('Old',30,20,100000,0,2,1)", &[]).unwrap();
         assert!(kanki_plans_once(db));
         let on: i64 = db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE active=1", [], |r| r.get(0)).unwrap());
-        assert_eq!(on, 4);
+        assert_eq!(on, 12);
         // the admin's later changes stay: it does not come again
-        db.exec("UPDATE plans SET toman=99000 WHERE active=1 AND service='vip' AND gb=20", &[]).unwrap();
+        db.exec("UPDATE plans SET toman=99000 WHERE active=1 AND service='vip' AND gb=50", &[]).unwrap();
         assert!(!kanki_plans_once(db));
-        let t: i64 = db.with(|c| c.query_row("SELECT toman FROM plans WHERE active=1 AND service='vip' AND gb=20", [], |r| r.get(0)).unwrap());
+        let t: i64 = db.with(|c| c.query_row("SELECT toman FROM plans WHERE active=1 AND service='vip' AND gb=50", [], |r| r.get(0)).unwrap());
         assert_eq!(t, 99000);
     }
 
-    /// 3.77: «خرید اشتراک» opens straight on the four all-in-one plans (no service menu), then the custom plan, the
-    /// mini app's shop and back; every Latin name isolated, English digits, the featured plans in green
+    /// 3.78: «خرید اشتراک» shows the owner's three-tier head and one full-width button a tier (VIP first), then the
+    /// custom plan beside the mini app's shop, then back; a tier opens its four plans. English digits, isolated Latin.
     #[tokio::test]
-    async fn buy_opens_straight_on_the_four_all_in_one_plans() {
+    async fn buy_shows_the_three_tiers_vip_first_then_each_tiers_four_plans() {
         let (bot, log) = bot().await;
         let db = bot.db();
         db.set("sub_base", "https://sub.example.com");
@@ -6294,31 +6372,43 @@ mod flow_tests {
         db.exec("UPDATE bot_users SET cfg_name='sara' WHERE tg_id=?1", &[&buyer]).unwrap();
         tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
         let t = last(&log, buyer);
-        assert_eq!(t, format!("{}\n\n👇 پلن مورد نظر را انتخاب کنید:", UNIFIED_HEAD.replace("{brand}", BRAND_DEFAULT)));
+        let seen = |x: &str| x.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "").replace("<b>", "").replace("</b>", "");
+        assert_eq!(seen(&t), "🛒 انتخاب نوع سرویس\n\n👑 VIP (کامل و همه‌کاره)\nاپلیکیشن اختصاصی کانکی (KankiMix و DNS) + سرورهای VIP + تمام پروتکل‌ها\n\n⚡ PRO (حرفه‌ای و چندپروتکله)\nبکاپ AmneziaVPN + فایل‌های WireGuard + لینک اشتراک V2Ray\n\n🛡️ BASIC (ضدفیلتر استاندارد)\nمخصوص وب‌گردی، تلگرام و اینستاگرام با Xray و Hysteria2\n\n👇 سرویس مورد نظرت رو انتخاب کن:");
         let rows = last_kb(&log, buyer);
-        assert!(rows.iter().all(|r| r.len() == 1), "one button a row: {:?}", rows);
+        assert_eq!(rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![1, 1, 1, 2, 1], "{:?}", rows);
         let bs = buttons(&log, buyer);
-        let labels: Vec<&str> = bs.iter().map(|b| b.0.as_str()).collect();
-        assert_eq!(labels, vec!["\u{200F}20 گیگ · 30 روزه · 1 کاربر | 125,000 ت", "\u{200F}🔥 50 گیگ · 30 روزه · 1 کاربر | 185,000 ت", "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 230,000 ت", "\u{200F}⭐ 100 گیگ · 30 روزه · 2 کاربر | 320,000 ت",
-            "🎛️ ساخت پلن دلخواه", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
-        let tail: Vec<&str> = bs.iter().skip(4).map(|b| b.1.as_str()).collect();
-        assert_eq!(tail, vec!["https://sub.example.com/tg/?buy=1&shop=vip&tab=custom", "https://sub.example.com/tg/?buy=1", "home"]);
-        assert!(t.matches('\u{2066}').count() == t.matches('\u{2069}').count() && !t.chars().any(|c| ('۰'..='۹').contains(&c)), "{}", t);
-        for gone in ["ضد فیلتر", "گیمینگ", "نوع سرویس", "KankiMix", "Hysteria"] {
-            assert!(!labels.iter().any(|l| l.contains(gone)) && !t.contains(gone), "{}: {:?}", gone, labels);
+        let labels: Vec<String> = bs.iter().map(|b| seen(&b.0)).collect();
+        assert_eq!(labels, vec!["👑 اشتراک VIP · همه‌کاره و اپلیکیشن", "⚡ اشتراک PRO · آمنزیا و وایرگارد", "🛡️ اشتراک BASIC · ضدفیلتر V2Ray", "🎛️ ساخت پلن دلخواه", "🛍️ فروشگاه مینی‌اپ", "↩️ بازگشت"]);
+        let data: Vec<&str> = bs.iter().map(|b| b.1.as_str()).collect();
+        assert_eq!(data, vec!["psv:b:p", "psv:b:g", "psv:b:v", "https://sub.example.com/tg/?buy=1&shop=vip&tab=custom", "https://sub.example.com/tg/?buy=1", "home"]);
+        for x in std::iter::once(t.as_str()).chain(bs.iter().map(|b| b.0.as_str())) {
+            assert!(x.matches('\u{2066}').count() == x.matches('\u{2069}').count() && !x.chars().any(|c| ('۰'..='۹').contains(&c)), "{}", x);
         }
-        // the featured plans stand out in green
-        assert!(bs.iter().filter(|b| b.1.starts_with("pl:")).all(|b| (b.2 == "success") == (b.0.trim_start_matches('\u{200F}').starts_with('🔥') || b.0.trim_start_matches('\u{200F}').starts_with('⭐'))), "{:?}", bs);
-        // an old service button (psv:b:v) lands on the same one catalog
-        tap(&bot, from(buyer, "Sara", "sara"), "psv:b:v").await;
-        assert_eq!(buttons(&log, buyer).iter().filter(|b| b.1.starts_with("pl:")).count(), 4);
-        // a first-purchase discount adds one line before the prompt
+        // each tier opens its own four plans, then its custom plan and back to the tiers
+        for (code, tier, want) in [
+            ("p", "vip", vec!["\u{200F}50 گیگ · 30 روزه · 1 کاربر | 190,000 ت", "\u{200F}🔥 100 گیگ · 30 روزه · 2 کاربر | 270,000 ت", "\u{200F}200 گیگ · 60 روزه · 2 کاربر | 470,000 ت", "\u{200F}⭐ 300 گیگ · 90 روزه · 3 کاربر | 680,000 ت"]),
+            ("g", "pro", vec!["\u{200F}40 گیگ · 30 روزه · 1 کاربر | 140,000 ت", "\u{200F}🔥 80 گیگ · 30 روزه · 2 کاربر | 200,000 ت", "\u{200F}160 گیگ · 60 روزه · 2 کاربر | 360,000 ت", "\u{200F}⭐ 250 گیگ · 90 روزه · 3 کاربر | 520,000 ت"]),
+            ("v", "basic", vec!["\u{200F}30 گیگ · 30 روزه · 1 کاربر | 90,000 ت", "\u{200F}🔥 60 گیگ · 30 روزه · 2 کاربر | 140,000 ت", "\u{200F}120 گیگ · 60 روزه · 2 کاربر | 250,000 ت", "\u{200F}⭐ 200 گیگ · 90 روزه · 3 کاربر | 370,000 ت"]),
+        ] {
+            tap(&bot, from(buyer, "Sara", "sara"), &format!("psv:b:{}", code)).await;
+            let bs = buttons(&log, buyer);
+            let plans: Vec<&str> = bs.iter().filter(|b| b.1.starts_with("pl:")).map(|b| b.0.as_str()).collect();
+            assert_eq!(plans, want, "{}", tier);
+            let tail: Vec<&str> = bs.iter().skip(4).map(|b| b.1.as_str()).collect();
+            assert_eq!(tail, vec![format!("https://sub.example.com/tg/?buy=1&shop={}&tab=custom", tier).as_str(), "psv:b"], "{}", tier);
+            assert!(last(&log, buyer).contains(&format!("\u{2066}{}\u{2069}", tier.to_uppercase())), "{}", last(&log, buyer));
+            // the featured plans stand out in green
+            assert!(bs.iter().filter(|b| b.1.starts_with("pl:")).all(|b| (b.2 == "success") == (b.0.trim_start_matches('\u{200F}').starts_with('🔥') || b.0.trim_start_matches('\u{200F}').starts_with('⭐'))), "{:?}", bs);
+        }
+        // a first-purchase discount adds one line before the prompt of a tier's plans
         db.exec("UPDATE bot_users SET offer_pct=15, offer_until=?1 WHERE tg_id=?2", &[&(now() + 3600), &buyer]).unwrap();
-        tap(&bot, from(buyer, "Sara", "sara"), "buy").await;
+        tap(&bot, from(buyer, "Sara", "sara"), "psv:b:p").await;
         assert!(last(&log, buyer).ends_with("\n\n🎁 تخفیف \u{2066}15%\u{2069} خرید اول شما هنگام پرداخت اعمال می‌شود.\n👇 پلن مورد نظر را انتخاب کنید:"), "{}", last(&log, buyer));
-        let u = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "game").unwrap();
-        assert_eq!((u.protocols.as_str(), u.service()), ("kmix,awg,wg,dns", "game"));
-        assert!(bot.account_text(&u).contains("⚡ WireGuard / Amnezia") && !bot.account_text(&u).contains("/v2"));
+        // a PRO account: its name in the account message, the V2Ray link and no app code
+        let u = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "pro").unwrap();
+        assert_eq!((u.protocols.as_str(), u.service(), u.tier()), ("xray,hy2,awg,wg", "pro", crate::access::Tier::Pro));
+        let at = bot.account_text(&u);
+        assert!(at.contains("\u{2066}⚡ PRO\u{2069}") && at.contains("/sub/h/") && !at.contains("کد فعال‌سازی"), "{}", at);
     }
 
     /// A fake toncenter (v3): /transactions lists `txs`, or the one whose hash is asked for
@@ -6361,8 +6451,8 @@ mod flow_tests {
         db.set("rate_src", "Exir");
         if all_plans(db).is_empty() {
             crate::shop::load_standard(db);
-            // the admin priced the 20 GB VIP plan at 80,000 (the numbers below are worked out for it)
-            db.exec("UPDATE plans SET toman=80000 WHERE active=1 AND service='vip' AND gb=20 AND conns=1", &[]).unwrap();
+            // the admin priced the 50 GB VIP plan at 80,000 (the numbers below are worked out for it)
+            db.exec("UPDATE plans SET toman=80000 WHERE active=1 AND service='vip' AND gb=50 AND conns=1", &[]).unwrap();
         }
         bot.touch(buyer, &from(buyer, "Ali", "ali"), 0);
         db.exec("UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&format!("ali{}", buyer), &buyer]).unwrap();
@@ -6579,11 +6669,12 @@ mod flow_tests {
         // one server with AmneziaWG, so a gaming account can use AmneziaVPN
         bot.db().exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info) VALUES('local','DE','','','t','panel',?1)", &[&r#"{"awg_pub":"k","awg_port":"51821"}"#]).unwrap();
         bot.touch(tg, &from(tg, "Mina", "mina"), 0);
-        let v = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "v2ray").unwrap();
-        let g = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "game").unwrap();
+        let v = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "basic").unwrap();
+        let g = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "pro").unwrap();
         let c = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "vip").unwrap();
         let code_of = |u: &User| format!("<code>{}</code>", u.sub_code());
-        for (u, sub, app) in [(&v, true, false), (&g, false, true), (&c, true, true)] {
+        // 3.78: every tier gets the V2Ray link; only VIP the Kanki app's activation code; the AmneziaVPN backup is PRO and VIP
+        for (u, sub, app) in [(&v, true, false), (&g, true, false), (&c, true, true)] {
             let (t, kb) = bot.delivery("✅ <b>خرید</b>", u, "P");
             tg_html_ok(&t).unwrap_or_else(|e| panic!("{}: {}", e, t));
             // the code and the link in one collapsible box, each isolated left to right outside its <code>
@@ -6611,21 +6702,26 @@ mod flow_tests {
             }
         }
         // every Persian line of a sent message starts right to left; the copied code stays clean
-        bot.send(tg, &bot.delivery("✅ <b>خرید</b>", &g, "P").0, None).await;
+        bot.send(tg, &bot.delivery("✅ <b>خرید</b>", &c, "P").0, None).await;
         let sent = log.lock().unwrap().iter().rev().find(|(m, x)| m == "sendMessage" && x["chat_id"] == tg).map(|x| x.1.clone()).unwrap();
         assert!(sent["_rlm"].as_u64().unwrap_or(0) >= 3, "{}", sent);
-        assert!(sent["text"].as_str().unwrap().contains(&code_of(&g)));
+        assert!(sent["text"].as_str().unwrap().contains(&code_of(&c)));
         // the mark of a line that opens the box goes inside the box, never in front of the tag
-        let marked = rtl_lines(&bot.delivery("✅ <b>خرید</b>", &g, "P").0);
+        let marked = rtl_lines(&bot.delivery("✅ <b>خرید</b>", &c, "P").0);
         assert!(marked.contains("<blockquote expandable>\u{200F}📱") && !marked.contains("\u{200F}<blockquote"), "{}", marked);
         tg_html_ok(&marked).unwrap();
-        // the device menu of a gaming account: its apps marked, none of a V2Ray app
+        // the device menu of a PRO account: AmneziaVPN first (this server has only AmneziaWG, so no V2Ray link yet),
+        // never the Kanki app (VIP only)
         bot.db().set("app_link", "https://example.com/kanki.apk");
         let (t, rows) = bot.how_device(&g, "a");
-        assert!(t.contains("⚡ WireGuard / Amnezia") && t.contains("✅"), "{}", t);
+        assert!(t.contains("\u{2066}⚡ PRO\u{2069}") && t.contains("✅"), "{}", t);
         let first = &rows[0][0];
-        assert!(first.0.starts_with("✅ ") && first.0.contains("(پیشنهادی)") && first.1.starts_with("@success@"), "{:?}", rows);
-        assert!(!rows.iter().flatten().any(|b| b.1.ends_with(":v")), "{:?}", rows);
+        assert!(first.0.starts_with("✅ ") && first.0.contains("(پیشنهادی)") && first.1.starts_with("@success@") && first.1.ends_with(":z"), "{:?}", rows);
+        assert!(!rows.iter().flatten().any(|b| b.1.ends_with(":k")), "{:?}", rows);
+        // a BASIC account: the V2Ray app only (no AmneziaVPN backup, no Kanki app)
+        let (_, rows) = bot.how_device(&v, "a");
+        assert!(rows.iter().flatten().any(|b| b.1.ends_with(":v")) && !rows.iter().flatten().any(|b| b.1.ends_with(":z") || b.1.ends_with(":k")), "{:?}", rows);
+        assert!(!bot.acct_kb(&v, vec![]).to_string().contains(&format!("amz:{}", v.id)));
         // v2rayNG on Android: the two files and the release page, no Google Play
         tap(&bot, from(tg, "Mina", "mina"), &format!("hw:{}:a:v", v.id)).await;
         let t = last(&log, tg);
@@ -6748,14 +6844,15 @@ mod flow_tests {
         db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES('Sold',30,10,60000,0,1,1)", &[]).unwrap();
         let sold: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE name='Sold'", [], |r| r.get(0)).unwrap());
         order(&bot, 9, sold, "new", 0, "done");
-        assert!(last(&log, ADMIN).contains("4 پلن") && !last(&log, ADMIN).contains("V2Ray"), "{}", last(&log, ADMIN));
+        assert!(last(&log, ADMIN).contains("12 پلن") && last(&log, ADMIN).contains("BASIC") && last(&log, ADMIN).contains("PRO"), "{}", last(&log, ADMIN));
         tap(&bot, from(ADMIN, "Admin", "admin"), "pkpy").await;
         let on: Vec<(String, i64, String, String, String)> = db.with(|c| { let mut s = c.prepare("SELECT name,toman,badge,category,service FROM plans WHERE active=1 ORDER BY id").unwrap();
             let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().filter_map(|x| x.ok()).collect(); v });
-        assert_eq!(on.len(), 4);
-        assert!(on.iter().any(|p| p.1 == 185000 && p.2 == crate::shop::BADGE_OFFER && p.4 == "vip"));
-        assert!(on.iter().any(|p| p.1 == 320000 && p.2 == crate::shop::BADGE_BEST && p.4 == "vip"));
-        assert!(on.iter().all(|p| p.4 == "vip"), "every listed plan is the whole service: {:?}", on);
+        assert_eq!(on.len(), 12);
+        assert!(on.iter().any(|p| p.1 == 270000 && p.2 == crate::shop::BADGE_OFFER && p.4 == "vip"));
+        assert!(on.iter().any(|p| p.1 == 680000 && p.2 == crate::shop::BADGE_BEST && p.4 == "vip"));
+        assert!(on.iter().any(|p| p.1 == 200000 && p.2 == crate::shop::BADGE_OFFER && p.4 == "pro"));
+        assert!(on.iter().any(|p| p.1 == 90000 && p.2.is_empty() && p.4 == "basic"));
         // the plan nobody bought is gone; the sold one stays (retired) for its order
         let left = |n: &str| db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| r.get::<_, i64>(0)).unwrap());
         assert_eq!(left("Old"), 0);
@@ -7531,42 +7628,82 @@ mod flow_tests {
         assert!(db.users_of_tg(buyer).is_empty());
     }
 
-    /// 3.70: a v2ray (or gaming) account becomes vip in place: same id, code, volume, use and end date
+    /// 3.78: a BASIC account half way through goes up to VIP mid-cycle: the menu lists the higher plans with the
+    /// credit computed here, the invoice shows price − credit = payable, the admin's approval gives the same account a
+    /// fresh full period (no leftover days), and a second approval or a forged plan changes nothing
     #[tokio::test]
-    async fn an_upgrade_to_vip_keeps_the_same_account() {
+    async fn a_mid_cycle_upgrade_is_priced_here_paid_once_and_starts_a_fresh_period() {
         let (bot, log) = bot().await;
         let db = bot.db();
+        kanki_plans_once(db);
         db.set("card_on", "1");
         db.set("card_number", "6037000011112222");
         db.set("sales_on", "1");
         let buyer = 7821;
         bot.touch(buyer, &from(buyer, "Mina", "mina"), 0);
-        let v = db.create_user("mina1", 40.0, 20, 1, "xray,hy2", "", "order #1", buyer).unwrap();
-        db.exec("UPDATE users SET used_bytes=?1 WHERE id=?2", &[&(5i64 * 1024 * 1024 * 1024), &v.id]).unwrap();
+        let plan_of = |svc: &str, gb: f64| -> i64 { db.with(|c| c.query_row("SELECT id FROM plans WHERE active=1 AND service=?1 AND gb=?2", rusqlite::params![svc, gb], |r| r.get(0)).unwrap()) };
+        let (basic30, vip50, pro40) = (plan_of("basic", 30.0), plan_of("vip", 50.0), plan_of("pro", 40.0));
+        // a paid BASIC 30 GB / 30 days (90,000 by card), 15 days and 15 GB left
+        db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(?1,?2,'new',0,'card','90000','done','r','',?3)", &[&buyer, &basic30, &(now() - 15 * 86400)]).unwrap();
+        let first = db.with(|c| c.last_insert_rowid());
+        let v = db.create_user("mina1", 30.0, 15, 1, "xray,hy2", "", &format!("order #{}", first), buyer).unwrap();
+        db.exec("UPDATE users SET used_bytes=?1, expires_at=?2 WHERE id=?3", &[&(15i64 << 30), &(now() + 15 * 86400 + 60), &v.id]).unwrap();
         let v = db.user(v.id).unwrap();
-        // the account message offers it; another customer's account cannot be upgraded
+        assert_eq!(v.tier(), crate::access::Tier::Basic);
+        // the account message offers it; another customer's tap makes nothing
         assert!(bot.acct_kb(&v, vec![]).to_string().contains(&format!("upg:{}", v.id)));
         tap(&bot, from(7822, "X", "x"), &format!("upg:{}", v.id)).await;
-        assert!(db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE category=?1", [format!("upgrade:{}", v.id)], |r| r.get::<_, i64>(0)).unwrap()) == 0);
+        tap(&bot, from(7822, "X", "x"), &format!("upq:{}:{}", v.id, vip50)).await;
+        let hidden = || db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE category LIKE ?1", [format!("upgrade:{}:%", v.id)], |r| r.get::<_, i64>(0)).unwrap());
+        assert_eq!(hidden(), 0);
+        // the menu: the PRO and VIP plans dearer than 90,000, each with its payable price (credit 35,000)
         tap(&bot, from(buyer, "Mina", "mina"), &format!("upg:{}", v.id)).await;
-        let (pid, toman): (i64, i64) = db.with(|c| c.query_row("SELECT id, toman FROM plans WHERE category=?1", [format!("upgrade:{}", v.id)], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
-        assert!(toman > 0);
-        assert_eq!(toman, crate::shop::upgrade_price(&crate::shop::pricing(db), &v));
+        let bs = buttons(&log, buyer);
+        let ups: Vec<&(String, String, String)> = bs.iter().filter(|b| b.1.starts_with("upq:")).collect();
+        assert_eq!(ups.len(), 8, "{:?}", ups);
+        let vip_btn = ups.iter().find(|b| b.1 == format!("upq:{}:{}", v.id, vip50)).unwrap();
+        assert!(vip_btn.0.contains("👑 VIP") && vip_btn.0.ends_with("155,000 ت"), "{}", vip_btn.0);
+        let pro_btn = ups.iter().find(|b| b.1 == format!("upq:{}:{}", v.id, pro40)).unwrap();
+        assert!(pro_btn.0.ends_with("105,000 ت"), "{}", pro_btn.0);
+        assert!(!bs.iter().any(|b| b.1 == format!("upq:{}:{}", v.id, basic30)));
+        let menu = last(&log, buyer);
+        assert!(menu.contains("ارتقا به سطح بالاتر") && !menu.chars().any(|c| ('۰'..='۹').contains(&c)), "{}", menu);
+        // a forged target (its own tier) is refused and makes no plan
+        tap(&bot, from(buyer, "Mina", "mina"), &format!("upq:{}:{}", v.id, basic30)).await;
+        assert_eq!(hidden(), 0);
+        // the invoice: price, credit, payable, the fresh period; no discount code on top
+        tap(&bot, from(buyer, "Mina", "mina"), &format!("upq:{}:{}", v.id, vip50)).await;
+        let (pid, toman, old, days, gb): (i64, i64, i64, i64, f64) = db.with(|c| c.query_row("SELECT id, toman, old_toman, days, gb FROM plans WHERE category=?1",
+            [format!("upgrade:{}:{}", v.id, vip50)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap());
+        assert_eq!((toman, old, days, gb), (155000, 190000, 30, 50.0));
+        let inv = last(&log, buyer);
+        for want in ["فاکتور ارتقا", "\u{2066}190,000 تومان\u{2069}", "\u{2066}-35,000 تومان\u{2069}", "\u{2066}155,000 تومان\u{2069}", "دوره‌ی کامل تازه", "\u{2066}👑 VIP\u{2069}"] {
+            assert!(inv.contains(want), "{}: {}", want, inv);
+        }
+        assert!(!buttons(&log, buyer).iter().any(|b| b.1 == "disc"));
         tap(&bot, from(buyer, "Mina", "mina"), "pay:card").await;
         say(&bot, from(buyer, "Mina", "mina"), "رسید").await;
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
-        let (kind, target, plan): (String, i64, i64) = db.with(|c| c.query_row("SELECT kind,target,plan_id FROM orders WHERE id=?1", [oid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap());
+        let (kind, target, plan, amount): (String, i64, i64, String) = db.with(|c| c.query_row("SELECT kind,target,plan_id,amount FROM orders WHERE id=?1", [oid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap());
         assert_eq!((kind.as_str(), target, plan), ("upgrade", v.id, pid));
-        assert!(last(&log, ADMIN).contains("ارتقا به VIP"), "{}", last(&log, ADMIN));
+        assert_eq!(amount.parse::<f64>().unwrap_or(0.0) as i64, 155000);
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
         let u = db.user(v.id).unwrap();
         assert_eq!(db.users_of_tg(buyer).len(), 1);
-        assert_eq!((u.id, u.code.as_str(), u.limit_gb, u.used_bytes, u.expires_at), (v.id, v.code.as_str(), v.limit_gb, v.used_bytes, v.expires_at));
-        assert_eq!((u.tier(), u.protocols.as_str()), (crate::access::Tier::Vip, "xray,hy2,kmix,awg,wg,dns"));
-        assert!(last(&log, buyer).contains("ارتقا یافت"), "{}", last(&log, buyer));
-        // a vip account is not offered it again, and the panel API refuses it too
+        // the same account and code; VIP with every core; a fresh 30 days (not 15 + 30) and a fresh 50 GB with nothing used
+        assert_eq!((u.id, u.code.as_str(), u.tier(), u.protocols.as_str()), (v.id, v.code.as_str(), crate::access::Tier::Vip, "xray,hy2,kmix,awg,wg,dns"));
+        assert_eq!((u.limit_gb, u.used_bytes, u.max_conn), (50.0, 0, 1));
+        assert!((u.expires_at - (now() + 30 * 86400)).abs() < 120, "{} vs {}", u.expires_at, now() + 30 * 86400);
+        let done = last(&log, buyer);
+        assert!(done.contains("ارتقا یافت") && done.contains("کد فعال‌سازی اپلیکیشن"), "{}", done);
+        // a second approval (a double tap) changes nothing
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
+        let again = db.user(v.id).unwrap();
+        assert_eq!((again.expires_at, again.limit_gb, again.tier_raw.as_str()), (u.expires_at, u.limit_gb, "vip"));
+        // the next upgrade's base would be the VIP plan's list price, and VIP is not offered one
         assert!(!bot.acct_kb(&u, vec![]).to_string().contains("upg:"));
-        assert!(db.immediate(|c| crate::db::txn::upgrade_tier(c, u.id, crate::access::Tier::Vip, "")).is_err());
+        assert!(crate::upgrade::quotes(db, &u, now()).is_err());
+        assert!(db.immediate(|c| crate::upgrade::fulfil(c, u.id, crate::access::Tier::Vip, "", crate::upgrade::Fresh { days: 30, gb: 50.0, users: 1 }, now())).is_err());
     }
 
     /// 3.70: a free trial asked many times at once (the bot and the mini app) gives one account

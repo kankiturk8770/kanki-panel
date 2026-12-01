@@ -1,5 +1,22 @@
 # STATE
 
+## 3.78.0 — three nested tiers (BASIC / PRO / VIP), server tier tags, panel overhaul, trade-in upgrades (done; version bumped)
+- Tiers (`access::Tier` = basic < pro < vip; old names v2ray / gaming / game / combo still parse): basic = xray,hy2;
+  pro = + awg,wg; vip = + kmix,dns + Kanki app code. Migration (`db::migrate_tiers`, `migrate_phase3`): plans
+  v2ray→basic, game→pro, accounts = max(old tier, tier of their cores) (old gaming with KANKI MIX → vip), `nodes.allowed_tiers`
+  (default all). `User::on` = explicit node list, else accept_all && node tagged for the tier → every builder follows.
+  BASIC: no AmneziaVPN backup (`amnezia_configs` empty, sub.html `sections`), no WG files; app code / Kanki app VIP only.
+- Shop: 12 curated plans (`shop::CURATED`, flag `plans_curated_v3`); pricing keys basic/pro/vip (+ per-tier `mult`, old
+  keys read field by field); custom plans tier-aware; `/api/app/catalog` + app orders VIP only (`appapi::plan_for`).
+- Upgrade engine `src/bot/upgrade.rs`: credit = floor5000(base × min(time, data ratio) × `upgrade_credit_pct`%), 0 under 3
+  days / 10 %, cap floor5000(50 % target); hidden plan `upgrade:<uid>:<plan>`; `fulfil` resets expiry/quota/used in the
+  order's transaction. Bot `upg:` (menu) → `upq:<uid>:<plan>` (invoice) ; mini app `POST /tg/api/upgrade {uid,plan}`
+  (any price field → 400). Legacy `upgrade:<uid>` rows still deliver in place.
+- Panel: Users tabs 🟢/👥/🟠 one 3-col row, tier badges, compact Edit/New user (`ufForm`, `ufServices`), Plans page
+  (`#plans`, also `#trials` now routed), Settings › «Shop & upgrades», server tier chips (`POST /api/servers/:id/tiers`).
+- Audits: `node scripts/panel-audit.js` (360/430/1280: users, edit/new user, plans, sub.html by tier) and
+  `node scripts/miniapp-audit.js` (360–1280: tier tabs, upgrade view, prices = shop.rs).
+
 ## 3.77.7 — a Tonkeeper order shows the rates it was priced at (done; `main`; version bumped so servers update)
 - `POST /api/app/orders` also returns `amount_toman` (int), `usd_amount` (2 dp), `usd_toman_rate` (int toman / USD),
   `ton_usd_rate` (3 dp USD / TON), all from the same cached `pay::rates` used for `ton_nano` (no extra market call; a

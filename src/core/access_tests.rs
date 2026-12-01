@@ -139,7 +139,7 @@ async fn xray_and_dns_follow_the_role_of_their_machine() {
         ..Default::default()
     };
     app.db.set("xray_cfg", &serde_json::to_string(&xs).unwrap());
-    let u = app.db.user(user(&app, "xr", "xray,hy2", Tier::V2ray)).unwrap();
+    let u = app.db.user(user(&app, "xr", "xray,hy2", Tier::Basic)).unwrap();
     assert!(crate::xray::panel::cfg_for(&app, "local").is_some());
     assert_eq!(crate::xray::panel::user_links(&app, &u).len(), 1);
 
@@ -164,8 +164,8 @@ async fn xray_and_dns_follow_the_role_of_their_machine() {
 #[tokio::test]
 async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
     let app = crate::test_app();
-    let v2 = user(&app, "vtwo", "xray,hy2", Tier::V2ray);
-    let gm = user(&app, "gamer", "wg,awg", Tier::Gaming);
+    let v2 = user(&app, "vtwo", "xray,hy2", Tier::Basic);
+    let gm = user(&app, "gamer", "wg,awg", Tier::Pro);
     let co = user(&app, "combo", "hy2", Tier::Vip);
     let (st, _) = call(&app, Method::POST, "/api/protocols/wg/assign-all", None, None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
@@ -175,21 +175,21 @@ async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
     let admin = token(&app, "users:write");
     let has = |id: i64, p: &str| app.db.user(id).unwrap().has_proto(p);
 
+    // 3.78: KANKI MIX and Kanki DNS are VIP only; WireGuard is PRO and VIP; Xray every tier
     let (st, v) = call(&app, Method::POST, "/api/protocols/kmix/assign-all", Some(&admin), None).await;
-    assert_eq!((st, v["changed"].as_i64()), (StatusCode::OK, Some(2)));
-    assert!(!has(v2, "kmix") && has(gm, "kmix") && has(co, "kmix"));
+    assert_eq!((st, v["changed"].as_i64()), (StatusCode::OK, Some(1)));
+    assert!(!has(v2, "kmix") && !has(gm, "kmix") && has(co, "kmix"));
     call(&app, Method::POST, "/api/protocols/wg/assign-all", Some(&admin), None).await;
     assert!(!has(v2, "wg") && has(gm, "wg") && has(co, "wg"));
     call(&app, Method::POST, "/api/protocols/xray/assign-all", Some(&admin), None).await;
-    assert!(has(v2, "xray") && !has(gm, "xray") && has(co, "xray"));
+    assert!(has(v2, "xray") && has(gm, "xray") && has(co, "xray"));
     call(&app, Method::POST, "/api/protocols/dns/assign-all", Some(&admin), None).await;
-    // 3.70: DNS comes free with gaming
-    assert!(!has(v2, "dns") && has(gm, "dns") && has(co, "dns"));
+    assert!(!has(v2, "dns") && !has(gm, "dns") && has(co, "dns"));
 
     // 3.70: a core outside the tier cannot be ticked on one account by hand either; the tier stays
     let (st, v) = call(&app, Method::PUT, &format!("/api/users/{}", v2), Some(&admin), Some(json!({"protocols": "xray,hy2,wg"}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{}", v);
-    assert!(!has(v2, "wg") && app.db.user(v2).unwrap().tier() == Tier::V2ray);
+    assert!(!has(v2, "wg") && app.db.user(v2).unwrap().tier() == Tier::Basic);
     call(&app, Method::POST, "/api/protocols/awg/assign-all", Some(&admin), None).await;
     assert!(!has(v2, "awg"));
     // a bad tier is refused, a good one is kept
@@ -197,7 +197,7 @@ async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = call(&app, Method::PUT, &format!("/api/users/{}", gm), Some(&admin), Some(json!({"tier": ["combo"]}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(app.db.user(gm).unwrap().tier(), Tier::Gaming);
+    assert_eq!(app.db.user(gm).unwrap().tier(), Tier::Pro);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -206,8 +206,8 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
     let mut v2s = vec![];
     let mut gms = vec![];
     for i in 0..15 {
-        v2s.push(user(&app, &format!("v{}", i), "xray", Tier::V2ray));
-        gms.push(user(&app, &format!("g{}", i), "wg", Tier::Gaming));
+        v2s.push(user(&app, &format!("v{}", i), "xray", Tier::Basic));
+        gms.push(user(&app, &format!("g{}", i), "wg", Tier::Pro));
     }
     let admin = token(&app, "users:write");
     let mut tasks = vec![];
@@ -231,12 +231,13 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
     for id in &v2s {
         let u = app.db.user(*id).unwrap();
         assert!(["wg", "awg", "kmix", "dns"].iter().all(|p| !u.has_proto(p)), "{}: {}", u.username, u.protocols);
-        assert_eq!(u.tier(), Tier::V2ray);
+        assert_eq!(u.tier(), Tier::Basic);
     }
     for id in &gms {
         let u = app.db.user(*id).unwrap();
-        assert!(["xray", "hy2"].iter().all(|p| !u.has_proto(p)), "{}: {}", u.username, u.protocols);
-        assert!(u.has_proto("wg"));
+        assert!(["kmix", "dns"].iter().all(|p| !u.has_proto(p)), "{}: {}", u.username, u.protocols);
+        assert!(u.has_proto("wg") && u.has_proto("xray"));
+        assert_eq!(u.tier(), Tier::Pro);
     }
 }
 
@@ -244,24 +245,29 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
 async fn new_users_take_the_protocols_of_their_tier() {
     let app = crate::test_app();
     let admin = token(&app, "users:write");
+    // 3.78: the tiers by their names, and by the names before 3.78
     let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "vonly", "tier": "v2ray"}))).await;
     assert_eq!(st, StatusCode::OK, "{}", v);
-    assert_eq!((v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (Some("xray,hy2"), Some("v2ray")));
-    let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "gonly", "tier": "gaming"}))).await;
-    assert_eq!((st, v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (StatusCode::OK, Some("kmix,awg,wg,dns"), Some("gaming")));
+    assert_eq!((v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (Some("xray,hy2"), Some("basic")));
+    let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "gonly", "tier": "pro"}))).await;
+    assert_eq!((st, v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (StatusCode::OK, Some("xray,hy2,awg,wg"), Some("pro")));
+    // the form's Active / Disabled switch: made disabled
+    let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "waits", "tier": "basic", "enabled": false}))).await;
+    assert_eq!((st, v[0]["enabled"].as_bool()), (StatusCode::OK, Some(false)));
+    app.db.exec("DELETE FROM users WHERE username='waits'", &[]).unwrap();
     // no tier: the «New user» default tier with exactly its cores; the old default list never adds a core
     app.db.set("default_protocols", "wg,awg,hy2,kmix,xray,dns");
     let (_, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "plain"}))).await;
     assert_eq!((v[0]["tier"].as_str(), v[0]["protocols"].as_str()), (Some("vip"), Some("xray,hy2,kmix,awg,wg,dns")));
     app.db.set("default_tier", "v2ray");
     let (_, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "plain2"}))).await;
-    assert_eq!((v[0]["tier"].as_str(), v[0]["protocols"].as_str()), (Some("v2ray"), Some("xray,hy2")));
-    // a gaming account is never put on the Xray inbounds: the «Xray users» count stays the real one
+    assert_eq!((v[0]["tier"].as_str(), v[0]["protocols"].as_str()), (Some("basic"), Some("xray,hy2")));
+    // every tier has Xray (3.78): the «Xray users» count is every account
     let xray_users = app.db.users().iter().filter(|u| u.has_proto("xray")).count();
-    assert_eq!(xray_users, 3);
+    assert_eq!(xray_users, 4);
     // cores outside the tier are refused, nothing is made
     let before = app.db.users().len();
-    let (st, _) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "mixed2", "tier": "gaming", "protocols": ["wg", "xray"]}))).await;
+    let (st, _) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "mixed2", "tier": "pro", "protocols": ["wg", "kmix"]}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(app.db.users().len(), before);
     // the setting takes only a known tier
@@ -302,7 +308,8 @@ fn an_old_database_gets_roles_and_tiers_without_losing_a_service() {
     };
     let tiers = |db: &crate::db::Db| by_name(db).iter().map(|u| (u.username.clone(), u.tier_raw.clone())).collect::<Vec<_>>();
     let db = crate::db::Db::open(path.to_str().unwrap());
-    let want = vec![("a".to_string(), "v2ray".to_string()), ("b".into(), "gaming".into()), ("c".into(), "vip".into()), ("d".into(), "vip".into())];
+    // 3.78: xray / hy2 only = basic; KANKI MIX = vip (an old gaming account keeps its KANKI MIX); nothing = vip
+    let want = vec![("a".to_string(), "basic".to_string()), ("b".into(), "vip".into()), ("c".into(), "vip".into()), ("d".into(), "vip".into())];
     assert_eq!(tiers(&db), want);
     assert_eq!(db.node("n1").unwrap().role(), Role::Hybrid);
     // the emergency chat's secrets are gone (3.65); other settings stay
@@ -350,7 +357,7 @@ async fn the_sub_link_starts_with_the_live_status_and_keeps_the_app_headers() {
     let app = crate::test_app();
     with_xray(&app);
     app.db.set("panel_name", "Test Panel");
-    let id = user(&app, "nima", "xray,hy2", Tier::V2ray);
+    let id = user(&app, "nima", "xray,hy2", Tier::Basic);
     app.db.exec("UPDATE users SET used_bytes=?1 WHERE id=?2", &[&(4_831_838_208i64), &id]).unwrap(); // 4.5 GB
     let u = app.db.user(id).unwrap();
     let (st, h, body) = get_raw(&app, &format!("/sub/{}/v2", u.sub_code())).await;
@@ -381,12 +388,12 @@ async fn the_sub_link_shows_only_what_the_account_has() {
     let app = crate::test_app();
     with_xray(&app);
     // gaming only: no Xray, no Hysteria2, so no status entry and no line at all
-    let g = app.db.user(user(&app, "gamer", "wg,awg,kmix", Tier::Gaming)).unwrap();
+    let g = app.db.user(user(&app, "gamer", "wg,awg,kmix", Tier::Pro)).unwrap();
     let (st, _, body) = get_raw(&app, &format!("/sub/{}/v2", g.sub_code())).await;
     assert_eq!(st, StatusCode::OK);
     assert!(lines_of(&body).is_empty(), "{:?}", lines_of(&body));
     // a frozen account: only the status entry (it says why), no working config
-    let f = user(&app, "frozen", "xray", Tier::V2ray);
+    let f = user(&app, "frozen", "xray", Tier::Basic);
     app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&f]).unwrap();
     let f = app.db.user(f).unwrap();
     let (_, _, body) = get_raw(&app, &format!("/sub/{}/v2", f.sub_code())).await;
@@ -394,7 +401,7 @@ async fn the_sub_link_shows_only_what_the_account_has() {
     assert_eq!(l.len(), 1, "{:?}", l);
     assert!(crate::util::pct_decode(l[0].rsplit_once('#').unwrap().1).starts_with("⛔ Disabled"));
     // no limits: infinity, not zero
-    let free = user(&app, "free", "xray", Tier::V2ray);
+    let free = user(&app, "free", "xray", Tier::Basic);
     app.db.exec("UPDATE users SET limit_gb=0, expires_at=0 WHERE id=?1", &[&free]).unwrap();
     assert_eq!(crate::api::status_name(&app.db.user(free).unwrap(), crate::util::now()), "📊 ∞ left · ⏳ ∞ days");
     // a wrong code or another user's number with this code: nothing
@@ -531,8 +538,8 @@ async fn get_with(app: &Arc<App>, uri: &str, hs: &[(&str, &str)]) -> (StatusCode
 async fn the_subscription_works_without_its_code_in_the_url() {
     let app = crate::test_app();
     with_xray(&app);
-    let id = user(&app, "hashuser", "xray,hy2", Tier::V2ray);
-    let other = user(&app, "hashother", "xray,hy2", Tier::V2ray);
+    let id = user(&app, "hashuser", "xray,hy2", Tier::Basic);
+    let other = user(&app, "hashother", "xray,hy2", Tier::Basic);
     let u = app.db.user(id).unwrap();
     let (st, _, by_code) = get_raw(&app, &format!("/sub/{}/v2", u.sub_code())).await;
     assert_eq!(st, StatusCode::OK);
@@ -622,7 +629,7 @@ async fn the_four_xray_presets_save_and_the_fragment_reaches_the_clients() {
     let tp = by("trojan-pro");
     assert!(tp.fragment && tp.security == "tls");
     // the links and the client configs of a user
-    let id = user(&app, "presetuser", "xray", Tier::V2ray);
+    let id = user(&app, "presetuser", "xray", Tier::Basic);
     let u = app.db.user(id).unwrap();
     let links = crate::xray::panel::user_links(&app, &u);
     let tl = links.iter().find(|l| l.1.starts_with("trojan://")).map(|l| l.1.clone()).unwrap_or_else(|| panic!("{:?}", links));
@@ -771,7 +778,7 @@ async fn kmix_health_comes_with_the_sync_and_is_cleaned() {
 async fn the_bare_code_in_the_header_finds_its_account() {
     let app = crate::test_app();
     with_xray(&app);
-    let id = user(&app, "bareuser", "xray,hy2", Tier::V2ray);
+    let id = user(&app, "bareuser", "xray,hy2", Tier::Basic);
     let u = app.db.user(id).unwrap();
     let (st, _, page) = get_with(&app, "/sub/me", &[("x-kanki-sub", u.code.as_str())]).await;
     assert_eq!(st, StatusCode::OK);
@@ -780,7 +787,7 @@ async fn the_bare_code_in_the_header_finds_its_account() {
     assert_eq!(st, StatusCode::OK);
     assert!(!v2.is_empty());
     // two accounts with the same digits: neither is given
-    let twin = user(&app, "baretwin", "xray,hy2", Tier::V2ray);
+    let twin = user(&app, "baretwin", "xray,hy2", Tier::Basic);
     app.db.exec("UPDATE users SET code=?1 WHERE id=?2", &[&u.code, &twin]).unwrap();
     for bad in [u.code.as_str(), "0000000000000000000", "123", "12345678901234567890123456789012345"] {
         let (st, _, _) = get_with(&app, "/sub/me", &[("x-kanki-sub", bad)]).await;
@@ -880,9 +887,11 @@ fn a_369_database_keeps_every_user_and_payment() {
         assert_eq!((&u.code, &u.protocols), (code, protos), "{}", name);
         assert!(u.protocols.split(',').all(|p| u.tier().allows(p)), "{}: {} {}", name, u.tier_raw, u.protocols);
     }
+    // 3.78: the stored tier, renamed, never below the tier the protocols make: a v2ray account with WireGuard is pro,
+    // a gaming one with KANKI MIX is vip (nobody loses a core they have)
     assert_eq!(by("olda").tier_raw, "vip");
-    assert_eq!(by("oldb").tier_raw, "vip");
-    assert_eq!(by("oldc").tier_raw, "gaming");
+    assert_eq!(by("oldb").tier_raw, "pro");
+    assert_eq!(by("oldc").tier_raw, "vip");
     let keep: Vec<String> = serde_json::from_str(&db.get("antifilter_awg_keep")).unwrap();
     assert_eq!(keep, vec!["af1".to_string()]);
     let used: Vec<String> = db.with(|c| {
@@ -938,7 +947,7 @@ async fn panel_and_iran_servers_carry_no_vpn_user() {
 #[tokio::test]
 async fn the_panel_upgrades_an_account_in_place() {
     let app = crate::test_app();
-    let g = user(&app, "gup", "kmix,awg,wg,dns", Tier::Gaming);
+    let g = user(&app, "gup", "kmix,awg,wg,dns", Tier::Pro);
     app.db.exec("UPDATE users SET used_bytes=12345 WHERE id=?1", &[&g]).unwrap();
     let before = app.db.user(g).unwrap();
     assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", g), None, None).await.0, StatusCode::UNAUTHORIZED);
@@ -949,13 +958,18 @@ async fn the_panel_upgrades_an_account_in_place() {
     let u = app.db.user(g).unwrap();
     assert_eq!((u.id, &u.code, u.limit_gb, u.used_bytes, u.expires_at, u.cred), (before.id, &before.code, before.limit_gb, before.used_bytes, before.expires_at, before.cred));
     assert_eq!((u.tier(), u.protocols.as_str()), (Tier::Vip, "kmix,awg,wg,dns,xray,hy2"));
-    // again, or to another tier: refused, nothing changes
+    // again, the same tier or a lower one: refused, nothing changes
     assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", g), Some(&admin), None).await.0, StatusCode::BAD_REQUEST);
-    let v2 = user(&app, "vup", "xray,hy2", Tier::V2ray);
-    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "gaming"}))).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(app.db.user(v2).unwrap().tier(), Tier::V2ray);
+    let v2 = user(&app, "vup", "xray,hy2", Tier::Basic);
+    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "basic"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(app.db.user(v2).unwrap().tier(), Tier::Basic);
+    // 3.78: basic → pro in place adds WireGuard / AmneziaWG; pro → basic is refused
+    let (st, _) = call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "pro"}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!((app.db.user(v2).unwrap().tier(), app.db.user(v2).unwrap().protocols), (Tier::Pro, "xray,hy2,awg,wg".to_string()));
+    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "basic"}))).await.0, StatusCode::BAD_REQUEST);
     // two upgrades at once: one changes it
-    let v3 = user(&app, "vup3", "xray", Tier::V2ray);
+    let v3 = user(&app, "vup3", "xray", Tier::Basic);
     let mut tasks = vec![];
     for _ in 0..6 {
         let (app, admin) = (app.clone(), admin.clone());
@@ -1046,7 +1060,7 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
 
     // Kanki DNS: one server, one user with DNS; plain HTTP open by default, then closed by the admin
     app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
-    let u = app.db.user(user(&app, "dnsuser", "kmix,awg,wg,dns", Tier::Gaming)).unwrap();
+    let u = app.db.user(user(&app, "dnsuser", "kmix,awg,wg,dns", Tier::Pro)).unwrap();
     let reg = |app: &Arc<App>| crate::dns::panel::sub_info(app, &app.db.user(u.id).unwrap())["servers"][0]["register_http"].as_str().unwrap_or("").to_string();
     assert!(reg(&app).starts_with("http://198.51.100.9/kdns/r/"));
     assert_eq!(crate::dns::panel::cfg_for(&app, "local").unwrap().0.plain_register, Some(true));
@@ -1063,7 +1077,7 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
 fn a_plan_with_dns_says_when_the_panel_has_no_dns_server_to_give() {
     let app = crate::test_app();
     let vip = app.db.user(user(&app, "vipdns", "xray,hy2,kmix,awg,wg,dns", Tier::Vip)).unwrap();
-    let plain = app.db.user(user(&app, "nodns", "xray", Tier::V2ray)).unwrap();
+    let plain = app.db.user(user(&app, "nodns", "xray", Tier::Basic)).unwrap();
     // the DNS core off: the VIP plan is told DNS is unavailable (not «no DNS in your plan»)
     app.db.set("dns_cfg", &json!({"on": false, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
     assert_eq!(crate::dns::panel::sub_info(&app, &vip), json!({"unavailable": true, "servers": []}));
@@ -1091,4 +1105,67 @@ fn a_plan_with_dns_says_when_the_panel_has_no_dns_server_to_give() {
     // a disabled account never gets DNS addresses, even while they exist
     app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&vip.id]).unwrap();
     assert_eq!(crate::dns::panel::sub_info(&app, &app.db.user(vip.id).unwrap()), Value::Null);
+}
+
+/// 3.78: what each tier is delivered, and which servers it lands on. BASIC: the V2Ray link only (no AmneziaVPN
+/// backup, no WireGuard / AmneziaWG file, no KANKI MIX); PRO: + AmneziaVPN and the WireGuard / AmneziaWG files;
+/// VIP: + KANKI MIX (the Kanki app). A server tagged VIP-only takes only VIP accounts, unless the admin put an
+/// account on it by hand.
+#[tokio::test]
+async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
+    let app = crate::test_app();
+    let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443","kmix_port":4000}"#;
+    app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('de','DE','https://x','198.51.100.8','t','custom',?1,1),('vp','VIP-DE','https://y','198.51.100.9','t','custom',?1,1)", &[&info]).unwrap();
+    app.db.exec("UPDATE nodes SET allowed_tiers='vip' WHERE id='vp'", &[]).unwrap();
+    let mk = |name: &str, t: Tier| { let id = user(&app, name, &app.db.service_protocols(t.as_str()), t); app.db.user(id).unwrap() };
+    let (b, p, v) = (mk("basicu", Tier::Basic), mk("prou", Tier::Pro), mk("vipu", Tier::Vip));
+    let ids = |u: &crate::db::User| crate::api::user_nodes(&app, u).into_iter().map(|n| n.id).collect::<Vec<_>>();
+    // the VIP-only server takes only VIP; an explicit list (the admin's own choice) wins over the tags
+    assert_eq!((ids(&b), ids(&p), ids(&v)), (vec!["de".to_string()], vec!["de".to_string()], vec!["de".to_string(), "vp".to_string()]));
+    app.db.exec("UPDATE users SET nodes='vp' WHERE id=?1", &[&b.id]).unwrap();
+    assert_eq!(ids(&app.db.user(b.id).unwrap()), vec!["vp".to_string()]);
+    app.db.exec("UPDATE users SET nodes='' WHERE id=?1", &[&b.id]).unwrap();
+    // protocols per server: BASIC Hysteria2 only, PRO + AmneziaWG, VIP + KANKI MIX
+    let de = app.db.node("de").unwrap();
+    assert_eq!(crate::api::node_protos(&app, &b, &de), vec!["hysteria2"]);
+    assert_eq!(crate::api::node_protos(&app, &p, &de), vec!["amneziawg", "hysteria2"]);
+    assert_eq!(crate::api::node_protos(&app, &v, &de), vec!["amneziawg", "hysteria2", "kankimix"]);
+    // the browser page: BASIC only the V2Ray fold; PRO and VIP the AmneziaVPN backup and the files too
+    let sec = |u: &crate::db::User| { let d = crate::api::web_data(&app, u); (d["sections"]["v2ray"].as_bool(), d["sections"]["amnezia"].as_bool(), d["sections"]["wg"].as_bool(), d["wg"].as_array().map(|a| a.len()).unwrap_or(0)) };
+    assert_eq!(sec(&b), (Some(true), Some(false), Some(false), 0));
+    assert_eq!(sec(&p), (Some(true), Some(true), Some(true), 1));
+    assert_eq!(sec(&v), (Some(true), Some(true), Some(true), 2));
+    // the AmneziaVPN backup: nothing for BASIC (its download answers 404); PRO and VIP have it (the sections above)
+    assert!(crate::api::amnezia_configs(&app, &b).await.is_empty());
+    let (st, _) = call(&app, Method::GET, &format!("/sub/{}/amnezia/a", b.sub_code()), None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // a BASIC account can never be given a core of a higher tier, by hand or by «give everyone»
+    let admin = token(&app, "users:write");
+    let (st, _) = call(&app, Method::PUT, &format!("/api/users/{}", b.id), Some(&admin), Some(json!({"protocols": ["xray", "hy2", "awg"]}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    call(&app, Method::POST, "/api/protocols/kmix/assign-all", Some(&admin), None).await;
+    assert!(!app.db.user(p.id).unwrap().has_proto("kmix") && !app.db.user(b.id).unwrap().has_proto("kmix"));
+}
+
+/// 3.78: a server's tier tags from the panel: only an admin with the servers scope, one tier at least, only known
+/// tiers; the list is shown with the server
+#[tokio::test]
+async fn a_servers_tier_tags_are_checked_and_saved() {
+    let app = crate::test_app();
+    app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token) VALUES('n1','DE','https://x','','t')", &[]).unwrap();
+    assert_eq!(app.db.node("n1").unwrap().allowed_tiers, "basic,pro,vip", "every tier by default");
+    let url = "/api/servers/node:n1/tiers";
+    assert_eq!(call(&app, Method::POST, url, None, Some(json!({"tiers": ["vip"]}))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, Method::POST, url, Some(&token(&app, "users:write")), Some(json!({"tiers": ["vip"]}))).await.0, StatusCode::FORBIDDEN);
+    let admin = token(&app, "nodes");
+    for bad in [json!({"tiers": []}), json!({"tiers": ["gold"]}), json!({"tiers": "vip"}), json!({"tiers": [1]}), json!({"tiers": ["vip", "pro", "basic", "vip"]}), json!({})] {
+        assert_eq!(call(&app, Method::POST, url, Some(&admin), Some(bad.clone())).await.0, StatusCode::BAD_REQUEST, "{}", bad);
+    }
+    assert_eq!(app.db.node("n1").unwrap().allowed_tiers, "basic,pro,vip", "a refused change changes nothing");
+    let (st, v) = call(&app, Method::POST, url, Some(&admin), Some(json!({"tiers": ["vip", "PRO", "vip"]}))).await;
+    assert_eq!((st, v["allowed_tiers"].clone()), (StatusCode::OK, json!(["pro", "vip"])));
+    assert_eq!(app.db.node("n1").unwrap().tiers(), vec![Tier::Pro, Tier::Vip]);
+    let (_, l) = call(&app, Method::GET, "/api/nodes", Some(&admin), None).await;
+    assert_eq!(l.as_array().unwrap().iter().find(|n| n["id"] == "n1").unwrap()["allowed_tiers"], json!(["pro", "vip"]));
+    assert_eq!(call(&app, Method::POST, "/api/servers/node:nope/tiers", Some(&admin), Some(json!({"tiers": ["vip"]}))).await.0, StatusCode::NOT_FOUND);
 }

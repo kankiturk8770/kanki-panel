@@ -423,7 +423,7 @@ new MutationObserver(function(){if($('#kpis'))V.kpiIcons();if($('#sectabs'))V.ma
    seen=u.last_seen_ts||u.last_seen||0,
    btn=function(q,icon,label){return '<button type="button" class="uc-b" data-q="'+q+'" title="'+esc(label)+'" aria-label="'+esc(label)+' · '+esc(u.username)+'">'+ic(icon,16)+'</button>'};
   return '<div class="uchip uc st-'+st+(on?' on':'')+(S.sel[u.id]?' sel':'')+'" role="button" tabindex="0" data-id="'+u.id+'" aria-label="'+esc(u.username)+'">'+
-   '<div class="uc-h"><span class="tick">'+ic('check',13)+'</span><span class="dot '+dot+'"></span><b class="nm ltr" title="'+esc(u.username)+'">'+esc(u.username)+'</b>'+
+   '<div class="uc-h"><span class="tick">'+ic('check',13)+'</span><span class="dot '+dot+'"></span><b class="nm ltr" title="'+esc(u.username)+'">'+esc(u.username)+'</b>'+tierBadge(u.tier)+
     '<span class="u-st '+badge[0]+'">'+badge[1]+'</span></div>'+
    '<div class="uc-v ltr" title="'+esc(exactB(u.used_bytes))+'"><b>'+gbs(u.traffic_used_gb)+'</b><span>/ '+(raw<0?'∞':gbs(u.traffic_limit_gb))+' GB</span>'+
     (raw<0?'':'<em>'+N(Math.min(999,Math.round(raw*100)))+'%</em>')+'</div>'+

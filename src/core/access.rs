@@ -8,31 +8,35 @@
 //! restores what the admin had chosen. An antifilter server that ran AmneziaWG before 3.70 keeps it
 //! (`antifilter_awg_keep`, set once by the migration) so nobody on it is cut off.
 //!
-//! A user has one of three tiers, one account and one subscription code whatever the tier:
-//! `v2ray` «ضد فیلتر V2Ray» (Xray + Hysteria2), `gaming` «گیمینگ WireGuard» (KANKI MIX + AmneziaWG + WireGuard + DNS),
-//! `vip` «ترکیبی VIP» (every core). An account only ever has the protocols of its tier (`Tier::clamp`); an upgrade
-//! to `vip` adds the rest on the same account.
+//! A user has one of three nested tiers (3.78), one account and one subscription code whatever the tier:
+//! `basic` «🛡️ BASIC» (Xray + Hysteria2: the V2Ray link only), `pro` «⚡ PRO» (BASIC + AmneziaWG + WireGuard: the
+//! AmneziaVPN backup, the WireGuard files and the V2Ray link), `vip` «👑 VIP» (every core: PRO + KANKI MIX + Kanki DNS
+//! and the Kanki app). An account only ever has the protocols of its tier (`Tier::clamp`); an upgrade goes strictly up
+//! (basic → pro / vip, pro → vip) on the same account. The names before 3.78 still read: `v2ray` is basic,
+//! `gaming` / `game` is pro, `combo` is vip.
 use crate::App;
 
 /// The cores a user of each tier gets
-pub const V2RAY_PROTOS: &[&str] = &["xray", "hy2"];
-pub const GAMING_PROTOS: &[&str] = crate::db::GAME_PROTOS;
+pub const BASIC_PROTOS: &[&str] = &["xray", "hy2"];
+pub const PRO_PROTOS: &[&str] = &["xray", "hy2", "awg", "wg"];
 /// Every user protocol, in the order a full (vip) account lists them
 pub const VIP_PROTOS: &[&str] = &["xray", "hy2", "kmix", "awg", "wg", "dns"];
+/// Every tier, lowest first (the order of `Tier::rank`)
+pub const TIERS: &[Tier] = &[Tier::Basic, Tier::Pro, Tier::Vip];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tier {
-    V2ray,
-    Gaming,
+    Basic,
+    Pro,
     Vip,
 }
 
 impl Tier {
-    /// The stored name ("game" is the plans' name of gaming; "combo" the name of vip before 3.70)
+    /// The stored name; the names before 3.78 still read ("v2ray" = basic, "gaming" / "game" = pro, "combo" = vip)
     pub fn parse(s: &str) -> Option<Tier> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "v2ray" => Some(Tier::V2ray),
-            "gaming" | "game" => Some(Tier::Gaming),
+            "basic" | "v2ray" => Some(Tier::Basic),
+            "pro" | "gaming" | "game" => Some(Tier::Pro),
             "vip" | "combo" => Some(Tier::Vip),
             _ => None,
         }
@@ -40,8 +44,8 @@ impl Tier {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Tier::V2ray => "v2ray",
-            Tier::Gaming => "gaming",
+            Tier::Basic => "basic",
+            Tier::Pro => "pro",
             Tier::Vip => "vip",
         }
     }
@@ -49,31 +53,45 @@ impl Tier {
     /// The name customers see
     pub fn label(self) -> &'static str {
         match self {
-            Tier::V2ray => "V2Ray",
-            Tier::Gaming => "WireGuard / Amnezia",
+            Tier::Basic => "BASIC",
+            Tier::Pro => "PRO",
             Tier::Vip => "VIP",
         }
     }
 
-    /// The tier a plan of `service` sells ('v2ray', 'game' or 'vip'; anything else is 'vip')
+    /// The name with its icon («🛡️ BASIC», «⚡ PRO», «👑 VIP»)
+    pub fn badge(self) -> &'static str {
+        match self {
+            Tier::Basic => "🛡️ BASIC",
+            Tier::Pro => "⚡ PRO",
+            Tier::Vip => "👑 VIP",
+        }
+    }
+
+    /// 0 basic, 1 pro, 2 vip
+    pub fn rank(self) -> u8 {
+        match self {
+            Tier::Basic => 0,
+            Tier::Pro => 1,
+            Tier::Vip => 2,
+        }
+    }
+
+    /// The tier a plan of `service` sells (anything unknown is 'vip', as before 3.78)
     pub fn of_service(service: &str) -> Tier {
         Tier::parse(service).unwrap_or(Tier::Vip)
     }
 
-    /// The plans' name of the service (what `Db::service_protocols` takes)
+    /// The plans' name of the tier (what `Db::service_protocols` takes); the same as the stored name since 3.78
     pub fn service(self) -> &'static str {
-        match self {
-            Tier::V2ray => "v2ray",
-            Tier::Gaming => "game",
-            Tier::Vip => "vip",
-        }
+        self.as_str()
     }
 
     /// Every protocol this tier is entitled to
     pub fn protocols(self) -> &'static [&'static str] {
         match self {
-            Tier::V2ray => V2RAY_PROTOS,
-            Tier::Gaming => GAMING_PROTOS,
+            Tier::Basic => BASIC_PROTOS,
+            Tier::Pro => PRO_PROTOS,
             Tier::Vip => VIP_PROTOS,
         }
     }
@@ -98,15 +116,43 @@ impl Tier {
         list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && !self.allows(x)).map(|x| x.to_string()).collect()
     }
 
-    /// The tier after buying `other` on top of this one: two different tiers make `vip`
+    /// The tier after buying `other` on top of this one: the higher of the two (the tiers are nested)
     pub fn with(self, other: Tier) -> Tier {
-        if self == other { self } else { Tier::Vip }
+        self.max(other)
     }
 
-    /// Can an account of this tier be upgraded in place to `to`? (only to vip, from the other two)
+    /// Can an account of this tier be upgraded in place to `to`? Only strictly up.
     pub fn upgrades_to(self, to: Tier) -> bool {
-        to == Tier::Vip && self != Tier::Vip
+        to.rank() > self.rank()
     }
+
+    /// The tiers above this one (what an upgrade may reach)
+    pub fn above(self) -> Vec<Tier> {
+        TIERS.iter().copied().filter(|t| self.upgrades_to(*t)).collect()
+    }
+}
+
+/// A server's tier tags (`nodes.allowed_tiers`, a comma list of `basic` / `pro` / `vip`): which tiers' accounts it
+/// takes. Empty or nothing known = every tier (a row from before 3.78 keeps everyone).
+pub fn parse_tiers(s: &str) -> Vec<Tier> {
+    let mut v: Vec<Tier> = s.split(',').filter_map(Tier::parse).collect();
+    v.sort();
+    v.dedup();
+    if v.is_empty() { TIERS.to_vec() } else { v }
+}
+
+/// The stored form of a tier list (sorted, no duplicates); Err for an empty list or an unknown name
+pub fn tiers_str(list: &[String]) -> Result<String, String> {
+    let mut v = vec![];
+    for x in list {
+        v.push(Tier::parse(x).ok_or_else(|| format!("allowed_tiers: unknown tier {:?} (basic, pro or vip)", x.chars().take(16).collect::<String>()))?);
+    }
+    v.sort();
+    v.dedup();
+    if v.is_empty() {
+        return Err("allowed_tiers: at least one tier".into());
+    }
+    Ok(v.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(","))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,33 +357,41 @@ mod tests {
     }
 
     #[test]
-    fn three_tiers_have_exactly_their_cores() {
-        assert_eq!(Tier::V2ray.protocols(), &["xray", "hy2"]);
-        for p in ["wg", "awg", "kmix", "dns"] {
-            assert!(!Tier::V2ray.allows(p) && Tier::Gaming.allows(p), "{}", p);
+    fn three_tiers_are_nested_and_go_only_up() {
+        assert_eq!(Tier::Basic.protocols(), &["xray", "hy2"]);
+        for p in ["wg", "awg"] {
+            assert!(!Tier::Basic.allows(p) && Tier::Pro.allows(p) && Tier::Vip.allows(p), "{}", p);
+        }
+        for p in ["kmix", "dns"] {
+            assert!(!Tier::Basic.allows(p) && !Tier::Pro.allows(p) && Tier::Vip.allows(p), "{}", p);
         }
         for p in ["xray", "hy2"] {
-            assert!(!Tier::Gaming.allows(p), "{}", p);
+            assert!(TIERS.iter().all(|t| t.allows(p)), "{}", p);
         }
-        assert!(VIP_PROTOS.iter().all(|p| Tier::Vip.allows(p)));
-        // nothing outside the six cores, whatever the tier
         assert!(!Tier::Vip.allows("ovpn") && !Tier::Vip.allows(""));
-        assert_eq!(Tier::V2ray.clamp("wg,xray,awg,hy2,xray"), "xray,hy2");
-        assert_eq!(Tier::Gaming.clamp("xray,kmix,wg,dns,hy2"), "kmix,wg,dns");
-        assert_eq!(Tier::Gaming.outside("xray,kmix"), vec!["xray".to_string()]);
-        assert_eq!(Tier::V2ray.with(Tier::Gaming), Tier::Vip);
-        assert_eq!(Tier::Gaming.with(Tier::V2ray), Tier::Vip);
-        assert_eq!(Tier::V2ray.with(Tier::V2ray), Tier::V2ray);
-        assert_eq!(Tier::Vip.with(Tier::Gaming), Tier::Vip);
-        assert_eq!(Tier::of_service("game"), Tier::Gaming);
-        assert_eq!(Tier::of_service("vip"), Tier::Vip);
-        assert_eq!(Tier::of_service(""), Tier::Vip);
-        // the name before 3.70 still reads
+        assert_eq!(Tier::Basic.clamp("wg,xray,awg,hy2,xray"), "xray,hy2");
+        assert_eq!(Tier::Pro.clamp("xray,kmix,wg,dns,hy2,awg"), "xray,wg,hy2,awg");
+        assert_eq!(Tier::Pro.outside("xray,kmix,dns"), vec!["kmix".to_string(), "dns".to_string()]);
+        assert_eq!(Tier::Basic.with(Tier::Pro), Tier::Pro);
+        assert_eq!(Tier::Vip.with(Tier::Basic), Tier::Vip);
+        // the names before 3.78 still read
+        assert_eq!(Tier::parse("v2ray"), Some(Tier::Basic));
+        assert_eq!(Tier::parse("gaming"), Some(Tier::Pro));
+        assert_eq!(Tier::parse("game"), Some(Tier::Pro));
         assert_eq!(Tier::parse("combo"), Some(Tier::Vip));
-        assert_eq!(Tier::Vip.as_str(), "vip");
-        assert_eq!(Tier::parse("v2ray").map(|t| t.service()), Some("v2ray"));
-        // only v2ray / gaming go up, and only to vip
-        assert!(Tier::V2ray.upgrades_to(Tier::Vip) && Tier::Gaming.upgrades_to(Tier::Vip));
-        assert!(!Tier::Vip.upgrades_to(Tier::Vip) && !Tier::V2ray.upgrades_to(Tier::Gaming));
+        assert_eq!(Tier::parse(" PRO "), Some(Tier::Pro));
+        assert_eq!(Tier::parse("pro;drop"), None);
+        assert_eq!(Tier::of_service(""), Tier::Vip);
+        // strictly up only
+        assert!(Tier::Basic.upgrades_to(Tier::Pro) && Tier::Basic.upgrades_to(Tier::Vip) && Tier::Pro.upgrades_to(Tier::Vip));
+        assert!(!Tier::Vip.upgrades_to(Tier::Vip) && !Tier::Pro.upgrades_to(Tier::Basic) && !Tier::Pro.upgrades_to(Tier::Pro));
+        assert_eq!(Tier::Basic.above(), vec![Tier::Pro, Tier::Vip]);
+        assert!(Tier::Vip.above().is_empty());
+        // server tags
+        assert_eq!(parse_tiers(""), TIERS.to_vec());
+        assert_eq!(parse_tiers("vip"), vec![Tier::Vip]);
+        assert_eq!(parse_tiers("vip,basic,vip"), vec![Tier::Basic, Tier::Vip]);
+        assert_eq!(tiers_str(&["vip".into(), "pro".into()]).as_deref(), Ok("pro,vip"));
+        assert!(tiers_str(&[]).is_err() && tiers_str(&["gold".into()]).is_err());
     }
 }

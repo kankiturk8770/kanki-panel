@@ -83,8 +83,11 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
    if(u.tg_id)rows.push('<div><small>'+t('Telegram ID')+'</small><span class="ltr">'+esc(String(u.tg_id))+'</span></div>');
    if(dv.length)rows.push('<div class="wide"><small>'+t('Devices')+' ('+N(dv.length)+')</small>'+dv.map(function(x){return '<span class="us-dev">'+esc(x.app||x.kind||'—')+(x.kanki?' · Kanki':'')+'<small class="ltr">'+esc(x.ip||'')+(x.last?' · '+ago(x.last):'')+'</small></span>'}).join('')+'</div>');
    return rows.length?'<div class="us-info">'+rows.join('')+'</div>':''})()+
-  // (3.71) a v2ray or gaming account becomes VIP in place: same account, code, volume and end date
-  (tierKey(u.tier)&&tierKey(u.tier)!='vip'?'<div class="us-upg"><span><b>'+esc(t(TIER_NAMES[tierKey(u.tier)]))+'</b><small>'+t('Same account, code, volume and end date; the other cores are added.')+'</small></span><button type="button" class="btn sm" id="us_upg">⬆️ '+t('Upgrade to VIP')+'</button></div>':'')+
+  // (3.78) the admin raises a BASIC / PRO account in place: same account, code, volume and end date (a customer's
+  // paid upgrade from the bot starts a fresh period instead)
+  (function(){var k=tierKey(u.tier)||'vip',up=TIER_KEYS.slice(TIER_KEYS.indexOf(k)+1);
+   return '<div class="us-upg"><span>'+tierBadge(k)+'<small>'+t(up.length?'Same account, code, volume and end date; the other cores are added.':'The highest tier')+'</small></span>'+
+    up.map(function(x){return '<button type="button" class="btn sm" data-upg="'+x+'">⬆️ <bdi dir="ltr">'+TIER_NAMES[x]+'</bdi></button>'}).join('')+'</div>'})()+
   '<div class="qb5 us-q" id="us_q"><button data-t="edit">'+ic('edit',18)+'<span>'+t('Edit')+'</span></button><button data-t="link">'+ic('link',18)+'<span>'+t('Link')+'</span></button><button data-t="qr">'+ic('qr',18)+'<span>QR</span></button>'+
   '<button data-t="reset">'+ic('reset',18)+'<span>'+t('Reset')+'</span></button><button data-t="del" class="x">'+ic('trash',18)+'<span>'+t('Delete')+'</span></button></div>'+
   '<div id="us_p"></div>','usheet');
@@ -100,7 +103,7 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
    $$('[data-amz]',el).forEach(function(b){b.onclick=function(){var me=this;me.disabled=true;
     api('GET','/api/users/'+u.id+'/amnezia/'+me.dataset.amz,undefined,{blob:1}).then(function(r){dl(r);me.disabled=false}).catch(function(e){me.disabled=false;fail(e)})}});return}
   if(k=='qr')qrInto(el,u.link)}
- var ug=$('#us_upg');if(ug)ug.onclick=function(){confirmDo(function(){ug.disabled=true;api('POST','/api/users/'+u.id+'/upgrade',{tier:'vip'}).then(function(){toast(t('Done'));closeModal();loadUsers()}).catch(function(e){ug.disabled=false;fail(e)})})};
+ $$('[data-upg]').forEach(function(ug){ug.onclick=function(){confirmDo(function(){ug.disabled=true;api('POST','/api/users/'+u.id+'/upgrade',{tier:ug.dataset.upg}).then(function(){toast(t('Done'));closeModal();loadUsers()}).catch(function(e){ug.disabled=false;fail(e)})})}});
  $('#us_q').onclick=function(e){var b=e.target.closest('[data-t]');if(!b)return;var k=b.dataset.t;
   if(k=='reset')return resetU(u.id);if(k=='del')return delU(u.id);show(cur==k?'':k)};
  $('#e_sw').onchange=function(){var cb=this;cb.disabled=true;api('POST','/api/users/'+u.id+'/toggle').then(function(r){cb.disabled=false;u.enabled=r.enabled;u.status=r.status;var s2=ustate(u),b=$('#e_badge');
@@ -109,8 +112,8 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
 
 // (3.64) the edit form of one user: a window of its own in the middle of the screen, never a form further down
 function userEditModal(id){var u=findU(id);if(!u)return;
- modal(mhead(t('Edit user'),u.username)+ufForm(u)+'<button class="btn" style="width:100%;margin-top:12px" id="f_save">'+t('Save changes')+'</button>'+
-  '<button class="lnk" id="s_rg">'+ic('refresh',14)+' '+t('New link (the old one stops working)')+'</button>','wide uedit');wireForm(u);
+ modal(mhead(t('Edit user'),u.username)+ufForm(u)+'<button class="lnk" id="s_rg">'+ic('refresh',14)+' '+t('New link (the old one stops working)')+'</button>'+
+  '<div class="uf-save"><button class="btn" id="f_save">'+t('Save changes')+'</button></div>','wide uedit');wireForm(u);
  $('#f_save').onclick=function(){var b=formBody();if(!b)return;var nm=$('#f_name').value.trim();if(nm&&nm!=u.username){if(!nameOk(nm))return toast(t(NAME_ERR),1);b.username=nm}var me=this;me.disabled=true;
   api('PUT','/api/users/'+u.id,b).then(function(){toast(t('Saved'));closeModal();loadUsers()}).catch(function(e){me.disabled=false;fail(e)})};
  $('#s_rg').onclick=function(){confirmDo(function(){api('POST','/api/users/'+u.id+'/regen').then(function(){toast(t('Done'));return loadUsers()}).then(function(){editUser(id,'link')}).catch(fail)})};

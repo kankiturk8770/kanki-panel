@@ -722,6 +722,11 @@ async fn users_create(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
                         return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("user {} was made, its tier was not saved", u.username));
                     }
                 }
+                // 3.78: the form's Active / Disabled switch (made disabled = it waits for the admin)
+                if b["enabled"].as_bool() == Some(false) && app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&u.id]).is_err() {
+                    spawn_sync(&app);
+                    return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("user {} was made, it was not disabled", u.username));
+                }
                 out.push(user_json(&app, &app.db.user(u.id).unwrap_or(u)))
             }
             Err(e) => {
@@ -742,8 +747,8 @@ fn tier_field(b: &Value) -> Result<Option<crate::access::Tier>, Response> {
     match &b["tier"] {
         Value::Null => Ok(None),
         Value::String(s) if s.trim().is_empty() => Ok(None),
-        Value::String(s) => crate::access::Tier::parse(s).map(Some).ok_or_else(|| err(StatusCode::BAD_REQUEST, "tier: v2ray, gaming or vip")),
-        _ => Err(err(StatusCode::BAD_REQUEST, "tier: v2ray, gaming or vip")),
+        Value::String(s) => crate::access::Tier::parse(s).map(Some).ok_or_else(|| err(StatusCode::BAD_REQUEST, "tier: basic, pro or vip")),
+        _ => Err(err(StatusCode::BAD_REQUEST, "tier: basic, pro or vip")),
     }
 }
 
@@ -888,6 +893,7 @@ pub(crate) fn node_json(app: &App, n: &Node, users: &[User]) -> Value {
         "effective_endpoint": endpoint(app, n), "enabled": n.enabled, "online": n.online, "last_sync": n.last_sync,
         "note": n.note, "insecure": n.insecure, "drain": n.drain, "maint": n.maint, "accept_all": n.accept_all,
         "sync_state": n.sync_state, "users": assigned, "users_by": by, "info": info_pub, "role": n.role().as_str(),
+        "allowed_tiers": n.tiers().iter().map(|t| t.as_str()).collect::<Vec<_>>(),
         "plain_http": n.id != "local" && n.address.starts_with("http://"),
         // the country of the server's IP (its flag in the panel); empty while unknown
         "cc": crate::exitgeo::cc(app, &n.id),
@@ -1559,7 +1565,7 @@ pub fn mask_secret(v: &str) -> String {
 }
 
 pub const SETTING_KEYS: &[&str] = &[
-    "dns", "mtu", "default_protocols", "default_tier", "allow_plain_http_kdns", "sales_on", "trial_on", "card_on", "card_number", "card_holder",
+    "dns", "mtu", "default_protocols", "default_tier", "upgrade_credit_pct", "allow_plain_http_kdns", "sales_on", "trial_on", "card_on", "card_number", "card_holder",
     "wallet_on", "wallet_text", "ton_address", "usdt_address", "usd_rate", "np_on", "np_key", "np_coins", "zp_on", "zp_merchant", "zp_callback", "support", "app_link",
     "welcome", "ref_gb", "ref_days", "ref_pct", "ref_new_pct", "trial_offer_pct", "warn_on", "backup_on", "channel",
     "panel_name", "lang", "theme", "color", "refresh", "endpoint", "sub_base", "awg_compat", "conn_limit_on", "tg_alerts", "logo", "price_rules",
@@ -1723,7 +1729,12 @@ async fn settings_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
                     "wg_tunnel_on" => if s.trim() == "0" { "0".into() } else { "1".into() },
                     "default_tier" => match crate::access::Tier::parse(&s) {
                         Some(t) => t.as_str().to_string(),
-                        None => return err(StatusCode::BAD_REQUEST, "default_tier: v2ray, gaming or vip"),
+                        None => return err(StatusCode::BAD_REQUEST, "default_tier: basic, pro or vip"),
+                    },
+                    // 3.78: the trade-in credit of a mid-cycle upgrade, a whole percent 0–100
+                    "upgrade_credit_pct" => match s.trim().parse::<f64>().ok().filter(|x| x.is_finite() && (0.0..=100.0).contains(x)) {
+                        Some(x) => (x.round() as i64).to_string(),
+                        None => return err(StatusCode::BAD_REQUEST, "upgrade_credit_pct: 0 to 100"),
                     },
                     _ => s,
                 };
@@ -1848,10 +1859,10 @@ fn insert_plan(app: &App, b: &Value) -> Result<usize, String> {
     )
 }
 
-/// What a plan sells: 'v2ray' (only the v2ray subscription), 'game' (WireGuard and AmneziaWG) or 'vip'
-/// (everything, the default)
+/// The tier a plan sells (3.78): 'basic' (the V2Ray link), 'pro' (+ AmneziaVPN / WireGuard) or 'vip' (everything, the
+/// default); the names before 3.78 ('v2ray', 'game') read as their tier
 pub fn plan_service(s: &str) -> String {
-    match s.trim() { "v2ray" => "v2ray".into(), "game" => "game".into(), _ => "vip".into() }
+    crate::access::Tier::of_service(s).as_str().to_string()
 }
 
 async fn plans_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
@@ -1887,47 +1898,66 @@ async fn plans_bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     Json(json!({ "ok": true, "added": n })).into_response()
 }
 
+/// One plan edited (3.78: the Plans page edits a plan whole: title, GB, days, users, price, tier, active). Every field
+/// is checked first, then all are written in one transaction: a wrong value changes nothing.
 async fn plans_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "settings");
-    if let Some(a) = b["active"].as_bool() {
-        let _ = app.db.exec("UPDATE plans SET active=?1 WHERE id=?2", &[&(a as i64), &id]);
+    let mut sets: Vec<(&str, rusqlite::types::Value)> = vec![];
+    use rusqlite::types::Value as Sv;
+    if let Some(a) = b.get("active").filter(|v| !v.is_null()) {
+        let Some(a) = a.as_bool() else { return err(StatusCode::BAD_REQUEST, "active: true or false") };
+        sets.push(("active", Sv::Integer(a as i64)));
     }
-    if let Some(t) = num(&b["toman"]) {
-        let _ = app.db.exec("UPDATE plans SET toman=?1 WHERE id=?2", &[&(t.max(0.0) as i64), &id]);
-    }
-    if let Some(u) = num(&b["usd"]) {
-        let _ = app.db.exec("UPDATE plans SET usd=?1 WHERE id=?2", &[&((u.max(0.0) * 100.0).round() / 100.0), &id]);
-    }
+    let money = |k: &str, max: f64| -> Result<Option<f64>, Response> {
+        match b.get(k).filter(|v| !v.is_null()) {
+            None => Ok(None),
+            Some(v) => num(v).filter(|x| (0.0..=max).contains(x)).map(Some).ok_or_else(|| err(StatusCode::BAD_REQUEST, &format!("{}: 0 to {}", k, max))),
+        }
+    };
+    match money("toman", 1_000_000_000.0) { Ok(Some(t)) => sets.push(("toman", Sv::Integer(t as i64))), Ok(None) => {}, Err(r) => return r }
+    match money("old_toman", 1_000_000_000.0) { Ok(Some(t)) => sets.push(("old_toman", Sv::Integer(t as i64))), Ok(None) => {}, Err(r) => return r }
+    match money("usd", 100_000.0) { Ok(Some(u)) => sets.push(("usd", Sv::Real((u * 100.0).round() / 100.0))), Ok(None) => {}, Err(r) => return r }
+    match money("gb", 100_000.0) { Ok(Some(g)) => sets.push(("gb", Sv::Real(gb_of(g).max(0.0)))), Ok(None) => {}, Err(r) => return r }
+    match money("days", days_of(MAX_DAYS) as f64) { Ok(Some(d)) => sets.push(("days", Sv::Integer(days_of(d)))), Ok(None) => {}, Err(r) => return r }
+    match money("conns", 100.0) { Ok(Some(c)) => sets.push(("conns", Sv::Integer(c.max(1.0) as i64))), Ok(None) => {}, Err(r) => return r }
     if let Some(cat) = b["category"].as_str() {
-        let _ = app.db.exec("UPDATE plans SET category=?1 WHERE id=?2", &[&cat.trim().to_string(), &id]);
+        sets.push(("category", Sv::Text(cat.trim().chars().take(40).collect())));
     }
     if let Some(st) = b["style"].as_str() {
-        let _ = app.db.exec("UPDATE plans SET style=?1 WHERE id=?2", &[&plan_style(st), &id]);
+        sets.push(("style", Sv::Text(plan_style(st))));
     }
     if let Some(sv) = b["service"].as_str() {
-        let _ = app.db.exec("UPDATE plans SET service=?1 WHERE id=?2", &[&plan_service(sv), &id]);
-    }
-    // 3.48: the admin mini app edits a plan whole (volume, days, users, label, the struck-through price)
-    if let Some(g) = num(&b["gb"]) {
-        let _ = app.db.exec("UPDATE plans SET gb=?1 WHERE id=?2", &[&gb_of(g).max(0.0), &id]);
-    }
-    if let Some(d) = num(&b["days"]) {
-        let _ = app.db.exec("UPDATE plans SET days=?1 WHERE id=?2", &[&days_of(d), &id]);
-    }
-    if let Some(c) = num(&b["conns"]) {
-        let _ = app.db.exec("UPDATE plans SET conns=?1 WHERE id=?2", &[&(c.clamp(1.0, 100.0) as i64), &id]);
+        if crate::access::Tier::parse(sv).is_none() {
+            return err(StatusCode::BAD_REQUEST, "service: basic, pro or vip");
+        }
+        sets.push(("service", Sv::Text(plan_service(sv))));
     }
     if let Some(x) = b["badge"].as_str() {
-        let x: String = x.trim().chars().take(30).collect();
-        let _ = app.db.exec("UPDATE plans SET badge=?1 WHERE id=?2", &[&x, &id]);
-    }
-    if let Some(o) = num(&b["old_toman"]) {
-        let _ = app.db.exec("UPDATE plans SET old_toman=?1 WHERE id=?2", &[&(o.max(0.0) as i64), &id]);
+        sets.push(("badge", Sv::Text(x.trim().chars().take(30).collect())));
     }
     if let Some(nm) = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let _ = app.db.exec("UPDATE plans SET name=?1 WHERE id=?2", &[&nm.to_string(), &id]);
+        sets.push(("name", Sv::Text(nm.chars().take(80).collect())));
     }
-    Json(json!({ "ok": true })).into_response()
+    let res = app.db.immediate(|c| {
+        // custom purchases and upgrades (active 2) are not plans the admin edits
+        let ok: i64 = c.query_row("SELECT COUNT(*) FROM plans WHERE id=?1 AND COALESCE(active,1)<>2", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if ok != 1 {
+            return Err("not found".into());
+        }
+        for (col, v) in &sets {
+            // the column names are the fixed literals above, never the request's
+            c.execute(&format!("UPDATE plans SET {}=?1 WHERE id=?2", col), rusqlite::params![v, id]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    });
+    match res {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) if e == "not found" => err(StatusCode::NOT_FOUND, "unknown plan"),
+        Err(e) => {
+            eprintln!("plans: plan {} not saved: {}", id, e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "the plan could not be saved")
+        }
+    }
 }
 
 /// Rename a plan category (from = "" renames the uncategorised plans, to = "" removes the category).
@@ -2412,10 +2442,16 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
             }
         }
     }
-    let backup = u.has_proto("wg") || u.has_proto("awg") || u.has_proto("xray");
+    // 3.78: BASIC sees only the V2Ray fold; PRO and VIP also the AmneziaVPN backup and the WireGuard files
+    let basic = u.tier() == crate::access::Tier::Basic;
+    let backup = !basic && (u.has_proto("wg") || u.has_proto("awg") || u.has_proto("xray"));
+    if basic {
+        wg.clear();
+    }
     json!({
         "sub": sub, "username": u.username, "status": u.status(), "active": u.active(),
-        "tier": u.tier().as_str(), "tier_name": u.tier().label(),
+        "tier": u.tier().as_str(), "tier_name": u.tier().badge(),
+        "sections": { "v2ray": true, "amnezia": backup, "wg": !wg.is_empty() },
         "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at, "max_conn": u.max_conn,
         "brand": "KANKI VPN", "support": app.db.get("support"),
         // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
@@ -2783,7 +2819,7 @@ pub(crate) fn other_app_links(app: &App, u: &User) -> Vec<String> {
 async fn sub_raw(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Response {
     let u = match other_app(&app, &code, &h) { Ok(u) => u, Err(r) => return r };
     // a V2Ray account: the same links as /v2 (Xray and Hysteria2), never a WireGuard link (3.58.1)
-    let lines = if u.service() == "v2ray" { v2_links(&app, &u) } else { other_app_links(&app, &u) };
+    let lines = if u.tier() == crate::access::Tier::Basic { v2_links(&app, &u) } else { other_app_links(&app, &u) };
     sub_lines_reply(&app, &u, lines)
 }
 
@@ -2840,6 +2876,10 @@ pub async fn bot_config(app: &Arc<App>, u: &User, n: &Node, proto: &str, tunnel:
 /// then the Xray links. 3.77: the names are short and visual: «🇩🇪 AWG» straight, «🇮🇷→🇩🇪 AWG» through Iran (WG, AWG, Xray).
 pub async fn amnezia_configs(app: &Arc<App>, u: &User) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
+    // 3.78: the AmneziaVPN backup (AWG + WG + Xray) is PRO and VIP; a BASIC account has only the V2Ray link
+    if u.tier() == crate::access::Tier::Basic {
+        return out;
+    }
     let nodes = user_nodes(app, u);
     // (protocol, its short name, only the configs through Iran / only the straight ones / both)
     for (proto, title, want) in [("amneziawg", "AWG", Some(false)), ("amneziawg", "AWG", Some(true)), ("wireguard", "WG", None)] {
@@ -3173,7 +3213,9 @@ mod account_page_tests {
         assert!(!web.contains("198.51.100.7") && !web.contains("alert(1)"));
         assert_eq!(web.matches("<script").count(), 2, "only the page's own scripts");
         let d = data_of(&web);
-        assert_eq!((d["tier"].as_str(), d["v2"][0]["cc"].as_str(), d["v2"][0]["hy2"].as_i64()), (Some("v2ray"), Some("DE"), Some(1)));
+        assert_eq!((d["tier"].as_str(), d["v2"][0]["cc"].as_str(), d["v2"][0]["hy2"].as_i64()), (Some("basic"), Some("DE"), Some(1)));
+        // 3.78: a BASIC account's page has only the V2Ray fold
+        assert_eq!((d["sections"]["v2ray"].as_bool(), d["sections"]["amnezia"].as_bool(), d["sections"]["wg"].as_bool(), d["amnezia"].as_bool()), (Some(true), Some(false), Some(false), Some(false)));
         assert!(d.get("nodes").is_none() && d.get("dns").is_none() && d.get("xray").is_none(), "no raw data dump: {}", d);
         assert!(d["link"].as_str().unwrap().contains("/sub/h/"), "the link to copy never holds the code");
         // the page's «کپی» of the country fetches the real links
@@ -3280,10 +3322,14 @@ mod users_page_tests {
     #[test]
     fn one_users_list_opens_on_online_and_trials_live_apart() {
         let js = super::PANEL_JS;
-        assert!(js.contains("S.filter=S.goF||'online'"));
-        assert!(js.contains("var c=[['g',on,'Online','online'],['',Math.max(0,n-on),'Offline','offline'],['y',o.expired,'Expired users','finished'],['',n,'All','all']];"));
+        // 3.78: three tabs in one row (Online first, then All and Expired; no Offline tab)
+        assert!(js.contains("S.filter=['online','all','finished'].indexOf(S.goF)>=0?S.goF:'online'"));
+        assert!(js.contains("var c=[['🟢',on,'Online','online'],['👥',n,'All','all'],['🟠',exp,'Expired','finished']];"));
+        assert!(!js.contains("'Offline','offline']"));
         assert!(!js.contains("'Xray users','xray'") && !js.contains("['users','Xray users']") && !js.contains("function xrUsersTab"));
-        assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials']],'Users']") && js.contains("window.p_trials=p_trials"));
+        assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials'],['plans','','Plans']],'Users']") && js.contains("window.p_trials=p_trials") && js.contains("window.p_plans=p_plans"));
+        // the router knows both pages (a page it does not know opens the dashboard)
+        assert!(js.contains("['trials','Trials','users'],['plans','Plans','bot']"));
         assert!(js.contains("api('GET','/api/trials')") && js.contains("api('DELETE','/api/trials/'+id)"));
     }
 }

@@ -863,6 +863,10 @@ html[dir=ltr] .nav .ind{transform:translateX(calc(var(--i,0) * 100%))}
 .k-pr strong small{font-size:12px;font-weight:700;color:var(--hint)}
 .k-off{display:inline-flex;align-items:center;height:20px;padding:0 7px;margin-inline-start:6px;border-radius:10px;font-size:11px;font-weight:900;color:#34d399;background:rgba(16,185,129,.14)}
 
+/* 3.78: an upgrade's invoice: the plan's price, the trade-in credit, what is paid */
+.k-inv{display:grid;gap:4px;margin:8px 0;padding:8px 10px;border-radius:12px;background:rgba(127,127,127,.08);font-size:12.5px}
+.k-inv>div{display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0}
+.k-inv b{white-space:nowrap;font-variant-numeric:tabular-nums}.k-inv .cr b{color:#34d399}.k-inv .tot{border-top:1px solid rgba(127,127,127,.2);padding-top:4px}.k-inv .tot b{font-size:15px;color:var(--ac)}
 /* the custom plan: sliders, and the price with the buy button fixed at the bottom of the screen */
 .k-sl{margin-top:16px}
 .k-sl:first-of-type{margin-top:6px}
@@ -944,7 +948,7 @@ body.has-bar #toast{bottom:calc(92px + env(safe-area-inset-bottom))}
 <script>
 (function(){
 var Q=new URLSearchParams(location.search);
-var A={adm:['bot','btns','paths'].indexOf(Q.get('admin'))>=0,open:{},ctry:'',list:[],cur:0,plat:'i',view:Q.get('admin')=='btns'?'btns':Q.get('admin')=='paths'?'paths':Q.get('admin')=='bot'?'adm':Q.get('buy')?'buy':'acc',tab:['sub','srv','app'].indexOf(Q.get('tab'))>=0?Q.get('tab'):'sub',cat:Q.get('tab')=='custom'?'*custom*':'',svc:['v2ray','game','vip'].indexOf(Q.get('shop'))>=0?Q.get('shop'):'',shop:null,renew:+(Q.get('renew')||0),cb:null};
+var A={adm:['bot','btns','paths'].indexOf(Q.get('admin'))>=0,open:{},ctry:'',list:[],cur:0,plat:'i',view:Q.get('admin')=='btns'?'btns':Q.get('admin')=='paths'?'paths':Q.get('admin')=='bot'?'adm':Q.get('buy')?'buy':'acc',tab:['sub','srv','app'].indexOf(Q.get('tab'))>=0?Q.get('tab'):'sub',cat:Q.get('tab')=='custom'?'*custom*':'',svc:['v2ray','game','vip','basic','pro'].indexOf(Q.get('shop'))>=0?({v2ray:'basic',game:'pro'}[Q.get('shop')]||Q.get('shop')):'',upg:0,shop:null,renew:+(Q.get('renew')||0),cb:null};
 A.brand='کانکی';A.fold={};
 function tg(){return window.Telegram&&Telegram.WebApp}
 // the signed init data: from Telegram's script, else from the page address (the script may not load in Iran)
@@ -1020,17 +1024,18 @@ function durEn(d){return dur3(d)}
 function dateFa(ts){var d=new Date(ts*1000),s='';
  try{s=d.toLocaleDateString('fa-IR-u-nu-latn',{year:'numeric',month:'2-digit',day:'2-digit'})}catch(e){s=d.toISOString().slice(0,10)}
  return fd(s).replace(/[‎‏]/g,'')}
-var SV={v2ray:['🛡️','V2Ray'],game:['⚡','WireGuard / Amnezia'],vip:['👑','VIP']};
-// the three services by the bot's names; each its own accent
+var SV={basic:['🛡️','BASIC'],pro:['⚡','PRO'],vip:['👑','VIP']};
+// 3.78: the three tiers by the panel's names (VIP first); each its own accent. The names before 3.78 read as theirs.
 var TIER={
- v2ray:{seg:'V2Ray',short:'V2Ray',c:'#06b6d4',ic:'shield',cl:['v2rayNG','V2Box','v2rayN'],
-  d:'مناسب وب‌گردی، شبکه‌های اجتماعی و استفاده روزمره؛ در کلاینت‌های استاندارد '+L('V2Ray')+'.',k:'یک لینک اشتراک برای همه‌ی سرورها'},
- game:{seg:'WireGuard / Amnezia',short:'WireGuard / Amnezia',c:'#10b981',ic:'bolt',cl:['AmneziaVPN','WireGuard','AmneziaWG'],
-  d:'اتصال سریع و مستقیم با پروتکل‌های سبک و پایدار؛ در کلاینت‌های استاندارد.',k:'فایل پشتیبان '+L('AmneziaVPN')+' و کانفیگ هر سرور'},
- vip:{seg:'VIP',short:'VIP',c:'#f59e0b',ic:'crown',cl:['Kanki VPN','v2rayNG','V2Box','AmneziaVPN','WireGuard'],
-  d:'دسترسی یکپارچه به تمام سرویس‌ها ('+L('WG · AWG · Xray')+')، اپلیکیشن کانکی و '+L('DNS')+' در یک اشتراک.',k:'همه‌ی پروتکل‌ها، اپلیکیشن و '+L('DNS')+' در یک اشتراک'}};
-var TORDER=['v2ray','game','vip'];
-function tierOf(s){return TIER[s]||TIER.vip}
+ vip:{seg:'👑 VIP',short:'VIP',c:'#f59e0b',ic:'crown',cl:['Kanki VPN','v2rayNG','V2Box','AmneziaVPN','WireGuard'],
+  d:'کامل و همه‌کاره: اپلیکیشن اختصاصی کانکی ('+L('KankiMix')+' و '+L('DNS')+') + سرورهای '+L('VIP')+' + تمام پروتکل‌ها.',k:'اپلیکیشن، '+L('DNS')+' و همه‌ی پروتکل‌ها'},
+ pro:{seg:'⚡ PRO',short:'PRO',c:'#a78bfa',ic:'bolt',cl:['AmneziaVPN','WireGuard','v2rayNG','V2Box'],
+  d:'حرفه‌ای و چندپروتکله: بکاپ '+L('AmneziaVPN')+' + فایل‌های '+L('WireGuard')+' + لینک اشتراک '+L('V2Ray')+'.',k:'آمنزیا، وایرگارد و لینک '+L('V2Ray')},
+ basic:{seg:'🛡️ BASIC',short:'BASIC',c:'#38bdf8',ic:'shield',cl:['v2rayNG','V2Box','v2rayN'],
+  d:'ضدفیلتر استاندارد: مخصوص وب‌گردی، تلگرام و اینستاگرام با '+L('Xray')+' و '+L('Hysteria2')+'.',k:'یک لینک اشتراک '+L('V2Ray')+' برای همه‌ی سرورها'}};
+var TORDER=['vip','pro','basic'];
+function tk(s){s=String(s||'vip').toLowerCase();return s=='v2ray'?'basic':(s=='game'||s=='gaming')?'pro':s=='combo'?'vip':(TIER[s]?s:'vip')}
+function tierOf(s){return TIER[tk(s)]}
 
 // ---- the tab bar
 function navTabs(){var t=[],has=A.list.length>0;if(has)t.push(['sub','سرویس‌ها','shield']);if(sales())t.push(['shop','فروشگاه','bag']);
@@ -1043,7 +1048,7 @@ function navSync(){var el=document.getElementById('nav');if(!el)return;var ts=(A
   Array.prototype.forEach.call(el.querySelectorAll('[data-nav]'),function(b){b.onclick=function(){goTab(b.dataset.nav)}})}
  el.hidden=false;el.style.setProperty('--n',ts.length);el.style.setProperty('--i',i);
  Array.prototype.forEach.call(el.querySelectorAll('[data-nav]'),function(b){var on=b.dataset.nav==cur;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on))})}
-function goTab(t){if(t==curTab())return;if(t=='shop'){A.view='buy';A.renew=0}else{A.view='acc';A.tab=t}A.va=1;buzz2();render();window.scrollTo(0,0)}
+function goTab(t){if(t==curTab()&&!A.upg)return;A.upg=0;if(t=='shop'){A.view='buy';A.renew=0}else{A.view='acc';A.tab=t}A.va=1;buzz2();render();window.scrollTo(0,0)}
 // the page's content: one write, the bottom bar only with the custom plan, a soft fade when the tab changed
 function setApp(h,bar){var a=document.getElementById('app');a.innerHTML=h;document.body.classList.toggle('has-bar',!!bar);
  if(A.va){A.va=0;a.classList.remove('vin');void a.offsetWidth;a.classList.add('vin')}}
@@ -1061,7 +1066,7 @@ var OST={pending:['در انتظار تأیید','#fbbf24'],waiting:['در ان�
 function toman(n){return enT(n)+' تومان'}
 function ordersHtml(){if(!A.orders||!A.orders.length)return '';
  return '<div class="k-card"><div class="k-h">'+I('list')+'سفارش‌های من</div>'+A.orders.map(function(o){var st=OST[o.status]||[o.status||'—','#94a3b8'],amt=+o.amount;
-  var kind=o.kind=='renew'?'تمدید':o.kind=='upgrade'?'ارتقا به '+L('VIP'):'خرید';
+  var kind=o.kind=='renew'?'تمدید':o.kind=='upgrade'?'ارتقای سطح':'خرید';
   return '<div class="k-ord"><div class="t"><b>'+esc(fd(o.plan||'سفارش'))+'</b><small>'+kind+(amt>0&&o.method!='np'&&o.method!='wallet'?' · '+toman(amt):'')+(o.created?' · '+dateFa(o.created):'')+' · '+L('#'+fd(o.id))+'</small></div>'+
    '<span class="k-st" style="--pc:'+st[1]+';margin:0"><i></i>'+st[0]+'</span></div>'}).join('')+'</div>'}
 
@@ -1078,24 +1083,24 @@ function why(e,j){var m=e.message;if(m=='name')return 'لطفاً ابتدا ن�
 // ---- the shop's price: the same formula, in the same order, as shop.rs (so the same number)
 function pvol(P,g){var prev=0,v=0;for(var i=0;i<P.tiers.length;i++){var up=+P.tiers[i][0],rate=+P.tiers[i][1],top=up<=0?Infinity:up,take=Math.min(g,top)-prev;if(take>0)v+=take*rate;if(g<=top)break;prev=top}return v}
 function cmonths(P,d){d=Math.max(1,d);var mm=P.min_month==null?0.65:+P.min_month,lm=P.long_month==null?0.85:+P.long_month;return d<=30?Math.max(d/30,mm):1+lm*(d-30)/30}
-function craw(P,svc,g,d,u){var s=P.services[svc]||P.services.vip,dd=Math.max(1,d),mm=P.min_month==null?0.65:+P.min_month;
+function craw(P,svc,g,d,u){var s=P.services[tk(svc)]||P.services.vip,dd=Math.max(1,d),mm=P.min_month==null?0.65:+P.min_month;
  var time=dd<=30?s.base*Math.max(dd/30,mm):s.base+(dd/30-1)*s.month;return time+s.factor*pvol(P,Math.max(0,g))+(Math.max(1,u)-1)*s.user*cmonths(P,d)}
 function cfloor(P,svc,g,d,u){var best=0;(P.floors||[]).forEach(function(f){var fg=+f[1],fd2=+f[2],fu=Math.max(1,+f[3]),ft=+f[4];
   if(f[0]!=svc||!(fg>0)||!(fd2>0)||!(ft>0)||fg>g+1e-9||fd2>d||fu>Math.max(1,u))return;var at=craw(P,svc,fg,fd2,fu),st=at>0?craw(P,svc,g,d,u)/at:1;best=Math.max(best,ft*Math.max(1,st))});return best}
 function cprice(P,svc,g,d,u,custom){var p=craw(P,svc,g,d,u),rd=P.round>0?+P.round:1000;if(!custom)return Math.max(rd,Math.round(p/rd)*rd);
- p*=1+P.margin/100;p=Math.max(p,cfloor(P,svc,g,d,u)*(1+(P.floor_pct==null?15:+P.floor_pct)/100));return Math.max(1,Math.ceil(p/rd-1e-9))*rd}
+ var sm=(P.services[tk(svc)]||P.services.vip||{}).mult;p*=(1+P.margin/100)*(sm>0?+sm:1);p=Math.max(p,cfloor(P,tk(svc),g,d,u)*(1+(P.floor_pct==null?15:+P.floor_pct)/100));return Math.max(1,Math.ceil(p/rd-1e-9))*rd}
 window.kankiPrice=function(svc,g,d,u,P){P=P||(A.shop&&A.shop.custom);return P?cprice(P,svc,g,d,u,true):0};
-// 3.77: every listed and custom plan is the whole service (vip); a switch only while older plans of another service are on sale
-function tiersOn(){var sh=A.shop,c=sh.custom;return TORDER.filter(function(k){return (c.on&&k=='vip')||sh.plans.some(function(p){return (p.service||'vip')==k})})}
+// 3.78: a tab a tier (VIP first): every tier with a plan on sale, and all three while custom plans are on
+function tiersOn(){var sh=A.shop,c=sh.custom;return TORDER.filter(function(k){return c.on||sh.plans.some(function(p){return tk(p.service)==k})})}
 function kindOf(p){return p.days>0&&p.days<=31?'1':'n'}
-function kindsOf(svc){var sh=A.shop,ks=[];['1','n'].forEach(function(k){if(sh.plans.some(function(p){return (p.service||'vip')==svc&&kindOf(p)==k}))ks.push(k)});
+function kindsOf(svc){var sh=A.shop,ks=[];['1','n'].forEach(function(k){if(sh.plans.some(function(p){return tk(p.service)==svc&&kindOf(p)==k}))ks.push(k)});
  if(sh.custom.on)ks.push('*custom*');return ks}
 function KN(k){return k=='*custom*'?'پلن دلخواه':k=='1'?'30 روزه':'بلندمدت'}
 function KI(k){return k=='*custom*'?'sliders':k=='1'?'cal':'time'}
 
 function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){return x.id==A.renew})[0],h='';
  if(A.list.length&&A.renew)backBtn(function(){A.view='acc';A.renew=0;render();window.scrollTo(0,0)});
- var ts=tiersOn();if(ts.indexOf(A.svc)<0)A.svc=mine&&ts.indexOf(mine.service)>=0?mine.service:(ts.indexOf('vip')>=0?'vip':ts[0]||'vip');
+ var ts=tiersOn();if(ts.indexOf(A.svc)<0)A.svc=mine&&ts.indexOf(tk(mine.tier))>=0?tk(mine.tier):(ts.indexOf('vip')>=0?'vip':ts[0]||'vip');
  var T=tierOf(A.svc),ks=kindsOf(A.svc);if(ks.indexOf(A.cat)<0)A.cat=ks[0]||'';
  h+=nameCard();
  if(A.offer>0&&!mine)h+='<div class="k-card k-offer glow2"><span class="ob">'+L(fd(A.offer)+'%')+'</span><div><b>تخفیف خرید اول شما</b><small>هنگام پرداخت در چت، به‌صورت خودکار اعمال می‌شود.</small></div></div>';
@@ -1105,7 +1110,7 @@ function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){retu
  h+='<div class="k-card k-tier" style="--ac:'+T.c+'"><div class="k-desc"><span class="k-ic">'+I(T.ic)+'</span><div><b>سرویس '+L(T.short)+'</b><p>'+T.d+'</p></div></div>'+(T.cl?'<div class="k-cl"><b>کلاینت‌ها:</b><span dir="ltr">'+T.cl.join(' – ')+'</span></div>':'')+'</div>';
  if(ks.length>1)h+=seg('kind',ks.map(function(k){return [k,KN(k),KI(k),T.c]}),A.cat,'data-cat');
  if(A.cat=='*custom*'){var b=builder(mine);h+=b[0];A.bar=b[1]}
- else{A.bar='';var list=sh.plans.filter(function(p){return (p.service||'vip')==A.svc&&kindOf(p)==A.cat});
+ else{A.bar='';var list=sh.plans.filter(function(p){return tk(p.service)==A.svc&&kindOf(p)==A.cat});
   list.sort(function(a,b){return a.days-b.days||a.gb-b.gb||a.conns-b.conns||a.toman-b.toman});
   h+=list.length?'<div class="k-plans">'+list.map(planCard).join('')+'</div>':emptyBox('bag','در حال حاضر پلنی برای فروش نیست','لطفاً کمی بعد دوباره سر بزنید یا با پشتیبانی در تماس باشید.')}
  setApp(h+(A.bar||''),!!A.bar);wireBuy()}
@@ -1156,14 +1161,16 @@ function copyText(t,ok,fallback){var done=function(){buzz('success');toast('✓ 
  var old=function(){var x=document.createElement('textarea'),good=false;x.value=t;x.setAttribute('readonly','');x.style.cssText='position:fixed;top:-100px;opacity:0';document.body.appendChild(x);x.select();
   try{good=document.execCommand('copy')}catch(e){good=false}document.body.removeChild(x);if(good)done();else if(fallback)fallback();else prompt(ok,t)};
  if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,old);else old()}
-// what an account is entitled to (the backend's three tiers): v2ray = the V2Ray link only; gaming = the Kanki app,
-// WireGuard / AmneziaWG and AmneziaVPN; vip = all of them
-function ent(u){var v2=u.service=='v2ray';return {v2:v2,link:u.service!='game'&&(v2||!!u.links),code:!v2,wg:!v2&&!!u.wg,awg:!v2&&!!u.awg,amz:!v2&&!!u.amz}}
+// what an account is entitled to (3.78, the panel's three tiers): basic = the V2Ray link only; pro = the V2Ray link,
+// AmneziaVPN and the WireGuard / AmneziaWG files; vip = all of them, the Kanki app and its activation code
+function ent(u){var k=tk(u.tier||u.service),b=k=='basic';return {v2:b,k:k,link:true,code:k=='vip',wg:!b&&!!u.wg,awg:!b&&!!u.awg,amz:!b&&!!u.amz}}
 
-function accSwitch(){return A.list.length>1?'<div class="k-acc">'+A.list.map(function(x,i){return '<button class="'+(i==A.cur?'on':'')+'" data-acc="'+i+'">'+I(tierOf(x.service).ic)+'<span>'+esc(x.name)+'</span></button>'}).join('')+'</div>':''}
+function accSwitch(){return A.list.length>1?'<div class="k-acc">'+A.list.map(function(x,i){return '<button class="'+(i==A.cur?'on':'')+'" data-acc="'+i+'">'+I(tierOf(x.tier).ic)+'<span>'+esc(x.name)+'</span></button>'}).join('')+'</div>':''}
 function draw(){var u=A.list[A.cur],h='';
  if(A.tab=='ord'){setApp(ordersHtml()||emptyBox('list','سفارشی ثبت نشده است','سفارش‌های شما پس از خرید اینجا نمایش داده می‌شود.'));return}
  if(!u)return noAccount();
+ // 3.78: the upgrade of one account (from its card's «ارتقا» button)
+ if(A.upg){var ua=A.list.filter(function(x){return x.id==A.upg})[0];if(ua&&ua.upgrade){setApp(upgradeView(ua));wireUpg(ua);return}A.upg=0}
  if(A.tab=='srv'||A.tab=='app')h+=accSwitch();
  if(A.tab=='srv')h+=srvTab(u);else if(A.tab=='app')h+=appTab(u);else h+=subTab();
  setApp(h);wire(u)}
@@ -1173,7 +1180,7 @@ function fold(key,ic,t,body,cls,extra){var open=!!(A.fold&&A.fold[key]);
  return '<div class="acc'+(cls?' '+cls:'')+(open?' open':'')+'" data-fold="'+esc(key)+'"><button type="button" class="acc-h" aria-expanded="'+open+'">'+(ic?ic:'')+'<span class="acc-t">'+t+'</span>'+(extra||'')+I('chev','chev')+'</button><div class="acc-b"><div><div class="acc-in">'+body+'</div></div></div></div>'}
 
 // tab 1: the dashboard — a card per service
-var CAT={v2ray:['shield','V2Ray','#06b6d4'],game:['bolt','WireGuard / Amnezia','#10b981'],vip:['crown','VIP','#f59e0b']};
+var CAT={basic:['shield','🛡️ BASIC','#38bdf8'],pro:['bolt','⚡ PRO','#a78bfa'],vip:['crown','👑 VIP','#f59e0b']};
 var ST={Active:['فعال','#34d399'],Limited:['حجم تمام شده','#fbbf24'],Expired:['زمان تمام شده','#fbbf24'],Disabled:['غیرفعال','#f87171']};
 function gbf(x){x=+x||0;return fd(x>=100?Math.round(x):Math.round(x*100)/100)}
 function meter(ic,t,big,sub,p){return '<div class="k-mt"><small>'+I(ic)+t+'</small><strong>'+big+'</strong><em>'+(sub||'&nbsp;')+'</em>'+
@@ -1182,9 +1189,10 @@ function cpBtn(v,ok){return '<button class="k-btn sm" data-copy="'+esc(v)+'" dat
 function sendBtn(id,what,lbl){return '<button class="k-btn sm" data-send="'+id+'" data-what="'+esc(what)+'">'+I('send')+'<span>'+(lbl||'ارسال به چت')+'</span></button>'}
 function row(ic,title,sub,btns,inline){return '<div class="k-row'+(inline?' inl':'')+'"><span class="k-ic">'+I(ic)+'</span><div class="t"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div><div class="bs">'+btns+'</div></div>'}
 function quickGuide(u){var e=ent(u),s;
- if(e.v2)s=['یکی از برنامه‌های '+L('V2Ray')+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','در برنامه، لینک را از کلیپ‌بورد وارد و یک سرور را انتخاب کنید.'];
+ if(!e.code)s=['یکی از برنامه‌های '+L('V2Ray')+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«لینک اشتراک» را با دکمه‌ی کپی بردارید.','در برنامه، لینک را از کلیپ‌بورد وارد و یک سرور را انتخاب کنید.'];
  else s=['اپلیکیشن اختصاصی '+esc(A.brand)+' را از بخش «دانلود اپلیکیشن‌ها» نصب کنید.','«کد فعال‌سازی» را کپی و در برنامه وارد کنید.','دکمه‌ی اتصال را بزنید؛ بهترین سرور به‌صورت خودکار انتخاب می‌شود.'];
- if(u.service=='vip')s.push('برای کلاینت‌های '+L('V2Ray')+' هم می‌توانید از لینک اشتراک استفاده کنید.');
+ if(e.k=='vip')s.push('برای کلاینت‌های '+L('V2Ray')+' هم می‌توانید از لینک اشتراک استفاده کنید.');
+ if(e.k=='pro')s.push('برای '+L('AmneziaVPN')+' فایل پشتیبان و برای '+L('WireGuard')+' فایل هر سرور را از همین صفحه بگیرید.');
  return '<ol class="k-steps">'+s.map(function(x){return '<li><span>'+x+'</span></li>'}).join('')+'</ol><div class="k-acts one"><button class="k-btn" data-tab="app">'+I('book')+'<span>راهنمای کامل دستگاه‌ها</span></button></div>'}
 function appsBox(u){var e=ent(u),p=A.plat,rows=[];
  var lnk=function(name,href){return '<a class="k-btn sm" href="'+esc(href)+'" data-ext="1" target="_blank" rel="noopener">'+I('download')+'<span>دانلود</span></a>'};
@@ -1197,7 +1205,7 @@ function appsBox(u){var e=ent(u),p=A.plat,rows=[];
  if(e.wg)rows.push(row('key',L('WireGuard'),'کانفیگ جداگانه هر سرور',lnk('',LINKS.g[p]),1));
  return platSeg('pp')+(rows.length?'<div class="k-rows">'+rows.join('')+'</div>':'<p class="k-sub" style="margin:8px 2px 0">برای این دستگاه برنامه‌ای پیشنهاد نشده است.</p>')}
 function platSeg(attr){return seg('plat'+attr,[['a','Android','phone','#34d399'],['i','iOS','phone','#93c5fd'],['w','Windows','desk','#38bdf8']],A.plat,'data-'+attr)}
-function svcCard(u,i){var e=ent(u),st=ST[u.status]||ST.Active,c=CAT[u.service]||CAT.vip,lim=u.limit_gb>0,left=lim?Math.max(0,u.limit_gb-u.used_gb):0;
+function svcCard(u,i){var e=ent(u),st=ST[u.status]||ST.Active,c=CAT[e.k]||CAT.vip,lim=u.limit_gb>0,left=lim?Math.max(0,u.limit_gb-u.used_gb):0;
  var vp=lim?left/u.limit_gb*100:100,dl=u.days_left,tp=dl<0?100:dl/Math.max(30,dl)*100;
  var exp=u.expires_ts>0?dateFa(u.expires_ts):'نامحدود';
  var creds=(e.code?row('key','کد فعال‌سازی اپلیکیشن '+esc(A.brand),'یک کد برای همه‌ی سرورها',cpBtn(u.code,'کد فعال‌سازی کپی شد')):'')+
@@ -1212,7 +1220,8 @@ function svcCard(u,i){var e=ent(u),st=ST[u.status]||ST.Active,c=CAT[u.service]||
   (creds?'<div class="k-rows">'+creds+'</div>':'')+
   fold(u.id+':g',I('sparkles'),'راهنمای اتصال سریع',quickGuide(u))+
   fold(u.id+':d',I('download'),'دانلود اپلیکیشن‌ها',appsBox(u));
- if(sales())h+='<div class="k-acts one"><button class="k-btn pri" data-renew="'+u.id+'">'+I('refresh')+'<span>تمدید یا افزایش حجم</span></button>'+(u.upgrade?'<button class="k-btn" data-upg="'+u.id+'" style="--ac:#f59e0b">'+I('up')+'<span>ارتقا به '+L('VIP')+' · '+tmn(u.upgrade)+' ت</span></button>':'')+'</div>';
+ var up=u.upgrade&&u.upgrade.plans&&u.upgrade.plans.length;
+ if(sales())h+='<div class="k-acts one"><button class="k-btn pri" data-renew="'+u.id+'">'+I('refresh')+'<span>تمدید یا افزایش حجم</span></button>'+(up?'<button class="k-btn" data-upv="'+u.id+'" style="--ac:#f59e0b">'+I('up')+'<span>⬆️ ارتقا به سطح بالاتر</span></button>':'')+'</div>';
  return h+'</article>'}
 function subTab(){return A.list.map(svcCard).join('')}
 
@@ -1271,13 +1280,29 @@ function appTab(u){var e=ent(u),p=A.plat,cards=[];
 A.hasAmz=function(u){return ent(u).amz};
 function canDownload(){var w=tg();return !!(w&&w.downloadFile&&w.isVersionAtLeast&&w.isVersionAtLeast('8.0'))}
 
+// 3.78: the upgrade of a BASIC / PRO account: each higher-tier plan with its price, the trade-in credit (priced by the
+// panel) and what is paid; the panel sends the invoice and the payment methods to the chat
+function upgradeView(u){var g=u.upgrade,cur=tierOf(u.tier);
+ var h='<div class="k-card k-tier" style="--ac:'+cur.c+'"><div class="k-desc"><span class="k-ic">'+I('up')+'</span><div><b>ارتقای اشتراک '+L(esc(u.name))+'</b>'+
+  '<p>سطح فعلی: '+L(cur.seg)+' · باقی‌مانده: '+L(fd(Math.max(0,g.days_left))+' روز')+'</p></div></div>'+
+  '<p class="k-sub" style="margin:8px 2px 0">اعتبار باقی‌مانده‌ی همین اشتراک از قیمت پلن جدید کم می‌شود (حداکثر '+L('50%')+' قیمت پلن). پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره و حجم کامل تازه</b> شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند.</p></div>';
+ h+=g.plans.length?'<div class="k-plans">'+g.plans.map(function(q){var T=tierOf(q.tier);
+  return '<div class="k-plan k-upq" style="--ac:'+T.c+'"><div class="k-ph"><b>'+fd(Math.round(q.gb*10)/10)+' <small>گیگ</small></b><span class="k-badge">'+I(T.ic)+L(T.seg)+'</span></div>'+
+   '<div class="k-stats two"><div><small>'+I('cal')+'مدت</small><b>'+dur3(q.days)+'</b></div><div><small>'+I('users')+'کاربر</small><b>'+fd(q.users)+' کاربر</b></div></div>'+
+   '<div class="k-inv"><div><span>قیمت پلن</span><b>'+tmn(q.price)+' <small>تومان</small></b></div><div class="cr"><span>اعتبار اشتراک فعلی</span><b>'+L('-'+tmn(q.credit))+' <small>تومان</small></b></div><div class="tot"><span>مبلغ قابل پرداخت</span><b>'+tmn(q.payable)+' <small>تومان</small></b></div></div>'+
+   '<div class="k-pb"><button class="k-btn pri" data-upq="'+q.plan_id+'">'+I('up')+'<span>ارتقا و پرداخت</span></button></div></div>'}).join('')+'</div>':
+  emptyBox('bag','فعلاً پلنی برای ارتقا در فروش نیست','لطفاً کمی بعد دوباره سر بزنید.');
+ return h}
+function wireUpg(u){backBtn(function(){A.upg=0;draw();window.scrollTo(0,0)});
+ Array.prototype.slice.call(document.querySelectorAll('[data-upq]')).forEach(function(b){b.onclick=function(){b.disabled=true;
+  act('/tg/api/upgrade',{uid:u.id,plan:+b.dataset.upq}).then(function(){buzz('success');toast('فاکتور ارتقا در چت ربات ارسال شد');setTimeout(closeApp,1400)})
+   .catch(function(e){buzz('error');b.disabled=false;toast(e.message=='not delivered'?NOSEND:e.message=='sales are off'?'فروش در حال حاضر بسته است':'انجام نشد؛ لطفاً دوباره امتحان کنید')})}})}
 function wire(u){var $=function(s){return document.querySelector(s)},all=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
  var sub=u.v2link,byId=function(id){return A.list.filter(function(x){return x.id==+id})[0]};
  all('[data-acc]').forEach(function(b){b.onclick=function(){if(A.cur==+b.dataset.acc)return;A.cur=+b.dataset.acc;buzz2();draw()}});
  function renew(id){A.renew=+id;A.svc='';A.view='buy';A.va=1;render();window.scrollTo(0,0)}
- function upgrade(id,b){b.disabled=true;act('/tg/api/upgrade',{uid:+id}).then(function(){buzz('success');toast('صفحه‌ی پرداخت ارتقا در چت ربات ارسال شد');setTimeout(closeApp,1400)}).catch(function(e){buzz('error');b.disabled=false;toast(e.message=='not delivered'?NOSEND:e.message=='sales are off'?'فروش در حال حاضر بسته است':'انجام نشد؛ لطفاً دوباره امتحان کنید')})}
  all('[data-renew]').forEach(function(b){b.onclick=function(){renew(b.dataset.renew)}});
- all('[data-upg]').forEach(function(b){b.onclick=function(){upgrade(b.dataset.upg,b)}});
+ all('[data-upv]').forEach(function(b){b.onclick=function(){A.upg=+b.dataset.upv;buzz2();draw();window.scrollTo(0,0)}});
  all('[data-tab]').forEach(function(b){b.onclick=function(){goTab(b.dataset.tab)}});
  all('[data-p],[data-pp]').forEach(function(b){b.onclick=function(){var v=b.dataset.p||b.dataset.pp;if(A.plat==v)return;A.plat=v;buzz2();draw()}});
  // folding parts open and close in place (the grid row animates); opening one closes the others beside it (one open
@@ -1482,8 +1507,8 @@ var _drawAdm=drawAdm;drawAdm=function(){if(AD.busy)return;var need=adNeed();if(n
   var card=function(p){return '<div class="card ad-pl'+(p.active?'':' off')+'" data-pl="'+p.id+'"><div class="ad-row"><b><bdi>'+esc(p.name)+'</bdi></b><span class="svc">'+(p.active?'🟢':'⚪️')+'</span></div>'+
    '<p class="lead">'+(p.gb>0?fa(p.gb)+' گیگ':'نامحدود')+' | '+(p.days?fa(p.days)+' روز':'بی‌پایان')+' | '+fa(p.conns)+' کاربره | <b>'+adNum(p.toman)+'</b> تومان'+(p.badge?' | '+esc(p.badge):'')+'</p>'+
    '<div class="acts"><button class="b" data-pe="'+p.id+'">ویرایش</button><button class="b" data-pt="'+p.id+'">'+(p.active?'خاموش کردن':'روشن کردن')+'</button></div></div>'};
-  h+=shown.length?['vip','game','v2ray'].map(function(k){var g=shown.filter(function(p){return (p.service||'vip')==k}).sort(function(a,b){return a.days-b.days||a.conns-b.conns||a.toman-b.toman});
-   return g.length?'<h3 class="ad-gh">'+(SV[k]||SV.vip)[0]+' '+(k=='v2ray'?'V2Ray':k=='game'?'WireGuard / Amnezia':'VIP')+' <small>'+fa(g.length)+' پلن</small></h3>'+g.map(card).join(''):''}).join(''):'<div class="empty"><b>'+(ps.length?'پلنی در این دسته نیست':'هنوز پلنی نیست')+'</b></div>';
+  h+=shown.length?['vip','pro','basic'].map(function(k){var g=shown.filter(function(p){return tk(p.service)==k}).sort(function(a,b){return a.days-b.days||a.conns-b.conns||a.toman-b.toman});
+   return g.length?'<h3 class="ad-gh">'+(SV[k]||SV.vip)[0]+' '+(SV[k]||SV.vip)[1]+' <small>'+fa(g.length)+' پلن</small></h3>'+g.map(card).join(''):''}).join(''):'<div class="empty"><b>'+(ps.length?'پلنی در این دسته نیست':'هنوز پلنی نیست')+'</b></div>';
  }else if(AD.tab=='disc'){var ds=AD.d.disc||[];
   h+=adCard('کد تازه','<div class="ad-g2"><div><span class="lbl">کد</span><input class="in" id="dc_c" placeholder="OFF20"></div><div><span class="lbl">% تخفیف</span><input class="in" id="dc_p" inputmode="numeric" value="10"></div><div><span class="lbl">تعداد استفاده</span><input class="in" id="dc_u" inputmode="numeric" value="100"></div><div><span class="lbl">اعتبار (ساعت، 0 = همیشه)</span><input class="in" id="dc_h" inputmode="numeric" value="0"></div></div><div class="acts one"><button class="b main" id="dc_add">ساختن کد</button></div>');
   h+=ds.length?'<div class="card">'+ds.map(function(d){return '<div class="row"><div class="nm"><b class="ltr">'+esc(d.code)+'</b><small>'+fa(d.percent)+'% · '+fa(d.uses)+' استفاده مانده'+(d.expires?' · تا '+dateFa(d.expires):'')+'</small></div><button class="b" data-dd="'+esc(d.code)+'">حذف</button></div>'}).join('')+'</div>':'<p class="lead">کدی نیست.</p>';
@@ -1568,7 +1593,7 @@ function priceEdit(){var el=document.getElementById('app'),P=(A.shop&&A.shop.cus
  if(!P){api('/tg/api/shop').then(function(r){A.shop=r;priceEdit()}).catch(function(e){toast(e.message)});return}
  var f=function(k,l,v){return '<div><span class="lbl">'+l+'</span><input class="in" data-pr="'+k+'" inputmode="decimal" value="'+esc(v)+'"></div>'},sv=P.services;
  var h='<div class="bh"><h1>💰 قیمت‌گذاری</h1></div><p class="lead">قیمت = زمان + ضریب × حجم + (کاربر − 1) × هر کاربر × ماه‌ها. زمان تا 30 روز: پایه × روز ÷ 30 (کمتر از 65٪ یک ماه نمی‌شود)، بیشتر از آن: پایه + (روز ÷ 30 − 1) × هر ماه؛ کاربر اضافه در ماه‌های بعد از اول 85٪. پلن دلخواه: به‌اضافه‌ی سود، دست‌کم 15٪ بالاتر از پلن فروشی هم‌اندازه یا کوچک‌تر، رو به بالا به پله‌ی گرد (پیش‌فرض 5,000).</p>';
- [['v2ray','🛡️ V2Ray'],['game','⚡ WireGuard / Amnezia'],['vip','👑 VIP']].forEach(function(x){var o=sv[x[0]];
+ [['basic','🛡️ BASIC'],['pro','⚡ PRO'],['vip','👑 VIP']].forEach(function(x){var o=sv[x[0]];
   h+=adCard(x[1],'<div class="ad-g2">'+f(x[0]+'.base','پایه (تومان)',o.base)+f(x[0]+'.factor','ضریب حجم',o.factor)+f(x[0]+'.user','هر کاربر بیشتر',o.user)+f(x[0]+'.month','هر ماه بیشتر',o.month)+'</div>')});
  h+=adCard('حجم (پله‌ای)','<span class="lbl">تا چند گیگ : تومانِ هر گیگ (0 = بقیه)</span><input class="in" data-pr="tiers" value="'+esc(P.tiers.map(function(t){return t[0]+':'+t[1]}).join(', '))+'">','مثلاً 20:1500, 50:1000, 100:1200, 0:800');
  h+=adCard('خرید دلخواه','<div class="ad-g2">'+f('margin','% سود دلخواه',P.margin)+f('round','گرد کردن (تومان)',P.round)+f('gb0','کمترین گیگ',P.gb[0])+f('gb1','بیشترین گیگ',P.gb[1])+f('d0','کمترین روز',P.days[0])+f('d1','بیشترین روز',P.days[1])+f('d2','گام روز',P.days[2])+f('users','بیشترین کاربر',P.users)+'</div>');
@@ -1578,7 +1603,7 @@ function priceEdit(){var el=document.getElementById('app'),P=(A.shop&&A.shop.cus
  var v=function(k){var e=el.querySelector('[data-pr="'+k+'"]');return e?+toEn(e.value):0};
  document.getElementById('pr_back').onclick=function(){drawAdm()};
  document.getElementById('pr_save').onclick=function(){var me=this,o={services:{},margin:v('margin'),round:v('round'),gb:[v('gb0'),v('gb1')],days:[v('d0'),v('d1'),v('d2')],users:v('users')};
-  ['v2ray','game','vip'].forEach(function(k){o.services[k]={base:v(k+'.base'),factor:v(k+'.factor'),user:v(k+'.user'),month:v(k+'.month')}});
+  ['basic','pro','vip'].forEach(function(k){o.services[k]={base:v(k+'.base'),factor:v(k+'.factor'),user:v(k+'.user'),month:v(k+'.month'),mult:+((sv[k]||{}).mult)||1}});
   o.tiers=toEn(el.querySelector('[data-pr="tiers"]').value).split(/[,،]/).map(function(x){var y=x.split(':');return [+y[0],+y[1]]}).filter(function(x){return x.length==2&&!isNaN(x[0])&&!isNaN(x[1])});
   me.disabled=true;pa('PUT','/api/settings',{pricing:JSON.stringify(o)}).then(function(){return api('/tg/api/shop')}).then(function(r){A.shop=r;buzz('success');toast('ذخیره شد');priceEdit()}).catch(function(e){buzz('error');toast(e.message||'ذخیره نشد');me.disabled=false})};
  document.getElementById('pr_gen').onclick=function(){if(!confirm('پلن‌های فعلی خاموش و 27 پلن تازه از روی جدول ساخته شوند؟'))return;var me=this;me.disabled=true;
@@ -1587,9 +1612,9 @@ function priceEdit(){var el=document.getElementById('app'),P=(A.shop&&A.shop.cus
 function planEdit(p){var n=!p;p=p||{name:'',gb:30,days:30,conns:1,toman:0,old_toman:0,badge:'',category:'',service:'vip',active:true};
  var el=document.getElementById('app'),f=function(k,l,v,m){return '<div><span class="lbl">'+l+'</span><input class="in" data-pk="'+k+'"'+(m?' inputmode="decimal"':'')+' value="'+esc(v)+'"></div>'};
  el.innerHTML='<div class="bh"><h1>'+(n?'پلن تازه':'ویرایش پلن')+'</h1></div><div class="card ad-card">'+f('name','اسم',p.name)+'<div class="ad-g2">'+f('gb','حجم (گیگ، 0 = نامحدود)',p.gb,1)+f('days','مدت (روز)',p.days,1)+f('conns','تعداد کاربر',p.conns,1)+f('toman','قیمت (تومان)',p.toman,1)+f('old_toman','قیمت خط‌خورده (0 = ندارد)',p.old_toman||0,1)+f('badge','برچسب (مثل 🔥 پیشنهاد ویژه)',p.badge||'')+f('category','دسته (مثل تک‌کاربره)',p.category||'')+
-  '<div><span class="lbl">سرویس</span><div class="chips2" id="pl_svc">'+[['v2ray','🛡️ V2Ray'],['game','⚡ WireGuard / Amnezia'],['vip','👑 VIP']].map(function(x){return '<button data-sv="'+x[0]+'" class="'+((p.service||'vip')==x[0]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div></div></div></div>'+
+  '<div><span class="lbl">سرویس</span><div class="chips2" id="pl_svc">'+[['basic','🛡️ BASIC'],['pro','⚡ PRO'],['vip','👑 VIP']].map(function(x){return '<button data-sv="'+x[0]+'" class="'+(tk(p.service)==x[0]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div></div></div></div>'+
   '<div class="bsave">'+(n?'<button class="b" id="pl_back">انصراف</button>':'<button class="b" id="pl_del">حذف</button>')+'<button class="b main" id="pl_go">ذخیره</button></div>';
- backBtn(function(){drawAdm()});var svc=p.service||'vip';
+ backBtn(function(){drawAdm()});var svc=tk(p.service);
  Array.prototype.slice.call(el.querySelectorAll('[data-sv]')).forEach(function(b){b.onclick=function(){svc=b.dataset.sv;Array.prototype.slice.call(el.querySelectorAll('[data-sv]')).forEach(function(x){x.classList.toggle('on',x==b)})}});
  var bk=document.getElementById('pl_back');if(bk)bk.onclick=function(){drawAdm()};
  var dl=document.getElementById('pl_del');if(dl)dl.onclick=function(){if(!confirm('این پلن حذف شود؟ (اگر سفارشی دارد فقط پنهان می‌شود)'))return;pa('DELETE','/api/plans/'+p.id).then(function(){AD.d.plans=null;drawAdm()}).catch(function(e){toast(e.message)})};

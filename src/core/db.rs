@@ -69,7 +69,7 @@ pub struct User {
     pub last_seen: i64,
     pub online: i64,
     pub warned: i64,
-    /// the stored tier ('v2ray' | 'gaming' | 'combo'; empty = not set yet, see `tier()`)
+    /// the stored tier ('basic' | 'pro' | 'vip'; a name before 3.78 still reads; empty = not set yet, see `tier()`)
     #[serde(rename = "tier_stored")]
     pub tier_raw: String,
     /// 3.69: 1 = the Xray / Hysteria2 credentials are keyed by the panel (`creds`); 0 = derived from the code as
@@ -145,17 +145,16 @@ impl User {
         self.protocols.split(',').any(|x| x.trim() == p)
     }
 
-    /// 'v2ray' when the account has only what a v2ray client reads (Xray, Hysteria2) and Xray is one of
-    /// them; 'game' when it has WireGuard or AmneziaWG and nothing a v2ray client reads (only the gaming
-    /// cores); else 'vip'
+    /// The lowest tier whose cores cover the account's protocols (3.78): 'vip' with KANKI MIX or Kanki DNS (or no
+    /// protocol at all, as before), 'pro' with WireGuard or AmneziaWG, else 'basic' (only Xray / Hysteria2)
     pub fn service(&self) -> &'static str {
         let ps: Vec<&str> = self.protocols.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
-        if ps.contains(&"xray") && ps.iter().all(|p| matches!(*p, "xray" | "hy2")) {
-            "v2ray"
-        } else if ps.iter().any(|p| matches!(*p, "wg" | "awg")) && ps.iter().all(|p| GAME_PROTOS.contains(p)) {
-            "game"
-        } else {
+        if ps.is_empty() || ps.iter().any(|p| !crate::access::PRO_PROTOS.contains(p)) {
             "vip"
+        } else if ps.iter().any(|p| matches!(*p, "wg" | "awg")) {
+            "pro"
+        } else {
+            "basic"
         }
     }
 
@@ -163,12 +162,13 @@ impl User {
         !self.nodes.trim().is_empty()
     }
 
-    /// Users without an explicit node list land on every node that accepts them
+    /// Users without an explicit node list land on every node that accepts them and is tagged for their tier
+    /// (3.78 `allowed_tiers`); an explicit list (the admin's own choice for this account) wins over the tags
     pub fn on(&self, n: &Node) -> bool {
         if self.explicit_nodes() {
             self.nodes.split(',').any(|x| x.trim() == n.id)
         } else {
-            n.accept_all
+            n.accept_all && n.takes(self.tier())
         }
     }
 }
@@ -194,6 +194,8 @@ pub struct Node {
     /// 'gaming' | 'antifilter' | 'hybrid' (see `crate::access::Role`)
     #[serde(rename = "role")]
     pub role_raw: String,
+    /// 3.78: the tiers whose accounts this server takes (`basic,pro,vip`; see `crate::access::parse_tiers`)
+    pub allowed_tiers: String,
 }
 
 impl Node {
@@ -216,7 +218,18 @@ impl Node {
             endpoint_mode: r.get(14)?,
             sync_state: r.get(15)?,
             role_raw: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
+            allowed_tiers: r.get::<_, Option<String>>(17)?.unwrap_or_default(),
         })
+    }
+
+    /// The tiers this server takes (empty = all three)
+    pub fn tiers(&self) -> Vec<crate::access::Tier> {
+        crate::access::parse_tiers(&self.allowed_tiers)
+    }
+
+    /// Does this server take accounts of tier `t`?
+    pub fn takes(&self, t: crate::access::Tier) -> bool {
+        self.tiers().contains(&t)
     }
 
     pub fn role(&self) -> crate::access::Role {
@@ -251,7 +264,7 @@ pub const MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 pub const CODE_DIGITS: usize = 39;
 
 const USER_COLS: &str = "id,username,code,limit_gb,used_bytes,expires_at,max_conn,enabled,protocols,nodes,notes,tg_id,created_at,last_seen,online,warned,tier,cred";
-const NODE_COLS: &str = "id,name,address,endpoint,token,enabled,online,last_sync,info,note,insecure,drain,maint,accept_all,endpoint_mode,sync_state,role";
+const NODE_COLS: &str = "id,name,address,endpoint,token,enabled,online,last_sync,info,note,insecure,drain,maint,accept_all,endpoint_mode,sync_state,role,allowed_tiers";
 
 /// The tier an account's protocol list makes: what the plans' services gave (`User::service`)
 pub fn tier_of_protocols(protocols: &str) -> crate::access::Tier {
@@ -305,9 +318,10 @@ fn migrate_phase3(c: &Connection) -> rusqlite::Result<()> {
         v
     };
     for (id, protos, tier) in rows {
+        // 3.78: the stored tier (its name before 3.78 still reads) never below the lowest tier that covers the
+        // account's protocols (an old gaming account with KANKI MIX becomes vip): nobody loses a core they have
         let t = crate::access::Tier::parse(&tier).unwrap_or_else(|| tier_of_protocols(&protos));
-        let covered = protos.split(',').map(|p| p.trim()).filter(|p| !p.is_empty()).all(|p| t.allows(p));
-        let next = if covered { t } else { crate::access::Tier::Vip };
+        let next = t.max(tier_of_protocols(&protos));
         if next.as_str() != tier {
             tx.execute("UPDATE users SET tier=?1 WHERE id=?2", params![next.as_str(), id])?;
         }
@@ -385,6 +399,20 @@ fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
              created INTEGER NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, oid INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS app_returns(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);",
     )
+}
+
+/// 3.78: the three nested tiers. Servers get their tier tags (`nodes.allowed_tiers`, every tier on every server that
+/// exists, so nobody moves); plans sell `basic` / `pro` / `vip` (the old names `v2ray` / `game` renamed in place, the
+/// orders keep their plans); the «new user» default tier follows. The accounts' tiers are renamed by `migrate_phase3`.
+fn migrate_tiers(c: &Connection) -> rusqlite::Result<()> {
+    add_column(c, "nodes", "allowed_tiers", "TEXT NOT NULL DEFAULT 'basic,pro,vip'")?;
+    let tx = c.unchecked_transaction()?;
+    tx.execute("UPDATE nodes SET allowed_tiers='basic,pro,vip' WHERE allowed_tiers IS NULL OR TRIM(allowed_tiers)=''", [])?;
+    tx.execute("UPDATE plans SET service='basic' WHERE service='v2ray'", [])?;
+    tx.execute("UPDATE plans SET service='pro' WHERE service IN ('game','gaming')", [])?;
+    tx.execute("UPDATE settings SET v='basic' WHERE k='default_tier' AND v='v2ray'", [])?;
+    tx.execute("UPDATE settings SET v='pro' WHERE k='default_tier' AND v IN ('gaming','game')", [])?;
+    tx.commit()
 }
 
 impl Db {
@@ -485,6 +513,7 @@ impl Db {
         migrate_hardening(&c).expect("schema: token expiry and audit chain (3.68)");
         migrate_phase3(&c).expect("schema: payment ledger, mini app nonces, vip tier (3.70)");
         migrate_app(&c).expect("schema: app trials, app orders, toman handover (3.77)");
+        migrate_tiers(&c).expect("schema: basic / pro / vip tiers and server tier tags (3.78)");
         // keep logs bounded
         trim_logs(&c);
         if let Err(e) = c.busy_timeout(std::time::Duration::from_secs(5)) {
@@ -539,7 +568,7 @@ impl Db {
         if self.get("v2ray_protocols").trim() == "xray" {
             self.set("v2ray_protocols", "xray,hy2");
         }
-        let v2: String = self.service_protocols("v2ray");
+        let v2: String = self.service_protocols("basic");
         let users = self.users();
         let last_plan: Vec<(i64, String)> = self.with(|c| {
             let Ok(mut st) = c.prepare(
@@ -560,7 +589,7 @@ impl Db {
             last.insert(uid, svc);
         }
         for u in &users {
-            if last.get(&u.id).map(|s| s.as_str()) != Some("v2ray") || u.service() == "v2ray" {
+            if !matches!(last.get(&u.id).map(|s| s.as_str()), Some("v2ray" | "basic")) || u.service() == "basic" {
                 continue;
             }
             let list: Vec<String> = v2.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
@@ -656,27 +685,26 @@ impl Db {
     }
 
     // ---------------- تنظیمات
-    /// The protocols an account of a plan's service gets ('v2ray', 'game' or 'vip'). The tier decides, never the
-    /// «New user» defaults: gaming = the admin's WireGuard / AmneziaWG choice + KANKI MIX + DNS (free with it),
-    /// v2ray = Xray (+ Hysteria2), vip = every core.
+    /// The protocols an account of a plan's tier gets ('basic', 'pro' or 'vip'; the names before 3.78 read too). The
+    /// tier decides, never the «New user» defaults: basic = Xray (+ Hysteria2, setting `v2ray_protocols`), pro = basic +
+    /// the admin's WireGuard / AmneziaWG choice (`game_protocols`), vip = every core.
     pub fn service_protocols(&self, service: &str) -> String {
-        if service == "game" {
-            let v = self.get("game_protocols");
-            let mut ok: Vec<&str> = v.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "wg" | "awg")).collect();
-            if ok.is_empty() {
-                ok = vec!["awg", "wg"];
-            }
-            let mut out = vec!["kmix"];
-            out.extend(ok);
-            out.push("dns");
-            return out.join(",");
-        }
-        if service == "v2ray" {
+        let basic = {
             let v = self.get("v2ray_protocols");
             let ok: Vec<&str> = v.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "xray" | "hy2")).collect();
             if ok.contains(&"xray") { ok.join(",") } else { "xray".into() }
-        } else {
-            crate::access::VIP_PROTOS.join(",")
+        };
+        match crate::access::Tier::of_service(service) {
+            crate::access::Tier::Basic => basic,
+            crate::access::Tier::Pro => {
+                let v = self.get("game_protocols");
+                let mut ok: Vec<&str> = v.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "wg" | "awg")).collect();
+                if ok.is_empty() {
+                    ok = vec!["awg", "wg"];
+                }
+                format!("{},{}", basic, ok.join(","))
+            }
+            crate::access::Tier::Vip => crate::access::VIP_PROTOS.join(","),
         }
     }
 
@@ -1134,8 +1162,6 @@ fn trim_logs(c: &Connection) {
     let _ = c.execute("DELETE FROM login_log WHERE id <= (SELECT id FROM login_log ORDER BY id DESC LIMIT 1 OFFSET ?1)", [LOGIN_LOG_KEEP]);
 }
 
-/// What a 'game' account may have: WireGuard, AmneziaWG and the Kanki app's gaming cores
-pub const GAME_PROTOS: &[&str] = &["kmix", "awg", "wg", "dns"];
 
 pub fn default_setting(k: &str) -> &'static str {
     match k {
@@ -1146,6 +1172,8 @@ pub fn default_setting(k: &str) -> &'static str {
         "default_protocols" => "wg,awg,hy2,kmix",
         // 3.70: the tier of a user made in the panel without one (its protocols come from the tier)
         "default_tier" => "vip",
+        // 3.78: the trade-in credit of a mid-cycle upgrade, percent of what is left of the paid price
+        "upgrade_credit_pct" => "85",
         // 3.72: Kanki DNS registration over plain HTTP stays open until the admin closes it (apps before 1.45.2 use it)
         "allow_plain_http_kdns" => "1",
         // what a 'v2ray' plan gives: the links the v2ray clients read (Xray and Hysteria2)
@@ -1221,6 +1249,38 @@ mod tests {
         assert!(peer_ip("10.66", 64024).is_none());
     }
 
+    /// 3.78: a database from before the three tiers: plans and the default tier renamed in place (the orders keep
+    /// their plans), every server takes every tier, every account keeps every core it had
+    #[test]
+    fn an_old_database_moves_to_the_three_tiers_without_losing_anything() {
+        let (dir, db) = temp_db();
+        db.exec("INSERT INTO plans(name,days,gb,toman,service) VALUES('v',30,10,1000,'v2ray'),('g',30,10,2000,'game'),('x',30,10,3000,'vip')", &[]).unwrap();
+        db.exec("INSERT INTO orders(tg_id,plan_id,kind,status,created) VALUES(1,2,'new','done',0)", &[]).unwrap();
+        db.exec("INSERT INTO nodes(id,name,address,endpoint,token) VALUES('n1','DE','https://x','','t')", &[]).unwrap();
+        db.exec("UPDATE nodes SET allowed_tiers=''", &[]).unwrap();
+        db.set("default_tier", "gaming");
+        let g = db.create_user("oldg", 10.0, 30, 1, "kmix,awg,wg,dns", "", "", 0).unwrap();
+        let v = db.create_user("oldv", 10.0, 30, 1, "xray,hy2,awg", "", "", 0).unwrap();
+        db.exec("UPDATE users SET tier='gaming' WHERE id=?1", &[&g.id]).unwrap();
+        db.exec("UPDATE users SET tier='v2ray' WHERE id=?1", &[&v.id]).unwrap();
+        drop(db);
+        let db = Db::open(dir.join("kanki.db").to_str().unwrap());
+        let svc: Vec<String> = db.with(|c| { let mut s = c.prepare("SELECT service FROM plans ORDER BY id").unwrap(); let v = s.query_map([], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect(); v });
+        assert_eq!(svc, vec!["basic", "pro", "vip"]);
+        let plan_of_order: i64 = db.with(|c| c.query_row("SELECT plan_id FROM orders", [], |r| r.get(0)).unwrap());
+        assert_eq!(plan_of_order, 2);
+        assert_eq!(db.get("default_tier"), "pro");
+        assert_eq!(db.node("n1").unwrap().allowed_tiers, "basic,pro,vip");
+        let (g2, v2) = (db.user(g.id).unwrap(), db.user(v.id).unwrap());
+        assert_eq!((g2.tier_raw.as_str(), g2.protocols.as_str()), ("vip", "kmix,awg,wg,dns"));
+        assert_eq!((v2.tier_raw.as_str(), v2.protocols.as_str()), ("pro", "xray,hy2,awg"));
+        // opening it again changes nothing more
+        drop(db);
+        let db = Db::open(dir.join("kanki.db").to_str().unwrap());
+        assert_eq!((db.user(g.id).unwrap().tier_raw, db.user(v.id).unwrap().tier_raw), ("vip".to_string(), "pro".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn plan_services() {
         let (dir, db) = temp_db();
@@ -1230,32 +1290,35 @@ mod tests {
         assert_eq!(s, "vip");
         // 3.70: vip is every core, whatever the «New user» defaults say
         assert_eq!(db.service_protocols("vip"), "xray,hy2,kmix,awg,wg,dns");
+        // 3.78: basic = Xray (+ Hysteria2); the names before 3.78 read as their tier
+        assert_eq!(db.service_protocols("basic"), "xray,hy2");
         assert_eq!(db.service_protocols("v2ray"), "xray,hy2");
         db.set("v2ray_protocols", "xray,hy2,wg");
-        assert_eq!(db.service_protocols("v2ray"), "xray,hy2");
+        assert_eq!(db.service_protocols("basic"), "xray,hy2");
         db.set("v2ray_protocols", "wg");
-        assert_eq!(db.service_protocols("v2ray"), "xray");
+        assert_eq!(db.service_protocols("basic"), "xray");
+        db.set("v2ray_protocols", "xray,hy2");
         let u = db.create_user("v2u", 10.0, 30, 1, "xray", "", "", 0).unwrap();
-        assert_eq!(u.service(), "v2ray");
-        let u = db.create_user("v2h", 10.0, 30, 1, "xray,hy2", "", "", 0).unwrap();
-        assert_eq!(u.service(), "v2ray");
+        assert_eq!((u.service(), u.tier()), ("basic", crate::access::Tier::Basic));
+        let u = db.create_user("hy", 10.0, 30, 1, "hy2", "", "", 0).unwrap();
+        assert_eq!(u.service(), "basic");
+        // pro = basic + the admin's WireGuard / AmneziaWG choice; never KANKI MIX or Kanki DNS
+        assert_eq!(db.service_protocols("pro"), "xray,hy2,awg,wg");
+        assert_eq!(db.service_protocols("game"), "xray,hy2,awg,wg");
+        db.set("game_protocols", "awg,kmix,dns");
+        assert_eq!(db.service_protocols("pro"), "xray,hy2,awg");
+        db.set("game_protocols", "kmix");
+        assert_eq!(db.service_protocols("pro"), "xray,hy2,awg,wg");
+        let u = db.create_user("gm", 10.0, 30, 1, "wg,awg", "", "", 0).unwrap();
+        assert_eq!(u.service(), "pro");
+        let u = db.create_user("gm2", 10.0, 30, 1, "xray,hy2,awg", "", "", 0).unwrap();
+        assert_eq!(u.service(), "pro");
+        // KANKI MIX or Kanki DNS make vip, and so does nothing at all (as before)
         let u = db.create_user("vipu", 10.0, 30, 1, "wg,awg,hy2,kmix,xray", "", "", 0).unwrap();
         assert_eq!(u.service(), "vip");
-        let u = db.create_user("hy", 10.0, 30, 1, "hy2", "", "", 0).unwrap();
-        assert_eq!(u.service(), "vip");
-        // the gaming service: WireGuard / AmneziaWG (and the app's KANKI MIX), never a v2ray link
-        // 3.70: KANKI MIX and DNS always come with it
-        assert_eq!(db.service_protocols("game"), "kmix,awg,wg,dns");
-        db.set("game_protocols", "awg,xray,hy2");
-        assert_eq!(db.service_protocols("game"), "kmix,awg,dns");
-        db.set("game_protocols", "kmix");
-        assert_eq!(db.service_protocols("game"), "kmix,awg,wg,dns");
-        let u = db.create_user("gm", 10.0, 30, 1, "wg,awg,kmix", "", "", 0).unwrap();
-        assert_eq!(u.service(), "game");
-        // the default full list (with Hysteria2) stays VIP
-        let u = db.create_user("vip2", 10.0, 30, 1, "wg,awg,hy2,kmix", "", "", 0).unwrap();
-        assert_eq!(u.service(), "vip");
         let u = db.create_user("km", 10.0, 30, 1, "kmix", "", "", 0).unwrap();
+        assert_eq!(u.service(), "vip");
+        let u = db.create_user("dn", 10.0, 30, 1, "xray,dns", "", "", 0).unwrap();
         assert_eq!(u.service(), "vip");
         let _ = std::fs::remove_dir_all(&dir);
     }

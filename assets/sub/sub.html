@@ -142,19 +142,19 @@ var I={v:'<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor
  qr:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/></svg>'};
 function acc(key,ic,cls,title,sub,body){return '<section class="card acc" data-k="'+key+'"><button type="button" class="ah" aria-expanded="false"><span class="ai '+cls+'">'+ic+'</span><span class="at"><b>'+title+'</b><small>'+sub+'</small></span>'+I.v+'</button><div class="ab"><div><div class="ai2">'+body+'</div></div></div></section>'}
 function route(iran,flag){return iran?'<span class="tag t">🇮🇷→'+esc(flag||'🌐')+' تانل</span>':'<span class="tag d">مستقیم</span>'}
-var tier=D.tier||'vip',h='';
+var tier=D.tier||'vip',h='',S=D.sections||{v2ray:true,amnezia:!!D.amnezia,wg:true},basic=tier==='basic'||tier==='v2ray';
 var v2=D.v2||[],wg=D.wg||[];
-if(v2.length||tier==='v2ray'){
+if(S.v2ray!==false){
  h+=acc('v2','V2','v','<bdi>V2Ray</bdi>','<bdi>Xray · Hysteria2</bdi> · '+v2.length+' کشور',
   v2.length?v2.map(function(g){var n=[];if(g.xray)n.push('<bdi>Xray</bdi> '+g.xray);if(g.hy2)n.push('<bdi>Hysteria2</bdi> '+g.hy2);
    return '<div class="row"><span class="fl">'+esc(g.flag||'🌐')+'</span><span class="rt"><b><bdi>'+esc(g.country)+'</bdi></b><small>'+n.join(' · ')+'</small></span><span class="bs"><button type="button" class="b2" data-v2="'+(+g.i)+'">'+I.cp+'کپی</button></span></div>'}).join('')
   :'<p class="empty">فعلاً لینکی برای این اشتراک نیست.</p>')}
-if(D.amnezia&&tier!=='v2ray'){
+if(!basic&&S.amnezia&&D.amnezia){
  var nI=wg.filter(function(x){return x.iran}).length,nD=wg.length-nI;
  h+=acc('am','AV','a','پشتیبان <bdi>AmneziaVPN</bdi>','همه‌ی کانفیگ‌ها در یک فایل',
   '<div class="row"><span class="rt"><b>یک فایل برای برنامه‌ی <bdi>AmneziaVPN</bdi></b><small>'+(nD?'<span class="tag d">مستقیم '+nD+'</span>':'')+(nI?'<span class="tag t">🇮🇷 تانل '+nI+'</span>':'')+'<span class="fn">🇮🇷→🇩🇪 AWG</span></small></span>'+
   '<span class="bs"><button type="button" class="b2" id="amd">'+I.dl+'دانلود</button></span></div><p class="note">در برنامه: «بازیابی از نسخه‌ی پشتیبان» و این فایل را انتخاب کنید.</p>')}
-if(wg.length&&tier!=='v2ray'){
+if(!basic&&S.wg!==false&&wg.length){
  h+=acc('wg','WG','w','<bdi>WireGuard</bdi>',wg.length+' کانفیگ',
   wg.map(function(x,i){return '<div class="row wgr"><span class="fl">'+esc(x.flag||'🌐')+'</span><span class="rt"><b><bdi>'+esc(x.country)+'</bdi> · <bdi>'+esc(x.proto)+'</bdi></b><small>'+route(x.iran,x.flag)+'<span class="fn">'+esc(x.file)+'</span></small></span>'+
    '<span class="bs"><button type="button" class="b2" data-wd="'+i+'">'+I.dl+'دانلود</button><button type="button" class="b2" data-wc="'+i+'">'+I.cp+'کپی</button><button type="button" class="b2" data-wq="'+i+'">'+I.qr+'<bdi>QR</bdi></button></span></div>'}).join(''))}

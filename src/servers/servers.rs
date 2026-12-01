@@ -57,6 +57,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/servers/:id/ports", post(set_ports))
         .route("/api/servers/:id/kmix", post(kmix_switch))
         .route("/api/servers/:id/role", post(role_set))
+        .route("/api/servers/:id/tiers", post(tiers_set))
         .route("/api/servers/:id/cores", post(cores_set))
         .route("/api/servers/:id/command", get(command_again))
         .route("/api/servers/:id/replace", post(replace_machine))
@@ -1352,6 +1353,34 @@ async fn role_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b):
     Json(json!({ "ok": true, "role": role.as_str(), "denied": role.denied(), "off": crate::cores::off_list(&app, &nid) })).into_response()
 }
 
+/// { tiers: ["basic","pro","vip"] } (3.78) — which tiers' accounts this server takes (one at least). A user without
+/// their own server list lands only on servers tagged for their tier; their links and files follow on the next sync.
+async fn tiers_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+    let _ = guard!(app, h, "nodes");
+    let Some(list) = b["tiers"].as_array().filter(|a| a.len() <= 3) else {
+        return err(StatusCode::BAD_REQUEST, "tiers: a list of basic, pro, vip");
+    };
+    let names: Vec<String> = match list.iter().map(|x| x.as_str().map(|s| s.to_string())).collect::<Option<Vec<_>>>() {
+        Some(v) => v,
+        None => return err(StatusCode::BAD_REQUEST, "tiers: a list of basic, pro, vip"),
+    };
+    let stored = match crate::access::tiers_str(&names) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    let nid = match node_of_key(&app, &id) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    match app.db.exec("UPDATE nodes SET allowed_tiers=?1 WHERE id=?2", &[&stored, &nid]) {
+        Ok(1) => {}
+        Ok(_) => return err(StatusCode::NOT_FOUND, "unknown server"),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "the tiers could not be saved"),
+    }
+    crate::api::spawn_sync(&app);
+    Json(json!({ "ok": true, "allowed_tiers": stored.split(',').collect::<Vec<_>>() })).into_response()
+}
+
 /// { core: wg|awg|hy2, on: bool } — one core of this server on or off (stopped, port closed, no links)
 async fn core_switch(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
@@ -1769,7 +1798,7 @@ mod tests {
             id: "n1".into(), name: "Germany".into(), address: String::new(), endpoint: String::new(), token: String::new(),
             enabled: true, online: true, last_sync: 0, info: r#"{"wg_pub":"k","wg_port":"51824"}"#.into(), note: String::new(),
             insecure: false, drain: false, maint: false, accept_all: true, endpoint_mode: "custom".into(), sync_state: String::new(),
-            role_raw: String::new(),
+            role_raw: String::new(), allowed_tiers: String::new(),
         };
         let mut km = crate::kmix::Settings { on: true, port: 4000, parity: 3, legacy_parity: 3, hop: String::new(), gaming: true, nodes: Default::default() };
         // not installed and no port of its own: nothing to hold yet

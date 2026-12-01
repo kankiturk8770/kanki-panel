@@ -101,6 +101,8 @@ mod mtu;
 mod bot;
 #[path = "bot/shop.rs"]
 mod shop;
+#[path = "bot/upgrade.rs"]
+mod upgrade;
 #[path = "bot/miniapp.rs"]
 mod miniapp;
 #[path = "bot/channel.rs"]

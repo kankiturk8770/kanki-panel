@@ -614,11 +614,12 @@ fn account_json(app: &App, u: &User) -> Value {
         "used_gb": (u.used_gb() * 100.0).round() / 100.0, "limit_gb": u.limit_gb,
         "expires_ts": u.expires_at, "days_left": left, "connections": u.max_conn,
         "link": format!("{}/sub/{}", crate::api::sub_origin(app), u.sub_code()),
-        // "v2ray": only the subscription for v2ray apps (the page then leaves out the AmneziaWG / WireGuard parts)
+        // the lowest tier its protocols make ('basic' = only the V2Ray link: the page leaves out AmneziaWG / WireGuard)
         "service": u.service(),
-        // 3.70: the account's tier and, for v2ray / gaming, the price of becoming vip in place
-        "tier": u.tier().as_str(), "tier_name": u.tier().label(),
-        "upgrade": if u.tier().upgrades_to(crate::access::Tier::Vip) && u.active() && u.notes != "trial" { json!(crate::shop::upgrade_price(&crate::shop::pricing(&app.db), u)) } else { Value::Null },
+        // 3.78: the account's tier and, for basic / pro, the upgrades on offer with their trade-in credit (priced here;
+        // the page only shows them and sends back the plan's id)
+        "tier": u.tier().as_str(), "tier_name": u.tier().badge(),
+        "upgrade": upgrade_json(app, u),
         "v2link": crate::api::v2_sub_link(app, u),
         "code": u.sub_code(),
         "wg": protos.contains(&"wireguard"), "awg": protos.contains(&"amneziawg"), "hy2": protos.contains(&"hysteria2"),
@@ -632,10 +633,22 @@ fn account_json(app: &App, u: &User) -> Value {
     })
 }
 
+/// The upgrades of account `u` for the page: what is left of it and each target plan with its price, credit and the
+/// price to pay; null when it cannot be upgraded (a trial, VIP already, not active)
+fn upgrade_json(app: &App, u: &User) -> Value {
+    match crate::upgrade::quotes(&app.db, u, now()) {
+        Ok((b, qs)) => json!({
+            "days_left": b.remaining_days.floor() as i64, "ratio": (b.ratio * 1000.0).round() / 1000.0,
+            "plans": qs.iter().map(|q| q.to_json()).collect::<Vec<_>>(),
+        }),
+        Err(_) => Value::Null,
+    }
+}
+
 /// The address of the Kanki app's Android file for this subscriber (`/sub/<code>/app/<abi>`: only a subscriber's
 /// code downloads it): the 64-bit build first, else the universal one; "" for a v2ray account or with no file
 fn apk_url(app: &App, u: &User) -> String {
-    if u.tier() == crate::access::Tier::V2ray {
+    if u.tier() == crate::access::Tier::Basic {
         return String::new();
     }
     let files: Vec<crate::apps::AppFile> = crate::apps::list(app).into_iter().filter(|f| !f.tg_only).collect();
@@ -870,19 +883,24 @@ async fn buy(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
     Json(json!({ "ok": true })).into_response()
 }
 
-/// POST /tg/api/upgrade {uid}: a v2ray / gaming account of the caller to vip on the same account (the price
-/// difference); the bot shows the price and the payment methods in the chat
+/// POST /tg/api/upgrade {uid, plan} (3.78): one of the caller's BASIC / PRO accounts up to listed plan `plan` of a
+/// higher tier. The price and the trade-in credit are computed here (`crate::upgrade`); a body that carries a price of
+/// its own is refused. The bot shows the invoice and the payment methods in the chat.
 async fn upgrade(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
     let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
+    if ["price", "payable", "credit", "toman", "amount"].iter().any(|k| b.get(*k).is_some()) {
+        return fail(StatusCode::BAD_REQUEST, "the price is set by the panel");
+    }
     let u = match account(&app, tg, int(&b, "uid")) { Ok(u) => u, Err(r) => return r };
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales are off");
     }
-    if !u.tier().upgrades_to(crate::access::Tier::Vip) {
-        return fail(StatusCode::CONFLICT, "this account is already vip");
+    let plan = int(&b, "plan");
+    if let Err(e) = crate::upgrade::quote(&app.db, &u, plan, now()) {
+        return fail(StatusCode::CONFLICT, &format!("not upgradable: {}", e));
     }
     let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
-    match bot.start_upgrade(tg, u.id).await {
+    match bot.start_upgrade(tg, u.id, plan).await {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
         Ok(false) => undelivered(),
         Err(e) => fail(StatusCode::BAD_REQUEST, &e),
@@ -1046,7 +1064,7 @@ mod tests {
         assert_eq!((crate::shop::pricing(&app.db).vip.base, crate::shop::pricing(&app.db).vip.user), (60000.0, 25000.0));
         assert_eq!(app.db.get("game_protocols"), "awg");
         let (st, v) = call(500, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await;
-        assert_eq!((st, v["added"].as_i64()), (200, Some(4)));
+        assert_eq!((st, v["added"].as_i64()), (200, Some(12)));
         assert_eq!(call(501, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await.0, 403);
         // discount codes
         assert_eq!(call(500, json!({"method": "POST", "path": "/api/discounts", "body": {"code": "off20", "percent": 20, "uses": 5}})).await.0, 200);
@@ -1182,6 +1200,25 @@ mod tests {
         assert_eq!(hit(&app, "POST", "/tg/api/file", Some(&me), Some("nonce-aaaaaaaaaaaa-3"), Some(json!({"uid": theirs.id, "p": "a"}))).await.0, 404);
         assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-aaaaaaaaaaaa-4"), Some(json!({"uid": theirs.id}))).await.0, 404);
         assert_eq!(hit(&app, "POST", "/tg/api/buy", Some(&me), Some("nonce-aaaaaaaaaaaa-5"), Some(json!({"pid": 999999, "renew": theirs.id}))).await.0, 404);
+        // 3.78: the upgrade never takes a price from the page, and offers only higher tiers' plans
+        crate::shop::curated_once(&app.db);
+        let basic = app.db.create_user("basic1", 30.0, 20, 1, "xray,hy2", "", "", 700).unwrap();
+        let plan = |svc: &str| -> i64 { app.db.with(|c| c.query_row("SELECT id FROM plans WHERE active=1 AND service=?1 ORDER BY toman DESC LIMIT 1", [svc], |r| r.get(0)).unwrap()) };
+        for (i, k) in ["price", "payable", "credit", "toman"].iter().enumerate() {
+            let mut b = json!({"uid": basic.id, "plan": plan("vip")});
+            b[*k] = json!(1000);
+            assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some(&format!("nonce-upg-aaaaaaaa-{}", i)), Some(b)).await.0, 400, "{}", k);
+        }
+        assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-upg-bbbbbbbb-1"), Some(json!({"uid": basic.id, "plan": plan("basic")}))).await.0, 409);
+        assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-upg-bbbbbbbb-2"), Some(json!({"uid": theirs.id, "plan": plan("vip")}))).await.0, 404);
+        assert_eq!(app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE category LIKE 'upgrade:%'", [], |r| r.get::<_, i64>(0)).unwrap()), 0);
+        // the account's upgrades as the page sees them: the higher plans with the panel's own prices
+        let (st, v) = hit(&app, "GET", "/tg/api/me", Some(&me), None, None).await;
+        let acc = v["accounts"].as_array().or(v["list"].as_array()).and_then(|l| l.iter().find(|a| a["id"] == basic.id).cloned()).unwrap_or_else(|| panic!("{}", v));
+        assert_eq!((st, acc["tier"].as_str()), (200, Some("basic")));
+        let ups = acc["upgrade"]["plans"].as_array().unwrap();
+        assert_eq!(ups.len(), 8);
+        assert!(ups.iter().all(|q| q["tier"] != "basic" && q["payable"].as_i64() == Some(q["price"].as_i64().unwrap() - q["credit"].as_i64().unwrap())));
         // a body that is not an object, or too big
         assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("nonce-aaaaaaaaaaaa-6"), Some(json!([1, 2]))).await.0, 400);
         assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("nonce-aaaaaaaaaaaa-7"), Some(json!({"x": "y".repeat(20_000)}))).await.0, 413);

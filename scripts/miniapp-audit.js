@@ -14,20 +14,22 @@ const HTML = fs.readFileSync(path.join(ROOT, 'assets/bot/miniapp.html'), 'utf8')
 const FONT = fs.readFileSync(path.join(ROOT, 'assets/fonts/vazirmatn.woff'));
 const NOW = Math.floor(Date.now() / 1000);
 
-// 3.77: the one all-in-one catalog (shop.rs CURATED): four plans, every one the whole service
+// 3.78: the three tiers' catalog (shop.rs CURATED): four plans a tier: [tier, gb, days, users, toman, badge]
 const CURATED = [
-  ['vip', 20, 1, 125000, ''], ['vip', 50, 1, 185000, '🔥 پرفروش'], ['vip', 50, 2, 230000, ''], ['vip', 100, 2, 320000, '⭐ ویژه'],
+  ['basic', 30, 30, 1, 90000, ''], ['basic', 60, 30, 2, 140000, '🔥 پرفروش'], ['basic', 120, 60, 2, 250000, ''], ['basic', 200, 90, 3, 370000, '⭐ ویژه'],
+  ['pro', 40, 30, 1, 140000, ''], ['pro', 80, 30, 2, 200000, '🔥 پرفروش'], ['pro', 160, 60, 2, 360000, ''], ['pro', 250, 90, 3, 520000, '⭐ ویژه'],
+  ['vip', 50, 30, 1, 190000, ''], ['vip', 100, 30, 2, 270000, '🔥 پرفروش'], ['vip', 200, 60, 2, 470000, ''], ['vip', 300, 90, 3, 680000, '⭐ ویژه'],
 ];
 const PRICING = {
   tiers: [[20, 1500], [50, 1000], [100, 1200], [0, 800]],
-  services: { v2ray: { base: 25000, factor: 0.9, user: 20000, month: 30000 }, game: { base: 37000, factor: 0.9, user: 20000, month: 30000 }, vip: { base: 50000, factor: 1, user: 25000, month: 35000 } },
+  services: { basic: { base: 25000, factor: 0.9, user: 20000, month: 30000, mult: 1 }, pro: { base: 37000, factor: 0.9, user: 20000, month: 30000, mult: 1 }, vip: { base: 50000, factor: 1, user: 25000, month: 35000, mult: 1 } },
   margin: 20, round: 5000, min_month: 0.65, long_month: 0.85, floor_pct: 15,
   gb: [10, 300], days: [15, 180, 15], users: 4, on: true,
 };
 const SHOP = {
   sales: true,
-  plans: CURATED.map((p, i) => ({ id: i + 1, name: p[0], service: p[0], gb: p[1], days: 30, conns: p[2], toman: p[3], badge: p[4], old_toman: 0, usd: 0 })),
-  custom: Object.assign({}, PRICING, { floors: CURATED.map(p => [p[0], p[1], 30, p[2], p[3]]) }),
+  plans: CURATED.map((p, i) => ({ id: i + 1, name: p[0], service: p[0], gb: p[1], days: p[2], conns: p[3], toman: p[4], badge: p[5], old_toman: 0, usd: 0 })),
+  custom: Object.assign({}, PRICING, { floors: CURATED.map(p => [p[0], p[1], p[2], p[3], p[4]]) }),
   live: { total: 5, online: 5 },
 };
 const srv = (name, cc, iran, protocols) => ({ name, cc, iran, protocols });
@@ -39,20 +41,23 @@ const ME = {
   accounts: [
     ACC({ id: 1, name: 'sara', service: 'vip', tier: 'vip', wg: true, awg: true, amz: true, links: 'vless://a', apk: 'https://sub.kanki.test/sub/kanki-1-abcdef/app/arm64-v8a',
       servers: [srv('de1', 'DE', false, ['wireguard', 'amneziawg', 'xray']), srv('nl1', 'NL', true, ['wireguard', 'amneziawg', 'hysteria2']), srv('fi1', 'FI', false, ['xray'])] }),
-    ACC({ id: 2, name: 'nima', service: 'game', tier: 'gaming', wg: true, awg: true, amz: true, links: '', upgrade: 85000, apk: 'https://sub.kanki.test/sub/kanki-2/app/arm64-v8a',
-      servers: [srv('de1', 'DE', false, ['wireguard', 'amneziawg', 'kankimix'])] }),
-    ACC({ id: 3, name: 'mahtab', service: 'v2ray', tier: 'v2ray', wg: false, awg: false, amz: false, links: 'vless://b', upgrade: 60000, connections: 1,
+    ACC({ id: 2, name: 'nima', service: 'pro', tier: 'pro', wg: true, awg: true, amz: true, links: 'vless://p',
+      upgrade: { days_left: 20, ratio: 0.4, plans: [{ plan_id: 9, tier: 'vip', tier_name: '👑 VIP', name: 'VIP', gb: 50, days: 30, users: 1, price: 190000, credit: 55000, payable: 135000 }, { plan_id: 12, tier: 'vip', tier_name: '👑 VIP', name: 'VIP', gb: 300, days: 90, users: 3, price: 680000, credit: 55000, payable: 625000 }] },
+      servers: [srv('de1', 'DE', false, ['wireguard', 'amneziawg', 'xray'])] }),
+    ACC({ id: 3, name: 'mahtab', service: 'basic', tier: 'basic', wg: false, awg: false, amz: false, links: 'vless://b', connections: 1,
+      upgrade: { days_left: 12, ratio: 0.3, plans: [{ plan_id: 5, tier: 'pro', tier_name: '⚡ PRO', name: 'PRO', gb: 40, days: 30, users: 1, price: 140000, credit: 20000, payable: 120000 }, { plan_id: 9, tier: 'vip', tier_name: '👑 VIP', name: 'VIP', gb: 50, days: 30, users: 1, price: 190000, credit: 20000, payable: 170000 }] },
       servers: [srv('de1', 'DE', false, ['xray', 'hysteria2']), srv('nl1', 'NL', false, ['xray'])] }),
   ],
   orders: [
     { id: 12, plan: 'VIP · 50 گیگ · 30 روزه · 1 کاربر', amount: '185000', status: 'done', method: 'card', created: NOW - 86400, kind: 'new' },
-    { id: 13, plan: 'دلخواه V2Ray · 75 گیگ · 60 روزه · 2 کاربره', amount: '310000', status: 'pending', method: 'card', created: NOW - 3600, kind: 'renew' },
+    { id: 13, plan: 'دلخواه BASIC · 75 گیگ · 60 روزه · 2 کاربره', amount: '310000', status: 'pending', method: 'card', created: NOW - 3600, kind: 'renew' },
+    { id: 14, plan: 'ارتقا به VIP · nima', amount: '135000', status: 'pending', method: 'card', created: NOW - 600, kind: 'upgrade' },
   ],
   need_name: false, name_hint: '', trial: false, offer: 0, brand: 'کانکی', android_app: true, app_link: '', win_link: 'https://kanki.test/win', support: '@kanki_support', admin: false,
 };
 // the prices shop.rs pins in its tests (`shop::tests`): formula only, then with the curated floor
-const PINNED_BARE = [['v2ray', 10, 15, 1, 40000], ['vip', 120, 90, 3, 470000], ['game', 75, 45, 2, 195000], ['v2ray', 255, 105, 4, 610000], ['game', 300, 180, 4, 905000]];
-const PINNED_FLOOR = [['vip', 50, 30, 1, 215000], ['vip', 20, 30, 1, 145000], ['vip', 100, 30, 2, 385000]];
+const PINNED_BARE = [['basic', 10, 15, 1, 40000], ['vip', 120, 90, 3, 470000], ['pro', 75, 45, 2, 195000], ['basic', 255, 105, 4, 610000], ['pro', 300, 180, 4, 905000]];
+const PINNED_FLOOR = [['vip', 50, 30, 1, 220000], ['basic', 30, 30, 1, 105000], ['pro', 80, 30, 2, 285000]];
 
 const TG_STUB = `(() => {
   const ev = {};
@@ -181,7 +186,7 @@ async function tab(p, t) {
 
 (async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  for (const vp of [{ width: 360, height: 780 }, { width: 390, height: 844 }, { width: 412, height: 915 }, { width: 430, height: 932 }]) {
+  for (const vp of [{ width: 360, height: 780 }, { width: 390, height: 844 }, { width: 412, height: 915 }, { width: 430, height: 932 }, { width: 1280, height: 800 }]) {
     const w = `${vp.width}x${vp.height}`;
     const { p, ctx, errors } = await page(browser, vp);
     // the tab bar: every customer tab, one row
@@ -213,12 +218,21 @@ async function tab(p, t) {
 
     await tab(p, 'shop');
     await geometry(p, w + ' shop');
-    if ((await p.$$('.k-plan')).length !== 4) fail(w, 'shop: not 4 plan cards');
-    // 3.77: one all-in-one service: no service switch, the whole service's clients
-    if ((await p.$$('[data-svc]')).length) fail(w, 'shop: a service switch is shown for one service');
+    // 3.78: three tier tabs in one row, VIP first; each tier its own two 30-day plans and its clients
     {
-      const cl = await p.$eval('.k-cl span', e => e.textContent).catch(() => '');
-      if (cl !== 'Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard') fail(w, `shop vip: clients «${cl}»`);
+      const tabs = await p.$$eval('[data-svc]', bs => bs.map(b => [b.dataset.svc, Math.round(b.getBoundingClientRect().top)]));
+      if (tabs.map(t => t[0]).join() !== 'vip,pro,basic') fail(w, 'shop: tier tabs ' + JSON.stringify(tabs));
+      if (new Set(tabs.map(t => t[1])).size !== 1) fail(w, 'shop: tier tabs wrap onto two rows');
+      if ((await p.$$('.k-plan')).length !== 2) fail(w, 'shop: VIP opens without its 2 thirty-day plan cards');
+      const want = { vip: 'Kanki VPN – v2rayNG – V2Box – AmneziaVPN – WireGuard', pro: 'AmneziaVPN – WireGuard – v2rayNG – V2Box', basic: 'v2rayNG – V2Box – v2rayN' };
+      for (const t of ['pro', 'basic', 'vip']) {
+        await p.click(`[data-svc="${t}"]`);
+        await p.waitForTimeout(350);
+        if ((await p.$$('.k-plan')).length !== 2) fail(w, `shop ${t}: not 2 thirty-day plan cards`);
+        const cl = await p.$eval('.k-cl span', e => e.textContent).catch(() => '');
+        if (cl !== want[t]) fail(w, `shop ${t}: clients «${cl}»`);
+        await geometry(p, `${w} shop ${t}`);
+      }
     }
     // 30 روزه ⇄ پلن دلخواه: the next painted frame already holds the new view, fully opaque (never a blank page)
     for (const k of ['*custom*', '1', '*custom*', '1']) {
@@ -370,6 +384,31 @@ async function tab(p, t) {
 
     errors.forEach(e => fail(w, e));
     await ctx.close();
+    {
+      const { p, ctx, errors } = await page(browser, vp);
+    // 3.78 (own page: its tap closes the app): the upgrade of the BASIC account: the higher plans with price, credit and payable; a tap posts plan + uid
+      {
+        const ups = await p.$$eval('[data-upv]', bs => bs.map(b => +b.dataset.upv));
+        if (ups.join() !== '2,3') fail(w, 'upgrade buttons on ' + JSON.stringify(ups) + ' (want the PRO and the BASIC account)');
+        await p.click('[data-upv="3"]');
+        await p.waitForTimeout(350);
+        if ((await p.$$('.k-upq')).length !== 2) fail(w, 'upgrade view: not 2 target plans');
+        const inv = await p.$eval('.k-upq .k-inv', e => e.innerText).catch(() => '');
+        if (!/140,000/.test(inv) || !/-20,000/.test(inv) || !/120,000/.test(inv) || /[۰-۹]/.test(inv)) fail(w, 'upgrade invoice: ' + JSON.stringify(inv));
+        if (!/دوره و حجم کامل تازه/.test(await p.$eval('#app', e => e.innerText))) fail(w, 'upgrade view: the fresh-period note is missing');
+        await geometry(p, w + ' upgrade');
+        const req = p.waitForRequest(r => r.url().endsWith('/tg/api/upgrade'));
+        await p.click('[data-upq="5"]');
+        const body = JSON.parse((await req).postData() || '{}');
+        if (body.uid !== 3 || body.plan !== 5 || Object.keys(body).sort().join() !== 'plan,uid') fail(w, 'upgrade post body ' + JSON.stringify(body));
+        await p.waitForTimeout(250);
+        if (!/فاکتور ارتقا/.test(await p.$eval('#toast', e => e.textContent))) fail(w, 'upgrade: no confirmation');
+        await p.evaluate(() => { window.__tg.closed = false; });
+      }
+
+      errors.forEach(e => fail(w + ' upgrade', e));
+      await ctx.close();
+    }
   }
   // a new customer (no service yet): the shop alone, no tab bar; and the admins' page for someone who is not one
   {
@@ -394,5 +433,5 @@ async function tab(p, t) {
     console.error('mini app audit: ' + fails.length + ' failure(s)\n' + fails.map(x => ' - ' + x).join('\n'));
     process.exit(1);
   }
-  console.log('mini app audit: all checks passed (360, 390, 412, 430 px; 6 tabs; sliders; audio pre-render and lifecycle; prices)');
+  console.log('mini app audit: all checks passed (360, 390, 412, 430, 1280 px; 6 tabs; sliders; audio pre-render and lifecycle; prices)');
 })().catch(e => { console.error(e); process.exit(1); });
