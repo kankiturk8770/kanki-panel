@@ -369,3 +369,46 @@ fn unpaid_purchases_go_by_themselves_and_receipts_stay() {
         let v = s.query_map([], |r| r.get(0)).unwrap().flatten().collect(); v });
     assert_eq!(apps, vec!["B", "C"]);
 }
+
+/// 3.82: the app's step-2 summary reads the price before anything is bought: the same numbers an order of that plan
+/// gets (toman after the discount, the rates, the TON amount), and it makes no order and spends no discount use.
+/// Strict input; sales closed, an unknown plan and a dead discount code are refused.
+#[tokio::test]
+async fn a_quote_prices_like_an_order_and_changes_nothing() {
+    let app = crate::test_app();
+    shop(&app);
+    ton_on(&app);
+    let pid = listed_plans(&app)[1].id;
+    app.db.exec("INSERT INTO discounts(code,percent,uses_left) VALUES('OFF10',10,1)", &[]).unwrap();
+    let orders = || app.db.with(|c| c.query_row("SELECT COUNT(*) FROM app_orders", [], |r| r.get::<_, i64>(0)).unwrap());
+    let uses = || app.db.with(|c| c.query_row("SELECT uses_left FROM discounts WHERE code='OFF10'", [], |r| r.get::<_, i64>(0)).unwrap());
+    let q = |b: String| { let app = app.clone(); async move { call(&app, Method::POST, "/api/app/quote", "198.51.100.90", Some(&b), None).await } };
+    for _ in 0..3 {
+        let (st, v, h) = q(format!(r#"{{"plan_id":{},"discount_code":"OFF10"}}"#, pid)).await;
+        assert_eq!(st, StatusCode::OK, "{}", v);
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!((v["discount_pct"].as_i64(), v["ton_enabled"].as_bool()), (Some(10), Some(true)), "{}", v);
+    }
+    assert_eq!((orders(), uses()), (0, 1), "a quote is read-only");
+    // the same numbers as the order made right after
+    let (_, quote, _) = q(format!(r#"{{"plan_id":{},"discount_code":"OFF10"}}"#, pid)).await;
+    let (st, order, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.91", Some(&format!(r#"{{"plan_id":{},"new_account":true,"discount_code":"OFF10"}}"#, pid)), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", order);
+    for k in ["amount_toman", "usd_amount", "usd_toman_rate", "ton_usd_rate"] {
+        assert_eq!(quote[k], order[k], "{}", k);
+    }
+    assert_eq!(quote["ton_amount"], order["ton_amount"]);
+    assert_eq!((quote["amount_toman"].as_i64(), quote["usd_toman_rate"].as_i64()), (Some(discounted(listed_plans(&app)[1].toman, 10)), Some(100000)));
+    // refused: unknown fields, no plan, a plan not on sale, a dead code, sales closed, no rate
+    for (b, want) in [
+        (format!(r#"{{"plan_id":{},"toman":1}}"#, pid), StatusCode::BAD_REQUEST),
+        ("{}".to_string(), StatusCode::BAD_REQUEST),
+        (r#"{"plan_id":999999}"#.to_string(), StatusCode::NOT_FOUND),
+        (format!(r#"{{"plan_id":{},"discount_code":"NOPE"}}"#, pid), StatusCode::BAD_REQUEST),
+        ("not json".to_string(), StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(q(b.clone()).await.0, want, "{}", b);
+    }
+    app.db.set("sales_on", "0");
+    assert_eq!(q(format!(r#"{{"plan_id":{}}}"#, pid)).await.0, StatusCode::FORBIDDEN);
+}

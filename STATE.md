@@ -1,5 +1,11 @@
 # STATE
 
+## 3.82.1 — read-only price quote for the app's step-2 payment screen (done; version bumped)
+- `POST /api/app/quote {plan_id | gb,days,users, discount_code?}` (`appapi::quote`, `deny_unknown_fields`, rate limit `app_api`): the
+  same pricing as `order_create` (cached `pay::rates`, `discounted`, `ton_nano`) → `amount_toman, discount_pct, usd_amount,
+  usd_toman_rate, ton_usd_rate, ton_amount, ton_enabled`. Makes no order, spends no discount use. 404 `unknown_plan`, 400
+  `invalid_discount_code`/`invalid_body`, 403 `sales_closed`, 503 `rate_unavailable`. Test `a_quote_prices_like_an_order_and_changes_nothing`.
+
 ## 3.82.0 — three strict, independent tiers; old accounts untouched until their renewal (done; version bumped)
 - `users.strict` (`db::migrate_strict`): existing rows 0 (keep protocols + 3.81 presentation), new rows 1 (column default). Renewal (`bot::service_tx`), upgrade (`upgrade::fulfil`, `txn::upgrade_tier`) and a panel tier change set strict=1 + `Tier::strict_protocols()` (basic xray,hy2 · pro awg,wg · vip all; `service_protocols("pro")` = awg/wg). Every surface reads `User::shows_v2/shows_wg/shows_code`; panel form keeps `TIER_WIDE` for a legacy account on its own tier.
 - Names: `Tier::label/badge` = V2Ray · آمنزیا و وایرگارد · Kanki VPN (keys unchanged). Bot: `SERVICES` buttons + exact heads, `tier_head` appends `📍 لوکیشن‌ها` from `api::tier_locations` (enabled, serves users, tagged, role runs a tier core, not IR); `tier_label`; tier-scoped `keys_text`/`copy_rows`/`app_dl_rows`; «تست رایگان» (also old `trial:k`/`trial:v`) = ONE two-service trial account (`User::combo_trial`: notes trial, V2Ray + awg/wg, servers of basic or pro, page/delivery show both; a purchase over it takes the bought tier's strict list), 500 MB / 2 h (`bot_ux_v12` moves a saved 300/1024 MB, 3/24 h). The VIP trial is the app's only (`app_trial_mb/hours` 2048/48, sent in `/api/app/catalog` `trial.quota_mb/hours`). Plan names cleaned once (`plan_names_v382`, `db::clean_plan_name`).

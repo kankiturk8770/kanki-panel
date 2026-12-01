@@ -54,6 +54,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/app/catalog", get(catalog))
         .route("/api/app/trial", post(trial))
         .route("/api/app/orders", post(order_create))
+        .route("/api/app/quote", post(quote))
         .route("/api/app/orders/:id/status", get(order_status))
         .route("/api/app/toman-intent", post(toman_intent))
         .route("/app/return", get(app_return))
@@ -344,6 +345,49 @@ async fn order_create(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         "toman": toman, "expires_at": now() + PRICE_TTL,
         "amount_toman": toman, "usd_amount": round_to(toman as f64 / rates.usd_toman, 2),
         "usd_toman_rate": rates.usd_toman.round() as i64, "ton_usd_rate": round_to(rates.ton_usd, 3),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuoteReq {
+    #[serde(default)]
+    plan_id: Option<i64>,
+    #[serde(default)]
+    gb: Option<i64>,
+    #[serde(default)]
+    days: Option<i64>,
+    #[serde(default)]
+    users: Option<i64>,
+    #[serde(default)]
+    discount_code: Option<String>,
+}
+
+/// 3.82: `POST /api/app/quote` — what a plan costs right now, before the customer picks how to pay: the toman price
+/// (after a still-usable discount code), today's rates and the TON amount, computed exactly as `order_create` does
+/// (the same cached `pay::rates`, the same `discounted` and `ton_nano`). READ-ONLY: no order is made, no discount use
+/// is spent, no memo or wallet is handed out (the order still prices itself again when it is made).
+async fn quote(State(app): St, raw: axum::body::Bytes) -> Response {
+    let req: QuoteReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    if !app.db.on("sales_on") {
+        return fail(StatusCode::FORBIDDEN, "sales_closed");
+    }
+    let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users) { Ok(p) => p, Err(r) => return r };
+    let pct = match req.discount_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => match discount_pct(&app, c) {
+            Some(p) => p,
+            None => return fail(StatusCode::BAD_REQUEST, "invalid_discount_code"),
+        },
+        None => 0,
+    };
+    let toman = discounted(p.toman, pct);
+    let Some(rates) = crate::pay::rates(&app).await else { return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable") };
+    let nano = crate::pay::ton_nano(toman, &rates);
+    ok(json!({
+        "plan_id": p.id, "amount_toman": toman, "discount_pct": pct,
+        "usd_amount": round_to(toman as f64 / rates.usd_toman, 2),
+        "usd_toman_rate": rates.usd_toman.round() as i64, "ton_usd_rate": round_to(rates.ton_usd, 3),
+        "ton_amount": crate::pay::ton_text(nano), "ton_enabled": ton_wallet(&app).is_some(),
     }))
 }
 
