@@ -94,28 +94,34 @@ async fn read_markets(http: &reqwest::Client) -> (Vec<(&'static str, f64)>, Vec<
         get_json(http, "https://tonapi.io/v2/rates?tokens=ton&currencies=usd"),
         get_json(http, "https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd"),
     );
+    // 3.82.2: each list in priority order, the main source first and its backups after it (`agree` takes the first one
+    // that agrees with the others). The dollar in toman: only Iranian markets, USDT as it really trades (a world "IRR"
+    // rate is the official one, far from the real price): Nobitex, then Wallex, then Exir. TON in dollars: CoinGecko,
+    // then TonAPI, Exir and Wallex (Binance's TONUSDT is halted — status BREAK, a stale last price — and OKX, Gate,
+    // KuCoin, Bitget and MEXC list no TON pair, December 2026; none of them is asked).
     let mut usd = vec![];
     let mut ton = vec![];
-    // the dollar in toman: only Iranian markets (a world "IRR" rate is the official one, far from the real price)
-    if let Some(x) = ex_usd.as_ref().and_then(|v| num(&v["last"])) { usd.push(("Exir", x)); }
     if let Some(x) = nb.as_ref().and_then(|v| num(&v["stats"]["usdt-rls"]["latest"])) { usd.push(("Nobitex", x / 10.0)); }
     if let Some(x) = wx.as_ref().and_then(|v| num(&v["result"]["symbols"]["USDTTMN"]["stats"]["lastPrice"])) { usd.push(("Wallex", x)); }
+    if let Some(x) = ex_usd.as_ref().and_then(|v| num(&v["last"])) { usd.push(("Exir", x)); }
+    if let Some(x) = cg.as_ref().and_then(|v| num(&v["the-open-network"]["usd"])) { ton.push(("CoinGecko", x)); }
+    if let Some(x) = tonapi.as_ref().and_then(|v| num(&v["rates"]["TON"]["prices"]["USD"])) { ton.push(("TonAPI", x)); }
     if let Some(x) = ex_ton.as_ref().and_then(|v| num(&v["last"])) { ton.push(("Exir", x)); }
     if let Some(x) = wx.as_ref().and_then(|v| num(&v["result"]["symbols"]["TONUSDT"]["stats"]["lastPrice"])) { ton.push(("Wallex", x)); }
-    if let Some(x) = tonapi.as_ref().and_then(|v| num(&v["rates"]["TON"]["prices"]["USD"])) { ton.push(("TonAPI", x)); }
-    if let Some(x) = cg.as_ref().and_then(|v| num(&v["the-open-network"]["usd"])) { ton.push(("CoinGecko", x)); }
     // a price far outside what a market can be is a broken answer, not a price
     usd.retain(|x| x.1 > 10_000.0 && x.1 < 50_000_000.0);
     ton.retain(|x| x.1 > 0.01 && x.1 < 10_000.0);
     (usd, ton)
 }
 
-/// The middle of the prices, after dropping any more than 15% from it (one market with a wrong price)
+/// 3.82.2: the price of the first source in `list` (priority order: the main source, then its backups) that is within
+/// 15% of the middle of all the prices that answered, so one market with a broken or stale price never sets it; the
+/// sources that agree are named, the one used first. None when nothing answered or nothing agrees.
 fn agree(list: &[(&'static str, f64)]) -> Option<(f64, Vec<&'static str>)> {
     let m = median(list.iter().map(|x| x.1).collect())?;
-    let good: Vec<&(&str, f64)> = list.iter().filter(|x| (x.1 / m - 1.0).abs() <= 0.15).collect();
-    let v = median(good.iter().map(|x| x.1).collect())?;
-    Some((v, good.iter().map(|x| x.0).collect()))
+    let good: Vec<&(&str, f64)> = list.iter().filter(|x| x.1.is_finite() && (x.1 / m - 1.0).abs() <= 0.15).collect();
+    let first = good.first()?;
+    Some((first.1, good.iter().map(|x| x.0).collect()))
 }
 
 /// Today's prices: read again after 5 minutes; when no market answers, the last prices for up to 2 hours,
@@ -380,9 +386,19 @@ mod tests {
 
     #[test]
     fn a_wrong_market_price_is_left_out() {
-        let (v, s) = agree(&[("Exir", 271_500.0), ("Nobitex", 270_000.0), ("Wallex", 27_000.0)]).unwrap();
-        assert!((v - 270_750.0).abs() < 1.0, "{}", v);
-        assert_eq!(s, vec!["Exir", "Nobitex"]);
+        // the main source (first) sets the price while the others agree with it
+        let (v, s) = agree(&[("Nobitex", 270_000.0), ("Wallex", 271_500.0), ("Exir", 272_000.0)]).unwrap();
+        assert_eq!((v, s), (270_000.0, vec!["Nobitex", "Wallex", "Exir"]));
+        // a broken main source is skipped: the first backup that agrees is used
+        let (v, s) = agree(&[("Nobitex", 27_000.0), ("Wallex", 271_500.0), ("Exir", 272_000.0)]).unwrap();
+        assert_eq!((v, s), (271_500.0, vec!["Wallex", "Exir"]));
+        // only backups answered: the first of them
+        assert_eq!(agree(&[("Exir", 295_875.0)]).map(|x| x.0), Some(295_875.0));
+        // a halted market's stale price (Binance TONUSDT at 1.60 while TON trades near 0.986) never sets it
+        let (v, s) = agree(&[("Stale", 1.60), ("CoinGecko", 0.9859), ("TonAPI", 0.9861), ("Exir", 0.9889)]).unwrap();
+        assert_eq!((v, s), (0.9859, vec!["CoinGecko", "TonAPI", "Exir"]));
+        // two that do not agree at all: no price (the caller keeps the last one, then the admin's rate)
+        assert!(agree(&[("A", 1.0), ("B", 1.6)]).is_none());
         assert!(agree(&[]).is_none());
     }
 

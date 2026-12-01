@@ -1,5 +1,12 @@
 # STATE
 
+## 3.82.2 — market rates by priority (done; version bumped)
+- `pay::read_markets` lists sources in priority order; `pay::agree` takes the FIRST source within 15% of the median of all that
+  answered (was: the median). USD/toman (USDT on Iranian markets): Nobitex → Wallex → Exir. TON/USD: CoinGecko → TonAPI → Exir → Wallex.
+  Not used: Binance TONUSDT (status BREAK, stale 1.60), OKX/Gate/KuCoin/Bitget/MEXC (no TON pair), Tetherland (no public API doc; not
+  reachable from outside Iran). Cache 5 min, last price 2 h, then the admin's `usd_rate` (unchanged). From a non-Iranian host only Exir answers
+  for the dollar (Nobitex/Wallex refuse the connection): set `usd_rate`. Live check: `cargo test live_markets -- --ignored --nocapture`.
+
 ## 3.82.1 — read-only price quote for the app's step-2 payment screen (done; version bumped)
 - `POST /api/app/quote {plan_id | gb,days,users, discount_code?}` (`appapi::quote`, `deny_unknown_fields`, rate limit `app_api`): the
   same pricing as `order_create` (cached `pay::rates`, `discounted`, `ton_nano`) → `amount_toman, discount_pct, usd_amount,
