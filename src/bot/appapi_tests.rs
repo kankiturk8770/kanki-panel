@@ -339,17 +339,48 @@ async fn a_renewal_order_extends_the_code_s_own_account_and_a_trial_becomes_a_cu
     assert!(app.db.finished_trials().is_empty());
 }
 
+/// 3.84: the app reads its toman handover by its own token: pending (no code) until the order is delivered, then paid
+/// with exactly the delivered account's code; rejected after a turned-down receipt; a malformed or unknown token 404.
+/// The old «back to the app» page is gone.
 #[tokio::test]
-async fn the_return_link_opens_the_app_once() {
+async fn the_app_reads_its_toman_purchase_by_its_token() {
     let app = crate::test_app();
-    let u = app.db.create_user("ret1", 10.0, 30, 1, "wg", "", "", 0).unwrap();
-    let link = return_link(&app, u.id).unwrap();
-    let path = link.strip_prefix("https://fi.example.com").unwrap().to_string();
-    let (st, _, h) = call(&app, Method::GET, &path, "198.51.100.90", None, None).await;
-    assert_eq!(st, StatusCode::FOUND);
-    assert_eq!(h["location"].to_str().unwrap(), format!("kankivpn://activated?code={}", u.sub_code()));
-    assert_eq!(call(&app, Method::GET, &path, "198.51.100.90", None, None).await.0, StatusCode::GONE);
-    assert_eq!(call(&app, Method::GET, "/app/return?t=../../etc", "198.51.100.90", None, None).await.0, StatusCode::NOT_FOUND);
+    let u = app.db.create_user("tm1", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+    let other = app.db.create_user("tm2", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+    let tok = "TtOoMmAaNnSsTtAaTtUuSs";
+    app.db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,used) VALUES(?1,1,0,?2,?3,1)", &[&tok, &now(), &(now() + 1800)]).unwrap();
+    let path = format!("/api/app/toman-intent/{}/status", tok);
+    let (st, v, h) = call(&app, Method::GET, &path, "198.51.100.93", None, None).await;
+    assert_eq!((st, v["status"].as_str(), v["renewal"].as_bool()), (StatusCode::OK, Some("pending"), Some(false)), "{}", v);
+    assert!(v.get("activation_code").is_none());
+    assert_eq!(h["cache-control"], "no-store");
+    // the receipt made an order (with the admin): still pending, still no code
+    app.db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src) VALUES(1,1,'new',0,'card','1','pending','','',?1,'app')", &[&now()]).unwrap();
+    let oid: i64 = app.db.with(|c| c.query_row("SELECT MAX(id) FROM orders", [], |r| r.get(0)).unwrap());
+    intent_order(&app, tok, oid);
+    assert_eq!(call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1["status"], "pending");
+    // done but the account not saved yet: pending (never another account's code)
+    app.db.exec("UPDATE orders SET status='done' WHERE id=?1", &[&oid]).unwrap();
+    let v = call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1;
+    assert_eq!(v["status"], "pending");
+    assert!(v.get("activation_code").is_none());
+    intent_delivered(&app, oid, u.id);
+    let v = call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1;
+    assert_eq!((v["status"].as_str(), v["activation_code"].as_str()), (Some("paid"), Some(u.sub_code().as_str())), "{}", v);
+    assert_ne!(v["activation_code"].as_str(), Some(other.sub_code().as_str()));
+    // a token another app never sent in the bot cannot be linked to an order (only a used one)
+    let fresh = "FfRrEeSsHhTtOoKkEeNnXx";
+    app.db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,1,?2,?3,?4)", &[&fresh, &other.id, &now(), &(now() + 1800)]).unwrap();
+    intent_order(&app, fresh, oid);
+    let v = call(&app, Method::GET, &format!("/api/app/toman-intent/{}/status", fresh), "198.51.100.93", None, None).await.1;
+    assert_eq!((v["status"].as_str(), v["renewal"].as_bool()), (Some("pending"), Some(true)), "{}", v);
+    // rejected
+    app.db.exec("UPDATE orders SET status='rejected' WHERE id=?1", &[&oid]).unwrap();
+    assert_eq!(call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1["status"], "rejected");
+    for bad in ["x", "AbCdEfGhIjKlMnOpQrStU%3C", "ZZZZZZZZZZZZZZZZZZZZZZ", "..%2F..%2F..%2Fetc%2Fpasswd%2F%2F%2F%2F"] {
+        assert_eq!(call(&app, Method::GET, &format!("/api/app/toman-intent/{}/status", bad), "198.51.100.93", None, None).await.0, StatusCode::NOT_FOUND, "{}", bad);
+    }
+    assert_eq!(call(&app, Method::GET, "/app/return?t=abc", "198.51.100.93", None, None).await.0, StatusCode::NOT_FOUND);
 }
 
 #[test]

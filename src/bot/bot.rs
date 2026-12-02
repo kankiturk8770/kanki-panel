@@ -53,13 +53,15 @@ struct Pending {
     percent: i64,
     /// when it was last changed: an entry left for a day is dropped
     at: i64,
-    /// 3.77: the purchase came from the Kanki app (`/start pay_<token>`): its delivery has a «back to the app» button
+    /// 3.77: the purchase came from the Kanki app (`/start pay_<token>`)
     app: bool,
+    /// 3.84: that handover's token: the order its receipt makes is linked to it (the app reads the status itself)
+    intent: String,
 }
 
 impl Default for Pending {
     fn default() -> Self {
-        Pending { plan: 0, kind: String::new(), target: 0, discount: String::new(), percent: 0, at: now(), app: false }
+        Pending { plan: 0, kind: String::new(), target: 0, discount: String::new(), percent: 0, at: now(), app: false, intent: String::new() }
     }
 }
 
@@ -3064,13 +3066,17 @@ impl Bot {
                 x.percent = 0;
             }
         }
-        self.db().with(|c| {
+        let oid = self.db().with(|c| {
             let _ = c.execute(
                 "INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 rusqlite::params![uid, p.id, kind, pe.target, method, amount, status, reference, pe.discount, now(), if pe.app { "app" } else { "" }],
             );
             c.last_insert_rowid()
-        })
+        });
+        if pe.app && !pe.intent.is_empty() {
+            crate::appapi::intent_order(&self.app, &pe.intent, oid);
+        }
+        oid
     }
 
     // ============================================================ دکمه‌ها
@@ -3553,7 +3559,7 @@ impl Bot {
             return self.edit(chat, 0, "⚠️ این پلن دیگر فروخته نمی‌شود؛ از داخل اپلیکیشن پلن دیگری انتخاب کنید.", home).await;
         };
         // 3.82.3: the app trial's offer (priced by the panel when the token was made) is this receipt's percent
-        let pe = Pending { plan: p.id, kind: if target > 0 { "renew".into() } else { "new".into() }, target, app: true, percent: offer, ..Default::default() };
+        let pe = Pending { plan: p.id, kind: if target > 0 { "renew".into() } else { "new".into() }, target, app: true, percent: offer, intent: token.to_string(), ..Default::default() };
         let (t, u) = self.price(uid, &p, &pe);
         if !self.method_ok("card", t, u) {
             return self.edit(chat, 0, "⚠️ پرداخت تومانی الان فعال نیست؛ از داخل اپلیکیشن با \u{2066}TON\u{2069} پرداخت کنید یا با پشتیبانی در تماس باشید.", home).await;
@@ -4077,13 +4083,11 @@ impl Bot {
         if out.bonus_gb > 0.0 {
             head.push_str(&format!("\n🎁 هدیه‌ی تمدید به‌موقع: <b>{}+</b>", gb_fa(out.bonus_gb)));
         }
-        let (t, mut kb) = self.delivery(&head, &u, &p.name);
-        // 3.77: a purchase from the Kanki app: one tap back into the app, signed in to this account
+        let (t, kb) = self.delivery(&head, &u, &p.name);
+        // 3.84: a purchase from the Kanki app: the app sees this account by itself (it reads the handover's status)
         let from_app: bool = self.db().with(|c| c.query_row("SELECT COALESCE(src,'')='app' FROM orders WHERE id=?1", [oid], |r| r.get(0)).unwrap_or(false));
         if from_app {
-            if let (Some(link), Some(rows)) = (crate::appapi::return_link(&self.app, u.id), kb["inline_keyboard"].as_array_mut()) {
-                rows.push(json!([{ "text": "📱 بازگشت به اپلیکیشن", "url": link }]));
-            }
+            crate::appapi::intent_delivered(&self.app, oid, u.id);
         }
         // the payment page is done with: the chat ends on what was bought
         self.close_screen(o.1).await;
@@ -6036,8 +6040,10 @@ mod flow_tests {
         assert!(t.contains(&want) && !t.contains(&toman(p.toman)), "{} / {}", want, t);
     }
 
+    /// 3.84: an app's toman purchase goes straight to the payment; the app reads where it is by its own token
+    /// (pending → paid with the new account's code, or rejected); the delivery has no «back to the app» link at all
     #[tokio::test]
-    async fn an_app_purchase_goes_straight_to_the_toman_payment_and_back_to_the_app() {
+    async fn an_app_purchase_goes_straight_to_the_toman_payment_and_the_app_sees_it() {
         let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com")]).await;
         let db = bot.db();
         db.set("card_on", "1");
@@ -6046,7 +6052,9 @@ mod flow_tests {
         kanki_plans_once(db);
         let pid = crate::appapi::listed_plans(&bot.app)[1].id;
         let token = "AbCdEfGhIjKlMnOpQrStUv";
+        let state = |t: &str| crate::appapi::intent_state(&bot.app, t, now()).map(|x| (x.0, x.1));
         db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)", &[&token, &pid, &now(), &(now() + 1800)]).unwrap();
+        assert_eq!(state(token), Some(("pending", false)));
         let buyer = 7301;
         say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
         let t = last(&log, buyer);
@@ -6056,20 +6064,39 @@ mod flow_tests {
         let (src, amount): (String, String) = db.with(|c| c.query_row("SELECT src, amount FROM orders ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
         assert_eq!((src.as_str(), amount.as_str()), ("app", "270000"));
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
+        // the receipt is with the admin: still pending, now following its order
+        assert_eq!(state(token), Some(("pending", false)));
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
         let kb = log.lock().unwrap().iter().rev().find(|(m, v)| m == "sendMessage" && v["chat_id"] == buyer && v["reply_markup"].is_object()).map(|x| x.1["reply_markup"].clone()).unwrap();
-        let back = kb["inline_keyboard"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().iter()).find(|b| b["text"] == "📱 بازگشت به اپلیکیشن").cloned().unwrap_or_else(|| panic!("{}", kb));
-        assert!(back["url"].as_str().unwrap().starts_with("https://panel.example.com/app/return?t="), "{}", back);
+        assert!(!kb.to_string().contains("بازگشت به اپلیکیشن") && !kb.to_string().contains("/app/return"), "{}", kb);
         // the delivery itself: the activation code to copy with one tap
         assert!(kb.to_string().contains("copy_text") || kb.to_string().contains("copy:kanki-"), "{}", kb);
         let acc = db.users_of_tg(buyer);
         assert_eq!((acc.len(), acc[0].tier().as_str()), (1, "vip"));
+        // the app sees it paid, on exactly that new account
+        assert_eq!(crate::appapi::intent_state(&bot.app, token, now()), Some(("paid", false, acc[0].id)));
         // the same link again: refused (taken once), nothing new
         say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
         assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"), "{}", last(&log, buyer));
         // a made-up token: the same
         say(&bot, from(buyer, "Ali", "ali"), "/start pay_ZZZZZZZZZZZZZZZZZZZZZZ").await;
         assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"));
+        // a renewal from the app whose receipt is turned down: the app sees «rejected»
+        let renew = "RrEeNnEeWwAaLlTtOoKkEe";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,?3,?4,?5)", &[&renew, &pid, &acc[0].id, &now(), &(now() + 1800)]).unwrap();
+        say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", renew)).await;
+        say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
+        let rj: i64 = buttons(&log, ADMIN).iter().rev().find(|b| b.1.starts_with("rj:")).unwrap().1[3..].parse().unwrap();
+        assert_ne!(rj, oid);
+        assert_eq!(state(renew), Some(("pending", true)));
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("rj:{}", rj)).await;
+        assert_eq!(state(renew), Some(("rejected", true)));
+        // never opened in the bot in time: expired; unknown or malformed: nothing
+        let late = "LlAaTtEeLlAaTtEeLlAaTt";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)", &[&late, &pid, &(now() - 3600), &(now() - 1800)]).unwrap();
+        assert_eq!(state(late), Some(("expired", false)));
+        assert_eq!(state("ZZZZZZZZZZZZZZZZZZZZZZ"), None);
+        assert_eq!(state("../../../../etc/passwd"), None);
     }
 
     /// 3.78: a purchase enables only its tier's cores; a renewal with a higher tier raises the account to it (nothing

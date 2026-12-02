@@ -10,7 +10,9 @@
 //! - `GET  /api/app/orders/{id}/status`: read-only; nothing a client sends can mark an order paid.
 //! - `POST /api/app/toman-intent`: a single-use token (30 minutes) the bot turns into the manual toman payment of that
 //!   exact plan (`t.me/<bot>?start=pay_<token>`): no code and no price ever goes into the link.
-//! - `GET  /app/return?t=`: the one-time «back to the app» link of a delivery, sent on to `kankivpn://activated?code=…`.
+//! - `GET  /api/app/toman-intent/{token}/status`: read-only (3.84): where that handover is (`pending`, `paid` with the
+//!   account's code, `rejected`, `expired`), so the app that holds the token sees the bot's approval by itself; no
+//!   «back to the app» link, deep link or code in any URL.
 //!
 //! The watcher (`run`) settles an app order only from the chain: a finalized, not bounced payment into the order's own
 //! wallet, at least its nanoTON, with exactly its memo, within its price's 2 hours, whose hash never paid anything
@@ -21,7 +23,7 @@ use crate::db::User;
 use crate::pay::TonIn;
 use crate::util::now;
 use crate::App;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -46,8 +48,6 @@ const BODY_MAX: usize = 4096;
 const INTENT_TTL: i64 = 1800;
 const PRICE_TTL: i64 = 7200;
 const WATCH_BACK: i64 = 3 * 3600;
-/// The «back to the app» link of a delivery lives a day
-const RETURN_TTL: i64 = 86400;
 
 pub fn router() -> Router<Arc<App>> {
     Router::new()
@@ -58,7 +58,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/app/offer", post(offer))
         .route("/api/app/orders/:id/status", get(order_status))
         .route("/api/app/toman-intent", post(toman_intent))
-        .route("/app/return", get(app_return))
+        .route("/api/app/toman-intent/:token/status", get(intent_status))
         .layer(DefaultBodyLimit::max(BODY_MAX))
 }
 
@@ -592,15 +592,14 @@ pub async fn run(app: Arc<App>) {
 pub const UNPAID_TTL: i64 = 6 * 3600;
 
 /// 3.77.1: purchases the customer opened and never paid go by themselves (they never reach the admin's «open orders»):
-/// bot orders still `waiting` and app TON orders still `pending` after `UNPAID_TTL`, toman handover tokens and return links
-/// past their time. An order with a receipt or a payment to check (`pending` in the bot) is never touched.
+/// bot orders still `waiting` and app TON orders still `pending` after `UNPAID_TTL`, toman handover tokens a day past
+/// their time (the app reads their status meanwhile). An order with a receipt or a payment to check (`pending` in the bot) is never touched.
 pub fn sweep(app: &App, t: i64) -> usize {
     let cut = t - UNPAID_TTL;
     let r = app.db.with(|c| -> rusqlite::Result<usize> {
         let mut n = c.execute("DELETE FROM orders WHERE status='waiting' AND COALESCE(created,0)<?1", [cut])?;
         n += c.execute("DELETE FROM app_orders WHERE status='pending' AND created<?1", [cut])?;
         c.execute("DELETE FROM app_intents WHERE exp<?1", [t - 86400])?;
-        c.execute("DELETE FROM app_returns WHERE exp<?1", [t])?;
         Ok(n)
     });
     match r {
@@ -692,24 +691,66 @@ pub fn take_intent(app: &App, token: &str) -> Option<(i64, i64, i64)> {
         rusqlite::params![token, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?.clamp(0, 50)))).ok())
 }
 
-/// A one-time «back to the app» link for an account delivered through the bot: https://<panel>/app/return?t=<token>
-pub fn return_link(app: &App, uid: i64) -> Option<String> {
-    let domain = app.env.get("DOMAIN").map(|d| d.trim().to_string()).filter(|d| !d.is_empty() && !d.contains('/'))?;
-    let t = crate::util::rand_token(32);
-    app.db.with(|c| c.execute("INSERT INTO app_returns(token, user_id, exp) VALUES(?1,?2,?3)", rusqlite::params![t, uid, now() + RETURN_TTL])).ok()?;
-    Some(format!("https://{}/app/return?t={}", domain, t))
+/// 3.84: the bot made order `oid` from this handover (the receipt arrived): the token now follows that order
+pub fn intent_order(app: &App, token: &str, oid: i64) {
+    if !valid_intent_token(token) {
+        return;
+    }
+    if let Err(e) = app.db.with(|c| c.execute("UPDATE app_intents SET oid=?1 WHERE token=?2 AND used=1", rusqlite::params![oid, token])) {
+        eprintln!("toman intent: order not linked: {}", e);
+    }
 }
 
-/// GET /app/return?t=: the token is taken once and the app opens on the account (`kankivpn://activated?code=…`)
-async fn app_return(State(app): St, Query(q): Query<HashMap<String, String>>) -> Response {
-    let t = q.get("t").map(|s| s.as_str()).unwrap_or("");
-    if t.len() != 32 || !t.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
+/// 3.84: order `oid` from the app was delivered on account `uid` (a new purchase's account is known only now)
+pub fn intent_delivered(app: &App, oid: i64, uid: i64) {
+    if let Err(e) = app.db.with(|c| c.execute("UPDATE app_intents SET uid=?1 WHERE oid=?2", rusqlite::params![uid, oid])) {
+        eprintln!("toman intent: account not saved: {}", e);
     }
-    let uid: Option<i64> = app.db.with(|c| c.query_row("UPDATE app_returns SET used=1 WHERE token=?1 AND used=0 AND exp>?2 RETURNING user_id",
-        rusqlite::params![t, now()], |r| r.get(0)).ok());
-    let Some(u) = uid.and_then(|id| app.db.user(id)) else { return (StatusCode::GONE, "this link was already used or has expired").into_response() };
-    (StatusCode::FOUND, [(header::LOCATION, format!("kankivpn://activated?code={}", u.sub_code())), (header::CACHE_CONTROL, "no-store".to_string()), (header::REFERRER_POLICY, "no-referrer".to_string())]).into_response()
+}
+
+/// Where a toman handover is: `expired` (never opened in the bot in time), `pending` (in the bot, receipt sent or
+/// being checked), `paid` (delivered: the account), `rejected` (the admin turned the receipt down, or it failed)
+pub fn intent_state(app: &App, token: &str, t: i64) -> Option<(&'static str, bool, i64)> {
+    if !valid_intent_token(token) {
+        return None;
+    }
+    let row: Option<(i64, i64, i64, i64, i64)> = app.db.with(|c| c.query_row(
+        "SELECT target, used, exp, oid, uid FROM app_intents WHERE token=?1", [token],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok());
+    let (target, used, exp, oid, uid) = row?;
+    let renewal = target > 0;
+    if oid == 0 {
+        return Some((if used == 0 && exp <= t { "expired" } else { "pending" }, renewal, 0));
+    }
+    let status: String = app.db.with(|c| c.query_row("SELECT COALESCE(status,'') FROM orders WHERE id=?1", [oid], |r| r.get(0)).ok())
+        .unwrap_or_default();
+    Some(match status.as_str() {
+        "done" => {
+            let who = if uid > 0 { uid } else { target };
+            if who > 0 { ("paid", renewal, who) } else { ("pending", renewal, 0) }
+        }
+        "rejected" | "failed" => ("rejected", renewal, 0),
+        // removed (never paid) after the handover's time
+        "" => ("expired", renewal, 0),
+        _ => ("pending", renewal, 0),
+    })
+}
+
+/// GET /api/app/toman-intent/{token}/status: read-only; only the app that made the token knows it. A delivered
+/// purchase gives its account's code (as `GET /api/app/orders/{id}/status` does for TON)
+async fn intent_status(State(app): St, Path(token): Path<String>) -> Response {
+    let Some((status, renewal, uid)) = intent_state(&app, &token, now()) else { return fail(StatusCode::NOT_FOUND, "unknown_intent") };
+    let mut v = json!({ "status": status, "renewal": renewal });
+    if status == "paid" {
+        match app.db.user(uid) {
+            Some(u) => {
+                v["activation_code"] = json!(u.sub_code());
+                v["expires_at"] = json!(u.expires_at);
+            }
+            None => v["status"] = json!("pending"),
+        }
+    }
+    ok(v)
 }
 
 #[cfg(test)]

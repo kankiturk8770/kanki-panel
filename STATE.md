@@ -1,5 +1,13 @@
 # STATE
 
+## 3.84.0 — the app reads its toman purchase itself; no «back to the app» link (done; version bumped; with app 1.50.0)
+- `GET /api/app/toman-intent/{token}/status` (read-only, rate limit `app_status`): `pending` / `paid` (+ `activation_code`,
+  `expires_at`) / `rejected` / `expired`; 404 malformed or unknown. `Pending.intent` → `appapi::intent_order` links the receipt's
+  order (`app_intents.oid`, only a used token); `fulfill` → `intent_delivered` saves the delivered account (`app_intents.uid`).
+- Removed: `return_link`, `GET /app/return`, its limit and public-path entries, the delivery's «📱 بازگشت به اپلیکیشن» button;
+  table `app_returns` dropped. Tests `the_app_reads_its_toman_purchase_by_its_token`,
+  `an_app_purchase_goes_straight_to_the_toman_payment_and_the_app_sees_it`.
+
 ## 3.83.0 — clean VIP delivery / renewal keyboard (done; version bumped; with app 1.49.0)
 - `Bot::delivery` for a VIP account (`shows_code`): body without the device line, keyboard `vip_delivery_kb`: 📋 کپی کد فعال‌سازی اپ ·
   🤖 دانلود اندروید | 💻 دانلود ویندوز (`app_dl_target`: bot file, else `app_link`/`win_link`; missing ones dropped) · 👤 مدیریت اشتراک |

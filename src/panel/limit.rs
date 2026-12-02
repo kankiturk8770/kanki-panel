@@ -77,14 +77,14 @@ pub fn public_path_limit(path: &str) -> Option<(&'static str, u32, i64)> {
     if path.starts_with("/api/app/orders/") {
         return Some(("app_status", 120, 60));
     }
+    if path.starts_with("/api/app/toman-intent/") {
+        return Some(("app_status", 120, 60));
+    }
     if path == "/api/app/orders" || path == "/api/app/toman-intent" {
         return Some(("app_order", 20, 600));
     }
     if path.starts_with("/api/app/") {
         return Some(("app_api", 60, 60));
-    }
-    if path == "/app/return" {
-        return Some(("app_return", 30, 60));
     }
     if path.starts_with("/sub/") && path.contains("/app/") {
         return Some(("sub_app", 5, 60));

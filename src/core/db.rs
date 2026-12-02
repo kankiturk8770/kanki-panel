@@ -423,12 +423,15 @@ fn migrate_access(c: &Connection) -> rusqlite::Result<()> {
 /// 3.77: the Kanki app's own tables. `app_trials`: one row per device (its keyed hash, UNIQUE) that ever took a free
 /// trial, kept after the trial account is gone so a device never gets a second one. `app_orders`: TON orders made from
 /// the app (unique memo, unique transaction hash). `app_intents`: a short single-use token an app hands to the bot for a
-/// toman payment. `app_returns`: a single-use token of the «back to the app» button after a delivery. `orders.src`:
+/// toman payment (3.84: `oid` the order its receipt made, `uid` the account it delivered). `orders.src`:
 /// 'app' for an order that came from the app through the bot.
 fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
     migrate_app_tables(c)?;
     // 3.82.3: the app trial's first-purchase offer goes with a toman handover to the bot
-    add_column(c, "app_intents", "pct", "INTEGER NOT NULL DEFAULT 0")
+    add_column(c, "app_intents", "pct", "INTEGER NOT NULL DEFAULT 0")?;
+    // 3.84: the app reads its toman purchase's status itself (no «back to the app» link any more)
+    add_column(c, "app_intents", "uid", "INTEGER NOT NULL DEFAULT 0")?;
+    c.execute_batch("DROP TABLE IF EXISTS app_returns;")
 }
 
 fn migrate_app_tables(c: &Connection) -> rusqlite::Result<()> {
@@ -441,8 +444,7 @@ fn migrate_app_tables(c: &Connection) -> rusqlite::Result<()> {
              memo TEXT NOT NULL UNIQUE, wallet TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', tx_hash TEXT UNIQUE,
              created INTEGER NOT NULL, paid_at INTEGER NOT NULL DEFAULT 0, user_id INTEGER NOT NULL DEFAULT 0, ip TEXT NOT NULL DEFAULT '');
          CREATE TABLE IF NOT EXISTS app_intents(token TEXT PRIMARY KEY, plan_id INTEGER NOT NULL, target INTEGER NOT NULL DEFAULT 0,
-             created INTEGER NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, oid INTEGER NOT NULL DEFAULT 0);
-         CREATE TABLE IF NOT EXISTS app_returns(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);",
+             created INTEGER NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, oid INTEGER NOT NULL DEFAULT 0);",
     )
 }
 

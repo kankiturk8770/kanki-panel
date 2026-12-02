@@ -36,7 +36,7 @@ const TUNNEL_PORT: u16 = 8447;
 /// paths that are served (the same as on the separate subscription domain)
 /// 3.77.1: the Kanki app's own API (catalog, trial, TON orders, toman handover) and its return link too
 /// 3.80: the one-tap client downloads (`clientdl`): their four exact paths, never the agents' /dl/ files
-const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/", "/app/return", "/dl/v2rayn-win", "/dl/v2rayng-apk", "/dl/amnezia-win", "/dl/amnezia-apk"];
+const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/", "/dl/v2rayn-win", "/dl/v2rayng-apk", "/dl/amnezia-win", "/dl/amnezia-apk"];
 /// The largest request body the relay passes on (only the app API's POSTs have one; the panel takes 4 KB there)
 pub const APP_BODY_MAX: usize = 4096;
 
@@ -1468,7 +1468,7 @@ mod tests {
         assert!(proxy_head("POST /api/app/trial HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 9\r\n\r\n", "1.1.1.1", "").is_none());
         assert!(proxy_head("POST /api/users HTTP/1.1\r\nContent-Length: 5\r\n\r\n", "1.1.1.1", "").is_none());
         assert_eq!(proxy_head("GET /api/app/catalog HTTP/1.1\r\n\r\n", "1.1.1.1", "").map(|x| x.1), Some(0));
-        assert_eq!(proxy_head("GET /app/return?t=x HTTP/1.1\r\n\r\n", "1.1.1.1", "").map(|x| x.1), Some(0));
+        assert!(proxy_head("GET /app/return?t=x HTTP/1.1\r\n\r\n", "1.1.1.1", "").is_none());
         assert!(proxy_head("GET /sub/abc HTTP/2\r\n\r\n", "1.1.1.1", "").is_none());
         assert!(proxy_head("GET /sub/abc HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n", "1.1.1.1", "").is_none());
     }
