@@ -2006,18 +2006,31 @@ impl Bot {
     /// 3.82: the Kanki app's downloads for Android and Windows (the files sent by the bot, else the admin's links)
     fn app_dl_rows(&self) -> Kb {
         let mut rows: Kb = vec![];
-        let phones = crate::apps::phones(&self.app);
-        if let Some(f) = phones.iter().find(|f| f.abi == "arm64-v8a").or_else(|| phones.first()) {
-            rows.push(vec![b(&format!("🤖 دانلود برای اندروید · {}", mb(f.size)), &format!("apk:{}", f.abi))]);
-        } else if self.db().get("app_link").trim().starts_with("https://") {
-            rows.push(vec![b("🤖 دانلود برای اندروید", &format!("url:{}", self.db().get("app_link").trim()))]);
+        if let Some((target, size)) = self.app_dl_target("a") {
+            rows.push(vec![b(&size.map(|n| format!("🤖 دانلود برای اندروید · {}", mb(n))).unwrap_or_else(|| "🤖 دانلود برای اندروید".into()), &target)]);
         }
-        if let Some(f) = crate::apps::get_file(&self.app, "windows") {
-            rows.push(vec![b(&format!("💻 دانلود برای ویندوز · {}", mb(f.size)), "apk:windows")]);
-        } else if self.db().get("win_link").trim().starts_with("https://") {
-            rows.push(vec![b("💻 دانلود برای ویندوز", &format!("url:{}", self.db().get("win_link").trim()))]);
+        if let Some((target, size)) = self.app_dl_target("w") {
+            rows.push(vec![b(&size.map(|n| format!("💻 دانلود برای ویندوز · {}", mb(n))).unwrap_or_else(|| "💻 دانلود برای ویندوز".into()), &target)]);
         }
         rows
+    }
+
+    /// Where the Kanki app's download for `os` ("a" Android, "w" Windows) goes: the file sent to the bot (with its
+    /// size), else the admin's https link; None when there is neither
+    fn app_dl_target(&self, os: &str) -> Option<(String, Option<u64>)> {
+        if os == "w" {
+            if let Some(f) = crate::apps::get_file(&self.app, "windows") {
+                return Some(("apk:windows".into(), Some(f.size)));
+            }
+            let l = self.db().get("win_link").trim().to_string();
+            return l.starts_with("https://").then(|| (format!("url:{}", l), None));
+        }
+        let phones = crate::apps::phones(&self.app);
+        if let Some(f) = phones.iter().find(|f| f.abi == "arm64-v8a").or_else(|| phones.first()) {
+            return Some((format!("apk:{}", f.abi), Some(f.size)));
+        }
+        let l = self.db().get("app_link").trim().to_string();
+        l.starts_with("https://").then(|| (format!("url:{}", l), None))
     }
 
     /// The one-tap copy buttons under a delivery or the service details (Bot API `copy_text`), as for the tier
@@ -2061,8 +2074,14 @@ impl Bot {
 
     /// The message after a purchase or renewal: plan and end date, the code and link in a collapsible box, the
     /// one-tap copy buttons, then the device chooser, the account page, the mini app, a tutorial and support.
+    /// A VIP account (the Kanki app, code only) gets its own short keyboard (`vip_delivery_kb`).
     fn delivery(&self, head: &str, u: &User, plan: &str) -> (String, Value) {
         let exp = if u.expires_at > 0 { fa_num(&crate::channel::fa_datetime(u.expires_at).0) } else { "نامحدود".into() };
+        if u.shows_code() {
+            let t = format!("{}\n\n📦 پلن: <b>{}</b>\n🏷 سرویس: <b>{}</b>\n📅 انقضا: <b>{}</b>\n\n{}\n\n📋 کد را با دکمه‌ی زیر کپی کنید و داخل اپلیکیشن وارد کنید.",
+                head, esc(&fa_digits(plan)), tier_name(u.tier()), exp, self.keys_text(u));
+            return (t, ik(self.vip_delivery_kb(u)));
+        }
         let t = format!("{}\n\n📦 پلن: <b>{}</b>\n🏷 سرویس: <b>{}</b>\n📅 انقضا: <b>{}</b>\n\n{}\n\n{}\n👇 برای دریافت برنامه و راهنما، دستگاه خود را انتخاب کنید.",
             head, esc(&fa_digits(plan)), tier_name(u.tier()), exp, self.keys_text(u), self.keys_hint(u));
         let mut rows: Kb = self.copy_rows(u);
@@ -2086,6 +2105,27 @@ impl Bot {
         last.push(b("💬 پشتیبانی", &self.support_link().map(|l| format!("url:{}", l)).unwrap_or_else(|| "support".into())));
         rows.push(last);
         (t, ik(rows))
+    }
+
+    /// 3.83: the VIP delivery / renewal keyboard, short: the app code, the app for Android and Windows side by side,
+    /// subscription management and support side by side (no device chooser, iPhone, account page or tutorial; those
+    /// stay in the main menu). The order's «back to the app» row is added by the caller when the purchase came from it.
+    fn vip_delivery_kb(&self, u: &User) -> Kb {
+        let mut rows: Kb = vec![vec![b("📋 کپی کد فعال‌سازی اپ", &format!("copy:{}", u.sub_code()))]];
+        let dl: Vec<(String, String)> = [("a", "🤖 دانلود اندروید"), ("w", "💻 دانلود ویندوز")].iter()
+            .filter_map(|(os, label)| self.app_dl_target(os).map(|(target, _)| b(label, &target)))
+            .collect();
+        if !dl.is_empty() {
+            rows.push(dl);
+        }
+        let mut manage: Vec<(String, String)> = vec![];
+        let mini = crate::miniapp::url(&self.app);
+        if mini.starts_with("https://") {
+            manage.push(b("👤 مدیریت اشتراک", &format!("webapp:miniapp:{}", mini)));
+        }
+        manage.push(b("💬 پشتیبانی", &self.support_link().map(|l| format!("url:{}", l)).unwrap_or_else(|| "support".into())));
+        rows.push(manage);
+        rows
     }
 
     /// The trial's message: what it is, what to copy (as for its tier), the device guide and the account page
@@ -4042,7 +4082,7 @@ impl Bot {
         let from_app: bool = self.db().with(|c| c.query_row("SELECT COALESCE(src,'')='app' FROM orders WHERE id=?1", [oid], |r| r.get(0)).unwrap_or(false));
         if from_app {
             if let (Some(link), Some(rows)) = (crate::appapi::return_link(&self.app, u.id), kb["inline_keyboard"].as_array_mut()) {
-                rows.push(json!([{ "text": "📲 بازگشت به اپلیکیشن", "url": link }]));
+                rows.push(json!([{ "text": "📱 بازگشت به اپلیکیشن", "url": link }]));
             }
         }
         // the payment page is done with: the chat ends on what was bought
@@ -6018,7 +6058,7 @@ mod flow_tests {
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
         let kb = log.lock().unwrap().iter().rev().find(|(m, v)| m == "sendMessage" && v["chat_id"] == buyer && v["reply_markup"].is_object()).map(|x| x.1["reply_markup"].clone()).unwrap();
-        let back = kb["inline_keyboard"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().iter()).find(|b| b["text"] == "📲 بازگشت به اپلیکیشن").cloned().unwrap_or_else(|| panic!("{}", kb));
+        let back = kb["inline_keyboard"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().iter()).find(|b| b["text"] == "📱 بازگشت به اپلیکیشن").cloned().unwrap_or_else(|| panic!("{}", kb));
         assert!(back["url"].as_str().unwrap().starts_with("https://panel.example.com/app/return?t="), "{}", back);
         // the delivery itself: the activation code to copy with one tap
         assert!(kb.to_string().contains("copy_text") || kb.to_string().contains("copy:kanki-"), "{}", kb);
@@ -6997,6 +7037,67 @@ mod flow_tests {
         assert!(t.contains("لینک اشتراک V2Ray") && t.contains("/v2") && t.contains("Add subscription"), "{}", t);
     }
 
+    /// 3.83: the VIP (Kanki app) delivery and renewal keyboard is four short rows: the code, Android | Windows,
+    /// subscription management | support, then «back to the app» only for an order from the app. No iPhone, no device
+    /// chooser, no duplicate download, no account page or tutorial; BASIC and PRO keep their device chooser.
+    #[tokio::test]
+    async fn the_vip_delivery_keyboard_is_short_and_clean() {
+        let (bot, _log) = bot().await;
+        let tg = 7561;
+        bot.touch(tg, &from(tg, "Nika", "nika"), 0);
+        bot.db().set("app_link", "https://example.com/kanki.apk");
+        bot.db().set("win_link", "https://example.com/KankiVPN-Setup.exe");
+        bot.db().set("support", "@kanki_support");
+        // a general video tutorial exists: it must still stay out of the VIP delivery
+        bot.db().set("guides", &json!([{ "id": 1, "file": "f", "title": "t", "for": [] }]).to_string());
+        let vip = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "vip").unwrap();
+        let rows_of = |kb: &Value| -> Vec<Vec<(String, String)>> {
+            kb["inline_keyboard"].as_array().unwrap().iter().map(|r| r.as_array().unwrap().iter().map(|b| {
+                let to = b["copy_text"]["text"].as_str().or(b["url"].as_str()).or(b["web_app"]["url"].as_str()).or(b["callback_data"].as_str()).unwrap_or("");
+                (b["text"].as_str().unwrap_or("").to_string(), to.to_string())
+            }).collect()).collect()
+        };
+        for head in [bot.tx("txt_bought"), bot.tx("txt_renewed")] {
+            let (t, kb) = bot.delivery(&head, &vip, "VIP 20 GB");
+            tg_html_ok(&t).unwrap_or_else(|e| panic!("{}: {}", e, t));
+            assert!(!t.contains("دستگاه خود را انتخاب کنید"), "{}", t);
+            let rows = rows_of(&kb);
+            let labels: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(|b| b.0.as_str()).collect()).collect();
+            let mini = crate::miniapp::url(&bot.app);
+            let want: Vec<Vec<&str>> = if mini.starts_with("https://") {
+                vec![vec!["📋 کپی کد فعال‌سازی اپ"], vec!["🤖 دانلود اندروید", "💻 دانلود ویندوز"], vec!["👤 مدیریت اشتراک", "💬 پشتیبانی"]]
+            } else {
+                vec![vec!["📋 کپی کد فعال‌سازی اپ"], vec!["🤖 دانلود اندروید", "💻 دانلود ویندوز"], vec!["💬 پشتیبانی"]]
+            };
+            assert_eq!(labels, want, "{:?}", rows);
+            // the targets: the bare code, the two downloads, the support chat
+            assert_eq!(rows[0][0].1, vip.sub_code());
+            assert_eq!((rows[1][0].1.as_str(), rows[1][1].1.as_str()), ("https://example.com/kanki.apk", "https://example.com/KankiVPN-Setup.exe"));
+            assert_eq!(rows[2].last().unwrap().1, "https://t.me/kanki_support");
+            let all = kb.to_string();
+            for gone in ["آیفون", "hw:", "guide1", "/sub/h/", "صفحه‌ی حساب", "آموزش ویدیویی", "بازگشت به اپلیکیشن"] {
+                assert!(!all.contains(gone), "{} in {}", gone, all);
+            }
+        }
+        // only one download configured: the row keeps just that one; none: no download row at all
+        bot.db().set("win_link", "");
+        let (_, kb) = bot.delivery("✅", &vip, "P");
+        assert_eq!(rows_of(&kb)[1].iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), vec!["🤖 دانلود اندروید"]);
+        bot.db().set("app_link", "");
+        let (_, kb) = bot.delivery("✅", &vip, "P");
+        assert!(!kb.to_string().contains("دانلود"), "{}", kb);
+        assert_eq!(rows_of(&kb)[0][0].0, "📋 کپی کد فعال‌سازی اپ");
+        // BASIC and PRO keep their own delivery: the device chooser with iPhone and the account page
+        for svc in ["basic", "pro"] {
+            let u = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, svc).unwrap();
+            let (t, kb) = bot.delivery("✅", &u, "P");
+            let all = kb.to_string();
+            assert!(all.contains(&format!("hw:{}:i", u.id)) && all.contains("🍏 آیفون") && all.contains("/sub/h/"), "{}: {}", svc, all);
+            assert!(t.contains("دستگاه خود را انتخاب کنید"), "{}", t);
+            assert!(!all.contains("کپی کد فعال‌سازی اپ"), "{}", all);
+        }
+    }
+
     /// 3.66: the delivery as the tier: the activation code always (alone in its <code>), the V2Ray subscription link
     /// only for a V2Ray or combined account, the account page as a button with no code in it; the device menu marks
     /// the tier's apps; v2rayNG comes from its GitHub release with two direct files, AmneziaVPN from Google Play
@@ -7038,9 +7139,10 @@ mod flow_tests {
             if app {
                 assert!(!t.contains("/sub/") && !copies.iter().any(|x| x.1.contains("/sub/")), "VIP gets no sublink: {}", t);
             }
-            // the account page: a URL button, hashed, never the code
+            // the account page: a URL button, hashed, never the code (3.83: not under a VIP delivery, its keyboard is short)
             let urls: Vec<String> = rows.iter().flat_map(|r| r.as_array().unwrap().clone()).filter_map(|b| b["url"].as_str().map(|x| x.to_string())).collect();
-            assert!(urls.iter().any(|x| x.contains("/sub/h/")) && !urls.iter().any(|x| x.contains(&u.code)), "{:?}", urls);
+            assert_eq!(urls.iter().any(|x| x.contains("/sub/h/")), !app, "{:?}", urls);
+            assert!(!urls.iter().any(|x| x.contains(&u.code)), "{:?}", urls);
             // the trial delivery and the service details are valid Telegram HTML too
             let (tt, _) = bot.trial_delivery(u, 300, 3);
             tg_html_ok(&tt).unwrap_or_else(|e| panic!("{}: {}", e, tt));

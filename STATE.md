@@ -1,5 +1,11 @@
 # STATE
 
+## 3.83.0 — clean VIP delivery / renewal keyboard (done; version bumped; with app 1.49.0)
+- `Bot::delivery` for a VIP account (`shows_code`): body without the device line, keyboard `vip_delivery_kb`: 📋 کپی کد فعال‌سازی اپ ·
+  🤖 دانلود اندروید | 💻 دانلود ویندوز (`app_dl_target`: bot file, else `app_link`/`win_link`; missing ones dropped) · 👤 مدیریت اشتراک |
+  💬 پشتیبانی; no device chooser / iPhone / account page / video tutorial. An order from the app adds «📱 بازگشت به اپلیکیشن».
+  BASIC/PRO delivery unchanged. Test `the_vip_delivery_keyboard_is_short_and_clean`.
+
 ## 3.82.3 — the app trial's first-purchase offer (done; version bumped)
 - `appapi::device_offer(app, device_id)`: a device with an `app_trials` row (keyed hash) gets `app_offer_pct` (15; 0 = off, ≤ 50) until
   `expires + app_offer_hours` (24) — tied to the device, not the account (finished trials are deleted within 20 s). `POST /api/app/offer
