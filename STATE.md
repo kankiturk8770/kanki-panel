@@ -1,5 +1,10 @@
 # STATE
 
+## 3.84.1 — the toman status is bound to the device (done; version bumped; with app 1.50.0)
+- `POST /api/app/toman-intent` requires `device_id` (400 `invalid_device_id`); `app_intents.dev` = `intent_device_hash` (HMAC with
+  the panel's device key, label `kanki-app-intent-v1:`, never the trial's hash). Status moved to `POST /api/app/toman-intent/status
+  {token, device_id}` (device id in the body, not the URL): 404 for any other device, a token alone, or a pre-3.84.1 token.
+
 ## 3.84.0 — the app reads its toman purchase itself; no «back to the app» link (done; version bumped; with app 1.50.0)
 - `GET /api/app/toman-intent/{token}/status` (read-only, rate limit `app_status`): `pending` / `paid` (+ `activation_code`,
   `expires_at`) / `rejected` / `expired`; 404 malformed or unknown. `Pending.intent` → `appapi::intent_order` links the receipt's

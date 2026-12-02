@@ -431,6 +431,8 @@ fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
     add_column(c, "app_intents", "pct", "INTEGER NOT NULL DEFAULT 0")?;
     // 3.84: the app reads its toman purchase's status itself (no «back to the app» link any more)
     add_column(c, "app_intents", "uid", "INTEGER NOT NULL DEFAULT 0")?;
+    // 3.84.1: the keyed hash of the device that made the handover (only it reads the status)
+    add_column(c, "app_intents", "dev", "TEXT NOT NULL DEFAULT ''")?;
     c.execute_batch("DROP TABLE IF EXISTS app_returns;")
 }
 

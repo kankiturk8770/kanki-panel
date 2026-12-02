@@ -169,10 +169,15 @@ async fn a_toman_intent_is_a_short_single_use_token_with_no_code_or_price_in_the
     shop(&app);
     let pid = listed_plans(&app)[1].id;
     // no bot known yet: nothing to hand over to
-    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&format!(r#"{{"plan_id":{}}}"#, pid)), None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&format!(r#"{{"device_id":"dev-aaaaaaaaaaaaaaaa","plan_id":{}}}"#, pid)), None).await.0, StatusCode::SERVICE_UNAVAILABLE);
     app.db.set("bot_username", "kanki_test_bot");
+    // 3.84.1: a handover is bound to the device that makes it: none, or a malformed one, is refused
+    for bad in [format!(r#"{{"plan_id":{}}}"#, pid), format!(r#"{{"plan_id":{},"device_id":"x"}}"#, pid), format!(r#"{{"plan_id":{},"device_id":"<script>alert(1)</script>xx"}}"#, pid)] {
+        let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.62", Some(&bad), None).await;
+        assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_device_id")), "{}", bad);
+    }
     let u = app.db.create_user("renew1", 10.0, 30, 1, "wg", "", "", 0).unwrap();
-    let body = format!(r#"{{"plan_id":{},"activation_code":"{}"}}"#, pid, u.sub_code());
+    let body = format!(r#"{{"device_id":"dev-aaaaaaaaaaaaaaaa","plan_id":{},"activation_code":"{}"}}"#, pid, u.sub_code());
     let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&body), None).await;
     assert_eq!(st, StatusCode::OK, "{}", v);
     let link = v["bot_deep_link"].as_str().unwrap();
@@ -183,22 +188,22 @@ async fn a_toman_intent_is_a_short_single_use_token_with_no_code_or_price_in_the
     assert_eq!(take_intent(&app, token), Some((pid, u.id, 0)));
     assert_eq!(take_intent(&app, token), None);
     // an expired one, a made-up one, a wrong-shaped one: nothing
-    let (_, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&format!(r#"{{"plan_id":{}}}"#, pid)), None).await;
+    let (_, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.60", Some(&format!(r#"{{"device_id":"dev-aaaaaaaaaaaaaaaa","plan_id":{}}}"#, pid)), None).await;
     let t2 = v["intent_token"].as_str().unwrap().to_string();
     app.db.exec("UPDATE app_intents SET exp=?1 WHERE token=?2", &[&(now() - 1), &t2]).unwrap();
     assert_eq!(take_intent(&app, &t2), None);
     assert_eq!(take_intent(&app, "AAAAAAAAAAAAAAAAAAAAAA"), None);
     assert_eq!(take_intent(&app, "x' OR 1=1 --"), None);
     // someone else's code, a retired plan, both a plan and a custom size: refused
-    let bad_code = format!(r#"{{"plan_id":{},"activation_code":"kanki-{}-0000000000000"}}"#, pid, u.id);
+    let bad_code = format!(r#"{{"device_id":"dev-aaaaaaaaaaaaaaaa","plan_id":{},"activation_code":"kanki-{}-0000000000000"}}"#, pid, u.id);
     assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&bad_code), None).await.0, StatusCode::NOT_FOUND);
     app.db.exec("UPDATE plans SET active=0 WHERE id=?1", &[&pid]).unwrap();
-    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&format!(r#"{{"plan_id":{}}}"#, pid)), None).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&format!(r#"{{"plan_id":{},"gb":30,"days":30}}"#, pid)), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&format!(r#"{{"device_id":"dev-aaaaaaaaaaaaaaaa","plan_id":{}}}"#, pid)), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(&format!(r#"{{"device_id":"dev-aaaaaaaaaaaaaaaa","plan_id":{},"gb":30,"days":30}}"#, pid)), None).await.0, StatusCode::BAD_REQUEST);
     // a custom size is priced here (the app never sends a price)
-    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(r#"{"gb":30,"days":30,"users":1,"toman":1}"#), None).await;
+    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(r#"{"device_id":"dev-aaaaaaaaaaaaaaaa","gb":30,"days":30,"users":1,"toman":1}"#), None).await;
     assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
-    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(r#"{"gb":30,"days":30,"users":1}"#), None).await;
+    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.61", Some(r#"{"device_id":"dev-aaaaaaaaaaaaaaaa","gb":30,"days":30,"users":1}"#), None).await;
     assert_eq!(st, StatusCode::OK, "{}", v);
     let (cp, _, _) = take_intent(&app, v["intent_token"].as_str().unwrap()).unwrap();
     let t: i64 = app.db.with(|c| c.query_row("SELECT toman FROM plans WHERE id=?1", [cp], |r| r.get(0)).unwrap());
@@ -340,46 +345,73 @@ async fn a_renewal_order_extends_the_code_s_own_account_and_a_trial_becomes_a_cu
 }
 
 /// 3.84: the app reads its toman handover by its own token: pending (no code) until the order is delivered, then paid
-/// with exactly the delivered account's code; rejected after a turned-down receipt; a malformed or unknown token 404.
+/// with exactly the delivered account's code; rejected after a turned-down receipt. 3.84.1: only the device that made
+/// the token gets any answer: the token alone (seen in a Telegram link), another device, or a malformed body get 404/400.
 /// The old «back to the app» page is gone.
 #[tokio::test]
-async fn the_app_reads_its_toman_purchase_by_its_token() {
+async fn the_app_reads_its_toman_purchase_by_its_token_on_its_own_device_only() {
     let app = crate::test_app();
+    shop(&app);
+    app.db.set("bot_username", "kanki_test_bot");
     let u = app.db.create_user("tm1", 10.0, 30, 1, "wg", "", "", 0).unwrap();
     let other = app.db.create_user("tm2", 10.0, 30, 1, "wg", "", "", 0).unwrap();
-    let tok = "TtOoMmAaNnSsTtAaTtUuSs";
-    app.db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,used) VALUES(?1,1,0,?2,?3,1)", &[&tok, &now(), &(now() + 1800)]).unwrap();
-    let path = format!("/api/app/toman-intent/{}/status", tok);
-    let (st, v, h) = call(&app, Method::GET, &path, "198.51.100.93", None, None).await;
-    assert_eq!((st, v["status"].as_str(), v["renewal"].as_bool()), (StatusCode::OK, Some("pending"), Some(false)), "{}", v);
+    let pid = listed_plans(&app)[1].id;
+    let mine = "a1b2c3d4e5f6a7b8-MINE-0001";
+    let (st, v, _) = call(&app, Method::POST, "/api/app/toman-intent", "198.51.100.93", Some(&format!(r#"{{"plan_id":{},"device_id":"{}"}}"#, pid, mine)), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", v);
+    let tok = v["intent_token"].as_str().unwrap().to_string();
+    // the device id is never kept as sent: only its keyed hash, not the trial's hash of the same device
+    let dev: String = app.db.with(|c| c.query_row("SELECT dev FROM app_intents WHERE token=?1", [&tok], |r| r.get(0)).unwrap());
+    assert_eq!(dev.len(), 64);
+    assert!(!dev.contains("mine") && Some(dev.clone()) != device_hash(&device_key(&app), mine));
+    let ask = |t: &str, d: &str| format!(r#"{{"token":"{}","device_id":"{}"}}"#, t, d);
+    let st_of = |v: &Value| v["status"].as_str().map(|s| s.to_string());
+    let (st, v, h) = call(&app, Method::POST, "/api/app/toman-intent/status", "198.51.100.93", Some(&ask(&tok, mine)), None).await;
+    assert_eq!((st, st_of(&v).as_deref(), v["renewal"].as_bool()), (StatusCode::OK, Some("pending"), Some(false)), "{}", v);
     assert!(v.get("activation_code").is_none());
     assert_eq!(h["cache-control"], "no-store");
-    // the receipt made an order (with the admin): still pending, still no code
+    // the bot takes it, the receipt makes an order (with the admin): still pending, still no code
+    assert!(take_intent(&app, &tok).is_some());
     app.db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src) VALUES(1,1,'new',0,'card','1','pending','','',?1,'app')", &[&now()]).unwrap();
     let oid: i64 = app.db.with(|c| c.query_row("SELECT MAX(id) FROM orders", [], |r| r.get(0)).unwrap());
-    intent_order(&app, tok, oid);
-    assert_eq!(call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1["status"], "pending");
+    intent_order(&app, &tok, oid);
+    let status = |d: &str| { let (a, t) = (app.clone(), tok.clone()); let d = d.to_string(); async move { call(&a, Method::POST, "/api/app/toman-intent/status", "198.51.100.93", Some(&ask(&t, &d)), None).await } };
+    assert_eq!(st_of(&status(mine).await.1).as_deref(), Some("pending"));
     // done but the account not saved yet: pending (never another account's code)
     app.db.exec("UPDATE orders SET status='done' WHERE id=?1", &[&oid]).unwrap();
-    let v = call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1;
-    assert_eq!(v["status"], "pending");
+    let v = status(mine).await.1;
+    assert_eq!(st_of(&v).as_deref(), Some("pending"));
     assert!(v.get("activation_code").is_none());
     intent_delivered(&app, oid, u.id);
-    let v = call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1;
-    assert_eq!((v["status"].as_str(), v["activation_code"].as_str()), (Some("paid"), Some(u.sub_code().as_str())), "{}", v);
+    let v = status(mine).await.1;
+    assert_eq!((st_of(&v).as_deref(), v["activation_code"].as_str()), (Some("paid"), Some(u.sub_code().as_str())), "{}", v);
     assert_ne!(v["activation_code"].as_str(), Some(other.sub_code().as_str()));
-    // a token another app never sent in the bot cannot be linked to an order (only a used one)
-    let fresh = "FfRrEeSsHhTtOoKkEeNnXx";
-    app.db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,1,?2,?3,?4)", &[&fresh, &other.id, &now(), &(now() + 1800)]).unwrap();
-    intent_order(&app, fresh, oid);
-    let v = call(&app, Method::GET, &format!("/api/app/toman-intent/{}/status", fresh), "198.51.100.93", None, None).await.1;
-    assert_eq!((v["status"].as_str(), v["renewal"].as_bool()), (Some("pending"), Some(true)), "{}", v);
+    // anyone else who has the token (it is in the Telegram link): nothing, not even whether it exists
+    for thief in ["ffffffffffffffff-OTHER-0001", "A1B2C3D4E5F6A7B8-MINE-0002", "a1b2c3d4e5f6a7b8-mine-000"] {
+        let (st, v, _) = status(thief).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{}: {}", thief, v);
+        assert!(!v.to_string().contains("kanki-"), "{}", v);
+    }
+    // the same device written in capitals is the same device
+    assert_eq!(st_of(&status("A1B2C3D4E5F6A7B8-MINE-0001").await.1).as_deref(), Some("paid"));
+    // a token made before 3.84.1 (no device kept): it belongs to no device
+    let old = "OoLlDdTtOoKkEeNnXxXxXx";
+    app.db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,used,oid,uid) VALUES(?1,1,0,?2,?3,1,?4,?5)", &[&old, &now(), &(now() + 1800), &oid, &u.id]).unwrap();
+    assert_eq!(call(&app, Method::POST, "/api/app/toman-intent/status", "198.51.100.93", Some(&ask(old, mine)), None).await.0, StatusCode::NOT_FOUND);
     // rejected
     app.db.exec("UPDATE orders SET status='rejected' WHERE id=?1", &[&oid]).unwrap();
-    assert_eq!(call(&app, Method::GET, &path, "198.51.100.93", None, None).await.1["status"], "rejected");
-    for bad in ["x", "AbCdEfGhIjKlMnOpQrStU%3C", "ZZZZZZZZZZZZZZZZZZZZZZ", "..%2F..%2F..%2Fetc%2Fpasswd%2F%2F%2F%2F"] {
-        assert_eq!(call(&app, Method::GET, &format!("/api/app/toman-intent/{}/status", bad), "198.51.100.93", None, None).await.0, StatusCode::NOT_FOUND, "{}", bad);
+    assert_eq!(st_of(&status(mine).await.1).as_deref(), Some("rejected"));
+    // malformed: a bad token, a bad device, extra or missing fields, or the old GET form
+    for (body, want) in [
+        (ask("x", mine), StatusCode::NOT_FOUND),
+        (ask("ZZZZZZZZZZZZZZZZZZZZZZ", mine), StatusCode::NOT_FOUND),
+        (ask(&tok, "<script>"), StatusCode::NOT_FOUND),
+        (format!(r#"{{"token":"{}"}}"#, tok), StatusCode::BAD_REQUEST),
+        (format!(r#"{{"token":"{}","device_id":"{}","code":"kanki-1-abcd"}}"#, tok, mine), StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(call(&app, Method::POST, "/api/app/toman-intent/status", "198.51.100.93", Some(&body), None).await.0, want, "{}", body);
     }
+    assert_ne!(call(&app, Method::GET, &format!("/api/app/toman-intent/{}/status", tok), "198.51.100.93", None, None).await.0, StatusCode::OK);
     assert_eq!(call(&app, Method::GET, "/app/return?t=abc", "198.51.100.93", None, None).await.0, StatusCode::NOT_FOUND);
 }
 

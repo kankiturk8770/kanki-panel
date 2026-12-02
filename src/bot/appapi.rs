@@ -10,9 +10,10 @@
 //! - `GET  /api/app/orders/{id}/status`: read-only; nothing a client sends can mark an order paid.
 //! - `POST /api/app/toman-intent`: a single-use token (30 minutes) the bot turns into the manual toman payment of that
 //!   exact plan (`t.me/<bot>?start=pay_<token>`): no code and no price ever goes into the link.
-//! - `GET  /api/app/toman-intent/{token}/status`: read-only (3.84): where that handover is (`pending`, `paid` with the
-//!   account's code, `rejected`, `expired`), so the app that holds the token sees the bot's approval by itself; no
-//!   «back to the app» link, deep link or code in any URL.
+//! - `POST /api/app/toman-intent/status {token, device_id}`: read-only (3.84): where that handover is (`pending`, `paid`
+//!   with the account's code, `rejected`, `expired`), so the app sees the bot's approval by itself; no «back to the app»
+//!   link, deep link or code in any URL. 3.84.1: answered only to the device that made the token (its keyed hash is
+//!   kept with it): the token alone, seen in a Telegram link, gets nothing.
 //!
 //! The watcher (`run`) settles an app order only from the chain: a finalized, not bounced payment into the order's own
 //! wallet, at least its nanoTON, with exactly its memo, within its price's 2 hours, whose hash never paid anything
@@ -58,7 +59,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/app/offer", post(offer))
         .route("/api/app/orders/:id/status", get(order_status))
         .route("/api/app/toman-intent", post(toman_intent))
-        .route("/api/app/toman-intent/:token/status", get(intent_status))
+        .route("/api/app/toman-intent/status", post(intent_status))
         .layer(DefaultBodyLimit::max(BODY_MAX))
 }
 
@@ -183,6 +184,15 @@ fn device_key(app: &App) -> String {
 }
 
 /// HMAC-SHA256(panel key, normalized device id), hex: the only thing kept of a device
+/// 3.84.1: the keyed hash that binds a toman handover to the device that made it (its own label, so it never equals the
+/// trial's hash of the same device)
+pub fn intent_device_hash(key: &str, normalized: &str) -> Option<String> {
+    let mut m = Hmac::<Sha256>::new_from_slice(key.as_bytes()).ok()?;
+    m.update(b"kanki-app-intent-v1:");
+    m.update(normalized.as_bytes());
+    Some(hex::encode(m.finalize().into_bytes()))
+}
+
 pub fn device_hash(key: &str, normalized: &str) -> Option<String> {
     let mut m = Hmac::<Sha256>::new_from_slice(key.as_bytes()).ok()?;
     m.update(b"kanki-app-trial-v1:");
@@ -660,6 +670,10 @@ async fn toman_intent(State(app): St, raw: axum::body::Bytes) -> Response {
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales_closed");
     }
+    // 3.84.1: the handover is bound to this device (only it may read the purchase's status and code)
+    let Some(dev) = req.device_id.as_deref().and_then(normalize_device).and_then(|d| intent_device_hash(&device_key(&app), &d)) else {
+        return fail(StatusCode::BAD_REQUEST, "invalid_device_id");
+    };
     let Some(bot) = bot_username(&app) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "bot_unavailable") };
     let target = match req.activation_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         Some(code) => match account_of(&app, code) {
@@ -672,8 +686,8 @@ async fn toman_intent(State(app): St, raw: axum::body::Bytes) -> Response {
     // 3.82.3: the device's offer goes with the token (the bot prices the receipt with it)
     let pct = device_offer(&app, req.device_id.as_deref()).map(|x| x.0).unwrap_or(0);
     let token = crate::util::rand_token(22);
-    let made = app.db.with(|c| c.execute("INSERT INTO app_intents(token, plan_id, target, created, exp, pct) VALUES(?1,?2,?3,?4,?5,?6)",
-        rusqlite::params![token, p.id, target, now(), now() + INTENT_TTL, pct]));
+    let made = app.db.with(|c| c.execute("INSERT INTO app_intents(token, plan_id, target, created, exp, pct, dev) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        rusqlite::params![token, p.id, target, now(), now() + INTENT_TTL, pct, dev]));
     if let Err(e) = made {
         eprintln!("toman intent: not saved: {}", e);
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
@@ -736,10 +750,32 @@ pub fn intent_state(app: &App, token: &str, t: i64) -> Option<(&'static str, boo
     })
 }
 
-/// GET /api/app/toman-intent/{token}/status: read-only; only the app that made the token knows it. A delivered
-/// purchase gives its account's code (as `GET /api/app/orders/{id}/status` does for TON)
-async fn intent_status(State(app): St, Path(token): Path<String>) -> Response {
-    let Some((status, renewal, uid)) = intent_state(&app, &token, now()) else { return fail(StatusCode::NOT_FOUND, "unknown_intent") };
+/// Is `device_id` the device this handover was made on? (a token made without one belongs to no device)
+pub fn intent_device_ok(app: &App, token: &str, device_id: &str) -> bool {
+    if !valid_intent_token(token) {
+        return false;
+    }
+    let Some(want) = normalize_device(device_id).and_then(|d| intent_device_hash(&device_key(app), &d)) else { return false };
+    let have: Option<String> = app.db.with(|c| c.query_row("SELECT dev FROM app_intents WHERE token=?1", [token], |r| r.get(0)).ok());
+    have.is_some_and(|h| !h.is_empty() && crate::util::ct_eq(&h, &want))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentStatusReq {
+    token: String,
+    device_id: String,
+}
+
+/// POST /api/app/toman-intent/status {token, device_id}: read-only, and only for the device that made the token (any
+/// other device, or a token alone, gets 404 as if it did not exist). A delivered purchase gives its account's code (as
+/// `GET /api/app/orders/{id}/status` does for TON)
+async fn intent_status(State(app): St, raw: axum::body::Bytes) -> Response {
+    let req: IntentStatusReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    if !intent_device_ok(&app, &req.token, &req.device_id) {
+        return fail(StatusCode::NOT_FOUND, "unknown_intent");
+    }
+    let Some((status, renewal, uid)) = intent_state(&app, &req.token, now()) else { return fail(StatusCode::NOT_FOUND, "unknown_intent") };
     let mut v = json!({ "status": status, "renewal": renewal });
     if status == "paid" {
         match app.db.user(uid) {
