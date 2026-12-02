@@ -219,7 +219,9 @@ fn trust_proxy_only(req: &mut Request) {
 
 fn is_admin_surface(path: &str) -> bool {
     // 3.77: the Kanki app's own API is for every customer's phone, never behind the admin's address list
-    (path.starts_with("/api/") && !path.starts_with("/api/config/") && !path.starts_with("/api/app/")) || path == "/admin" || path.starts_with("/admin/")
+    // 3.85: the bank SMS webhook comes from the owner's phone (any address), checked by its own signature
+    (path.starts_with("/api/") && !path.starts_with("/api/config/") && !path.starts_with("/api/app/") && path != crate::banksms::HOOK_PATH)
+        || path == "/admin" || path.starts_with("/admin/")
 }
 
 pub fn ip_allowed(app: &App, ip: &str) -> bool {

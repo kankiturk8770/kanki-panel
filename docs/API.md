@@ -103,3 +103,24 @@ Scope `nodes` unless noted. Tunnel servers, tunnels and the panel's own tunnel e
 - Server roles: `gaming` now runs AmneziaWG as well (KANKI MIX, WireGuard, AmneziaWG, Kanki DNS). New servers stay `hybrid`; the per-core switches are the normal way to choose what a server runs.
 - `GET /sub/<code>/v2qr`: QR code (SVG) of the combined V2Ray subscription link (accounts with Xray or Hysteria2).
 - The account page a browser gets never shows KANKI MIX (no row, no address, nothing in its data block). The Kanki app's sealed page and `/sub/<code>/json` are unchanged.
+
+## Automatic card-to-card (3.85)
+`POST /api/bank/sms-hook` — the owner's phone (KankiSmsGate) forwards each Tejarat deposit SMS. Off until kanki.env has
+`BANK_WEBHOOK_SECRET` (32+ random characters, its own: never the bot token or another panel secret). `BANK_ACCOUNT_NUMBER`
+(default `0312572790298`) is the only account accepted. Not behind the admin address list; 30 requests a minute per address.
+
+Headers: `X-Timestamp` (unix seconds, within ±300 s), `X-Nonce` (16–64 of `A-Za-z0-9_-`, single use),
+`X-Signature` = hex HMAC-SHA256(secret, `timestamp + "." + nonce + "." + raw_body`), checked in constant time.
+Body (≤ 2 KiB, no other fields): `{"sender","account","amount_irr","bank_date","bank_time","sms_hash"}` (`sms_hash` 64 hex).
+
+| Answer | When |
+|---|---|
+| 200 `{"status":"matched"}` | exactly one unexpired waiting / pending card order has `payable_amount_irr == amount_irr`: it is `paid` and delivered like an admin approval; admins get «✅ تایید خودکار واریز» |
+| 200 `{"status":"unmatched"}` | no such order: kept in `bank_sms`, admins get «⚠️ واریز بدون سفارش منطبق» |
+| 200 `{"status":"duplicate"}` | this `sms_hash` was already taken (a retry): nothing changes |
+| 401 `invalid_signature` / `stale_timestamp` / `replayed_nonce` | |
+| 400 `invalid_body` · 413 · 422 `wrong_account` · 429 · 503 `not_configured` | |
+
+With the secret set, the bot's card screen makes the order at once with a unique amount (price + 100…990 tomans in steps of
+10, held 20 minutes, never two held at once, at most 3 per customer): «مبلغ دقیق واریز: 190,230 تومان». A receipt still works
+for any amount (the admin approves it).

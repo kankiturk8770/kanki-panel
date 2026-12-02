@@ -57,12 +57,25 @@ struct Pending {
     app: bool,
     /// 3.84: that handover's token: the order its receipt makes is linked to it (the app reads the status itself)
     intent: String,
+    /// 3.85: the card order holding this purchase's unique amount (0 = none): its receipt goes on that order
+    card_oid: i64,
 }
 
 impl Default for Pending {
     fn default() -> Self {
-        Pending { plan: 0, kind: String::new(), target: 0, discount: String::new(), percent: 0, at: now(), app: false, intent: String::new() }
+        Pending { plan: 0, kind: String::new(), target: 0, discount: String::new(), percent: 0, at: now(), app: false, intent: String::new(), card_oid: 0 }
     }
+}
+
+/// 3.85: where a receipt for a held card order went
+#[derive(Debug, PartialEq, Eq)]
+enum CardReceipt {
+    /// none held, or it is gone: the receipt makes an order the usual way
+    None,
+    /// the held order (id, its amount) now waits for the admins with this receipt
+    Taken(i64, String),
+    /// the bank SMS settled it already
+    Paid,
 }
 
 /// The app files an admin sends to the bot, in order: (type, what to send, file endings)
@@ -3035,9 +3048,20 @@ impl Bot {
         let reference = photo.clone().unwrap_or_else(|| m["text"].as_str().unwrap_or("").to_string());
         // the customer has paid by now: the order is kept, and the admin sees when its code is no longer good
         let code_ok = pe.discount.is_empty() || self.code_percent(uid, &pe.discount) == Some(pe.percent);
-        let (t, u) = self.price(uid, &p, &pe);
-        let amount = if method == "card" { t.to_string() } else { u.to_string() };
-        let oid = self.new_order(uid, &p, &pe, method, &amount, "pending", &reference);
+        // 3.85: the card order shown with its unique amount takes the receipt (unless the bank already settled it)
+        let held = if method == "card" && pe.card_oid > 0 { self.card_receipt(uid, pe.card_oid, &reference) } else { CardReceipt::None };
+        if held == CardReceipt::Paid {
+            self.send(chat, &format!("✅ واریز سفارش {} قبلاً به‌صورت خودکار تأیید شده است؛ نیازی به رسید نیست.", ltr(&format!("#{}", pe.card_oid))), Some(self.home_kb(uid))).await;
+            return;
+        }
+        let (oid, amount) = match held {
+            CardReceipt::Taken(oid, amount) => (oid, amount),
+            _ => {
+                let (t, u) = self.price(uid, &p, &pe);
+                let amount = if method == "card" { t.to_string() } else { u.to_string() };
+                (self.new_order(uid, &p, &pe, method, &amount, "pending", &reference), amount)
+            }
+        };
         self.edit_ok(chat, 0, &format!("✅ <b>رسید سفارش {} ثبت شد</b>\n\nپس از تأیید پشتیبانی، اشتراک به‌صورت خودکار همین‌جا ارسال می‌شود (معمولاً چند دقیقه).\nنیازی به اقدام دیگری نیست 🙏", ltr(&format!("#{}", oid))), Some(self.home_kb(uid))).await;
         let offer = if pe.discount.is_empty() && pe.kind != "renew" { self.offer(uid).0 } else { 0 };
         let cap = format!(
@@ -3564,15 +3588,127 @@ impl Bot {
         if !self.method_ok("card", t, u) {
             return self.edit(chat, 0, "⚠️ پرداخت تومانی الان فعال نیست؛ از داخل اپلیکیشن با \u{2066}TON\u{2069} پرداخت کنید یا با پشتیبانی در تماس باشید.", home).await;
         }
-        self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, pe);
+        self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, pe.clone());
         self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::Receipt("card".into()));
-        let db = self.db();
         let what = if target > 0 { "🔄 تمدید اشتراک" } else { "🛒 خرید اشتراک" };
-        self.edit(chat, 0, &format!(
-            "{} از اپلیکیشن\n\n{}\n\n💳 <b>کارت به کارت</b>\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
-            what, plan_head(&p), toman(t),
-            esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder"))), home).await;
+        let held = self.card_hold(uid, &p, &pe, t);
+        self.edit(chat, 0, &self.card_text(&format!("{} از اپلیکیشن\n\n{}\n\n", what, plan_head(&p)), t, held.as_ref()), home).await;
     }
+
+    /// 3.85: the card payment text. With a held unique amount: that exact amount, until when, and that a different
+    /// amount still works by a receipt (an admin approves it); without one: the price and the receipt as before.
+    fn card_text(&self, head: &str, t: i64, held: Option<&crate::banksms::Reserved>) -> String {
+        let db = self.db();
+        let card = format!("💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>",
+            esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder")));
+        match held {
+            Some(h) => {
+                let until = crate::channel::fa_datetime(h.expires_at).1;
+                format!("{}💳 <b>کارت به کارت</b>\n\n💰 مبلغ دقیق واریز: <b>{}</b>\n⚡️ دقیقاً همین مبلغ را تا ساعت {} واریز کنید تا اشتراک در چند ثانیه <b>خودکار</b> فعال شود.\n{}\n\n📸 اگر مبلغ دیگری واریز کردید، <b>عکس رسید</b> را همین‌جا بفرستید تا پشتیبانی بررسی و تأیید کند.",
+                    head, toman(h.payable_toman), ltr(&until), card)
+            }
+            None => format!("{}💳 <b>کارت به کارت</b>\n\n💰 مبلغ: <b>{}</b>\n{}\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.", head, toman(t), card),
+        }
+    }
+
+    /// 3.85: with automatic card payment on (`BANK_WEBHOOK_SECRET`), the card order is made now with a unique amount
+    /// (held 20 minutes); the order takes the purchase's discount and the app's handover. None = the manual way.
+    fn card_hold(&self, uid: i64, p: &Plan, pe: &Pending, t: i64) -> Option<crate::banksms::Reserved> {
+        if !crate::banksms::enabled(&self.app) {
+            return None;
+        }
+        let kind = if pe.kind.is_empty() { "new" } else { pe.kind.as_str() };
+        let o = crate::banksms::CardOrder { tg: uid, plan: p.id, kind, target: pe.target, toman: t, discount: &pe.discount, src: if pe.app { "app" } else { "" } };
+        let r = self.db().immediate(|c| crate::banksms::reserve(c, &o, now(), |n| rand::Rng::gen_range(&mut rand::thread_rng(), 0..n)));
+        let h = match r {
+            Ok(Ok(h)) => h,
+            Ok(Err(why)) => {
+                eprintln!("bank sms: no unique amount for a card order ({:?}); shown without one", why);
+                return None;
+            }
+            Err(e) => {
+                eprintln!("bank sms: card order not made: {}", e);
+                return None;
+            }
+        };
+        if let Some(x) = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&uid) {
+            x.card_oid = h.oid;
+            x.discount.clear();
+            x.percent = 0;
+        }
+        if pe.app && !pe.intent.is_empty() {
+            crate::appapi::intent_order(&self.app, &pe.intent, h.oid);
+        }
+        Some(h)
+    }
+
+    /// 3.85: a receipt for the held card order `oid`: it moves to `pending` (the admins check it); Paid when the bank
+    /// SMS settled it already; None when it is gone (expired, rejected): the receipt makes an order the usual way
+    fn card_receipt(&self, uid: i64, oid: i64, reference: &str) -> CardReceipt {
+        use rusqlite::OptionalExtension;
+        let r = self.db().immediate(|c| {
+            let row: Option<(String, String)> = c.query_row("SELECT status, COALESCE(amount,'') FROM orders WHERE id=?1 AND tg_id=?2 AND method='card'",
+                rusqlite::params![oid, uid], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(sqlerr)?;
+            Ok(match row {
+                Some((st, _)) if st == "paid" || st == "done" => CardReceipt::Paid,
+                Some((st, amount)) if st == "waiting" => {
+                    let n = c.execute("UPDATE orders SET status='pending', ref=?1 WHERE id=?2 AND status='waiting'", rusqlite::params![reference, oid]).map_err(sqlerr)?;
+                    if n == 1 { CardReceipt::Taken(oid, amount) } else { CardReceipt::None }
+                }
+                _ => CardReceipt::None,
+            })
+        });
+        r.unwrap_or_else(|e| {
+            eprintln!("bank sms: receipt not put on order #{}: {}", oid, e);
+            CardReceipt::None
+        })
+    }
+
+    /// 3.85: what a deposit SMS did: a matched order is delivered exactly like an admin's approval (the bot's message
+    /// and the app's status both follow it); the admins see every automatic approval and every unmatched deposit
+    pub(crate) async fn bank_outcome(&self, o: &crate::banksms::Outcome) {
+        use crate::banksms::Outcome;
+        match o {
+            Outcome::Matched { oid, tg, amount_irr, date, time } => {
+                {
+                    let mut w = self.waits.lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(w.get(tg), Some(Wait::Receipt(m)) if m == "card") {
+                        w.remove(tg);
+                    }
+                }
+                self.send(*tg, &format!("✅ واریز <b>{}</b> برای سفارش {} به‌صورت خودکار تأیید شد؛ در حال ساخت اشتراک…",
+                    toman(amount_irr / 10), ltr(&format!("#{}", oid))), None).await;
+                self.fulfill(*oid).await;
+                let done = self.order(*oid).map(|x| x.6 == "done").unwrap_or(false);
+                self.notify_admins(&format!("✅ تایید خودکار واریز: سفارش #{} · 👤 <code>{}</code>\n💰 {} · 🏦 {} {}{}",
+                    oid, tg, toman(amount_irr / 10), esc(date), esc(time),
+                    if done { "" } else { "\n⚠️ تحویل نشد (خطا جدا فرستاده شد)" }), None, None).await;
+            }
+            Outcome::Unmatched { amount_irr, date, time } => {
+                self.notify_admins(&format!("⚠️ واریز بدون سفارش منطبق: <b>{}</b> ({} ریال)\n🏦 {} {}\nاگر رسیدی با این مبلغ رسیده، همان سفارش را دستی تأیید کنید.",
+                    toman(amount_irr / 10), amount_irr, esc(date), esc(time)), None, None).await;
+            }
+            Outcome::Duplicate => {}
+        }
+    }
+
+    /// 3.85: card orders the bank settled while no bot ran (or whose delivery was interrupted) are delivered now
+    async fn deliver_paid_cards(&self) {
+        let r = self.db().with(|c| -> rusqlite::Result<Vec<i64>> {
+            let mut s = c.prepare("SELECT id FROM orders WHERE status='paid' AND method='card' AND payable_amount_irr>0 AND COALESCE(decided,0)<?1")?;
+            let v = s.query_map([now() - 120], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+            Ok(v)
+        });
+        match r {
+            Ok(ids) => {
+                for oid in ids {
+                    self.fulfill(oid).await;
+                }
+            }
+            Err(e) => eprintln!("bank sms: paid card orders not read: {}", e),
+        }
+    }
+
 
     async fn pay(&self, uid: i64, chat: i64, mid: i64, method: &str) {
         let pe = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).cloned();
@@ -3580,6 +3716,14 @@ impl Bot {
         let Some(p) = self.plan_on_sale(pe.plan) else { return };
         if !Self::plan_fits(&p, &pe) {
             return self.edit(chat, mid, "⚠️ این پلن برای این خرید نیست؛ از «خرید اشتراک» دوباره شروع کنید.", Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]))).await;
+        }
+        // 3.85: the card screen again (a second tap): the same order and the same unique amount, priced once
+        if method == "card" && pe.card_oid > 0 && self.db().on("card_on") {
+            if let Some(h) = self.db().with(|c| crate::banksms::still_held(c, pe.card_oid, uid, now())) {
+                self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::Receipt("card".into()));
+                let home = Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]));
+                return self.edit(chat, mid, &self.card_text("", 0, Some(&h)), home).await;
+            }
         }
         if !self.discount_still_ok(uid, &pe) {
             return self.discount_gone(uid, chat, &pe).await;
@@ -3594,9 +3738,8 @@ impl Bot {
         match method {
             "card" => {
                 self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::Receipt("card".into()));
-                self.edit(chat, mid, &format!(
-                    "💳 <b>کارت به کارت</b>\n\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
-                    toman(t), esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder"))), home).await;
+                let held = self.card_hold(uid, &p, &pe, t);
+                self.edit(chat, mid, &self.card_text("", t, held.as_ref()), home).await;
             }
             "wallet" => {
                 self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::Receipt("wallet".into()));
@@ -5686,6 +5829,7 @@ impl Bot {
             // gateway orders never paid: ZarinPal after a day, NOWPayments after the two days it is checked for.
             // A waiting order keeps a finished trial from being cleaned up.
             self.expire_waiting(now());
+            self.deliver_paid_cards().await;
             self.prune_pend(now());
             self.trial_hook().await;
             self.clean_trials().await;
@@ -6097,6 +6241,94 @@ mod flow_tests {
         assert_eq!(state(late), Some(("expired", false)));
         assert_eq!(state("ZZZZZZZZZZZZZZZZZZZZZZ"), None);
         assert_eq!(state("../../../../etc/passwd"), None);
+    }
+
+    /// 3.85: with the bank hook on, the card screen shows a unique exact amount; the signed deposit SMS of that amount
+    /// delivers the order like an admin's approval (bot + app status), a second SMS of it changes nothing, a receipt
+    /// after it is not taken again, a different amount stays a manual receipt the admin approves, and a deposit with
+    /// no order reaches the admins
+    #[tokio::test]
+    async fn the_bank_sms_of_the_exact_amount_delivers_the_card_order() {
+        const SECRET: &str = "kanki-bank-hook-bot-test-secret-0123456789";
+        let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com"), ("BANK_WEBHOOK_SECRET", SECRET)]).await;
+        let db = bot.db();
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        db.set("card_holder", "Kanki");
+        kanki_plans_once(db);
+        let pid = crate::appapi::listed_plans(&bot.app)[1].id;
+        let token = "BaNkSmStOkEnAbCdEfGhIj";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)", &[&token, &pid, &now(), &(now() + 1800)]).unwrap();
+        let buyer = 7401;
+        say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
+        let t = last(&log, buyer);
+        let (oid, payable): (i64, i64) = db.with(|c| c.query_row("SELECT id, payable_amount_irr FROM orders WHERE tg_id=?1 AND status='waiting'", [buyer], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
+        assert!((270_100..=270_990).contains(&(payable / 10)), "{}", payable);
+        assert!(t.contains("مبلغ دقیق واریز") && t.contains(&toman(payable / 10)) && t.contains("6037000011112222") && t.contains("خودکار"), "{}", t);
+        // a second tap on the same purchase: the same order and amount
+        let n_orders = || db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE tg_id=?1", [buyer], |r| r.get::<_, i64>(0)).unwrap());
+        bot.pay(buyer, buyer, 0, "card").await;
+        assert_eq!(n_orders(), 1);
+        assert!(last(&log, buyer).contains(&toman(payable / 10)));
+        assert_eq!(crate::appapi::intent_state(&bot.app, token, now()).map(|x| x.0), Some("pending"));
+        // the deposit SMS, signed by the phone
+        let sms = |amount: i64, h: u8| format!(r#"{{"sender":"TejaratBank","account":"0312572790298","amount_irr":{},"bank_date":"1405/05/11","bank_time":"20:25","sms_hash":"{}"}}"#, amount, hex::encode([h; 32]));
+        let hook = |b: String| crate::banksms::process(&bot.app, &crate::banksms::signed_headers(SECRET, now(), &crate::util::rand_token(20), &b), b.as_bytes(), now());
+        let out = hook(sms(payable, 1)).unwrap();
+        assert!(matches!(out, crate::banksms::Outcome::Matched { oid: o, tg, .. } if o == oid && tg == buyer), "{:?}", out);
+        bot.bank_outcome(&out).await;
+        let acc = db.users_of_tg(buyer);
+        assert_eq!(acc.len(), 1);
+        assert_eq!(bot.order(oid).unwrap().6, "done");
+        assert_eq!(crate::appapi::intent_state(&bot.app, token, now()), Some(("paid", false, acc[0].id)));
+        let admin_saw = |needle: &str| log.lock().unwrap().iter().any(|(m, v)| m == "sendMessage" && v["chat_id"] == ADMIN && v["text"].as_str().is_some_and(|t| t.contains(needle)));
+        assert!(admin_saw("تایید خودکار واریز") && admin_saw(&format!("#{}", oid)));
+        // the same SMS again: nothing more
+        assert_eq!(hook(sms(payable, 1)).unwrap(), crate::banksms::Outcome::Duplicate);
+        assert_eq!(db.users_of_tg(buyer).len(), 1);
+        // a receipt sent after the automatic approval is not taken again: the bot no longer waits for one, and
+        // when it still did (the SMS came while no bot ran) it says the order is already paid
+        say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
+        assert_eq!(n_orders(), 1);
+        bot.waits.lock().unwrap().insert(buyer, Wait::Receipt("card".into()));
+        say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
+        assert!(last(&log, buyer).contains("قبلاً به‌صورت خودکار"), "{}", last(&log, buyer));
+        assert_eq!(n_orders(), 1);
+        // another customer pays a different amount: the receipt goes on the held order and the admin approves it
+        let other = 7402;
+        let token2 = "BaNkSmStOkEnZyXwVuTsRq";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)", &[&token2, &pid, &now(), &(now() + 1800)]).unwrap();
+        say(&bot, from(other, "Sara", "sara"), &format!("/start pay_{}", token2)).await;
+        let (oid2, payable2): (i64, i64) = db.with(|c| c.query_row("SELECT id, payable_amount_irr FROM orders WHERE tg_id=?1", [other], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
+        assert_ne!(payable2, payable);
+        let out = hook(sms(2_700_000, 2)).unwrap();
+        assert!(matches!(out, crate::banksms::Outcome::Unmatched { amount_irr: 2_700_000, .. }), "{:?}", out);
+        bot.bank_outcome(&out).await;
+        assert!(admin_saw("واریز بدون سفارش منطبق"));
+        say(&bot, from(other, "Sara", "sara"), "رسید").await;
+        assert_eq!(bot.order(oid2).unwrap().6, "pending");
+        let ap: i64 = buttons(&log, ADMIN).iter().rev().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
+        assert_eq!(ap, oid2);
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid2)).await;
+        assert_eq!(bot.order(oid2).unwrap().6, "done");
+        assert_eq!(crate::appapi::intent_state(&bot.app, token2, now()).map(|x| x.0), Some("paid"));
+    }
+
+    /// 3.85: without the bank hook's secret the card payment is exactly the manual one (no held amount)
+    #[tokio::test]
+    async fn without_the_bank_secret_the_card_payment_stays_manual() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        kanki_plans_once(db);
+        let pid = crate::appapi::listed_plans(&bot.app)[1].id;
+        let token = "MaNuAlToKeNaBcDeFgHiJk";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)", &[&token, &pid, &now(), &(now() + 1800)]).unwrap();
+        say(&bot, from(7411, "Ali", "ali"), &format!("/start pay_{}", token)).await;
+        let t = last(&log, 7411);
+        assert!(t.contains("270,000") && !t.contains("مبلغ دقیق"), "{}", t);
+        assert_eq!(db.with(|c| c.query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0)).unwrap()), 0);
     }
 
     /// 3.78: a purchase enables only its tier's cores; a renewal with a higher tier raises the account to it (nothing

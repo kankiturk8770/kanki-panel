@@ -1,5 +1,12 @@
 # STATE
 
+## 3.85.0 — automatic card-to-card by the bank SMS (done; version bumped; with KankiSmsGate 1.0.0 in kankiturk8770/mySmS)
+- `src/bot/banksms.rs`: `reserve` (in `Db::immediate`) makes the card order at the card screen with a unique `payable_amount_irr`
+  (price + 100…990 t, step 10, `expires_at` +20 min, ≤ 3 held per customer; pending/paid keep it a day); `POST /api/bank/sms-hook`
+  (HMAC-SHA256 `ts.nonce.body`, ±300 s, `bank_nonces`, `bank_sms` keyed by `sms_hash`, `BANK_ACCOUNT_NUMBER`) → `paid` → `Bot::bank_outcome`
+  → `fulfill`; unmatched → admins. Off (manual as before) without `BANK_WEBHOOK_SECRET`. `Pending.card_oid`: re-tap shows the same order,
+  a receipt moves it to `pending` (`card_receipt`). Sweep `deliver_paid_cards`. Tests `banksms_tests.rs`, `the_bank_sms_of_the_exact_amount…`.
+
 ## 3.84.1 — the toman status is bound to the device (done; version bumped; with app 1.50.0)
 - `POST /api/app/toman-intent` requires `device_id` (400 `invalid_device_id`); `app_intents.dev` = `intent_device_hash` (HMAC with
   the panel's device key, label `kanki-app-intent-v1:`, never the trial's hash). Status moved to `POST /api/app/toman-intent/status

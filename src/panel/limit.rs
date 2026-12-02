@@ -71,6 +71,10 @@ pub fn is_sub_path(path: &str) -> bool {
 pub fn public_path_limit(path: &str) -> Option<(&'static str, u32, i64)> {
     // 3.77: the Kanki app's API: a trial claim 5 an hour, an order or a toman handover 20 in 10 minutes, a status
     // read 120 a minute (an app polls while it waits), the catalog and the return link a few a minute
+    // 3.85: the bank SMS webhook: one phone, a deposit now and then (and its retries)
+    if path == crate::banksms::HOOK_PATH {
+        return Some(("bank_hook", 30, 60));
+    }
     if path == "/api/app/trial" {
         return Some(("app_trial", 5, 3600));
     }
@@ -115,6 +119,7 @@ mod tests {
         assert_eq!(public_path_limit("/dl/kanki-panel").map(|x| x.0), Some("dl"));
         assert!(public_path_limit("/sub/kanki-1-x").is_none() && public_path_limit("/api/users").is_none());
         assert_eq!(public_path_limit("/api/app/trial"), Some(("app_trial", 5, 3600)));
+        assert_eq!(public_path_limit("/api/bank/sms-hook"), Some(("bank_hook", 30, 60)));
         assert_eq!(public_path_limit("/api/app/orders/abc/status").map(|x| x.0), Some("app_status"));
         assert_eq!(public_path_limit("/api/app/toman-intent").map(|x| x.0), Some("app_order"));
         for _ in 0..5 {

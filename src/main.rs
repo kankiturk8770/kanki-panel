@@ -115,6 +115,8 @@ mod ai;
 mod pay;
 #[path = "bot/appapi.rs"]
 mod appapi;
+#[path = "bot/banksms.rs"]
+mod banksms;
 #[path = "bot/buttons.rs"]
 mod buttons;
 #[path = "bot/monitor.rs"]

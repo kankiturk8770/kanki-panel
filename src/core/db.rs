@@ -450,6 +450,21 @@ fn migrate_app_tables(c: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// 3.85: automatic card-to-card. A card order shown to the customer holds a unique amount (`payable_amount_irr`, in
+/// rials) until `expires_at`; `bank_sms` is the permanent ledger of every forwarded deposit SMS (one SMS settles at
+/// most one order: `sms_hash` is its key), `bank_nonces` the recent signed requests (a replayed request is refused).
+fn migrate_bank(c: &Connection) -> rusqlite::Result<()> {
+    add_column(c, "orders", "payable_amount_irr", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(c, "orders", "expires_at", "INTEGER NOT NULL DEFAULT 0")?;
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS orders_payable ON orders(payable_amount_irr) WHERE payable_amount_irr > 0;
+         CREATE TABLE IF NOT EXISTS bank_sms(sms_hash TEXT PRIMARY KEY, amount_irr INTEGER NOT NULL, account TEXT NOT NULL,
+             bank_date TEXT NOT NULL DEFAULT '', bank_time TEXT NOT NULL DEFAULT '', oid INTEGER NOT NULL DEFAULT 0,
+             status TEXT NOT NULL, at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS bank_nonces(nonce TEXT PRIMARY KEY, at INTEGER NOT NULL);",
+    )
+}
+
 /// 3.82: the strict tiers. `users.strict` is 1 for every account made from now on (the column's default) and 0 for
 /// every account that exists when the column arrives (once): those keep what they have until their next renewal.
 /// The stored plan names with a Latin tier word in the middle («BASIC · 30 گیگ · …», «دلخواه VIP · 25 گیگ …»,
@@ -609,6 +624,7 @@ impl Db {
         migrate_app(&c).expect("schema: app trials, app orders, toman handover (3.77)");
         migrate_tiers(&c).expect("schema: basic / pro / vip tiers and server tier tags (3.78)");
         migrate_strict(&c).expect("schema: strict tiers and clean plan names (3.82)");
+        migrate_bank(&c).expect("schema: unique card amounts and the bank SMS ledger (3.85)");
         // keep logs bounded
         trim_logs(&c);
         if let Err(e) = c.busy_timeout(std::time::Duration::from_secs(5)) {

@@ -475,6 +475,7 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::auth::router())
         .merge(crate::miniapp::router())
         .merge(crate::appapi::router())
+        .merge(crate::banksms::router())
         .merge(crate::admin::router())
         .merge(crate::backup::router())
         .merge(crate::apps::router())

@@ -1,3 +1,7 @@
+# v3.85.0 — Automatic card-to-card
+- **Unique amounts:** with `BANK_WEBHOOK_SECRET` in kanki.env, the card payment screen holds a unique exact amount for 20 minutes («مبلغ دقیق واریز»).
+- **Bank SMS webhook:** `POST /api/bank/sms-hook`, HMAC-signed by the owner's phone (KankiSmsGate); the deposit of exactly that amount delivers the order like an admin approval; one SMS never pays twice; unmatched deposits go to the admins. Manual receipts keep working.
+
 # v3.64.0 — Server cores one by one, user tiers, the Xray page, a new account page
 - **Servers:** every server has one switch per core (WireGuard, AmneziaWG, KANKI MIX, Kanki DNS, Xray, Hysteria2), in its Cores tab and in the add window. A core switched off stops and closes its port; Xray and DNS keep their settings for when they are switched on again. Servers also have a role (`hybrid` by default, `gaming`, `antifilter`) that the panel enforces.
 - **User tiers:** `v2ray` (Xray + Hysteria2), `gaming` (WireGuard + AmneziaWG + KANKI MIX), `combo` (everything). Existing accounts got the tier their protocols already made. «Give everyone» only reaches the tiers that have the core; a purchase enables only its tier; a renewal with the other tier makes the account `combo` without taking anything away.
