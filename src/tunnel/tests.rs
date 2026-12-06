@@ -139,8 +139,8 @@ async fn run_case_with(transport: &str, mode: &str, base: u16, tweak: impl Fn(&m
     check_udp(base + 3).await;
     let st = entry.status();
     assert!(st.tx_bytes > 1_000_000 && st.rx_bytes > 1_000_000, "counters: {:?}", st);
-    entry.stop();
-    exit.stop();
+    entry.stop().await;
+    exit.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -266,8 +266,8 @@ async fn tunnel_dual_falls_back_to_h2() {
     check_tcp(base + 1, 400_000).await;
     check_udp(base + 3).await;
     assert!(super::dual::udp_is_bad(&format!("127.0.0.1:{}", base)), "the dead UDP path must be remembered");
-    entry.stop();
-    exit.stop();
+    entry.stop().await;
+    exit.stop().await;
 }
 
 /// The `hq` port gives no answer to anything that is not masked with the token's key.
@@ -299,8 +299,8 @@ async fn tunnel_hq_is_silent_to_scanners() {
     let exit = Running::start(xs);
     assert!(wait_links(&entry, 3).await, "entry got no links after the scan: {:?}", entry.status().error);
     check_tcp(base + 1, 50_000).await;
-    entry.stop();
-    exit.stop();
+    entry.stop().await;
+    exit.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -312,8 +312,8 @@ async fn tunnel_wrong_token_is_refused_hq_and_h2() {
         tokio::time::sleep(Duration::from_secs(4)).await;
         assert_eq!(entry.status().links, 0, "{}: a wrong token must not connect", tr);
         assert_eq!(exit.status().links, 0, "{}: a wrong token must not connect", tr);
-        entry.stop();
-        exit.stop();
+        entry.stop().await;
+        exit.stop().await;
     }
 }
 
@@ -326,8 +326,8 @@ async fn tunnel_wrong_token_is_refused() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(entry.status().links, 0, "a wrong token must not connect");
     assert_eq!(exit.status().links, 0, "a wrong token must not connect");
-    entry.stop();
-    exit.stop();
+    entry.stop().await;
+    exit.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -339,14 +339,14 @@ async fn tunnel_reconnects_after_exit_restart() {
     let entry = Running::start(es);
     let exit = Running::start(xs.clone());
     assert!(wait_links(&entry, 3).await);
-    exit.stop();
+    exit.stop().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let exit = Running::start(xs);
     assert!(wait_links(&exit, 3).await, "exit did not come back");
     tokio::time::sleep(Duration::from_millis(500)).await;
     check_tcp(base + 1, 200_000).await;
-    entry.stop();
-    exit.stop();
+    entry.stop().await;
+    exit.stop().await;
 }
 
 /// A stand-in for the CDN edge: it ends TLS (any name works) and passes the bytes on to the origin.
@@ -386,8 +386,8 @@ async fn tunnel_cdn_direct() {
     assert!(wait_links(&exit, 3).await, "cdn: exit got no links: {:?}", exit.status().error);
     check_tcp(base + 1, 300_000).await;
     check_udp(base + 3).await;
-    entry.stop();
-    exit.stop();
+    entry.stop().await;
+    exit.stop().await;
 }
 
 #[test]
@@ -429,8 +429,8 @@ async fn probe_case_strict(transport: &str, base: u16, want_throughput: bool) {
         let moved = r["down_mbps"].as_f64().unwrap_or(0.0) > 0.0 || r["up_mbps"].as_f64().unwrap_or(0.0) > 0.0;
         assert!(moved, "no throughput measured: {}", r);
     }
-    e.stop();
-    x.stop();
+    e.stop().await;
+    x.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -564,8 +564,8 @@ async fn live_quality_through_a_game_tunnel() {
     assert_eq!(r["n"].as_u64(), Some(20));
     assert!(r["loss"].as_f64().unwrap() <= 5.0, "{}", r);
     assert!(r["ping"].as_u64().unwrap() < 200 && r["jit"].as_f64().unwrap() < 50.0, "{}", r);
-    e.stop();
-    x.stop();
+    e.stop().await;
+    x.stop().await;
 }
 
 #[test]
@@ -640,8 +640,8 @@ async fn lane_check(transport: &str, base: u16) {
         assert!(back >= 39, "{} size {}: {} of 40 came back", transport, size, back);
     }
     check_tcp(base + 1, 200_000).await;
-    e.stop();
-    x.stop();
+    e.stop().await;
+    x.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -695,6 +695,46 @@ async fn game_fec_pro_carries_like_game() {
     }
     check_udp(base + 3).await;
     check_tcp(base + 1, 1_500_000).await;
-    e.stop();
-    x.stop();
+    e.stop().await;
+    x.stop().await;
+}
+
+/// 3.85: a stopped tunnel is really gone when `stop` returns: its ports are free at once (a restart binds them) and
+/// the other side's links close; the same tunnel started again works
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_tunnel_frees_its_ports_and_leaves_no_link() {
+    let base = 22870;
+    tcp_echo(base + 2).await;
+    udp_echo(base + 4).await;
+    let (es, xs) = pair("tcp", "reverse", base, "token-for-tests-0123456789");
+    let entry = Running::start(es.clone());
+    let exit = Running::start(xs);
+    assert!(wait_links(&entry, 1).await && wait_links(&exit, 1).await);
+    entry.stop().await;
+    // the user port and the tunnel port are free the moment it returns
+    drop(TcpListener::bind(("127.0.0.1", base + 1)).await.expect("the user port is still held"));
+    drop(TcpListener::bind(("0.0.0.0", base)).await.expect("the tunnel port is still held"));
+    let mut gone = false;
+    for _ in 0..100 {
+        if exit.status().links == 0 {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(gone, "the exit kept a link of a stopped entry");
+    let entry = Running::start(es);
+    assert!(wait_links(&entry, 1).await, "{:?}", entry.status().error);
+    check_tcp(base + 1, 50_000).await;
+    entry.stop().await;
+    exit.stop().await;
+}
+
+#[test]
+fn one_listener_per_entry_port_and_ipv6_in_brackets() {
+    let p = super::engine::parse_ports(&["8443:443, 8443:22".into(), "22".into(), "20-22".into()]);
+    assert_eq!(p, vec![(20, 20), (21, 21), (22, 22), (8443, 443)]);
+    assert_eq!(super::engine::host_port("::1", 80), "[::1]:80");
+    assert_eq!(super::engine::host_port("[::1]", 80), "[::1]:80");
+    assert_eq!(super::engine::host_port("10.0.0.1", 80), "10.0.0.1:80");
 }

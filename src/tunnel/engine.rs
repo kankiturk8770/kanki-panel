@@ -10,7 +10,7 @@ use super::mux::{now_ms, Session, Shared};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
@@ -118,7 +118,18 @@ impl Spec {
     }
 }
 
-/// "443" -> (443, 443); "8443:443" -> (8443, 443); "1000-1005" -> six pairs
+/// "host:port", with an IPv6 address in brackets ("[::1]:443")
+pub fn host_port(host: &str, port: u16) -> String {
+    let h = host.trim();
+    if h.contains(':') && !h.starts_with('[') {
+        format!("[{}]:{}", h, port)
+    } else {
+        format!("{}:{}", h, port)
+    }
+}
+
+/// "443" -> (443, 443); "8443:443" -> (8443, 443); "1000-1005" -> six pairs. 3.85: one pair per entry port, the
+/// first one written ("8443:443, 8443:22" listened twice on 8443)
 pub fn parse_ports(list: &[String]) -> Vec<(u16, u16)> {
     let mut out = vec![];
     for item in list {
@@ -148,8 +159,9 @@ pub fn parse_ports(list: &[String]) -> Vec<(u16, u16)> {
             }
         }
     }
+    let mut seen = HashSet::new();
+    out.retain(|(a, _)| seen.insert(*a));
     out.sort();
-    out.dedup();
     out
 }
 
@@ -179,6 +191,9 @@ pub struct Status {
 
 struct State {
     sessions: Mutex<Vec<Arc<Session>>>,
+    /// 3.85: the tunnel was stopped: a link that finishes its handshake afterwards is closed at once, not kept
+    /// (it lived on with nobody to use or close it)
+    stopped: AtomicBool,
     shared: Arc<Shared>,
     error: Mutex<String>,
     rr: AtomicUsize,
@@ -217,7 +232,15 @@ impl State {
         *self.error.lock().unwrap_or_else(|e| e.into_inner()) = e.to_string();
     }
     fn add(&self, s: Arc<Session>) {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+        let mut v = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        // checked under the same lock `stop` drains under: either it is drained, or it is never kept
+        if self.stopped.load(Ordering::Acquire) {
+            drop(v);
+            s.kill();
+            return;
+        }
+        v.push(s);
+        drop(v);
         self.error.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     fn drop_dead(&self) {
@@ -268,12 +291,13 @@ impl Running {
             let host = spec.target_host();
             let mut allow = HashSet::new();
             for (_, b) in parse_ports(&spec.tcp).into_iter().chain(parse_ports(&spec.udp)) {
-                allow.insert(format!("{}:{}", host, b));
+                allow.insert(host_port(&host, b));
             }
             *shared.allowed.lock().unwrap_or_else(|e| e.into_inner()) = allow;
         }
         let state = Arc::new(State {
             sessions: Mutex::new(vec![]),
+            stopped: AtomicBool::new(false),
             shared,
             error: Mutex::new(String::new()),
             rr: AtomicUsize::new(0),
@@ -302,10 +326,10 @@ impl Running {
         if spec.role == "entry" {
             let host = spec.target_host();
             for (a, b) in parse_ports(&spec.tcp) {
-                tasks.push(tokio::spawn(user_tcp(spec.bind_host(), a, format!("{}:{}", host, b), state.clone())));
+                tasks.push(tokio::spawn(user_tcp(spec.bind_host(), a, host_port(&host, b), state.clone())));
             }
             for (a, b) in parse_ports(&spec.udp) {
-                tasks.push(tokio::spawn(user_udp(spec.bind_host(), a, format!("{}:{}", host, b), state.clone())));
+                tasks.push(tokio::spawn(user_udp(spec.bind_host(), a, host_port(&host, b), state.clone())));
             }
         }
         if spec.probe && spec.role == "entry" {
@@ -316,14 +340,26 @@ impl Running {
         Running { spec, state, tasks }
     }
 
-    pub fn stop(self) {
+    /// Stops the tunnel and waits until its tasks are gone (3.85: so a restart finds its ports free)
+    pub async fn stop(self) {
         for t in &self.tasks {
             t.abort();
         }
-        for s in self.state.sessions.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
-            s.kill();
+        {
+            let mut v = self.state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            self.state.stopped.store(true, Ordering::Release);
+            for s in v.drain(..) {
+                s.kill();
+            }
         }
         self.state.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        for t in self.tasks {
+            if let Err(e) = t.await {
+                if !e.is_cancelled() {
+                    eprintln!("tunnel {}: a task ended badly: {}", self.spec.id, e);
+                }
+            }
+        }
     }
 
     /// One live quality measurement right now (the tests; the panel waits for `quality_task`)
@@ -376,6 +412,19 @@ async fn run_link(spec: &Spec, state: &Arc<State>, raw: link::Raw, client: bool,
 }
 
 async fn listen_loop(spec: Spec, state: Arc<State>) {
+    let spec = Arc::new(spec);
+    // at most this many token handshakes at the same time: a connection that got through TLS or
+    // QUIC but then says nothing must not be able to pile up without limit
+    let hs_slots = Arc::new(tokio::sync::Semaphore::new(256));
+    // 3.85: a listener that fails is bound again (it was polled forever, every 200 ms)
+    loop {
+        accept_loop(&spec, &state, &hs_slots).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Binds the tunnel's port and takes links until accepting fails
+async fn accept_loop(spec: &Arc<Spec>, state: &Arc<State>, hs_slots: &Arc<tokio::sync::Semaphore>) {
     let mut l = loop {
         match link::Listener::bind(&spec.transport, spec.port, &spec.cert, &spec.key, &spec.token, spec.game_opts()).await {
             Ok(l) => break l,
@@ -391,16 +440,12 @@ async fn listen_loop(spec: Spec, state: Arc<State>) {
             e.clear();
         }
     }
-    let spec = Arc::new(spec);
-    // at most this many token handshakes at the same time: a connection that got through TLS or
-    // QUIC but then says nothing must not be able to pile up without limit
-    let hs_slots = Arc::new(tokio::sync::Semaphore::new(256));
     loop {
         let (raw, peer) = match l.accept().await {
             Ok(x) => x,
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
+            Err(e) => {
+                state.set_err(format!("port {}: {} (listening again)", spec.port, e));
+                return;
             }
         };
         let Ok(permit) = hs_slots.clone().try_acquire_owned() else {
@@ -464,8 +509,12 @@ async fn dial_loop(spec: Spec, state: Arc<State>, n: u32) {
     }
 }
 
+/// Most user TCP connections one port carries at the same time (3.85: a flood of connections waited for a link
+/// with no limit, each a task and a socket)
+const MAX_USER_TCP: usize = 4096;
+
 async fn user_tcp(bind: String, port: u16, target: String, state: Arc<State>) {
-    let addr = format!("{}:{}", bind, port);
+    let addr = host_port(&bind, port);
     let l = loop {
         match TcpListener::bind(&addr).await {
             Ok(l) => break l,
@@ -476,14 +525,22 @@ async fn user_tcp(bind: String, port: u16, target: String, state: Arc<State>) {
         }
     };
     let target = Arc::new(target);
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_USER_TCP));
     loop {
+        // a free place first: past the limit, new connections wait in the kernel's backlog
+        let Ok(slot) = slots.clone().acquire_owned().await else { return };
         let Ok((user, _)) = l.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
-        let _ = user.set_nodelay(true);
+        if let Err(e) = user.set_nodelay(true) {
+            // the connection is already gone
+            state.set_err(format!("TCP port {}: {}", port, e));
+            continue;
+        }
         let (state, target) = (state.clone(), target.clone());
         tokio::spawn(async move {
+            let _slot = slot;
             let key = state.rr.fetch_add(1, Ordering::Relaxed);
             state.last_tcp.store(now_ms(), Ordering::Relaxed);
             if let Some(s) = state.wait_pick(key).await {
@@ -498,7 +555,7 @@ async fn user_tcp(bind: String, port: u16, target: String, state: Arc<State>) {
 const MAX_UDP_FLOWS: usize = 8192;
 
 async fn user_udp(bind: String, port: u16, target: String, state: Arc<State>) {
-    let addr = format!("{}:{}", bind, port);
+    let addr = host_port(&bind, port);
     let sock = loop {
         match UdpSocket::bind(&addr).await {
             Ok(s) => break Arc::new(s),
@@ -510,9 +567,39 @@ async fn user_udp(bind: String, port: u16, target: String, state: Arc<State>) {
     };
     let mut flows: HashMap<SocketAddr, (u32, u64)> = HashMap::new();
     let mut buf = vec![0u8; 65536];
-    let mut last_clean = now_ms();
+    // 3.85: idle flows go once a minute even when nothing comes in (before, only the next packet cleaned up)
+    let mut clean = tokio::time::interval(Duration::from_secs(60));
+    clean.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut errors = 0u32;
     loop {
-        let Ok((n, from)) = sock.recv_from(&mut buf).await else { continue };
+        let got = tokio::select! {
+            r = sock.recv_from(&mut buf) => r,
+            _ = clean.tick() => {
+                let now = now_ms();
+                let old: Vec<(SocketAddr, u32)> = flows.iter().filter(|(_, f)| now.saturating_sub(f.1) > 180_000).map(|(a, f)| (*a, f.0)).collect();
+                let mut back = state.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner());
+                for (a, id) in old {
+                    flows.remove(&a);
+                    back.remove(&id);
+                }
+                continue;
+            }
+        };
+        let (n, from) = match got {
+            Ok(x) => {
+                errors = 0;
+                x
+            }
+            Err(e) => {
+                // an ICMP error of an earlier send comes back here: wait a little longer each time, never spin
+                errors = errors.saturating_add(1);
+                if errors == 1 {
+                    state.set_err(format!("UDP port {}: {}", port, e));
+                }
+                tokio::time::sleep(Duration::from_millis((10u64 << errors.min(6)).min(500))).await;
+                continue;
+            }
+        };
         let now = now_ms();
         let id = match flows.get_mut(&from) {
             Some(f) => {
@@ -543,15 +630,6 @@ async fn user_udp(bind: String, port: u16, target: String, state: Arc<State>) {
         if let Some(s) = state.pick_lane(id as usize, true) {
             s.send_udp(id, &target, &buf[..n]).await;
         }
-        if now.saturating_sub(last_clean) > 60_000 {
-            last_clean = now;
-            let old: Vec<(SocketAddr, u32)> = flows.iter().filter(|(_, f)| now.saturating_sub(f.1) > 180_000).map(|(a, f)| (*a, f.0)).collect();
-            let mut back = state.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner());
-            for (a, id) in old {
-                flows.remove(&a);
-                back.remove(&id);
-            }
-        }
     }
 }
 
@@ -564,18 +642,22 @@ static PROBE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn baseline_task(remote: String, state: Arc<State>) {
     *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({"done": false, "stage": "testing"}));
     let host = remote.trim().trim_start_matches('[').trim_end_matches(']').to_string();
-    let r = tokio::task::spawn_blocking(move || baseline_ping(&host)).await
-        .unwrap_or_else(|_| serde_json::json!({"done": true, "failed": true, "baseline": true, "error": "baseline test failed"}));
+    let r = match tokio::task::spawn_blocking(move || baseline_ping(&host)).await {
+        Ok(v) => v,
+        Err(e) => serde_json::json!({"done": true, "failed": true, "baseline": true, "error": format!("baseline test failed: {}", e)}),
+    };
     *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }
 
 fn baseline_ping(host: &str) -> serde_json::Value {
     use serde_json::json;
-    // host is an IP or domain; ping runs without a shell, but keep it to safe characters anyway
-    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".:-_".contains(c)) {
+    // host is an IP or domain; ping runs without a shell, but keep it to safe characters anyway (3.85: and never
+    // an option: no leading '-', and `--` before it)
+    if host.is_empty() || host.starts_with('-') || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".:-_".contains(c)) {
         return json!({"done": true, "failed": true, "baseline": true, "error": "the exit server has no address set"});
     }
-    let out = match std::process::Command::new("ping").args(["-n", "-c", "6", "-w", "10", host]).output() {
+    let v6 = host.contains(':');
+    let out = match std::process::Command::new("ping").args(["-n", "-c", "6", "-w", "10", "--", host]).output() {
         Ok(o) => o,
         Err(_) => return json!({"done": true, "failed": true, "baseline": true, "error": "ping is not installed on the entry server (apt install -y iputils-ping)"}),
     };
@@ -584,9 +666,9 @@ fn baseline_ping(host: &str) -> serde_json::Value {
         Some((ms, loss)) => {
             // the largest packet that passes the route whole (DF set): a tunnel that sends bigger ones is cut
             // where nothing tells it so, and then only small packets (ping, the handshake) get through
-            let mtu = path_mtu(|payload| {
+            let mtu = path_mtu(v6, |payload| {
                 let n = payload.to_string();
-                std::process::Command::new("ping").args(["-n", "-M", "do", "-s", n.as_str(), "-c", "2", "-w", "3", host]).output()
+                std::process::Command::new("ping").args(["-n", "-M", "do", "-s", n.as_str(), "-c", "2", "-w", "3", "--", host]).output()
                     .map(|o| parse_ping(&String::from_utf8_lossy(&o.stdout)).is_some_and(|(_, l)| l < 100.0)).unwrap_or(false)
             });
             json!({"done": true, "baseline": true, "ping_ms": (ms * 10.0).round() / 10.0, "loss": loss, "path_mtu": mtu})
@@ -598,12 +680,13 @@ fn baseline_ping(host: &str) -> serde_json::Value {
 
 /// The route's MTU (IP packet bytes) from ICMP payloads that pass with "don't fragment": 1500 when a full
 /// packet passes, else the largest found between 576 and 1500 (8-byte steps), None when even 576 does not
-/// pass. `fits(payload)` sends one probe; IP + ICMP headers are 28 bytes.
-pub fn path_mtu(fits: impl Fn(u16) -> bool) -> Option<u16> {
-    if fits(1472) {
+/// pass. `fits(payload)` sends one probe; IP + ICMP headers are 28 bytes (48 on IPv6).
+pub fn path_mtu(v6: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
+    let hdr: u16 = if v6 { 48 } else { 28 };
+    if fits(1500 - hdr) {
         return Some(1500);
     }
-    let (mut lo, mut hi) = (548u16, 1472u16);
+    let (mut lo, mut hi) = (576 - hdr, 1500 - hdr);
     if !fits(lo) {
         return None;
     }
@@ -612,7 +695,7 @@ pub fn path_mtu(fits: impl Fn(u16) -> bool) -> Option<u16> {
         let mid = lo + (hi - lo) / 2;
         if fits(mid) { lo = mid } else { hi = mid }
     }
-    Some(lo + 28)
+    Some(lo + hdr)
 }
 
 /// (avg RTT ms, packet-loss %) from `ping` output, or None when nothing came back.
@@ -715,7 +798,7 @@ impl Manager {
             if !keep {
                 if let Some(r) = run.remove(&k) {
                     eprintln!("tunnel {}: stopped", k);
-                    r.stop();
+                    r.stop().await;
                 }
             }
         }
@@ -732,7 +815,11 @@ impl Manager {
         let mut v: Vec<Status> = self.running.lock().await.values().map(|r| r.status()).collect();
         v.extend(tokio::task::spawn_blocking(super::awg::statuses).await.unwrap_or_default());
         v.extend(tokio::task::spawn_blocking(super::hy2t::statuses).await.unwrap_or_default());
-        v.extend(super::kfwd::statuses());
+        // 3.85: kfwd reads iptables counters: off the async workers like the others
+        v.extend(tokio::task::spawn_blocking(super::kfwd::statuses).await.unwrap_or_else(|e| {
+            eprintln!("tunnel: kfwd statuses: {}", e);
+            vec![]
+        }));
         v.extend(tokio::task::spawn_blocking(super::kup::statuses).await.unwrap_or_default());
         v
     }
@@ -765,12 +852,15 @@ mod baseline_tests {
 mod path_mtu_tests {
     #[test]
     fn the_route_mtu_is_found() {
-        assert_eq!(super::path_mtu(|_| true), Some(1500));
-        assert_eq!(super::path_mtu(|_| false), None);
+        assert_eq!(super::path_mtu(false, |_| true), Some(1500));
+        assert_eq!(super::path_mtu(false, |_| false), None);
         // a route that passes 1420-byte packets: found within 8 bytes, never above
-        let m = super::path_mtu(|p| p + 28 <= 1420).unwrap();
+        let m = super::path_mtu(false, |p| p + 28 <= 1420).unwrap();
         assert!(m <= 1420 && m > 1420 - 8, "{}", m);
-        let m = super::path_mtu(|p| p + 28 <= 1280).unwrap();
+        let m = super::path_mtu(false, |p| p + 28 <= 1280).unwrap();
         assert!(m <= 1280 && m > 1272, "{}", m);
+        // IPv6 headers are 48 bytes: the same route gives the same MTU, not 20 bytes too many
+        let m = super::path_mtu(true, |p| p + 48 <= 1420).unwrap();
+        assert!(m <= 1420 && m > 1420 - 8, "{}", m);
     }
 }

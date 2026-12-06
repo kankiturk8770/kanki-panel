@@ -371,6 +371,7 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
             if !failed {
                 // the tunnels that carry this port to this server follow it
                 if let Some(a) = &agent {
+                    let _edit = tp::tunnels_edit();
                     let mut tl = tp::tunnels(app);
                     let mut any = false;
                     for tu in tl.iter_mut().filter(|tu| &tu.exit == a) {
@@ -433,6 +434,7 @@ pub fn node_owner(app: &App, nid: &str) -> Option<String> {
 
 /// The VPN part of server `sid` joined as node `nid`: linked, the token used up.
 pub fn joined(app: &App, sid: &str, nid: &str) {
+    let _edit = tp::servers_edit();
     let mut list = tp::servers(app);
     let Some(s) = list.iter_mut().find(|s| s.id == sid) else { return };
     // a replaced machine came back as the same node: its cores, ports and users stay as they were
@@ -485,6 +487,7 @@ pub fn clean_cores(v: &Value) -> Vec<String> {
 
 /// A node was deleted: no server points to it any more
 pub fn node_gone(app: &App, nid: &str) {
+    let _edit = tp::servers_edit();
     let mut list = tp::servers(app);
     let mut any = false;
     for s in list.iter_mut().filter(|s| s.node == nid) {
@@ -545,6 +548,7 @@ pub async fn auto_link(app: &App) {
         // the name lookups above take time: a server added or changed meanwhile must not be lost, so only
         // the links found here go into the list as it is now
         let links: HashMap<String, String> = list.into_iter().map(|s| (s.id, s.node)).collect();
+        let _edit = tp::servers_edit();
         let mut now_list = tp::servers(app);
         for s in now_list.iter_mut() {
             if let Some(node) = links.get(&s.id) {
@@ -738,6 +742,7 @@ fn agent_only(s: &TServer) -> bool {
 async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     panel_pin(&app).await;
     let _ = guard!(app, h, "nodes");
+    let edit = tp::servers_edit();
     let mut list = tp::servers(&app);
     let name = b["name"].as_str().unwrap_or("").trim().chars().take(40).collect::<String>();
     let loc = clean_loc(b["loc"].as_str().unwrap_or(""));
@@ -767,6 +772,7 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = tun;
     list.push(s.clone());
     tp::save_servers(&app, &list);
+    drop(edit);
     // Xray and Kanki DNS run in the agent, which the server has from its first start: ticked, they are set
     // up for it now (the agent picks them up when it connects)
     let ticked = |c: &str| b["cores"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(c)));
@@ -806,6 +812,7 @@ async fn replace_machine(State(app): St, h: HeaderMap, Path(id): Path<String>, J
         return err(StatusCode::BAD_REQUEST, "the new address must be an IP or a domain");
     }
     panel_pin(&app).await;
+    let edit = tp::servers_edit();
     let mut list = tp::servers(&app);
     let Some(s) = list.iter_mut().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "unknown server") };
     if b.get("addr").is_some() {
@@ -833,6 +840,7 @@ async fn replace_machine(State(app): St, h: HeaderMap, Path(id): Path<String>, J
         }
         tp::save_servers(&app, &list);
     }
+    drop(edit);
     if !node_alive {
         c.join.clear();
     }
@@ -850,6 +858,7 @@ fn node_ports(app: &App, nid: &str) -> Vec<u16> {
 async fn command_again(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let _ = guard!(app, h, "nodes");
     panel_pin(&app).await;
+    let edit = tp::servers_edit();
     let mut list = tp::servers(&app);
     let Some(s) = list.iter_mut().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "unknown server") };
     let relay = agent_only(s);
@@ -874,6 +883,7 @@ async fn command_again(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
     } else {
         s2
     };
+    drop(edit);
     // a server whose VPN part already joined only needs the agent part again
     let mut c = s.clone();
     if !s.node.is_empty() {
@@ -929,6 +939,7 @@ async fn edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Jso
         }
         return Json(json!({ "ok": true })).into_response();
     }
+    let _edit = tp::servers_edit();
     let mut list = tp::servers(&app);
     let Some(s) = list.iter_mut().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "unknown server") };
     if let Some(n) = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -979,6 +990,7 @@ async fn complete(State(app): St, h: HeaderMap, Path(id): Path<String>, body: Op
         let r = crate::sync::remote_post_json(&app, &n, "/agent/setup-tunnel", &json!({ "panel": panel_url(&app), "id": s.id, "token": s.token })).await;
         return match r {
             Some(v) if v["ok"].as_bool() == Some(true) => {
+                let _edit = tp::servers_edit();
                 let mut list = tp::servers(&app);
                 list.push(s.clone());
                 tp::save_servers(&app, &list);
@@ -1001,6 +1013,7 @@ async fn complete(State(app): St, h: HeaderMap, Path(id): Path<String>, body: Op
 /// server inside Iran and abroad. A request still running only takes the new cores.
 pub(crate) fn ask_vpn_install(app: &App, id: &str, serve: bool, domain: Option<String>, cores: &[&str]) -> Result<(), (StatusCode, String)> {
     let _g = install_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _edit = tp::servers_edit();
     let mut list = tp::servers(app);
     let Some(s) = list.iter_mut().find(|s| s.id == id) else { return Err((StatusCode::NOT_FOUND, "unknown server".into())) };
     if !s.node.is_empty() {
@@ -1230,6 +1243,7 @@ async fn cores_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
             }
             if !off.is_empty() {
                 let _g = install_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let _edit = tp::servers_edit();
                 let mut list = tp::servers(&app);
                 if let Some(s) = list.iter_mut().find(|s| s.id == a) {
                     s.cores.retain(|c| !off.contains(&c.as_str()));
@@ -1354,10 +1368,13 @@ async fn vpn_switch(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b
         return err(StatusCode::NOT_FOUND, "unknown server");
     }
     let _ = app.db.exec("UPDATE nodes SET enabled=?1 WHERE id=?2", &[&(on as i64), &nid]);
-    let mut list = tp::servers(&app);
-    if let Some(s) = list.iter_mut().find(|s| s.node == nid) {
-        s.vpn = on;
-        tp::save_servers(&app, &list);
+    {
+        let _edit = tp::servers_edit();
+        let mut list = tp::servers(&app);
+        if let Some(s) = list.iter_mut().find(|s| s.node == nid) {
+            s.vpn = on;
+            tp::save_servers(&app, &list);
+        }
     }
     crate::api::spawn_sync(&app);
     Json(json!({ "ok": true })).into_response()

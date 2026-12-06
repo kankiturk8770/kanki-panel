@@ -111,7 +111,9 @@ fn load_named() -> (String, Vec<String>) {
 }
 
 fn save_named(main: &str, alt: &[String]) {
-    let _ = std::fs::write(ALT_FILE, json!({ "panel": main, "panel_alt": alt }).to_string());
+    if let Err(e) = crate::util::write_private(ALT_FILE, &json!({ "panel": main, "panel_alt": alt }).to_string()) {
+        eprintln!("agent: {}: {}", ALT_FILE, e);
+    }
 }
 
 /// The addresses to try, in order: the panel's own (as it named it, then as installed here), then the CDN
@@ -207,12 +209,7 @@ pub fn open_ports(specs: &[Spec]) {
         if s.listens() && s.port > 0 {
             // quic, kcp, hq and game run over UDP; dual listens on UDP and TCP of the same number;
             // faketcp's packets are TCP on the wire
-            let protos: &[&str] = match s.transport.as_str() {
-                "quic" | "kcp" | "hq" | "game" => &["udp"],
-                "dual" => &["tcp", "udp"],
-                _ => &["tcp"],
-            };
-            for proto in protos {
+            for proto in listen_protos(&s.transport) {
                 want.push(format!("{}/{}", s.port, proto));
             }
         }
@@ -227,6 +224,112 @@ pub fn open_ports(specs: &[Spec]) {
         }
     }
     crate::fw::sync("tunnels", want);
+}
+
+/// The protocols a tunnel's own port listens on: quic, kcp, hq and game run over UDP; dual listens on UDP and TCP of
+/// the same number; faketcp's packets are TCP on the wire
+fn listen_protos(transport: &str) -> &'static [&'static str] {
+    match transport {
+        "quic" | "kcp" | "hq" | "game" => &["udp"],
+        "dual" => &["tcp", "udp"],
+        _ => &["tcp"],
+    }
+}
+
+/// A file removed when it is there (anything else but «not there» is logged)
+fn remove_logged(path: &str) {
+    if let Err(e) = std::fs::remove_file(path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("agent: {}: {}", path, e);
+        }
+    }
+}
+
+/// A blocking job off the async workers; a task that failed is logged (None)
+async fn off_thread<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!("agent: {}: the task failed: {}", what, e);
+            None
+        }
+    }
+}
+
+/// 3.85: a slow job (a deploy, an update) runs beside the report loop, one of a kind at a time, so the reports go on
+/// every 5 seconds while it works; the panel asks again while one runs, and that is skipped
+#[derive(Clone, Default)]
+struct OneAtATime(Arc<std::sync::atomic::AtomicBool>);
+
+/// Held by the running job: the slot is free again when it goes (also when the job panics)
+struct Flight(Arc<std::sync::atomic::AtomicBool>);
+
+impl OneAtATime {
+    fn try_start(&self) -> Option<Flight> {
+        use std::sync::atomic::Ordering;
+        self.0.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Flight(self.0.clone()))
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// A deploy in its own blocking task; its error (or none) goes to `err` when it ends
+fn deploy_detached(job: &OneAtATime, err: &Arc<Mutex<Option<String>>>, what: &'static str, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    let Some(flight) = job.try_start() else { return };
+    let err = err.clone();
+    tokio::task::spawn_blocking(move || {
+        let _flight = flight;
+        let r = f();
+        if let Err(e) = &r {
+            eprintln!("{}: {}", what, e);
+        }
+        *err.lock().unwrap_or_else(|e| e.into_inner()) = r.err();
+    });
+}
+
+/// What one report brought back. 3.85: only an answer whose signature and JSON check out counts as the panel's: a
+/// CDN or proxy in the way that answers 200 with its own page is not the panel (the next address is tried)
+#[derive(Debug)]
+enum Reply {
+    Answer(Value),
+    /// the panel removed this server (a checked 410)
+    Gone,
+    /// another status from the panel
+    Refused(u16),
+    /// no answer, or one that is not the panel's
+    Unreachable(String),
+}
+
+async fn read_reply(res: reqwest::Result<reqwest::Response>, token: &str, nonce: &str) -> Reply {
+    let r = match res {
+        Ok(r) => r,
+        Err(e) => return Reply::Unreachable(crate::pin::error_text(&e)),
+    };
+    let (status, h) = (r.status().as_u16(), r.headers().clone());
+    match r.bytes().await {
+        Ok(b) => classify(token, nonce, status, &h, &b),
+        Err(e) => Reply::Unreachable(crate::pin::error_text(&e)),
+    }
+}
+
+fn classify(token: &str, nonce: &str, status: u16, h: &reqwest::header::HeaderMap, body: &[u8]) -> Reply {
+    if status != 410 && !(200..300).contains(&status) {
+        return Reply::Refused(status);
+    }
+    if let Err(e) = check_reply(token, nonce, h, status, body) {
+        return Reply::Unreachable(e);
+    }
+    if status == 410 {
+        return Reply::Gone;
+    }
+    match serde_json::from_slice::<Value>(body) {
+        Ok(v) if v.is_object() => Reply::Answer(v),
+        _ => Reply::Unreachable("the answer is not the panel's JSON".into()),
+    }
 }
 
 // ------------------------------------------------------------------ installing the VPN part (asked in the panel)
@@ -287,43 +390,55 @@ fn start_setup(cfg: &Value) -> Result<(), String> {
             return Ok(());
         }
     }
-    let _ = std::fs::create_dir_all(SETUP_DIR);
+    let io = |what: &str, e: std::io::Error| format!("{}: {}", what, e);
+    std::fs::create_dir_all(SETUP_DIR).map_err(|e| io(SETUP_DIR, e))?;
     let script = setup_file("sh");
-    std::fs::write(&script, crate::servers::INSTALL_SH).map_err(|e| e.to_string())?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700));
-    }
-    let _ = std::fs::remove_file(setup_file("exit"));
-    let _ = std::fs::write(setup_file("log"), "");
-    let _ = std::fs::write(setup_file("json"), json!({ "req": req, "started": crate::util::now() }).to_string());
-    let mut env = format!("KANKI_PANEL='{}' KANKI_JOIN='{}' KANKI_PORTS='{}' KANKI_LOCAL_BIN=1", panel, join, ports);
-    if !domain.is_empty() {
-        env.push_str(&format!(" KANKI_DOMAIN='{}'", domain));
-    }
-    if !repo.is_empty() {
-        env.push_str(&format!(" KANKI_REPO='{}'", repo));
-    }
-    let inner = format!("{} bash {} > {} 2>&1 < /dev/null; echo $? > {}", env, script, setup_file("log"), setup_file("exit"));
+    crate::util::write_private(&script, crate::servers::INSTALL_SH).map_err(|e| io(&script, e))?;
+    crate::hy2::remove_if_present(&setup_file("exit")).map_err(|e| io("setup.exit", e))?;
+    crate::util::write_private(&setup_file("log"), "").map_err(|e| io("setup.log", e))?;
+    // 3.85: the install's settings (the join secret among them) go in a file only root reads, never on a command
+    // line any user of the machine can list
+    let env = setup_env(&panel, &join, &ports, &domain, &repo);
+    let env_file = setup_file("env");
+    let text: String = env.iter().map(|(k, v)| format!("{}={}\n", k, v)).collect();
+    crate::util::write_private(&env_file, &text).map_err(|e| io(&env_file, e))?;
+    // only fixed paths of this program in the command
+    let inner = format!("bash {} > {} 2>&1 < /dev/null; echo $? > {}", script, setup_file("log"), setup_file("exit"));
     let unit = format!("kanki-setup-{}", req);
-    let ok = std::process::Command::new("systemd-run")
-        .args(["--unit", &unit, "--collect", "--quiet", "/bin/sh", "-c", &inner])
+    let by_systemd = std::process::Command::new("systemd-run")
+        .args(["--unit", &unit, "--collect", "--quiet", "-p", &format!("EnvironmentFile={}", env_file), "/bin/sh", "-c", &inner])
         .stdin(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        // no systemd-run: a detached shell
-        std::process::Command::new("setsid")
-            .args(["-f", "/bin/sh", "-c", &inner])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        .status();
+    match by_systemd {
+        Ok(st) if st.success() => {}
+        _ => {
+            // no systemd-run: a detached shell, the settings in its environment
+            std::process::Command::new("setsid")
+                .args(["-f", "/bin/sh", "-c", &inner])
+                .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
     }
+    // 3.85: marked as started only once it really started (a failed start was never tried again)
+    crate::util::write_private(&setup_file("json"), &json!({ "req": req, "started": crate::util::now() }).to_string()).map_err(|e| io("setup.json", e))?;
     eprintln!("installing the VPN part of this server, as the panel asked ({})", setup_file("log"));
     Ok(())
+}
+
+/// The installer's settings (each already checked to hold only safe characters)
+fn setup_env(panel: &str, join: &str, ports: &str, domain: &str, repo: &str) -> Vec<(&'static str, String)> {
+    let mut env = vec![("KANKI_PANEL", panel.to_string()), ("KANKI_JOIN", join.to_string()), ("KANKI_PORTS", ports.to_string()), ("KANKI_LOCAL_BIN", "1".to_string())];
+    if !domain.is_empty() {
+        env.push(("KANKI_DOMAIN", domain.to_string()));
+    }
+    if !repo.is_empty() {
+        env.push(("KANKI_REPO", repo.to_string()));
+    }
+    env
 }
 
 /// This server was removed from the panel: close the ports Kanki opened, then remove the tunnel agent
@@ -331,19 +446,23 @@ fn start_setup(cfg: &Value) -> Result<(), String> {
 /// node of the same machine still uses it. Blocking; does not return when systemd stops the agent.
 fn uninstall_self() {
     crate::fw::close_all();
-    let sh = |c: &str| {
-        let _ = std::process::Command::new("sh").arg("-c").arg(c).stdin(std::process::Stdio::null()).status();
+    let systemctl = |args: &[&str]| match std::process::Command::new("systemctl").args(args).stdin(std::process::Stdio::null()).status() {
+        Ok(st) if st.success() => {}
+        Ok(st) => eprintln!("agent: systemctl {}: {}", args.join(" "), st),
+        Err(e) => eprintln!("agent: systemctl: {}", e),
     };
-    let _ = std::fs::remove_file(ENV_FILE);
-    let _ = std::fs::remove_file(PIN_FILE);
-    let _ = std::fs::remove_file("/var/lib/kanki/subsrv.json");
-    let _ = std::fs::remove_file("/etc/sysctl.d/90-kanki-tunnel.conf");
-    let _ = std::fs::remove_file(CACHE);
+    let mut files = vec![ENV_FILE.to_string(), PIN_FILE.into(), ALT_FILE.into(), SIG_STATE.into(), "/var/lib/kanki/subsrv.json".into(), "/etc/sysctl.d/90-kanki-tunnel.conf".into(), CACHE.into()];
+    files.extend(["json", "log", "exit", "sh", "env"].iter().map(|x| setup_file(x)));
+    for f in &files {
+        remove_logged(f);
+    }
     eprintln!("removed from the panel: the tunnel agent uninstalls itself");
-    sh("systemctl disable -q kanki-tunnel.service 2>/dev/null; rm -f /etc/systemd/system/kanki-tunnel.service; systemctl daemon-reload");
+    systemctl(&["disable", "-q", "kanki-tunnel.service"]);
+    remove_logged("/etc/systemd/system/kanki-tunnel.service");
+    systemctl(&["daemon-reload"]);
     // the VPN part of this machine (when it is still here) takes the rest when it goes
     crate::admin::wipe_all_if_last();
-    sh("systemctl stop kanki-tunnel.service");
+    systemctl(&["stop", "kanki-tunnel.service"]);
     std::process::exit(0);
 }
 
@@ -395,10 +514,16 @@ fn drop_old_relay() {
     let text = std::fs::read_to_string(unit).unwrap_or_default();
     let ports: Vec<String> = text.split(':').skip(1).filter_map(|x| x.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u16>().ok())
         .filter(|p| *p >= 1024).map(|p| format!("{}/udp", p)).collect();
-    let run = |c: &str| { let _ = std::process::Command::new("sh").arg("-c").arg(c).stdin(std::process::Stdio::null()).output(); };
-    run("systemctl disable --now kanki-relay.service >/dev/null 2>&1");
-    let _ = std::fs::remove_file(unit);
-    run("systemctl daemon-reload >/dev/null 2>&1");
+    for args in [&["disable", "--now", "kanki-relay.service"][..], &["daemon-reload"][..]] {
+        if args[0] == "daemon-reload" {
+            remove_logged(unit);
+        }
+        match std::process::Command::new("systemctl").args(args).stdin(std::process::Stdio::null()).output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => eprintln!("agent: systemctl {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim()),
+            Err(e) => eprintln!("agent: systemctl: {}", e),
+        }
+    }
     crate::fw::close("kanki-relay");
     crate::fw::close_unused(&ports);
     eprintln!("removed the old kanki-relay service");
@@ -423,7 +548,7 @@ pub async fn run(version: &str) {
             eprintln!("starting {} saved tunnel(s)", specs.len());
             let ps = specs.clone();
             mgr.apply(specs).await;
-            let _ = tokio::task::spawn_blocking(move || open_ports(&ps)).await;
+            off_thread("open ports", move || open_ports(&ps)).await;
             last = t;
         }
     }
@@ -452,9 +577,9 @@ pub async fn run(version: &str) {
     // reports in a row that did not reach the panel through the address in use
     let mut miss = 0u32;
     let mut probe_at = std::time::Instant::now();
-    let _ = tokio::task::spawn_blocking(crate::dns::restart_if_outdated).await;
+    off_thread("DNS check", crate::dns::restart_if_outdated).await;
     // 3.57.0: the VIP tunnel is gone; what an older agent left behind goes too
-    let _ = tokio::task::spawn_blocking(retire_vip).await;
+    off_thread("old VIP tunnel", retire_vip).await;
     // certificates close to their end are renewed with what holds port 80 at that moment
     crate::certbot::renew_loop();
     let mut fails = 0u32;
@@ -465,10 +590,10 @@ pub async fn run(version: &str) {
     let (mut stats, mut stats_at) = (serde_json::Value::Null, std::time::Instant::now());
     // the first report already carries the logs
     let mut logs_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(120)).unwrap_or_else(std::time::Instant::now);
-    // the last error of setting up Kanki DNS
-    let dns_err: Mutex<Option<String>> = Mutex::new(None);
-    // the last error of setting up Xray
-    let xray_err: Mutex<Option<String>> = Mutex::new(None);
+    // the last error of setting up Kanki DNS / Xray, and the deploys and update running beside the reports
+    let dns_err: Arc<Mutex<Option<String>>> = Arc::default();
+    let xray_err: Arc<Mutex<Option<String>>> = Arc::default();
+    let (dns_job, xray_job, update_job) = (OneAtATime::default(), OneAtATime::default(), OneAtATime::default());
     // the subscription's HTTPS listener (when this Iran server serves it)
     let mut subsrv = crate::subiran::Runner::from_disk();
     // the panel took a signed report (it never gets the bare token again) / it is older (since when). 3.69: kept
@@ -478,7 +603,7 @@ pub async fn run(version: &str) {
     let mut panel_old: Option<std::time::Instant> = None;
     loop {
         let st = mgr.statuses().await;
-        let (dns_ver, mut dns_st) = tokio::task::spawn_blocking(|| (crate::dns::applied_ver(), crate::dns::status())).await.unwrap_or_default();
+        let (dns_ver, mut dns_st) = off_thread("DNS status", || (crate::dns::applied_ver(), crate::dns::status())).await.unwrap_or_default();
         if let Some(e) = dns_err.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             if dns_st.is_object() {
                 dns_st["deploy_error"] = json!(e);
@@ -486,7 +611,7 @@ pub async fn run(version: &str) {
                 dns_st = json!({ "active": false, "deploy_error": e });
             }
         }
-        let (xray_ver, mut xray_st) = tokio::task::spawn_blocking(|| (crate::xray::applied_ver(), crate::xray::status())).await.unwrap_or_default();
+        let (xray_ver, mut xray_st) = off_thread("Xray status", || (crate::xray::applied_ver(), crate::xray::status())).await.unwrap_or_default();
         if let Some(e) = xray_err.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             if xray_st.is_object() {
                 xray_st["deploy_error"] = json!(e);
@@ -494,17 +619,17 @@ pub async fn run(version: &str) {
                 xray_st = json!({ "active": false, "deploy_error": e });
             }
         }
-        let fw_st = tokio::task::spawn_blocking(crate::fw::report).await.unwrap_or_default();
+        let fw_st = off_thread("firewall report", crate::fw::report).await.unwrap_or_default();
         // what listens here changes rarely: read every 15 seconds, not on every report
         if listen_at.elapsed() >= Duration::from_secs(15) || listen.is_null() {
-            listen = tokio::task::spawn_blocking(crate::certbot::listeners_json).await.unwrap_or_default();
+            listen = off_thread("listeners", crate::certbot::listeners_json).await.unwrap_or_default();
             listen_at = std::time::Instant::now();
         }
-        let setup_st = tokio::task::spawn_blocking(setup_status).await.unwrap_or_default();
+        let setup_st = off_thread("setup status", setup_status).await.unwrap_or_default();
         // the machine (CPU, memory, disk, uptime, sockets) every 30 seconds: Iran servers have no VPN part
         // that reports it
         if stats_at.elapsed() >= std::time::Duration::from_secs(30) || stats.is_null() {
-            stats = tokio::task::spawn_blocking(crate::admin::node_stats).await.unwrap_or_default();
+            stats = off_thread("machine stats", crate::admin::node_stats).await.unwrap_or_default();
             stats_at = std::time::Instant::now();
         }
         // signed with the token (3.65); the bare token goes along only to a panel from before (`panel_old`)
@@ -516,7 +641,7 @@ pub async fn run(version: &str) {
         if logs_at.elapsed() >= std::time::Duration::from_secs(60) {
             logs_at = std::time::Instant::now();
             let units: Vec<String> = ["kanki-tunnel", "kanki-node", "hysteria-server", "wg-quick@wg0", "awg-quick@awg0"].iter().map(|u| u.to_string()).collect();
-            body["logs"] = json!(tokio::task::spawn_blocking(move || crate::admin::journal(&units, 40, true)).await.unwrap_or_default());
+            body["logs"] = json!(off_thread("journal", move || crate::admin::journal(&units, 40, true)).await.unwrap_or_default());
         }
         if panel_old.is_some() {
             body["token"] = json!(token);
@@ -526,47 +651,46 @@ pub async fn run(version: &str) {
             let rb = c.post(format!("{}{}", base, crate::tunnel::panel::REPORT_PATH)).header(reqwest::header::CONTENT_TYPE, "application/json").body(raw.clone());
             crate::sign::sign_nonce(rb, &token, "POST", crate::tunnel::panel::REPORT_PATH, &raw)
         };
-        // on another address: the first one is tried again every five minutes, with a short wait
+        // on another address: the first one is tried again every five minutes, with a short wait (taken back only
+        // when its answer checks out)
         let mut early = None;
         if idx != 0 && probe_at.elapsed() >= Duration::from_secs(300) {
             probe_at = std::time::Instant::now();
             let (b0, a0) = &cands[0];
             let (rb, n0) = post(if *a0 { &http_ca } else { &http }, b0);
-            if let Ok(r) = rb.timeout(Duration::from_secs(8)).send().await {
-                if r.status().is_success() {
-                    eprintln!("the panel answers at {} again", b0);
-                    idx = 0;
-                    miss = 0;
-                    early = Some((Ok(r), n0));
-                }
+            let reply = read_reply(rb.timeout(Duration::from_secs(8)).send().await, &token, &n0).await;
+            if matches!(reply, Reply::Answer(_)) {
+                eprintln!("the panel answers at {} again", b0);
+                idx = 0;
+                miss = 0;
+                early = Some(reply);
             }
         }
         let (base, alt) = cands[idx].clone();
         *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((base.clone(), alt));
         let http = if alt { &http_ca } else { &http };
-        let (res, nonce) = match early {
+        let reply = match early {
             Some(r) => r,
             None => {
                 let (rb, n) = post(http, &base);
-                (rb.send().await, n)
+                read_reply(rb.send().await, &token, &n).await
             }
         };
         // a panel from before 3.65 does not read the signature and wants the token: it goes along for ten
-        // minutes, then a signed report alone is tried again. Once a signed report alone was taken, the
-        // token never goes again.
-        match &res {
-            Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN && panel_old.is_none() && !signed_ok => {
+        // minutes, then a signed report alone is tried again. Once a signed report alone was taken, or the panel
+        // was seen signing, the token never goes again.
+        match &reply {
+            Reply::Refused(403) if panel_old.is_none() && !signed_ok && !sig_state().panel_signs => {
                 eprintln!("the panel did not take the signed report: it is older, the token goes along for now");
                 panel_old = Some(std::time::Instant::now());
             }
-            Ok(r) if r.status().is_success() && panel_old.is_none() && !signed_ok => {
+            Reply::Answer(_) if panel_old.is_none() && !signed_ok => {
                 signed_ok = true;
                 raise_sig_state(|s| s.signed_ok = true);
             }
             _ => {}
         }
-        let reached = matches!(&res, Ok(r) if r.status().is_success() || r.status().as_u16() == 410);
-        if reached {
+        if matches!(reply, Reply::Answer(_) | Reply::Gone) {
             miss = 0;
         } else {
             miss += 1;
@@ -578,203 +702,186 @@ pub async fn run(version: &str) {
                 eprintln!("cannot reach the panel at {}: trying {}", base, cands[idx].0);
             }
         }
-        match res {
-            Ok(r) if r.status().as_u16() == 410 => {
-                // this server was removed in the panel: everything Kanki put here is removed (a few
-                // answers in a row, so one odd answer does not wipe a working server). 3.69: from a panel that
-                // signs, only a signed «gone» counts
-                let rh = r.headers().clone();
-                let b = r.bytes().await.unwrap_or_default();
-                let trusted = match check_reply(&token, &nonce, &rh, 410, &b) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        eprintln!("{}", e);
-                        false
-                    }
-                };
-                if trusted {
-                    gone += 1;
-                }
-                if trusted && gone >= 3 {
+        let v = match reply {
+            Reply::Gone => {
+                // this server was removed in the panel: everything Kanki put here is removed (a few answers in a
+                // row, so one odd answer does not wipe a working server)
+                gone += 1;
+                if gone >= 3 {
                     eprintln!("the panel removed this server: removing every tunnel and service Kanki installed here");
                     mgr.apply(vec![]).await;
-                    let _ = tokio::task::spawn_blocking(|| crate::dns::deploy(None)).await;
-                    let _ = tokio::task::spawn_blocking(|| crate::xray::deploy(None, None)).await;
+                    if let Some(Err(e)) = off_thread("DNS removal", || crate::dns::deploy(None)).await {
+                        eprintln!("DNS removal: {}", e);
+                    }
+                    if let Some(Err(e)) = off_thread("Xray removal", || crate::xray::deploy(None, None)).await {
+                        eprintln!("Xray removal: {}", e);
+                    }
                     subsrv.apply(None);
-                    let _ = std::fs::remove_file(CACHE);
+                    remove_logged(CACHE);
                     last.clear();
                     // the Hysteria2 / AmneziaWG tunnel workers stop their units and routes by themselves
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    let _ = tokio::task::spawn_blocking(uninstall_self).await;
+                    off_thread("uninstall", uninstall_self).await;
                 }
+                None
             }
-            Ok(r) if r.status().is_success() => {
+            Reply::Answer(v) => {
                 fails = 0;
                 gone = 0;
                 crate::dns::qlog_ack(&body["dns"]);
-                let (rst, rh) = (r.status().as_u16(), r.headers().clone());
-                // 3.69: the answer is signed by a panel from 3.69 on (bound to this report's nonce): a changed or
-                // replayed one is not applied
-                let answer = match r.bytes().await {
-                    Ok(b) => match check_reply(&token, &nonce, &rh, rst, &b) {
-                        Ok(()) => serde_json::from_slice::<Value>(&b).ok(),
-                        Err(e) => {
-                            eprintln!("{}", e);
-                            None
-                        }
-                    },
-                    Err(_) => None,
-                };
-                if let Some(v) = answer {
-                    // the panel's addresses as it names them now (an older panel names none: kept as they were)
-                    if v.get("panel_alt").is_some() {
-                        let (m, a) = named(&v);
-                        if m != main_named || a != alt_named {
-                            save_named(&m, &a);
-                            (main_named, alt_named) = (m, a);
-                            cands = candidates(&panel, &main_named, &alt_named);
-                            idx = cands.iter().position(|c| c.0 == base).unwrap_or(0);
-                        }
+                Some(v)
+            }
+            Reply::Refused(code) => {
+                fails += 1;
+                if fails % 12 == 1 {
+                    eprintln!("panel answered {}", code);
+                }
+                None
+            }
+            Reply::Unreachable(e) => {
+                fails += 1;
+                if fails % 12 == 1 {
+                    eprintln!("cannot reach the panel ({}); the tunnels keep running", e);
+                }
+                None
+            }
+        };
+        if let Some(v) = v {
+            // the panel's addresses as it names them now (an older panel names none: kept as they were)
+            if v.get("panel_alt").is_some() {
+                let (m, a) = named(&v);
+                if m != main_named || a != alt_named {
+                    save_named(&m, &a);
+                    (main_named, alt_named) = (m, a);
+                    cands = candidates(&panel, &main_named, &alt_named);
+                    idx = cands.iter().position(|c| c.0 == base).unwrap_or(0);
+                }
+            }
+            // "Restart services" in the panel: the tunnels stop now and start again below
+            if v["restart"].as_bool() == Some(true) {
+                eprintln!("the panel asked: restarting the tunnels");
+                mgr.apply(vec![]).await;
+                last.clear();
+            }
+            // "Sync" in the panel: everything below is applied again now (nothing kept from before)
+            if v["resync"].as_bool() == Some(true) {
+                last.clear();
+            }
+            // "Try SSL again" in the panel: no waiting after earlier failures
+            if v["ssl_retry"].as_bool() == Some(true) {
+                off_thread("SSL retry", crate::certbot::retry_now).await;
+            }
+            // the firewall guard (a panel without it sends nothing: ufw is left as it is)
+            let fw_want = v["fw_guard"].as_bool();
+            let (fw_confirm, fw_fresh) = (v["fw_confirm"].as_bool() == Some(true), v["fw_fresh"].as_bool() == Some(true));
+            off_thread("firewall guard", move || {
+                if fw_fresh {
+                    crate::fw::guard_reset_note();
+                }
+                crate::fw::guard_tick(fw_want, fw_confirm)
+            })
+            .await;
+            // firewall ports the admin asked to close (open in ufw, nothing listens there)
+            if let Some(rules) = v["fw_close"].as_array().filter(|a| !a.is_empty()) {
+                let rules: Vec<String> = rules.iter().filter_map(|u| u.as_str().map(|s| s.to_string())).collect();
+                off_thread("closing ports", move || crate::fw::close_unused(&rules)).await;
+            }
+            // ports the admin asked to free (Health › Free the ports): the services holding them
+            // are stopped and kept off, then Kanki DNS and Xray restart onto those ports
+            if let Some(units) = v["free"].as_array().filter(|a| !a.is_empty()) {
+                let units: Vec<String> = units.iter().filter_map(|u| u.as_str().map(|s| s.to_string())).collect();
+                off_thread("freeing ports", move || {
+                    let mut need = crate::dns::needed_ports();
+                    need.extend(crate::xray::needed_ports());
+                    if !crate::certbot::free_ports(&units, &need).is_empty() {
+                        crate::dns::restart_if_installed();
+                        crate::xray::restart_if_installed();
                     }
-                    // "Restart services" in the panel: the tunnels stop now and start again below
-                    if v["restart"].as_bool() == Some(true) {
-                        eprintln!("the panel asked: restarting the tunnels");
-                        mgr.apply(vec![]).await;
-                        last.clear();
-                    }
-                    // "Sync" in the panel: everything below is applied again now (nothing kept from before)
-                    if v["resync"].as_bool() == Some(true) {
-                        last.clear();
-                    }
-                    // "Try SSL again" in the panel: no waiting after earlier failures
-                    if v["ssl_retry"].as_bool() == Some(true) {
-                        let _ = tokio::task::spawn_blocking(crate::certbot::retry_now).await;
-                    }
-                    // the firewall guard (a panel without it sends nothing: ufw is left as it is)
-                    let fw_want = v["fw_guard"].as_bool();
-                    let (fw_confirm, fw_fresh) = (v["fw_confirm"].as_bool() == Some(true), v["fw_fresh"].as_bool() == Some(true));
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if fw_fresh {
-                            crate::fw::guard_reset_note();
-                        }
-                        crate::fw::guard_tick(fw_want, fw_confirm)
-                    })
-                    .await;
-                    // firewall ports the admin asked to close (open in ufw, nothing listens there)
-                    if let Some(rules) = v["fw_close"].as_array().filter(|a| !a.is_empty()) {
-                        let rules: Vec<String> = rules.iter().filter_map(|u| u.as_str().map(|s| s.to_string())).collect();
-                        let _ = tokio::task::spawn_blocking(move || crate::fw::close_unused(&rules)).await;
-                    }
-                    // ports the admin asked to free (Health › Free the ports): the services holding them
-                    // are stopped and kept off, then Kanki DNS and Xray restart onto those ports
-                    if let Some(units) = v["free"].as_array().filter(|a| !a.is_empty()) {
-                        let units: Vec<String> = units.iter().filter_map(|u| u.as_str().map(|s| s.to_string())).collect();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let mut need = crate::dns::needed_ports();
-                            need.extend(crate::xray::needed_ports());
-                            if !crate::certbot::free_ports(&units, &need).is_empty() {
-                                crate::dns::restart_if_installed();
-                                crate::xray::restart_if_installed();
+                })
+                .await;
+            }
+            // Kanki DNS: "set" (new config), "keep" (unchanged) or "off". 3.85: beside the reports (a deploy
+            // downloads and tests for a while)
+            match v["dns"]["mode"].as_str() {
+                Some("set") => match (serde_json::from_value::<crate::dns::DnsCfg>(v["dns"]["cfg"].clone()), v["dns"]["ver"].as_str().map(|s| s.to_string())) {
+                    (Ok(c), Some(ver)) => {
+                        let force = v["dns"]["force"].as_bool() == Some(true);
+                        deploy_detached(&dns_job, &dns_err, "Kanki DNS", move || {
+                            if force {
+                                crate::dns::repair_prep();
                             }
-                        })
-                        .await;
+                            crate::dns::deploy(Some((&c, &ver)))
+                        });
                     }
-                    // Kanki DNS: "set" (new config), "keep" (unchanged) or "off"
-                    match v["dns"]["mode"].as_str() {
-                        Some("set") => {
-                            if let (Ok(c), Some(ver)) = (serde_json::from_value::<crate::dns::DnsCfg>(v["dns"]["cfg"].clone()), v["dns"]["ver"].as_str().map(|s| s.to_string())) {
-                                let force = v["dns"]["force"].as_bool() == Some(true);
-                                let r = tokio::task::spawn_blocking(move || {
-                                    if force {
-                                        crate::dns::repair_prep();
-                                    }
-                                    crate::dns::deploy(Some((&c, &ver)))
-                                })
-                                .await
-                                .unwrap_or(Err("deploy crashed".into()));
-                                *dns_err.lock().unwrap_or_else(|e| e.into_inner()) = r.err();
+                    _ => eprintln!("Kanki DNS: the panel's config could not be read"),
+                },
+                Some("off") => deploy_detached(&dns_job, &dns_err, "Kanki DNS", || crate::dns::deploy(None)),
+                _ => {}
+            }
+            // Xray: "set" (new config), "keep" (unchanged) or "off"
+            match v["xray"]["mode"].as_str() {
+                Some("set") => match (serde_json::from_value::<crate::xray::XrayCfg>(v["xray"]["cfg"].clone()), v["xray"]["ver"].as_str().map(|s| s.to_string())) {
+                    (Ok(c), Some(ver)) => {
+                        let (p, i, t) = (base.clone(), id.clone(), token.clone());
+                        let force = v["xray"]["force"].as_bool() == Some(true);
+                        deploy_detached(&xray_job, &xray_err, "Xray", move || {
+                            if force {
+                                crate::xray::repair_prep()?;
                             }
-                        }
-                        Some("off") => {
-                            let r = tokio::task::spawn_blocking(|| crate::dns::deploy(None)).await.unwrap_or(Ok(()));
-                            *dns_err.lock().unwrap_or_else(|e| e.into_inner()) = r.err();
-                        }
-                        _ => {}
+                            crate::xray::deploy(Some((&c, &ver)), Some((&p, &i, &t)))
+                        });
                     }
-                    // Xray: "set" (new config), "keep" (unchanged) or "off"
-                    match v["xray"]["mode"].as_str() {
-                        Some("set") => {
-                            if let (Ok(c), Some(ver)) = (serde_json::from_value::<crate::xray::XrayCfg>(v["xray"]["cfg"].clone()), v["xray"]["ver"].as_str().map(|s| s.to_string())) {
-                                let (p, i, t) = (base.clone(), id.clone(), token.clone());
-                                let force = v["xray"]["force"].as_bool() == Some(true);
-                                let r = tokio::task::spawn_blocking(move || {
-                                    if force {
-                                        crate::xray::repair_prep()?;
-                                    }
-                                    crate::xray::deploy(Some((&c, &ver)), Some((&p, &i, &t)))
-                                })
-                                .await
-                                .unwrap_or(Err("deploy crashed".into()));
-                                *xray_err.lock().unwrap_or_else(|e| e.into_inner()) = r.err();
-                            }
-                        }
-                        Some("off") => {
-                            let r = tokio::task::spawn_blocking(|| crate::xray::deploy(None, None)).await.unwrap_or(Ok(()));
-                            *xray_err.lock().unwrap_or_else(|e| e.into_inner()) = r.err();
-                        }
-                        _ => {}
-                    }
-                    // the connection limit: users whose Xray is shut here for now (an older panel sends none)
-                    if let Some(b) = v["xray_block"].as_array() {
-                        let ids: Vec<i64> = b.iter().filter_map(|x| x.as_i64()).collect();
-                        // extra devices on one config: (user, address)
-                        let drop: Vec<(i64, String)> = v["xray_drop"].as_array().into_iter().flatten().filter_map(|x| Some((x[0].as_i64()?, x[1].as_str()?.to_string()))).collect();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            crate::xray::set_blocked(&ids);
-                            crate::xray::set_ip_blocks(&drop);
-                        })
-                        .await;
-                    }
-                    // the VPN part of this server, when the admin pressed "Install VPN" in the panel
-                    if v["setup"].is_object() {
-                        let c = v["setup"].clone();
-                        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || start_setup(&c)).await {
-                            eprintln!("VPN install: {}", e);
-                        }
-                    }
-                    // the subscription listener: its config, or Null (none here)
-                    subsrv.apply(serde_json::from_value(v["subsrv"].clone()).ok());
-                    if v["update"].as_bool() == Some(true) && update_tried.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true) {
-                        update_tried = Some(std::time::Instant::now());
-                        if let Err(e) = update_from_panel(http, &base, &id, &token).await {
+                    _ => eprintln!("Xray: the panel's config could not be read"),
+                },
+                Some("off") => deploy_detached(&xray_job, &xray_err, "Xray", || crate::xray::deploy(None, None)),
+                _ => {}
+            }
+            // the connection limit: users whose Xray is shut here for now (an older panel sends none)
+            if let Some(b) = v["xray_block"].as_array() {
+                let ids: Vec<i64> = b.iter().filter_map(|x| x.as_i64()).collect();
+                // extra devices on one config: (user, address)
+                let drop: Vec<(i64, String)> = v["xray_drop"].as_array().into_iter().flatten().filter_map(|x| Some((x[0].as_i64()?, x[1].as_str()?.to_string()))).collect();
+                off_thread("Xray blocks", move || {
+                    crate::xray::set_blocked(&ids);
+                    crate::xray::set_ip_blocks(&drop);
+                })
+                .await;
+            }
+            // the VPN part of this server, when the admin pressed "Install VPN" in the panel
+            if v["setup"].is_object() {
+                let c = v["setup"].clone();
+                if let Some(Err(e)) = off_thread("VPN install", move || start_setup(&c)).await {
+                    eprintln!("VPN install: {}", e);
+                }
+            }
+            // the subscription listener: its config, or Null (none here)
+            subsrv.apply(serde_json::from_value(v["subsrv"].clone()).ok());
+            if v["update"].as_bool() == Some(true) && update_tried.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true) {
+                if let Some(flight) = update_job.try_start() {
+                    update_tried = Some(std::time::Instant::now());
+                    let (h, b, i, t) = (http.clone(), base.clone(), id.clone(), token.clone());
+                    tokio::spawn(async move {
+                        let _flight = flight;
+                        if let Err(e) = update_from_panel(&h, &b, &i, &t).await {
                             eprintln!("update from the panel failed (tried again in a minute): {}", e);
                         }
-                    }
-                    if let Ok(specs) = serde_json::from_value::<Vec<Spec>>(v["tunnels"].clone()) {
-                        let text = serde_json::to_string(&specs).unwrap_or_default();
-                        if text != last {
-                            let _ = std::fs::create_dir_all("/var/lib/kanki");
-                            let _ = std::fs::write(CACHE, &text);
-                            last = text;
-                        }
-                        let ps = specs.clone();
-                        // stopped first, so the ports of a deleted tunnel are free when they are closed
-                        mgr.apply(specs).await;
-                        let _ = tokio::task::spawn_blocking(move || open_ports(&ps)).await;
-                    }
+                    });
                 }
             }
-            Ok(r) => {
-                fails += 1;
-                if fails % 12 == 1 {
-                    eprintln!("panel answered {}", r.status());
+            if let Ok(specs) = serde_json::from_value::<Vec<Spec>>(v["tunnels"].clone()) {
+                let text = serde_json::to_string(&specs).unwrap_or_default();
+                if text != last {
+                    // 3.85: whole or not at all, readable by root only (the tunnels' tokens are in it)
+                    let saved = std::fs::create_dir_all("/var/lib/kanki").and_then(|_| crate::util::write_private(CACHE, &text));
+                    match saved {
+                        Ok(()) => last = text,
+                        Err(e) => eprintln!("agent: {}: {}", CACHE, e),
+                    }
                 }
-            }
-            Err(e) => {
-                fails += 1;
-                if fails % 12 == 1 {
-                    eprintln!("cannot reach the panel ({}); the tunnels keep running", crate::pin::error_text(&e));
-                }
+                let ps = specs.clone();
+                // stopped first, so the ports of a deleted tunnel are free when they are closed
+                mgr.apply(specs).await;
+                off_thread("open ports", move || open_ports(&ps)).await;
             }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -855,16 +962,12 @@ pub fn firewall_list(specs: &[Spec]) -> Vec<String> {
     let mut v = vec![];
     for s in specs {
         if s.listens() && s.port > 0 {
-            let protos: &[&str] = match s.transport.as_str() {
-                "quic" | "kcp" | "hq" => &["udp"],
-                "dual" => &["tcp", "udp"],
-                _ => &["tcp"],
-            };
-            for p in protos {
+            for p in listen_protos(&s.transport) {
                 v.push(format!("{}/{}", s.port, p));
             }
         }
-        if s.role == "entry" {
+        // ports taken on 127.0.0.1 only are never opened
+        if s.role == "entry" && !s.bind.trim().starts_with("127.") {
             for (a, _) in parse_ports(&s.tcp) {
                 v.push(format!("{}/tcp", a));
             }
@@ -1038,5 +1141,73 @@ mod standalone_tests {
         assert_eq!(firewall_list(&s), vec!["443/tcp".to_string(), "443/udp".to_string()]);
         let entry = parse_spec_file(GOOD).unwrap();
         assert_eq!(firewall_list(&entry), vec!["2222/tcp".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    fn h(pairs: &[(&'static str, &str)]) -> reqwest::header::HeaderMap {
+        let mut m = reqwest::header::HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(*k, v.parse().unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn only_an_answer_that_checks_out_is_the_panels() {
+        let tok = "0123456789abcdef0123456789abcdef";
+        assert!(matches!(classify(tok, "n1", 200, &h(&[]), br#"{"tunnels":[]}"#), Reply::Answer(_)));
+        // a CDN's or proxy's own page with 200: not the panel, so the next address is tried
+        assert!(matches!(classify(tok, "n1", 200, &h(&[]), b"<html>blocked</html>"), Reply::Unreachable(_)));
+        assert!(matches!(classify(tok, "n1", 200, &h(&[]), b"[1,2]"), Reply::Unreachable(_)));
+        // a forged or replayed signature is refused, for an answer and for «removed» alike
+        let forged = h(&[(crate::sign::RTS, "1"), (crate::sign::RSIG, "AAAA")]);
+        assert!(matches!(classify(tok, "n1", 200, &forged, br#"{"restart":true}"#), Reply::Unreachable(_)));
+        assert!(matches!(classify(tok, "n1", 410, &forged, b""), Reply::Unreachable(_)));
+        assert!(!sig_state().panel_signs, "a failed check never teaches the agent anything");
+        assert!(matches!(classify(tok, "n1", 410, &h(&[]), b""), Reply::Gone));
+        assert!(matches!(classify(tok, "n1", 403, &h(&[]), b""), Reply::Refused(403)));
+        assert!(matches!(classify(tok, "n1", 502, &h(&[]), b"{}"), Reply::Refused(502)));
+    }
+
+    #[test]
+    fn one_deploy_of_a_kind_at_a_time_and_a_crash_frees_the_slot() {
+        let job = OneAtATime::default();
+        let f = job.try_start().unwrap();
+        assert!(job.try_start().is_none());
+        let j2 = job.clone();
+        assert!(std::thread::spawn(move || {
+            let _f = f;
+            panic!("deploy crashed");
+        })
+        .join()
+        .is_err());
+        assert!(j2.try_start().is_some());
+    }
+
+    #[test]
+    fn the_join_secret_is_in_the_environment_not_the_command() {
+        let env = setup_env("https://p.example:2053", "JOINSECRET0123456789", "51820,51821,8443", "", "");
+        assert!(env.contains(&("KANKI_JOIN", "JOINSECRET0123456789".to_string())));
+        assert!(!env.iter().any(|(k, _)| *k == "KANKI_DOMAIN" || *k == "KANKI_REPO"));
+        // the command holds fixed paths only
+        let inner = format!("bash {} > {} 2>&1 < /dev/null; echo $? > {}", setup_file("sh"), setup_file("log"), setup_file("exit"));
+        assert!(!inner.contains("JOINSECRET"));
+        let bad = start_setup(&json!({ "req": 1, "panel": "https://p.example", "join": "short", "ports": "" }));
+        assert!(bad.is_err());
+        let inj = start_setup(&json!({ "req": 1, "panel": "https://p.example", "join": "JOINSECRET0123456789x'; id", "ports": "" }));
+        assert!(inj.is_err());
+    }
+
+    #[test]
+    fn the_firewall_list_names_udp_transports_and_skips_loopback_ports() {
+        let mk = |t: &str, bind: &str| Spec { id: "a".into(), role: "entry".into(), mode: "direct".into(), transport: t.into(), port: 4000, bind: bind.into(), tcp: vec!["2222:22".into()], ..Default::default() };
+        let game = Spec { role: "exit".into(), mode: "direct".into(), ..mk("game", "") };
+        assert!(firewall_list(&[game]).contains(&"4000/udp".to_string()));
+        assert!(!firewall_list(&[mk("dual", "127.0.0.1")]).contains(&"2222/tcp".to_string()));
+        assert!(firewall_list(&[mk("dual", "")]).contains(&"2222/tcp".to_string()));
     }
 }

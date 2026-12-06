@@ -625,13 +625,18 @@ fn reconcile() {
     }
     // the measuring: the entry sends through its forward, the exit answers on its echo
     let mut targets = vec![];
+    let mut echo = vec![];
     for w in want.iter().filter(|w| w.probe > 0) {
         if w.role == "entry" {
             targets.push((w.tid.clone(), super::meter::Target::Udp(std::net::SocketAddr::from(([127, 0, 0, 1], w.probe)))));
+        } else if super::meter::echo_on(w.probe) {
+            echo.push(w.probe);
         } else {
-            super::meter::echo_on(w.probe);
+            eprintln!("hysteria2 tunnel {}: no echo on 127.0.0.1:{} (the port is taken)", w.tid, w.probe);
         }
     }
+    // the echoes of exits that are gone stop
+    super::meter::echoes_only(&echo);
     super::meter::set_targets("hy2", targets);
     if want.is_empty() {
         return;

@@ -245,11 +245,32 @@ pub(crate) fn tunnels(app: &App) -> Vec<Tunnel> {
 }
 
 pub(crate) fn save_servers(app: &App, v: &[TServer]) {
-    app.db.set("tun_servers", &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()));
+    // 3.85: a list that cannot be written is not replaced by an empty one (that dropped every server)
+    match serde_json::to_string(v) {
+        Ok(j) => app.db.set("tun_servers", &j),
+        Err(e) => eprintln!("tunnel servers not saved: {e}"),
+    }
 }
 
 pub(crate) fn save_tunnels(app: &App, v: &[Tunnel]) {
-    app.db.set("tun_list", &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()));
+    match serde_json::to_string(v) {
+        Ok(j) => app.db.set("tun_list", &j),
+        Err(e) => eprintln!("tunnels not saved: {e}"),
+    }
+}
+
+/// 3.85: one read-modify-write of the server list at a time: take this before `servers()` and keep it until
+/// `save_servers()` (two admins, an agent report and the panel's own loops saving at once lost all changes but the
+/// last). With both lists: servers first, then tunnels. A std lock: never held over an `.await`.
+pub(crate) fn servers_edit() -> std::sync::MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 3.85: the same for the tunnel list (`tunnels()` ... `save_tunnels()`)
+pub(crate) fn tunnels_edit() -> std::sync::MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// 3.57.0: the VIP tunnel is gone; the list an older panel kept goes too (nothing is carried over)
@@ -257,6 +278,7 @@ pub fn drop_vip(app: &App) {
     let _ = app.db.exec("DELETE FROM settings WHERE k='vip_tunnels'", &[]);
     // 3.60 / 3.85: microtun, KPING and the old gaming core are gone; a Game-FEC Pro tunnel shaped for one of them
     // is a plain one now
+    let edit = tunnels_edit();
     let mut l = tunnels(app);
     let mut changed = false;
     for t in l.iter_mut().filter(|t| !PROFILES.contains(&t.profile.as_str())) {
@@ -279,6 +301,7 @@ pub fn drop_vip(app: &App) {
     if changed {
         save_tunnels(app, &l);
     }
+    drop(edit);
     crate::twin::drop_retired(app);
 }
 
@@ -670,8 +693,10 @@ pub(crate) fn server_names(app: &App) -> HashMap<String, String> {
 /// The address to remember for a node: keep the real one we already have when a new report arrives
 /// with no usable source IP (empty or loopback), so a node's tunnels are not restarted for nothing.
 fn sticky_ip(prev: &str, fresh: &str) -> String {
-    let bogus = fresh.is_empty() || fresh == "127.0.0.1";
-    let good_prev = !prev.is_empty() && prev != "127.0.0.1";
+    // 3.85: any loopback (an IPv6 proxy hands "::1") is no address of the node
+    let loop_or_empty = |x: &str| x.is_empty() || x.parse::<std::net::IpAddr>().map(|a| a.is_loopback()).unwrap_or(false);
+    let bogus = loop_or_empty(fresh);
+    let good_prev = !loop_or_empty(prev);
     if bogus && good_prev { prev.to_string() } else { fresh.to_string() }
 }
 
@@ -691,6 +716,8 @@ mod flap_tests {
         // with nothing good yet, use whatever came (even loopback, for a truly local node)
         assert_eq!(sticky_ip("", "127.0.0.1"), "127.0.0.1");
         assert_eq!(sticky_ip("127.0.0.1", "6.6.6.6"), "6.6.6.6");
+        assert_eq!(sticky_ip("5.5.5.5", "::1"), "5.5.5.5");
+        assert_eq!(sticky_ip("2001:db8::1", "127.0.0.2"), "2001:db8::1");
     }
 }
 
@@ -803,10 +830,10 @@ fn awg_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), Stri
         c.src_routes = awg_wide_check(awg::clean_cidrs(&clean_list(&a["src_routes"])))?;
     }
     if a.get("fwd_tcp").is_some() {
-        c.fwd_tcp = clean_list(&a["fwd_tcp"]);
+        c.fwd_tcp = port_list("forwarded TCP ports", &a["fwd_tcp"])?;
     }
     if a.get("fwd_udp").is_some() {
-        c.fwd_udp = clean_list(&a["fwd_udp"]);
+        c.fwd_udp = port_list("forwarded UDP ports", &a["fwd_udp"])?;
     }
     if let Some(v) = a["fwd_target"].as_str() {
         let v = v.trim();
@@ -1001,7 +1028,10 @@ fn hy2_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), Stri
         return Err("the Hysteria2 UDP port is required".into());
     }
     if let Some(v) = a["sni"].as_str() {
-        let h = hy2t::clean_host(v);
+        let h = host_field("the SNI", v)?;
+        if h.contains(':') {
+            return Err("the SNI must be a domain name".into());
+        }
         c.sni = if h.is_empty() { "www.bing.com".into() } else { h };
     }
     if let Some(v) = a["masq"].as_str() {
@@ -1340,6 +1370,7 @@ pub(crate) fn agent_dl_auth(app: &App, h: &HeaderMap, path: &str, raw: &[u8], b:
             return Err(err(StatusCode::UNAUTHORIZED, r.text()));
         }
         if !s.signed_dl {
+            let _edit = servers_edit();
             let mut list = servers(app);
             if let Some(x) = list.iter_mut().find(|x| x.id == s.id) {
                 x.signed_dl = true;
@@ -1744,11 +1775,15 @@ fn rotate_tick(app: &App) {
     let t = now();
     let seen = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let fresh = |sid: &str| seen.get(sid).map(|x| t - x.at < 20).unwrap_or(false);
+    let edit = tunnels_edit();
     let mut list = tunnels(app);
-    let list_before = list.clone();
     let mut changed = false;
     let mut ds = down_since().lock().unwrap_or_else(|e| e.into_inner());
-    for tu in list.iter_mut() {
+    for i in 0..list.len() {
+        // 3.85: the list as it is now, with the switches made earlier in this tick (two tunnels switching at once
+        // could both take the same free port)
+        let snapshot = list.clone();
+        let tu = &mut list[i];
         if !tu.enabled || !tu.auto || tu.transport == "cdn" || !tu.kind.is_empty() {
             ds.remove(&tu.id);
             continue;
@@ -1770,7 +1805,6 @@ fn rotate_tick(app: &App) {
         let ver = |sid: &str| seen.get(sid).map(|x| x.version.as_str()).unwrap_or("");
         // … and only a transport whose port is free there (tcp → kcp moves the port to UDP, where another
         // tunnel, a forwarded port, a VIP tunnel or a service may already be)
-        let snapshot = list_before.clone();
         let Some(next) = next_transport(&order, &tu.transport, |tr| agent_knows(ver(&tu.entry), tr) && agent_knows(ver(&tu.exit), tr) && !rotate_clash(app, &snapshot, tu, tr)) else {
             continue;
         };
@@ -1786,6 +1820,7 @@ fn rotate_tick(app: &App) {
     if changed {
         save_tunnels(app, &list);
     }
+    drop(edit);
     // the hidden Kanki DNS relay tunnels rotate the same way (3.77.5)
     crate::dns::panel::relay_tick(app);
 }
@@ -1962,18 +1997,24 @@ async fn cdn_test(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
             .filter(|x| !x.is_empty())
             .collect()
     };
-    let edges: Vec<String> = list("edges")
-        .into_iter()
-        .map(|e| if e.contains(':') { e } else { format!("{}:443", e) })
-        .collect();
-    if edges.is_empty() {
+    // 3.85: at most 24 edges are looked at (each one is a DNS lookup before anything is dialed)
+    let typed: Vec<String> = list("edges").into_iter().take(24).collect();
+    if typed.is_empty() {
         return err(StatusCode::BAD_REQUEST, "add at least one CDN edge address");
     }
-    // 3.68 SSRF guard: a CDN edge is a public address, never this server or a private network
-    for e in &edges {
-        let (h, p) = e.rsplit_once(':').map(|(h, p)| (h, p.parse::<u16>().unwrap_or(443))).unwrap_or((e.as_str(), 443));
-        if let Err(why) = crate::util::public_host(h, p, false).await {
-            return err(StatusCode::BAD_REQUEST, &format!("{}: {}", e, why));
+    // 3.68 SSRF guard: a CDN edge is a public address, never this server or a private network. 3.85: the address
+    // checked is the one dialed (a name is not looked up a second time, where it could answer a private address)
+    let mut edges: Vec<(String, String, std::net::SocketAddr)> = vec![];
+    for e in &typed {
+        let Some((h, p)) = parse_edge(e) else {
+            return err(StatusCode::BAD_REQUEST, &format!("{}: not an address like edge.example.com:443 or [2001:db8::1]:443", e));
+        };
+        match crate::util::public_host(&h, p, false).await {
+            Ok(a) => match a.first() {
+                Some(a) => edges.push((e.clone(), h, *a)),
+                None => return err(StatusCode::BAD_REQUEST, &format!("{}: the name does not resolve", e)),
+            },
+            Err(why) => return err(StatusCode::BAD_REQUEST, &format!("{}: {}", e, why)),
         }
     }
     let mut snis = list("sni");
@@ -1984,17 +2025,19 @@ async fn cdn_test(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
     let path = b["path"].as_str().unwrap_or("/").trim().to_string();
     let frag = b["frag"].as_bool().unwrap_or(true);
     let mut tasks = vec![];
-    'outer: for e in edges.iter() {
+    'outer: for (e, name, addr) in edges.iter() {
         for sni in snis.iter() {
             if tasks.len() >= 24 {
                 break 'outer;
             }
-            let (e, sni, host, path) = (e.clone(), sni.clone(), host.clone(), path.clone());
+            // no SNI written: the edge's own name goes in the TLS hello, as when the tunnel dials it by name
+            let tls = if sni.is_empty() { name.clone() } else { sni.clone() };
+            let (e, sni, host, path, addr) = (e.clone(), sni.clone(), host.clone(), path.clone(), addr.to_string());
             tasks.push(tokio::spawn(async move {
                 let t0 = std::time::Instant::now();
                 let r = tokio::time::timeout(
                     Duration::from_secs(15),
-                    super::link::dial("cdn", &e, &sni, &host, &path, "", frag, super::game::GameOpts::default()),
+                    super::link::dial("cdn", &addr, &tls, &host, &path, "", frag, super::game::GameOpts::default()),
                 )
                 .await;
                 let ms = t0.elapsed().as_millis() as u64;
@@ -2013,6 +2056,27 @@ async fn cdn_test(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
         }
     }
     Json(json!({"results": out})).into_response()
+}
+
+/// (host, port) of a CDN edge as typed: `name`, `name:port`, `1.2.3.4[:port]`, `[v6][:port]` or a bare IPv6 address
+/// (443 when no port); None when it reads as none of those
+fn parse_edge(e: &str) -> Option<(String, u16)> {
+    let e = e.trim();
+    let port = |p: &str| p.parse::<u16>().ok().filter(|p| *p > 0);
+    if let Some(rest) = e.strip_prefix('[') {
+        let (h, tail) = rest.split_once(']')?;
+        h.parse::<std::net::Ipv6Addr>().ok()?;
+        let p = if tail.is_empty() { 443 } else { port(tail.strip_prefix(':')?)? };
+        return Some((h.to_string(), p));
+    }
+    if e.parse::<std::net::IpAddr>().is_ok() {
+        return Some((e.to_string(), 443));
+    }
+    let (h, p) = match e.rsplit_once(':') {
+        Some((h, p)) => (h, port(p)?),
+        None => (e, 443),
+    };
+    host_field("the edge", h).ok().filter(|h| !h.is_empty() && !h.contains(':')).map(|h| (h, p))
 }
 
 // ------------------------------------------------------------------ routes
@@ -2243,6 +2307,55 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
     Json(json!({ "servers": srv, "tunnels": tl, "panel": crate::servers::panel_url(&app), "repo": crate::admin::repo() })).into_response()
 }
 
+/// 3.85: a host the panel writes into agent configs, unit files, YAML and URLs (a server address, `target`, `dial`,
+/// `sni`, `host`): a DNS name, an IPv4 or an IPv6 address (brackets allowed), or empty. Anything else is refused,
+/// not stripped: a newline, space or quote there split a line of a config on the server
+pub(crate) fn host_field(what: &str, v: &str) -> Result<String, String> {
+    let v = v.trim();
+    if v.is_empty() {
+        return Ok(String::new());
+    }
+    let bad = || Err(format!("{what} must be a domain name or an IP address"));
+    let bare = v.strip_prefix('[').and_then(|x| x.strip_suffix(']'));
+    if let Some(b) = bare {
+        return if b.parse::<std::net::Ipv6Addr>().is_ok() { Ok(v.to_string()) } else { bad() };
+    }
+    if v.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(v.to_string());
+    }
+    let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if v.len() <= 253 && v.split('.').all(label_ok) {
+        Ok(v.to_string())
+    } else {
+        bad()
+    }
+}
+
+/// 3.85: a WebSocket / HTTP path: starts with `/`, printable ASCII with no space, quote or backslash, at most 200
+pub(crate) fn path_field(v: &str) -> Result<String, String> {
+    let v = v.trim();
+    if v.is_empty() {
+        return Ok(String::new());
+    }
+    if v.len() <= 200 && v.starts_with('/') && v.chars().all(|c| c.is_ascii_graphic() && !"\"'\\<>`".contains(c)) {
+        Ok(v.to_string())
+    } else {
+        Err("the path must start with / and hold no spaces or quotes".into())
+    }
+}
+
+/// 3.85: a list of ports (`443`, `2222:22`, `1000-1010`): every entry must read as one, so nothing else reaches the
+/// agent (a newline inside an entry went into the unit file as is)
+fn port_list(what: &str, v: &Value) -> Result<Vec<String>, String> {
+    let l = clean_list(v);
+    for x in &l {
+        if x.len() > 16 || !x.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '-') || parse_ports(std::slice::from_ref(x)).is_empty() {
+            return Err(format!("{what}: \"{}\" is not a port, a port:port or a range like 1000-1010", x.chars().filter(|c| !c.is_control()).take(20).collect::<String>()));
+        }
+    }
+    Ok(l)
+}
+
 fn clean_list(v: &Value) -> Vec<String> {
     let raw: Vec<String> = match v {
         Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(|s| s.to_string()).or_else(|| x.as_u64().map(|n| n.to_string()))).collect(),
@@ -2438,6 +2551,13 @@ pub fn management_ports(app: &App) -> (Vec<u16>, Vec<u16>) {
     let env_port = |k: &str, d: u16| app.env.get(k).and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0).unwrap_or(d);
     let entry = vec![22];
     let mut exit = vec![22, env_port("PANEL_PORT", 8080), env_port("NODE_PORT", 2096), 29332, crate::xray::API_PORT];
+    // 3.85: the local control ports too: the user VPN's Hysteria2 stats (it kicks users), the DNS intake / relay and
+    // the subscription relay, and the stats API of every Hysteria2 tunnel exit (61000 + n, n = 1..=250)
+    if let Some(p) = app.env.get("HY2_STATS_PORT").and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0) {
+        exit.push(p);
+    }
+    exit.extend([10853, 10854, 10855]);
+    exit.extend(61001..=61250);
     exit.sort_unstable();
     exit.dedup();
     (entry, exit)
@@ -2451,8 +2571,8 @@ fn management_forward(app: &App, tcp: &[String], udp: &[String]) -> Option<Strin
             if proto == "tcp" && entry.contains(&a) {
                 return Some(format!("port {}/tcp is SSH on the entry server: a tunnel cannot listen there", a));
             }
-            if proto == "tcp" && exit.contains(&b) {
-                return Some(format!("port {}/tcp is a management port (SSH, panel or node agent): a tunnel cannot deliver there", b));
+            if exit.contains(&b) {
+                return Some(format!("port {}/{} is a management port (SSH, panel, node agent, DNS or stats): a tunnel cannot deliver there", b, proto));
             }
         }
     }
@@ -2461,6 +2581,7 @@ fn management_forward(app: &App, tcp: &[String], udp: &[String]) -> Option<Strin
 
 async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
+    let _edit = tunnels_edit();
     let mut list = tunnels(&app);
     let id = b["id"].as_str().unwrap_or("").to_string();
     let mut t = if id.is_empty() {
@@ -2495,10 +2616,16 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         t.conns = c.clamp(1, 16) as u32;
     }
     if b.get("tcp").is_some() {
-        t.tcp = clean_list(&b["tcp"]);
+        t.tcp = match port_list("TCP ports", &b["tcp"]) {
+            Ok(l) => l,
+            Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+        };
     }
     if b.get("udp").is_some() {
-        t.udp = clean_list(&b["udp"]);
+        t.udp = match port_list("UDP ports", &b["udp"]) {
+            Ok(l) => l,
+            Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+        };
     }
     // 3.68: a tunnel never takes the entry's SSH port and never delivers to the exit's management ports (SSH, the
     // panel, the node agent): a forward there would hand the panel or the shell to anyone who reaches the entry
@@ -2507,7 +2634,14 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     }
     for k in ["target", "sni", "path", "dial", "host"] {
         if b.get(k).is_some() {
-            let v = s(k);
+            let v = match k {
+                "path" => path_field(&s(k)),
+                _ => host_field(k, &s(k)),
+            };
+            let v = match v {
+                Ok(v) => v,
+                Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+            };
             match k {
                 "target" => t.target = v,
                 "sni" => t.sni = v,
@@ -2624,6 +2758,10 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         if let Err(e) = awg_apply_body(&list, &mut t, &b["awg"]) {
             return err(StatusCode::BAD_REQUEST, &e);
         }
+        // 3.85: the ports an AmneziaWG exit forwards are held to the same rule as a tunnel's
+        if let Some(why) = management_forward(&app, &t.awg.fwd_tcp, &t.awg.fwd_udp) {
+            return err(StatusCode::BAD_REQUEST, &why);
+        }
     }
     // checks
     let known: Vec<String> = std::iter::once("local".to_string()).chain(servers(&app).into_iter().map(|s| s.id)).collect();
@@ -2677,7 +2815,17 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if t.port == 0 && t.kind != "fwd" {
         return err(StatusCode::BAD_REQUEST, "the tunnel port is required");
     }
+    // 3.85: the tunnel never listens on SSH (it would take the server's shell port or fail to start beside it)
+    if t.port == 22 || (t.kind == "awg" && t.awg.port == 22) {
+        return err(StatusCode::BAD_REQUEST, "port 22 is SSH: pick another tunnel port");
+    }
     if t.kind == "kup" {
+        // 3.85: a new exit server: its measuring port is looked for there again (the old one may be taken on it)
+        if list.iter().find(|x| x.id == t.id).is_some_and(|x| x.exit != t.exit) {
+            if let Some(c) = t.kup.as_mut() {
+                c.probe_port = 0;
+            }
+        }
         kup_probe_port(&app, &mut t);
     }
     let hy2_src = t.kind == "hy2" && !t.hy2.src_routes.is_empty();
@@ -2797,6 +2945,7 @@ fn set_guard(app: &App, sid: &str, on: bool) {
         app.db.set("fw_guard_local", if on { "1" } else { "0" });
         return;
     }
+    let _edit = servers_edit();
     let mut list = servers(app);
     if let Some(s) = list.iter_mut().find(|s| s.id == sid) {
         s.fw_guard = on;
@@ -2938,20 +3087,20 @@ async fn tunnel_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
 
 /// A tunnel goes, with the removal steps on its servers (their id; None = no such tunnel)
 pub fn remove_tunnel(app: &App, id: &str) -> Option<String> {
-    let mut list = tunnels(app);
-    let n = list.len();
-    list.retain(|t| t.id != id);
-    if list.len() == n {
+    let edit = tunnels_edit();
+    let (gone, list): (Vec<Tunnel>, Vec<Tunnel>) = tunnels(app).into_iter().partition(|t| t.id == id);
+    if gone.is_empty() {
         return None;
     }
-    let gone: Vec<Tunnel> = tunnels(app).into_iter().filter(|t| t.id == id).collect();
     save_tunnels(app, &list);
+    drop(edit);
     let name = gone.first().map(|t| t.name.clone()).unwrap_or_default();
     Some(track("tunnel", &name, tunnel_steps(app, &gone, "")))
 }
 
 async fn tunnel_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(String, String)>) -> Response {
     let _ = guard!(app, h, "nodes");
+    let _edit = tunnels_edit();
     let mut list = tunnels(&app);
     let Some(t) = list.iter_mut().find(|t| t.id == id) else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
     match action.as_str() {
@@ -3113,13 +3262,18 @@ fn gre_apply_body(list: &mut [TServer], id: &str, b: &Value) -> Result<(), Strin
 
 async fn server_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
+    let edit = servers_edit();
     let mut list = servers(&app);
     let name = b["name"].as_str().unwrap_or("").trim().to_string();
+    let addr = match host_field("the address", b["addr"].as_str().unwrap_or("")) {
+        Ok(a) => a,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
     let s = TServer {
         id: format!("t{}", rand_token(7).to_lowercase()),
         name: if name.is_empty() { format!("server-{}", list.len() + 1) } else { name },
         token: rand_token(40),
-        addr: b["addr"].as_str().unwrap_or("").trim().to_string(),
+        addr,
         loc: clean_loc(b["loc"].as_str().unwrap_or("")),
         created: now(),
         ..Default::default()
@@ -3129,6 +3283,7 @@ async fn server_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
         return err(StatusCode::BAD_REQUEST, &e);
     }
     save_servers(&app, &list);
+    drop(edit);
     let s = list.iter().find(|x| x.id == s.id).cloned().unwrap_or(s);
     let gre = gre_info(&app, &s).await;
     crate::servers::panel_pin(&app).await;
@@ -3139,13 +3294,17 @@ async fn server_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(
     let _ = guard!(app, h, "nodes");
     if id == "local" {
         if let Some(a) = b["addr"].as_str() {
-            app.db.set("tun_local_addr", a.trim());
+            match host_field("the address", a) {
+                Ok(a) => app.db.set("tun_local_addr", &a),
+                Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+            }
         }
         if let Some(l) = b["loc"].as_str() {
             app.db.set("tun_local_loc", &clean_loc(l));
         }
         return Json(json!({ "ok": true })).into_response();
     }
+    let edit = servers_edit();
     let mut list = servers(&app);
     let Some(s) = list.iter_mut().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "server not found") };
     if let Some(n) = b["name"].as_str() {
@@ -3154,7 +3313,10 @@ async fn server_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(
         }
     }
     if let Some(a) = b["addr"].as_str() {
-        s.addr = a.trim().to_string();
+        match host_field("the address", a) {
+            Ok(a) => s.addr = a,
+            Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+        }
     }
     if let Some(l) = b["loc"].as_str() {
         s.loc = clean_loc(l);
@@ -3169,6 +3331,7 @@ async fn server_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(
         return err(StatusCode::BAD_REQUEST, &e);
     }
     save_servers(&app, &list);
+    drop(edit);
     let cur = list.iter().find(|x| x.id == id).cloned().unwrap_or_default();
     let gre = gre_info(&app, &cur).await;
     crate::servers::panel_pin(&app).await;
@@ -3333,24 +3496,41 @@ pub(crate) fn delete_server(app: &App, id: &str, with_tunnels: bool) -> Result<(
     if id == "local" {
         return Err((StatusCode::BAD_REQUEST, "the panel server cannot be removed".into()));
     }
-    let used: Vec<String> = tunnels(app).into_iter().filter(|t| t.entry == id || t.exit == id).map(|t| t.name).collect();
-    if !used.is_empty() && !with_tunnels {
-        return Err((StatusCode::CONFLICT, format!("delete its tunnels first: {}", used.join(", "))));
-    }
-    if !used.is_empty() {
-        // the tunnels go too: the server at the other end (the Iran entry) stops them on its next report
-        // and closes the ports they used
-        let mut tl = tunnels(app);
-        tl.retain(|t| t.entry != id && t.exit != id);
-        save_tunnels(app, &tl);
-    }
+    // 3.85: the server is looked up first (an unknown id took the tunnels of nobody and then failed), and both lists
+    // change under their locks
+    let s_edit = servers_edit();
+    let t_edit = tunnels_edit();
     let mut list = servers(app);
     let Some(token) = list.iter().find(|s| s.id == id).map(|s| s.token.clone()) else {
         return Err((StatusCode::NOT_FOUND, "unknown server".into()));
     };
+    let (used, keep): (Vec<Tunnel>, Vec<Tunnel>) = tunnels(app).into_iter().partition(|t| t.entry == id || t.exit == id);
+    if !used.is_empty() && !with_tunnels {
+        return Err((StatusCode::CONFLICT, format!("delete its tunnels first: {}", used.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "))));
+    }
+    if !used.is_empty() {
+        // the tunnels go too: the server at the other end (the Iran entry) stops them on its next report
+        // and closes the ports they used
+        save_tunnels(app, &keep);
+    }
     list.retain(|s| s.id != id);
     save_servers(app, &list);
+    drop(t_edit);
+    drop(s_edit);
     mark_removed(app, id, &token);
+    // what the panel kept in memory about it goes too
+    let gone = |m: &Mutex<HashMap<String, Vec<String>>>| m.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    gone(frees());
+    gone(fw_closes());
+    agent_logs().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    ssl_retries().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    agent_asks().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    guard_watch().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    guard_fresh().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    {
+        let tids: HashSet<String> = used.iter().map(|t| t.id.clone()).collect();
+        down_since().lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !tids.contains(k));
+    }
     crate::dns::panel::forget_server(app, id);
     crate::xray::panel::forget_server(app, id);
     crate::access::forget_agent(app, id);
@@ -3362,6 +3542,7 @@ pub(crate) fn delete_server(app: &App, id: &str, with_tunnels: bool) -> Result<(
 
 /// Server `id` signs its reports from now on: unsigned ones are refused for it
 fn mark_signed(app: &App, id: &str) {
+    let _edit = servers_edit();
     let mut list = servers(app);
     if let Some(x) = list.iter_mut().find(|x| x.id == id && !x.signed) {
         x.signed = true;
@@ -3663,7 +3844,7 @@ mod auto_update_tests {
     async fn automatic_update_stays_off_without_signed_updates() {
         use tower::ServiceExt;
         assert!(!crate::release::signing_active());
-        let app = crate::test_app();
+        let app = super::quality_tests::test_app();
         app.db.set("auto_update", "1");
         let t = crate::auth::test_session(&app);
         let call = |m: &str, body: &str| {
@@ -3988,7 +4169,7 @@ mod quality_tests {
     use super::*;
     use std::sync::atomic::AtomicI64;
 
-    fn test_app() -> Arc<App> {
+    pub(super) fn test_app() -> Arc<App> {
         let dir = std::env::temp_dir().join(format!("kanki-pq-test-{}", rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
@@ -4362,5 +4543,82 @@ mod fwd_tests {
         // an agent too old for it
         seen().lock().unwrap().get_mut("ku_tr").unwrap().version = "3.60.1".into();
         assert!(kup_checks(&app, &t).unwrap_err().contains(KUP_FROM));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn hosts_paths_and_ports_with_a_line_break_or_quote_are_refused() {
+        for ok in ["", "de.kanki-ping.store", "1.2.3.4", "2001:db8::1", "[2001:db8::1]", " cdn.example.com "] {
+            assert!(host_field("x", ok).is_ok(), "{ok}");
+        }
+        assert_eq!(host_field("x", " a.b ").as_deref(), Ok("a.b"));
+        for bad in ["a.b\nExecStart=/bin/sh", "a b", "a\"b", "-o.example.com", "a..b", "[1.2.3.4]", "a.b:443", "x-.y", &"a".repeat(64)] {
+            assert!(host_field("x", bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(path_field("/ws?ed=2048").as_deref(), Ok("/ws?ed=2048"));
+        for bad in ["ws", "/a b", "/a\r\nX: y", "/\"x"] {
+            assert!(path_field(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(port_list("p", &json!(["443", "2222:22", "1000-1010"])).map(|l| l.len()), Ok(3));
+        assert_eq!(port_list("p", &json!("80, 443")).map(|l| l.len()), Ok(2));
+        for bad in [json!(["443\nx"]), json!(["0"]), json!(["a:b"]), json!(["70000"])] {
+            assert!(port_list("p", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn awg_and_hy2_bodies_refuse_injected_values() {
+        let mut t = Tunnel { id: "a".into(), kind: "awg".into(), ..Default::default() };
+        assert!(awg_apply_body(&[], &mut t, &json!({ "port": 51820, "fwd_tcp": ["80\nPostUp=x"] })).is_err());
+        let mut t = Tunnel { id: "a".into(), kind: "awg".into(), ..Default::default() };
+        assert!(awg_apply_body(&[], &mut t, &json!({ "port": 51820, "fwd_tcp": ["8080:80"] })).is_ok());
+        assert_eq!(t.awg.fwd_tcp, vec!["8080:80".to_string()]);
+        let mut t = Tunnel { id: "h".into(), kind: "hy2".into(), ..Default::default() };
+        assert!(hy2_apply_body(&[], &mut t, &json!({ "port": 443, "sni": "bing.com\nacl: x" })).is_err());
+    }
+
+    #[test]
+    fn cdn_edges_read_with_and_without_port_and_ipv6() {
+        assert_eq!(parse_edge("cdn.example.com"), Some(("cdn.example.com".into(), 443)));
+        assert_eq!(parse_edge("cdn.example.com:8443"), Some(("cdn.example.com".into(), 8443)));
+        assert_eq!(parse_edge("1.2.3.4:2053"), Some(("1.2.3.4".into(), 2053)));
+        assert_eq!(parse_edge("2606:4700::1"), Some(("2606:4700::1".into(), 443)));
+        assert_eq!(parse_edge("[2606:4700::1]"), Some(("2606:4700::1".into(), 443)));
+        assert_eq!(parse_edge("[2606:4700::1]:2096"), Some(("2606:4700::1".into(), 2096)));
+        for bad in ["[1.2.3.4]:443", "[2606::1]x", "a.b:0", "a.b:x", "a b:443", "[::1]:99999"] {
+            assert_eq!(parse_edge(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn edits_of_the_server_list_at_the_same_time_all_stay() {
+        let app = super::quality_tests::test_app();
+        let ids: Vec<String> = (0..16).map(|i| format!("lk{i}")).collect();
+        save_servers(&app, &ids.iter().map(|id| TServer { id: id.clone(), ..Default::default() }).collect::<Vec<_>>());
+        std::thread::scope(|sc| {
+            for id in &ids {
+                let app = &app;
+                sc.spawn(move || set_guard(app, id, true));
+            }
+        });
+        let on: Vec<String> = servers(&app).into_iter().filter(|s| s.fw_guard).map(|s| s.id).collect();
+        assert_eq!(on.len(), 16, "lost updates: only {on:?}");
+    }
+
+    #[test]
+    fn no_forward_reaches_a_control_port_of_the_exit() {
+        let app = super::quality_tests::test_app();
+        let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(management_forward(&app, &l(&["8443:443"]), &[]).is_none());
+        assert!(management_forward(&app, &l(&["22"]), &[]).is_some());
+        assert!(management_forward(&app, &l(&["9000:10853"]), &[]).is_some());
+        assert!(management_forward(&app, &[], &l(&["9000:10854"])).is_some());
+        assert!(management_forward(&app, &l(&["7000:61001"]), &[]).is_some());
+        assert!(management_forward(&app, &l(&["7000:61250"]), &[]).is_some());
+        assert!(management_forward(&app, &l(&["7000:61251"]), &[]).is_none());
     }
 }
