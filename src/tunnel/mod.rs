@@ -36,7 +36,7 @@ pub mod quality;
 pub mod quic;
 #[path = "transport/salamander.rs"]
 pub mod salamander;
-pub mod sys;
+pub(crate) use crate::sys;
 
 #[cfg(test)]
 mod tests;

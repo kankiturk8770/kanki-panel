@@ -9,7 +9,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -31,8 +30,25 @@ fn cpu_count() -> usize {
     if n > 0 { n } else { std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1) }
 }
 
+/// What `cmd args...` printed (empty when it could not run; `systemctl is-active` exits non-zero for
+/// "inactive", which is still the answer)
 fn sh(cmd: &str, args: &[&str]) -> String {
-    Command::new(cmd).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    let (_, out) = crate::sys::run(cmd, args, 20);
+    out.trim().to_string()
+}
+
+/// `systemctl disable --now` for a unit that may not be installed
+fn unit_off(unit: &str) {
+    crate::sys::logged("remove", "systemctl", &["disable", "--now", "-q", unit], 60);
+}
+
+/// A unit file Kanki wrote, disabled and deleted
+fn unit_gone(unit: &str) {
+    let f = format!("/etc/systemd/system/{}.service", unit);
+    if std::path::Path::new(&f).exists() {
+        unit_off(unit);
+    }
+    crate::sys::remove(std::path::Path::new(&f));
 }
 
 fn read(p: &str) -> String {
@@ -96,9 +112,12 @@ fn parse_port(v: &Value) -> Result<Option<u16>, String> {
 fn apply_wg(tool: &str, iface: &str, conf: &str, unit: &str, port: u16) -> Result<(), String> {
     set_line(conf, "ListenPort", &format!("ListenPort = {}", port))?;
     // change it live so the connected users are not dropped; fall back to a restart
-    let live = Command::new(tool).args(["set", iface, "listen-port", &port.to_string()]).status().map(|s| s.success()).unwrap_or(false);
+    let live = crate::sys::run(tool, &["set", iface, "listen-port", &port.to_string()], 15).0;
     if !live {
-        Command::new("systemctl").args(["restart", unit]).status().map_err(|e| e.to_string())?;
+        let (ok, out) = crate::sys::run("systemctl", &["restart", unit], 60);
+        if !ok {
+            return Err(format!("systemctl restart {}: {}", unit, crate::sys::last_line(&out)));
+        }
     }
     Ok(())
 }
@@ -106,7 +125,10 @@ fn apply_wg(tool: &str, iface: &str, conf: &str, unit: &str, port: u16) -> Resul
 fn apply_hy2(hyc: &str, envf: &str, port: u16) -> Result<(), String> {
     set_line(hyc, "listen:", &format!("listen: :{}", port))?;
     set_line(envf, "HY2_PORT=", &format!("HY2_PORT={}", port))?;
-    Command::new("systemctl").args(["restart", "hysteria-server"]).status().map_err(|e| e.to_string())?;
+    let (ok, out) = crate::sys::run("systemctl", &["restart", "hysteria-server"], 60);
+    if !ok {
+        return Err(format!("systemctl restart hysteria-server: {}", crate::sys::last_line(&out)));
+    }
     Ok(())
 }
 
@@ -140,18 +162,26 @@ pub fn set_ports(b: &Value) -> Value {
     }
     let mut done: Vec<String> = vec![];
     let mut errs: Vec<String> = vec![];
+    // 3.85: per protocol asked for: {"ok": true} or {"ok": false, "error": ...} (the panel read the errors' first
+    // words to know which port moved)
+    let mut status = serde_json::Map::new();
+    let mut fail = |status: &mut serde_json::Map<String, Value>, name: &str, e: String| {
+        errs.push(format!("{}: {}", name, e));
+        status.insert(name.to_string(), json!({ "ok": false, "error": e }));
+    };
     let mut hy2_changed = false;
     for (name, new, cur) in reqs.iter() {
         let Some(p) = *new else { continue };
         if Some(p) == *cur {
+            status.insert(name.to_string(), json!({ "ok": true }));
             continue;
         }
         if cur.is_none() {
-            errs.push(format!("{} is not installed on this server", name));
+            fail(&mut status, name, "not installed on this server".into());
             continue;
         }
         if std::net::UdpSocket::bind(("0.0.0.0", p)).is_err() {
-            errs.push(format!("{}: UDP port {} is already in use", name, p));
+            fail(&mut status, name, format!("UDP port {} is already in use", p));
             continue;
         }
         let r = match *name {
@@ -162,21 +192,27 @@ pub fn set_ports(b: &Value) -> Value {
         match r {
             Ok(()) => {
                 done.push(format!("{} -> {}", name, p));
+                status.insert(name.to_string(), json!({ "ok": true }));
                 if *name == "hy2" {
                     hy2_changed = true;
                 }
-                let _ = Command::new("sh")
-                    .args(["-c", &format!("command -v ufw >/dev/null 2>&1 && ufw status | grep -q '^Status: active' && ufw allow {}/udp >/dev/null 2>&1; true", p)])
-                    .status();
+                crate::fw::allow_if_active(&format!("{}/udp", p));
             }
-            Err(e) => errs.push(format!("{}: {}", name, e)),
+            Err(e) => fail(&mut status, name, e),
         }
     }
     if hy2_changed {
         // the panel / node reads HY2_PORT at start: restart it a moment after this answer is sent
-        let _ = Command::new("sh").args(["-c", "sleep 2; systemctl restart kanki-panel 2>/dev/null; systemctl restart kanki-node 2>/dev/null"]).spawn();
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            for unit in ["kanki-panel", "kanki-node"] {
+                if std::path::Path::new(&format!("/etc/systemd/system/{}.service", unit)).exists() {
+                    crate::sys::logged("ports", "systemctl", &["restart", unit], 60);
+                }
+            }
+        });
     }
-    json!({"ok": errs.is_empty(), "changed": done, "errors": errs})
+    json!({"ok": errs.is_empty(), "changed": done, "errors": errs, "status": status})
 }
 
 /// Restart VPN services that are installed; returns their new state
@@ -201,7 +237,7 @@ pub fn remove_node() {
         close.push(crate::fw::rule(p, true));
     }
     for unit in ["wg-quick@wg0", "awg-quick@awg0", "hysteria-server"] {
-        let _ = Command::new("systemctl").args(["disable", "--now", "-q", unit]).status();
+        unit_off(unit);
     }
     // the web server in front of the node agent: only when its Caddyfile is the one the installer wrote
     let public = env.get("NODE_PUBLIC_PORT").and_then(|p| p.trim().parse::<u16>().ok());
@@ -209,22 +245,25 @@ pub fn remove_node() {
         let cf = std::fs::read_to_string("/etc/caddy/Caddyfile").unwrap_or_default();
         let ours = cf.contains(&format!("https://:{} {{", pp)) && cf.matches("reverse_proxy").count() == 1;
         if ours {
-            let _ = Command::new("systemctl").args(["disable", "--now", "-q", "caddy"]).status();
+            unit_off("caddy");
         }
         if ours || !crate::certbot::listening(pp, false) {
             close.push(crate::fw::rule(pp, false));
         }
     }
     for r in close.iter().filter(|r| crate::fw::valid_rule(r)) {
-        let _ = Command::new("sh").arg("-c").arg(format!("command -v ufw >/dev/null 2>&1 && ufw --force delete allow {} >/dev/null 2>&1", r)).status();
+        crate::fw::delete_rule(r);
     }
     eprintln!("deleted in the panel: VPN services stopped, the node agent removes itself");
-    let _ = std::fs::remove_file(ENVF);
+    crate::sys::remove(std::path::Path::new(ENVF));
     wipe_vpn_files();
-    let _ = Command::new("sh").arg("-c").arg("systemctl disable -q kanki-node 2>/dev/null; rm -f /etc/systemd/system/kanki-node.service; systemctl daemon-reload").status();
+    // not --now: this process is the node; it stops itself last
+    crate::sys::logged("remove", "systemctl", &["disable", "-q", "kanki-node"], 60);
+    crate::sys::remove(std::path::Path::new("/etc/systemd/system/kanki-node.service"));
+    crate::sys::logged("remove", "systemctl", &["daemon-reload"], 60);
     // the server agent of this machine (when it is still here) takes the rest when it goes
     wipe_all_if_last();
-    let _ = Command::new("systemctl").args(["stop", "kanki-node"]).status();
+    crate::sys::logged("remove", "systemctl", &["stop", "kanki-node"], 60);
     std::process::exit(0);
 }
 
@@ -251,11 +290,7 @@ pub fn wipe_vpn_files() {
             eprintln!("wipe: /etc/kanki/tls: {}", e);
         }
     }
-    match Command::new("systemctl").arg("daemon-reload").status() {
-        Ok(st) if !st.success() => eprintln!("wipe: systemctl daemon-reload: {}", st),
-        Err(e) => eprintln!("wipe: systemctl daemon-reload: {}", e),
-        Ok(_) => {}
-    }
+    crate::sys::logged("wipe", "systemctl", &["daemon-reload"], 60);
 }
 
 /// When nothing of Kanki is left on this machine (no panel, no node, no server agent), the rest goes
@@ -268,17 +303,22 @@ pub fn wipe_all_if_last() {
         return;
     }
     for u in ["kanki-xray", "kanki-dns", "kanki-gre"] {
-        let _ = Command::new("sh").arg("-c").arg(format!("systemctl disable --now -q {u} 2>/dev/null; rm -f /etc/systemd/system/{u}.service")).status();
+        unit_gone(u);
     }
-    let _ = Command::new("systemctl").arg("daemon-reload").status();
-    if let Ok(exe) = crate::util::exe_path() {
-        let _ = std::fs::remove_file(exe);
+    crate::sys::logged("wipe", "systemctl", &["daemon-reload"], 60);
+    match crate::util::exe_path() {
+        Ok(exe) => crate::sys::remove(&exe),
+        Err(e) => eprintln!("wipe: this program's path is unknown: {}", e),
     }
     for f in ["/usr/local/bin/kanki", "/usr/local/bin/kanki-panel", "/usr/local/bin/kanki-xray", "/etc/sysctl.d/90-kanki-tunnel.conf", crate::netq::CONF] {
-        let _ = std::fs::remove_file(f);
+        crate::sys::remove(std::path::Path::new(f));
     }
     for d in ["/etc/kanki", "/var/lib/kanki", "/usr/local/share/kanki-xray"] {
-        let _ = std::fs::remove_dir_all(d);
+        if let Err(e) = std::fs::remove_dir_all(d) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("wipe: {}: {}", d, e);
+            }
+        }
     }
     eprintln!("nothing of Kanki is left on this server: its files are removed");
 }
@@ -295,21 +335,24 @@ pub fn setup_tunnel_agent(panel: &str, id: &str, token: &str, insecure: bool) ->
         return Err("bad panel address".into());
     }
     let exe = crate::util::exe_path().map_err(|e| e.to_string())?.to_string_lossy().to_string();
-    let _ = std::fs::create_dir_all("/etc/kanki");
-    let _ = std::fs::create_dir_all("/var/lib/kanki");
+    std::fs::create_dir_all("/etc/kanki").map_err(|e| format!("/etc/kanki: {}", e))?;
+    std::fs::create_dir_all("/var/lib/kanki").map_err(|e| format!("/var/lib/kanki: {}", e))?;
     let envf = crate::tunnel::agent::ENV_FILE;
-    std::fs::write(envf, format!("PANEL_URL={}\nAGENT_ID={}\nAGENT_TOKEN={}\nINSECURE={}\n", panel, id, token, if insecure { "1" } else { "" })).map_err(|e| e.to_string())?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(envf, std::fs::Permissions::from_mode(0o600));
-    }
+    // the agent's token: never readable by anyone else, not even for a moment
+    crate::util::write_private(envf, &format!("PANEL_URL={}\nAGENT_ID={}\nAGENT_TOKEN={}\nINSECURE={}\n", panel, id, token, if insecure { "1" } else { "" }))
+        .map_err(|e| e.to_string())?;
     let unit = format!(
         "[Unit]\nDescription=Kanki (kanki-tunnel)\nAfter=network-online.target wg-quick@wg0.service\n\n[Service]\nExecStart={} tunnel-agent\nRestart=always\nRestartSec=3\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n",
         exe
     );
     std::fs::write("/etc/systemd/system/kanki-tunnel.service", unit).map_err(|e| e.to_string())?;
-    let ok = Command::new("sh").arg("-c").arg("systemctl daemon-reload && systemctl enable -q kanki-tunnel && systemctl restart kanki-tunnel").status().map(|s| s.success()).unwrap_or(false);
-    if ok { Ok(()) } else { Err("systemctl could not start kanki-tunnel".into()) }
+    for args in [&["daemon-reload"][..], &["enable", "-q", "kanki-tunnel"], &["restart", "kanki-tunnel"]] {
+        let (ok, out) = crate::sys::run("systemctl", args, 60);
+        if !ok {
+            return Err(format!("systemctl {} failed: {}", args.join(" "), crate::sys::last_line(&out)));
+        }
+    }
+    Ok(())
 }
 
 pub fn repair_services() -> Value {
@@ -319,7 +362,7 @@ pub fn repair_services() -> Value {
         if sh("systemctl", &["is-enabled", unit]) != "enabled" {
             continue;
         }
-        let ok = Command::new("systemctl").args(["restart", unit]).status().map(|s| s.success()).unwrap_or(false);
+        let ok = crate::sys::logged("repair", "systemctl", &["restart", unit], 90);
         out.push(json!({"key": k, "unit": unit, "restarted": ok, "state": sh("systemctl", &["is-active", unit])}));
     }
     json!({"ok": true, "services": out})
@@ -433,7 +476,7 @@ fn system_info() -> Value {
     let df: Vec<String> = sh("df", &["-B1", "--output=size,used", "/"]).lines().nth(1).unwrap_or("").split_whitespace().map(|s| s.to_string()).collect();
     let (dt, du): (f64, f64) = (df.first().and_then(|x| x.parse().ok()).unwrap_or(0.0), df.get(1).and_then(|x| x.parse().ok()).unwrap_or(0.0));
     let up: f64 = read("/proc/uptime").split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
-    let iface = sh("sh", &["-c", "ip route show default | awk '{print $5; exit}'"]);
+    let iface = default_iface();
     let (mut rx, mut tx) = (0f64, 0f64);
     for l in read("/proc/net/dev").lines() {
         if let Some((name, rest)) = l.split_once(':') {
@@ -471,8 +514,12 @@ async fn service_action(State(app): St, h: HeaderMap, Path((name, action)): Path
     if action != "restart" && ["kanki-panel", "caddy", "kanki-node"].contains(&unit) {
         return err(StatusCode::BAD_REQUEST, "this service can only be restarted");
     }
-    let ok = Command::new("systemctl").args([action.as_str(), unit]).status().map(|s| s.success()).unwrap_or(false);
-    Json(json!({"ok": ok})).into_response()
+    let (ok, out) = crate::sys::run("systemctl", &[action.as_str(), unit], 90);
+    if ok {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        Json(json!({"ok": false, "error": crate::sys::last_line(&out)})).into_response()
+    }
 }
 
 /// systemd (Restart=always) brings the process back
@@ -666,10 +713,12 @@ pub fn journal(units: &[String], n: usize, warnings: bool) -> Vec<Value> {
         args.push("-u".into());
         args.push(u.to_string());
     }
-    let text = match Command::new("journalctl").args(&args).output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-        _ => String::new(),
-    };
+    let argv: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+    let (ok, text) = crate::sys::run("journalctl", &argv, 30);
+    if !ok {
+        eprintln!("logs: journalctl failed: {}", crate::sys::last_line(&text));
+        return vec![json!({ "ts": 0, "p": 3, "u": "kanki", "m": format!("the journal could not be read: {}", crate::sys::last_line(&text)) })];
+    }
     let mut lines: Vec<Value> = Vec::new();
     for l in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
@@ -816,13 +865,16 @@ async fn bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         return err(StatusCode::BAD_REQUEST, &format!("at most {} users at once", BULK_MAX));
     }
     let action = b["action"].as_str().unwrap_or("").to_string();
+    let mut failed: Vec<Value> = vec![];
     for id in &ids {
-        let _ = crate::api::user_action(&app, *id, &action, &b);
+        if let Err(e) = crate::api::user_action(&app, *id, &action, &b) {
+            failed.push(json!({ "id": id, "error": e }));
+        }
     }
     let a = app.clone();
     tokio::spawn(async move { crate::sync::sync_all(&a).await });
     let users: Vec<Value> = ids.iter().filter_map(|i| app.db.user(*i)).map(|u| user_json(&app, &u)).collect();
-    Json(json!({"ok": true, "count": ids.len(), "users": users})).into_response()
+    Json(json!({"ok": failed.is_empty(), "count": ids.len() - failed.len(), "failed": failed, "users": users})).into_response()
 }
 
 // ---------------------------------------------------------------- self-update (GitHub Releases "latest")
@@ -939,18 +991,24 @@ pub fn drop_legacy_openvpn() {
         .unwrap_or_default();
     for u in &units {
         if u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            let _ = Command::new("systemctl").args(["disable", "--now", "-q", &format!("openvpn-server@{}", u)]).status();
+            unit_off(&format!("openvpn-server@{}", u));
         }
     }
     for (p, udp) in &ports {
         let r = crate::fw::rule(*p, *udp);
         if crate::fw::valid_rule(&r) {
-            let _ = Command::new("sh").arg("-c").arg(format!("command -v ufw >/dev/null 2>&1 && ufw --force delete allow {} >/dev/null 2>&1", r)).status();
+            crate::fw::delete_rule(&r);
         }
     }
-    let _ = std::fs::remove_dir_all(dir);
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("OpenVPN: {}: {}", dir, e);
+        }
+    }
     let kept: Vec<&str> = t.lines().filter(|l| !l.trim_start().starts_with("OVPN_")).collect();
-    let _ = std::fs::write(ENVF, kept.join("\n") + "\n");
+    if let Err(e) = crate::util::write_private(ENVF, &(kept.join("\n") + "\n")) {
+        eprintln!("OpenVPN: {}: {}", ENVF, e);
+    }
     eprintln!("OpenVPN of an old Kanki version removed from this server ({} service(s), {} port(s))", units.len(), ports.len());
 }
 

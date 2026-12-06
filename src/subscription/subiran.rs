@@ -1092,7 +1092,7 @@ pub async fn panel_loop(app: Arc<App>) {
         }
         if !panel_cert_ok(&s.domain) {
             let d = s.domain.clone();
-            match tokio::task::spawn_blocking(move || crate::certbot::ensure_webroot(&d)).await {
+            match tokio::task::spawn_blocking(move || crate::certbot::ensure_webroot(&d, SSL_USER)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => eprintln!("subscription relay: {}", e),
                 Err(e) => eprintln!("subscription relay: {}", e),

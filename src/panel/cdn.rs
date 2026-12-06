@@ -19,13 +19,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 type St = State<Arc<App>>;
 
-const CADDYFILE: &str = "/etc/caddy/Caddyfile";
+use crate::caddy::CADDYFILE;
 const BEGIN: &str = "# kanki-cdn begin";
 const END: &str = "# kanki-cdn end";
 /// setting: the CDN domain ("" = none)
@@ -141,46 +140,10 @@ fn pick_port(main: u16) -> Option<u16> {
     CDN_PORTS.iter().copied().find(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_ok())
 }
 
-fn run(cmd: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(cmd).args(args).output() {
-        Ok(o) => (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string()),
-        Err(e) => (false, e.to_string()),
-    }
-}
-
-fn tail(s: &str) -> String {
-    let v: Vec<&str> = s.lines().rev().take(4).collect();
-    v.into_iter().rev().collect::<Vec<_>>().join(" | ")
-}
-
-fn write_and_reload(content: &str) -> Result<(), String> {
-    // 3.68: validated as a file of its own first; the live Caddyfile only ever holds a config Caddy accepts
-    let tmp = format!("{}.kanki-new", CADDYFILE);
-    std::fs::write(&tmp, content).map_err(|e| format!("cannot write {}: {}", tmp, e))?;
-    let (ok, out) = run("caddy", &["validate", "--config", &tmp, "--adapter", "caddyfile"]);
-    if !ok {
-        if let Err(e) = std::fs::remove_file(&tmp) {
-            eprintln!("cdn: {} could not be removed: {}", tmp, e);
-        }
-        return Err(format!("Caddy rejected the new config: {}", tail(&out)));
-    }
-    std::fs::rename(&tmp, CADDYFILE).map_err(|e| format!("cannot write {}: {}", CADDYFILE, e))?;
-    if run("systemctl", &["reload", "caddy"]).0 {
-        return Ok(());
-    }
-    let (ok, out) = run("systemctl", &["restart", "caddy"]);
-    if ok { Ok(()) } else { Err(format!("Caddy did not start: {}", tail(&out))) }
-}
-
-fn restore(old: &str) {
-    let _ = std::fs::write(CADDYFILE, old);
-    let _ = run("systemctl", &["reload", "caddy"]);
-}
-
-fn open_firewall(port: u16) {
-    let _ = Command::new("sh")
-        .args(["-c", &format!("command -v ufw >/dev/null 2>&1 && ufw status | grep -q '^Status: active' && ufw allow {}/tcp >/dev/null 2>&1; true", port)])
-        .status();
+/// The CDN site's port in the firewall (kept as the CDN domain's own; closed again with it unless something else
+/// still needs it). Blocking.
+fn firewall(port: Option<u16>) {
+    crate::fw::sync("cdn", port.map(|p| crate::fw::rule(p, false)).into_iter().collect::<Vec<_>>());
 }
 
 /// Caddy answers the agents' path for this name on this machine (the panel says 405 to a GET there)
@@ -210,10 +173,18 @@ async fn through_cdn(u: &str) -> Option<bool> {
 pub fn ensure_on_start(app: &App) {
     let d = app.db.get(KEY).trim().to_string();
     let Some(up) = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { return };
-    let Ok(old) = std::fs::read_to_string(CADDYFILE) else { return };
     if d.is_empty() || !crate::subdomain::valid_domain(&d) {
         return;
     }
+    // a plain thread at start (not a runtime's): waiting here is fine
+    let _caddy = crate::caddy::lock().blocking_lock();
+    let old = match std::fs::read_to_string(CADDYFILE) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("panel CDN domain {}: {} cannot be read: {}", d, CADDYFILE, e);
+            return;
+        }
+    };
     let Some((main, tls)) = main_site(&old) else { return };
     let saved: u16 = app.db.get(PORT_KEY).parse().unwrap_or(0);
     let port = if CDN_PORTS.contains(&main) { main } else if saved > 0 { saved } else { return };
@@ -221,15 +192,15 @@ pub fn ensure_on_start(app: &App) {
     if new == old {
         return;
     }
-    match write_and_reload(&new) {
+    match crate::caddy::write_and_reload(&new) {
         Ok(()) => {
-            open_firewall(port);
+            firewall(Some(port));
             app.db.set(PORT_KEY, &port.to_string());
             eprintln!("panel CDN domain {}: Caddy site written again", d)
         }
         Err(e) => {
             eprintln!("panel CDN domain {}: {}", d, e);
-            restore(&old);
+            crate::caddy::restore("panel CDN domain", &old);
         }
     }
 }
@@ -247,19 +218,28 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let Some(up) = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
         return err(StatusCode::BAD_REQUEST, "PANEL_PORT is not set: this works only on the main panel server");
     };
+    // one change of the Caddyfile at a time (the subscription domain writes it too)
+    let _caddy = crate::caddy::lock().lock().await;
     let old = match std::fs::read_to_string(CADDYFILE) {
         Ok(s) => s,
         Err(_) => return err(StatusCode::BAD_REQUEST, "Caddy is not installed here (no /etc/caddy/Caddyfile). This needs the standard install of the panel"),
     };
+    let undo = |old: String| async move {
+        if let Err(e) = tokio::task::spawn_blocking(move || crate::caddy::restore("panel CDN domain", &old)).await {
+            eprintln!("panel CDN domain: the old Caddyfile was not put back: {}", e);
+        }
+    };
     if d.is_empty() {
         let new = build(&old, None);
-        let r = tokio::task::spawn_blocking(move || write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
         if let Err(e) = r {
-            let o = old.clone();
-            let _ = tokio::task::spawn_blocking(move || restore(&o)).await;
+            undo(old).await;
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
         app.db.set(KEY, "");
+        if let Err(e) = tokio::task::spawn_blocking(|| firewall(None)).await {
+            eprintln!("panel CDN domain: firewall: {}", e);
+        }
         return Json(json!({ "ok": true, "domain": "", "url": Value::Null })).into_response();
     }
     if !crate::subdomain::valid_domain(&d) {
@@ -276,18 +256,18 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         return err(StatusCode::BAD_REQUEST, "None of the CDN's HTTPS ports (443, 2053, 2083, 2087, 2096, 8443) is free on this server");
     };
     let new = build(&old, Some(&block(&d, port, &tls, &up)));
-    let r = tokio::task::spawn_blocking(move || write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = r {
-        let o = old.clone();
-        let _ = tokio::task::spawn_blocking(move || restore(&o)).await;
+        undo(old).await;
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
     if !answers(&d, port).await {
-        let o = old.clone();
-        let _ = tokio::task::spawn_blocking(move || restore(&o)).await;
+        undo(old).await;
         return err(StatusCode::BAD_GATEWAY, "Caddy did not answer for this domain; nothing was changed");
     }
-    let _ = tokio::task::spawn_blocking(move || open_firewall(port)).await;
+    if let Err(e) = tokio::task::spawn_blocking(move || firewall(Some(port))).await {
+        eprintln!("panel CDN domain: firewall: {}", e);
+    }
     app.db.set(KEY, &d);
     app.db.set(PORT_KEY, &port.to_string());
     let u = url(&app).unwrap_or_default();

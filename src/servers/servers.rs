@@ -224,6 +224,15 @@ fn taken(app: &App, uses: &[Use]) -> HashSet<u16> {
             t.insert(a);
             t.insert(b);
         }
+        // 3.85: the AmneziaWG, Hysteria2 and KANKI-UP listeners of a tunnel (and their forwards)
+        t.extend(tp::tunnel_needs(&tu).into_iter().map(|(_, p, _)| p));
+        if tu.awg.port > 0 {
+            t.insert(tu.awg.port);
+        }
+        if tu.hy2.port > 0 {
+            t.insert(tu.hy2.port);
+        }
+        t.extend(crate::tunnel::engine::parse_ports(&tu.awg.fwd_udp).into_iter().flat_map(|(a, b)| [a, b]));
     }
     for ib in crate::xray::panel::settings(app).inbounds {
         t.insert(ib.port);
@@ -263,15 +272,42 @@ pub fn allocate(app: &App) -> Vec<u16> {
     PROTOS.iter().map(|p| pick(&mut t, p)).collect()
 }
 
-/// The errors in a server's answer to a port change, and whether the whole change was refused
-/// (`{"ok":false,"error":..}`: then no port moved)
-fn port_errors(v: &Value) -> (Vec<String>, bool) {
-    let mut out: Vec<String> = v["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(|s| s.to_string())).collect();
-    let all = v["ok"] == json!(false) || v.get("error").map(|e| !e.is_null()).unwrap_or(false);
-    if all {
-        out.push(v["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("the server refused the change").to_string());
+/// 3.85: whether a server's answer to a port change moved `proto`: its own entry of `status` (`{"ok": true}` or
+/// `{"ok": false, "error": ...}`). An answer without one (refused as a whole, or an agent from before) moved it
+/// only when the whole answer is ok.
+fn port_moved(v: &Value, proto: &str) -> Result<(), String> {
+    let st = &v["status"][proto];
+    if st.is_object() {
+        return if st["ok"].as_bool() == Some(true) { Ok(()) } else { Err(st["error"].as_str().unwrap_or("not changed").to_string()) };
     }
-    (out, all)
+    // an agent from before 3.85: no status; its errors name the protocol first ("hy2: UDP port 1 is already in use")
+    let own = v["errors"].as_array().and_then(|a| a.iter().filter_map(|x| x.as_str()).find(|e| e.split(':').next() == Some(proto)).map(|e| e.to_string()));
+    if let Some(e) = own {
+        return Err(e);
+    }
+    if v["ok"].as_bool() == Some(true) && v["error"].is_null() {
+        return Ok(());
+    }
+    let why = v["error"].as_str().map(|e| e.to_string()).or_else(|| v["errors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")));
+    Err(why.filter(|e| !e.is_empty()).unwrap_or_else(|| "the server refused the change".into()))
+}
+
+/// 3.85: the moves that end the clashes: on one server, the first core keeps a port and every other core of that
+/// server on it moves (`first == u.node` skipped exactly these: the clash is always within one server). `only`:
+/// only that server's cores move. [(node, proto, old, new)]
+fn plan_moves(uses: &[Use], t: &mut HashSet<u16>, only: Option<&str>) -> Vec<(String, &'static str, u16, u16)> {
+    let mut held: HashSet<(String, u16)> = HashSet::new();
+    let mut moves = vec![];
+    for u in uses {
+        if held.insert((u.node.clone(), u.port)) || only.is_some_and(|o| o != u.node) {
+            continue;
+        }
+        let new = pick(t, u.proto);
+        if new > 0 {
+            moves.push((u.node.clone(), u.proto, u.port, new));
+        }
+    }
+    moves
 }
 
 /// A tunnel's port list with the target port `old` sent to `new` (a symmetric "old" or "old:old"
@@ -313,27 +349,31 @@ fn agent_of(app: &App, nid: &str) -> Option<String> {
 
 /// Moves the VPN ports that clash with another server. `only`: move only that node's ports (a server
 /// that just joined); None: every clash, the server that had the port first keeps it.
+/// The tunnels that carry UDP `old` to the server of `agent` follow its move to `new` (an AmneziaWG exit
+/// forwarding the core's port too)
+fn follow_port(app: &App, agent: &str, old: u16, new: u16) {
+    let _edit = tp::tunnels_edit();
+    let mut tl = tp::tunnels(app);
+    let mut any = false;
+    for tu in tl.iter_mut().filter(|tu| tu.exit == agent) {
+        if let Some(u) = remap(&tu.udp, old, new) {
+            tu.udp = u;
+            any = true;
+        }
+        if let Some(u) = remap(&tu.awg.fwd_udp, old, new) {
+            tu.awg.fwd_udp = u;
+            any = true;
+        }
+    }
+    if any {
+        tp::save_tunnels(app, &tl);
+    }
+}
+
 pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
     let uses = all_uses(app);
     let mut t = taken(app, &uses);
-    let mut owner: HashMap<u16, String> = HashMap::new();
-    if let Some(o) = only {
-        // the others keep theirs
-        for u in uses.iter().filter(|u| u.node != o) {
-            owner.entry(u.port).or_insert(u.node.clone());
-        }
-    }
-    let mut moves: Vec<(String, &'static str, u16, u16)> = vec![];
-    for u in &uses {
-        let first = owner.entry(u.port).or_insert(u.node.clone()).clone();
-        if first == u.node || only.map(|o| o != u.node).unwrap_or(false) {
-            continue;
-        }
-        let new = pick(&mut t, u.proto);
-        if new > 0 {
-            moves.push((u.node.clone(), u.proto, u.port, new));
-        }
-    }
+    let moves = plan_moves(&uses, &mut t, only);
     let mut report = vec![];
     let mut by_node: HashMap<String, Vec<(&'static str, u16, u16)>> = HashMap::new();
     for (n, p, o, nw) in &moves {
@@ -345,47 +385,30 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
         for (p, _, nw) in list.iter() {
             body[*p] = json!(nw);
         }
-        let mut errs: Vec<String> = vec![];
-        if body.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
-            let r = if nid == "local" {
+        let answer = if body.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+            if nid == "local" {
                 let b = body.clone();
                 tokio::task::spawn_blocking(move || crate::admin::set_ports(&b)).await.ok()
             } else {
                 crate::sync::remote_post_json(app, &n, "/agent/ports", &body).await
-            };
-            match r {
-                Some(v) => {
-                    let (list, all) = port_errors(&v);
-                    errs.extend(list);
-                    if all {
-                        // the whole change was refused: no port moved
-                        errs.push("the server did not answer with a change (nothing moved)".into());
-                    }
-                }
-                None => errs.push("the server did not answer (update its agent, then try again)".into()),
             }
-        }
+        } else {
+            None
+        };
         let agent = agent_of(app, &nid);
         for (p, old, new) in list {
-            let failed = errs.iter().any(|e| e.starts_with(p) || e.contains("did not answer"));
+            let moved = match &answer {
+                Some(v) => port_moved(v, p),
+                None => Err("the server did not answer (update its agent, then try again)".to_string()),
+            };
+            let failed = moved.is_err();
             if !failed {
                 // the tunnels that carry this port to this server follow it
                 if let Some(a) = &agent {
-                    let _edit = tp::tunnels_edit();
-                    let mut tl = tp::tunnels(app);
-                    let mut any = false;
-                    for tu in tl.iter_mut().filter(|tu| &tu.exit == a) {
-                        if let Some(u) = remap(&tu.udp, old, new) {
-                            tu.udp = u;
-                            any = true;
-                        }
-                    }
-                    if any {
-                        tp::save_tunnels(app, &tl);
-                    }
+                    follow_port(app, a, old, new);
                 }
             }
-            report.push(json!({ "server": n.name, "proto": p, "old": old, "new": new, "ok": !failed, "error": if failed { errs.join("; ") } else { String::new() } }));
+            report.push(json!({ "server": n.name, "proto": p, "old": old, "new": new, "ok": !failed, "error": moved.err().unwrap_or_default() }));
         }
     }
     if !report.is_empty() {
@@ -740,8 +763,12 @@ fn agent_only(s: &TServer) -> bool {
 
 /// { name, loc: iran|abroad, domain?, vpn? } -> a new server and the one command for it
 async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    panel_pin(&app).await;
     let _ = guard!(app, h, "nodes");
+    // 3.85: the answer holds the new server's agent token and join token: a login, not an API token
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    }
+    panel_pin(&app).await;
     let edit = tp::servers_edit();
     let mut list = tp::servers(&app);
     let name = b["name"].as_str().unwrap_or("").trim().chars().take(40).collect::<String>();
@@ -857,6 +884,10 @@ fn node_ports(app: &App, nid: &str) -> Vec<u16> {
 /// The command of a server again (a new join token when the old one ran out)
 async fn command_again(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let _ = guard!(app, h, "nodes");
+    // 3.85: the command carries the server's agent token (its whole identity): a login, not an API token
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    }
     panel_pin(&app).await;
     let edit = tp::servers_edit();
     let mut list = tp::servers(&app);
@@ -1124,6 +1155,23 @@ async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
             return err(StatusCode::CONFLICT, &e);
         }
     }
+    // 3.85: the ports this server's cores have now (a moved one takes its tunnels along) and every other port the
+    // panel knows taken (tunnels, Xray, servers being installed) or that a program holds on the server
+    let uses = all_uses(&app);
+    let old_ports: HashMap<&str, u16> = uses.iter().filter(|u| u.node == nid).map(|u| (u.proto, u.port)).collect();
+    let others: Vec<Use> = uses.into_iter().filter(|u| u.node != nid).collect();
+    let t = taken(&app, &others);
+    for (p, port) in want.iter() {
+        if old_ports.get(p) == Some(port) {
+            continue;
+        }
+        if t.contains(port) || old_ports.values().any(|o| o == port) {
+            return err(StatusCode::CONFLICT, &format!("UDP {} is already used by the panel (a tunnel, Xray, or a well-known port)", port));
+        }
+        if let Some(e) = tp::port_busy(&app, &nid, *port, true, &[]) {
+            return err(StatusCode::CONFLICT, &e);
+        }
+    }
     let mut body = json!({});
     for (p, port) in want.iter() {
         body[*p] = json!(port);
@@ -1136,9 +1184,21 @@ async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
         } else {
             crate::sync::remote_post_json(&app, &n, "/agent/ports", &body).await
         };
-        match r {
-            Some(v) => errors.extend(port_errors(&v).0),
-            None => errors.push("the server did not answer: press Update agent on it, then try again".into()),
+        let agent = agent_of(&app, &nid);
+        for (p, port) in want.iter() {
+            let moved = match &r {
+                Some(v) => port_moved(v, p),
+                None => Err("the server did not answer: press Update agent on it, then try again".into()),
+            };
+            match moved {
+                Err(e) => errors.push(format!("{}: {}", crate::access::core_name(p), e)),
+                // the tunnels that carry the old port to this server follow it
+                Ok(()) => {
+                    if let (Some(a), Some(old)) = (&agent, old_ports.get(p).copied().filter(|o| *o > 0 && o != port)) {
+                        follow_port(&app, a, old, *port);
+                    }
+                }
+            }
         }
     }
     crate::api::spawn_sync(&app);
@@ -1482,13 +1542,47 @@ pub fn purge_server(app: &Arc<App>, id: &str, with_tunnels: bool) -> Result<Stri
 
 // ------------------------------------------------------------------ downloads for a new server
 
-fn dl_ok(app: &App, q: &HashMap<String, String>) -> bool {
-    let t = q.get("t").map(|s| s.as_str()).unwrap_or("");
-    let id = q.get("id").map(|s| s.as_str()).unwrap_or("");
-    if t.len() < 20 {
+/// failed download attempts per address: (count, start of the window)
+fn dl_fails() -> &'static std::sync::Mutex<HashMap<String, (u32, i64)>> {
+    static F: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (u32, i64)>>> = std::sync::OnceLock::new();
+    F.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// wrong tokens one address may send in `DL_WINDOW` seconds before it is refused for the rest of it
+const DL_MAX_FAILS: u32 = 10;
+const DL_WINDOW: i64 = 600;
+
+/// 3.85: who may download the panel's program for a new server. The token comes in headers (`X-Kanki-Token`,
+/// `X-Kanki-Id`), never in the URL (URLs are logged by every proxy on the way): a join token of a server being
+/// installed, the panel's join token, or an agent token of a server that never signed its downloads (one that
+/// did signs them from then on: its plain token opens nothing). Wrong tokens are counted per address.
+#[allow(clippy::result_large_err)] // the error is the ready axum answer
+fn dl_ok(app: &App, h: &HeaderMap) -> Result<(), Response> {
+    let ip = crate::util::client_ip(h);
+    let t = now();
+    {
+        let mut f = dl_fails().lock().unwrap_or_else(|e| e.into_inner());
+        f.retain(|_, (_, at)| t - *at < DL_WINDOW);
+        if f.get(&ip).is_some_and(|(n, _)| *n >= DL_MAX_FAILS) {
+            return Err((StatusCode::TOO_MANY_REQUESTS, "too many wrong tokens: try again later").into_response());
+        }
+    }
+    let hv = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+    let (id, token) = (hv("x-kanki-id"), hv("x-kanki-token"));
+    if dl_token_ok(app, &id, &token) {
+        return Ok(());
+    }
+    let mut f = dl_fails().lock().unwrap_or_else(|e| e.into_inner());
+    let e = f.entry(ip).or_insert((0, t));
+    e.0 += 1;
+    Err((StatusCode::FORBIDDEN, "not allowed").into_response())
+}
+
+fn dl_token_ok(app: &App, id: &str, t: &str) -> bool {
+    if t.len() < 20 || t.len() > 200 {
         return false;
     }
-    if !id.is_empty() && tp::agent_token_ok(app, id, t) {
+    if !id.is_empty() && tp::servers(app).into_iter().any(|s| s.id == id && !s.signed_dl && crate::util::ct_eq(t, &s.token)) {
         return true;
     }
     if join_server(app, t).is_some() {
@@ -1505,9 +1599,9 @@ async fn dl_script() -> Response {
 
 /// The panel's own program for a server being installed (GitHub may be filtered there).
 /// ?id=&t=&arch= (the agent token, or a join token)
-async fn dl_bin(State(app): St, Query(q): Query<HashMap<String, String>>) -> Response {
-    if !dl_ok(&app, &q) {
-        return (StatusCode::FORBIDDEN, "not allowed").into_response();
+async fn dl_bin(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if let Err(r) = dl_ok(&app, &h) {
+        return r;
     }
     // 3.68: only the two CPU names the installer sends (and only this server's own)
     let arch = q.get("arch").map(|a| a.as_str()).unwrap_or("");
@@ -1560,9 +1654,9 @@ fn own_sum() -> Option<String> {
     Some(sum)
 }
 
-async fn dl_sum(State(app): St, Query(q): Query<HashMap<String, String>>) -> Response {
-    if !dl_ok(&app, &q) {
-        return (StatusCode::FORBIDDEN, "not allowed").into_response();
+async fn dl_sum(State(app): St, h: HeaderMap) -> Response {
+    if let Err(r) = dl_ok(&app, &h) {
+        return r;
     }
     match tokio::task::spawn_blocking(own_sum).await.ok().flatten() {
         Some(s) => format!("{}  kanki-panel\n", s).into_response(),
@@ -1571,9 +1665,9 @@ async fn dl_sum(State(app): St, Query(q): Query<HashMap<String, String>>) -> Res
 }
 
 /// 3.69: the release signature of the program this panel runs (the installer keeps it for the agents)
-async fn dl_sig(State(app): St, Query(q): Query<HashMap<String, String>>) -> Response {
-    if !dl_ok(&app, &q) {
-        return (StatusCode::FORBIDDEN, "not allowed").into_response();
+async fn dl_sig(State(app): St, h: HeaderMap) -> Response {
+    if let Err(r) = dl_ok(&app, &h) {
+        return r;
     }
     match crate::release::own_signature() {
         Some(s) => ([(header::CONTENT_TYPE, "text/plain")], s).into_response(),
@@ -1723,13 +1817,113 @@ mod tests {
     }
 
     #[test]
+    fn the_program_is_given_only_for_a_token_in_the_headers() {
+        let app = crate::test_app();
+        let tok = "agent-token-0123456789abcdef";
+        let srv = |signed_dl: bool| tp::TServer { id: "s1".into(), token: tok.into(), signed_dl, ..Default::default() };
+        tp::save_servers(&app, &[srv(false)]);
+        // each case from an address of its own (the failure limit is per address)
+        let hdr = |ip: &str, id: &str, t: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", ip.parse().unwrap());
+            if !id.is_empty() {
+                h.insert("x-kanki-id", id.parse().unwrap());
+            }
+            if !t.is_empty() {
+                h.insert("x-kanki-token", t.parse().unwrap());
+            }
+            h
+        };
+        let code = |r: Result<(), Response>| r.err().map(|r| r.status().as_u16()).unwrap_or(200);
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.1", "s1", tok))), 200);
+        // the token of another server, a wrong one, none, one too short to be a token
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.2", "s2", tok))), 403);
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.2", "s1", "agent-token-0123456789abcdeX"))), 403);
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.2", "", ""))), 403);
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.2", "s1", "short"))), 403);
+        // an agent that signs its downloads: its bare token opens nothing any more
+        tp::save_servers(&app, &[srv(true)]);
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.3", "s1", tok))), 403);
+        // a join token of the panel, while it is valid
+        app.db.set("join_token", "join-token-0123456789abcdef");
+        app.db.set("join_expires", &(now() + 600).to_string());
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.4", "", "join-token-0123456789abcdef"))), 200);
+        app.db.set("join_expires", &(now() - 1).to_string());
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.4", "", "join-token-0123456789abcdef"))), 403);
+        // guessing: refused after DL_MAX_FAILS wrong tokens, the right one too, other addresses not
+        for i in 0..DL_MAX_FAILS {
+            assert_eq!(code(dl_ok(&app, &hdr("198.51.100.5", "s1", &format!("wrong-token-0123456789-{:04}", i)))), 403);
+        }
+        tp::save_servers(&app, &[srv(false)]);
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.5", "s1", tok))), 429);
+        assert_eq!(code(dl_ok(&app, &hdr("198.51.100.6", "s1", tok))), 200);
+    }
+
+    #[test]
+    fn tokens_of_a_server_are_shown_only_to_a_login() {
+        let app = crate::test_app();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // an API token with every scope is still no login
+        app.db
+            .exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES('t',?1,'kk',?2,?3,?4)", &[&crate::util::sha256_hex("kk_api_token"), &"admin", &now(), &(now() + 600)])
+            .unwrap();
+        let with = |t: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("authorization", format!("Bearer {}", t).parse().unwrap());
+            h
+        };
+        tp::save_servers(&app, &[tp::TServer { id: "s1".into(), token: "agent-token-0123456789abcdef".into(), ..Default::default() }]);
+        for h in [HeaderMap::new(), with("kk_api_token"), with("not-a-token")] {
+            let r = rt.block_on(add(State(app.clone()), h.clone(), Json(json!({ "name": "x", "address": "1.2.3.4" }))));
+            assert!(matches!(r.status().as_u16(), 401 | 403), "add: {}", r.status());
+            let r = rt.block_on(command_again(State(app.clone()), h, Path("s1".to_string())));
+            assert!(matches!(r.status().as_u16(), 401 | 403), "command again: {}", r.status());
+        }
+        // nothing was added or changed
+        assert_eq!(tp::servers(&app).len(), 1);
+        assert_eq!(tp::servers(&app)[0].token, "agent-token-0123456789abcdef");
+    }
+
+    #[test]
     fn a_refused_port_change_is_a_failure() {
-        assert_eq!(port_errors(&json!({"ok": true})), (vec![], false));
-        assert_eq!(port_errors(&json!({"ok": true, "errors": ["hy2: busy"]})), (vec!["hy2: busy".to_string()], false));
-        let (e, all) = port_errors(&json!({"ok": false, "error": "ports must all be different"}));
-        assert!(all && e == vec!["ports must all be different".to_string()]);
-        assert!(port_errors(&json!({"error": "x"})).1);
-        assert!(port_errors(&json!({"ok": false})).1);
+        // the answer per protocol (3.85)
+        let v = json!({"ok": true, "status": {"wg": {"ok": true}, "hy2": {"ok": false, "error": "UDP port 8444 is already in use"}}});
+        assert_eq!(port_moved(&v, "wg"), Ok(()));
+        assert_eq!(port_moved(&v, "hy2"), Err("UDP port 8444 is already in use".to_string()));
+        // an older agent: its error list names the protocol, so only that one failed
+        let old = json!({"ok": true, "errors": ["hy2: busy"]});
+        assert_eq!(port_moved(&old, "wg"), Ok(()));
+        assert_eq!(port_moved(&old, "hy2"), Err("hy2: busy".to_string()));
+        // a refusal of the whole change, or no answer worth the name: nothing moved
+        assert_eq!(port_moved(&json!({"ok": false, "error": "ports must all be different"}), "awg"), Err("ports must all be different".to_string()));
+        assert!(port_moved(&json!({"error": "x"}), "wg").is_err());
+        assert!(port_moved(&json!({"ok": false}), "wg").is_err());
+        assert!(port_moved(&json!("garbage"), "wg").is_err());
+    }
+
+    #[test]
+    fn a_clash_on_one_server_is_ended_and_other_servers_are_left() {
+        let u = |n: &str, p: &'static str, port: u16| Use { node: n.into(), proto: p, port };
+        // the second core of "a" on 51820 moves (it was skipped: `first == u.node`); "b" on the same number stays
+        let uses = vec![u("a", "wg", 51820), u("a", "awg", 51820), u("b", "wg", 51820)];
+        let mut t: HashSet<u16> = [51820].into_iter().collect();
+        let m = plan_moves(&uses, &mut t, None);
+        assert_eq!(m.len(), 1, "{:?}", m);
+        assert_eq!((m[0].0.as_str(), m[0].1, m[0].2), ("a", "awg", 51820));
+        assert!(m[0].3 != 51820 && m[0].3 > 0 && t.contains(&m[0].3));
+        // three cores on one port: two move, each to its own port
+        let uses = vec![u("a", "wg", 1), u("a", "awg", 1), u("a", "hy2", 1)];
+        let mut t: HashSet<u16> = [1].into_iter().collect();
+        let m = plan_moves(&uses, &mut t, None);
+        assert_eq!(m.len(), 2);
+        assert_ne!(m[0].3, m[1].3);
+        // only one server asked: the clash on another is left for it
+        let uses = vec![u("a", "wg", 1), u("a", "awg", 1), u("b", "wg", 2), u("b", "hy2", 2)];
+        let m = plan_moves(&uses, &mut HashSet::new(), Some("b"));
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].0, "b");
+        // no clash: nothing moves
+        assert!(plan_moves(&[u("a", "wg", 1), u("a", "awg", 2)], &mut HashSet::new(), None).is_empty());
     }
 
     #[test]

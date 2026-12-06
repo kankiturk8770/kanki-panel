@@ -19,14 +19,129 @@ const DEPLOY_HOOK: &str = "/etc/letsencrypt/renewal-hooks/deploy/kanki-restart.s
 /// renew when fewer days are left (certbot itself renews at 30)
 const RENEW_DAYS: u64 = 25;
 
-fn sh(cmd: &str) -> (bool, String) {
-    match std::process::Command::new("sh").arg("-c").arg(cmd).stdin(std::process::Stdio::null()).output() {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stdout).to_string();
-            t.push_str(&String::from_utf8_lossy(&o.stderr));
-            (o.status.success(), t.trim().to_string())
+/// how long one certbot run may take
+const CERTBOT_SECS: u64 = 240;
+/// how long a run waits for another one (the panel and the agent share the server) before it gives up
+const LOCK_SECS: u64 = 300;
+/// in a domain's `.units`: the certificate was taken through the Iran relay (webroot), renewed the same way
+const WEBROOT_MARK: &str = "webroot";
+
+/// One certificate job at a time on this server: a mutex for the threads of this process and an flock on the state
+/// directory for the other Kanki process (the panel and the agent both run certbot, both edit `.units`)
+struct CertLock {
+    _inner: std::sync::MutexGuard<'static, ()>,
+    file: std::fs::File,
+}
+
+fn cert_lock() -> Result<CertLock, String> {
+    use std::os::unix::io::AsRawFd;
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let inner = L.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(STATE_DIR).map_err(|e| format!("SSL: {}: {}", STATE_DIR, e))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(format!("{}/.lock", STATE_DIR))
+        .map_err(|e| format!("SSL: the lock of {}: {}", STATE_DIR, e))?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(LOCK_SECS);
+    loop {
+        // SAFETY: the descriptor belongs to `file`, which outlives this call
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(CertLock { _inner: inner, file });
         }
-        Err(e) => (false, e.to_string()),
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(format!("SSL: the lock of {}: {}", STATE_DIR, e));
+        }
+        if std::time::Instant::now() >= end {
+            return Err(format!("SSL: another certificate job here did not end within {} s", LOCK_SECS));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+impl Drop for CertLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: `file` is still open here
+        if unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) } != 0 {
+            eprintln!("certbot: the lock could not be released: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
+/// certbot is there, or is installed now (apt, without questions)
+fn certbot_installed() -> bool {
+    if crate::sys::have("certbot") {
+        return true;
+    }
+    eprintln!("certbot: installing ...");
+    let env = [("DEBIAN_FRONTEND", "noninteractive")];
+    let install = || crate::sys::run_env("apt-get", &["install", "-y", "-qq", "certbot"], &env, 240);
+    if !install().0 {
+        let (ok, out) = crate::sys::run_env("apt-get", &["update", "-qq"], &env, 240);
+        if !ok {
+            eprintln!("certbot: apt-get update failed: {}", crate::sys::last_line(&out));
+        }
+        let (ok, out) = install();
+        if !ok {
+            eprintln!("certbot: apt-get install certbot failed: {}", crate::sys::last_line(&out));
+        }
+    }
+    crate::sys::have("certbot")
+}
+
+/// `certbot certonly <how> -d domain ...` (no shell; `how` are whole arguments)
+fn certbot_certonly(domain: &str, how: &[String]) -> (bool, String) {
+    let mut args: Vec<&str> = vec!["certonly"];
+    args.extend(how.iter().map(|s| s.as_str()));
+    args.extend([
+        "-d",
+        domain,
+        "--cert-name",
+        domain,
+        "--keep-until-expiring",
+        "--non-interactive",
+        "--agree-tos",
+        "--register-unsafely-without-email",
+        "--key-type",
+        "ecdsa",
+    ]);
+    crate::sys::run("certbot", &args, CERTBOT_SECS)
+}
+
+/// The failures in a row of `domain` and the wait they ask for: Err(why) while still waiting
+fn backoff(fail_file: &str) -> Result<(), String> {
+    let Ok(t) = std::fs::read_to_string(fail_file) else { return Ok(()) };
+    let n: u32 = t.lines().next().and_then(|l| l.trim().parse().ok()).unwrap_or(1);
+    let wait = (600u64 << (n.saturating_sub(1)).min(8)).min(86400);
+    let age = std::fs::metadata(fail_file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|e| e.as_secs()).unwrap_or(u64::MAX);
+    if age < wait {
+        return Err(t.lines().skip(1).collect::<Vec<_>>().join(" "));
+    }
+    Ok(())
+}
+
+/// One more failure of `domain`, with why
+fn note_fail(fail_file: &str, why: &str) {
+    let n: u32 = std::fs::read_to_string(fail_file).ok().and_then(|t| t.lines().next().and_then(|l| l.trim().parse().ok())).unwrap_or(0) + 1;
+    if let Err(e) = std::fs::write(fail_file, format!("{}\n{}", n, why)) {
+        eprintln!("certbot: {}: {}", fail_file, e);
+    }
+}
+
+/// The certificate is there and good: the failures are forgotten and it is marked as Kanki's own
+fn note_ok(domain: &str, fail_file: &str) {
+    crate::sys::remove(Path::new(fail_file));
+    if let Err(e) = std::fs::write(ours_file(domain), "1") {
+        eprintln!("certbot: {}: {}", ours_file(domain), e);
+    }
+}
+
+fn write_units(domain: &str, u: &[String]) {
+    if let Err(e) = std::fs::write(units_file(domain), u.join("\n") + "\n") {
+        eprintln!("certbot: {}: {}", units_file(domain), e);
     }
 }
 
@@ -58,7 +173,8 @@ pub fn challenge(path: &str) -> Option<String> {
 
 /// a name that is safe inside the hook commands
 fn safe(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"@._-:".contains(&c))
+    // never read as an option ("--x.service") by systemctl or docker
+    !s.is_empty() && !s.starts_with('-') && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"@._-:".contains(&c))
 }
 
 /// Who listens on TCP port 80 now.
@@ -137,6 +253,10 @@ fn port80() -> Port80 {
             p.containers.push(id.chars().take(12).collect());
         } else if unit == "docker.service" || unit == "containerd.service" {
             // docker-proxy of a published port: that container is stopped below, not Docker
+        } else if unit == "kanki-xray.service" {
+            // 3.85: an Xray inbound on port 80 is a service like any other: set aside for those seconds and started
+            // again (it was refused as "Kanki itself", so no certificate could ever be taken there)
+            p.units.push(unit);
         } else if unit.starts_with("kanki") {
             // another Kanki service (a tunnel carrying port 80): never stopped for the certificate,
             // like judge() says; it counts as Kanki itself
@@ -149,9 +269,13 @@ fn port80() -> Port80 {
         }
     }
     // containers publishing port 80 (also without docker-proxy, when Docker forwards the port itself)
-    if sh("command -v docker").0 {
-        let (_, ids) = sh("docker ps --filter publish=80 --format '{{.ID}}' 2>/dev/null");
-        p.containers.extend(ids.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+    if crate::sys::have("docker") {
+        let (ok, ids) = crate::sys::run("docker", &["ps", "--filter", "publish=80", "--format", "{{.ID}}"], 20);
+        if ok {
+            p.containers.extend(ids.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+        } else {
+            eprintln!("certbot: docker ps failed: {}", crate::sys::last_line(&ids));
+        }
     }
     p.containers.retain(|c| safe(c));
     for v in [&mut p.units, &mut p.containers, &mut p.other] {
@@ -167,24 +291,31 @@ fn has_v6(domain: &str) -> bool {
     (domain, 80).to_socket_addrs().map(|a| a.into_iter().any(|x| x.is_ipv6())).unwrap_or(false)
 }
 
-/// the certbot options for port 80 and the commands that give it back afterwards
-fn port80_plan(p: &Port80, v6: bool) -> (String, Vec<String>) {
+/// A program and its arguments
+type Argv = Vec<String>;
+
+/// certbot's options for port 80, and the commands (argument lists, run without a shell) that give port 80 back
+/// afterwards
+fn port80_plan(p: &Port80, v6: bool) -> (Vec<String>, Vec<Argv>) {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
     if p.kdns && p.units.is_empty() && p.containers.is_empty() && !v6 {
         // Kanki DNS holds port 80 and answers Let's Encrypt from the webroot: nothing stops
-        return (format!(" --webroot -w {}", WEBROOT), vec![]);
+        return (s(&["--webroot", "-w", WEBROOT]), vec![]);
     }
-    let mut stop: Vec<String> = p.units.iter().map(|u| format!("systemctl stop {} || true", u)).collect();
-    let mut start: Vec<String> = p.units.iter().map(|u| format!("systemctl start {} || true", u)).collect();
+    let mut units: Vec<&str> = p.units.iter().map(|u| u.as_str()).filter(|u| safe(u)).collect();
     if p.kdns {
-        stop.push("systemctl stop kanki-dns.service || true".into());
-        start.push("systemctl start kanki-dns.service || true".into());
+        units.push("kanki-dns.service");
     }
-    stop.extend(p.containers.iter().map(|c| format!("docker stop {} || true", c)));
-    start.extend(p.containers.iter().map(|c| format!("docker start {} || true", c)));
-    let mut how = " --standalone".to_string();
-    if !stop.is_empty() {
-        // kept by certbot for its own renewals too
-        how.push_str(&format!(" --pre-hook \"{}\" --post-hook \"{}\"", stop.join("; "), start.join("; ")));
+    let containers: Vec<&str> = p.containers.iter().map(|c| c.as_str()).filter(|c| safe(c)).collect();
+    let mut start: Vec<Argv> = units.iter().map(|u| s(&["systemctl", "start", u])).collect();
+    start.extend(containers.iter().map(|c| s(&["docker", "start", c])));
+    let mut how = s(&["--standalone"]);
+    if !start.is_empty() {
+        // certbot keeps these for its own renewals and runs them through its own shell: only names `safe` lets
+        // through (letters, digits, @ . _ - :, never a leading "-") are in them
+        let stop: Vec<String> = units.iter().map(|u| format!("systemctl stop {} || true", u)).chain(containers.iter().map(|c| format!("docker stop {} || true", c))).collect();
+        let back: Vec<String> = units.iter().map(|u| format!("systemctl start {} || true", u)).chain(containers.iter().map(|c| format!("docker start {} || true", c))).collect();
+        how.extend(["--pre-hook".to_string(), stop.join("; "), "--post-hook".to_string(), back.join("; ")]);
     }
     (how, start)
 }
@@ -204,17 +335,24 @@ fn write_deploy_hook() {
         STATE_DIR
     );
     if std::fs::read_to_string(DEPLOY_HOOK).map(|t| t != script).unwrap_or(true) {
-        let _ = std::fs::create_dir_all(Path::new(DEPLOY_HOOK).parent().unwrap());
-        if std::fs::write(DEPLOY_HOOK, &script).is_ok() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(DEPLOY_HOOK, std::fs::Permissions::from_mode(0o755));
+        use std::os::unix::fs::PermissionsExt;
+        let res = (|| {
+            if let Some(dir) = Path::new(DEPLOY_HOOK).parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(DEPLOY_HOOK, &script)?;
+            std::fs::set_permissions(DEPLOY_HOOK, std::fs::Permissions::from_mode(0o755))
+        })();
+        if let Err(e) = res {
+            eprintln!("certbot: {}: {}", DEPLOY_HOOK, e);
         }
     }
 }
 
 /// is the certificate of `domain` close to its end?
 fn expiring(domain: &str) -> bool {
-    let (_, out) = sh(&format!("openssl x509 -checkend {} -noout -in {} 2>&1", RENEW_DAYS * 86400, files(domain).0));
+    let secs = (RENEW_DAYS * 86400).to_string();
+    let (_, out) = crate::sys::run("openssl", &["x509", "-checkend", &secs, "-noout", "-in", &files(domain).0], 20);
     out.contains("will expire") && !out.contains("not expire")
 }
 
@@ -230,7 +368,7 @@ pub fn not_after(domain: &str) -> Option<i64> {
     if !valid_domain(domain) || !have(domain) {
         return None;
     }
-    parse_end(&sh(&format!("openssl x509 -enddate -noout -in {} 2>&1", files(domain).0)).1)
+    parse_end(&crate::sys::run("openssl", &["x509", "-enddate", "-noout", "-in", &files(domain).0], 20).1)
 }
 
 /// The reason of the last failed certbot run for `domain` (empty when the last one worked)
@@ -245,7 +383,7 @@ pub fn last_error(domain: &str) -> String {
 /// waits after a failure still apply). Blocking.
 pub fn renew_if_due(domain: &str) {
     if valid_domain(domain) && have(domain) && expiring(domain) {
-        if let Err(e) = obtain(domain) {
+        if let Err(e) = renew(domain) {
             eprintln!("certbot: renewing {}: {}", domain, e);
         }
     }
@@ -269,7 +407,7 @@ pub fn ensure(domain: &str, restart: &[&str]) -> Result<(), String> {
     if !valid_domain(domain) {
         return Err(format!("SSL: {} is not a domain", domain));
     }
-    let _ = std::fs::create_dir_all(STATE_DIR);
+    let lock = cert_lock()?;
     // remember every service that uses the certificate (a domain may serve DNS and Xray together)
     let mut u = units(domain);
     let n = u.len();
@@ -279,60 +417,60 @@ pub fn ensure(domain: &str, restart: &[&str]) -> Result<(), String> {
         }
     }
     if u.len() != n || !Path::new(&units_file(domain)).exists() {
-        let _ = std::fs::write(units_file(domain), u.join("\n") + "\n");
+        write_units(domain, &u);
     }
-    if have(domain) {
+    // 3.85: a certificate at its end is not "there" (an expired one was served until certbot's own timer ran)
+    if have(domain) && !expiring(domain) {
         return Ok(());
     }
-    obtain(domain)
+    obtain(domain, &lock)
 }
 
 /// 3.72: a certificate on THIS server for a domain that points to ANOTHER server (the Iran subscription relay, which
 /// passes TLS through untouched and forwards only `/.well-known/acme-challenge/` from its port 80 to here). Let's
 /// Encrypt is answered from `WEBROOT` (the panel serves it, `subiran::router`); nothing on this server's port 80 is
 /// touched. Blocking; the same back-off after a failure as `ensure`.
-pub fn ensure_webroot(domain: &str) -> Result<(), String> {
+pub fn ensure_webroot(domain: &str, user: &str) -> Result<(), String> {
     if !valid_domain(domain) {
         return Err(format!("SSL: {} is not a domain", domain));
     }
-    let _ = std::fs::create_dir_all(STATE_DIR);
+    let _lock = cert_lock()?;
+    // 3.85: marked as taken through the relay (renewed the same way, `renew_due`) and with who uses it (`forget`
+    // deletes it when that user goes); without them it was never renewed by Kanki and never deleted
+    let mut u = units(domain);
+    let n = u.len();
+    for s in [WEBROOT_MARK, user] {
+        if safe(s) && !u.iter().any(|x| x == s) {
+            u.push(s.to_string());
+        }
+    }
+    if u.len() != n {
+        write_units(domain, &u);
+    }
+    webroot_locked(domain)
+}
+
+/// `ensure_webroot` with the lock held
+fn webroot_locked(domain: &str) -> Result<(), String> {
     if have(domain) && !expiring(domain) {
         return Ok(());
     }
     let fail_file = format!("{}/{}.fail", STATE_DIR, domain);
-    if let Ok(t) = std::fs::read_to_string(&fail_file) {
-        let n: u32 = t.lines().next().and_then(|l| l.trim().parse().ok()).unwrap_or(1);
-        let wait = (600u64 << (n.saturating_sub(1)).min(8)).min(86400);
-        let age = std::fs::metadata(&fail_file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|e| e.as_secs()).unwrap_or(u64::MAX);
-        if age < wait {
-            return Err(t.lines().skip(1).collect::<Vec<_>>().join(" "));
-        }
-    }
+    backoff(&fail_file)?;
     let fail = |why: String| {
-        let n: u32 = std::fs::read_to_string(&fail_file).ok().and_then(|t| t.lines().next().and_then(|l| l.trim().parse().ok())).unwrap_or(0) + 1;
-        if let Err(e) = std::fs::write(&fail_file, format!("{}\n{}", n, why)) {
-            eprintln!("certbot: {}: {}", fail_file, e);
-        }
+        note_fail(&fail_file, &why);
         Err(why)
     };
-    if !sh("command -v certbot").0 {
-        let _ = sh("export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq certbot >/dev/null 2>&1 || (apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq certbot >/dev/null 2>&1)");
-        if !sh("command -v certbot").0 {
-            return fail("SSL: certbot could not be installed (apt install certbot)".into());
-        }
+    if !certbot_installed() {
+        return fail("SSL: certbot could not be installed (apt install certbot)".into());
     }
     write_deploy_hook();
     if let Err(e) = std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT)) {
         return fail(format!("SSL: {}: {}", WEBROOT, e));
     }
-    let lock = if sh("command -v flock").0 { format!("flock -w 300 {}/.lock ", STATE_DIR) } else { String::new() };
-    let (ok, out) = sh(&format!(
-        "{}timeout 240 certbot certonly --webroot -w {} -d {} --cert-name {} --keep-until-expiring --non-interactive --agree-tos --register-unsafely-without-email --key-type ecdsa 2>&1",
-        lock, WEBROOT, domain, domain
-    ));
+    let (ok, out) = certbot_certonly(domain, &["--webroot".to_string(), "-w".to_string(), WEBROOT.to_string()]);
     if ok && have(domain) && !expiring(domain) {
-        let _ = std::fs::remove_file(&fail_file);
-        let _ = std::fs::write(ours_file(domain), "1");
+        note_ok(domain, &fail_file);
         eprintln!("certbot: {} done (webroot, through the relay)", domain);
         return Ok(());
     }
@@ -340,33 +478,20 @@ pub fn ensure_webroot(domain: &str) -> Result<(), String> {
     fail(format!("SSL for {} on the panel (through the Iran server's port 80) failed: {}", domain, why))
 }
 
-/// Run certbot for `domain` (a new certificate, or a renewal when it is due). Blocking.
-fn obtain(domain: &str) -> Result<(), String> {
+/// Run certbot for `domain` (a new certificate, or a renewal when it is due), with the certificate lock held.
+/// Blocking.
+fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
     let fail_file = format!("{}/{}.fail", STATE_DIR, domain);
     // after a failure: 10 minutes, then 20, 40 … up to a day
-    if let Ok(t) = std::fs::read_to_string(&fail_file) {
-        let n: u32 = t.lines().next().and_then(|l| l.trim().parse().ok()).unwrap_or(1);
-        let wait = (600u64 << (n.saturating_sub(1)).min(8)).min(86400);
-        let age = std::fs::metadata(&fail_file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|e| e.as_secs()).unwrap_or(u64::MAX);
-        if age < wait {
-            return Err(t.lines().skip(1).collect::<Vec<_>>().join(" "));
-        }
-    }
+    backoff(&fail_file)?;
     let fail = |why: String| {
-        let n: u32 = std::fs::read_to_string(&fail_file).ok().and_then(|t| t.lines().next().and_then(|l| l.trim().parse().ok())).unwrap_or(0) + 1;
-        let _ = std::fs::write(&fail_file, format!("{}\n{}", n, why));
+        note_fail(&fail_file, &why);
         Err(why)
     };
-    if !sh("command -v certbot").0 {
-        eprintln!("certbot: installing ...");
-        let _ = sh("export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq certbot >/dev/null 2>&1 || (apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq certbot >/dev/null 2>&1)");
-        if !sh("command -v certbot").0 {
-            return fail("SSL: certbot could not be installed (apt install certbot)".into());
-        }
+    if !certbot_installed() {
+        return fail("SSL: certbot could not be installed (apt install certbot)".into());
     }
     write_deploy_hook();
-    // Let's Encrypt checks the domain on port 80 (closed again when no certificate is kept here)
-    crate::fw::sync("acme", vec!["80/tcp".to_string()]);
     let p = port80();
     if p.me {
         return fail(format!(
@@ -381,43 +506,46 @@ fn obtain(domain: &str) -> Result<(), String> {
             p.other.join(", ")
         ));
     }
+    // Let's Encrypt checks the domain on port 80 (closed again when no certificate is kept here). 3.85: only once it
+    // is known that port 80 can be used for it
+    crate::fw::sync("acme", vec!["80/tcp".to_string()]);
     let (mut how, give_back) = port80_plan(&p, has_v6(domain));
-    // nothing on port 80: Kanki answers Let's Encrypt itself from the webroot (no second program has to
-    // bind the port, and a bind error names the real reason)
-    let mut _responder = None;
-    if give_back.is_empty() && !how.contains("--webroot") {
+    let webroot = how.first().map(|a| a == "--webroot").unwrap_or(false);
+    // nothing on port 80: Kanki answers Let's Encrypt itself from the webroot (no second program has to bind the
+    // port); when it cannot bind it, certbot --standalone binds it itself and its error names the real reason
+    let mut responder = None;
+    if give_back.is_empty() && !webroot {
         match Responder::start() {
             Ok(r) => {
-                _responder = Some(r);
-                how = format!(" --webroot -w {}", WEBROOT);
+                responder = Some(r);
+                how = vec!["--webroot".to_string(), "-w".to_string(), WEBROOT.to_string()];
             }
-            Err(e) => eprintln!("certbot: {}; certbot binds port 80 itself", e),
+            Err(e) => eprintln!("certbot: {}; certbot --standalone binds port 80 itself", e),
         }
     }
-    if how.contains("--webroot") {
-        let _ = std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT));
+    if how.first().map(|a| a == "--webroot").unwrap_or(false) {
+        if let Err(e) = std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT)) {
+            return fail(format!("SSL: {}: {}", WEBROOT, e));
+        }
     } else if !give_back.is_empty() {
         let names: Vec<String> = p.units.iter().chain(p.containers.iter()).cloned().chain(p.kdns.then(|| "kanki-dns".to_string())).collect();
         eprintln!("certbot: port 80 is used by {}: set aside for certbot and given back right after", names.join(", "));
     }
     eprintln!("certbot: certificate for {} ...", domain);
-    // one certbot at a time (the panel and the agent may run on the same server)
-    let lock = if sh("command -v flock").0 { format!("flock -w 300 {}/.lock ", STATE_DIR) } else { String::new() };
-    let (ok, out) = sh(&format!(
-        "{}timeout 240 certbot certonly{} -d {} --cert-name {} --keep-until-expiring --non-interactive --agree-tos --register-unsafely-without-email --key-type ecdsa 2>&1",
-        lock, how, domain, domain
-    ));
+    let (ok, out) = certbot_certonly(domain, &how);
     // certbot's post-hook does not run when it hangs and is killed: give port 80 back in any case
-    if !give_back.is_empty() {
-        let _ = sh(&give_back.join("; "));
+    for argv in &give_back {
+        if let Some((prog, args)) = argv.split_first() {
+            let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+            crate::sys::logged("certbot: port 80 back", prog, &args, 90);
+        }
     }
-    drop(_responder);
+    drop(responder);
     if ok && have(domain) && !expiring(domain) {
-        let _ = std::fs::remove_file(&fail_file);
-        let _ = std::fs::write(ours_file(domain), "1");
+        note_ok(domain, &fail_file);
         // the services that use it (a name without ".service" marks a user inside the agent itself)
-        for u in units(domain).into_iter().filter(|u| u.ends_with(".service")) {
-            let _ = sh(&format!("systemctl restart {} 2>&1", u));
+        for u in units(domain).into_iter().filter(|u| u.ends_with(".service") && safe(u)) {
+            crate::sys::logged("certbot", "systemctl", &["restart", &u], 90);
         }
         eprintln!("certbot: {} done", domain);
         return Ok(());
@@ -466,31 +594,88 @@ struct Responder {
     th: Option<std::thread::JoinHandle<()>>,
 }
 
+/// the requests the responder answers at once
+const RESPONDER_MAX: usize = 64;
+/// the whole time one request may take, however slowly it trickles in
+const RESPONDER_SECS: u64 = 5;
+
+static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One request being answered: counted while it lives, also when the answer panics
+struct Busy;
+
+impl Busy {
+    fn take() -> Option<Busy> {
+        use std::sync::atomic::Ordering;
+        BUSY.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < RESPONDER_MAX).then_some(n + 1)).ok().map(|_| Busy)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Port 80 on IPv4 and on IPv6 (each on its own socket: a dual-stack `[::]` is not there on every kernel): at
+/// least one must bind
+fn bind80(port: u16) -> Result<Vec<std::net::TcpListener>, String> {
+    let mut v = vec![];
+    let mut errs = vec![];
+    for a in [std::net::SocketAddr::from(([0, 0, 0, 0], port)), std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port))] {
+        let sock = match socket2::Socket::new(socket2::Domain::for_address(a), socket2::Type::STREAM, Some(socket2::Protocol::TCP)) {
+            Ok(s) => s,
+            Err(e) => {
+                errs.push(format!("{}: {}", a, e));
+                continue;
+            }
+        };
+        let r = (|| {
+            if a.is_ipv6() {
+                sock.set_only_v6(true)?;
+            }
+            sock.set_reuse_address(true)?;
+            sock.bind(&a.into())?;
+            sock.listen(128)?;
+            sock.set_nonblocking(true)
+        })();
+        match r {
+            Ok(()) => v.push(sock.into()),
+            Err(e) => errs.push(format!("{}: {}", a, e)),
+        }
+    }
+    if v.is_empty() {
+        return Err(format!("port {}: {}", port, errs.join("; ")));
+    }
+    Ok(v)
+}
+
 impl Responder {
     fn start() -> Result<Responder, String> {
-        let l = std::net::TcpListener::bind("[::]:80").or_else(|_| std::net::TcpListener::bind("0.0.0.0:80")).map_err(|e| format!("port 80: {}", e))?;
-        l.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let _ = std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT));
+        Self::on(80)
+    }
+
+    fn on(port: u16) -> Result<Responder, String> {
+        let ls = bind80(port)?;
+        std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT)).map_err(|e| format!("{}: {}", WEBROOT, e))?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let st = stop.clone();
         let th = std::thread::spawn(move || {
             while !st.load(std::sync::atomic::Ordering::Relaxed) {
-                match l.accept() {
-                    Ok((s, _)) => {
-                        // 3.68: at most 64 at once (each has a 5 s read timeout): slow clients cannot make threads
-                        // without end while certbot runs
-                        static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                        if BUSY.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= 64 {
-                            BUSY.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-                            drop(s);
-                            continue;
-                        }
-                        std::thread::spawn(move || {
-                            answer(s);
-                            BUSY.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-                        });
-                    }
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                let mut any = false;
+                for l in &ls {
+                    let Ok((s, _)) = l.accept() else { continue };
+                    any = true;
+                    // 3.68: at most RESPONDER_MAX at once, each done within RESPONDER_SECS: slow clients cannot make
+                    // threads without end while certbot runs
+                    let Some(b) = Busy::take() else { continue };
+                    std::thread::spawn(move || {
+                        let _busy = b;
+                        answer(s);
+                    });
+                }
+                if !any {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
         });
@@ -502,7 +687,9 @@ impl Drop for Responder {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(t) = self.th.take() {
-            let _ = t.join();
+            if t.join().is_err() {
+                eprintln!("certbot: the port 80 responder ended with a panic");
+            }
         }
     }
 }
@@ -510,16 +697,24 @@ impl Drop for Responder {
 /// one HTTP request: the challenge file, or 404
 fn answer(mut s: std::net::TcpStream) {
     use std::io::{Read, Write};
-    let _ = s.set_nonblocking(false);
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-    let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(5)));
-    let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+    // one deadline for the whole request (a read timeout alone restarts with every byte that trickles in)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(RESPONDER_SECS);
+    let set = s.set_nonblocking(false).and_then(|_| s.set_write_timeout(Some(std::time::Duration::from_secs(RESPONDER_SECS))));
+    if set.is_err() {
+        return;
+    }
     let mut buf = Vec::new();
     let mut tmp = [0u8; 2048];
     while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
         match s.read(&mut tmp) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            // the deadline passed with half a request: no answer
+            Err(_) => return,
         }
     }
     let head = String::from_utf8_lossy(&buf);
@@ -528,7 +723,13 @@ fn answer(mut s: std::net::TcpStream) {
         Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body),
         None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
     };
-    let _ = s.write_all(reply.as_bytes());
+    // a client gone before the answer: nothing to do about it
+    if s.write_all(reply.as_bytes()).is_err() {
+        return;
+    }
+    if let Err(e) = s.flush() {
+        eprintln!("certbot: port 80 answer: {}", e);
+    }
 }
 
 fn ours_file(domain: &str) -> String {
@@ -539,7 +740,7 @@ fn ours_file(domain: &str) -> String {
 pub fn retry_now() {
     for e in std::fs::read_dir(STATE_DIR).into_iter().flatten().flatten() {
         if e.file_name().to_string_lossy().ends_with(".fail") {
-            let _ = std::fs::remove_file(e.path());
+            crate::sys::remove(&e.path());
         }
     }
 }
@@ -551,25 +752,32 @@ pub fn forget(domain: &str, unit: &str) {
     if !valid_domain(domain) {
         return;
     }
+    let _lock = match cert_lock() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("certbot: {} not forgotten: {}", domain, e);
+            return;
+        }
+    };
     let mut u = units(domain);
     if !u.iter().any(|x| x == unit) && Path::new(&units_file(domain)).exists() && !u.is_empty() {
         return;
     }
     u.retain(|x| x != unit);
-    if !u.is_empty() {
-        let _ = std::fs::write(units_file(domain), u.join("\n") + "\n");
+    // the webroot mark alone is no user
+    if u.iter().any(|x| x != WEBROOT_MARK) {
+        write_units(domain, &u);
         return;
     }
-    let _ = std::fs::remove_file(units_file(domain));
-    let _ = std::fs::remove_file(format!("{}/{}.fail", STATE_DIR, domain));
+    crate::sys::remove(Path::new(&units_file(domain)));
+    crate::sys::remove(Path::new(&format!("{}/{}.fail", STATE_DIR, domain)));
     if Path::new(&ours_file(domain)).exists() {
-        if sh("command -v certbot").0 {
-            let (ok, _) = sh(&format!("certbot delete --cert-name {} --non-interactive >/dev/null 2>&1", domain));
-            if ok {
-                eprintln!("certbot: certificate of {} deleted (nothing uses it any more)", domain);
-            }
+        if crate::sys::have("certbot")
+            && crate::sys::logged("certbot", "certbot", &["delete", "--cert-name", domain, "--non-interactive"], 60)
+        {
+            eprintln!("certbot: certificate of {} deleted (nothing uses it any more)", domain);
         }
-        let _ = std::fs::remove_file(ours_file(domain));
+        crate::sys::remove(Path::new(&ours_file(domain)));
     }
     let any_left = std::fs::read_dir(STATE_DIR).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".units"));
     if !any_left {
@@ -580,15 +788,29 @@ pub fn forget(domain: &str, unit: &str) {
 /// Renew the certificates that are close to their end with what holds port 80 now (in case certbot's own
 /// renewal failed because the server changed since). Blocking.
 pub fn renew_due() {
+    // a panel being moved keeps its hands off (the new server takes the certificates)
+    if crate::migrate::frozen() {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(STATE_DIR) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(d) = name.strip_suffix(".units") else { continue };
         if valid_domain(d) && have(d) && expiring(d) {
-            if let Err(e) = obtain(d) {
+            if let Err(e) = renew(d) {
                 eprintln!("certbot: renewing {}: {}", d, e);
             }
         }
+    }
+}
+
+/// A new certificate for `domain` the way it was taken (through the relay, or on this server's port 80)
+fn renew(domain: &str) -> Result<(), String> {
+    let lock = cert_lock()?;
+    if units(domain).iter().any(|u| u == WEBROOT_MARK) {
+        webroot_locked(domain)
+    } else {
+        obtain(domain, &lock)
     }
 }
 
@@ -894,7 +1116,7 @@ pub fn free_ports(units: &[String], need: &[(u16, bool)]) -> Vec<String> {
         if done.contains(&u) {
             continue;
         }
-        if sh(&format!("systemctl disable --now {}", u)).0 {
+        if safe(&u) && crate::sys::logged("ports", "systemctl", &["disable", "--now", &u], 90) {
             eprintln!("ports: stopped {} (it held ports Kanki needs here)", u);
             done.push(u);
         }
@@ -1019,21 +1241,70 @@ mod tests {
 
     #[test]
     fn port80_plans() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
         // only Kanki DNS: webroot, nothing stops
         let p = Port80 { kdns: true, ..Default::default() };
-        assert_eq!(port80_plan(&p, false), (format!(" --webroot -w {}", WEBROOT), vec![]));
+        assert_eq!(port80_plan(&p, false), (v(&["--webroot", "-w", WEBROOT]), vec![]));
         // Kanki DNS but the name has IPv6: stopped for those seconds
         let (how, back) = port80_plan(&p, true);
-        assert!(how.starts_with(" --standalone --pre-hook \"systemctl stop kanki-dns.service || true\""));
-        assert_eq!(back, vec!["systemctl start kanki-dns.service || true"]);
-        // Caddy and a container: stopped and started again
+        assert_eq!(how, v(&["--standalone", "--pre-hook", "systemctl stop kanki-dns.service || true", "--post-hook", "systemctl start kanki-dns.service || true"]));
+        assert_eq!(back, vec![v(&["systemctl", "start", "kanki-dns.service"])]);
+        // Caddy and a container: stopped and started again; each hook is one argument, never split by a shell of ours
         let p = Port80 { units: vec!["caddy.service".into()], containers: vec!["0123456789ab".into()], ..Default::default() };
         let (how, back) = port80_plan(&p, false);
-        assert!(how.contains("--pre-hook \"systemctl stop caddy.service || true; docker stop 0123456789ab || true\""));
-        assert!(how.contains("--post-hook \"systemctl start caddy.service || true; docker start 0123456789ab || true\""));
-        assert_eq!(back.len(), 2);
+        assert_eq!(how[2], "systemctl stop caddy.service || true; docker stop 0123456789ab || true");
+        assert_eq!(how[4], "systemctl start caddy.service || true; docker start 0123456789ab || true");
+        assert_eq!(back, vec![v(&["systemctl", "start", "caddy.service"]), v(&["docker", "start", "0123456789ab"])]);
+        // a name that would be an option or a command is never in a hook
+        let p = Port80 { units: vec!["--now.service".into(), "a;b.service".into()], ..Default::default() };
+        assert_eq!(port80_plan(&p, false), (v(&["--standalone"]), vec![]));
         // nothing on port 80
-        assert_eq!(port80_plan(&Port80::default(), false), (" --standalone".to_string(), vec![]));
-        assert!(!safe("a$(x).service") && safe("caddy.service") && safe("getty@tty1.service"));
+        assert_eq!(port80_plan(&Port80::default(), false), (v(&["--standalone"]), vec![]));
+        assert!(!safe("a$(x).service") && safe("caddy.service") && safe("getty@tty1.service") && !safe("-x.service") && !safe(""));
+    }
+
+    #[test]
+    fn the_responder_answers_on_both_families_and_drops_slow_clients() {
+        use std::io::{Read, Write};
+        // a free port on both families
+        let port = std::net::TcpListener::bind("[::]:0").or_else(|_| std::net::TcpListener::bind("0.0.0.0:0")).unwrap().local_addr().unwrap().port();
+        let r = Responder::on(port).unwrap();
+        for a in ["127.0.0.1", "[::1]"] {
+            let Ok(mut c) = std::net::TcpStream::connect(format!("{}:{}", a, port)) else { continue };
+            c.write_all(b"GET /other HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            assert!(out.starts_with("HTTP/1.1 404"), "{}: {}", a, out);
+        }
+        // a client that sends a byte now and then is cut off at the deadline, not kept for ever
+        let mut slow = std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).unwrap();
+        let t = std::time::Instant::now();
+        let mut buf = [0u8; 64];
+        slow.set_read_timeout(Some(std::time::Duration::from_secs(RESPONDER_SECS + 5))).unwrap();
+        for _ in 0..(RESPONDER_SECS * 2) {
+            if slow.write_all(b"G").is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            if t.elapsed().as_secs() > RESPONDER_SECS + 1 {
+                break;
+            }
+        }
+        let n = slow.read(&mut buf).unwrap_or(0);
+        assert_eq!(n, 0, "a half request got an answer");
+        assert!(t.elapsed().as_secs() <= RESPONDER_SECS + 3, "kept {:?}", t.elapsed());
+        drop(r);
+        // every request is counted out again
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(RESPONDER_SECS + 2);
+        while BUSY.load(std::sync::atomic::Ordering::Acquire) != 0 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(BUSY.load(std::sync::atomic::Ordering::Acquire), 0);
+        // at most so many at once
+        let held: Vec<Busy> = (0..RESPONDER_MAX).map_while(|_| Busy::take()).collect();
+        assert_eq!(held.len(), RESPONDER_MAX);
+        assert!(Busy::take().is_none());
+        drop(held);
+        assert!(Busy::take().is_some());
     }
 }

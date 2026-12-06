@@ -19,13 +19,12 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 type St = State<Arc<App>>;
 
-const CADDYFILE: &str = "/etc/caddy/Caddyfile";
+use crate::caddy::CADDYFILE;
 const BEGIN: &str = "# kanki-sub begin";
 const END: &str = "# kanki-sub end";
 
@@ -63,7 +62,7 @@ pub fn legacy_agents(app: &App) -> bool {
 
 /// An agent path asked through the subscription domain: remembered (at most once an hour) so those paths stay
 pub fn note_agent_host(app: &App, host: &str, path: &str) {
-    if !(path.starts_with("/tunnel/") || path.starts_with("/join/") || path.starts_with("/dl/")) {
+    if !agent_path(path) {
         return;
     }
     let d = app.db.get("sub_domain");
@@ -75,6 +74,15 @@ pub fn note_agent_host(app: &App, host: &str, path: &str) {
     if now - app.db.get("sub_domain_agent_seen").trim().parse::<i64>().unwrap_or(0) > 3600 {
         app.db.set("sub_domain_agent_seen", &now.to_string());
     }
+}
+
+/// The client downloads the subscription page offers: public on this domain, not an agent's path
+pub const PUBLIC_DL: [&str; 4] = ["/dl/v2rayn-win", "/dl/v2rayng-apk", "/dl/amnezia-win", "/dl/amnezia-apk"];
+
+/// A path only an old server's agent asks for (3.85: a user downloading a client app kept the legacy agent paths
+/// open on this domain for ever)
+fn agent_path(path: &str) -> bool {
+    (path.starts_with("/tunnel/") || path.starts_with("/join/") || path.starts_with("/dl/")) && !PUBLIC_DL.contains(&path)
 }
 
 /// The site of the subscription domain. Only the subscription, config, font and Telegram-shop paths and (3.77.1) the
@@ -125,56 +133,15 @@ fn build(old: &str, domain: Option<&str>, port: &str) -> String {
     s
 }
 
-fn run(cmd: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(cmd).args(args).output() {
-        Ok(o) => (
-            o.status.success(),
-            format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string(),
-        ),
-        Err(e) => (false, e.to_string()),
-    }
+/// 80 and 443 for Caddy's certificate and the site (kept by the firewall as this domain's own; closed again
+/// with it unless something else still needs them). Blocking.
+fn firewall(on: bool) {
+    let want = if on { vec![crate::fw::rule(80, false), crate::fw::rule(443, false)] } else { vec![] };
+    crate::fw::sync("subdomain", want);
 }
 
-fn tail(s: &str) -> String {
-    let v: Vec<&str> = s.lines().rev().take(5).collect();
-    v.into_iter().rev().collect::<Vec<_>>().join(" | ")
-}
-
-fn reload() -> Result<(), String> {
-    let (ok, _) = run("systemctl", &["reload", "caddy"]);
-    if ok {
-        return Ok(());
-    }
-    let (ok, out) = run("systemctl", &["restart", "caddy"]);
-    if ok { Ok(()) } else { Err(format!("Caddy did not start: {}", tail(&out))) }
-}
-
-fn write_and_reload(content: &str) -> Result<(), String> {
-    // 3.68: the new text is validated in a file of its own first; the live Caddyfile is only replaced (atomically)
-    // by a config Caddy accepts
-    let tmp = format!("{}.kanki-new", CADDYFILE);
-    std::fs::write(&tmp, content).map_err(|e| format!("cannot write {}: {}", tmp, e))?;
-    let (ok, out) = run("caddy", &["validate", "--config", &tmp, "--adapter", "caddyfile"]);
-    if !ok {
-        if let Err(e) = std::fs::remove_file(&tmp) {
-            eprintln!("subscription domain: {} could not be removed: {}", tmp, e);
-        }
-        return Err(format!("Caddy rejected the new config: {}", tail(&out)));
-    }
-    std::fs::rename(&tmp, CADDYFILE).map_err(|e| format!("cannot write {}: {}", CADDYFILE, e))?;
-    reload()
-}
-
-fn restore(old: &str) {
-    let _ = std::fs::write(CADDYFILE, old);
-    let _ = reload();
-}
-
-fn open_firewall() {
-    let _ = Command::new("sh")
-        .args(["-c", "command -v ufw >/dev/null 2>&1 && ufw status | grep -q '^Status: active' && { ufw allow 80/tcp; ufw allow 443/tcp; } >/dev/null 2>&1; true"])
-        .status();
-}
+/// How long the name of a new domain may take to resolve
+const LOOKUP_SECS: u64 = 8;
 
 /// Waits until Caddy answers on 443 for this name with a certificate that browsers trust.
 async fn wait_tls(domain: &str) -> bool {
@@ -202,7 +169,7 @@ async fn wait_tls(domain: &str) -> bool {
 }
 
 fn caddy_error() -> String {
-    let (_, out) = run("journalctl", &["-u", "caddy", "-n", "80", "--no-pager"]);
+    let (_, out) = crate::sys::run("journalctl", &["-u", "caddy", "-n", "80", "--no-pager"], 20);
     let l = out.lines().rev().find(|l| l.contains("error")).unwrap_or("").to_string();
     l.chars().rev().take(320).collect::<Vec<_>>().into_iter().rev().collect()
 }
@@ -213,19 +180,30 @@ pub fn ensure_on_start(app: &App) {
     LEGACY.store(legacy_agents(app), std::sync::atomic::Ordering::Relaxed);
     let d = app.db.get("sub_domain").trim().to_string();
     let Some(port) = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { return };
-    let Ok(old) = std::fs::read_to_string(CADDYFILE) else { return };
     if d.is_empty() || !valid_domain(&d) {
         return;
     }
+    // a plain thread at start (not a runtime's): waiting here is fine
+    let _caddy = crate::caddy::lock().blocking_lock();
+    let old = match std::fs::read_to_string(CADDYFILE) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("subscription domain {}: {} cannot be read: {}", d, CADDYFILE, e);
+            return;
+        }
+    };
     let new = build(&old, Some(&d), &port);
     if new == old {
         return;
     }
-    match write_and_reload(&new) {
-        Ok(()) => eprintln!("subscription domain {}: Caddy site written again", d),
+    match crate::caddy::write_and_reload(&new) {
+        Ok(()) => {
+            firewall(true);
+            eprintln!("subscription domain {}: Caddy site written again", d)
+        }
         Err(e) => {
             eprintln!("subscription domain {}: {}", d, e);
-            restore(&old);
+            crate::caddy::restore("subscription domain", &old);
         }
     }
 }
@@ -244,48 +222,68 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let Some(port) = port else {
         return err(StatusCode::BAD_REQUEST, "PANEL_PORT is not set: this works only on the main panel server");
     };
+    if !d.is_empty() {
+        if !valid_domain(&d) {
+            return err(StatusCode::BAD_REQUEST, "Write a domain like sub.example.ir (English letters; use the punycode form for a Persian domain)");
+        }
+        if d == app.env.get("DOMAIN").map(|s| s.trim().to_lowercase()).unwrap_or_default() {
+            return err(StatusCode::BAD_REQUEST, "This is the panel's own domain. Use another domain for the subscription links");
+        }
+        let found = tokio::time::timeout(Duration::from_secs(LOOKUP_SECS), tokio::net::lookup_host((d.as_str(), 443))).await;
+        let resolves = match found {
+            Ok(Ok(mut it)) => it.next().is_some(),
+            _ => false,
+        };
+        if !resolves {
+            return err(StatusCode::BAD_REQUEST, "The domain does not resolve yet. Add an A record that points to this server's IP, wait a few minutes and try again");
+        }
+    }
+    // one change of the Caddyfile at a time (the CDN domain writes it too): held until this one is done or undone
+    let _caddy = crate::caddy::lock().lock().await;
     let old = match std::fs::read_to_string(CADDYFILE) {
         Ok(s) => s,
         Err(_) => return err(StatusCode::BAD_REQUEST, "Caddy is not installed here (no /etc/caddy/Caddyfile). This needs the standard install of the panel"),
+    };
+    let undo = |old: String| async move {
+        if let Err(e) = tokio::task::spawn_blocking(move || crate::caddy::restore("subscription domain", &old)).await {
+            eprintln!("subscription domain: the old Caddyfile was not put back: {}", e);
+        }
     };
 
     // empty = remove
     if d.is_empty() {
         let new = build(&old, None, &port);
-        let r = tokio::task::spawn_blocking(move || write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
         if let Err(e) = r {
-            let o = old.clone();
-            let _ = tokio::task::spawn_blocking(move || restore(&o)).await;
+            undo(old).await;
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
         app.db.set("sub_domain", "");
+        if let Err(e) = tokio::task::spawn_blocking(|| firewall(false)).await {
+            eprintln!("subscription domain: firewall: {}", e);
+        }
         return Json(json!({ "ok": true, "domain": "" })).into_response();
-    }
-
-    if !valid_domain(&d) {
-        return err(StatusCode::BAD_REQUEST, "Write a domain like sub.example.ir (English letters; use the punycode form for a Persian domain)");
-    }
-    if d == app.env.get("DOMAIN").map(|s| s.trim().to_lowercase()).unwrap_or_default() {
-        return err(StatusCode::BAD_REQUEST, "This is the panel's own domain. Use another domain for the subscription links");
-    }
-    if tokio::net::lookup_host((d.as_str(), 443)).await.map(|mut it| it.next().is_none()).unwrap_or(true) {
-        return err(StatusCode::BAD_REQUEST, "The domain does not resolve yet. Add an A record that points to this server's IP, wait a few minutes and try again");
     }
 
     LEGACY.store(legacy_agents(&app), std::sync::atomic::Ordering::Relaxed);
     let new = build(&old, Some(&d), &port);
-    let r = tokio::task::spawn_blocking(move || write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = r {
-        let o = old.clone();
-        let _ = tokio::task::spawn_blocking(move || restore(&o)).await;
+        undo(old).await;
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
-    let _ = tokio::task::spawn_blocking(open_firewall).await;
+    if let Err(e) = tokio::task::spawn_blocking(|| firewall(true)).await {
+        eprintln!("subscription domain: firewall: {}", e);
+    }
 
     if !wait_tls(&d).await {
-        let detail = tokio::task::spawn_blocking(caddy_error).await.unwrap_or_default();
-        let o = old.clone();
-        let _ = tokio::task::spawn_blocking(move || restore(&o)).await;
+        let detail = tokio::task::spawn_blocking(caddy_error).await.unwrap_or_else(|e| e.to_string());
+        undo(old).await;
+        // the ports stay as the domain that was there before needs them
+        let before = !app.db.get("sub_domain").trim().is_empty();
+        if let Err(e) = tokio::task::spawn_blocking(move || firewall(before)).await {
+            eprintln!("subscription domain: firewall: {}", e);
+        }
         return err(
             StatusCode::BAD_GATEWAY,
             &format!(

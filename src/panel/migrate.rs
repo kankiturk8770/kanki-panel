@@ -277,7 +277,8 @@ async fn done(State(app): St, h: HeaderMap) -> Response {
     // after the answer: stop and keep off (the VPN services of this server are left as they are)
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(5));
-        let _ = std::process::Command::new("sh").arg("-c").arg("systemctl disable kanki-panel 2>/dev/null; systemctl stop kanki-panel").status();
+        crate::sys::logged("move", "systemctl", &["disable", "-q", "kanki-panel"], 60);
+        crate::sys::logged("move", "systemctl", &["stop", "kanki-panel"], 60);
     });
     Json(json!({ "ok": true })).into_response()
 }

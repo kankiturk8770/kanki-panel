@@ -1,4 +1,4 @@
-//! Running system programs for the tunnel workers (AmneziaWG, Hysteria2, KANKI-UP): never through a shell, always
+//! Running system programs (the firewall, certificates, the tunnel workers): never through a shell, always
 //! with a time limit, and a failure is logged with what was being done, never dropped.
 use std::time::Duration;
 

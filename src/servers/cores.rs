@@ -4,7 +4,7 @@
 //! gets all three off (installed, waiting to be switched on); servers from before stay as they were.
 use crate::App;
 use std::collections::HashMap;
-use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 
 /// (core, systemd unit, its config file on the server)
 pub const CORES: [(&str, &str, &str); 3] = [
@@ -16,6 +16,12 @@ pub const CORES: [(&str, &str, &str); 3] = [
 /// node id -> the cores switched off there
 pub fn load(app: &App) -> HashMap<String, Vec<String>> {
     serde_json::from_str(&app.db.get("core_off")).unwrap_or_default()
+}
+
+/// Held across every read-change-write of `core_off` (two switches pressed at once both stay)
+fn edit() -> MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn save(app: &App, m: &HashMap<String, Vec<String>>) {
@@ -63,6 +69,7 @@ pub fn set(app: &App, nid: &str, core: &str, off: bool) -> Result<(), String> {
     if !off && !crate::access::node_allows(app, nid, core) {
         return Err(role.refusal(core));
     }
+    let _edit = edit();
     let mut m = load(app);
     let l = m.entry(nid.to_string()).or_default();
     l.retain(|c| c != core);
@@ -79,6 +86,7 @@ pub fn set(app: &App, nid: &str, core: &str, off: bool) -> Result<(), String> {
 
 /// A server that just joined: every core installed but off until it is switched on
 pub fn all_off(app: &App, nid: &str) {
+    let _edit = edit();
     let mut m = load(app);
     m.insert(nid.to_string(), CORES.iter().map(|c| c.0.to_string()).collect());
     save(app, &m);
@@ -86,6 +94,7 @@ pub fn all_off(app: &App, nid: &str) {
 
 /// The node left the panel
 pub fn forget(app: &App, nid: &str) {
+    let _edit = edit();
     let mut m = load(app);
     if m.remove(nid).is_some() {
         save(app, &m);
@@ -101,12 +110,20 @@ fn port_of(core: &str, conf: &str) -> Option<u16> {
         let env = crate::util::load_env("/etc/kanki/kanki.env");
         return env.get("HY2_PORT").and_then(|p| p.trim().parse().ok());
     }
-    let t = std::fs::read_to_string(conf).ok()?;
-    t.lines().find_map(|l| l.trim().strip_prefix("ListenPort").map(|r| r.trim_start_matches([' ', '=']).trim().parse().ok())).flatten()
+    listen_port(&std::fs::read_to_string(conf).ok()?)
 }
 
-fn ufw(args: &str) {
-    let _ = Command::new("sh").arg("-c").arg(format!("command -v ufw >/dev/null 2>&1 && ufw {} >/dev/null 2>&1", args)).status();
+/// `ListenPort = 51820 # moved` -> 51820
+fn listen_port(t: &str) -> Option<u16> {
+    t.lines().find_map(|l| {
+        let l = l.split('#').next().unwrap_or("").trim();
+        l.strip_prefix("ListenPort").map(|r| r.trim_start_matches([' ', '\t', '=']).trim().parse().ok())
+    })
+    .flatten()
+}
+
+fn systemctl(args: &[&str]) -> bool {
+    crate::sys::logged("cores", "systemctl", args, 90)
 }
 
 /// The cores this server has switched off (the last list the panel sent that was applied here); an
@@ -135,29 +152,34 @@ pub fn apply(off: &[String]) {
     // here, so the next sync tries it again
     let mut applied = last.clone();
     for (core, unit, conf) in CORES {
-        if !std::path::Path::new(conf).exists() {
-            continue;
-        }
         let (now_off, was_off) = (want.iter().any(|c| c == core), last.iter().any(|c| c == core));
         if now_off == was_off {
             continue;
         }
+        // 3.85: a core not installed here is in the state the panel asks (nothing runs): recorded, so the list is
+        // not "changed" on every sync for ever
+        if !std::path::Path::new(conf).exists() {
+            record(&mut applied, core, now_off);
+            continue;
+        }
         let port = port_of(core, conf);
+        // the firewall follows only what systemctl really did: a core that would not stop keeps its port open,
+        // one that would not start opens none
         let ok = if now_off {
-            let ok = Command::new("systemctl").args(["disable", "--now", "-q", unit]).status().map(|s| s.success()).unwrap_or(false);
-            if let Some(p) = port {
-                ufw(&format!("--force delete allow {}/udp", p));
-            }
+            let ok = systemctl(&["disable", "--now", "-q", unit]);
             if ok {
+                if let Some(p) = port {
+                    crate::fw::delete_rule(&crate::fw::rule(p, true));
+                }
                 eprintln!("{}: switched off in the panel (stopped, port closed)", core);
             }
             ok
         } else {
-            if let Some(p) = port {
-                ufw(&format!("allow {}/udp", p));
-            }
-            let ok = Command::new("systemctl").args(["enable", "--now", "-q", unit]).status().map(|s| s.success()).unwrap_or(false);
+            let ok = systemctl(&["enable", "--now", "-q", unit]);
             if ok {
+                if let Some(p) = port {
+                    crate::fw::allow_if_active(&crate::fw::rule(p, true));
+                }
                 eprintln!("{}: switched on in the panel (started, port open)", core);
             }
             ok
@@ -168,8 +190,17 @@ pub fn apply(off: &[String]) {
             eprintln!("{}: could not be switched {} (trying again on the next sync)", core, if now_off { "off" } else { "on" });
         }
     }
-    let _ = std::fs::create_dir_all("/var/lib/kanki");
-    let _ = std::fs::write(LAST, serde_json::to_string(&applied).unwrap_or_default());
+    if let Err(e) = std::fs::create_dir_all("/var/lib/kanki") {
+        eprintln!("cores: /var/lib/kanki: {}", e);
+    }
+    match serde_json::to_string(&applied) {
+        Ok(t) => {
+            if let Err(e) = crate::util::write_private(LAST, &t) {
+                eprintln!("cores: {} cannot be written: {}", LAST, e);
+            }
+        }
+        Err(e) => eprintln!("cores: {}", e),
+    }
 }
 
 /// Marks `core` off (or on) in the list of what is in place, kept sorted like the panel's list
@@ -222,5 +253,29 @@ mod tests {
         assert!(super::set(&a, "new", "dns", true).is_err());
         super::forget(&a, "new");
         assert!(super::off_list(&a, "new").is_empty());
+    }
+
+    #[test]
+    fn switches_pressed_at_once_all_stay() {
+        let a = app();
+        let hs: Vec<_> = (0..12)
+            .map(|i| {
+                let a = a.clone();
+                std::thread::spawn(move || super::set(&a, &format!("n{}", i % 4), ["wg", "awg", "hy2"][i / 4], true).unwrap())
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        for n in 0..4 {
+            assert_eq!(super::load(&a)[&format!("n{}", n)].len(), 3, "a switch was lost: {:?}", super::load(&a));
+        }
+    }
+
+    #[test]
+    fn the_port_is_read_past_comments() {
+        assert_eq!(super::listen_port("[Interface]\nListenPort = 51820   # moved by Kanki\n"), Some(51820));
+        assert_eq!(super::listen_port("# ListenPort = 1\nListenPort=51821\n"), Some(51821));
+        assert_eq!(super::listen_port("ListenPort = x\n"), None);
     }
 }

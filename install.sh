@@ -121,8 +121,9 @@ need_repo(){
 # 3.69: the release signature (minisign) of the program is kept next to it, so the panel can hand it to the
 # agents that update from it (they check it with the key built into them). Checked here too when this machine
 # has minisign and the public key was given (KANKI_UPDATE_PUBKEY); a signature that does not match stops.
-keep_sig(){ # $1=folder with kanki-panel $2=url of its .minisig
+keep_sig(){ # $1=folder with kanki-panel $2=url of its .minisig ($3 $4 = server id and token, with DL_HDR)
   local o=(); if [ -n "${PIN_SIG:-}" ]; then o=("${PIN_OPTS[@]}"); fi
+  if [ -n "${DL_HDR:-}" ]; then o+=(-H "X-Kanki-Id: $3" -H "X-Kanki-Token: $4"); fi
   curl -fsL "${o[@]}" --max-time 30 -o "$1/kanki-panel.minisig" "$2" 2>/dev/null || { rm -f "$1/kanki-panel.minisig"; return 0; }
   if [ -n "${KANKI_UPDATE_PUBKEY:-}" ] && command -v minisign >/dev/null; then
     minisign -Vq -P "$KANKI_UPDATE_PUBKEY" -m "$1/kanki-panel" -x "$1/kanki-panel.minisig" || return 1
@@ -137,13 +138,15 @@ download_from_panel(){
   [ -n "$base" ] || return 1
   if [ -n "$KANKI_TUNNEL" ]; then id="${KANKI_TUNNEL%%:*}"; t="${KANKI_TUNNEL#*:}"; else t="$KANKI_JOIN"; fi
   [ -n "$t" ] || return 1
-  q="id=$id&t=$t&arch=$(uname -m)"
+  # the token travels in headers, never in the URL (URLs end up in logs)
+  local hdr=(-H "X-Kanki-Id: $id" -H "X-Kanki-Token: $t")
+  q="arch=$(uname -m)"
   say "Downloading Kanki from the panel ($base) ..."
   local d; d=$(mktemp -d) || return 1
-  curl -fsL "${PIN_OPTS[@]}" --retry 2 --max-time 300 -o "$d/kanki-panel" "$base/dl/kanki-panel?$q" 2>/dev/null || { rm -rf "$d"; return 1; }
-  curl -fsL "${PIN_OPTS[@]}" --max-time 30 -o "$d/kanki-panel.sha256" "$base/dl/kanki-panel.sha256?$q" 2>/dev/null || { rm -rf "$d"; return 1; }
+  curl -fsL "${PIN_OPTS[@]}" "${hdr[@]}" --retry 2 --max-time 300 -o "$d/kanki-panel" "$base/dl/kanki-panel?$q" 2>/dev/null || { rm -rf "$d"; return 1; }
+  curl -fsL "${PIN_OPTS[@]}" "${hdr[@]}" --max-time 30 -o "$d/kanki-panel.sha256" "$base/dl/kanki-panel.sha256" 2>/dev/null || { rm -rf "$d"; return 1; }
   (cd "$d" && sha256sum -c kanki-panel.sha256 >/dev/null 2>&1) || { warn "The panel's copy did not check out; trying GitHub"; rm -rf "$d"; return 1; }
-  PIN_SIG=1 keep_sig "$d" "$base/dl/kanki-panel.minisig?$q" || { warn "The panel's copy has a wrong signature; trying GitHub"; rm -rf "$d"; return 1; }
+  DL_HDR=1 PIN_SIG=1 keep_sig "$d" "$base/dl/kanki-panel.minisig" "$id" "$t" || { warn "The panel's copy has a wrong signature; trying GitHub"; rm -rf "$d"; return 1; }
   install -m 755 "$d/kanki-panel" "$BIN"
   rm -rf "$d"
 }

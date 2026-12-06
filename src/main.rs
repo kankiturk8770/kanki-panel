@@ -7,6 +7,10 @@
 mod db;
 #[path = "core/util.rs"]
 mod util;
+#[path = "core/caddy.rs"]
+mod caddy;
+#[path = "core/sys.rs"]
+mod sys;
 #[path = "core/secrets.rs"]
 mod secrets;
 #[path = "core/certbot.rs"]

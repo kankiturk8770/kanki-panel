@@ -1418,12 +1418,6 @@ pub(crate) fn signed_json(token: &str, h: &HeaderMap, status: StatusCode, v: &Va
     signed_answer(token, h, status, &[("content-type", "application/json".to_string())], serde_json::to_vec(v).unwrap_or_default())
 }
 
-/// a tunnel server's id and token are right (used before a big upload is read)
-pub fn agent_token_ok(app: &App, id: &str, token: &str) -> bool {
-    !token.is_empty() && servers(app).into_iter().any(|s| s.id == id && util::ct_eq(token, &s.token))
-}
-
-
 /// Public (agent token): the hysteria binary for a tunnel server that cannot download it itself.
 /// With "check": only says whether the panel already has one for that CPU type.
 pub const HY2BIN_PATH: &str = "/tunnel/hy2bin";
@@ -2465,7 +2459,7 @@ fn clash_with(list: &[Tunnel], t: &Tunnel) -> Option<String> {
     None
 }
 
-fn tunnel_needs(t: &Tunnel) -> Vec<(String, u16, bool)> {
+pub(crate) fn tunnel_needs(t: &Tunnel) -> Vec<(String, u16, bool)> {
     let mut v = vec![];
     // 3.85: Hysteria2 listens (UDP) on the exit and its client opens the forwarded ports on the entry; an
     // AmneziaWG interface listens (UDP) on its listening side (its forwards go through the interface only).
