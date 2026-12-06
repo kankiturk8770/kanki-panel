@@ -1341,10 +1341,16 @@ async fn hy2bin_bytes(arch: &str, fetch: bool) -> Option<Vec<u8>> {
         match http.get(&url).send().await {
             Ok(r) if r.status().is_success() => match r.bytes().await {
                 Ok(b) if crate::release::matches(&b, want) => {
+                    // 3.85: written whole or not at all (a cut write left a file that failed its check every time)
                     if let Err(e) = tokio::fs::create_dir_all(hy2t::CACHE_DIR).await {
                         eprintln!("hy2 tunnel: {}: {}", hy2t::CACHE_DIR, e);
-                    } else if let Err(e) = tokio::fs::write(&cache, &b).await {
-                        eprintln!("hy2 tunnel: {}: {}", cache, e);
+                    } else {
+                        let (path, bytes) = (cache.clone(), b.clone());
+                        match tokio::task::spawn_blocking(move || crate::util::write_private_bytes(&path, &bytes)).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => eprintln!("hy2 tunnel: {}: {}", cache, e),
+                            Err(e) => eprintln!("hy2 tunnel: {}: {}", cache, e),
+                        }
                     }
                     eprintln!("hy2 tunnel: downloaded {} (pinned SHA-256 checked) for the agents", url);
                     return Some(b.to_vec());
@@ -3174,26 +3180,34 @@ fn gre_applied() -> &'static Mutex<HashMap<u8, String>> {
 /// Makes the panel side of every GRE link exist: interface kgreN, address 10.77.N.1/30. Links that
 /// are no longer wanted are removed. Safe to call every few seconds; it only acts on a difference.
 fn gre_ensure(want: &[(u8, String)]) {
-    use std::process::Command;
-    let run = |args: &[&str]| Command::new("ip").args(args).output().map(|o| o.status.success()).unwrap_or(false);
-    let existing: Vec<String> = match Command::new("ip").args(["-o", "link", "show"]).output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter_map(|l| {
-                let name = l.split_whitespace().nth(1)?.trim_end_matches(':');
-                Some(name.split('@').next().unwrap_or(name).to_string())
-            })
-            .filter(|n| n.starts_with("kgre"))
-            .collect(),
-        Err(_) => return,
-    };
+    let ip = |args: &[&str]| super::sys::logged("GRE link", "ip", args, 10);
+    let (ok, listed) = super::sys::run("ip", &["-o", "link", "show"], 10);
+    if !ok {
+        eprintln!("GRE link: ip link show: {}", super::sys::last_line(&listed));
+        return;
+    }
+    let existing: Vec<String> = listed
+        .lines()
+        .filter_map(|l| {
+            let name = l.split_whitespace().nth(1)?.trim_end_matches(':');
+            Some(name.split('@').next().unwrap_or(name).to_string())
+        })
+        .filter(|n| n.starts_with("kgre"))
+        .collect();
     if existing.is_empty() && want.is_empty() {
         return;
     }
     let mut ap = gre_applied().lock().unwrap_or_else(|e| e.into_inner());
     for name in &existing {
         if !want.iter().any(|(n, _)| format!("kgre{}", n) == *name) {
-            run(&["link", "del", name.as_str()]);
+            // 3.85: the firewall opening for its server goes with the link (it stayed open for ever)
+            let n: Option<u8> = name.strip_prefix("kgre").and_then(|x| x.parse().ok());
+            let remote = n.and_then(|n| ap.get(&n).cloned()).or_else(|| gre_remote(name));
+            if ip(&["link", "del", name.as_str()]) {
+                if let Some(r) = remote {
+                    gre_ufw("delete", &r);
+                }
+            }
         }
     }
     ap.retain(|n, _| want.iter().any(|(w, _)| w == n));
@@ -3204,18 +3218,43 @@ fn gre_ensure(want: &[(u8, String)]) {
             continue;
         }
         if exists {
-            run(&["link", "del", name.as_str()]);
+            let old = ap.get(n).cloned().or_else(|| gre_remote(&name));
+            ip(&["link", "del", name.as_str()]);
+            if let Some(o) = old.filter(|o| o != remote) {
+                gre_ufw("delete", &o);
+            }
         }
         let addr = format!("10.77.{}.1/30", n);
-        let ok = run(&["tunnel", "add", name.as_str(), "mode", "gre", "remote", remote.as_str(), "ttl", "255"])
-            && run(&["addr", "add", addr.as_str(), "dev", name.as_str()])
-            && run(&["link", "set", name.as_str(), "mtu", "1400", "up"]);
+        let ok = ip(&["tunnel", "add", name.as_str(), "mode", "gre", "remote", remote.as_str(), "ttl", "255"])
+            && ip(&["addr", "add", addr.as_str(), "dev", name.as_str()])
+            && ip(&["link", "set", name.as_str(), "mtu", "1400", "up"]);
         if ok {
-            // best effort: let the GRE packets of that server through ufw
-            let _ = Command::new("ufw").args(["allow", "from", remote.as_str(), "proto", "gre"]).output();
+            gre_ufw("allow", remote);
             ap.insert(*n, remote.clone());
         }
     }
+}
+
+/// The remote address of GRE interface `name` (`ip tunnel show`), when it can be read
+fn gre_remote(name: &str) -> Option<String> {
+    let (ok, out) = super::sys::run("ip", &["tunnel", "show", name], 10);
+    if !ok {
+        return None;
+    }
+    out.split_whitespace().skip_while(|w| *w != "remote").nth(1).filter(|r| r.parse::<std::net::Ipv4Addr>().is_ok()).map(|r| r.to_string())
+}
+
+/// `ufw allow|delete allow from <remote> proto gre`: a server without ufw has nothing to open
+fn gre_ufw(what: &str, remote: &str) {
+    if !super::sys::have("ufw") {
+        return;
+    }
+    let mut args = vec![];
+    if what == "delete" {
+        args.push("delete");
+    }
+    args.extend(["allow", "from", remote, "proto", "gre"]);
+    super::sys::logged("GRE link: ufw", "ufw", &args, 20);
 }
 
 /// IPv4 of the panel server, as the other end of a GRE link must dial it
@@ -3273,10 +3312,11 @@ fn gre_apply_body(list: &mut [TServer], id: &str, b: &Value) -> Result<(), Strin
             if v.parse::<std::net::Ipv4Addr>().is_err() {
                 return Err("the GRE address must be an IPv4 address like 1.2.3.4".into());
             }
-            s.gre_ip = v.to_string();
             if s.gre_n == 0 {
-                s.gre_n = (1..=250u8).find(|n| !used.contains(n)).unwrap_or(1);
+                // 3.85: no free link number is an error (it took number 1, another server's link)
+                s.gre_n = (1..=250u8).find(|n| !used.contains(n)).ok_or("all 250 GRE links are in use: turn one off first")?;
             }
+            s.gre_ip = v.to_string();
         }
     }
     if let Some(v) = b["gre_panel_ip"].as_str() {
@@ -3717,12 +3757,43 @@ async fn update_all(State(app): St, h: HeaderMap) -> Response {
     if let Err(r) = crate::auth::check_session(&app, &h) {
         return r;
     }
-    Json(run_update_all(&app).await).into_response()
+    Json(run_update_all(&app, |_| {}).await).into_response()
+}
+
+/// 3.85: the host of a node's address: its name, an IPv4, or an IPv6 without its brackets (`[::1]:8443` was cut
+/// at its first ':')
+fn addr_host(address: &str) -> String {
+    let rest = address.trim().trim_start_matches("https://").trim_start_matches("http://");
+    let hostport = rest.split('/').next().unwrap_or("");
+    let host = match hostport.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => hostport.split(':').next().unwrap_or(""),
+    };
+    host.to_lowercase()
+}
+
+/// the addresses of a node's host, looked up in at most 5 s (an IP is itself)
+async fn host_ips(host: &str) -> Vec<String> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return vec![ip.to_string()];
+    }
+    match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443u16))).await {
+        Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
+        Ok(Err(e)) => {
+            eprintln!("update all: {}: {}", host, e);
+            vec![]
+        }
+        Err(_) => {
+            eprintln!("update all: {}: no answer from DNS in 5 s", host);
+            vec![]
+        }
+    }
 }
 
 /// "Update all": the nodes, the tunnel servers (they take the panel's binary), then the panel itself.
-/// Used by the button and by the nightly automatic update.
-pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
+/// Used by the button and by the nightly automatic update. `before_panel` gets the result so far right before the
+/// panel updates itself (the update restarts it: what is not kept by then is never kept).
+pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Value)) -> Value {
     let app = app.clone();
     let latest = crate::admin::latest_version(&app).await.unwrap_or_default();
     let target = if latest.is_empty() { crate::VERSION.to_string() } else { latest.clone() };
@@ -3735,18 +3806,8 @@ pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
     let mut jobs = vec![];
     // every node, a relay whose VPN serves nobody too (it runs the same program)
     for n in app.db.nodes().into_iter().filter(|n| n.id != "local") {
-        let host = n
-            .address
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .split(['/', ':'])
-            .next()
-            .unwrap_or("")
-            .to_lowercase();
-        let ips: Vec<String> = match tokio::net::lookup_host((host.as_str(), 443u16)).await {
-            Ok(it) => it.map(|a| a.ip().to_string()).collect(),
-            Err(_) => vec![],
-        };
+        let host = addr_host(&n.address);
+        let ips = host_ips(&host).await;
         for s in srv.iter() {
             let ip = seen_now.get(&s.id).map(|x| x.ip.clone()).unwrap_or_default();
             if s.node == n.id || s.addr.trim().to_lowercase() == host || (!ip.is_empty() && ips.contains(&ip)) {
@@ -3755,7 +3816,8 @@ pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
             }
         }
         let cur = serde_json::from_str::<Value>(&n.info).ok().and_then(|v| v["version"].as_str().map(|x| x.to_string())).unwrap_or_default();
-        if !cur.is_empty() && cur == target {
+        // 3.85: by version order: one already newer than the target is not taken back
+        if !cur.is_empty() && !ver_lt(&cur, &target) {
             continue;
         }
         let a = app.clone();
@@ -3787,7 +3849,7 @@ pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
     let mut manual: Vec<String> = vec![];
     for s in srv.iter().filter(|s| !covered.contains(&s.id)) {
         let Some(x) = seen_now.get(&s.id) else { continue };
-        if now() - x.at >= 20 || x.version.is_empty() || x.version == target {
+        if now() - x.at >= 20 || x.version.is_empty() || !ver_lt(&x.version, &target) {
             continue;
         }
         // the agent code that updates itself from the panel exists since 2.7.0
@@ -3802,13 +3864,14 @@ pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
     }
     crate::sync::refresh_after_update(&app, restarting, &target);
     let mut panel_msg = json!("current");
+    let covered_names: Vec<String> = srv.iter().filter(|s| covered.contains(&s.id)).map(|s| s.name.clone()).collect();
     if panel_old {
+        before_panel(&json!({ "ok": true, "latest": latest, "panel": "updating", "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names }));
         panel_msg = match crate::admin::self_update(&app).await {
             Ok(v) => json!(format!("updating to {}", v)),
             Err(e) => json!(format!("failed: {}", e)),
         };
     }
-    let covered_names: Vec<String> = srv.iter().filter(|s| covered.contains(&s.id)).map(|s| s.name.clone()).collect();
     json!({ "ok": true, "latest": latest, "panel": panel_msg, "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names })
 }
 
@@ -3852,14 +3915,25 @@ pub async fn auto_update_loop(app: Arc<App>) {
         let msg = if latest.is_empty() {
             "GitHub could not be reached; nothing was updated".to_string()
         } else {
-            let r = run_update_all(&app).await;
-            let nodes = r["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
-            let agents = r["agents"].as_array().map(|a| a.len()).unwrap_or(0);
-            format!("v{}: panel {}, {} node(s), {} tunnel server(s)", latest, r["panel"].as_str().unwrap_or(""), nodes, agents)
+            // 3.85: kept before the panel updates itself too (it restarts then, and the night's result was lost)
+            let a2 = app.clone();
+            let r = run_update_all(&app, |r| note_auto_update(&a2, &update_summary(&latest, r))).await;
+            update_summary(&latest, &r)
         };
-        eprintln!("automatic update: {}", msg);
-        app.db.set("auto_update_last", &json!({ "ts": now(), "msg": msg }).to_string());
+        note_auto_update(&app, &msg);
     }
+}
+
+/// one line of what the nightly update did
+fn update_summary(latest: &str, r: &Value) -> String {
+    let nodes = r["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
+    let agents = r["agents"].as_array().map(|a| a.len()).unwrap_or(0);
+    format!("v{}: panel {}, {} node(s), {} tunnel server(s)", latest, r["panel"].as_str().unwrap_or(""), nodes, agents)
+}
+
+fn note_auto_update(app: &App, msg: &str) {
+    eprintln!("automatic update: {}", msg);
+    app.db.set("auto_update_last", &json!({ "ts": now(), "msg": msg }).to_string());
 }
 
 async fn auto_update_get(State(app): St, h: HeaderMap) -> Response {
@@ -4640,6 +4714,24 @@ mod input_tests {
         // its own forwarded port
         r.tcp = vec!["51820".into()];
         assert!(own_clash(&r).is_some());
+    }
+
+    /// 3.85: a node address in IPv6 keeps its host; the 251st GRE link is refused, not given link 1 again;
+    /// versions compare as versions
+    #[test]
+    fn update_hosts_gre_slots_and_versions() {
+        assert_eq!(addr_host("https://[2001:DB8::1]:8443/x"), "2001:db8::1");
+        assert_eq!(addr_host("http://Node.Example.com:2053"), "node.example.com");
+        assert_eq!(addr_host("1.2.3.4"), "1.2.3.4");
+        let mut list: Vec<TServer> = (1..=250u8).map(|n| TServer { id: format!("s{n}"), gre_n: n, gre_ip: "1.1.1.1".into(), ..Default::default() }).collect();
+        list.push(TServer { id: "new".into(), ..Default::default() });
+        let e = gre_apply_body(&mut list, "new", &json!({ "gre_ip": "2.2.2.2" }));
+        assert!(e.is_err());
+        assert!(list.iter().find(|x| x.id == "new").is_some_and(|x| x.gre_n == 0 && x.gre_ip.is_empty()), "nothing half set");
+        list.remove(4);
+        assert!(gre_apply_body(&mut list, "new", &json!({ "gre_ip": "2.2.2.2" })).is_ok());
+        assert_eq!(list.iter().find(|x| x.id == "new").map(|x| x.gre_n), Some(5));
+        assert!(ver_lt("3.9.0", "3.10.0") && !ver_lt("3.85.1", "3.85.0") && !ver_lt("3.85.0", "3.85.0"));
     }
 
     /// 3.85: a removed server's removal moves on only for the server itself; the token stays out of the list
