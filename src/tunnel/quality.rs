@@ -62,28 +62,47 @@ fn verdicts() -> &'static Mutex<HashMap<String, bool>> {
     V.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn sample_of(q: &Value) -> Option<Sample> {
-    Some(Sample {
-        at: q["at"].as_i64()?,
-        loss: q["loss"].as_f64()?,
-        ping: q["ping"].as_u64().unwrap_or(0),
-        jit: q["jit"].as_f64().unwrap_or(0.0),
-        max: q["max"].as_u64().unwrap_or(0),
-    })
+/// tunnel -> the agent's own time of the last result taken (only to know a new one from the same one again)
+fn last_seen() -> &'static Mutex<HashMap<String, i64>> {
+    static L: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// One result as the agent sent it: (its own time, the numbers). Numbers that cannot be (not finite, a loss
+/// outside 0..100, a jitter of more than a minute) make no sample: one of them poisoned every mean after it
+fn sample_of(q: &Value) -> Option<(i64, Sample)> {
+    let at = q["at"].as_i64()?;
+    let loss = q["loss"].as_f64()?;
+    let jit = q["jit"].as_f64().unwrap_or(0.0);
+    if !loss.is_finite() || !jit.is_finite() || !(0.0..=100.0).contains(&loss) || !(0.0..=60_000.0).contains(&jit) {
+        return None;
+    }
+    Some((at, Sample { at, loss, ping: q["ping"].as_u64().unwrap_or(0).min(60_000), jit, max: q["max"].as_u64().unwrap_or(0).min(60_000) }))
 }
 
 /// Takes the newest result of every tunnel (called by the panel's tunnel loop every few seconds).
 pub fn ingest(app: &App) {
     let live = live_quality(app);
-    let t = now();
     let mut h = hist().lock().unwrap_or_else(|e| e.into_inner());
-    h.retain(|id, _| live.iter().any(|(tu, _, _)| &tu.id == id));
-    for (tu, _, q) in &live {
-        let Some(s) = q.as_ref().and_then(sample_of) else { continue };
-        let v = h.entry(tu.id.clone()).or_default();
-        if v.back().map(|x| x.at < s.at).unwrap_or(true) {
-            v.push_back(s);
+    let mut seen = last_seen().lock().unwrap_or_else(|e| e.into_inner());
+    take(&mut h, &mut seen, live.iter().map(|(tu, _, q)| (tu.id.as_str(), q.as_ref())).collect(), now());
+}
+
+/// 3.85: a result is new when the agent's time of it changed, and it is kept with the panel's time: an agent
+/// whose clock ran ahead made every later result look old (none was taken until the panel's clock caught up),
+/// and one behind had its results dropped as older than the window at once
+fn take(h: &mut HashMap<String, VecDeque<Sample>>, seen: &mut HashMap<String, i64>, live: Vec<(&str, Option<&Value>)>, t: i64) {
+    h.retain(|id, _| live.iter().any(|(x, _)| x == id));
+    seen.retain(|id, _| live.iter().any(|(x, _)| x == id));
+    for (id, q) in live {
+        let Some((agent_at, mut s)) = q.and_then(sample_of) else { continue };
+        if seen.get(id) == Some(&agent_at) {
+            continue;
         }
+        seen.insert(id.to_string(), agent_at);
+        s.at = t;
+        let v = h.entry(id.to_string()).or_default();
+        v.push_back(s);
         while v.front().map(|x| t - x.at > KEEP).unwrap_or(false) {
             v.pop_front();
         }
@@ -388,6 +407,34 @@ pub fn report(app: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 3.85: results are kept by the panel's clock (an agent's clock ahead or behind does not matter), the same
+    /// result twice is taken once, and impossible numbers make no sample
+    #[test]
+    fn results_are_kept_by_the_panels_clock_and_bad_numbers_are_dropped() {
+        let mut h = HashMap::new();
+        let mut seen = HashMap::new();
+        let q = |at: i64, loss: f64| serde_json::json!({ "at": at, "loss": loss, "ping": 40, "jit": 2.0, "max": 60 });
+        let t = 1_000_000;
+        // an agent a day ahead, then one result again, then its next one
+        let (a, b) = (q(t + 86_400, 0.0), q(t + 86_460, 5.0));
+        take(&mut h, &mut seen, vec![("x", Some(&a))], t);
+        take(&mut h, &mut seen, vec![("x", Some(&a))], t + 5);
+        take(&mut h, &mut seen, vec![("x", Some(&b))], t + 60);
+        let v: Vec<i64> = h["x"].iter().map(|s| s.at).collect();
+        assert_eq!(v, vec![t, t + 60], "two results, by the panel's time");
+        // an agent far behind: still taken (it was dropped as older than the window)
+        let c = q(t - 86_400, 1.0);
+        take(&mut h, &mut seen, vec![("x", Some(&c))], t + 120);
+        assert_eq!(h["x"].len(), 3);
+        assert!(agg(&h["x"].iter().copied().collect::<Vec<_>>(), t + 120, 600, 1).is_some_and(|a| a.loss == 2.0));
+        for bad in [q(t, 101.0), q(t, -1.0), serde_json::json!({ "at": t, "loss": 1.0, "jit": 1e300 })] {
+            assert!(sample_of(&bad).is_none(), "{bad}");
+        }
+        // a tunnel gone leaves nothing
+        take(&mut h, &mut seen, vec![], t + 180);
+        assert!(h.is_empty() && seen.is_empty());
+    }
 
     fn s(at: i64, loss: f64, jit: f64) -> Sample {
         Sample { at, loss, ping: 70, jit, max: 90 }

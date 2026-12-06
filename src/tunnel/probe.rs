@@ -32,15 +32,23 @@ pub async fn speed_addr() -> Option<SocketAddr> {
     let a = l.local_addr().ok()?;
     tokio::spawn(async move {
         if let Ok(Ok((c, _))) = tokio::time::timeout(Duration::from_secs(15), l.accept()).await {
-            serve(c).await;
+            // 3.85: a test is over in 20 s; a stream that stops reading or sending must not hold this task
+            if tokio::time::timeout(SERVE_MAX, serve(c)).await.is_err() {
+                eprintln!("tunnel test: a speed stream was cut after {:?}", SERVE_MAX);
+            }
         }
     });
     Some(a)
 }
 
+/// the longest one speed stream is served
+const SERVE_MAX: Duration = Duration::from_secs(25);
+
 /// 'P' -> one byte back (repeatable) · 'D'+n -> n bytes down · 'U'+n -> read n bytes, one byte back
 async fn serve(mut c: TcpStream) {
-    let _ = c.set_nodelay(true);
+    if let Err(e) = c.set_nodelay(true) {
+        eprintln!("tunnel test: speed stream: {}", e);
+    }
     let mut cmd = [0u8; 1];
     let buf = vec![0x5Au8; 64 * 1024];
     loop {
@@ -63,7 +71,9 @@ async fn serve(mut c: TcpStream) {
                     }
                     left -= k;
                 }
-                let _ = c.flush().await;
+                if c.flush().await.is_err() {
+                    return;
+                }
             }
             b'U' => {
                 let Ok(n) = c.read_u32().await else { return };
@@ -93,7 +103,9 @@ async fn speed_stream(s: &Arc<Session>) -> Option<TcpStream> {
     let (server_side, _) = accepted.ok()?;
     let s2 = s.clone();
     tokio::spawn(async move { s2.open_tcp(server_side, SPEED).await });
-    let _ = client.set_nodelay(true);
+    if let Err(e) = client.set_nodelay(true) {
+        eprintln!("tunnel test: speed stream: {}", e);
+    }
     Some(client)
 }
 
@@ -159,29 +171,50 @@ async fn tcp_test(s: &Arc<Session>) -> Result<(u64, f64, f64), String> {
     Ok((ping, down, up))
 }
 
+/// What one echo run holds while it runs: its flow in the tunnel's table of UDP flows and the task that sends.
+/// Both go when the run ends in any way (an error, a timeout around it, the test cancelled): the flow was left
+/// in the table and the sender kept sending into a tunnel whose test was over.
+struct EchoRun {
+    shared: Arc<Shared>,
+    flow: u32,
+    sender: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for EchoRun {
+    fn drop(&mut self) {
+        if let Some(t) = self.sender.take() {
+            t.abort();
+        }
+        self.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.flow);
+    }
+}
+
 /// Sends `n` small packets through the tunnel to the exit's echo, `gap` apart, and waits `wait`
 /// after the last one. Returns the round trip of every packet in the order they were sent (None =
-/// it did not come back).
+/// it did not come back). The times are of a monotonic clock (milliseconds since the run began, in the
+/// packet): a wall clock that steps made round trips of hours or of nothing.
 async fn udp_echo(s: &Arc<Session>, shared: &Arc<Shared>, flow: u32, n: u64, gap: Duration, wait: Duration) -> Result<Vec<Option<u64>>, String> {
     // the tunnel delivers replies to (a, b): a sends them, b receives them
     let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?);
     let b = UdpSocket::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
     let b_addr = b.local_addr().map_err(|e| e.to_string())?;
     shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).insert(flow, (a.clone(), b_addr, now_ms()));
-    let start = now_ms();
-    let sender = {
+    let base = Instant::now();
+    let ms = move || base.elapsed().as_millis() as u64;
+    let mut run = EchoRun { shared: shared.clone(), flow, sender: None };
+    run.sender = Some({
         let s = s.clone();
         tokio::spawn(async move {
             for i in 0..n {
                 let mut p = Vec::with_capacity(64);
                 p.extend_from_slice(&i.to_be_bytes());
-                p.extend_from_slice(&now_ms().to_be_bytes());
+                p.extend_from_slice(&ms().to_be_bytes());
                 p.resize(64, 0);
                 s.send_udp(flow, ECHO, &p).await;
                 tokio::time::sleep(gap).await;
             }
         })
-    };
+    });
     let mut got: Vec<Option<u64>> = vec![None; n as usize];
     let mut back = 0u64;
     let mut buf = [0u8; 256];
@@ -190,19 +223,21 @@ async fn udp_echo(s: &Arc<Session>, shared: &Arc<Shared>, flow: u32, n: u64, gap
         let left = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(left, b.recv_from(&mut buf)).await {
             Ok(Ok((k, _))) if k >= 16 => {
-                let i = u64::from_be_bytes(buf[0..8].try_into().unwrap());
-                let t0 = u64::from_be_bytes(buf[8..16].try_into().unwrap());
-                if t0 >= start && i < n && got[i as usize].is_none() {
-                    got[i as usize] = Some(now_ms().saturating_sub(t0));
+                let (Ok(ib), Ok(tb)) = (<[u8; 8]>::try_from(&buf[0..8]), <[u8; 8]>::try_from(&buf[8..16])) else { continue };
+                let (i, t0) = (u64::from_be_bytes(ib), u64::from_be_bytes(tb));
+                let now = ms();
+                // a packet of an earlier run on this flow, or one changed on the way: not ours
+                if t0 <= now && i < n && got[i as usize].is_none() {
+                    got[i as usize] = Some(now - t0);
                     back += 1;
                 }
             }
-            Ok(_) => {}
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return Err(e.to_string()),
             Err(_) => break,
         }
     }
-    let _ = sender.await;
-    shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&flow);
+    drop(run);
     Ok(got)
 }
 
@@ -268,4 +303,31 @@ pub async fn measure(s: Arc<Session>, shared: Arc<Shared>) -> Value {
         Err(e) => v["udp_error"] = json!(e),
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3.85: a run that ends in any way (here: cancelled from outside) takes its flow out of the table and stops
+    /// its sender
+    #[tokio::test]
+    async fn an_echo_run_cut_short_leaves_nothing_behind() {
+        let shared = Arc::new(Shared::default());
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+        let addr = sock.local_addr().expect("addr");
+        shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).insert(7, (sock, addr, now_ms()));
+        let sender = tokio::spawn(std::future::pending::<()>());
+        let run = EchoRun { shared: shared.clone(), flow: 7, sender: Some(sender) };
+        let h = run.sender.as_ref().map(|t| t.abort_handle()).expect("sender");
+        let f = tokio::spawn(async move {
+            let _held = run;
+            std::future::pending::<()>().await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        f.abort();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        assert!(h.is_finished());
+    }
 }
