@@ -287,6 +287,11 @@ async fn handshake_inner(mut raw: Raw, token: &str, client: bool, pad: bool) -> 
     let mut tp = [0u8; 32];
     tp.copy_from_slice(&theirs[..32]);
     let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(tp));
+    // a low-order point from the other side makes the shared secret a known value (all zeros): the keys
+    // would then hang on the token alone
+    if !shared.was_contributory() {
+        return Err("the other side sent a weak key".into());
+    }
     let (hc, hs) = if client { (&mine[..], &theirs[..]) } else { (&theirs[..], &mine[..]) };
     let (c2s, s2c) = derive(token, shared.as_bytes(), hc, hs)?;
     let (txk, rxk) = if client { (c2s, s2c) } else { (s2c, c2s) };
@@ -443,32 +448,39 @@ pub async fn dial(transport: &str, remote: &str, sni: &str, host_header: &str, p
     match transport {
         "ws" => {
             let io: BoxIo = Box::new(tcp);
-            let url = format!("ws://{}{}", req_host, path);
-            let (ws, _) = tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(ws_config())).await?;
-            Ok(Raw::Ws(ws))
+            ws_upgrade(&req_host, &path, io).await
         }
         "wss" => {
             // SNI spoof: the TLS hello carries `sni`; with `frag` it leaves in tiny pieces. The
             // cipher suites are listed in Chrome's order so the hello is less different from a
             // browser's (a plain rustls hello is itself a recognisable fingerprint).
             let io = tls_connect(&tls_connector_with(&[b"http/1.1"], true), &sni_name, tcp, frag).await?;
-            let url = format!("ws://{}{}", req_host, path);
-            let (ws, _) = tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(ws_config())).await?;
-            Ok(Raw::Ws(ws))
+            ws_upgrade(&req_host, &path, io).await
         }
         "cdn" => {
             // the Host header is the CDN domain; when it is not set, it follows the SNI
             // only http/1.1: the WebSocket upgrade below is HTTP/1.1, and an edge that picks h2
             // would not understand it
             let io = tls_connect(&tls_connector_with(&[b"http/1.1"], true), &sni_name, tcp, frag).await?;
-            let url = format!("ws://{}{}", req_host, path);
-            let (ws, _) = tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(ws_config())))
-                .await
-                .map_err(|_| "the CDN did not answer the WebSocket request")??;
-            Ok(Raw::Ws(ws))
+            ws_upgrade(&req_host, &path, io).await
         }
         _ => Ok(Raw::Stream(Box::new(tcp))),
     }
+}
+
+/// How long the WebSocket upgrade (the HTTP request and its answer) may take: a server or an edge that takes
+/// the connection and never answers must not hold the dial for ever
+#[cfg(not(test))]
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(12);
+#[cfg(test)]
+const UPGRADE_TIMEOUT: Duration = Duration::from_millis(500);
+
+async fn ws_upgrade(req_host: &str, path: &str, io: BoxIo) -> Res<Raw> {
+    let url = format!("ws://{}{}", req_host, path);
+    let (ws, _) = tokio::time::timeout(UPGRADE_TIMEOUT, tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(ws_config())))
+        .await
+        .map_err(|_| "the server did not answer the WebSocket request")??;
+    Ok(Raw::Ws(ws))
 }
 
 /// (path, HTTP Host, TLS name) of a dial. The path always starts with "/". The TLS name is the
@@ -480,6 +492,8 @@ pub(super) fn request_parts(remote: &str, sni: &str, host_header: &str, path: &s
     let path = if path.is_empty() { "/".to_string() } else if path.starts_with('/') { path.to_string() } else { format!("/{}", path) };
     let req_host = if host_header.trim().is_empty() { sni_name.clone() } else { host_header.trim().to_string() };
     let req_host = req_host.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).find(|x| !x.is_empty()).unwrap_or(&host).to_string();
+    // an IPv6 address in a URL and a Host header is written in brackets
+    let req_host = if req_host.parse::<std::net::Ipv6Addr>().is_ok() { format!("[{}]", req_host) } else { req_host };
     (path, req_host, sni_name)
 }
 
@@ -655,12 +669,8 @@ pub(crate) fn tls_acceptor_with(cert_file: &str, key_file: &str, alpn: &[&[u8]],
     let (certs, key) = if !cert_file.is_empty() && !key_file.is_empty() {
         let c = std::fs::read(cert_file)?;
         let k = std::fs::read(key_file)?;
-        let certs: Vec<rustls::pki_types::CertificateDer<'static>> = pem_blocks(&c, "CERTIFICATE").into_iter().map(rustls::pki_types::CertificateDer::from).collect();
-        let key = pem_blocks(&k, "PRIVATE KEY")
-            .into_iter()
-            .next()
-            .map(|d| rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(d)))
-            .ok_or("no PKCS#8 private key in the key file")?;
+        let certs: Vec<rustls::pki_types::CertificateDer<'static>> = pem_blocks(&c).into_iter().filter(|(l, _)| l == "CERTIFICATE").map(|(_, d)| rustls::pki_types::CertificateDer::from(d)).collect();
+        let key = pem_key(&k).ok_or("no private key (PKCS#8, EC or RSA) in the key file")?;
         if certs.is_empty() {
             return Err("no certificate in the certificate file".into());
         }
@@ -678,26 +688,38 @@ pub(crate) fn tls_acceptor_with(cert_file: &str, key_file: &str, alpn: &[&[u8]],
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
 }
 
-/// Very small PEM reader: the base64 bodies of "-----BEGIN <label>" blocks (label may have a prefix, like "EC PRIVATE KEY").
-fn pem_blocks(data: &[u8], label: &str) -> Vec<Vec<u8>> {
+/// Very small PEM reader: (label, body) of every "-----BEGIN <label>-----" block
+fn pem_blocks(data: &[u8]) -> Vec<(String, Vec<u8>)> {
     let text = String::from_utf8_lossy(data);
     let mut out = vec![];
-    let mut cur: Option<String> = None;
+    let mut cur: Option<(String, String)> = None;
     for line in text.lines() {
         let l = line.trim();
-        if l.starts_with("-----BEGIN") && l.contains(label) {
-            cur = Some(String::new());
+        if let Some(label) = l.strip_prefix("-----BEGIN ").and_then(|x| x.strip_suffix("-----")) {
+            cur = Some((label.trim().to_string(), String::new()));
         } else if l.starts_with("-----END") {
-            if let Some(b) = cur.take() {
+            if let Some((label, b)) = cur.take() {
                 if let Some(d) = b64decode(&b) {
-                    out.push(d);
+                    out.push((label, d));
                 }
             }
-        } else if let Some(b) = cur.as_mut() {
+        } else if let Some((_, b)) = cur.as_mut() {
             b.push_str(l);
         }
     }
     out
+}
+
+/// The first private key of a PEM file, of the kind its label says: "PRIVATE KEY" is PKCS#8, "EC PRIVATE KEY"
+/// is SEC1 and "RSA PRIVATE KEY" PKCS#1 (an EC or RSA key read as PKCS#8 is refused by rustls)
+fn pem_key(data: &[u8]) -> Option<rustls::pki_types::PrivateKeyDer<'static>> {
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
+    pem_blocks(data).into_iter().find_map(|(label, d)| match label.as_str() {
+        "PRIVATE KEY" => Some(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(d))),
+        "EC PRIVATE KEY" => Some(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(d))),
+        "RSA PRIVATE KEY" => Some(PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(d))),
+        _ => None,
+    })
 }
 
 pub(crate) fn b64decode(s: &str) -> Option<Vec<u8>> {
@@ -796,5 +818,72 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 3.85: a peer that sends a low-order key (all zeros) is refused before any key is made from it
+    #[tokio::test]
+    async fn a_weak_key_from_the_other_side_is_refused() {
+        let (a, mut b) = tokio::io::duplex(4096);
+        let peer = tokio::spawn(async move {
+            let mut hello = [0u8; 48];
+            b.read_exact(&mut hello).await.expect("hello");
+            b.write_all(&[0u8; 48]).await.expect("answer");
+            b
+        });
+        let r = handshake(Raw::Stream(Box::new(a)), "token", true, false).await;
+        let e = r.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("weak key"), "{}", e);
+        peer.await.expect("peer");
+    }
+
+    /// 3.85: a server that takes the connection and never answers the upgrade does not hold the dial
+    #[tokio::test]
+    async fn a_silent_server_does_not_hold_a_websocket_dial() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = l.local_addr().expect("addr");
+        let hold = tokio::spawn(async move {
+            let (s, _) = l.accept().await.expect("accept");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(s);
+        });
+        let t = std::time::Instant::now();
+        let r = dial("ws", &addr.to_string(), "", "", "/", "t", false, Default::default()).await;
+        assert!(r.is_err());
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        hold.abort();
+    }
+
+    #[test]
+    fn an_ipv6_host_is_bracketed() {
+        let (_, h, sni) = request_parts("[2001:db8::1]:443", "", "", "");
+        assert_eq!((h.as_str(), sni.as_str()), ("[2001:db8::1]", "2001:db8::1"));
+        let (_, h, _) = request_parts("1.2.3.4:443", "", "cdn.example.com, x", "");
+        assert_eq!(h, "cdn.example.com");
+    }
+
+    /// 3.85: the key kind follows the PEM label (an EC or RSA key was read as PKCS#8 and refused)
+    #[test]
+    fn the_key_kind_follows_the_label() {
+        let pem = |label: &str| format!("-----BEGIN {l}-----\nAQID\n-----END {l}-----\n", l = label);
+        assert!(matches!(pem_key(pem("PRIVATE KEY").as_bytes()), Some(rustls::pki_types::PrivateKeyDer::Pkcs8(_))));
+        assert!(matches!(pem_key(pem("EC PRIVATE KEY").as_bytes()), Some(rustls::pki_types::PrivateKeyDer::Sec1(_))));
+        assert!(matches!(pem_key(pem("RSA PRIVATE KEY").as_bytes()), Some(rustls::pki_types::PrivateKeyDer::Pkcs1(_))));
+        assert!(pem_key(pem("ENCRYPTED PRIVATE KEY").as_bytes()).is_none());
+        assert!(pem_key(pem("CERTIFICATE").as_bytes()).is_none());
+        // a real key and certificate make an acceptor
+        let ck = rcgen::generate_simple_self_signed(vec!["kanki.test".into()]).expect("cert");
+        let dir = std::env::temp_dir().join(format!("kanki-pem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (c, k) = (dir.join("c.pem"), dir.join("k.pem"));
+        std::fs::write(&c, ck.cert.pem()).expect("cert file");
+        std::fs::write(&k, ck.key_pair.serialize_pem()).expect("key file");
+        assert!(tls_acceptor_with(&c.to_string_lossy(), &k.to_string_lossy(), &[], false).is_ok());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }
