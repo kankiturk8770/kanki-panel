@@ -269,7 +269,7 @@ fn set_keyless(mark: &str, on: bool) -> std::io::Result<()> {
     }
 }
 
-fn remove_if_present(path: &str) -> std::io::Result<()> {
+pub fn remove_if_present(path: &str) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         x => x,

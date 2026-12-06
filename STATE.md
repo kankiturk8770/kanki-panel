@@ -1,5 +1,10 @@
 # STATE
 
+## 3.85.0 — Phase 1 hardening (done)
+- sync.rs: one `db.immediate` transaction per round for peer counters + user traffic (`save_round`); counters clamped/saturating (`peer_delta`); off nodes' last traffic counted; `LIVE_FOR` 75 s; LIVE/sessions/login locks pruned; `Reading` drop guard; `after_limit_lock`; node answers need a success status (`answer_of`).
+- wg.rs: KANKI-LIMIT built via `isolate::ensure_chain` + `top_jumps` (no `sh -c`, cached only on success); peers added with batched `addconf` (keys validated, no psk line when empty), removed in batches; `awg_params` reads `[Interface]` only. mtu.rs: `-w`, one apply at a time, done only on success.
+- xray/panel.rs: `edit()`/`cfg_lock` and `ibt_lock` for settings RMW; CDN SNI/ALPN/authority; gRPC mode/authority and VMess ALPN in links; SS forced to tcp, UDP `port_busy`; `link_outbound` stricter; outbound secrets masked in `get_all` and restored on save (`unmask`); pinned Xray version only; reserved tags; `check_link_values`. amnezia.rs: one Interface + one Peer, real keys. hy2: `/dump/streams` capped.
+
 ## 3.85.0 — KANKI MIX removed everywhere (done; version bumped)
 - Gone: `src/vpn/kmix.rs`, `src/vpn/kmix-server/` (Go), `assets/bin/kanki-mix-server`, `assets/panel/js/06-kmix.js`, all `/api/kmix*` routes, sub/SyncReq/SyncResp fields, tunnel profile `kmix`, Game-FEC classify/bulk lane (`netq` game TOS), install menu 4, CI Go step. Entries below that mention it are history.
 - `db::RETIRED_CORES` (mtun, kping, kmix) + `retire_cores_once` (`mig_385_cores`); `migrate_phase3` keeps a stored tier when the list has only retired names (untiered old accounts still derive from them: nobody loses a tier); `migrate_access` no longer recomputes stored `basic`/`pro` tiers.

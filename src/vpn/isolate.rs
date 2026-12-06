@@ -75,7 +75,7 @@ fn renamed(want: &[String], from: &str, to: &str) -> Vec<String> {
         .collect()
 }
 
-fn tool_here(t: &str) -> bool {
+pub fn tool_here(t: &str) -> bool {
     Command::new(t).arg("-V").output().map(|o| o.status.success()).unwrap_or(false)
 }
 

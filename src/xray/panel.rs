@@ -302,12 +302,34 @@ pub struct XraySettings {
 }
 
 pub fn settings(app: &App) -> XraySettings {
-    let mut s: XraySettings = serde_json::from_str(&app.db.get("xray_cfg")).unwrap_or_else(|_| XraySettings { block_private: true, block_bt: false, ..Default::default() });
+    let s = load(app);
+    if !s.secret.is_empty() {
+        return s;
+    }
+    // the first read ever makes the secret, under the lock (two at once made two secrets, one lost)
+    edit(app).1
+}
+
+fn load(app: &App) -> XraySettings {
+    serde_json::from_str(&app.db.get("xray_cfg")).unwrap_or_else(|_| XraySettings { block_private: true, block_bt: false, ..Default::default() })
+}
+
+/// The Xray settings are read, changed and written back by many requests: one at a time
+fn cfg_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 3.85: the settings to change, with the lock held until the guard goes (two saves at once lost one of them).
+/// Never call `edit` again, or anything that does, while holding it.
+fn edit(app: &App) -> (std::sync::MutexGuard<'static, ()>, XraySettings) {
+    let g = cfg_lock();
+    let mut s = load(app);
     if s.secret.is_empty() {
         s.secret = rand_token(40);
-        app.db.set("xray_cfg", &serde_json::to_string(&s).unwrap_or_default());
+        save(app, &s);
     }
-    s
+    (g, s)
 }
 
 fn save(app: &App, s: &XraySettings) {
@@ -318,7 +340,7 @@ fn save(app: &App, s: &XraySettings) {
 /// user, who must not get inbounds that were limited to the old one. A list that becomes empty would mean
 /// "every user", so it keeps 0 (no user has that number): still nobody.
 pub fn forget_user(app: &App, id: i64) {
-    let mut s = settings(app);
+    let (_cfg, mut s) = edit(app);
     let mut changed = false;
     for ib in s.inbounds.iter_mut().filter(|ib| ib.only.contains(&id)) {
         ib.only.retain(|x| *x != id);
@@ -741,9 +763,16 @@ fn split_host_port(hp: &str) -> Option<(String, u16)> {
 }
 
 /// The stream settings a client uses for a link's transport and security.
-fn client_stream(q: &HashMap<String, String>) -> Value {
+fn client_stream(q: &HashMap<String, String>) -> Result<Value, String> {
     let g = |k: &str| q.get(k).cloned().unwrap_or_default();
     let net = { let n = g("type"); if n.is_empty() { "tcp".to_string() } else { n } };
+    // 3.85: a transport or security Xray would refuse is refused here, with the reason (the config failed later)
+    if !["tcp", "raw", "ws", "httpupgrade", "xhttp", "splithttp", "grpc", "kcp"].contains(&net.as_str()) {
+        return Err(format!("the link's transport «{}» is not supported", net.chars().take(20).collect::<String>()));
+    }
+    if !["", "none", "tls", "reality"].contains(&g("security").as_str()) {
+        return Err("the link's security is not none, tls or reality".into());
+    }
     let mut st = json!({ "network": net });
     let path = { let p = g("path"); if p.is_empty() { "/".to_string() } else { p } };
     match net.as_str() {
@@ -780,45 +809,81 @@ fn client_stream(q: &HashMap<String, String>) -> Value {
         }
         _ => {}
     }
-    st
+    Ok(st)
 }
 
 /// Turn a vless:// vmess:// trojan:// ss:// link into an Xray outbound (for chaining to another server).
 pub fn link_outbound(link: &str) -> Result<Value, String> {
     let link = link.trim();
     let bad = || "the link is not a vless, vmess, trojan or ss link".to_string();
+    if link.len() > 8192 {
+        return Err("the link is too long".into());
+    }
     let (scheme, rest) = link.split_once("://").ok_or_else(bad)?;
     let rest = rest.split('#').next().unwrap_or("");
     if scheme == "vmess" {
         let raw = b64_any(rest).ok_or_else(bad)?;
         let j: Value = serde_json::from_slice(&raw).map_err(|_| bad())?;
-        let s = |k: &str| match &j[k] { Value::String(x) => x.clone(), Value::Number(n) => n.to_string(), _ => String::new() };
+        let s = |k: &str| match &j[k] { Value::String(x) => x.trim().to_string(), Value::Number(n) => n.to_string(), _ => String::new() };
+        let net = s("net");
         let mut q: HashMap<String, String> = HashMap::new();
-        q.insert("type".into(), s("net"));
+        q.insert("type".into(), net.clone());
         q.insert("security".into(), if s("tls") == "tls" { "tls".into() } else { String::new() });
         q.insert("sni".into(), s("sni"));
         q.insert("fp".into(), s("fp"));
         q.insert("alpn".into(), s("alpn"));
-        q.insert("host".into(), s("host"));
         q.insert("mode".into(), s("mode"));
-        q.insert("headerType".into(), s("type"));
-        if s("net") == "grpc" {
+        if net == "grpc" {
+            // 3.85: in a VMess link gRPC's mode is "type" and its authority "host" (they were read as an HTTP header)
             q.insert("serviceName".into(), s("path"));
+            q.insert("mode".into(), s("type"));
+            q.insert("authority".into(), s("host"));
         } else {
+            q.insert("host".into(), s("host"));
+            q.insert("headerType".into(), s("type"));
             q.insert("path".into(), s("path"));
         }
-        let port: u16 = s("port").parse().map_err(|_| bad())?;
+        let port: u16 = s("port").parse().ok().filter(|p| *p > 0).ok_or_else(bad)?;
+        let (add, id) = (s("add"), s("id"));
+        if add.is_empty() || id.is_empty() {
+            return Err(bad());
+        }
         return Ok(json!({
             "protocol": "vmess",
-            "settings": { "vnext": [{ "address": s("add"), "port": port, "users": [{ "id": s("id"), "security": if s("scy").is_empty() { "auto".to_string() } else { s("scy") } }] }] },
-            "streamSettings": client_stream(&q),
+            "settings": { "vnext": [{ "address": add, "port": port, "users": [{ "id": id, "security": if s("scy").is_empty() { "auto".to_string() } else { s("scy") } }] }] },
+            "streamSettings": client_stream(&q)?,
         }));
     }
-    let (userinfo, hostq) = rest.rsplit_once('@').ok_or_else(bad)?;
-    let (hp, query) = hostq.split_once('?').unwrap_or((hostq, ""));
-    let hp = hp.trim_end_matches('/');
-    let (host, port) = split_host_port(hp).ok_or_else(bad)?;
+    // 3.85: the query is split off first (an '@' in it was taken as the end of the user part)
+    let (main, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let main = main.trim_end_matches('/');
     let q = query_map(query);
+    if scheme == "ss" {
+        if q.get("plugin").is_some_and(|p| !p.is_empty()) {
+            return Err("Shadowsocks links with a plugin are not supported".into());
+        }
+        // SIP002 (method:password in base64 or plain, then @host:port), or the old whole-base64 form
+        let (ui, hp) = match main.rsplit_once('@') {
+            Some((ui, hp)) => {
+                let ui = crate::util::pct_decode(ui);
+                (if ui.contains(':') { ui } else { String::from_utf8(b64_any(&ui).ok_or_else(bad)?).map_err(|_| bad())? }, hp.to_string())
+            }
+            None => {
+                let all = String::from_utf8(b64_any(main).ok_or_else(bad)?).map_err(|_| bad())?;
+                let (ui, hp) = all.rsplit_once('@').ok_or_else(bad)?;
+                (ui.to_string(), hp.to_string())
+            }
+        };
+        let (host, port) = split_host_port(&hp).filter(|(h, p)| !h.is_empty() && *p > 0).ok_or_else(bad)?;
+        let (method, pass) = ui.split_once(':').filter(|(m, p)| !m.is_empty() && !p.is_empty()).ok_or_else(bad)?;
+        return Ok(json!({ "protocol": "shadowsocks", "settings": { "servers": [{ "address": host, "port": port, "method": method, "password": pass }] } }));
+    }
+    let (userinfo, hp) = main.rsplit_once('@').ok_or_else(bad)?;
+    let (host, port) = split_host_port(hp).filter(|(h, p)| !h.is_empty() && *p > 0).ok_or_else(bad)?;
+    let cred = crate::util::pct_decode(userinfo);
+    if cred.trim().is_empty() {
+        return Err(bad());
+    }
     if q.get("security").map(|x| x.as_str()) == Some("reality") {
         let ok = q.get("pbk").and_then(|k| b64_any(k)).map(|k| k.len() == 32).unwrap_or(false);
         if !ok {
@@ -827,20 +892,13 @@ pub fn link_outbound(link: &str) -> Result<Value, String> {
     }
     match scheme {
         "vless" => {
-            let mut u = json!({ "id": crate::util::pct_decode(userinfo), "encryption": q.get("encryption").cloned().filter(|x| !x.is_empty()).unwrap_or_else(|| "none".into()) });
+            let mut u = json!({ "id": cred, "encryption": q.get("encryption").cloned().filter(|x| !x.is_empty()).unwrap_or_else(|| "none".into()) });
             if let Some(f) = q.get("flow").filter(|f| !f.is_empty()) {
                 u["flow"] = json!(f);
             }
-            Ok(json!({ "protocol": "vless", "settings": { "vnext": [{ "address": host, "port": port, "users": [u] }] }, "streamSettings": client_stream(&q) }))
+            Ok(json!({ "protocol": "vless", "settings": { "vnext": [{ "address": host, "port": port, "users": [u] }] }, "streamSettings": client_stream(&q)? }))
         }
-        "trojan" => Ok(json!({ "protocol": "trojan", "settings": { "servers": [{ "address": host, "port": port, "password": crate::util::pct_decode(userinfo) }] }, "streamSettings": client_stream(&q) })),
-        "ss" => {
-            let ui = crate::util::pct_decode(userinfo);
-            let dec = if ui.contains(':') { ui.into_bytes() } else { b64_any(&ui).ok_or_else(bad)? };
-            let dec = String::from_utf8(dec).map_err(|_| bad())?;
-            let (method, pass) = dec.split_once(':').ok_or_else(bad)?;
-            Ok(json!({ "protocol": "shadowsocks", "settings": { "servers": [{ "address": host, "port": port, "method": method, "password": pass }] } }))
-        }
+        "trojan" => Ok(json!({ "protocol": "trojan", "settings": { "servers": [{ "address": host, "port": port, "password": cred }] }, "streamSettings": client_stream(&q)? })),
         _ => Err(bad()),
     }
 }
@@ -902,6 +960,7 @@ pub fn ib_traffic(app: &App) -> HashMap<String, i64> {
 fn count_inbounds(app: &App, sid: &str, st: &Value) {
     let Some(run) = st["run"].as_str() else { return };
     let Some(ins) = st["inbounds"].as_object() else { return };
+    let _one = ibt_lock();
     let key = format!("xray_ibprev_{}", sid);
     let prev: Value = serde_json::from_str(&app.db.get(&key)).unwrap_or(json!({}));
     let same = prev["run"].as_str() == Some(run);
@@ -913,7 +972,8 @@ fn count_inbounds(app: &App, sid: &str, st: &Value) {
         let delta = if bytes >= before { bytes - before } else { bytes };
         if delta > 0 {
             if let Some(id) = tag.strip_prefix("in-") {
-                *totals.entry(id.to_string()).or_default() += delta;
+                let e = totals.entry(id.to_string()).or_default();
+                *e = e.saturating_add(delta);
                 moved = true;
             }
         }
@@ -924,6 +984,12 @@ fn count_inbounds(app: &App, sid: &str, st: &Value) {
     if moved || !same {
         app.db.set(&key, &json!({ "run": run, "inbounds": ins }).to_string());
     }
+}
+
+/// The inbound totals are added to by every server's report and reset by the admin: one at a time
+fn ibt_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// "" (working), "depleted" (its traffic limit is used up) or "expired".
@@ -1019,15 +1085,54 @@ fn cdn_view(s: &XraySettings, ib: &Inbound) -> Option<Inbound> {
     if ib.network != "grpc" && x.host.trim().is_empty() {
         x.host = front.clone();
     }
+    // gRPC names the site in its :authority: through the CDN it is the CDN domain, like Host for the others
+    if ib.network == "grpc" && x.authority.trim().is_empty() {
+        x.authority = front.clone();
+    }
     let tls = ib.security == "tls" || ib.link_tls;
-    if tls && x.link_sni.is_empty() && ib.sni.trim().is_empty() {
+    // 3.85: the CDN only has a certificate for its own domain: the SNI is always that one (a typed SNI of the
+    // origin made the CDN refuse the handshake)
+    if tls && !front.is_empty() {
         x.link_sni = front;
     }
-    if ib.security == "tls" && ["ws", "httpupgrade"].contains(&ib.network.as_str()) {
+    if tls && ["ws", "httpupgrade"].contains(&ib.network.as_str()) {
         // the CDN speaks WebSocket only over HTTP/1.1
         x.alpn = "http/1.1".into();
     }
     Some(x)
+}
+
+/// The fingerprints, XHTTP modes and flows Xray takes, and the short ids of REALITY (2 to 16 hex digits, even)
+fn check_link_values(ib: &Inbound) -> Result<(), String> {
+    const FPS: [&str; 11] = ["", "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"];
+    if !FPS.contains(&ib.fp.as_str()) {
+        return Err("fingerprint: chrome, firefox, safari, ios, android, edge, 360, qq, random or randomized".into());
+    }
+    if ib.network == "xhttp" && !["", "auto", "packet-up", "stream-up", "stream-one"].contains(&ib.mode.as_str()) {
+        return Err("XHTTP mode: auto, packet-up, stream-up or stream-one".into());
+    }
+    if !["", "xtls-rprx-vision"].contains(&ib.flow.as_str()) {
+        return Err("flow: empty or xtls-rprx-vision".into());
+    }
+    let sid_ok = |x: &str| x.len() <= 16 && x.len().is_multiple_of(2) && x.bytes().all(|c| c.is_ascii_hexdigit());
+    if !list(&ib.short_ids).iter().all(|x| sid_ok(x)) {
+        return Err("REALITY short ids are 2 to 16 hex digits (an even number), comma-separated".into());
+    }
+    Ok(())
+}
+
+/// The sockets an inbound listens on: (TCP, UDP)
+fn ib_sockets(ib: &Inbound) -> (bool, bool) {
+    match (ib.protocol.as_str(), ib.network.as_str()) {
+        (_, "kcp") => (false, true),
+        ("shadowsocks", _) => (true, true),
+        _ => (true, false),
+    }
+}
+
+/// gRPC's mode in a link: "multi" when the inbound asks for it
+fn grpc_mode(ib: &Inbound) -> &'static str {
+    if ib.multi_mode { "multi" } else { "gun" }
 }
 
 /// Does Xray take the user's address from the CDN's header on this inbound (a CDN-only one that can go through
@@ -1103,6 +1208,14 @@ fn link_with(_s: &XraySettings, ib: &Inbound, u: &User, server_addr: &str) -> Op
         if net == "xhttp" {
             v["mode"] = json!(if ib.mode.is_empty() { "auto" } else { ib.mode.as_str() });
         }
+        // 3.85: gRPC's mode and authority, and TLS's ALPN, as in the other links (VMess links had none)
+        if net == "grpc" {
+            v["type"] = json!(grpc_mode(ib));
+            v["host"] = json!(ib.authority.trim());
+        }
+        if sec == "tls" && !ib.alpn.is_empty() && (!ib.link_tls || !ib.cdn_address.trim().is_empty()) {
+            v["alpn"] = json!(list(&ib.alpn).join(","));
+        }
         return Some(format!("vmess://{}", b64_std(v.to_string().as_bytes())));
     }
     if ib.protocol == "shadowsocks" {
@@ -1123,11 +1236,14 @@ fn link_with(_s: &XraySettings, ib: &Inbound, u: &User, server_addr: &str) -> Op
             if !ib.host.is_empty() {
                 q.push(format!("host={}", pct(&ib.host)));
             }
-            q.push(format!("mode={}", if ib.mode.is_empty() { "auto" } else { ib.mode.as_str() }));
+            q.push(format!("mode={}", pct(if ib.mode.is_empty() { "auto" } else { ib.mode.as_str() })));
         }
         "grpc" => {
             q.push(format!("serviceName={}", pct(&ib.service)));
-            q.push("mode=gun".into());
+            q.push(format!("mode={}", grpc_mode(ib)));
+            if !ib.authority.trim().is_empty() {
+                q.push(format!("authority={}", pct(ib.authority.trim())));
+            }
         }
         _ => {
             if ib.header == "http" {
@@ -1143,18 +1259,20 @@ fn link_with(_s: &XraySettings, ib: &Inbound, u: &User, server_addr: &str) -> Op
         if !sni.is_empty() {
             q.push(format!("sni={}", pct(&sni)));
         }
-        q.push(format!("fp={}", fp));
+        q.push(format!("fp={}", pct(&fp)));
     }
-    if sec == "tls" && !ib.alpn.is_empty() && !ib.link_tls {
+    // a link-only TLS (a CDN or relay in front) gives no ALPN of the inbound's own, except the CDN's
+    let alpn_ok = !ib.link_tls || !ib.cdn_address.trim().is_empty();
+    if sec == "tls" && !ib.alpn.is_empty() && alpn_ok {
         q.push(format!("alpn={}", pct(&list(&ib.alpn).join(","))));
     }
     if sec == "tls" && ib.fragment {
         q.push(format!("fragment={},{},{}", FRAGMENT.0, FRAGMENT.1, FRAGMENT.2));
     }
     if sec == "reality" {
-        q.push(format!("pbk={}", ib.public));
+        q.push(format!("pbk={}", pct(&ib.public)));
         if let Some(sid) = list(&ib.short_ids).into_iter().next() {
-            q.push(format!("sid={}", sid));
+            q.push(format!("sid={}", pct(&sid)));
         }
         q.push(format!("spx={}", pct(if ib.spx.is_empty() { "/" } else { ib.spx.as_str() })));
     }
@@ -1162,7 +1280,7 @@ fn link_with(_s: &XraySettings, ib: &Inbound, u: &User, server_addr: &str) -> Op
         crate::creds::xray_pass(u)
     } else {
         if !ib.flow.is_empty() && net == "tcp" && ib.security != "none" {
-            q.push(format!("flow={}", ib.flow));
+            q.push(format!("flow={}", pct(&ib.flow)));
         }
         q.push("encryption=none".into());
         crate::creds::xray_uuid(u)
@@ -1400,7 +1518,9 @@ pub fn ingest(app: &App, sid: &str, st: &Value) {
     // online now: the users whose traffic moved since the previous read
     if let Some(on) = st["online"].as_array() {
         for id in on.iter().filter_map(|x| x.as_i64()) {
-            let _ = app.db.exec("UPDATE users SET last_seen=?1 WHERE id=?2", &[&now(), &id]);
+            if let Err(e) = app.db.exec("UPDATE users SET last_seen=?1 WHERE id=?2", &[&now(), &id]) {
+                eprintln!("xray: last seen of user {}: {}", id, e);
+            }
         }
     }
 }
@@ -1432,6 +1552,9 @@ fn note_traffic(sid: &str, st: &Value, now: i64) {
         e.0 = total;
         e.3 = run.clone();
     }
+    // 3.85: users this server no longer reports (deleted, taken off) go once quiet for 10 minutes
+    let reported: std::collections::HashSet<i64> = st["users"].as_object().into_iter().flatten().filter_map(|(id, _)| id.parse().ok()).collect();
+    s.retain(|(s2, id), e| s2 != sid || reported.contains(id) || now - e.2 < 600);
 }
 
 /// How long a server's last report counts as current (3.85: reports come every 15 s plus the time a deploy takes;
@@ -1554,6 +1677,10 @@ pub async fn local_loop(app: Arc<App>) {
     let mut last_err = String::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        // 3.85: a panel being moved leaves Xray as it is, like the sync loop (the new panel takes over from the backup)
+        if crate::migrate::frozen() {
+            continue;
+        }
         let cfg = cfg_for(&app, "local");
         if cfg.is_none() && !std::path::Path::new(super::UNIT).exists() {
             continue;
@@ -1571,11 +1698,14 @@ pub async fn local_loop(app: Arc<App>) {
         })
         .await;
         let (block, ips) = (shut_on("local"), ip_blocks("local"));
-        let _ = tokio::task::spawn_blocking(move || {
+        if let Err(e) = tokio::task::spawn_blocking(move || {
             super::set_blocked(&block);
             super::set_ip_blocks(&ips);
         })
-        .await;
+        .await
+        {
+            eprintln!("xray: the block task failed: {}", e);
+        }
         if let Ok((res, mut st)) = r {
             match res {
                 Err(e) => {
@@ -1584,9 +1714,11 @@ pub async fn local_loop(app: Arc<App>) {
                         eprintln!("xray: {}", e);
                         last_err = e.clone();
                     }
-                    if st.is_object() {
-                        st["deploy_error"] = json!(e);
+                    // 3.85: a failed install has no status yet: the error is shown all the same
+                    if !st.is_object() {
+                        st = json!({});
                     }
+                    st["deploy_error"] = json!(e);
                 }
                 Ok(()) => last_err.clear(),
             }
@@ -1668,8 +1800,15 @@ async fn reality_test(State(app): St, h: HeaderMap, Json(b): Json<RealityTest>) 
 /// "host[:port]" → the TLS 1.3 handshake time in ms and whether HTTP/2 was picked
 async fn probe_reality(target: &str) -> Result<(u64, bool), String> {
     let (host, port) = split_target(target)?;
-    // 3.68 SSRF guard: a REALITY target is a public site, never this server or a private network
-    let addr = crate::util::public_host(&host, port, false).await?.into_iter().next().ok_or_else(|| "the name does not resolve".to_string())?;
+    let t0 = std::time::Instant::now();
+    // 3.68 SSRF guard: a REALITY target is a public site, never this server or a private network. 3.85: the lookup
+    // counts in the 5 s too (a name server that never answered held the request)
+    let addr = tokio::time::timeout(std::time::Duration::from_secs(5), crate::util::public_host(&host, port, false))
+        .await
+        .map_err(|_| "timeout".to_string())??
+        .into_iter()
+        .next()
+        .ok_or_else(|| "the name does not resolve".to_string())?;
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -1678,13 +1817,14 @@ async fn probe_reality(target: &str) -> Result<(u64, bool), String> {
         .with_no_client_auth();
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| "bad name".to_string())?;
+    let left = std::time::Duration::from_secs(5).saturating_sub(t0.elapsed());
     let t0 = std::time::Instant::now();
     let go = async {
         let tcp = tokio::net::TcpStream::connect(addr).await.map_err(|e| format!("connect: {}", e))?;
         let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp).await.map_err(|e| format!("tls: {}", e))?;
         Ok::<bool, String>(tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice()))
     };
-    let h2 = tokio::time::timeout(std::time::Duration::from_secs(5), go).await.map_err(|_| "timeout".to_string())??;
+    let h2 = tokio::time::timeout(left, go).await.map_err(|_| "timeout".to_string())??;
     Ok((t0.elapsed().as_millis() as u64, h2))
 }
 
@@ -1777,9 +1917,9 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
         }
     }
     Json(json!({
-        "on": s.on, "version": s.version, "block_private": s.block_private, "block_bt": s.block_bt, "rules": s.rules, "outbounds": s.outbounds,
+        "on": s.on, "version": s.version, "block_private": s.block_private, "block_bt": s.block_bt, "rules": s.rules, "outbounds": masked_text(&s.outbounds),
         "log_level": s.log_level, "domain_strategy": s.domain_strategy, "dns": s.dns, "ipv4": s.ipv4, "block_ads": s.block_ads, "block_ir": s.block_ir,
-        "rule_list": s.rule_list, "outs": s.outs.iter().map(|o| { let mut v = serde_json::to_value(o).unwrap_or(json!({})); v["error"] = json!(out_json(o, s.ipv4).err()); v }).collect::<Vec<_>>(),
+        "rule_list": s.rule_list, "outs": s.outs.iter().map(|o| { let mut v = serde_json::to_value(masked_out(o)).unwrap_or(json!({})); v["error"] = json!(out_json(o, s.ipv4).err()); v }).collect::<Vec<_>>(),
         "default_out": s.default_out, "online": online,
         "access_log": s.access_log, "handshake": s.handshake, "conn_idle": s.conn_idle, "uplink_only": s.uplink_only, "downlink_only": s.downlink_only,
         "servers": servers, "inbounds": inbounds, "users": users.len(),
@@ -1789,20 +1929,24 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
     .into_response()
 }
 
+/// Tags of the server config's own inbounds and outbounds
+const RESERVED_TAGS: [&str; 6] = ["direct", "block", "api", "proxy", "fragment", "dns-out"];
+
 fn json_array_ok(t: &str) -> bool {
     t.trim().is_empty() || matches!(serde_json::from_str::<Value>(t), Ok(Value::Array(_)))
 }
 
 async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
-    let mut s = settings(&app);
+    let (_cfg, mut s) = edit(&app);
     if let Some(v) = b["on"].as_bool() {
         s.on = v;
     }
     if let Some(v) = b["version"].as_str() {
         let v = v.trim();
-        if !v.is_empty() && !(v.starts_with('v') && v[1..].chars().all(|c| c.is_ascii_digit() || c == '.')) {
-            return err(StatusCode::BAD_REQUEST, "the Xray version is a release tag like v25.10.15 (empty = latest)");
+        // 3.85: only the pinned release is ever installed (servers refuse any other): nothing else is saved
+        if !v.is_empty() && v != crate::release::XRAY_VERSION {
+            return err(StatusCode::BAD_REQUEST, &format!("the Xray version is the pinned release {} (or empty)", crate::release::XRAY_VERSION));
         }
         s.version = v.to_string();
     }
@@ -1841,17 +1985,18 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
         }
     }
     if b["outs"].is_array() {
-        let outs: Vec<XOut> = match serde_json::from_value(b["outs"].clone()) {
-            Ok(x) => x,
+        let outs: Vec<XOut> = match serde_json::from_value::<Vec<XOut>>(b["outs"].clone()) {
+            Ok(x) => x.into_iter().map(|o| unmasked_out(o, &s.outs)).collect(),
             Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
         };
-        let mut seen: Vec<String> = vec!["direct".into(), "block".into(), "api".into()];
+        let mut seen: Vec<String> = RESERVED_TAGS.iter().map(|x| x.to_string()).collect();
         for o in &outs {
             let t = o.tag.trim();
-            if t.is_empty() || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            if t.is_empty() || t.len() > 64 || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 return err(StatusCode::BAD_REQUEST, "an outbound tag is English letters, digits, - and _");
             }
-            if seen.iter().any(|x| x == t) {
+            // 3.85: the tags the server's own config uses (inbounds are "in-…") are not an outbound's
+            if t.starts_with("in-") || seen.iter().any(|x| x.eq_ignore_ascii_case(t)) {
                 return err(StatusCode::BAD_REQUEST, &format!("the outbound tag {} is used twice (direct, block and api are taken)", t));
             }
             seen.push(t.to_string());
@@ -1875,7 +2020,8 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
             if !json_array_ok(v) {
                 return err(StatusCode::BAD_REQUEST, &format!("{}: a JSON array is expected", k));
             }
-            *field = v.trim().to_string();
+            let v = unmasked_text(v.trim(), field);
+            *field = v;
         }
     }
     save(&app, &s);
@@ -1892,7 +2038,7 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     if !role.allows("xray") {
         return err(StatusCode::CONFLICT, &role.refusal("xray"));
     }
-    let mut s = settings(&app);
+    let (_cfg, mut s) = edit(&app);
     let address = b["address"].as_str().unwrap_or("").trim().trim_matches('.').to_string();
     let ssl = b["ssl"].as_bool().unwrap_or(false) && is_domain(&address);
     if b["ssl"].as_bool() == Some(true) && !address.is_empty() && !is_domain(&address) {
@@ -1925,7 +2071,7 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
 
 async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let _ = guard!(app, h, "nodes");
-    let mut s = settings(&app);
+    let (_cfg, mut s) = edit(&app);
     if s.inbounds.iter().any(|ib| ib.server == id) {
         return err(StatusCode::BAD_REQUEST, "delete the inbounds of this server first");
     }
@@ -1939,7 +2085,7 @@ async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
 /// Xray on server `sid` from the server's own core switch: an Xray server entry with the address it
 /// reports (nothing to type); one that is already there stays as it is
 pub(crate) fn ensure_server(app: &App, sid: &str) {
-    let mut s = settings(app);
+    let (_cfg, mut s) = edit(app);
     if !s.servers.iter().any(|x| x.server == sid) {
         s.servers.push(XServer { server: sid.to_string(), ..Default::default() });
         save(app, &s);
@@ -1954,7 +2100,7 @@ pub(crate) fn has_server(app: &App, sid: &str) -> bool {
 /// The server was removed from the panel: its Xray inbounds and its Xray entry go (its agent removes
 /// Xray and closes the inbound ports).
 pub(crate) fn forget_server(app: &App, id: &str) {
-    let mut s = settings(app);
+    let (_cfg, mut s) = edit(app);
     let (a, b) = (s.inbounds.len(), s.servers.len());
     s.inbounds.retain(|ib| ib.server != id);
     s.servers.retain(|x| x.server != id);
@@ -1981,7 +2127,7 @@ fn unique_remark(list: &[Inbound], id: &str, base: &str) -> String {
 
 async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
-    let mut s = settings(&app);
+    let (_cfg, mut s) = edit(&app);
     let id = b["id"].as_str().unwrap_or("").trim().to_string();
     let old = s.inbounds.iter().find(|x| x.id == id && !id.is_empty()).cloned();
     let mut ib: Inbound = match serde_json::from_value(b.clone()) {
@@ -2000,6 +2146,8 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             ib.ss_key = o.ss_key.clone();
         }
     }
+    // 3.85: the id as it was looked up (trimmed), or a new one
+    ib.id = id;
     if ib.id.is_empty() || old.is_none() {
         ib.id = rand_token(6).to_lowercase();
     }
@@ -2019,7 +2167,10 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
         return err(StatusCode::BAD_REQUEST, "security: none, tls or reality");
     }
     if ib.protocol == "shadowsocks" {
+        // 3.85: an ss:// link has no transport: Shadowsocks is plain TCP (and UDP) or its links do not work
         ib.security = "none".into();
+        ib.network = "tcp".into();
+        ib.header.clear();
         if ib.ss_method.is_empty() {
             ib.ss_method = "2022-blake3-aes-128-gcm".into();
         }
@@ -2036,6 +2187,10 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
     // 3.71: Vision exists only for VLESS over TCP with TLS / REALITY: any other inbound keeps no flow (and no badge)
     if !(ib.protocol == "vless" && ib.network == "tcp" && ib.security != "none") {
         ib.flow.clear();
+    }
+    // 3.85: the values that go into links as they are: only what Xray knows
+    if let Err(e) = check_link_values(&ib) {
+        return err(StatusCode::BAD_REQUEST, &e);
     }
     // 3.71: an inbound's name is unique: empty gets PROTOCOL-TRANSPORT, a name already used gets -2, -3 …
     let base = if ib.remark.trim().is_empty() { format!("{}-{}", ib.protocol.to_uppercase(), ib.network.to_uppercase()) } else { ib.remark.trim().to_string() };
@@ -2055,6 +2210,10 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             ib.private = p;
             ib.public = q;
         }
+        let key32 = |k: &str| b64_any(k).is_some_and(|b| b.len() == 32);
+        if !key32(&ib.private) || !key32(&ib.public) {
+            return err(StatusCode::BAD_REQUEST, "the REALITY keys are 32-byte base64 keys (leave both empty for new ones)");
+        }
         if list(&ib.short_ids).is_empty() {
             ib.short_ids = hex::encode(rand::random::<[u8; 8]>());
         }
@@ -2067,8 +2226,7 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
     if ib.acme {
         // empty SNI = the domain of the server (its certificate is shared)
         let d = if ib.sni.trim().is_empty() { server_domain(&s, &ib.server) } else { ib.sni.trim().trim_matches('.').to_ascii_lowercase() };
-        let ok = d.contains('.') && d.split('.').all(|l| !l.is_empty() && l.len() <= 63 && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
-        if !ok {
+        if !is_domain(&d) || d.len() > 253 {
             return err(StatusCode::BAD_REQUEST, "automatic SSL: give the server its domain (Xray › Servers › Edit) or write the domain in SNI (like de.example.com)");
         }
         ib.sni = d;
@@ -2126,8 +2284,12 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
     if ib.enabled {
         let mine = s.inbounds.iter().any(|o| o.id == ib.id && o.server == ib.server && o.port == ib.port && o.enabled);
         if !mine {
-            if let Some(e) = crate::tunnel::panel::port_busy(&app, &ib.server, ib.port, false, &["kanki-xray.service"]) {
-                return err(StatusCode::CONFLICT, &e);
+            // 3.85: mKCP listens on UDP, Shadowsocks on both: the UDP port was never checked
+            let (tcp, udp) = ib_sockets(&ib);
+            for u in [false, true].into_iter().filter(|u| if *u { udp } else { tcp }) {
+                if let Some(e) = crate::tunnel::panel::port_busy(&app, &ib.server, ib.port, u, &["kanki-xray.service"]) {
+                    return err(StatusCode::CONFLICT, &e);
+                }
             }
         }
     }
@@ -2147,7 +2309,7 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
 
 async fn del_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let _ = guard!(app, h, "nodes");
-    let mut s = settings(&app);
+    let (_cfg, mut s) = edit(&app);
     s.inbounds.retain(|x| x.id != id);
     save(&app, &s);
     Json(json!({ "ok": true })).into_response()
@@ -2155,6 +2317,7 @@ async fn del_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Re
 
 async fn reset_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let _ = guard!(app, h, "nodes");
+    let _one = ibt_lock();
     let mut t = ib_traffic(&app);
     t.remove(&id);
     app.db.set("xray_ibt", &serde_json::to_string(&t).unwrap_or_default());
@@ -2164,7 +2327,7 @@ async fn reset_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
 /// A copy of an inbound on the next free port, switched off until the admin checks it.
 async fn clone_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let _ = guard!(app, h, "nodes");
-    let mut s = settings(&app);
+    let (_cfg, mut s) = edit(&app);
     let Some(mut ib) = s.inbounds.iter().find(|x| x.id == id).cloned() else { return err(StatusCode::NOT_FOUND, "no such inbound") };
     let taken = taken_ports(&app, &ib.server);
     let mut port = ib.port;
@@ -2216,6 +2379,8 @@ async fn inbound_preview(State(app): St, h: HeaderMap, Path(id): Path<String>) -
 
 /// 3.69: a preview never carries a private key (REALITY `privateKey`, an inline TLS `key`, a WireGuard
 /// `secretKey`): the server gets them through its signed sync, the admin's browser does not need them
+const MASK: &str = "••••";
+
 pub(crate) fn mask_private(v: &mut Value) {
     match v {
         Value::Object(m) => {
@@ -2223,7 +2388,7 @@ pub(crate) fn mask_private(v: &mut Value) {
                 let filled = x.as_str().is_some_and(|s| !s.is_empty()) || x.as_array().is_some_and(|a| !a.is_empty());
                 let secret = matches!(k.as_str(), "privateKey" | "secretKey" | "key") && filled;
                 if secret {
-                    *x = json!("••••");
+                    *x = json!(MASK);
                 } else {
                     mask_private(x);
                 }
@@ -2232,6 +2397,68 @@ pub(crate) fn mask_private(v: &mut Value) {
         Value::Array(a) => a.iter_mut().for_each(mask_private),
         _ => {}
     }
+}
+
+/// 3.85: the secrets `mask_private` hid come back from what was saved (the admin's form sends the mask back)
+fn unmask(new: &mut Value, old: &Value) {
+    match (new, old) {
+        (Value::Object(n), Value::Object(o)) => {
+            for (k, x) in n.iter_mut() {
+                if x.as_str() == Some(MASK) {
+                    if let Some(was) = o.get(k) {
+                        *x = was.clone();
+                    }
+                } else if let Some(was) = o.get(k) {
+                    unmask(x, was);
+                }
+            }
+        }
+        (Value::Array(n), Value::Array(o)) => n.iter_mut().zip(o.iter()).for_each(|(x, was)| unmask(x, was)),
+        _ => {}
+    }
+}
+
+/// A JSON text with its secrets masked (as it was when it is not JSON)
+fn masked_text(t: &str) -> String {
+    match serde_json::from_str::<Value>(t) {
+        Ok(mut v) => {
+            mask_private(&mut v);
+            v.to_string()
+        }
+        Err(_) => t.to_string(),
+    }
+}
+
+/// A JSON text sent back with masks, with the saved secrets put back
+fn unmasked_text(new: &str, old: &str) -> String {
+    match (serde_json::from_str::<Value>(new), serde_json::from_str::<Value>(old)) {
+        (Ok(mut n), Ok(o)) if new.contains(MASK) => {
+            unmask(&mut n, &o);
+            n.to_string()
+        }
+        _ => new.to_string(),
+    }
+}
+
+/// An outbound as the admin's browser sees it: its password and the keys of its JSON masked
+fn masked_out(o: &XOut) -> XOut {
+    let mut x = o.clone();
+    if !x.pass.is_empty() {
+        x.pass = MASK.into();
+    }
+    x.json = masked_text(&x.json);
+    x
+}
+
+/// An outbound from the admin's form, with the secrets of the saved one of that tag put back
+fn unmasked_out(mut o: XOut, saved: &[XOut]) -> XOut {
+    if let Some(old) = saved.iter().find(|x| x.tag == o.tag) {
+        if o.pass == MASK {
+            o.pass = old.pass.clone();
+        }
+        o.json = unmasked_text(&o.json, &old.json);
+    }
+    o
 }
 
 /// The share link and the full client config of one inbound for one user (the admin's preview: the
@@ -2259,8 +2486,12 @@ async fn check_out(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
         Ok(x) => x,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
     };
-    match out_json(&o, settings(&app).ipv4) {
-        Ok(v) => Json(v).into_response(),
+    let s = settings(&app);
+    match out_json(&unmasked_out(o, &s.outs), s.ipv4) {
+        Ok(mut v) => {
+            mask_private(&mut v);
+            Json(v).into_response()
+        }
         Err(e) => err(StatusCode::BAD_REQUEST, &e),
     }
 }
@@ -2325,10 +2556,16 @@ async fn agent_xraybin(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> 
                     let Some(got) = got.filter(|b| crate::release::matches(b, want)) else {
                         return err(StatusCode::BAD_GATEWAY, "the panel could not download the pinned Xray-core release");
                     };
-                    if let Err(e) = tokio::fs::create_dir_all("/var/lib/kanki/xraybin").await {
-                        eprintln!("xray: /var/lib/kanki/xraybin: {}", e);
-                    } else if let Err(e) = tokio::fs::write(&cache, &got).await {
-                        eprintln!("xray: {}: {}", cache, e);
+                    // 3.85: written whole or not at all (a temp file renamed over), off the async threads
+                    let (path, data) = (cache.clone(), got.clone());
+                    let saved = tokio::task::spawn_blocking(move || {
+                        std::fs::create_dir_all("/var/lib/kanki/xraybin").and_then(|_| crate::util::write_private_bytes(&path, &data))
+                    })
+                    .await;
+                    match saved {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => eprintln!("xray: {}: {}", cache, e),
+                        Err(e) => eprintln!("xray: {}: the write task failed: {}", cache, e),
                     }
                     got.to_vec()
                 }
@@ -2450,6 +2687,121 @@ mod tests {
         assert_eq!(o["settings"]["servers"][0]["address"], "2001:db8::1");
         assert!(link_outbound("http://example.com").is_err());
         assert!(link_outbound("vless://11111111-2222-4333-8444-555555555555@1.2.3.4:443?type=tcp&security=reality&pbk=abc#x").is_err());
+    }
+
+    #[test]
+    fn grpc_vmess_and_odd_links_keep_what_they_say() {
+        let u = User { id: 4, username: "gr".into(), code: "11223344".into(), enabled: true, protocols: "xray".into(), ..emit::test_user() };
+        let s = XraySettings::default();
+        // gRPC keeps its multi mode and authority, in VLESS and VMess links alike; VMess keeps its ALPN
+        for proto in ["vless", "vmess"] {
+            let ib = Inbound { id: "g".into(), protocol: proto.into(), port: 2096, network: "grpc".into(), security: "tls".into(), sni: "g.example.com".into(), service: "svc".into(),
+                multi_mode: true, authority: "auth.example.com".into(), alpn: "h2".into(), ..Default::default() };
+            let o = link_outbound(&link_with(&s, &ib, &u, "1.2.3.4").unwrap()).unwrap();
+            let g = &o["streamSettings"]["grpcSettings"];
+            assert_eq!((g["serviceName"].as_str(), g["multiMode"].as_bool(), g["authority"].as_str()), (Some("svc"), Some(true), Some("auth.example.com")), "{}", proto);
+            assert_eq!(o["streamSettings"]["tlsSettings"]["alpn"], json!(["h2"]), "{}", proto);
+            assert!(o["streamSettings"]["tcpSettings"].is_null());
+        }
+        // an '@' in the query is not the end of the user part
+        let o = link_outbound("trojan://pa%40ss@5.6.7.8:443?type=ws&path=%2Fa%40b&security=tls#n").unwrap();
+        assert_eq!((o["settings"]["servers"][0]["password"].as_str(), o["settings"]["servers"][0]["address"].as_str()), (Some("pa@ss"), Some("5.6.7.8")));
+        assert_eq!(o["streamSettings"]["wsSettings"]["path"], "/a@b");
+        // the old whole-base64 Shadowsocks form
+        let old = format!("ss://{}#x", b64_std(b"aes-128-gcm:pw@9.9.9.9:8388"));
+        assert_eq!(link_outbound(&old).unwrap()["settings"]["servers"][0]["port"], 8388);
+        for bad in [
+            "ss://YWVzLTEyOC1nY206cHc@9.9.9.9:8388/?plugin=obfs-local%3Bobfs%3Dhttp",
+            "vless://@1.2.3.4:443?type=tcp",
+            "vless://id@:443?type=tcp",
+            "vless://id@1.2.3.4:0?type=tcp",
+            "vless://id@1.2.3.4:443?type=quic",
+            "vless://id@1.2.3.4:443?security=xtls",
+        ] {
+            assert!(link_outbound(bad).is_err(), "{}", bad);
+        }
+        assert!(link_outbound(&format!("vless://id@1.2.3.4:443?path={}", "a".repeat(9000))).is_err());
+    }
+
+    #[test]
+    fn the_browser_never_gets_an_outbound_secret_and_saving_keeps_them() {
+        let wg = r#"{"protocol":"wireguard","settings":{"secretKey":"S3CRET","peers":[{"publicKey":"PUB"}]}}"#;
+        let saved = vec![XOut { tag: "w".into(), kind: "json".into(), json: wg.into(), ..Default::default() }, XOut { tag: "p".into(), kind: "socks".into(), pass: "pw".into(), ..Default::default() }];
+        let shown: Vec<XOut> = saved.iter().map(masked_out).collect();
+        assert!(!shown[0].json.contains("S3CRET") && shown[0].json.contains("PUB"));
+        assert_eq!(shown[1].pass, MASK);
+        // sent back unchanged: the saved secrets come back
+        let back: Vec<XOut> = shown.into_iter().map(|o| unmasked_out(o, &saved)).collect();
+        assert_eq!(serde_json::from_str::<Value>(&back[0].json).unwrap(), serde_json::from_str::<Value>(wg).unwrap());
+        assert_eq!(back[1].pass, "pw");
+        // a mask under another tag never picks up someone else's secret
+        let other = unmasked_out(XOut { tag: "new".into(), pass: MASK.into(), ..Default::default() }, &saved);
+        assert_eq!(other.pass, MASK);
+        // a new value is kept
+        let typed = unmasked_out(XOut { tag: "p".into(), pass: "new-pw".into(), ..Default::default() }, &saved);
+        assert_eq!(typed.pass, "new-pw");
+        let raw = format!("[{}]", wg);
+        assert_eq!(unmasked_text(&masked_text(&raw), &raw), serde_json::from_str::<Value>(&raw).unwrap().to_string());
+    }
+
+    #[test]
+    fn link_values_are_only_what_xray_knows() {
+        let ok = Inbound { protocol: "vless".into(), network: "xhttp".into(), fp: "chrome".into(), mode: "stream-up".into(), short_ids: "ab,0123456789abcdef".into(), ..Default::default() };
+        assert!(check_link_values(&ok).is_ok());
+        for bad in [
+            Inbound { fp: "chrome&pbk=x".into(), ..ok.clone() },
+            Inbound { mode: "auto&x=1".into(), ..ok.clone() },
+            Inbound { flow: "xtls-rprx-direct".into(), ..ok.clone() },
+            Inbound { short_ids: "abc".into(), ..ok.clone() },
+            Inbound { short_ids: "0123456789abcdef01".into(), ..ok.clone() },
+            Inbound { short_ids: "zz".into(), ..ok.clone() },
+        ] {
+            assert!(check_link_values(&bad).is_err(), "{:?}", (bad.fp, bad.mode, bad.flow, bad.short_ids));
+        }
+    }
+
+    #[test]
+    fn a_user_the_server_stops_reporting_is_forgotten() {
+        let st = |users: Value| json!({ "run": "r1", "users": users });
+        note_traffic("nt1", &st(json!({ "-41": [100], "-42": [100] })), 1000);
+        note_traffic("nt1", &st(json!({ "-41": [200], "-42": [100] })), 1010);
+        // -42 never moved and is no longer reported; -41 moved and stays a while
+        note_traffic("nt1", &st(json!({ "-41": [200] })), 1020);
+        let has = |id: i64| seen().lock().unwrap_or_else(|e| e.into_inner()).contains_key(&("nt1".to_string(), id));
+        assert!(has(-41) && !has(-42));
+        note_traffic("nt1", &st(json!({})), 1010 + 600);
+        assert!(!has(-41));
+    }
+
+    #[test]
+    fn shadowsocks_is_plain_tcp_and_udp_and_kcp_is_udp() {
+        let ss = Inbound { protocol: "shadowsocks".into(), network: "tcp".into(), ..Default::default() };
+        assert_eq!(ib_sockets(&ss), (true, true));
+        assert_eq!(ib_sockets(&Inbound { protocol: "vless".into(), network: "kcp".into(), ..Default::default() }), (false, true));
+        assert_eq!(ib_sockets(&Inbound { protocol: "vless".into(), network: "ws".into(), ..Default::default() }), (true, false));
+    }
+
+    #[test]
+    fn settings_changed_at_once_are_all_kept() {
+        let app = crate::test_app();
+        let hs: Vec<_> = (0..8)
+            .map(|i| {
+                let a = app.clone();
+                std::thread::spawn(move || {
+                    let (_cfg, mut s) = edit(&a);
+                    s.servers.push(XServer { server: format!("s{}", i), ..Default::default() });
+                    save(&a, &s);
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let s = settings(&app);
+        assert_eq!(s.servers.len(), 8);
+        // one secret, made once
+        assert_eq!(s.secret.len(), 40);
+        assert_eq!(settings(&app).secret, s.secret);
     }
 
     #[test]

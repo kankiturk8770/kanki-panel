@@ -117,7 +117,7 @@ fn hop_of(t: &crate::tunnel::panel::Tunnel) -> Hop {
     let name = t.name.clone();
     if t.kind == "awg" {
         let m = t.awg.mtu_or_default();
-        let wire = if t.awg.wrap { 0 } else { m + IPV4 + UDP + WG };
+        let wire = if t.awg.wrap { 0 } else { m.saturating_add(IPV4 + UDP + WG) };
         let transport = if t.awg.wrap { format!("awg+{}", t.transport) } else { "awg".into() };
         return Hop { name, transport, iface: Some(m), wire, fec: None };
     }
@@ -215,14 +215,15 @@ impl Plan {
             .iter()
             .map(|h| json!({ "name": h.name, "transport": h.transport, "iface": h.iface, "wire": h.wire, "fec": h.fec.map(|(d, p)| format!("{}:{}", d, p)), "fec_pct": h.fec.map(|(d, p)| p as u32 * 100 / d as u32) }))
             .collect();
-        json!({ "core": self.core, "via": if self.via { "tunnel" } else { "direct" }, "hops": hops, "cap": self.cap, "overhead": self.overhead, "mtu": self.mtu, "wire": self.mtu + self.overhead, "fits": self.fits })
+        json!({ "core": self.core, "via": if self.via { "tunnel" } else { "direct" }, "hops": hops, "cap": self.cap, "overhead": self.overhead, "mtu": self.mtu, "wire": self.mtu.saturating_add(self.overhead), "fits": self.fits })
     }
 }
 
 /// The UDP port of a core on a server (None = it does not run there)
 fn core_port(_app: &App, n: &Node, core: &str) -> Option<u16> {
     let info = crate::api::node_info(n);
-    let num = |k: &str| info[k].as_str().and_then(|s| s.parse::<u16>().ok()).or_else(|| info[k].as_u64().map(|p| p as u16)).filter(|p| *p > 0);
+    // 3.85: a number past 65535 is no port (it was cut to one)
+    let num = |k: &str| info[k].as_str().and_then(|s| s.trim().parse::<u16>().ok()).or_else(|| info[k].as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0);
     match core {
         "wg" => num("wg_port"),
         "awg" => num("awg_port"),
@@ -309,7 +310,7 @@ fn mss_rules(tool: &str, iface: &str, mtu: u16) -> Vec<Vec<String>> {
     ["-i", "-o"]
         .iter()
         .map(|dir| {
-            [tool, "-t", "mangle", "-A", "FORWARD", dir, iface, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-m", "comment", "--comment", &tag, "-j", "TCPMSS", "--set-mss", &mss]
+            [tool, "-w", "-t", "mangle", "-A", "FORWARD", dir, iface, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-m", "comment", "--comment", &tag, "-j", "TCPMSS", "--set-mss", &mss]
                 .iter()
                 .map(|x| x.to_string())
                 .collect()
@@ -335,19 +336,32 @@ fn run_quiet(args: &[String]) -> bool {
     std::process::Command::new(&args[0]).args(&args[1..]).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
-/// Removes every rule of ours for `iface` from the mangle FORWARD chain of `tool`
-fn mss_clear(tool: &str, iface: &str) {
-    let tag = format!("{}-{}", MSS_TAG, iface);
-    let Ok(out) = std::process::Command::new(tool).args(["-t", "mangle", "-S", "FORWARD"]).output() else { return };
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        // only whole rules with our own comment: "-A FORWARD ... --comment kanki-mtu-wg0 ..."
-        if !line.starts_with("-A FORWARD ") || !line.split_whitespace().any(|w| w.trim_matches('"') == tag) {
-            continue;
+/// Removes every rule of ours for `iface` from the mangle FORWARD chain of `tool` (false = one may be left)
+fn mss_clear(tool: &str, iface: &str) -> bool {
+    let out = match std::process::Command::new(tool).args(["-w", "-t", "mangle", "-S", "FORWARD"]).output() {
+        Ok(o) if o.status.success() => o,
+        Ok(_) => return false,
+        Err(e) => {
+            eprintln!("mtu: {}: {}", tool, e);
+            return false;
         }
-        let mut a: Vec<String> = vec![tool.into(), "-t".into(), "mangle".into(), "-D".into()];
-        a.extend(line.split_whitespace().skip(1).map(|w| w.trim_matches('"').to_string()));
-        let _ = run_quiet(&a);
-    }
+    };
+    mss_deletes(tool, iface, &String::from_utf8_lossy(&out.stdout)).iter().all(|a| run_quiet(a))
+}
+
+/// The commands that delete our rules for `iface` from `-S FORWARD` lines: only whole rules with our own comment
+/// ("-A FORWARD ... --comment kanki-mtu-wg0 ...")
+fn mss_deletes(tool: &str, iface: &str, listed: &str) -> Vec<Vec<String>> {
+    let tag = format!("{}-{}", MSS_TAG, iface);
+    listed
+        .lines()
+        .filter(|line| line.starts_with("-A FORWARD ") && line.split_whitespace().any(|w| w.trim_matches('"') == tag))
+        .map(|line| {
+            let mut a: Vec<String> = vec![tool.into(), "-w".into(), "-t".into(), "mangle".into(), "-D".into()];
+            a.extend(line.split_whitespace().skip(1).map(|w| w.trim_matches('"').to_string()));
+            a
+        })
+        .collect()
 }
 
 /// What the agent did last (interface -> MTU): the rules are rewritten only when it changes
@@ -360,6 +374,15 @@ fn applied() -> &'static std::sync::Mutex<HashMap<String, u16>> {
 /// interfaces that exist; a restart of wg-quick puts its own value back until the next sync), and
 /// clamp TCP to it on `wg0` and `awg0`. 0 = automatic MTU off: our rules go, the MTU stays.
 pub fn apply_ifaces(want: &HashMap<String, u16>) {
+    apply_ifaces_with(want, mss_present, set_mss);
+}
+
+/// `apply_ifaces` with the checks and the rule writer given. 3.85: the rules are rewritten by one call at a time,
+/// the record of what was done is held only to read or change it (never while a tool runs), and a value counts as
+/// done only once its rules really went in (a failed round was never tried again).
+fn apply_ifaces_with(want: &HashMap<String, u16>, present: impl Fn(&str, u16) -> bool, set: impl Fn(&str, u16) -> bool) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     for (iface, mtu) in want {
         let mtu = *mtu;
         if !IFACES.contains(&iface.as_str()) || (mtu != 0 && !(MIN..=1500).contains(&mtu)) {
@@ -375,31 +398,50 @@ pub fn apply_ifaces(want: &HashMap<String, u16>) {
                 }
             }
         }
-        let mut done = applied().lock().unwrap_or_else(|e| e.into_inner());
+        let same = applied().lock().unwrap_or_else(|e| e.into_inner()).get(iface) == Some(&mtu);
         // 3.68: the same MTU is skipped only while our rules are still there (a ufw reload or `iptables -F`
         // drops them: they are put back on the next sync instead of never)
-        if done.get(iface) == Some(&mtu) && (mtu == 0 || mss_present(iface, mtu)) {
+        if same && (mtu == 0 || present(iface, mtu)) {
             continue;
         }
-        for tool in ["iptables", "ip6tables"] {
-            mss_clear(tool, iface);
-            if mtu != 0 {
-                for r in mss_rules(tool, iface, mtu) {
-                    if !run_quiet(&r) && tool == "iptables" {
-                        eprintln!("mtu: could not add the TCP MSS rule of {}", iface);
-                    }
-                }
-            }
+        let ok = set(iface, mtu);
+        let mut done = applied().lock().unwrap_or_else(|e| e.into_inner());
+        if ok {
+            done.insert(iface.clone(), mtu);
+        } else {
+            done.remove(iface);
         }
-        done.insert(iface.clone(), mtu);
     }
+}
+
+/// Our TCP MSS rules of `iface` replaced by those of `mtu` (0 = none). False when iptables did not take them
+/// (ip6tables is best effort: a server without IPv6 filtering refuses it every time).
+fn set_mss(iface: &str, mtu: u16) -> bool {
+    let mut ok = true;
+    for tool in ["iptables", "ip6tables"] {
+        if !crate::isolate::tool_here(tool) {
+            continue;
+        }
+        let mut done = mss_clear(tool, iface);
+        if mtu != 0 {
+            done &= mss_rules(tool, iface, mtu).iter().all(|r| run_quiet(r));
+        }
+        if !done && tool == "iptables" {
+            eprintln!("mtu: the TCP MSS rules of {} were not set (tried again on the next sync)", iface);
+            ok = false;
+        }
+    }
+    ok
 }
 
 /// 3.60: the TCP MSS rules of an interface that is gone (microtun's `mtun0`)
 pub fn forget_iface(iface: &str) {
     for tool in ["iptables", "ip6tables"] {
-        mss_clear(tool, iface);
+        if crate::isolate::tool_here(tool) && !mss_clear(tool, iface) {
+            eprintln!("mtu: the TCP MSS rules of {} could not all be removed with {}", iface, tool);
+        }
     }
+    applied().lock().unwrap_or_else(|e| e.into_inner()).remove(iface);
 }
 
 // ------------------------------------------------------------------ the panel's report
@@ -538,6 +580,44 @@ mod tests {
         assert!(r.iter().all(|x| x.ends_with(&["--set-mss".to_string(), "1280".to_string()]) && x.contains(&"kanki-mtu-wg0".to_string())));
         assert!(r[0].contains(&"-i".to_string()) && r[1].contains(&"-o".to_string()));
         assert!(mss_rules("ip6tables", "awg0", 1324)[0].ends_with(&["--set-mss".to_string(), "1264".to_string()]));
+    }
+
+    #[test]
+    fn a_value_counts_as_done_only_once_its_rules_went_in() {
+        use std::cell::Cell;
+        let iface = "awg0";
+        applied().lock().unwrap_or_else(|e| e.into_inner()).remove(iface);
+        let want = HashMap::from([(iface.to_string(), 1320u16), ("eth9".to_string(), 1300)]);
+        let (tries, works) = (Cell::new(0), Cell::new(false));
+        let set = |i: &str, m: u16| {
+            assert_eq!((i, m), (iface, 1320), "only our interfaces are touched");
+            tries.set(tries.get() + 1);
+            works.get()
+        };
+        // iptables refused: tried again on the next sync, not taken as done
+        apply_ifaces_with(&want, |_, _| true, set);
+        apply_ifaces_with(&want, |_, _| true, set);
+        assert_eq!(tries.get(), 2);
+        works.set(true);
+        apply_ifaces_with(&want, |_, _| true, set);
+        apply_ifaces_with(&want, |_, _| true, set);
+        assert_eq!(tries.get(), 3);
+        // the rules went missing (a firewall reload): put back
+        apply_ifaces_with(&want, |_, _| false, set);
+        assert_eq!(tries.get(), 4);
+        // a value outside 1280..=1500 is never applied
+        apply_ifaces_with(&HashMap::from([(iface.to_string(), 9000u16)]), |_, _| true, set);
+        assert_eq!(tries.get(), 4);
+    }
+
+    #[test]
+    fn only_our_own_rules_are_deleted_and_every_command_waits_for_the_lock() {
+        let listed = "-P FORWARD ACCEPT\n-A FORWARD -i wg0 -p tcp -m tcp --tcp-flags SYN,RST SYN -m comment --comment \"kanki-mtu-wg0\" -j TCPMSS --set-mss 1280\n-A FORWARD -i wg0 -p tcp -m comment --comment \"kanki-mtu-wg0x\" -j ACCEPT\n-A FORWARD -i awg0 -m comment --comment kanki-mtu-awg0 -j TCPMSS --set-mss 1280\n";
+        let d = mss_deletes("iptables", "wg0", listed);
+        assert_eq!(d.len(), 1);
+        assert_eq!(&d[0][..6], &["iptables", "-w", "-t", "mangle", "-D", "FORWARD"].map(String::from));
+        assert!(d[0].contains(&"kanki-mtu-wg0".to_string()));
+        assert!(mss_rules("iptables", "wg0", 1320).iter().all(|r| r[1] == "-w"));
     }
 
     /// On a real machine (root, in a network namespace of its own):

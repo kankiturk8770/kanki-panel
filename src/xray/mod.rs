@@ -1255,7 +1255,13 @@ fn inbound_ports(conf: &Value) -> Vec<(u16, bool)> {
         .into_iter()
         .flatten()
         .filter(|ib| !matches!(ib["listen"].as_str(), Some("127.0.0.1") | Some("::1") | Some("localhost")))
-        .filter_map(|ib| ib["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).map(|p| (p, udp_inbound(ib))))
+        .filter_map(|ib| ib["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).map(|p| (p, ib)))
+        .flat_map(|(p, ib)| {
+            let udp = udp_inbound(ib);
+            // Shadowsocks relays UDP on the same port as its TCP
+            let both = !udp && ib["protocol"] == "shadowsocks" && ib["settings"]["network"].as_str().is_some_and(|n| n.split(',').any(|x| x.trim() == "udp"));
+            [(!udp).then_some((p, false)), (udp || both).then_some((p, true))].into_iter().flatten()
+        })
         .collect();
     v.sort();
     v.dedup();
@@ -1381,9 +1387,11 @@ mod loopback_tests {
             { "port": 443, "streamSettings": { "network": "tcp" } },
             { "port": 8443, "streamSettings": { "network": "kcp" } },
             { "port": 9000, "listen": "127.0.0.1", "streamSettings": { "network": "kcp" } },
-            { "port": 70000 }
+            { "port": 70000 },
+            { "port": 9443, "protocol": "shadowsocks", "settings": { "network": "tcp,udp" } }
         ] });
-        assert_eq!(super::inbound_ports(&c), vec![(443, false), (8443, true)]);
+        // Shadowsocks needs its UDP too
+        assert_eq!(super::inbound_ports(&c), vec![(443, false), (8443, true), (9443, false), (9443, true)]);
     }
 
     #[test]

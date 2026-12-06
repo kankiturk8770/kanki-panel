@@ -31,19 +31,55 @@ pub fn flag(cc: &str) -> String {
 /// The AmneziaWG keys the panel writes (the app copies every one it finds into last_config)
 const AWG_KEYS: [&str; 16] = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"];
 
-/// key = value lines of a .conf (sections are skipped, as the app does)
-fn conf_map(text: &str) -> Map<String, Value> {
+/// The keys of a .conf's `[Peer]` section; every other key belongs to `[Interface]`
+const PEER_KEYS: [&str; 5] = ["PublicKey", "PresharedKey", "Endpoint", "AllowedIPs", "PersistentKeepalive"];
+
+/// key = value lines of a .conf, as one map (the app reads them that way). 3.85: checked first: one `[Interface]`
+/// and one `[Peer]`, each key in its own section and only once, comments dropped. None for anything else (a second
+/// peer or a key out of place was merged into a server that did not match the config).
+fn conf_map(text: &str) -> Option<Map<String, Value>> {
     let mut m = Map::new();
+    let mut section = "";
+    let (mut ifaces, mut peers) = (0, 0);
     for line in text.lines() {
-        let l = line.trim();
-        if l.starts_with('[') && l.ends_with(']') {
+        let l = line.split('#').next().unwrap_or("").trim();
+        if l.is_empty() {
             continue;
         }
-        if let Some(i) = l.find('=').filter(|i| *i > 0) {
-            m.insert(l[..i].trim().to_string(), json!(l[i + 1..].trim()));
+        if l.starts_with('[') && l.ends_with(']') {
+            section = if l.eq_ignore_ascii_case("[interface]") {
+                ifaces += 1;
+                "i"
+            } else if l.eq_ignore_ascii_case("[peer]") {
+                peers += 1;
+                "p"
+            } else {
+                return None;
+            };
+            continue;
         }
+        let (k, v) = l.split_once('=').filter(|(k, _)| !k.trim().is_empty())?;
+        let k = k.trim();
+        let here = if PEER_KEYS.contains(&k) { "p" } else { "i" };
+        if section != here || m.contains_key(k) {
+            return None;
+        }
+        m.insert(k.to_string(), json!(v.trim()));
     }
-    m
+    (ifaces == 1 && peers == 1).then_some(m)
+}
+
+/// host:port or [v6]:port of an Endpoint (a port of 0 or none is not one)
+fn endpoint(ep: &str) -> Option<(String, u16)> {
+    let (h, p) = match ep.strip_prefix('[') {
+        Some(rest) => {
+            let (h, p) = rest.split_once("]:")?;
+            (h, p)
+        }
+        None => ep.rsplit_once(':').filter(|(h, _)| !h.contains(':'))?,
+    };
+    let port = p.parse::<u16>().ok().filter(|p| *p > 0)?;
+    (!h.is_empty()).then(|| (h.to_string(), port))
 }
 
 fn s<'a>(m: &'a Map<String, Value>, k: &str) -> &'a str {
@@ -93,34 +129,30 @@ fn xray_server(link: &str, description: &str) -> Option<Value> {
 
 /// One server of the app from one WireGuard / AmneziaWG .conf; None when the config lacks a key part.
 pub fn server(conf: &str, description: &str) -> Option<Value> {
-    if conf.trim().contains("://") {
+    // 3.85: a link is one line (a URL in a comment of a WireGuard config made it count as a link)
+    if !conf.trim().contains('\n') && conf.trim().contains("://") {
         return if xray_link(conf) { xray_server(conf, description) } else { None };
     }
-    let m = conf_map(conf);
+    let m = conf_map(conf)?;
     let (priv_key, addr, pub_key) = (s(&m, "PrivateKey"), s(&m, "Address"), s(&m, "PublicKey"));
-    if priv_key.is_empty() || addr.is_empty() || pub_key.is_empty() {
+    let psk = s(&m, "PresharedKey");
+    if !crate::wg::wg_key(priv_key) || addr.is_empty() || !crate::wg::wg_key(pub_key) || !(psk.is_empty() || crate::wg::wg_key(psk)) {
         return None;
     }
     // Endpoint = host:port, or [v6]:port
-    let ep = s(&m, "Endpoint");
-    let (host, port) = match ep.rsplit_once(':') {
-        Some((h, p)) if p.parse::<u16>().is_ok() => (h.trim_start_matches('[').trim_end_matches(']').to_string(), p.to_string()),
-        _ => (ep.to_string(), "51820".to_string()),
-    };
-    if host.is_empty() {
-        return None;
-    }
+    let (host, port) = endpoint(s(&m, "Endpoint"))?;
+    let port = port.to_string();
     let awg = AWG_KEYS.iter().any(|k| !s(&m, k).is_empty());
     let (proto, container) = if awg { ("awg", "amnezia-awg") } else { ("wireguard", "amnezia-wireguard") };
 
     let mut last = Map::new();
     last.insert("config".into(), json!(conf));
     last.insert("hostName".into(), json!(host));
-    last.insert("port".into(), json!(port.parse::<u16>().unwrap_or(51820)));
+    last.insert("port".into(), json!(port.parse::<u16>().ok()?));
     last.insert("client_priv_key".into(), json!(priv_key));
     last.insert("client_ip".into(), json!(addr));
-    if !s(&m, "PresharedKey").is_empty() {
-        last.insert("psk_key".into(), json!(s(&m, "PresharedKey")));
+    if !psk.is_empty() {
+        last.insert("psk_key".into(), json!(psk));
     }
     last.insert("server_pub_key".into(), json!(pub_key));
     if !s(&m, "PersistentKeepalive").is_empty() {
@@ -194,8 +226,8 @@ pub fn file_name(who: &str) -> String {
 mod tests {
     use super::*;
 
-    const AWG: &str = "[Interface]\nPrivateKey = cHJpdmF0ZQ==\nAddress = 10.8.0.5/32\nDNS = 1.1.1.1, 8.8.8.8\nMTU = 1380\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 15\nS2 = 30\nH1 = 1234\nH2 = 5678\nH3 = 91011\nH4 = 121314\nI1 = <r 2><b 0x8580>\n\n[Peer]\nPublicKey = cHVibGlj\nPresharedKey = cHNr\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = de1.example.net:51821\nPersistentKeepalive = 25\n";
-    const WG: &str = "[Interface]\nPrivateKey = d2dwcml2\nAddress = 10.9.0.5/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = d2dwdWI=\nAllowedIPs = 0.0.0.0/0\nEndpoint = [2001:db8::1]:51820\n";
+    const AWG: &str = "[Interface]\nPrivateKey = cHJpdmF0ZWtleXByaXZhdGVrZXlwcml2YXRla2V5MDA=\nAddress = 10.8.0.5/32\nDNS = 1.1.1.1, 8.8.8.8\nMTU = 1380\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 15\nS2 = 30\nH1 = 1234\nH2 = 5678\nH3 = 91011\nH4 = 121314\nI1 = <r 2><b 0x8580>\n\n[Peer]\nPublicKey = cHVibGlja2V5cHVibGlja2V5cHVibGlja2V5cHViMDA=\nPresharedKey = cHNra2V5cHNra2V5cHNra2V5cHNra2V5cHNra2V5MDA=\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = de1.example.net:51821\nPersistentKeepalive = 25\n";
+    const WG: &str = "[Interface]\nPrivateKey = d2dwcml2d2dwcml2d2dwcml2d2dwcml2d2dwcml2d2c=\nAddress = 10.9.0.5/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = d2dwdWJ3Z3B1YndncHVid2dwdWJ3Z3B1YndncHViMDA=\nAllowedIPs = 0.0.0.0/0\nEndpoint = [2001:db8::1]:51820\n";
 
     fn servers_of(b: &str) -> (Value, Vec<Value>) {
         let v: Value = serde_json::from_str(b).unwrap();
@@ -247,12 +279,40 @@ mod tests {
         assert_eq!(last["hostName"], "de1.example.net");
         assert_eq!(last["port"], 51821);
         assert_eq!(last["client_ip"], "10.8.0.5/32");
-        assert_eq!(last["psk_key"], "cHNr");
+        assert_eq!(last["psk_key"], "cHNra2V5cHNra2V5cHNra2V5cHNra2V5cHNra2V5MDA=");
         assert_eq!(last["H1"], "1234");
         assert_eq!(last["I1"], "<r 2><b 0x8580>");
         assert_eq!(last["mtu"], "1380");
         assert_eq!(last["allowed_ips"], json!(["0.0.0.0/0", "::/0"]));
         assert_eq!((s["dns1"].as_str(), s["dns2"].as_str()), (Some("1.1.1.1"), Some("8.8.8.8")));
+    }
+
+    #[test]
+    fn a_config_that_is_not_one_interface_and_one_peer_is_left_out() {
+        assert!(server(AWG, "x").is_some() && server(WG, "x").is_some());
+        let two_peers = format!("{}\n[Peer]\nPublicKey = cHVibGlja2V5cHVibGlja2V5cHVibGlja2V5cHViMDE=\nEndpoint = 1.2.3.4:5\n", WG);
+        let out_of_place = WG.replace("Address = 10.9.0.5/32\n", "").replace("AllowedIPs", "Address = 10.9.0.5/32\nAllowedIPs");
+        let twice = WG.replace("DNS = 1.1.1.1", "DNS = 1.1.1.1\nDNS = 9.9.9.9");
+        let short_key = WG.replace("d2dwdWJ3Z3B1YndncHVid2dwdWJ3Z3B1YndncHViMDA=", "d2dwdWI=");
+        let line_in_key = WG.replace("PublicKey = ", "PublicKey = \nEndpoint = 6.6.6.6:1\n");
+        for (why, bad) in [
+            ("two peers", two_peers),
+            ("a key in the wrong section", out_of_place),
+            ("a key twice", twice),
+            ("a short key", short_key),
+            ("a broken key line", line_in_key),
+            ("no port", WG.replace("]:51820", "]")),
+            ("port 0", WG.replace("]:51820", "]:0")),
+            ("an unknown section", WG.replace("[Peer]", "[Relay]")),
+        ] {
+            assert!(server(&bad, "x").is_none(), "{}", why);
+        }
+        // a URL in a comment does not make the config a link
+        assert!(server(&format!("# from https://panel.example.com/x\n{}", WG), "x").is_some());
+        // a comment is not a value
+        let commented = WG.replace("DNS = 1.1.1.1", "DNS = 1.1.1.1 # cloudflare\n# MTU = 9000");
+        let last: Value = serde_json::from_str(server(&commented, "x").unwrap()["containers"][0]["wireguard"]["last_config"].as_str().unwrap()).unwrap();
+        assert_eq!(last["mtu"], "1376");
     }
 
     #[test]
@@ -313,12 +373,12 @@ mod tests {
     #[tokio::test]
     async fn the_backup_of_a_user_holds_the_same_config_the_panel_hands_out() {
         let app = test_app();
-        let info = json!({"awg_pub": "c2VydmVycHVi", "awg_port": "51821", "awg": [["Jc", "4"], ["Jmin", "40"], ["H1", "1234"]]});
+        let info = json!({"awg_pub": "c2VydmVycHVic2VydmVycHVic2VydmVycHVic2VydjA=", "awg_port": "51821", "awg": [["Jc", "4"], ["Jmin", "40"], ["H1", "1234"]]});
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('local','GERMANY','de1.example.net','','',?1,1)", &[&info.to_string()]).unwrap();
         app.db.set("exit_geo", &json!({ "local": { "ip": "9.9.9.1", "cc": "TR" } }).to_string());
         let u = app.db.create_user("mahtab87", 10.0, 30, 1, "awg", "", "", 0).unwrap();
         // the key the panel made for this user on this server (made here: the test machine has no `wg`)
-        app.db.exec("INSERT INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,'local','awg','dXNlcnByaXY=','dXNlcnB1Yg==','cHNr','10.67.0.3')", &[&u.id]).unwrap();
+        app.db.exec("INSERT INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,'local','awg','dXNlcnByaXZ1c2VycHJpdnVzZXJwcml2dXNlcnByaXY=','dXNlcnB1YnVzZXJwdWJ1c2VycHVidXNlcnB1YnVzZXI=','cHNra2V5cHNra2V5cHNra2V5cHNra2V5cHNra2V5MDA=','10.67.0.3')", &[&u.id]).unwrap();
         let cfgs = crate::api::amnezia_configs(&app, &u).await;
         assert_eq!(cfgs.len(), 1, "{:?}", cfgs);
         let local = app.db.node("local").unwrap();
@@ -332,7 +392,7 @@ mod tests {
         assert_eq!(list[0]["defaultContainer"], "amnezia-awg");
         let last: Value = serde_json::from_str(list[0]["containers"][0]["awg"]["last_config"].as_str().unwrap()).unwrap();
         assert_eq!(last["config"], conf);
-        assert_eq!(last["server_pub_key"], "c2VydmVycHVi");
+        assert_eq!(last["server_pub_key"], "c2VydmVycHVic2VydmVycHVic2VydmVycHVic2VydjA=");
         assert_eq!(last["Jc"], "4");
         // a user without WireGuard / AmneziaWG gets no file
         let h = app.db.create_user("sara12", 10.0, 30, 1, "hy2", "", "", 0).unwrap();

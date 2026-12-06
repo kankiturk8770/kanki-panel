@@ -127,7 +127,7 @@ function xrOutEdit(i){var o=i>=0?Object.assign({},XR.outs[i]):{tag:'',kind:'link
  var read=function(){return {tag:$('#xo_tag').value.trim(),kind:$('#xo_k').value,address:$('#xo_a').value.trim(),port:+$('#xo_p').value||0,user:$('#xo_u').value,pass:$('#xo_pw').value,link:$('#xo_l').value.trim(),json:$('#xo_j').value}};
  $('#xo_t').onclick=function(){var b=read();if(!b.tag)b.tag='test';api('POST','/api/xray/outs/check',b).then(function(v){var p=$('#xo_out');p.classList.remove('hide');p.textContent=JSON.stringify(v,null,2)}).catch(fail)};
  $('#xo_go').onclick=function(){var b=read();if(!/^[A-Za-z0-9_-]+$/.test(b.tag))return toast(t('an outbound tag is English letters, digits, - and _'),1);
-  if(['direct','block','api'].indexOf(b.tag)>=0||XR.outs.some(function(x,j){return j!=i&&x.tag==b.tag}))return toast(t('This tag is already used'),1);
+  if(['direct','block','api','proxy','fragment','dns-out'].indexOf(b.tag.toLowerCase())>=0||/^in-/.test(b.tag)||XR.outs.some(function(x,j){return j!=i&&x.tag==b.tag}))return toast(t('This tag is already used'),1);
   api('POST','/api/xray/outs/check',b).then(function(){var old=i>=0?XR.outs[i].tag:'';if(i>=0)XR.outs[i]=b;else XR.outs.push(b);
    if(old&&old!=b.tag)XR.rules.forEach(function(r){if(r.outbound==old)r.outbound=b.tag});closeModal();xrRoutingDraw();toast(t('Press Save routing to apply'))}).catch(fail)}}
 var RULE_PRESETS={domain:['geosite:openai','geosite:google','geosite:youtube','geosite:netflix','geosite:spotify','geosite:telegram','geosite:category-ir','geosite:category-ads-all','domain:ir','regexp:\\.ir$'],ip:['geoip:ir','geoip:private','geoip:us','geoip:de','geoip:cn']};

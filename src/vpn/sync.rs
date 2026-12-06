@@ -117,7 +117,9 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     *app.limits.lock().unwrap_or_else(|e| e.into_inner()) = req.limits.clone();
     let hy2_names: HashSet<String> = req.hy2.values().cloned().collect();
     let block = req.block.clone();
-    let _ = tokio::task::spawn_blocking(move || crate::wg::set_blocked(&block)).await;
+    if let Err(e) = tokio::task::spawn_blocking(move || crate::wg::set_blocked(&block)).await {
+        eprintln!("wg: the block-list task failed: {}", e);
+    }
     // WireGuard / AmneziaWG users never reach the management ports or private networks (3.68)
     let env = app.env.clone();
     match tokio::task::spawn_blocking(move || crate::isolate::apply(&env)).await {
@@ -126,7 +128,9 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
         Err(e) => eprintln!("isolate: the task failed: {}", e),
     }
     let off = req.off.clone();
-    let _ = tokio::task::spawn_blocking(move || crate::cores::apply(&off)).await;
+    if let Err(e) = tokio::task::spawn_blocking(move || crate::cores::apply(&off)).await {
+        eprintln!("cores: the switch-off task failed: {}", e);
+    }
     let (wgv, awgv, mtu) = (req.wg, req.awg, req.mtu);
     let (w, a) = tokio::task::spawn_blocking(move || {
         let r = (wg::apply("wg", &wgv), wg::apply("awg", &awgv));
@@ -184,7 +188,9 @@ pub fn forget_retired() {
         }
         crate::mtu::forget_iface("mtun0");
         for f in ["/var/lib/kanki/kping.json", "/var/lib/kanki/kping-node.json"] {
-            let _ = std::fs::remove_file(f);
+            if let Err(e) = crate::hy2::remove_if_present(f) {
+                eprintln!("retire: {}: {}", f, e);
+            }
         }
         for (subnet, iface) in [("10.79.0.0/16", "mtun0"), ("10.80.0.0/16", "mtun0"), ("10.81.0.0/16", "kping0")] {
             let rules: [&[&str]; 4] = [
@@ -341,6 +347,8 @@ fn live_peer(uid: i64, node: &str, proto: &str, moved: i64, now: i64) -> bool {
         }
     }
     small.retain(|_, t| now - *t < NEW_AFTER);
+    // keys of users and servers that are gone: nothing needs them after NEW_AFTER
+    live.retain(|_, t| now - *t < NEW_AFTER);
     match was {
         Some(t) if now - t < LIVE_FOR => true,
         _ => {
@@ -368,7 +376,10 @@ fn live_session(uid: i64, node: &str, proto: &str, moved: i64) -> bool {
         s.insert(key, t);
         return true;
     }
-    s.get(&key).is_some_and(|last| t - last < LIVE_FOR)
+    let live = s.get(&key).is_some_and(|last| t - last < LIVE_FOR);
+    // sessions of a server that stopped answering are never forgotten by `forget_sessions`: they go once stale
+    s.retain(|_, last| t - *last < NEW_AFTER);
+    live
 }
 
 /// Forget the sessions of `node` that are no longer open there
@@ -376,8 +387,10 @@ fn forget_sessions(node: &str, open: impl Fn(i64, &str) -> bool) {
     sessions().lock().unwrap_or_else(|e| e.into_inner()).retain(|(u, n, p), _| n != node || open(*u, p));
 }
 
-/// How long a WireGuard / AmneziaWG key counts as connected after the last data it moved
-const LIVE_FOR: i64 = 30;
+/// How long a WireGuard / AmneziaWG key or a Hysteria2 session counts as connected after the last data it moved.
+/// 3.85: 75 s, not 30: keepalives come every 25 s and rounds 30 s apart, so an idle phone often showed one round
+/// with nothing moved and dropped out of «connected» (and its place under the limit) between two of its keepalives.
+const LIVE_FOR: i64 = 75;
 /// … and after how long without data it is a new key that has to move 1 KB again
 const NEW_AFTER: i64 = 120;
 
@@ -582,7 +595,12 @@ fn grants() -> &'static Mutex<Grants> {
 /// One Hysteria2 login at a time per user (the count and the grant go together)
 fn login_lock(user: &str) -> Arc<tokio::sync::Mutex<()>> {
     static L: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
-    L.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(user.to_string()).or_default().clone()
+    let mut m = L.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    // 3.85: a lock nobody holds or waits on is dropped (the map held every name that ever logged in)
+    if m.len() >= 256 {
+        m.retain(|_, l| Arc::strong_count(l) > 1);
+    }
+    m.entry(user.to_string()).or_default().clone()
 }
 
 /// Connection-limit check used by Hysteria2 auth
@@ -665,6 +683,9 @@ pub async fn sync_all(app: &Arc<App>) {
     let mut units: Vec<(i64, String, String, i64)> = vec![];
     let mut answered: HashSet<String> = HashSet::new();
     let mut eps: HashMap<(i64, String, String), Vec<String>> = HashMap::new();
+    // 3.85: the peers' new counters, saved with the users' traffic in one transaction at the end of the round
+    // (before, each was its own write: a failure between them counted bytes twice or never)
+    let mut peer_writes: Vec<PeerWrite> = vec![];
 
     let all_nodes = app.db.nodes();
     let enabled: HashSet<String> = all_nodes.iter().filter(|n| n.enabled).map(|n| n.id.clone()).collect();
@@ -675,7 +696,7 @@ pub async fn sync_all(app: &Arc<App>) {
     for n in all_nodes.iter().filter(|n| !n.enabled).cloned() {
         // the panel server's own info (version, services, load) stays fresh while its VPN is off too
         if n.id == "local" {
-            let _ = app.db.exec("UPDATE nodes SET info=?1 WHERE id='local'", &[&local_info_async(app).await.to_string()]);
+            db_log(app, "UPDATE nodes SET info=?1 WHERE id='local'", &[&local_info_async(app).await.to_string()]);
         }
         // once it is empty (or did not answer), checked again every 5 minutes
         {
@@ -689,14 +710,15 @@ pub async fn sync_all(app: &Arc<App>) {
         off_jobs.push(async move {
             let empty = SyncReq { kcore: Some(serde_json::json!({})), ..Default::default() };
             let local = n.id == "local";
-            let ok = if local {
-                apply_local(app, empty).await;
-                true
+            // 3.85: the answer carries the last counters of the users taken off: they are counted too
+            let resp = if local {
+                Some(apply_local(app, empty).await)
             } else {
-                tokio::time::timeout(OFF_TIMEOUT, remote_sync(app, &n, &empty)).await.is_ok_and(|r| r.is_ok())
+                tokio::time::timeout(OFF_TIMEOUT, remote_sync(app, &n, &empty)).await.ok().and_then(|r| r.ok())
             };
+            let ok = resp.is_some();
             let info = if ok && !local { tokio::time::timeout(OFF_TIMEOUT, remote_info(app, &n.address, &n.token, n.insecure)).await.ok().flatten() } else { None };
-            (n, ok, info)
+            (n, resp, info)
         });
     }
     // every server is asked at the same time: one that does not answer must not hold the round (traffic,
@@ -706,7 +728,7 @@ pub async fn sync_all(app: &Arc<App>) {
         let local = n.id == "local";
         if local {
             let info = local_info_async(app).await.to_string();
-            let _ = app.db.exec("UPDATE nodes SET info=?1 WHERE id='local'", &[&info]);
+            db_log(app, "UPDATE nodes SET info=?1 WHERE id='local'", &[&info]);
             n.info = info;
         }
         let (req, map) = desired_for(app, &users, &n);
@@ -717,13 +739,20 @@ pub async fn sync_all(app: &Arc<App>) {
         });
     }
     let (offs, results) = futures_util::future::join(futures_util::future::join_all(off_jobs), futures_util::future::join_all(jobs)).await;
-    for (n, ok, info) in offs {
+    for (n, resp, info) in offs {
         // "off" only once it really took the empty list
+        let ok = resp.is_some();
         let state = if ok { "off" } else { "offline" };
-        let _ = app.db.exec("UPDATE nodes SET online=?1, sync_state=?2 WHERE id=?3", &[&(ok as i64), &state, &n.id]);
+        db_log(app, "UPDATE nodes SET online=?1, sync_state=?2 WHERE id=?3", &[&(ok as i64), &state, &n.id]);
         if let Some(info) = info {
             crate::srvtraffic::note(app, &format!("n:{}", n.id), &info["stats"]["net"]);
-            let _ = app.db.exec("UPDATE nodes SET info=?1, last_sync=?2 WHERE id=?3", &[&info.to_string(), &now(), &n.id]);
+            db_log(app, "UPDATE nodes SET info=?1, last_sync=?2 WHERE id=?3", &[&info.to_string(), &now(), &n.id]);
+        }
+        if let Some(resp) = resp {
+            let before = add_bytes.clone();
+            count_taken_off(app, &n.id, &resp, &HashSet::new(), &mut add_bytes, &mut peer_writes);
+            count_hy2(&resp, &by_name, &mut add_bytes);
+            note_sources(&n.name, &[], &before, &add_bytes, &mut by_src);
         }
         crate::live::set_vpn(&n.id, &n.name, vec![]);
     }
@@ -740,25 +769,22 @@ pub async fn sync_all(app: &Arc<App>) {
             }
         };
         if ok {
-            let _ = app.db.exec("UPDATE nodes SET online=1, last_sync=?1, sync_state=?2 WHERE id=?3", &[&now(), &state, &n.id]);
+            db_log(app, "UPDATE nodes SET online=1, last_sync=?1, sync_state=?2 WHERE id=?3", &[&now(), &state, &n.id]);
         } else {
-            let _ = app.db.exec("UPDATE nodes SET online=0, sync_state=?1 WHERE id=?2", &[&state, &n.id]);
+            db_log(app, "UPDATE nodes SET online=0, sync_state=?1 WHERE id=?2", &[&state, &n.id]);
         }
         if !local && ok {
             // the server's info (CPU, memory, its network counters) is read beside the round, not in it: a
             // slow server must not hold the round, or a user who just ran out of data keeps going until it ends
             // (one read per server at a time)
-            static READING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-            let fresh = READING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(n.id.clone());
-            if fresh {
+            if let Some(reading) = Reading::start(&n.id) {
                 let (a, n2) = (app.clone(), n.clone());
                 tokio::spawn(async move {
+                    // the mark goes when the task ends, however it ends
+                    let _reading = reading;
                     if let Some(info) = remote_info(&a, &n2.address, &n2.token, n2.insecure).await {
                         crate::srvtraffic::note(&a, &format!("n:{}", n2.id), &info["stats"]["net"]);
-                        let _ = a.db.exec("UPDATE nodes SET info=?1 WHERE id=?2", &[&info.to_string(), &n2.id]);
-                    }
-                    if let Some(s) = READING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                        s.remove(&n2.id);
+                        db_log(&a, "UPDATE nodes SET info=?1 WHERE id=?2", &[&info.to_string(), &n2.id]);
                     }
                 });
             }
@@ -775,35 +801,16 @@ pub async fn sync_all(app: &Arc<App>) {
         let skew = now() - node_now;
         // keys taken off this round: their last traffic still counts
         let mine: HashSet<&str> = map.iter().map(|x| x.2.as_str()).collect();
-        for (proto, stats) in [("wg", &resp.wg), ("awg", &resp.awg)] {
-            for (pk, st) in stats.iter().filter(|(k, _)| !mine.contains(k.as_str())) {
-                let row: Option<(i64, i64, i64)> = app.db.with(|c| {
-                    c.query_row("SELECT user_id,rx,tx FROM peers WHERE node_id=?1 AND proto=?2 AND pubkey=?3", rusqlite::params![n.id, proto, pk], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()
-                });
-                let Some((uid, prx, ptx)) = row else { continue };
-                let (total, prev) = (st.rx + st.tx, prx + ptx);
-                let delta = if total >= prev { total - prev } else { total };
-                if delta > 0 {
-                    *add_bytes.entry(uid).or_default() += delta;
-                    let _ = app.db.exec("UPDATE peers SET rx=?1, tx=?2 WHERE user_id=?3 AND node_id=?4 AND proto=?5", &[&st.rx, &st.tx, &uid, &n.id, &proto]);
-                }
-            }
-        }
+        count_taken_off(app, &n.id, &resp, &mine, &mut add_bytes, &mut peer_writes);
 
         for (uid, proto, pubk) in map {
             let stats = if proto == "wg" { &resp.wg } else { &resp.awg };
             let Some(st) = stats.get(&pubk) else { continue };
             let mut moved = 0;
             if let Some(p) = app.db.peer(uid, &n.id, &proto) {
-                let total = st.rx + st.tx;
-                let prev = p.rx + p.tx;
-                let delta = if total >= prev { total - prev } else { total };
-                moved = delta;
-                *add_bytes.entry(uid).or_default() += delta;
-                let _ = app.db.exec(
-                    "UPDATE peers SET rx=?1, tx=?2 WHERE user_id=?3 AND node_id=?4 AND proto=?5",
-                    &[&st.rx, &st.tx, &uid, &n.id, &proto],
-                );
+                moved = peer_delta(st.rx, st.tx, p.rx, p.tx);
+                add_to(&mut add_bytes, uid, moved);
+                peer_writes.push(PeerWrite { uid, node: n.id.clone(), proto: proto.clone(), rx: st.rx.max(0), tx: st.tx.max(0) });
             }
             if st.handshake > 0 && node_now - st.handshake < 180 && live_peer(uid, &n.id, &proto, moved, now()) {
                 here.push((uid, proto.clone()));
@@ -821,13 +828,9 @@ pub async fn sync_all(app: &Arc<App>) {
                 *e = (*e).max(st.handshake + skew);
             }
         }
-        for (name, (rx, tx)) in resp.hy2.iter() {
-            if let Some(uid) = by_name.get(name) {
-                *add_bytes.entry(*uid).or_default() += rx + tx;
-            }
-        }
+        count_hy2(&resp, &by_name, &mut add_bytes);
         // data each user moved here this round, per protocol (a session that never moved data is a ping)
-        let moved = |name: &String| -> i64 { resp.hy2.get(name).map(|(rx, tx)| rx + tx).unwrap_or(0) };
+        let moved = |name: &String| -> i64 { resp.hy2.get(name).map(|(rx, tx)| rx.max(&0).saturating_add(*tx.max(&0))).unwrap_or(0) };
         for (name, c) in resp.hy2_online.iter() {
             if let Some(uid) = by_name.get(name) {
                 if *c > 0 && live_session(*uid, &n.id, "hy2", moved(name)) {
@@ -841,13 +844,7 @@ pub async fn sync_all(app: &Arc<App>) {
         // sessions that ended here are forgotten (a new one has to move data again to count)
         let open_now: HashSet<(String, &str)> = resp.hy2_online.iter().filter(|x| *x.1 > 0).map(|x| (x.0.clone(), "hy2")).collect();
         forget_sessions(&n.id, |uid, proto| users.iter().find(|u| u.id == uid).is_some_and(|u| open_now.contains(&(u.username.clone(), proto))));
-        for (uid, b) in add_bytes.iter() {
-            let d = b - before.get(uid).copied().unwrap_or(0);
-            if d > 0 {
-                let protos: Vec<&str> = here.iter().filter(|x| x.0 == *uid).map(|x| x.1.as_str()).collect();
-                by_src.entry(*uid).or_default().push((format!("{} · {}", n.name, if protos.is_empty() { "?".to_string() } else { protos.join("+") }), d));
-            }
-        }
+        note_sources(&n.name, &here, &before, &add_bytes, &mut by_src);
         crate::live::set_vpn(&n.id, &n.name, here);
         answered.insert(n.id.clone());
     }
@@ -886,16 +883,20 @@ pub async fn sync_all(app: &Arc<App>) {
         crate::api::spawn_sync(app);
     }
     // a user who has data and time again (renewed, reset) starts with a clean «after the limit»
-    let al = app.db.get("after_limit");
-    if al.len() > 2 {
-        if let Ok(serde_json::Value::Object(mut m)) = serde_json::from_str::<serde_json::Value>(&al) {
-            let n = m.len();
-            m.retain(|k, _| users.iter().any(|u| u.id.to_string() == *k && !u.active()));
-            if m.len() != n {
-                app.db.set("after_limit", &serde_json::Value::Object(m).to_string());
+    {
+        let _one = after_limit_lock();
+        let al = app.db.get("after_limit");
+        if al.len() > 2 {
+            if let Ok(serde_json::Value::Object(mut m)) = serde_json::from_str::<serde_json::Value>(&al) {
+                let n = m.len();
+                m.retain(|k, _| users.iter().any(|u| u.id.to_string() == *k && !u.active()));
+                if m.len() != n {
+                    app.db.set("after_limit", &serde_json::Value::Object(m).to_string());
+                }
             }
         }
     }
+    let mut user_writes: Vec<(i64, i64, i64, i64)> = vec![];
     for u in &users {
         let add = add_bytes.get(&u.id).copied().unwrap_or(0);
         if add > 0 && !u.active() {
@@ -906,12 +907,134 @@ pub async fn sync_all(app: &Arc<App>) {
         let on = online.get(&u.id).copied().unwrap_or(0);
         let last = seen.get(&u.id).copied().unwrap_or(u.last_seen).max(u.last_seen);
         if add > 0 || on != u.online || last != u.last_seen {
-            let _ = app.db.exec(
-                "UPDATE users SET used_bytes=used_bytes+?1, online=?2, last_seen=?3 WHERE id=?4",
-                &[&add, &on, &last, &u.id],
-            );
+            user_writes.push((u.id, add, on, last));
         }
     }
+    if let Err(e) = save_round(app, &peer_writes, &user_writes) {
+        // nothing of it was saved: the peers keep their old counters, so the next round counts these bytes again
+        eprintln!("sync: the round's traffic was not saved: {}", e);
+    }
+}
+
+/// A peer's new counters, as the node reported them
+struct PeerWrite {
+    uid: i64,
+    node: String,
+    proto: String,
+    rx: i64,
+    tx: i64,
+}
+
+/// The peers' counters and the users' traffic (id, bytes added, online, last seen) of one round, all or nothing
+fn save_round(app: &App, peers: &[PeerWrite], users: &[(i64, i64, i64, i64)]) -> Result<(), String> {
+    if peers.is_empty() && users.is_empty() {
+        return Ok(());
+    }
+    app.db.immediate(|c| {
+        for p in peers {
+            c.execute("UPDATE peers SET rx=?1, tx=?2 WHERE user_id=?3 AND node_id=?4 AND proto=?5", rusqlite::params![p.rx, p.tx, p.uid, p.node, p.proto])
+                .map_err(|e| e.to_string())?;
+        }
+        for (id, add, on, last) in users {
+            c.execute("UPDATE users SET used_bytes=MIN(used_bytes+?1, 9223372036854775807), online=?2, last_seen=?3 WHERE id=?4", rusqlite::params![add, on, last, id])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+}
+
+/// A write whose failure is logged (node state and info: the next round writes them again)
+fn db_log(app: &App, sql: &str, p: &[&dyn rusqlite::ToSql]) {
+    if let Err(e) = app.db.exec(sql, p) {
+        eprintln!("sync: {}: {}", sql.split_whitespace().take(3).collect::<Vec<_>>().join(" "), e);
+    }
+}
+
+/// Bytes a peer moved since the counters the panel kept. A node's counters start again from 0 (a reboot, the
+/// key put back); a negative counter from a broken node is nothing, and the sum never wraps.
+fn peer_delta(rx: i64, tx: i64, prev_rx: i64, prev_tx: i64) -> i64 {
+    let total = rx.max(0).saturating_add(tx.max(0));
+    let prev = prev_rx.max(0).saturating_add(prev_tx.max(0));
+    if total >= prev { total - prev } else { total }
+}
+
+fn add_to(m: &mut HashMap<i64, i64>, uid: i64, b: i64) {
+    if b > 0 {
+        let e = m.entry(uid).or_default();
+        *e = e.saturating_add(b);
+    }
+}
+
+/// Traffic of the keys a node reports that are not (or no longer) given to it: taken off this round, their last
+/// counters still count
+fn count_taken_off(app: &App, node: &str, resp: &SyncResp, mine: &HashSet<&str>, add: &mut HashMap<i64, i64>, writes: &mut Vec<PeerWrite>) {
+    for (proto, stats) in [("wg", &resp.wg), ("awg", &resp.awg)] {
+        for (pk, st) in stats.iter().filter(|(k, _)| !mine.contains(k.as_str())) {
+            let row: Result<Option<(i64, i64, i64)>, rusqlite::Error> = app.db.with(|c| {
+                rusqlite::OptionalExtension::optional(c.query_row("SELECT user_id,rx,tx FROM peers WHERE node_id=?1 AND proto=?2 AND pubkey=?3", rusqlite::params![node, proto, pk], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))
+            });
+            let (uid, prx, ptx) = match row {
+                Ok(Some(x)) => x,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("sync: a peer of {} could not be read: {}", node, e);
+                    continue;
+                }
+            };
+            let delta = peer_delta(st.rx, st.tx, prx, ptx);
+            if delta > 0 {
+                add_to(add, uid, delta);
+                writes.push(PeerWrite { uid, node: node.to_string(), proto: proto.to_string(), rx: st.rx.max(0), tx: st.tx.max(0) });
+            }
+        }
+    }
+}
+
+/// Hysteria2 traffic of a round (the server reports what moved since the last one)
+fn count_hy2(resp: &SyncResp, by_name: &HashMap<String, i64>, add: &mut HashMap<i64, i64>) {
+    for (name, (rx, tx)) in resp.hy2.iter() {
+        if let Some(uid) = by_name.get(name) {
+            add_to(add, *uid, (*rx).max(0).saturating_add((*tx).max(0)));
+        }
+    }
+}
+
+/// Where the bytes a node added this round came from ("server · protocols"), for «after the limit»
+fn note_sources(node: &str, here: &[(i64, String)], before: &HashMap<i64, i64>, add: &HashMap<i64, i64>, by_src: &mut HashMap<i64, Vec<(String, i64)>>) {
+    for (uid, b) in add.iter() {
+        let d = b.saturating_sub(before.get(uid).copied().unwrap_or(0));
+        if d > 0 {
+            let protos: Vec<&str> = here.iter().filter(|x| x.0 == *uid).map(|x| x.1.as_str()).collect();
+            by_src.entry(*uid).or_default().push((format!("{} · {}", node, if protos.is_empty() { "?".to_string() } else { protos.join("+") }), d));
+        }
+    }
+}
+
+/// A server whose info is being read beside the round; one read per server at a time. The mark goes when this
+/// is dropped (also when the task reading it panics, which before left the server never read again).
+struct Reading(String);
+
+impl Reading {
+    fn set() -> std::sync::MutexGuard<'static, HashSet<String>> {
+        static READING: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+        READING.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn start(id: &str) -> Option<Reading> {
+        Self::set().insert(id.to_string()).then(|| Reading(id.to_string()))
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        Self::set().remove(&self.0);
+    }
+}
+
+/// `after_limit` is read, changed and written back by the round, the DNS counters and the panel: one at a time
+fn after_limit_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Data a user moved while already out of data, out of time or switched off (it should be close to
@@ -922,6 +1045,7 @@ pub fn note_after_limit(app: &App, u: &User, src: &str, bytes: i64) {
     if bytes <= 0 {
         return;
     }
+    let _one = after_limit_lock();
     let mut all: serde_json::Value = serde_json::from_str(&app.db.get("after_limit")).unwrap_or(serde_json::json!({}));
     if !all.is_object() {
         all = serde_json::json!({});
@@ -932,7 +1056,7 @@ pub fn note_after_limit(app: &App, u: &User, src: &str, bytes: i64) {
         *e = serde_json::json!({ "src": {} });
     }
     let was = e["src"][src].as_i64().unwrap_or(0);
-    e["src"][src] = serde_json::json!(was + bytes);
+    e["src"][src] = serde_json::json!(was.saturating_add(bytes));
     e["last"] = serde_json::json!(now());
     // only the users that still exist, at most 500
     if let Some(m) = all.as_object_mut() {
@@ -1159,7 +1283,7 @@ pub fn refresh_after_update(app: &Arc<App>, mut nodes: Vec<Node>, want: &str) {
             for n in nodes {
                 match remote_info(&a, &n.address, &n.token, n.insecure).await {
                     Some(info) => {
-                        let _ = a.db.exec("UPDATE nodes SET info=?1, online=1 WHERE id=?2", &[&info.to_string(), &n.id]);
+                        db_log(&a, "UPDATE nodes SET info=?1, online=1 WHERE id=?2", &[&info.to_string(), &n.id]);
                         if !want.is_empty() && info["version"].as_str() != Some(want.as_str()) {
                             left.push(n);
                         }
@@ -1194,13 +1318,7 @@ pub async fn remote_info_res(app: &App, addr: &str, token: &str, insecure: bool)
 
 pub async fn remote_post(app: &App, n: &Node, path: &str) -> Option<Value> {
     let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, None, std::time::Duration::from_secs(120), node_legacy(app, n)).await;
-    match r {
-        Ok(r) => r.json::<Value>().map_err(|e| eprintln!("node {}: {} answered: {}", n.name, path, e)).ok(),
-        Err(e) => {
-            eprintln!("node {}: {}: {}", n.name, path, e);
-            None
-        }
-    }
+    answer_of(n, path, r)
 }
 
 /// `remote_post` / `remote_post_json` for a server that was deleted from the panel: the same call, but a server that is
@@ -1209,19 +1327,32 @@ pub async fn remote_call_quiet(app: &App, n: &Node, path: &str, body: Option<&Va
     let raw = match body { Some(b) => Some(serde_json::to_vec(b).map_err(|e| e.to_string())?), None => None };
     let wait = std::time::Duration::from_secs(if body.is_some() { 60 } else { 120 });
     let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, raw, wait, node_legacy(app, n)).await.map_err(|e| e.to_string())?;
+    if !r.status.is_success() {
+        return Err(format!("the node answered {}", r.status));
+    }
     r.json::<Value>().map_err(|e| e.to_string())
 }
 
-pub async fn remote_post_json(app: &App, n: &Node, path: &str, body: &Value) -> Option<Value> {
-    let raw = serde_json::to_vec(body).ok()?;
-    let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, Some(raw), std::time::Duration::from_secs(60), node_legacy(app, n)).await;
+/// 3.85: a node's answer counts only with a success status (an error page that happened to be JSON was taken as
+/// the result)
+fn answer_of(n: &Node, path: &str, r: Result<NodeAnswer, String>) -> Option<Value> {
     match r {
+        Ok(r) if !r.status.is_success() => {
+            eprintln!("node {}: {} answered {}", n.name, path, r.status);
+            None
+        }
         Ok(r) => r.json::<Value>().map_err(|e| eprintln!("node {}: {} answered: {}", n.name, path, e)).ok(),
         Err(e) => {
             eprintln!("node {}: {}: {}", n.name, path, e);
             None
         }
     }
+}
+
+pub async fn remote_post_json(app: &App, n: &Node, path: &str, body: &Value) -> Option<Value> {
+    let raw = serde_json::to_vec(body).ok()?;
+    let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, Some(raw), std::time::Duration::from_secs(60), node_legacy(app, n)).await;
+    answer_of(n, path, r)
 }
 
 /// Forever loop
@@ -1317,9 +1448,11 @@ mod live_tests {
         // an extra round a second later sees nothing moved: still connected
         assert!(live_peer(-8, "n", "wg", 0, 1001));
         assert!(live_peer(-8, "n", "wg", 64, 1030));
+        // a round between two keepalives of an idle phone moves nothing: still connected
+        assert!(live_peer(-8, "n", "wg", 0, 1060));
         // disconnected: nothing moves for longer than LIVE_FOR
-        assert!(live_peer(-8, "n", "wg", 0, 1055));
-        assert!(!live_peer(-8, "n", "wg", 0, 1061));
+        assert!(live_peer(-8, "n", "wg", 0, 1030 + super::LIVE_FOR - 1));
+        assert!(!live_peer(-8, "n", "wg", 0, 1030 + super::LIVE_FOR + 1));
     }
 
     #[test]
@@ -1507,6 +1640,85 @@ mod drain_tests {
 
 #[cfg(test)]
 mod after_limit_tests {
+    #[test]
+    fn notes_from_many_threads_at_once_are_all_kept() {
+        let app = crate::test_app();
+        let u = app.db.create_user("alrace", 0.5, 1, 1, "wg,xray", "", "", 0).unwrap();
+        let hs: Vec<_> = (0..8)
+            .map(|i| {
+                let (a, u) = (app.clone(), u.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        super::note_after_limit(&a, &u, if i % 2 == 0 { "DE · wg" } else { "TR · hy2" }, 10);
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let v = super::after_limit_of(&app, u.id);
+        assert_eq!((v["src"]["DE · wg"].as_i64(), v["src"]["TR · hy2"].as_i64()), (Some(1000), Some(1000)));
+        // a huge count does not wrap around
+        super::note_after_limit(&app, &u, "DE · wg", i64::MAX);
+        assert_eq!(super::after_limit_of(&app, u.id)["src"]["DE · wg"].as_i64(), Some(i64::MAX));
+    }
+
+    #[test]
+    fn a_round_saves_its_counters_and_traffic_together_or_not_at_all() {
+        use super::{save_round, PeerWrite};
+        let app = crate::test_app();
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all) VALUES('n1','DE','https://a','','t',1,'panel',1)", &[]).unwrap();
+        let a = app.db.create_user("rnda", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+        let b = app.db.create_user("rndb", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+        app.db.exec("INSERT INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,'n1','wg','k','PUBA','p','10.66.0.9')", &[&a.id]).unwrap();
+        let peer = || app.db.peer(a.id, "n1", "wg").map(|p| (p.rx, p.tx));
+        let used = |id: i64| app.db.user(id).map(|u| u.used_bytes);
+        let writes = vec![PeerWrite { uid: a.id, node: "n1".into(), proto: "wg".into(), rx: 700, tx: 300 }];
+        // the second user's write fails: the first one's counters must not move, or its bytes are lost for good
+        app.db.exec(&format!("CREATE TRIGGER no_b BEFORE UPDATE ON users WHEN NEW.id={} BEGIN SELECT RAISE(ABORT,'refused'); END", b.id), &[]).unwrap();
+        assert!(save_round(&app, &writes, &[(a.id, 1000, 1, 5), (b.id, 50, 1, 5)]).is_err());
+        assert_eq!((peer(), used(a.id)), (Some((0, 0)), Some(0)));
+        app.db.exec("DROP TRIGGER no_b", &[]).unwrap();
+        save_round(&app, &writes, &[(a.id, 1000, 1, 5), (b.id, 50, 1, 5)]).unwrap();
+        assert_eq!((peer(), used(a.id), used(b.id)), (Some((700, 300)), Some(1000), Some(50)));
+        // the total never wraps past the largest count
+        app.db.exec("UPDATE users SET used_bytes=?1 WHERE id=?2", &[&(i64::MAX - 5), &a.id]).unwrap();
+        save_round(&app, &[], &[(a.id, 100, 1, 5)]).unwrap();
+        assert_eq!(used(a.id), Some(i64::MAX));
+    }
+
+    #[test]
+    fn broken_counters_never_count_negative_or_wrap() {
+        use super::peer_delta;
+        assert_eq!(peer_delta(500, 500, 200, 300), 500);
+        // the node's counters started again from 0
+        assert_eq!(peer_delta(100, 0, 5000, 5000), 100);
+        // a negative counter is nothing, not bytes taken back
+        assert_eq!(peer_delta(-1_000_000, 10, 0, 0), 10);
+        assert_eq!(peer_delta(i64::MAX, i64::MAX, 0, 0), i64::MAX);
+        let mut m = std::collections::HashMap::new();
+        super::add_to(&mut m, 1, i64::MAX);
+        super::add_to(&mut m, 1, 5);
+        super::add_to(&mut m, 2, -7);
+        assert_eq!((m.get(&1), m.get(&2)), (Some(&i64::MAX), None));
+    }
+
+    #[test]
+    fn a_server_is_read_by_one_task_at_a_time_even_when_one_panics() {
+        use super::Reading;
+        let r = Reading::start("rd-1").unwrap();
+        assert!(Reading::start("rd-1").is_none());
+        assert!(std::thread::spawn(move || {
+            let _r = r;
+            panic!("reading failed");
+        })
+        .join()
+        .is_err());
+        // the mark went with the task
+        assert!(Reading::start("rd-1").is_some());
+    }
+
     #[test]
     fn data_after_the_end_is_kept_by_source_and_goes_when_renewed() {
         let app = crate::test_app();
