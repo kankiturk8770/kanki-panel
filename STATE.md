@@ -1,5 +1,11 @@
 # STATE
 
+## 3.85.0 — Phase 2 tunnel hardening (done)
+- Datagram mask (salamander) is now `salt|masked|HMAC-SHA256[..8]`, checked before unmasking: hq/kcp/dual/game/faketcp need agent ≥ 3.85.0 (`MASK_MAC_FROM`); obfs/faketcp peers KCP never answered are capped (64) and dropped in 10 s.
+- Panel: one port rule `clash_with`/`own_clash` over `tunnel_needs` (now incl. hy2 + plain awg) for save/enable/rotate/probe; `servers_edit()`/`tunnels_edit()` locks for every list RMW; strict `host_field`/`path_field`/`port_list`; `GET /api/tunnels` masks `token`; «gone» reports need the removed token; nothing written while `migrate::frozen()`.
+- Workers: `tunnel/sys.rs` (arg-array commands with timeouts) used by awg/hy2t/kfwd/kup/faketcp/GRE; awg/hy2/GRE exits isolate private addresses; kup counts by port, prunes state, atomic files; faketcp BPF port filter + held port + atomic seq/ack; link/h2/quic/hq/ws dials and handshakes time-boxed, slots held until `PROVEN_AFTER`.
+- Not covered: `core/fw.rs` still builds `sh -c` strings (rules pass `valid_rule`); `kmix_hop_map` dropped from the spec (KANKI MIX is gone).
+
 ## 3.85.0 — Phase 1 hardening (done)
 - sync.rs: one `db.immediate` transaction per round for peer counters + user traffic (`save_round`); counters clamped/saturating (`peer_delta`); off nodes' last traffic counted; `LIVE_FOR` 75 s; LIVE/sessions/login locks pruned; `Reading` drop guard; `after_limit_lock`; node answers need a success status (`answer_of`).
 - wg.rs: KANKI-LIMIT built via `isolate::ensure_chain` + `top_jumps` (no `sh -c`, cached only on success); peers added with batched `addconf` (keys validated, no psk line when empty), removed in batches; `awg_params` reads `[Interface]` only. mtu.rs: `-w`, one apply at a time, done only on success.

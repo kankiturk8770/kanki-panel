@@ -276,7 +276,9 @@ pub(crate) fn tunnels_edit() -> std::sync::MutexGuard<'static, ()> {
 
 /// 3.57.0: the VIP tunnel is gone; the list an older panel kept goes too (nothing is carried over)
 pub fn drop_vip(app: &App) {
-    let _ = app.db.exec("DELETE FROM settings WHERE k='vip_tunnels'", &[]);
+    if let Err(e) = app.db.exec("DELETE FROM settings WHERE k='vip_tunnels'", &[]) {
+        eprintln!("tunnels: removing the old VIP list: {}", e);
+    }
     // 3.60 / 3.85: microtun, KPING and the old gaming core are gone; a Game-FEC Pro tunnel shaped for one of them
     // is a plain one now
     let edit = tunnels_edit();

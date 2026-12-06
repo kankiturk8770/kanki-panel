@@ -194,10 +194,7 @@ async fn send_masked(sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, payl
     let mut buf = Vec::with_capacity(1400);
     let count = seal_send(mask, payload, &mut buf, dup);
     if count == 1 {
-        let _ = match to {
-            Some(t) => sock.send_to(&buf, t).await,
-            None => sock.send(&buf).await,
-        };
+        send_one(sock, to, &buf).await;
         return;
     }
     // two copies: reseal one by one so each is a separate datagram
@@ -205,10 +202,20 @@ async fn send_masked(sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, payl
     for _ in 0..count {
         one.clear();
         mask.seal(payload, &mut one);
-        let _ = match to {
-            Some(t) => sock.send_to(&one, t).await,
-            None => sock.send(&one).await,
-        };
+        send_one(sock, to, &one).await;
+    }
+}
+
+/// One datagram out; a lost one (full buffer, ICMP report) is what UDP is, anything else is logged
+async fn send_one(sock: &UdpSocket, to: Option<SocketAddr>, b: &[u8]) {
+    let r = match to {
+        Some(t) => sock.send_to(b, t).await,
+        None => sock.send(b).await,
+    };
+    if let Err(e) = r {
+        if !super::dgram::transient(&e) {
+            eprintln!("game link: sending: {}", e);
+        }
     }
 }
 
@@ -504,10 +511,10 @@ async fn sleep_until_opt(dl: Option<Instant>) {
 /// Routers that honour it (our own `fq`/cake queues, some carriers) send them first; the ones that
 /// do not just ignore it. It costs nothing and hides nothing (the payload stays masked).
 fn mark_ef(sock: &UdpSocket) {
-    #[cfg(target_os = "linux")]
-    let _ = sock.set_tos_v4(0xb8);
-    #[cfg(not(target_os = "linux"))]
-    let _ = sock;
+    // a network that refuses the mark still carries the packets: noted, not an error
+    if let Err(e) = sock.set_tos_v4(0xb8) {
+        eprintln!("game link: DSCP mark: {}", e);
+    }
 }
 
 pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientGame> {

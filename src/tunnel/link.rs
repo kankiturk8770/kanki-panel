@@ -220,11 +220,16 @@ impl Tx {
     }
     pub async fn close(&mut self) {
         match self {
+            // a link that is closing: an error only says the other side went first
             Tx::Stream(w, _) => {
-                let _ = w.shutdown().await;
+                if let Err(e) = w.shutdown().await {
+                    log_close(&e.to_string());
+                }
             }
             Tx::Ws(w, _) => {
-                let _ = w.close().await;
+                if let Err(e) = w.close().await {
+                    log_close(&e.to_string());
+                }
             }
         }
     }
@@ -316,7 +321,17 @@ async fn handshake_inner(mut raw: Raw, token: &str, client: bool, pad: bool) -> 
 // ------------------------------------------------------------------ transports
 
 fn tune(s: &TcpStream) {
-    let _ = s.set_nodelay(true);
+    if let Err(e) = s.set_nodelay(true) {
+        eprintln!("tunnel link: TCP_NODELAY: {}", e);
+    }
+}
+
+/// A close that failed because the link was already gone says nothing; anything else is logged
+fn log_close(e: &str) {
+    let gone = ["closed", "reset", "broken pipe", "not connected", "AlreadyClosed"].iter().any(|x| e.contains(x));
+    if !gone {
+        eprintln!("tunnel link: closing: {}", e);
+    }
 }
 
 /// Size limits for WebSocket messages. Nothing in the tunnel is bigger than one record (about
@@ -618,7 +633,10 @@ async fn serve_tcp(transport: &str, port: u16, tls: Option<Arc<tokio_rustls::Tls
                 }
                 let _permit = permit;
                 if let Ok(raw) = accept_tcp(&transport, tcp, tls.as_deref()).await {
-                    let _ = out.send((raw, peer)).await;
+                    // the engine stopped taking links (the listener is going away): this one is dropped
+                    if let Err(e) = out.send((raw, peer)).await {
+                        eprintln!("tunnel link: a link from {} came as the listener stopped", (e.0).1);
+                    }
                 }
             });
         }

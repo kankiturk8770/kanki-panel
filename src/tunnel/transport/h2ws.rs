@@ -110,8 +110,11 @@ impl AsyncRead for H2Io {
                 Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(io_err(e))),
                 Poll::Ready(Some(Ok(b))) => {
                     if !b.is_empty() {
-                        // give the window back right away: we only ever hold one frame
-                        let _ = self.recv.flow_control().release_capacity(b.len());
+                        // give the window back right away: we only ever hold one frame (an error: the stream
+                        // is gone, and the next poll says so)
+                        if let Err(e) = self.recv.flow_control().release_capacity(b.len()) {
+                            return Poll::Ready(Err(io_err(e)));
+                        }
                     }
                     self.chunk = b;
                 }
@@ -154,8 +157,11 @@ impl AsyncWrite for H2Io {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         // an empty DATA frame with END_STREAM; an error here only means it was already closed
-        let _ = self.send.send_data(Bytes::new(), true);
-        Poll::Ready(Ok(()))
+        match self.send.send_data(Bytes::new(), true) {
+            Ok(()) => Poll::Ready(Ok(())),
+            Err(e) if e.is_reset() || e.is_go_away() || e.is_io() => Poll::Ready(Ok(())),
+            Err(e) => Poll::Ready(Err(io_err(e))),
+        }
     }
 }
 
@@ -179,7 +185,10 @@ pub(super) async fn serve_conn(tcp: TcpStream, acc: Arc<tokio_rustls::TlsAccepto
         let _permit = permit;
         let r = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::accept_async_with_config(io, Some(link::ws_config()))).await;
         if let Ok(Ok(ws)) = r {
-            let _ = out.send((Raw::Ws(ws), peer)).await;
+            // the engine stopped taking links: this one is dropped with the listener
+            if out.send((Raw::Ws(ws), peer)).await.is_err() {
+                return;
+            }
         }
         return;
     }
@@ -294,7 +303,12 @@ fn decoy(method: &http::Method, path: &str, mut respond: h2::server::SendRespons
     };
     if let Ok(mut send) = respond.send_response(resp, head) {
         if !head {
-            let _ = send.send_data(Bytes::from_static(body.as_bytes()), true);
+            // a prober that hung up before the page is no news; anything else is
+            if let Err(e) = send.send_data(Bytes::from_static(body.as_bytes()), true) {
+                if !e.is_reset() && !e.is_io() && !e.is_go_away() {
+                    eprintln!("h2 decoy: {}", e);
+                }
+            }
         }
     }
 }

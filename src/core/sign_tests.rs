@@ -189,10 +189,10 @@ async fn the_panel_signs_its_answers_to_the_agents() {
     let (st, h, body) = send_h(router(), r).await;
     assert_eq!(st, StatusCode::GONE);
     assert_eq!(crate::sign::verify_reply(tok, &nonce, &h, 410, &body, crate::util::now()), Ok(()));
-    // a report signed with another key gets the plain «gone» (nothing to sign it with that the agent trusts)
+    // 3.85: a report signed with another key is refused, unsigned: only the removed server moves its removal on
     let (r, _) = signed_req(crate::tunnel::panel::REPORT_PATH, &json!({"id": "sr1"}), "not-the-token");
     let (st, h, _) = send_h(router(), r).await;
-    assert_eq!((st, crate::sign::reply_signed(&h)), (StatusCode::GONE, false));
+    assert_eq!((st, crate::sign::reply_signed(&h)), (StatusCode::UNAUTHORIZED, false));
 }
 
 /// 3.69: the downloads of a server agent (program, Hysteria2, Xray): signed, or the body token only until that

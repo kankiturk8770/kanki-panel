@@ -162,7 +162,11 @@ async fn tcp_test(s: &Arc<Session>) -> Result<(u64, f64, f64), String> {
     let up = if sent >= target {
         // wait for the exit to confirm it received everything
         let mut one = [0u8; 1];
-        let _ = tokio::time::timeout(Duration::from_secs(10), c.read_exact(&mut one)).await;
+        match tokio::time::timeout(Duration::from_secs(10), c.read_exact(&mut one)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return Err(format!("upload: {}", e)),
+            Err(_) => return Err("upload: the exit did not confirm in 10 s".into()),
+        }
         mbps(sent, t.elapsed())
     } else {
         // the phase ended first; what was accepted by the tunnel in that time is the speed

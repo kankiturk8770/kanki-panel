@@ -1060,7 +1060,7 @@ pub async fn run_file(path: &str) {
 
 /// An older agent kept its VIP tunnels in `/var/lib/kanki/vip.json` and their firewall rules under "vip"
 fn retire_vip() {
-    let _ = std::fs::remove_file("/var/lib/kanki/vip.json");
+    super::sys::remove(std::path::Path::new("/var/lib/kanki/vip.json"));
     crate::fw::sync("vip", Vec::<String>::new());
 }
 
