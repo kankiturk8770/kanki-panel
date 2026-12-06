@@ -302,7 +302,7 @@ async function noKey(p, where) {
         if (sh.first > 260) fail(w, `shop ${t}: the first plan starts at ${sh.first} px (> 260)`);
         if (sh.tags !== '|پرفروش||ویژه' || sh.sub.some(x => !/^\d+ روزه · \d کاربر$/.test(x)) || sh.price.some(x => !/^\d{2,3},000 ت$/.test(x))) fail(w, `shop ${t}: plan text ${JSON.stringify(sh)}`);
         const txt = await p.$eval('#app', e => e.innerText);
-        for (const bad of ['Xray', 'Hysteria2', 'KankiMix', 'KANKI MIX', 'AWG', 'DNS', '🔵', '🟣', '🟡', 'Basic']) if (txt.includes(bad)) fail(w, `shop ${t}: «${bad}»`);
+        for (const bad of ['Xray', 'Hysteria2', 'AWG', 'DNS', '🔵', '🟣', '🟡', 'Basic']) if (txt.includes(bad)) fail(w, `shop ${t}: «${bad}»`);
         const tc = await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--tc').trim());
         const col = { basic: '#CBD5E1', pro: '#F97316', vip: '#F5B73B' }[t];
         if (tc.toUpperCase() !== col) fail(w, `shop ${t}: page colour ${tc}`);

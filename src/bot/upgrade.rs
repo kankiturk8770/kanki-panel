@@ -384,7 +384,7 @@ mod tests {
         let d = db();
         let now = crate::util::now();
         let v50 = plan(&d, "vip", 50.0);
-        let vip = d.create_user("vipu", 50.0, 30, 1, "xray,hy2,kmix,awg,wg,dns", "", "", 9).unwrap();
+        let vip = d.create_user("vipu", 50.0, 30, 1, "xray,hy2,awg,wg,dns", "", "", 9).unwrap();
         assert_eq!(quotes(&d, &vip, now).unwrap_err(), "top");
         let trial = d.create_user("trialu", 1.0, 1, 1, "xray,hy2", "", "trial", 9).unwrap();
         assert_eq!(quotes(&d, &trial, now).unwrap_err(), "trial");
@@ -417,7 +417,7 @@ mod tests {
         assert!(d.immediate(|c| fulfil(c, u.id, Tier::Vip, &add, Fresh { days: 30, gb: 50.0, users: 1 }, now)).is_err());
         // a fresh full period: now + 30 days (the 20 days left are not added), 50 GB with nothing used, same code
         assert_eq!((a.expires_at, a.limit_gb, a.used_bytes, a.code.as_str(), a.tier()), (now + 30 * 86400, 50.0, 0, u.code.as_str(), Tier::Vip));
-        assert_eq!(a.protocols, "xray,hy2,kmix,awg,wg,dns");
+        assert_eq!(a.protocols, "xray,hy2,awg,wg,dns");
         // a downgrade or a plan without a period is refused
         let p = bought(&d, "pro2", "xray,hy2,awg,wg", b30, 90_000, 10.0, 0.0, 0);
         assert!(d.immediate(|c| fulfil(c, p.id, Tier::Basic, "", Fresh { days: 30, gb: 10.0, users: 1 }, now)).is_err());

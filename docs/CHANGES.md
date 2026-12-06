@@ -1,3 +1,9 @@
+# v3.85.0 — the old gaming core is gone, root and branch
+- **Removed completely:** its Go server (`src/vpn/kmix-server`), the binary in `assets/bin`, the panel module and its page, every API route (`/api/kmix*`, `/api/servers/:id/kmix`, `/agent/kmix/record`), the subscription fields, the tunnel profile and the Game-FEC Pro classifier with its marked lane, the install menu entry, the CI build step and every setting and secret.
+- **Accounts:** a one-shot migration (`mig_385_cores`) takes it (with microtun and KPING) out of every account and every protocol list; an account left with nothing gets its tier's list. A list holding only a retired core no longer lifts a stored tier, and a stored `pro` / `basic` tier is no longer recomputed on every start.
+- **Servers:** the agent stops and disables its service, deletes the unit, the binary, its settings folder, its NAT hop rules and its firewall rules by itself on the next sync.
+- **Ports:** a new server gets three ports (WireGuard, AmneziaWG, Hysteria2); an install command from before still works (its fourth port is ignored).
+
 # v3.64.0 — Server cores one by one, user tiers, the Xray page, a new account page
 - **Servers:** every server has one switch per core (WireGuard, AmneziaWG, KANKI MIX, Kanki DNS, Xray, Hysteria2), in its Cores tab and in the add window. A core switched off stops and closes its port; Xray and DNS keep their settings for when they are switched on again. Servers also have a role (`hybrid` by default, `gaming`, `antifilter`) that the panel enforces.
 - **User tiers:** `v2ray` (Xray + Hysteria2), `gaming` (WireGuard + AmneziaWG + KANKI MIX), `combo` (everything). Existing accounts got the tier their protocols already made. «Give everyone» only reaches the tiers that have the core; a purchase enables only its tier; a renewal with the other tier makes the account `combo` without taking anything away.

@@ -21,10 +21,6 @@ pub fn sweep(app: &App) -> Vec<String> {
     // apps of users that stopped using them (a bound device stays, see devices.rs)
     crate::devices::prune(app);
     // per node settings
-    for id in crate::kmix::node_ids(app).into_iter().filter(|id| !nodes.contains(id)) {
-        crate::kmix::forget_node(app, &id);
-        gone.push(format!("KANKI MIX {}", id));
-    }
     for id in crate::cores::load(app).into_keys().filter(|id| !nodes.contains(id)) {
         crate::cores::forget(app, &id);
         gone.push(format!("core switches {}", id));
@@ -262,16 +258,15 @@ mod tests {
         });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode) VALUES('live','Live','a','','t',1,'panel')", &[]).unwrap();
         app.db.exec("INSERT INTO users(username,code,nodes) VALUES('u1','c1','node-dead,live'),('u2','c2','node-dead')", &[]).unwrap();
-        app.db.set("kmix_nodes", r#"{"node-dead":{"port":4001},"live":{"port":4002}}"#);
         crate::cores::all_off(&app, "node-dead");
         app.db.set("exit_geo", r#"{"node-dead":{"cc":"DE"},"live":{"cc":"TR"},"srv:gone":{"cc":"IR"},"local":{"cc":"FI"}}"#);
         let gone = super::sweep(&app);
         assert!(!gone.is_empty());
-        for k in ["kmix_nodes", "core_off", "exit_geo"] {
+        for k in ["core_off", "exit_geo"] {
             assert!(!app.db.get(k).contains("node-dead"), "{} still names the gone node", k);
         }
         assert!(!app.db.get("exit_geo").contains("srv:gone"));
-        assert!(app.db.get("kmix_nodes").contains("live") && app.db.get("exit_geo").contains("local"));
+        assert!(app.db.get("exit_geo").contains("live") && app.db.get("exit_geo").contains("local"));
         let users = app.db.users();
         assert_eq!(users.iter().find(|u| u.username == "u1").unwrap().nodes, "live");
         assert_eq!(users.iter().find(|u| u.username == "u2").unwrap().nodes, "local");

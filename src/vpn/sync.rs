@@ -21,9 +21,6 @@ pub struct SyncReq {
     /// username -> (max connections, online across all nodes)
     #[serde(default)]
     pub limits: HashMap<String, (i64, i64)>,
-    /// KANKI MIX on this server (None = a panel that does not manage it: leave it as it is)
-    #[serde(default)]
-    pub kmix: Option<crate::kmix::KmixCfg>,
     /// MIX+ was removed: the panel always sends `{}` here, which an agent that still has MIX+ reads
     /// as "everything off" (it stops it and closes its port). Newer agents ignore it.
     #[serde(default)]
@@ -56,17 +53,6 @@ pub struct SyncResp {
     pub hy2: HashMap<String, (i64, i64)>,
     #[serde(default)]
     pub hy2_online: HashMap<String, i64>,
-    /// KANKI MIX: username -> (rx, tx) since the last sync, and devices online
-    #[serde(default)]
-    pub kmix: HashMap<String, (i64, i64)>,
-    #[serde(default)]
-    pub kmix_online: HashMap<String, i64>,
-    #[serde(default)]
-    pub kmix_error: String,
-    /// KANKI MIX's live health on this server (3.67, `kmix::health`): sessions, gaming, hinted, the loss the
-    /// apps measured, the extra ports; Null = an older node, or KANKI MIX off
-    #[serde(default)]
-    pub kmix_health: Value,
     /// this server's clock (unix seconds) when it answered: handshake times are compared with it,
     /// not with the panel's clock (an older node sends 0)
     #[serde(default)]
@@ -81,7 +67,7 @@ fn loadavg() -> String {
 pub fn local_info(app: &App) -> Value {
     let e = &app.env;
     let g = |k: &str| e.get(k).cloned().unwrap_or_default();
-    let mut v = json!({
+    json!({
         "wg_pub": wg::iface_pub("wg"), "wg_port": wg::listen_port("wg"),
         "awg_pub": wg::iface_pub("awg"), "awg_port": wg::listen_port("awg"),
         "awg": wg::awg_params(),
@@ -89,11 +75,7 @@ pub fn local_info(app: &App) -> Value {
         "hy2_insecure": g("HY2_INSECURE"),
         "services": crate::admin::service_states(), "version": crate::VERSION, "load": loadavg(),
         "stats": crate::admin::node_stats(),
-    });
-    if let (Some(o), Some(k)) = (v.as_object_mut(), crate::kmix::info().as_object()) {
-        o.extend(k.clone());
-    }
-    v
+    })
 }
 
 /// `local_info` off the async workers: it runs `systemctl` for every service and reads /proc, which
@@ -167,36 +149,22 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
         *rep.entry(k.clone()).or_default() += v;
     }
     *app.reported.lock().unwrap_or_else(|e| e.into_inner()) = rep;
-    let (mut kmix, mut kmix_online, mut kmix_error, mut kmix_health) = (HashMap::new(), HashMap::new(), String::new(), Value::Null);
-    if let Some(cfg) = req.kmix {
-        // traffic first: a restart below would lose what was not read yet
-        kmix = crate::kmix::traffic().await;
-        let r = tokio::task::spawn_blocking(move || crate::kmix::apply(&cfg)).await.unwrap_or_else(|_| Err("kanki-mix apply crashed".into()));
-        if let Err(e) = r {
-            if last_kmix_err().lock().unwrap_or_else(|e| e.into_inner()).as_deref() != Some(e.as_str()) {
-                eprintln!("kanki-mix: {}", e);
-            }
-            kmix_error = e;
-        }
-        *last_kmix_err().lock().unwrap_or_else(|e| e.into_inner()) = Some(kmix_error.clone()).filter(|e| !e.is_empty());
-        kmix_online = crate::kmix::online().await;
-        kmix_health = crate::kmix::health().await;
-    }
     // the firewall rule an older version opened for MIX+ is closed once
     static MIXPLUS_GONE: std::sync::Once = std::sync::Once::new();
     MIXPLUS_GONE.call_once(|| {
         tokio::task::spawn_blocking(|| crate::fw::close("kcore"));
     });
-    SyncResp { wg: w, awg: a, hy2, hy2_online, kmix, kmix_online, kmix_error, kmix_health, now: now() }
+    SyncResp { wg: w, awg: a, hy2, hy2_online, now: now() }
 }
 
-/// 3.60: microtun and KPING are gone (KANKI MIX does their work, with two paths). What they left on a server
+/// Retired cores: microtun and KPING (3.60) and the removed gaming core (3.85). What they left on a server
 /// that ran them: the firewall rules of their ports, the NAT of their address ranges, their cache files. Once a
 /// start, by the node and by the tunnel agent; every step is harmless where there is nothing to take away.
 pub fn forget_retired() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         retire_emergency();
+        retire_gaming_core();
         for k in ["mtun", "kping", "kpcore"] {
             crate::fw::close(k);
         }
@@ -247,6 +215,51 @@ fn retire_emergency() {
     remove_logged("/var/lib/kanki/emergency", true);
 }
 
+/// 3.85: the gaming core of the Kanki app is removed from Kanki. What an older version left on a server that ran it
+/// goes: its service, program, settings and keys, its port-range NAT rules and its firewall ports.
+fn retire_gaming_core() {
+    const UNIT: &str = "kanki-mix.service";
+    const UNIT_FILE: &str = "/etc/systemd/system/kanki-mix.service";
+    if std::path::Path::new(UNIT_FILE).exists() {
+        match std::process::Command::new("systemctl").args(["disable", "--now", "-q", UNIT]).output() {
+            Ok(o) if !o.status.success() => eprintln!("retire gaming core: systemctl disable failed ({})", o.status),
+            Ok(_) => {}
+            Err(e) => eprintln!("retire gaming core: cannot run systemctl: {}", e),
+        }
+        remove_logged(UNIT_FILE, false);
+        if let Err(e) = std::process::Command::new("systemctl").arg("daemon-reload").output() {
+            eprintln!("retire gaming core: cannot reload systemd: {}", e);
+        }
+    }
+    remove_logged("/usr/local/bin/kanki-mix-server", false);
+    remove_logged("/etc/kanki/kmix", true);
+    for ipt in ["iptables", "ip6tables"] {
+        for rule in hop_rules(ipt) {
+            let mut a: Vec<&str> = vec!["-w", "-t", "nat", "-D"];
+            a.extend(rule.split_whitespace().skip(1));
+            match std::process::Command::new(ipt).args(&a).output() {
+                Ok(o) if !o.status.success() => eprintln!("retire gaming core: {} could not delete a NAT rule ({})", ipt, o.status),
+                Ok(_) => {}
+                Err(e) => eprintln!("retire gaming core: cannot run {}: {}", ipt, e),
+            }
+        }
+    }
+    crate::fw::close("kmix");
+}
+
+/// The NAT PREROUTING rules the retired gaming core left (`-A PREROUTING … kanki-mix-hop …`); none when the
+/// table cannot be read (no iptables, no NAT)
+fn hop_rules(ipt: &str) -> Vec<String> {
+    match std::process::Command::new(ipt).args(["-w", "-t", "nat", "-S", "PREROUTING"]).output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.starts_with("-A PREROUTING ") && l.split_whitespace().any(|w| w.trim_matches('"') == "kanki-mix-hop"))
+            .map(|l| l.replace('"', ""))
+            .collect(),
+        _ => vec![],
+    }
+}
+
 /// Removes a file or a folder; a missing one is fine, any other failure is logged
 fn remove_logged(path: &str, dir: bool) {
     let r = if dir { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
@@ -273,12 +286,6 @@ fn hy2_caps() -> &'static Mutex<HashMap<String, i64>> {
 fn off_checked() -> &'static std::sync::Mutex<HashMap<String, i64>> {
     static M: std::sync::OnceLock<std::sync::Mutex<HashMap<String, i64>>> = std::sync::OnceLock::new();
     M.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
-
-/// the last KANKI MIX error (the same error is logged once, not every 30 s)
-fn last_kmix_err() -> &'static std::sync::Mutex<Option<String>> {
-    static E: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
-    E.get_or_init(|| std::sync::Mutex::new(None))
 }
 
 /// Is a WireGuard / AmneziaWG key with a recent handshake really in use? The Kanki apps "ping" every
@@ -324,7 +331,7 @@ fn live_peer(uid: i64, node: &str, proto: &str, moved: i64, now: i64) -> bool {
     }
 }
 
-/// A Hysteria2 / KANKI MIX session the server reports: it counts once it moved real data
+/// A Hysteria2 session the server reports: it counts once it moved real data
 /// (1 KB) and then for as long as the server keeps it. A ping logs in and leaves without moving data.
 fn sessions() -> &'static Mutex<HashMap<(i64, String, String), i64>> {
     static S: std::sync::OnceLock<Mutex<HashMap<(i64, String, String), i64>>> = std::sync::OnceLock::new();
@@ -332,7 +339,7 @@ fn sessions() -> &'static Mutex<HashMap<(i64, String, String), i64>> {
 }
 
 /// 3.58.1: a session counts while it moves data, and `LIVE_FOR` after its last data, like WireGuard. Before, it
-/// counted for as long as the server kept it (KANKI MIX ~30 s, Hysteria2 up to minutes), so a one-device user
+/// counted for as long as the server kept it (Hysteria2 up to minutes), so a one-device user
 /// who switched to another protocol stayed shut out that long: the old session held the one place.
 fn live_session(uid: i64, node: &str, proto: &str, moved: i64) -> bool {
     let mut s = sessions().lock().unwrap_or_else(|e| e.into_inner());
@@ -357,10 +364,9 @@ const NEW_AFTER: i64 = 120;
 
 /// The connection limit of an account counts devices, over every server, protocol and app: a config
 /// copied to several devices is several connections. Once a user has as many live devices as allowed,
-/// every other server and protocol is shut for that user (the WireGuard / AmneziaWG key, the Hysteria2,
-/// KANKI MIX user is taken off there) and an extra device on a config already in use is
-/// dropped by its address (WireGuard / AmneziaWG) or by that server's own device limit (KANKI MIX:
-/// the places left; Hysteria2: refused at login). The devices that came first keep working;
+/// every other server and protocol is shut for that user (the WireGuard / AmneziaWG key, the Hysteria2
+/// user is taken off there) and an extra device on a config already in use is
+/// dropped by its address (WireGuard / AmneziaWG) or refused at login (Hysteria2). The devices that came first keep working;
 /// once one of them ends, another may connect. Pings and subscription views never count.
 #[derive(Default)]
 pub struct Limits {
@@ -396,7 +402,7 @@ impl Limits {
         let mut at: HashMap<(i64, String, String), usize> = HashMap::new();
         let kept = self.last.iter().filter(|x| !answered.contains(&x.1) && heard.get(&x.1).is_some_and(|t| now - t < CARRY_FOR));
         for x in units.iter().chain(kept) {
-            // the same user, node and protocol twice (two KANKI MIX devices) is that many devices
+            // the same user, node and protocol twice (two devices on one config) is that many devices
             match at.get(&(x.0, x.1.clone(), x.2.clone())) {
                 Some(i) => all[*i].3 += x.3,
                 None => {
@@ -597,22 +603,6 @@ fn desired_for(app: &App, users: &[User], n: &Node) -> (SyncReq, Vec<(i64, Strin
     // drain: no new users here, on any core; the users assigned by name or there when it was drained stay
     let keep = app.db.drain_keep(n);
     let here: Vec<&User> = users.iter().filter(|u| u.active() && app.db.serves(u, n, keep.as_ref())).collect();
-    // at the limit, KANKI MIX on this server take only the devices still allowed here
-    let room = |proto: &str| -> Vec<User> {
-        here.iter()
-            .filter(|u| !shut(u, proto))
-            .map(|u| {
-                let mut u = (*u).clone();
-                if let Some(a) = lim.allowed(u.id, &n.id, proto) {
-                    u.max_conn = a.max(1);
-                }
-                u
-            })
-            .collect()
-    };
-    let kmix_users = room("kmix");
-    let kmix_here: Vec<&User> = kmix_users.iter().collect();
-    req.kmix = Some(crate::kmix::cfg_for(app, &crate::kmix::settings(app), n, &kmix_here));
     req.kcore = Some(serde_json::json!({}));
     req.block = lim.blocks_on(&n.id);
     req.off = off.clone();
@@ -678,7 +668,7 @@ pub async fn sync_all(app: &Arc<App>) {
             g.insert(n.id.clone(), now());
         }
         off_jobs.push(async move {
-            let empty = SyncReq { kmix: Some(crate::kmix::KmixCfg::default()), kcore: Some(serde_json::json!({})), ..Default::default() };
+            let empty = SyncReq { kcore: Some(serde_json::json!({})), ..Default::default() };
             let local = n.id == "local";
             let ok = if local {
                 apply_local(app, empty).await;
@@ -818,31 +808,20 @@ pub async fn sync_all(app: &Arc<App>) {
             }
         }
         // data each user moved here this round, per protocol (a session that never moved data is a ping)
-        let moved = |name: &String, proto: &str| -> i64 {
-            let m = if proto == "hy2" { &resp.hy2 } else { &resp.kmix };
-            m.get(name).map(|(rx, tx)| rx + tx).unwrap_or(0)
-        };
-        for (name, c, proto) in resp.hy2_online.iter().map(|(n, c)| (n, c, "hy2")).chain(resp.kmix_online.iter().map(|(n, c)| (n, c, "kmix"))) {
+        let moved = |name: &String| -> i64 { resp.hy2.get(name).map(|(rx, tx)| rx + tx).unwrap_or(0) };
+        for (name, c) in resp.hy2_online.iter() {
             if let Some(uid) = by_name.get(name) {
-                if *c > 0 && live_session(*uid, &n.id, proto, moved(name, proto)) {
-                    here.push((*uid, proto.to_string()));
-                    units.push((*uid, n.id.clone(), proto.to_string(), *c));
+                if *c > 0 && live_session(*uid, &n.id, "hy2", moved(name)) {
+                    here.push((*uid, "hy2".to_string()));
+                    units.push((*uid, n.id.clone(), "hy2".to_string(), *c));
                     *online.entry(*uid).or_default() += c;
                     seen.insert(*uid, now());
                 }
             }
         }
-        for (name, (rx, tx)) in resp.kmix.iter() {
-            if let Some(uid) = by_name.get(name) {
-                *add_bytes.entry(*uid).or_default() += rx + tx;
-            }
-        }
         // sessions that ended here are forgotten (a new one has to move data again to count)
-        let open_now: HashSet<(String, &str)> = resp.hy2_online.iter().filter(|x| *x.1 > 0).map(|x| (x.0.clone(), "hy2"))
-            .chain(resp.kmix_online.iter().filter(|x| *x.1 > 0).map(|x| (x.0.clone(), "kmix"))).collect();
+        let open_now: HashSet<(String, &str)> = resp.hy2_online.iter().filter(|x| *x.1 > 0).map(|x| (x.0.clone(), "hy2")).collect();
         forget_sessions(&n.id, |uid, proto| users.iter().find(|u| u.id == uid).is_some_and(|u| open_now.contains(&(u.username.clone(), proto))));
-        crate::kmix::note_error(&n.id, &resp.kmix_error);
-        crate::kmix::note_health(&n.id, &resp.kmix_health);
         for (uid, b) in add_bytes.iter() {
             let d = b - before.get(uid).copied().unwrap_or(0);
             if d > 0 {
@@ -1282,7 +1261,7 @@ mod live_tests {
     #[test]
     fn a_session_that_moved_no_data_is_a_ping() {
         use super::{forget_sessions, live_session};
-        assert!(!live_session(-9, "n", "kmix", 300));
+        assert!(!live_session(-9, "n", "hy2", 300));
         assert!(live_session(-9, "n", "hy2", 5000));
         // idle but still open on the server: still a connection
         assert!(live_session(-9, "n", "hy2", 0));
@@ -1300,7 +1279,7 @@ mod live_tests {
         // connected on Germany WireGuard: every other server and protocol is shut for this account
         assert!(l.round_t(&[u(1, "de", "wg")], &nodes(), &max, 1010));
         assert!(!l.is_shut(1, "de", "wg"));
-        assert!(l.is_shut(1, "tr", "hy2") && l.is_shut(1, "tr", "wg") && l.is_shut(1, "de", "kmix"));
+        assert!(l.is_shut(1, "tr", "hy2") && l.is_shut(1, "tr", "wg") && l.is_shut(1, "de", "awg"));
         // the first device disconnects: everything opens, another device may connect
         assert!(l.round_t(&[], &nodes(), &max, 1060));
         assert!(!l.is_shut(1, "tr", "hy2"));
@@ -1314,8 +1293,8 @@ mod live_tests {
         let mut l = Limits::default();
         let max: HashMap<i64, i64> = [(1, 1)].into_iter().collect();
         l.round_t(&[u(1, "de", "wg")], &nodes(), &max, 1000);
-        l.round_t(&[u(1, "de", "wg"), u(1, "tr", "kmix")], &nodes(), &max, 1030);
-        assert!(!l.is_shut(1, "de", "wg") && l.is_shut(1, "tr", "kmix"));
+        l.round_t(&[u(1, "de", "wg"), u(1, "tr", "awg")], &nodes(), &max, 1030);
+        assert!(!l.is_shut(1, "de", "wg") && l.is_shut(1, "tr", "awg"));
     }
 
     #[test]
@@ -1326,9 +1305,9 @@ mod live_tests {
         assert!(!l.is_shut(1, "tr", "hy2"));
         l.round_t(&[u(1, "de", "wg"), u(1, "tr", "hy2"), u(2, "de", "wg"), u(2, "tr", "wg")], &nodes(), &max, 1030);
         assert!(!l.is_shut(1, "de", "wg") && !l.is_shut(1, "tr", "hy2"));
-        assert!(l.is_shut(1, "tr", "wg") && l.is_shut(1, "de", "kmix"));
+        assert!(l.is_shut(1, "tr", "wg") && l.is_shut(1, "de", "awg"));
         // no limit (0): never shut
-        assert!(!l.is_shut(2, "de", "kmix"));
+        assert!(!l.is_shut(2, "de", "awg"));
     }
 
     #[test]
@@ -1362,15 +1341,15 @@ mod live_tests {
     }
 
     #[test]
-    fn two_kanki_mix_devices_on_one_server_add_up() {
+    fn two_devices_on_one_config_add_up() {
         let mut l = Limits::default();
         let max: HashMap<i64, i64> = [(1, 2), (2, 1)].into_iter().collect();
-        l.round_t(&[u(1, "de", "kmix"), u(1, "de", "kmix"), u(2, "de", "kmix"), u(2, "de", "kmix")], &nodes(), &max, 1000);
+        l.round_t(&[u(1, "de", "awg"), u(1, "de", "awg"), u(2, "de", "awg"), u(2, "de", "awg")], &nodes(), &max, 1000);
         // a two-device account keeps both, and nothing else is open
-        assert_eq!(l.allowed(1, "de", "kmix"), Some(2));
+        assert_eq!(l.allowed(1, "de", "awg"), Some(2));
         assert!(l.is_shut(1, "tr", "wg"));
         // a one-device account gets one place
-        assert_eq!(l.allowed(2, "de", "kmix"), Some(1));
+        assert_eq!(l.allowed(2, "de", "awg"), Some(1));
     }
 
     #[test]
@@ -1433,11 +1412,11 @@ mod drain_tests {
             http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
         });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all) VALUES('n1','DE','https://a','','t',1,'panel',1)", &[]).unwrap();
-        let old = app.db.create_user("old", 0.0, 30, 1, "hy2,kmix", "", "", 0).unwrap();
+        let old = app.db.create_user("old", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
         app.db.exec("UPDATE nodes SET drain=1 WHERE id='n1'", &[]).unwrap();
         let n = app.db.node("n1").unwrap();
         app.db.drain_changed(&n);
-        let new = app.db.create_user("new", 0.0, 30, 1, "hy2,kmix", "", "", 0).unwrap();
+        let new = app.db.create_user("new", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
         let named = app.db.create_user("named", 0.0, 30, 1, "hy2", "n1", "", 0).unwrap();
         // the new one opens its subscription: the drained server is not in it
         assert!(crate::api::user_nodes(&app, &new).iter().all(|x| x.id != "n1"));
@@ -1445,7 +1424,6 @@ mod drain_tests {
         let (req, _) = super::desired_for(&app, &app.db.users(), &n);
         let names: Vec<&String> = req.hy2.values().collect();
         assert!(names.contains(&&old.username) && names.contains(&&named.username) && !names.contains(&&new.username));
-        assert!(!serde_json::to_string(&req.kmix).unwrap().contains("\"new\""));
         // its number goes to the next new user: no place on the drained server comes with it
         app.db.delete_user(old.id);
         let again = app.db.create_user("again", 0.0, 30, 1, "hy2", "", "", 0).unwrap();

@@ -18,7 +18,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
-const JS_ORDER = ['01-vpn-and-user-form', '02-components', '03-xray', '05-dns', '06-kmix', '08-translations', '09-base-login-shell',
+const JS_ORDER = ['01-vpn-and-user-form', '02-components', '03-xray', '05-dns', '08-translations', '09-base-login-shell',
   '10-dashboard-users-servers-settings', '11-bot-chat-traffic-ports', '12-tunnels', '13-menu', '14-servers', '15-routes',
   '16-vpn-services', '17-look-map-menu', '18-start'];
 const PANEL_JS = JS_ORDER.map(f => fs.readFileSync(path.join(ROOT, 'assets/panel/js', f + '.js'), 'utf8')).join('');
@@ -46,16 +46,16 @@ const user = (id, name, tier, protos, o) => Object.assign({
   tg_id: 0, created_at: '', last_seen_at: '', last_seen_ts: NOW - 300, live: [], after_limit: {}, devices: [],
 }, o || {});
 const USERS = [
-  user(1, 'mahtab87', 'vip', 'xray,hy2,kmix,awg,wg,dns', { online_connections: 1, live: [{ p: 'kmix', s: 'DE', cc: 'DE' }], notes: 'VIP customer' }),
+  user(1, 'mahtab87', 'vip', 'xray,hy2,awg,wg,dns', { online_connections: 1, live: [{ p: 'wg', s: 'DE', cc: 'DE' }], notes: 'VIP customer' }),
   user(2, 'sara', 'pro', 'xray,hy2,awg,wg', { online_connections: 1, live: [{ p: 'awg', s: 'NL', cc: 'NL', t: 1 }],
     devices: [{ app: 'v2rayNG', kind: 'android', ip: '5.1.1.1', last: NOW - 60 }, { app: 'v2rayNG', kind: 'android', ip: '5.1.1.1', last: NOW - 7200 },
       { app: 'AmneziaVPN', kind: 'ios', ip: '5.1.1.2', last: NOW - 600 }, { app: 'V2Box', kind: 'ios', ip: '5.1.1.3', last: NOW - 3600 },
       { app: 'Kanki Android', kind: 'android', ip: '5.1.1.4', last: NOW - 86400, kanki: true }, { app: 'v2rayN', kind: 'windows', ip: '5.1.1.5', last: NOW - 2 * 86400 },
       { app: 'Hiddify', kind: 'android', ip: '5.1.1.6', last: NOW - 3 * 86400 }] }),
   user(3, 'abcdefghijkl', 'basic', 'xray,hy2'),
-  user(7, 'Wmwmwmwmwmwm', 'vip', 'xray,hy2,kmix,awg,wg,dns', { online_connections: 2, live: [{ p: 'xray', s: 'DE', cc: 'DE' }] }),
+  user(7, 'Wmwmwmwmwmwm', 'vip', 'xray,hy2,awg,wg,dns', { online_connections: 2, live: [{ p: 'xray', s: 'DE', cc: 'DE' }] }),
   user(4, 'nima', 'basic', 'xray,hy2', { status: 'Expired', expires_ts: NOW - 86400 }),
-  user(5, 'oldgamer', 'gaming', 'kmix,awg,wg,dns'),
+  user(5, 'oldgamer', 'gaming', 'awg,wg,dns'),
   user(6, 'olduser', 'v2ray', 'xray', { traffic_limit_gb: 0 }),
 ];
 const NODES = [
@@ -159,15 +159,15 @@ async function form(p, where, isNew) {
   const want0 = await p.$$eval('.f_pr', es => es.filter(e => e.checked).length);
   const shown0 = await p.$$eval('.uf-core', es => es.filter(e => e.offsetParent).map(e => e.querySelector('.nm b').textContent));
   if (shown0.length !== want0) fail(where, `cores: ${shown0.length} chips shown, the user has ${want0}`);
-  for (const nm of shown0) if (!['Xray', 'Hysteria2', 'AmneziaWG', 'WireGuard', 'KANKI MIX', 'Kanki DNS'].includes(nm)) fail(where, 'core label: ' + nm);
+  for (const nm of shown0) if (!['Xray', 'Hysteria2', 'AmneziaWG', 'WireGuard', 'Kanki DNS'].includes(nm)) fail(where, 'core label: ' + nm);
   const clipped = await p.$$eval('.uf-core .nm b', es => es.filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent));
   if (clipped.length) fail(where, 'clipped core names ' + JSON.stringify(clipped));
-  if (want0 < 6) {
+  if (want0 < 5) {
     const lbl = await p.$eval('#uf_cmore', e => e.offsetParent ? e.textContent.trim() : '');
-    if (lbl.replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0)) !== `سایر هسته‌ها (+${6 - want0}) ▾`) fail(where, 'other cores toggle: ' + JSON.stringify(lbl));
+    if (lbl.replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0)) !== `سایر هسته‌ها (+${5 - want0}) ▾`) fail(where, 'other cores toggle: ' + JSON.stringify(lbl));
     await p.click('#uf_cmore');
     await p.waitForTimeout(60);
-    if ((await p.$$eval('.uf-core', es => es.filter(e => e.offsetParent).length)) !== 6) fail(where, 'other cores did not open');
+    if ((await p.$$eval('.uf-core', es => es.filter(e => e.offsetParent).length)) !== 5) fail(where, 'other cores did not open');
     await clean(p, where + ' cores open', '#mbox');
     await p.click('#uf_cmore');
   }
@@ -187,12 +187,12 @@ async function form(p, where, isNew) {
     if (!ok) fail(where, 'save button not in view at scroll ' + y);
   }
   await clean(p, where, '#mbox');
-  // PRO: AmneziaWG and WireGuard on, KANKI MIX and DNS locked off; the VIP-only server dimmed in «Auto»
+  // PRO: AmneziaWG and WireGuard on, DNS locked off; the VIP-only server dimmed in «Auto»
   await p.click('#uf_tier [data-tier="pro"]');
   await p.waitForTimeout(80);
   const st = await p.$$eval('.f_pr', es => es.map(e => e.value + ':' + (e.checked ? 1 : 0) + (e.disabled ? 'x' : '')).join(' '));
   // 3.82: a new PRO account is AmneziaWG + WireGuard only; an account from before keeps its V2Ray on its own tier
-  const wantPro = /new/.test(where) ? 'xray:0x hy2:0x awg:1 wg:1 kmix:0x dns:0x' : 'xray:1 hy2:1 awg:1 wg:1 kmix:0x dns:0x';
+  const wantPro = /new/.test(where) ? 'xray:0x hy2:0x awg:1 wg:1 dns:0x' : 'xray:1 hy2:1 awg:1 wg:1 dns:0x';
   if (st !== wantPro) fail(where, 'PRO cores: ' + st);
   if (!(await p.$eval('.uf-srv[data-tiers="vip"]', e => e.classList.contains('dim') && !e.querySelector('input').checked))) fail(where, 'the VIP-only server is not left out for PRO');
 }
@@ -361,7 +361,7 @@ async function form(p, where, isNew) {
       if (sum.crown !== crownName || sum.tname !== crownName || !sum.row) fail(where, 'hero row ' + JSON.stringify({ c: sum.crown, t: sum.tname, row: sum.row }));
       if (sum.left !== '5.54GB' || !/^از\s*30 GB$/.test(sum.of) || sum.days !== '12 روز' || !/^تا \d{1,2} \S+ \d{4}$/.test(sum.date)) fail(where, 'telemetry ' + JSON.stringify([sum.left, sum.of, sum.days, sum.date]));
       if (/KANKI PING/i.test(sum.html) || !/KANKI VPN/.test(sum.txt) || /[۰-۹]/.test(sum.txt)) fail(where, 'brand or digits');
-      for (const bad of ['Xray', 'Hysteria2', 'KankiMix', 'KANKI MIX', 'AWG', '🔵', '🟣', '🟡']) if (sum.txt.includes(bad)) fail(where, 'jargon or ball on the page: ' + bad);
+      for (const bad of ['Xray', 'Hysteria2', 'AWG', '🔵', '🟣', '🟡']) if (sum.txt.includes(bad)) fail(where, 'jargon or ball on the page: ' + bad);
       if (!showV2 && /V2Ray|v2rayNG|V2Box|v2rayN/.test(sum.txt.replace(/Kanki VPN/g, ''))) fail(where, 'V2Ray on a page without it');
       if (!showWg && /AmneziaVPN|WireGuard/.test(sum.txt)) fail(where, 'AmneziaVPN / WireGuard on a page without it');
       if (!sum.img.ok || sum.img.round !== '50%' || sum.img.w < 48 || sum.img.w > 56) fail(where, 'emblem ' + JSON.stringify(sum.img));

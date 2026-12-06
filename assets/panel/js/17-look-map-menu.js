@@ -16,7 +16,7 @@ if($('.login')&&!$('.k310login'))loginView(!($('#otpw')||{classList:{contains:fu
 })();
 
 // ==================================================================== tunnel map, drawers
-// where things live: KANKI MIX and Xray servers as cards with a side drawer; the dashboard (a status
+// where things live: Xray servers as cards with a side drawer; the dashboard (a status
 // line, the numbers, then live traffic beside server resources, servers beside tunnels, services beside
 // connections, the log last); the tunnel map (Iran entries in one column, exits in the next, each
 // tunnel on its own curve with its protocol and live ping).
@@ -132,7 +132,7 @@ function attention(){var el=$('#att');if(!el)return;var it=[],b=DB.bot,u=DB.upd,
 window.dashSide=dashSide;window.attention=attention;
 // (3.71) a log line as a person reads it: the service's short name, and of a JSON line (Caddy writes JSON) its message,
 // the failing host and the error, never the raw object
-function errUnit(x){var u=String(x.u||'').replace(/\.service$/,'');return ({caddy:'Caddy (Web)','kanki-panel':'Kanki Panel','hysteria-server':'Hysteria2','kanki-server':'KANKI MIX'})[u]||u||'system'}
+function errUnit(x){var u=String(x.u||'').replace(/\.service$/,'');return ({caddy:'Caddy (Web)','kanki-panel':'Kanki Panel','hysteria-server':'Hysteria2'})[u]||u||'system'}
 function errText(x){var m=String((x&&x.m)||'').trim(),j=null,i=m.indexOf('{');if(i>=0)try{j=JSON.parse(m.slice(i))}catch(e){j=null}
  if(j){var parts=[j.msg||j.message||'',j.error||j.err||'',(j.request&&j.request.host)||j.host||j.server_name||''].filter(Boolean);if(parts.length)m=parts.join(' · ')}
  m=m.replace(/^\S+\s+\S+\s+(ERROR|WARN|error|warn)\s+/,'');return m.length>140?m.slice(0,137)+'…':m}
@@ -413,7 +413,7 @@ new MutationObserver(function(){if($('#kpis'))V.kpiIcons();if($('#sectabs'))V.ma
  // Two cards a row on a phone, more on wider screens; everything an admin checks is on the card itself:
  // status dot, name and status; data used / allowed with its bar (gold, amber from 80%, red when used up);
  // days left, connections now / allowed and the protocols; three equal buttons: copy link, QR and edit.
- var PSHORT={wg:'WG',awg:'AWG',hy2:'HY2',kmix:'MIX',xray:'XR',dns:'DNS'};
+ var PSHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR',dns:'DNS'};
  var gbs=function(g){g=+g||0;return N(g>=100?Math.round(g):g>=10?g.toFixed(1):g.toFixed(2))};
  window.uchip=function(u){var st=ustate(u),lv=liveOf(u),conn=+u.online_connections||0,on=conn>0||lv.length>0,
    dot=on?'g':'',raw=usageVal(u),now=Date.now()/1000,

@@ -1,7 +1,10 @@
 # Kanki Panel v2
 
-Lightweight **WireGuard · AmneziaWG · Hysteria2 · KANKI MIX · microtun** panel written in Rust, with a built-in Telegram sales bot, multi-node support and a gold UI that matches the Kanki VPN Android app.
+Lightweight **WireGuard · AmneziaWG · Hysteria2 · Xray · Kanki DNS** panel written in Rust, with a built-in Telegram sales bot, multi-node support and a gold UI that matches the Kanki VPN Android app.
 
+
+## New in 3.85
+The old gaming core is removed from the panel, the agents, the install script and every account (see docs/CHANGES.md).
 
 ## New in 3.63.2
 KANKI-UP and Hysteria2 tunnels no longer show as disconnected while users are on them, and a panel restart no longer reconnects KANKI-UP.
@@ -18,18 +21,14 @@ Servers as tiles with flags (Iran and abroad apart), each opening in a window wi
 ## New in 3.61 — KANKI-UP
 A new Kanki tunnel: the official udp2raw between two servers. The UDP of every core goes in encrypted FakeTCP, UDP or ICMP packets with no retransmission, so a line that drops UDP still carries the game. Every udp2raw option is in the tunnel form. The tunnel configs of every core now take the Iran server of the tunnel that carries their port, by themselves: no address to type anywhere.
 
-## New in 3.60.1
-KANKI MIX sends no extra packets on a clean line; copies and repairs only as much as the real loss needs.
-
-## New in 3.60 — KANKI MIX on two paths
-KANKI MIX uses the phone's Wi-Fi and mobile data together, and the server and its Iran tunnel, choosing the best path and repairing on the other only as much as the line loses. microtun and KPING are gone.
+## New in 3.60
+microtun and KPING are gone.
 
 ## New in 3.59.1 — the sales bot page cleaned up
 The bot page keeps only the bot and the report bot; the old daily report and the second copy of the bot's settings in Settings are gone (they live in the bot and the report bot).
 
-## New in 3.59 — KANKI MIX smart gaming, direct tunnel
+## New in 3.59 — direct tunnel
 A direct tunnel in the kernel (NAT or GRE): the lightest way from the Iran server to the one abroad, nothing added to the packets.
-KANKI MIX measures the line and repairs only the game, only as much as the line loses (nothing on a clean line); downloads never fill the line in front of the game; a slowed port moves to the next one.
 
 ## New in 3.58.1 — the server audit, fixed
 Old KPING routes removed, services stay what was sold, per-core Iran tunnel address, faster connection limit, firewall cleanup, logs of every server, tidy core pages, journald capped.
@@ -37,9 +36,6 @@ Old KPING routes removed, services stay what was sold, per-core Iran tunnel addr
 ## New in 3.58 — KPING is a core of every server
 KPING runs on each VPN server like the other cores (on/off and port per server), straight to the server or through its
 Iran tunnel; the KPING routes are gone.
-
-## New in 3.57.1 — KANKI MIX TCP without FEC
-The KANKI MIX server takes the app's TCP without FEC (app 1.39.0); older apps keep FEC.
 
 ## New in 3.57 — Game-FEC Pro
 The VIP tunnel is gone; Game-FEC Pro repairs only while the line loses packets (never more than twice the traffic) and only the
@@ -109,18 +105,6 @@ Buying in the bot is one page that changes step by step; services are named the 
 Amnezia); an inviter gets a share of every purchase of their friends and the friend a first-purchase discount; alerts and backups go
 to a separate report bot; the mini app has the Kanki app's glass look.
 
-## New in 3.46.2 — Game recorder file fixed
-In the downloaded JSON of the game recorder every flow keeps its own label and domain.
-
-## New in 3.46.1 — VIP tunnel: the game apart from TCP
-KANKI MIX's and microtun's servers mark their game packets; the VIP tunnel gives those copies and repairs whatever their size and
-never copies or repairs TCP. Its speed guard holds downloads back so the game goes first; nothing to set by hand.
-
-## New in 3.46 — Game recorder
-KANKI MIX › Game recorder records one user for a match: every game packet (size, time, direction), the downloads and the DNS names,
-labelled match / game service / download, split into lobby, match start and match, with what the VIP tunnel makes of it; the whole
-recording downloads as JSON.
-
 ## New in 3.45 — Traffic of each server
 Traffic & stats shows a table of every server: today, 7 and 30 days, total and the speed now, received and sent, read from the
 server's own network card (tunnels included), with every day of the last month.
@@ -140,8 +124,8 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 
 ## New in 3.43 — KPING v3
 - KPING repairs whole bursts of lost packets (sliding-window repairs instead of one-per-group parity), never resends dead packets, and a route can run two tunnels to the same server abroad (the first copy wins); the Tunnel tab shows each tunnel's ping and loss. Old apps keep working as before.
-## New in 3.42 — tidy Xray and DNS pages, KPING beside KANKI MIX
-- Every core page (Xray, DNS, KANKI MIX, microtun, KPING, WireGuard, AmneziaWG, Hysteria2) and the tunnels page now use the same parts as the rest of the panel; on a phone their tabs are one row; KPING sits next to KANKI MIX in the core bar.
+## New in 3.42 — tidy Xray and DNS pages
+- Every core page (Xray, DNS, WireGuard, AmneziaWG, Hysteria2) and the tunnels page now use the same parts as the rest of the panel; on a phone their tabs are one row.
 ## New in 3.41 — Kanki Console
 - One sidebar and a calm header (where you are, what needs you, your account); a core bar of all eight cores (DNS and KPING too) in one row; a dashboard that shows only what needs you; ports, traffic, the bot, security and the logs split into clear parts; save bars that say what they are doing.
 ## New in 3.40 — configs where the app expects them, six cores at install, Kanki Glass
@@ -164,8 +148,6 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 - In the bot's mini app (admins): each button's text, premium emoji and colour with a live chat preview; VPN services as a card per core; servers as cards with their cores and load; AmneziaVPN backup in a fixed order with flags; menus never edit away a delivered config; the mini app is «پنل کاربری» and gives V2Box the right link.
 ## New in 3.33 — honest connection counts, quieter alerts, a tunnel form without scrolling
 - Xray users and idle WireGuard phones are counted in «connections»; a server that goes down is reported once; a tunnel that is cut or slow (800 ms+) while its servers are up is reported; the tunnel form has tabs on a phone and a grid on a desktop.
-## New in 3.32.1 — KANKI MIX inside the panel
-- The KANKI MIX server's Go source now lives in the panel (`src/vpn/kmix-server`), built by CI into every release; it never sends a packet over 1380 bytes (even on IPv6).
 ## New in 3.32 — automatic MTU
 - Every WireGuard, AmneziaWG and microtun config gets the largest MTU whose whole packet stays under 1380 bytes on mobile data, counting the core and the tunnels on its way (Settings › VPN). Servers' `wg0` / `awg0` / `mtun0` follow, so nothing is fragmented either way.
 ## New in 3.31.1 — the bot checked
@@ -234,7 +216,7 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 - A weak connection shows one small note and keeps the last data instead of repeated errors.
 
 ## New in 3.21 — a tidy panel: every core in its own place
-- Every core (KANKI MIX, microtun, Xray, WireGuard, AmneziaWG, Hysteria2) has the same tabs: **Status, Servers, Tunnel, Settings** (Xray also Inbounds and Routing). Whatever belongs to a core is only there.
+- Every core (Xray, WireGuard, AmneziaWG, Hysteria2) has the same tabs: **Status, Servers, Tunnel, Settings** (Xray also Inbounds and Routing). Whatever belongs to a core is only there.
 - Xray: one place to add an inbound, the address users really connect to, and the rare actions behind «⋯».
 - Servers: each server lists its cores; tap one to open it.
 - Tunnel map: «All» or one Iran server at a time, each Iran server in its own colour; one server shows each of its tunnels on its own line with its ping. The dashboard no longer carries the tunnel map.
@@ -247,7 +229,7 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 
 ## New in 3.20.1 — fixes from the 3.20.0 check
 - **The nightly Telegram backup works again** on panels without a self-signed server (it stopped with «nodepins: Cannot stat»), and a failed backup now sends you a Telegram message.
-- **A new Iran server installs only the tunnel agent**: no WireGuard, AmneziaWG, Hysteria2 or KANKI MIX on it and no VPN ports held, unless you tick «Serve VPN users». «Install VPN» on it still works.
+- **A new Iran server installs only the tunnel agent**: no WireGuard, AmneziaWG or Hysteria2 on it and no VPN ports held, unless you tick «Serve VPN users». «Install VPN» on it still works.
 - **The panel opens faster**: about 250 KB instead of 850 KB, the script stays in the phone's cache until the next update, and a spinner shows instead of a black page.
 - **The Kanki DNS button** in the phone bar lights up, and the bar no longer jumps when you change page.
 
@@ -259,7 +241,7 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 
 ## New in 3.19 — MIX+ removed, one button per core in the tunnel forms, microtun on several devices
 - **MIX+ is gone from the panel**: its page, the user tick, its port on every server, its subscription links and the `kanki-core` build. Users who had it lose only that tick; its settings and secrets are deleted on the first start. A server still on the old agent stops MIX+ and closes its port at the next sync. The tunnels keep their own **Game-FEC** transport, untouched.
-- **Tunnels: one button per core.** Under «Ports to carry» each core of the exit server has a button of its own with just its name (WireGuard, AmneziaWG, Hysteria2, KANKI MIX, microtun, Xray, Kanki DNS). Tap one and its ports go into the TCP or UDP box they belong to, tap again to take them out; a lit button means all its ports are carried. A port the entry already uses is moved (`51821:51820`), as before. «All ports of the exit server» is still there. The same buttons are in the AmneziaWG form (its forward fields) and in the multi-location form (for the last server). «All ports» now carries microtun too.
+- **Tunnels: one button per core.** Under «Ports to carry» each core of the exit server has a button of its own with just its name (WireGuard, AmneziaWG, Hysteria2, Xray, Kanki DNS). Tap one and its ports go into the TCP or UDP box they belong to, tap again to take them out; a lit button means all its ports are carried. A port the entry already uses is moved (`51821:51820`), as before. «All ports of the exit server» is still there. The same buttons are in the AmneziaWG form (its forward fields) and in the multi-location form (for the last server). «All ports» now carries microtun too.
 - **microtun 2.1** (still compatible with 2.0 clients):
   - **Several devices per user**, up to the user's connection limit (8 when there is none). The first device has the user's own address, the next ones get one from the server (10.80.0.0/16). A new device past the limit waits until one of the others has been quiet for 20 s; a device in use is never thrown out.
   - **IPv6 inside the tunnel** on servers that have IPv6 (ULA `fd79:4d54::/64`, NAT66); the server row shows «IPv6».
@@ -276,43 +258,43 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 - A tunnel left without a name is named after its servers: the Iran server's name, a dash, the abroad server's name (`Tehran-Germany`). The form shows that name as its hint while you pick the servers.
 
 ## New in 3.17 — a clean panel UI, one piece each
-- **No more layers:** every part of the panel is defined once. Before, later versions wrapped earlier ones (the page router was wrapped six times, the shell four, the dashboard three …) and patched pages after they were drawn; now each page builds its final layout itself (dashboard, servers, backup, bot channel, Xray, KANKI MIX, tunnels, sign-in).
+- **No more layers:** every part of the panel is defined once. Before, later versions wrapped earlier ones (the page router was wrapped six times, the shell four, the dashboard three …) and patched pages after they were drawn; now each page builds its final layout itself (dashboard, servers, backup, bot channel, Xray, tunnels, sign-in).
 - **One stylesheet:** the look is one stylesheet in the page instead of twelve style blocks added by the script one after another; rules that a later rule replaced and rules for parts that no longer exist are gone.
 - **One dictionary, one icon table, one menu table:** the Persian text, the icons and the menu sections are each written once instead of being patched by later parts.
 - **Fixes:** switching night/day no longer drops the menu's look until the next reload; a broken style line that disabled the hover of the Cores server chips is gone.
 - 30 functions and 4 tables that nothing used any more are removed. Every page was compared on a phone and a desktop screen before and after (screenshots and text), clicked through (menus, theme, language, sign-out/in, tunnel form), with no script errors.
 
 ## New in 3.16 — one panel script
-- The panel's script is **one file** now (served as `/assets/kanki-panel.js`; since 3.25.2 kept as ordered parts in `assets/panel/js/`) instead of fifteen pieces from different versions (the page's own script and kanki-ext, -xray, -antidpi, -dns, -kmix, -kcore, -v37, -look, -servers, -route, -svc, -skin, -hub, -deck). Seventeen old definitions that a later version replaced before they were ever used (old menus, the old user card, the old tunnel map …) are gone.
+- The panel's script is **one file** now (served as `/assets/kanki-panel.js`; since 3.25.2 kept as ordered parts in `assets/panel/js/`) instead of fifteen pieces from different versions (the page's own script and kanki-ext, -xray, -antidpi, -dns, -kcore, -v37, -look, -servers, -route, -svc, -skin, -hub, -deck). Seventeen old definitions that a later version replaced before they were ever used (old menus, the old user card, the old tunnel map …) are gone.
 - Nothing looks or works differently: every page was compared on a phone and a desktop screen before and after (screenshots and text), with no script errors.
 
 ## New in 3.15.3 — a calm panel on phones
 - **Bottom bar:** it scrolls sideways now (an older rule held it still) and keeps one order from the right: Home, Users, Servers, Tunnels, VPN services, Kanki DNS, Sales bot, Emergency chat, Ports, Traffic, System.
-- **Nothing opens by itself:** opening a core page (KANKI MIX, MIX+, Xray …) no longer opens the first server's settings in the drawer with the dark cover; a server opens only when tapped. Every page was checked on a phone-sized screen: no panel opens on its own, no script errors.
+- **Nothing opens by itself:** opening a core page (Xray, DNS …) no longer opens the first server's settings in the drawer with the dark cover; a server opens only when tapped. Every page was checked on a phone-sized screen: no panel opens on its own, no script errors.
 - **Users:** next to each user, what they are connected with, the flag of the server's exit country and a small Iran flag when that server's config goes through an Iran tunnel (from how the server is set up).
 - «MIX+» no longer reads «+MIX» in Persian text.
 
 ## New in 3.15.2 — MIX+ gets its own port on every server
-- Like KANKI MIX: a server that joins gets the next free MIX+ port (4100, 4101, 4102 …), so one Iran entry can carry every server. MIX+ is in the clash check, in «Fix ports» (press it once: servers that all have 4100 move to 4101, 4102 …, and the tunnels that carry the port follow) and in a server's port settings.
+- A server that joins gets the next free MIX+ port (4100, 4101, 4102 …), so one Iran entry can carry every server. MIX+ is in the clash check, in «Fix ports» (press it once: servers that all have 4100 move to 4101, 4102 …, and the tunnels that carry the port follow) and in a server's port settings.
 
 ## New in 3.15.1 — «Ports of the exit server» for AmneziaWG tunnels too
-- The AmneziaWG tunnel form has the button as well: it fills the entry's TCP and UDP forward fields with every port of the exit server (WireGuard, AmneziaWG, Hysteria2, KANKI MIX, MIX+, Xray, Kanki DNS); a port the entry itself uses moves to the next free one (`4101:4100`).
+- The AmneziaWG tunnel form has the button as well: it fills the entry's TCP and UDP forward fields with every port of the exit server (WireGuard, AmneziaWG, Hysteria2, MIX+, Xray, Kanki DNS); a port the entry itself uses moves to the next free one (`4101:4100`).
 - The button of the other tunnels now fills in the MIX+ port too.
 
 ## New in 3.15 — MIX+, a tidier panel on phones
-- **Game-FEC is now MIX+**, our gaming protocol next to KANKI MIX. **HQ-QUIC and FakeTCP are gone** from the panel, the agent and the app (the tunnels keep their own HQ-QUIC and FakeTCP transports).
+- **Game-FEC is now MIX+**. **HQ-QUIC and FakeTCP are gone** from the panel, the agent and the app (the tunnels keep their own HQ-QUIC and FakeTCP transports).
 - **Phones:** every section sits in the bottom bar (Home on the right), swiped sideways; no «More» sheet.
 - **VPN services › Overview:** the Kanki VPN card is smaller, without its extra buttons; the users per protocol are a grid and the servers two columns.
 
 ## New in 3.14.2 — Game-FEC, HQ-QUIC and FakeTCP through the tunnel
-- A server with a tunnel (Servers › tunnel domain) now gives these three a second config through it too, like Hysteria2 and KANKI MIX: the Iran address and the port the tunnel carries to the server. Add the protocol's port to the tunnel (UDP 4100 / 4101, TCP 4102 by default). The app shows them in the «tunnel» column as it is.
+- A server with a tunnel (Servers › tunnel domain) now gives these three a second config through it too, like Hysteria2: the Iran address and the port the tunnel carries to the server. Add the protocol's port to the tunnel (UDP 4100 / 4101, TCP 4102 by default). The app shows them in the «tunnel» column as it is.
 
 ## New in 3.14.1 — the new protocols like the tunnels, a 500 MB warning
 - **Game-FEC / HQ-QUIC:** «Game optimization» is a switch on each page and is **off** by default: game UDP rides inside the stream exactly like the tunnels. On = the datagram path with copies of small packets (as in 3.14). Only the server changes; the app stays as it is.
 - **Sales bot:** when 500 MB are left, the customer gets their account card (name, MB left, a usage bar, the code and the subscription link) with the config buttons and «Renew». Checked every 5 minutes; `warn_mb` in the database changes the amount.
 
 ## New in 3.14 — three VPN protocols of our own: Game-FEC, HQ-QUIC, FakeTCP
-- **Three new protocols for the Kanki app**, each a section of its own under Services like KANKI MIX, and ticked per user in the user form: **Game-FEC** (4100/UDP), **HQ-QUIC** (4101/UDP), **FakeTCP** (4102/TCP, rooted phones). They run on every VPN server on ports of their own, apart from the tunnels (only the transport code is shared). Update the agents.
+- **Three new protocols for the Kanki app**, each a section of its own under Services, and ticked per user in the user form: **Game-FEC** (4100/UDP), **HQ-QUIC** (4101/UDP), **FakeTCP** (4102/TCP, rooted phones). They run on every VPN server on ports of their own, apart from the tunnels (only the transport code is shared). Update the agents.
 - **Built for PUBG:** game UDP travels as datagrams of its own, never behind a lost packet of the stream; small packets (≤ 400 bytes) go two or three times and the copies are dropped on arrival. Through 15% loss each way 96% (2 copies) or 99.8% (3 copies) of round trips arrive, against 72% with one.
 - Every user has their own key (an HMAC proves it; the key never travels); traffic and devices count as usual; only public addresses are dialed for users. The subscription carries `"kcore": [{proto, kind, title, url}]` per server.
 - **The app's core:** `libkcore.so` (arm64-v8a, armeabi-v7a), release tag `kanki-core`. Details: `docs/KANKI-CORES-FA.md`.
@@ -348,13 +330,13 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 - **Fix:** a refresh sometimes showed the old look — the panel started before its newer files had loaded; it now waits for all of them.
 
 ## New in 3.10.1 — one Services section, the old neon map back
-- **Services:** one section again; KANKI MIX, Xray, WireGuard, AmneziaWG, Hysteria2, Anti-DPI and Kanki DNS are tabs at its top. Xray's own tabs: Servers, Inbounds, Online clients, Routing, Settings.
+- **Services:** one section again; Xray, WireGuard, AmneziaWG, Hysteria2, Anti-DPI and Kanki DNS are tabs at its top. Xray's own tabs: Servers, Inbounds, Online clients, Routing, Settings.
 - **One word for a server:** nodes and tunnel servers are just servers, everywhere in the panel (a server is added once, in Servers).
 - **Tunnel map:** the old neon drawing again (glowing lines, packets that change colour at the lock and come back, a turning ring around every server), in columns so lines and labels never cover a server or each other.
 
 ## New in 3.10 — a tidier panel
-- **Menu:** KANKI MIX and Xray are sections of their own, next to VPN services and Kanki DNS. Xray has two parts: *Servers & network* (servers, routing, settings) and *Inbounds* (inbounds, online clients).
-- **KANKI MIX and Xray servers are cards:** a tap opens that server's settings in a side drawer (a bottom sheet on phones); Esc or a tap outside closes it.
+- **Menu:** Xray is a section of its own, next to VPN services and Kanki DNS. Xray has two parts: *Servers & network* (servers, routing, settings) and *Inbounds* (inbounds, online clients).
+- **Xray servers are cards:** a tap opens that server's settings in a side drawer (a bottom sheet on phones); Esc or a tap outside closes it.
 - **Dashboard:** a status line on top (servers online, tunnels up, stopped services, users online), the numbers with an icon each, live traffic beside server resources, servers beside tunnels, services beside connections, the log last. "New user" and "Add server" sit in the header.
 - **Tunnel map:** Iran entries and exits abroad in columns ordered to cut crossings; every tunnel has its own curve and its own end points (no shared lines, no label behind a server), its short protocol name and live ping in the middle. Neon lines with light packets, like before; columns turn into rows on phones.
 - **Look:** a new sign-in screen, user tiles with a data-used bar and days left, a sticky save bar in Settings.
@@ -364,7 +346,7 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 
 ## New in 3.9.7 — a shorter subscription page
 - The configs are grouped by protocol: one card for WireGuard, AmneziaWG, Hysteria2 and Xray, a row per country (flag and city of the real exit), the config through the tunnel and the direct one side by side, each with short Download / Copy / QR buttons. Links are no longer printed in full.
-- KANKI MIX is one card that explains it works only in the Kanki app (and lists its countries); a tip says how to add every config at once to V2Box / v2rayNG / Hiddify with the second link.
+- A tip says how to add every config at once to V2Box / v2rayNG / Hiddify with the second link.
 - The server-written sections stay in the page (hidden), so the Kanki app reads the page exactly as before.
 
 ## New in 3.9.6 — "Download the app" link for the channel
@@ -393,21 +375,14 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 - Health (DNS server) shows where the other sites' answers came from: exit through the tunnel, DNS abroad, data center DNS.
 - Ports are unchanged: 53 (UDP/TCP), 853, 443 and 80 on each DNS server, plus the relay's tunnel port (8446 by default). Update the agents on both servers of a relay (the exit answers the relay's questions from this version on; an older exit is simply skipped).
 
-## New in 3.6.4 — KANKI MIX only in the app
-- The subscription page no longer shows the KANKI MIX link, its copy button or QR code (it works only in the Kanki app, and the link is the user's own key): the row says "Only in the Kanki VPN app". The app still gets the link as before.
-
 ## New in 3.6.3 — Xray servers on the app's map
 - Every Xray link in the subscription carries where its traffic leaves to the internet (country, city, map position), looked up from the panel like the VPN servers (the server itself, or the server the default outbound goes on to). The Kanki app names Xray servers by their place and shows them on the map with their flag before the first connect.
 - Exit locations are checked every 10 minutes (was hourly), so a new server shows in the app soon.
 
 ## New in 3.6.2 — repair for Xray and DNS servers, who is connected with what
 - **Xray and Kanki DNS server cards** (Servers) get the buttons VPN servers have: **Repair** (the server writes its service again and restarts it on its next report, within seconds; an Xray binary that is missing or broken is installed again), **Health** (running or not, last report, errors, SSL, online users / queries) and **Add to all users / Remove from all users** (ticks or unticks Xray or Kanki DNS for every user).
-- **Connected now:** every user shows how they are connected right now and where: WireGuard, AmneziaWG, Hysteria2 and KANKI MIX from the VPN servers, Xray from the Xray servers, Kanki DNS from the DNS queries. Users page: a "Connected now" bar with a count per protocol (tap one to list those users), small protocol tags on each user, and the full list (protocol · server) in the user sheet. "Online" now also counts Xray and DNS use.
+- **Connected now:** every user shows how they are connected right now and where: WireGuard, AmneziaWG and Hysteria2 from the VPN servers, Xray from the Xray servers, Kanki DNS from the DNS queries. Users page: a "Connected now" bar with a count per protocol (tap one to list those users), small protocol tags on each user, and the full list (protocol · server) in the user sheet. "Online" now also counts Xray and DNS use.
 - Repair needs the agent of 3.6.2 on the server for the forced restart (older agents only restart a stopped service): update the tunnel servers after the panel.
-
-## New in 3.6 — KANKI MIX
-- **Our own protocol** on every VPN server, next to WireGuard / AmneziaWG / Hysteria2: game packets on a raw datagram path (no queue, sent twice in gaming mode), websites over KCP + FEC, a ChaCha20 mask with no fixed bytes. Menu: VPN services › KANKI MIX.
-- The server is built into the panel: agents install and run it themselves (UDP 4000 by default, per-server ports). Every user has their own key; traffic and devices count like the other protocols. The Kanki app gets the `kanki://` link from the subscription.
 
 ## New in 3.5.2 — SSL with certbot on the server
 - An Xray server or a Kanki DNS server gets its SSL by itself with certbot (domain, no e-mail). The Cloudflare / ArvanCloud API way is gone.
@@ -477,7 +452,7 @@ kanki-panel/
 │   ├── servers/            VPN servers: servers.rs (add / edit / remove, install command), cores.rs (WG/AWG/Hy2 on/off),
 │   │                       twin.rs (config through a tunnel), direct.rs, exitgeo.rs (exit country)
 │   ├── subscription/       subiran.rs (subscription on an Iran server), subdomain.rs, devices.rs, apps.rs (app files)
-│   ├── vpn/                wg.rs, hy2.rs, kmix.rs, microtun.rs, mtun.rs, sync.rs (users to servers, traffic, limits),
+│   ├── vpn/                wg.rs, hy2.rs, mtu.rs, isolate.rs, sync.rs (users to servers, traffic, limits),
 │   │                       amnezia.rs (AmneziaVPN backup)
 │   ├── bot/                bot.rs (sales bot), shop.rs (custom purchase), miniapp.rs, channel.rs, ai.rs
 │   ├── tunnel/             Kanki Tunnel: engine.rs, link.rs, agent.rs (tunnel server agent, `tunnel-run`), panel.rs
@@ -490,7 +465,7 @@ kanki-panel/
 │   ├── bot/                miniapp.html (the bot's mini app)
 │   ├── sub/                sub.html (the user's subscription page)
 │   ├── fonts/              Vazirmatn (shared)
-│   ├── dns/, bin/          DNS service lists, the KANKI MIX server binary
+│   ├── dns/, bin/          DNS service lists, the udp2raw binary (KANKI-UP)
 ├── docs/                   INSTALL.md, API.md, CHANGES.md, HQ-TUNNEL.md, STANDALONE-FA.md, examples/, systemd/
 ├── scripts/                install-standalone.sh (standalone tunnel as a systemd service)
 └── .github/workflows/      release.yml (builds the binary into Releases "latest")

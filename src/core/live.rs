@@ -1,6 +1,6 @@
 //! Who is connected right now, and with what: (protocol, server) per user.
 //! Exactly what the connection count of the account counts (`sync.rs`): VPN servers report it on every
-//! sync round (WireGuard / AmneziaWG handshakes, Hysteria2 and KANKI MIX sessions), and the
+//! sync round (WireGuard / AmneziaWG handshakes, Hysteria2 sessions), and the
 //! same round's Xray devices. So «connected now» and «connections n / max» never disagree.
 //! Kanki DNS is not a connection (it never counts): it is not listed here.
 //! Kept in memory only; a panel restart starts empty and fills again within a sync round.
@@ -66,7 +66,6 @@ fn build(app: &App) -> UserServers {
             v.push((p.to_string(), s.to_string(), cc.to_string(), tun));
         }
     };
-    let kmix = crate::kmix::settings(app);
     for (nid, (at, name, conns)) in vpn().lock().unwrap_or_else(|e| e.into_inner()).iter() {
         if t - at <= VPN_FRESH {
             // the real exit of the server, and whether its configs of a protocol go through an Iran
@@ -74,10 +73,7 @@ fn build(app: &App) -> UserServers {
             let cc = crate::exitgeo::fields(app, nid)["exit_cc"].as_str().unwrap_or("").to_string();
             let node = app.db.node(nid);
             for (uid, p) in conns {
-                let tun = node.as_ref().map(|n| match p.as_str() {
-                    "kmix" => kmix.node_tunnel(&n.id),
-                    _ => crate::direct::through_tunnel(app, n),
-                }).unwrap_or(false);
+                let tun = node.as_ref().map(|n| crate::direct::through_tunnel(app, n)).unwrap_or(false);
                 add(*uid, p, name, &cc, tun);
             }
         }
@@ -126,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_server_report_replaces_the_previous_one() {
-        set_vpn("live-test-node", "Germany", vec![(1, "kmix".into()), (2, "wg".into())]);
+        set_vpn("live-test-node", "Germany", vec![(1, "hy2".into()), (2, "wg".into())]);
         set_vpn("live-test-node", "Germany", vec![(2, "awg".into())]);
         let g = vpn().lock().unwrap_or_else(|e| e.into_inner());
         let (_, name, conns) = g.get("live-test-node").unwrap();

@@ -52,7 +52,6 @@ function tmTheme(){var cs=getComputedStyle(document.body),g=function(v,d){return
 // short tunnel names for the map: HQ-QUIC, KCP, WSS, AWG+WS …
 // Game-FEC Pro: the cores it can be shaped for ([value, name, what it does])
 var TPROF=[['','Any core','Game-FEC Pro for whatever goes through: the game repaired, TCP without repairs.'],
- ['kmix','KANKI MIX','The game packets of KANKI MIX get the repairs; its KCP (lobby, logins, downloads) goes without, so downloads never fill the line of the game.'],
  ['wg','WireGuard / AmneziaWG','Every WireGuard packet is repaired as the line needs (WireGuard has no repairs of its own).']];
 // KANKI-UP raw modes: short names and what each one is
 // (3.63) what each tunnel is good for, from the lab and the field (one list: the form, the tunnel list, the smart test)
@@ -237,8 +236,6 @@ function tunMerge(a,b){[['tcp'],['udp']].forEach(function(k){k=k[0];(b[k]||[]).f
 var TGUIDE=[
  {p:'WireGuard · AmneziaWG',best:['awg','AmneziaWG link'],also:'Game, KCP',blocked:'FakeTCP, Dual',avoid:'TCP, WS',
   why:'A network card between the two servers: packets go through as they are, with the least overhead.'},
- {p:'KANKI MIX',best:['game','Game (FEC)'],also:'AmneziaWG link, KCP',blocked:'FakeTCP',avoid:'TCP, WSS, CDN',
-  why:"For games: a lost packet is rebuilt without waiting. Costs about 37% more traffic between the servers, not the user's data."},
  {p:'Hysteria2',best:['hy2','Hysteria2 link'],also:'HQ-QUIC, KCP',blocked:'Dual',avoid:'TCP, WS',
   why:'QUIC stays QUIC end to end; HQ-QUIC hides it under a mask.'},
  {p:'Xray',best:['tcpmux','TCP Mux'],also:'WSS, H2',blocked:'CDN (when the abroad IP is blocked)',avoid:'—',
@@ -253,7 +250,7 @@ function tunGuideHtml(){
    '<span class="tgb" data-l="'+esc(t('Best tunnel'))+'"><button type="button" class="b2 sm" data-tg="'+i+'">'+esc(t(r.best[1]))+' ＋</button></span>'+
    '<span data-l="'+esc(t('Also good'))+'">'+esc(t(r.also))+'</span><span data-l="'+esc(t('When UDP is blocked'))+'">'+esc(t(r.blocked))+'</span><span class="tgx" data-l="'+esc(t('Better not'))+'">'+esc(r.avoid)+'</span>'+
    '<small class="tgw">'+esc(t(r.why))+'</small></div>'}).join('')+'</div>'+
-  '<p class="sub" style="margin:10px 0 0">'+t('A tunnel per kind of traffic: an AmneziaWG link for WireGuard and AmneziaWG, a Game tunnel for KANKI MIX, TCP Mux for Xray. Tap a best tunnel to open the form with it, then tap the cores whose ports it should carry.')+'</p>'+
+  '<p class="sub" style="margin:10px 0 0">'+t('A tunnel per kind of traffic: an AmneziaWG link for WireGuard and AmneziaWG, TCP Mux for Xray. Tap a best tunnel to open the form with it, then tap the cores whose ports it should carry.')+'</p>'+
   '<p class="sub" style="margin:6px 0 0">'+t('Networks in Iran differ: before choosing, «Smart tunnel» tests every transport between your two servers and shows the best one.')+'</p>'}
 function tunGuide(){modal(mhead(t('Which tunnel for which protocol'))+tunGuideHtml(),'wide');
  $$('#mbox [data-tg]').forEach(function(b){b.onclick=function(){var r=TGUIDE[+b.dataset.tg];closeModal();tunEdit(null,tunGuidePre(r.best[0]))}})}
@@ -287,7 +284,7 @@ function tunEdit(id,pre){if(!TN.d)return tunLoad().then(function(){tunEdit(id,pr
   '<div class="seg" id="tw_fwm"><button data-v="nat" class="'+(F.mode!='gre'?'on':'')+'">NAT (iptables)</button><button data-v="gre" class="'+(F.mode=='gre'?'on':'')+'">GRE</button></div>'+
   '<small class="muted" id="tw_fmh" style="display:block;margin-top:6px"></small></div>'+
   '<div id="tw_kup" class="box" style="display:none;margin-top:10px"><b>⬆ KANKI-UP</b>'+
-  '<small class="muted" style="display:block;margin:4px 0 8px">'+t('The official udp2raw between the two servers: the UDP of the cores (WireGuard, AmneziaWG, KANKI MIX, Hysteria2) travels in encrypted raw packets that look like TCP, UDP or ICMP, with no retransmission, so a line that drops or slows UDP still carries the game. One udp2raw pair per UDP port; the exit must be reachable from the entry. Both servers need agent 3.61.0 or newer.')+'</small>'+
+  '<small class="muted" style="display:block;margin:4px 0 8px">'+t('The official udp2raw between the two servers: the UDP of the cores (WireGuard, AmneziaWG, Hysteria2) travels in encrypted raw packets that look like TCP, UDP or ICMP, with no retransmission, so a line that drops or slows UDP still carries the game. One udp2raw pair per UDP port; the exit must be reachable from the entry. Both servers need agent 3.61.0 or newer.')+'</small>'+
   '<label class="f">'+t('Raw mode')+'</label><div class="seg" id="tw_ku_rm">'+['faketcp','easy-faketcp','udp','icmp'].map(function(m){return '<button type="button" data-v="'+m+'" class="'+((K.raw_mode||'faketcp')==m?'on':'')+'">'+tunKupMode(m)+'</button>'}).join('')+'</div>'+
   '<small class="muted" id="tw_ku_rmh" style="display:block;margin-top:6px"></small>'+
   '<div class="g2"><div><label class="f">'+t('Encryption')+'</label><select id="tw_ku_ci">'+[['aes128cbc','AES-128-CBC'],['aes128cfb','AES-128-CFB'],['xor','XOR ('+t('weak')+')'],['none',t('None')]].map(function(o){return '<option value="'+o[0]+'"'+((K.cipher||'aes128cbc')==o[0]?' selected':'')+'>'+o[1]+'</option>'}).join('')+'</select></div>'+
@@ -473,7 +470,7 @@ function tunEdit(id,pre){if(!TN.d)return tunLoad().then(function(){tunEdit(id,pr
  $('#tw_fm').onclick=function(e){var b=e.target.closest('button');if(!b)return;st.pro=b.dataset.v=='auto';$$('#tw_fm button').forEach(function(z){z.classList.toggle('on',z==b)});$('#tw_pro').style.display=st.pro?'':'none';$('#tw_fix').style.display=st.pro?'none':''};
  $('#tw_tr').onclick=function(e){var b=e.target.closest('button');if(!b)return;st.tr=b.dataset.v;$$('#tw_tr button').forEach(function(z){z.classList.toggle('on',z==b)});cdnUi()};
  $('#tw_vpn').onclick=function(){fillPorts(true)};
- // AmneziaWG: the same ports go into its forward fields (VPN, KANKI MIX, Xray, DNS of the exit); a port the
+ // AmneziaWG: the same ports go into its forward fields (VPN, Xray, DNS of the exit); a port the
  // entry itself uses moves to the next free one there ("4101:4100")
  if($('#tw_aw_vpn'))$('#tw_aw_vpn').onclick=function(){var en=$('#tw_en').value,ex=$('#tw_ex').value,pn=$('#tw_aw_pn');if(en==ex)return;
   Promise.all([tunNodeFor(ex),tunNodeFor(en),tunSvcPorts(ex),tunSvcPorts(en)]).then(function(r){var n=r[0],m=r[1];

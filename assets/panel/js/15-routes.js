@@ -7,16 +7,16 @@
 'use strict';
 
 
-// ---------------------------------------------------------------- ports of a server, KANKI MIX too
+// ---------------------------------------------------------------- ports of a server
 window.tunNodePorts=function(n){var i=(n&&n.info)||{},tcp=[],udp=[],add=function(l,v){v=parseInt(v,10);if(v>0&&v<65536&&l.indexOf(v)<0)l.push(v)};
- [i.wg_port,i.awg_port,i.hy2_port,i.kmix_port,i.mt_port].forEach(function(v){add(udp,v)});return {tcp:tcp,udp:udp}};
+ [i.wg_port,i.awg_port,i.hy2_port,i.mt_port].forEach(function(v){add(udp,v)});return {tcp:tcp,udp:udp}};
 
 // ---------------------------------------------------------------- one button per core
 // The ports of a server core by core: the VPN ports from what the server reports (`info` of its node),
 // Xray and Kanki DNS from their pages (tunSvcGroups). A core the server does not run has no ports.
-var CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['kmix','KANKI MIX'],['xray','Xray'],['dns','Kanki DNS']];
+var CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['xray','Xray'],['dns','Kanki DNS']];
 window.tunCoreGroups=function(info,svc){var i=info||{},one=function(v){v=parseInt(v,10);return v>0&&v<65536?[v]:[]},
- vpn={wg:one(i.wg_port),awg:one(i.awg_port),hy2:one(i.hy2_port),kmix:one(i.kmix_port)};
+ vpn={wg:one(i.wg_port),awg:one(i.awg_port),hy2:one(i.hy2_port)};
  return CORES.map(function(c){var g=svc&&svc[c[0]];return {k:c[0],name:c[1],tcp:g?g.tcp.slice():[],udp:g?g.udp.slice():vpn[c[0]]||[]}})};
 // one item of a port box: "51821:51820" is entry 51821, target 51820; a range is neither
 function pItems(v){return String(v||'').split(/[\s,]+/).filter(Boolean)}
@@ -109,7 +109,7 @@ function routeOpen(ch,srvs,xr){var sv=TN.d.servers||[],remote=sv.filter(function
   '<div class="corechips" id="rt_cc"></div>'+
   '<small class="muted" style="display:block;margin-bottom:6px">'+t('The same ports on every hop: users reach them on the first server and land on the same ports of the last one.')+'</small>'+
   '<div class="g2"><div><label class="f">TCP</label><input id="rt_tcp" class="ltr" value="'+esc(R.tcp)+'" placeholder="443, 2053"></div><div><label class="f">UDP</label><input id="rt_udp" class="ltr" value="'+esc(R.udp)+'" placeholder="51820, 51821, 8443, 4000"></div></div>'+
-  '<label class="chk" style="margin-top:10px"><input type="checkbox" id="rt_use"'+(R.use?' checked':'')+'><span><b>'+t('Users of the last server connect through the first one')+'</b><small>'+t('WireGuard, AmneziaWG and Hysteria2 configs of the last server get the address of the first server; KANKI MIX gets its second config through the route by itself.')+'</small></span></label>'+
+  '<label class="chk" style="margin-top:10px"><input type="checkbox" id="rt_use"'+(R.use?' checked':'')+'><span><b>'+t('Users of the last server connect through the first one')+'</b><small>'+t('WireGuard, AmneziaWG and Hysteria2 configs of the last server get the address of the first server.')+'</small></span></label>'+
   '<div class="g2" style="margin-top:14px"><button class="b2" id="rt_test">⚡ '+t('Test every hop')+'</button><button class="btn" id="rt_go">'+t(ch?'Save the route':'Make the route')+'</button></div>','wide');
  drawPath();
  $('#rt_add').onclick=function(){readForm();R.stops.splice(R.stops.length-1,0,'');R.hops.push({transport:'tcpmux',mode:'reverse',prof:'balanced'});drawPath()};
@@ -158,7 +158,7 @@ function autoPorts(paint){var taken={};
 function fillPorts(manual){readForm();var last=R.stops[R.stops.length-1];if(!last)return;
  var s=((R.srvs&&R.srvs.servers)||[]).filter(function(x){return (x.agent&&x.agent.id==last)||(last=='local'&&x.local)})[0],n=s&&s.node,i=(n&&n.info)||{},udp=[],tcp=[];
  var add=function(l,v){v=parseInt(v,10);if(v>0&&v<65536&&l.indexOf(v)<0)l.push(v)};
- [i.wg_port,i.awg_port,i.hy2_port,i.kmix_port,i.mt_port].forEach(function(v){add(udp,v)});
+ [i.wg_port,i.awg_port,i.hy2_port,i.mt_port].forEach(function(v){add(udp,v)});
  tunSvcPorts(last).then(function(o){
   o.tcp.forEach(function(v){add(tcp,v)});o.udp.forEach(function(v){add(udp,v)});
   if(!udp.length&&!tcp.length){if(manual)toast(t('No node found for this server: type the ports by hand'),1);return}

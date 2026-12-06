@@ -47,7 +47,7 @@ pub struct TServer {
     pub join_exp: i64,
     /// the VPN serves users once it joins (off for a relay that only carries tunnels)
     pub vpn: bool,
-    /// UDP ports the VPN part is to use, unique among all servers: [WireGuard, AmneziaWG, Hysteria2, KANKI MIX]
+    /// UDP ports the VPN part is to use, unique among all servers: [WireGuard, AmneziaWG, Hysteria2]
     pub ports: Vec<u16>,
     /// domain of the machine (for a real certificate of its VPN part; "" = self-signed)
     pub domain: String,
@@ -60,7 +60,7 @@ pub struct TServer {
     /// the machine is being replaced (a dead or filtered server moved to a new one): the next join with
     /// `join` updates the existing node `node` instead of adding one, and keeps its cores and ports
     pub replace: bool,
-    /// the cores chosen when the server was added (wg, awg, hy2, kmix): switched on when it
+    /// the cores chosen when the server was added (wg, awg, hy2): switched on when it
     /// joins, the rest stay off. Empty = a server from before: everything installed and off, as always.
     pub cores: Vec<String>,
     /// its agent has sent a signed report (3.65): from then on an unsigned one (the bare token of an
@@ -124,8 +124,7 @@ pub struct Tunnel {
     pub hop: u8,
     /// the route's name, the same on every hop
     pub chain_name: String,
-    /// Game-FEC Pro (`game` with FEC "auto"): the core it carries (`PROFILES`): "kmix" gives the game FEC and
-    /// sends the KCP of KANKI MIX without; "wg" or "" the same Game-FEC Pro for that core
+    /// Game-FEC Pro (`game` with FEC "auto"): the core it carries (`PROFILES`): "wg" or "", a label of the tunnel
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
 }
@@ -161,7 +160,7 @@ fn fwd_peer(app: &App, sid: &str) -> String {
 }
 
 /// The cores a Game-FEC Pro tunnel can be shaped for
-pub const PROFILES: &[&str] = &["", "kmix", "wg"];
+pub const PROFILES: &[&str] = &["", "wg"];
 /// Game-FEC Pro (FEC "auto", a profile) exists from this agent version on: an older end would drop its
 /// plain payloads
 const GAME_PRO_FROM: &str = "3.57.0";
@@ -256,7 +255,8 @@ pub(crate) fn save_tunnels(app: &App, v: &[Tunnel]) {
 /// 3.57.0: the VIP tunnel is gone; the list an older panel kept goes too (nothing is carried over)
 pub fn drop_vip(app: &App) {
     let _ = app.db.exec("DELETE FROM settings WHERE k='vip_tunnels'", &[]);
-    // 3.60: microtun and KPING are gone; a Game-FEC Pro tunnel shaped for one of them is a plain one now
+    // 3.60 / 3.85: microtun, KPING and the old gaming core are gone; a Game-FEC Pro tunnel shaped for one of them
+    // is a plain one now
     let mut l = tunnels(app);
     let mut changed = false;
     for t in l.iter_mut().filter(|t| !PROFILES.contains(&t.profile.as_str())) {
@@ -283,7 +283,7 @@ pub fn drop_vip(app: &App) {
 }
 
 /// The name of a tunnel nobody named, always one shape (3.58.1): the Iran server (short, "IRAN 2" ← "IR2"),
-/// the abroad server, then the core it carries or its kind ("IR2-ENGLAND-KMIX"); entry first when both are
+/// the abroad server, then the core it carries or its kind ("IR2-ENGLAND-WG"); entry first when both are
 /// on the same side.
 pub(crate) fn default_tunnel_name(app: &App, entry: &str, exit: &str, tag: &str) -> String {
     if entry.is_empty() || exit.is_empty() {
@@ -414,10 +414,7 @@ pub(crate) fn specs_for(app: &App, sid: &str) -> Vec<Spec> {
             out.push(Spec { id: t.id.clone(), name: t.name.clone(), role: role.into(), transport: "hy2".into(), hy2: Some(y), ..Default::default() });
             continue;
         }
-        // 3.69: a Kanki tunnel that carries a server's KANKI MIX port carries its hop ports too (client port
-        // hopping through the Iran entry); worked out at each sync from what the server runs
-        let mut udp = t.udp.clone();
-        udp.extend(kmix_hop_map(app, &t).into_iter().map(|(a, b)| format!("{}:{}", a, b)));
+        let udp = t.udp.clone();
         let mode = if t.mode == "direct" { "direct" } else { "reverse" };
         // the side that listens is the entry in reverse mode and the exit in direct mode
         let listener = if mode == "reverse" { &t.entry } else { &t.exit };
@@ -1174,7 +1171,7 @@ fn kup_apply_body(t: &mut Tunnel, k: &Value) -> Result<(), String> {
     t.auto = false;
     t.order.clear();
     if !t.tcp.is_empty() {
-        return Err("KANKI-UP carries UDP ports only (WireGuard, AmneziaWG, KANKI MIX, Hysteria2 …): remove the TCP ports".into());
+        return Err("KANKI-UP carries UDP ports only (WireGuard, AmneziaWG, Hysteria2 …): remove the TCP ports".into());
     }
     let n = parse_ports(&t.udp).len();
     if n > super::kup::MAX_PORTS {
@@ -2055,51 +2052,6 @@ fn status_json(st: Option<&Status>) -> Value {
     }
 }
 
-/// KANKI MIX's second config: the Iran address and port of an enabled tunnel that really forwards
-/// UDP `port` (None = no tunnel forwards it, so no second config that would point at a dead port).
-/// A tunnel whose exit is the machine of the node (`node_id` / `node_host`) is preferred; else one whose
-/// entry is `entry_host` (the node's endpoint) and listens on that UDP port.
-///
-/// A multi-location route (Iran → Turkey → Germany: one tunnel per hop) is followed back to its first
-/// entry: the app dials Iran, whose port reaches Turkey, whose same port reaches Germany.
-pub fn udp_forward(app: &App, node_id: &str, node_host: &str, entry_host: &str, port: u16) -> Option<(String, u16)> {
-    let list: Vec<Tunnel> = route_list(app);
-    let addr = |sid: &str| seen_ip(sid).filter(|_| sid != "local").unwrap_or_else(|| host_of(app, sid));
-    for t in &list {
-        let exit_here = (t.exit == "local" && node_id == "local")
-            || (!node_host.is_empty() && (addr(&t.exit) == node_host || host_of(app, &t.exit) == node_host || t.target == node_host));
-        if !exit_here {
-            continue;
-        }
-        if let Some((a, _)) = crate::tunnel::engine::parse_ports(&t.udp).into_iter().find(|(_, b)| *b == port) {
-            let (sid, p) = walk_back(&list, &t.entry, a).pop().unwrap_or_else(|| (t.entry.clone(), a));
-            let h = host_of(app, &sid);
-            if !h.is_empty() {
-                return Some((h, p));
-            }
-        }
-    }
-    if entry_host.is_empty() {
-        return None;
-    }
-    for t in &list {
-        if addr(&t.entry) != entry_host && host_of(app, &t.entry) != entry_host {
-            continue;
-        }
-        if crate::tunnel::engine::parse_ports(&t.udp).iter().any(|(a, b)| *a == port && *b == port) {
-            return Some((entry_host.to_string(), port));
-        }
-    }
-    None
-}
-
-/// From server `sid`, where UDP `port` arrives, back through the hops of a multi-location route: the
-/// tunnel whose exit is `sid` and that forwards some entry port to `port`, then the one before it…
-/// [(sid, port), (the server before, its port), …, (the first entry, its port)].
-fn walk_back(list: &[Tunnel], sid: &str, port: u16) -> Vec<(String, u16)> {
-    walk_back_by(list, sid, port, false)
-}
-
 /// `walk_back` for a TCP port (`tcp`) or a UDP one
 fn walk_back_by(list: &[Tunnel], sid: &str, port: u16, tcp: bool) -> Vec<(String, u16)> {
     let mut back = vec![(sid.to_string(), port)];
@@ -2118,15 +2070,6 @@ fn walk_back_by(list: &[Tunnel], sid: &str, port: u16, tcp: bool) -> Vec<(String
         }
     }
     back
-}
-
-/// The servers a UDP port of server `sid` comes in through, first entry first (["Iran", "Turkey"]),
-/// and the port on the first entry. None = no tunnel brings it there.
-pub fn udp_route(app: &App, sid: &str, port: u16) -> Option<(Vec<String>, u16)> {
-    let list: Vec<Tunnel> = route_list(app);
-    let back = walk_back(&list, sid, port);
-    let first = back.last().map(|x| x.1).unwrap_or(port);
-    (back.len() > 1).then(|| (back[1..].iter().rev().map(|(s, _)| server_name(app, s)).collect(), first))
 }
 
 /// The first entry of the tunnels that bring TCP or UDP `port` to server `sid`, and the port there.
@@ -2159,75 +2102,6 @@ pub fn port_entry_at(app: &App, sid: &str, port: u16, tcp: bool, host: &str) -> 
         return None;
     }
     port_entry(app, sid, port, tcp)
-}
-
-/// Every Iran entry whose tunnel brings UDP `port` to server `sid`, one per entry server, in the order of the
-/// tunnels: (entry server id, the port it gives there). Empty = no tunnel carries the port (panel 3.67: each is
-/// a separate KANKI MIX entry of the server).
-pub fn udp_entries(app: &App, sid: &str, port: u16) -> Vec<(String, u16)> {
-    let list: Vec<Tunnel> = route_list(app);
-    let mut out: Vec<(String, u16)> = vec![];
-    for t in list.iter().filter(|t| t.exit == sid) {
-        let Some((a, _)) = crate::tunnel::engine::parse_ports(&t.udp).into_iter().find(|(_, b)| *b == port) else { continue };
-        let first = walk_back_by(&list, &t.entry, a, false).pop().unwrap_or_else(|| (t.entry.clone(), a));
-        if !out.iter().any(|x| x.0 == first.0) {
-            out.push(first);
-        }
-    }
-    out
-}
-
-/// 3.69: the KANKI MIX hop ports tunnel `t` carries besides the main port, as (entry port, port on the exit). When
-/// the tunnel is a Kanki tunnel (the engine forwards any UDP list) that carries the main KANKI MIX port of the
-/// server at its exit, every hop port of that server (`kmix_hop`, as the server reports it runs) is forwarded
-/// from the same port number on the entry to the main port. Nothing when one of those entry ports is already
-/// used by another tunnel at that entry or by the tunnel itself: then the link through it has no `ports=` (the
-/// client never hops onto a port that leads nowhere).
-pub fn kmix_hop_map(app: &App, t: &Tunnel) -> Vec<(u16, u16)> {
-    if !t.enabled || !t.kind.is_empty() || t.entry == t.exit {
-        return vec![];
-    }
-    let nid = if t.exit == "local" { "local".to_string() } else { servers(app).into_iter().find(|s| s.id == t.exit).map(|s| s.node).unwrap_or_default() };
-    if nid.is_empty() || !crate::kmix::settings(app).node_on(&nid) {
-        return vec![];
-    }
-    let Some(n) = app.db.node(&nid) else { return vec![] };
-    let info = crate::api::node_info(&n);
-    let Some(port) = info["kmix_port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0) else { return vec![] };
-    let Some((a, b)) = info["kmix_hop"].as_str().and_then(crate::kmix::hop_range) else { return vec![] };
-    let own = crate::tunnel::engine::parse_ports(&t.udp);
-    if !own.iter().any(|(_, x)| *x == port) {
-        return vec![];
-    }
-    // the entry ports already taken there: this tunnel's own and every other tunnel's at the same entry
-    let mut taken: std::collections::HashSet<u16> = own.iter().map(|(x, _)| *x).collect();
-    for o in tunnels(app).into_iter().filter(|o| o.enabled && o.id != t.id && o.entry == t.entry) {
-        taken.extend(crate::tunnel::engine::parse_ports(&o.udp).into_iter().map(|(x, _)| x));
-        if o.kind == "awg" {
-            taken.extend(crate::tunnel::engine::parse_ports(&o.awg.fwd_udp).into_iter().map(|(x, _)| x));
-        }
-    }
-    if (a..=b).any(|h| taken.contains(&h)) {
-        return vec![];
-    }
-    (a..=b).map(|h| (h, port)).collect()
-}
-
-/// The hop range a client may use at the Iran entry `host` (port `tport`) that leads to KANKI MIX `port` of node
-/// `nid` ("4001-4010"), when the tunnel there forwards it (`kmix_hop_map`)
-pub fn kmix_hops_at(app: &App, nid: &str, host: &str, tport: u16, port: u16) -> Option<String> {
-    let sid = crate::twin::sid_of_node(app, nid);
-    if sid.is_empty() {
-        return None;
-    }
-    tunnels(app).into_iter().filter(|t| t.exit == sid && host_of(app, &t.entry) == host).find_map(|t| {
-        let carries = crate::tunnel::engine::parse_ports(&t.udp).into_iter().any(|(a, b)| a == tport && b == port);
-        let hops = kmix_hop_map(app, &t);
-        match (carries, hops.first(), hops.last()) {
-            (true, Some(f), Some(l)) => Some(format!("{}-{}", f.0, l.0)),
-            _ => None,
-        }
-    })
 }
 
 /// Some Kanki port tunnel (not a layer-3 AmneziaWG one, which carries every port) ends at server `sid`.
@@ -2276,13 +2150,6 @@ pub fn entry_host(app: &App, sid: &str) -> String {
         }
     }
     if cur == sid { String::new() } else { host_of(app, &cur) }
-}
-
-fn server_name(app: &App, sid: &str) -> String {
-    if sid == "local" {
-        return local_name(app);
-    }
-    servers(app).into_iter().find(|s| s.id == sid).map(|s| s.name).unwrap_or_else(|| sid.to_string())
 }
 
 /// (server id, its public address) of every tunnel server and the panel server, for their flags
@@ -2421,7 +2288,6 @@ fn holder_name(prog: &str, unit: &str) -> String {
     match unit {
         "kanki-dns.service" => "Kanki DNS".into(),
         "kanki-xray.service" => "Xray".into(),
-        "kanki-mix.service" => "KANKI MIX".into(),
         "kanki-tunnel.service" => "another Kanki tunnel or the subscription link".into(),
         "kanki-panel.service" => "the panel itself or one of its tunnels".into(),
         "" if prog == "kernel" => "WireGuard / AmneziaWG".into(),
@@ -3880,7 +3746,7 @@ mod version_gate_tests {
 
 #[cfg(test)]
 mod route_tests {
-    use super::{walk_back, walk_back_by, Tunnel};
+    use super::{walk_back_by, Tunnel};
 
     fn hop(e: &str, x: &str, udp: &[&str]) -> Tunnel {
         Tunnel { entry: e.into(), exit: x.into(), udp: udp.iter().map(|s| s.to_string()).collect(), enabled: true, ..Default::default() }
@@ -3890,12 +3756,12 @@ mod route_tests {
     fn a_multi_location_route_is_followed_to_its_first_entry() {
         // Iran → Turkey → Germany; on the Turkey hop the port moved (4002 on Turkey to 4001 on Germany)
         let list = vec![hop("ir", "tr", &["51824", "4002"]), hop("tr", "de", &["51824", "4002:4001"])];
-        assert_eq!(walk_back(&list, "de", 4001), vec![("de".to_string(), 4001), ("tr".to_string(), 4002), ("ir".to_string(), 4002)]);
-        assert_eq!(walk_back(&list, "de", 51824).last().cloned(), Some(("ir".to_string(), 51824)));
+        assert_eq!(walk_back_by(&list, "de", 4001, false), vec![("de".to_string(), 4001), ("tr".to_string(), 4002), ("ir".to_string(), 4002)]);
+        assert_eq!(walk_back_by(&list, "de", 51824, false).last().cloned(), Some(("ir".to_string(), 51824)));
         // a port no tunnel carries stays where it is
-        assert_eq!(walk_back(&list, "de", 8445), vec![("de".to_string(), 8445)]);
+        assert_eq!(walk_back_by(&list, "de", 8445, false), vec![("de".to_string(), 8445)]);
         // one hop only
-        assert_eq!(walk_back(&list, "tr", 4002).last().cloned(), Some(("ir".to_string(), 4002)));
+        assert_eq!(walk_back_by(&list, "tr", 4002, false).last().cloned(), Some(("ir".to_string(), 4002)));
     }
 
     #[test]
@@ -3913,7 +3779,7 @@ mod route_tests {
     #[test]
     fn a_loop_of_tunnels_does_not_go_round_forever() {
         let list = vec![hop("a", "b", &["5000"]), hop("b", "a", &["5000"])];
-        assert_eq!(walk_back(&list, "b", 5000), vec![("b".to_string(), 5000), ("a".to_string(), 5000)]);
+        assert_eq!(walk_back_by(&list, "b", 5000, false), vec![("b".to_string(), 5000), ("a".to_string(), 5000)]);
     }
 }
 
@@ -4157,11 +4023,11 @@ mod quality_tests {
             TServer { id: "nm_en".into(), name: "England".into(), loc: "abroad".into(), ..Default::default() },
             TServer { id: "nm_ir".into(), name: "IRAN 2".into(), loc: "iran".into(), ..Default::default() },
         ]);
-        assert_eq!(default_tunnel_name(&app, "nm_ir", "nm_en", "kmix"), "IR2-ENGLAND-KMIX");
+        assert_eq!(default_tunnel_name(&app, "nm_ir", "nm_en", "wg"), "IR2-ENGLAND-WG");
         // the abroad server dialling in: still the Iran one first
         assert_eq!(default_tunnel_name(&app, "nm_en", "nm_ir", "game"), "IR2-ENGLAND-GAME");
         assert_eq!(default_tunnel_name(&app, "nm_ir", "nm_en", ""), "IR2-ENGLAND");
-        assert_eq!(default_tunnel_name(&app, "", "nm_en", "wg"), "");
+        assert_eq!(default_tunnel_name(&app, "", "nm_en", "game"), "");
     }
 
     #[test]
@@ -4438,7 +4304,7 @@ mod fwd_tests {
         // what it holds: TCP 29000-29002 on the exit (faketcp), UDP 51820/4000/1443 on the entry
         let needs = tunnel_needs(&t);
         assert!(needs.contains(&("ku_tr".into(), 29002, false)) && needs.contains(&("ku_ir".into(), 1443, true)) && !needs.contains(&("ku_tr".into(), 29003, false)));
-        // the second config of KANKI MIX (UDP 4000 of the exit) and WireGuard go through the Iran server
+        // the second configs on UDP 4000 and 443 of the exit go through the Iran server
         assert_eq!(port_entry_at(&app, "ku_tr", 4000, false, ""), Some(("ku_ir".to_string(), 4000)));
         assert_eq!(port_entry_at(&app, "ku_tr", 443, false, ""), Some(("ku_ir".to_string(), 1443)));
         // (3.63) the measuring pair: the next free raw port on the exit, its own udp2raw on both sides

@@ -15,11 +15,11 @@
 var SECS=[
  ['home','Home','dash',[['dash','','Dashboard'],['logs','','Logs']],'Overview'],
  ['users','Users','users',[['users','','Users'],['trials','','Trials'],['plans','','Plans']],'Users'],
- ['infra','Infrastructure','nodes',[['nodes','','Servers'],['vpn','','Cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['kmix','','KANKI MIX'],['xray','status','Xray'],['dns','','DNS'],['tunnels','','Tunnels'],['ports','','Ports & firewall']],'Infrastructure'],
+ ['infra','Infrastructure','nodes',[['nodes','','Servers'],['vpn','','Cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['xray','status','Xray'],['dns','','DNS'],['tunnels','','Tunnels'],['ports','','Ports & firewall']],'Infrastructure'],
  ['reports','Reports','traffic',[['traffic','','Traffic'],['bot','','Bot'],['audit','','Audit']],'Reports'],
  ['settings','Settings','settings',[['settings','','Settings'],['security','','Security'],['backup','','Backup & move']],'System']];
 // the cores: their tabs carry a live dot
-var CORES=['wg','awg','hy2','kmix','xray','dns'];
+var CORES=['wg','awg','hy2','xray','dns'];
 function secOf(p){for(var i=0;i<SECS.length;i++)if(SECS[i][3].some(function(x){return x[0]==p}))return SECS[i];return SECS[0]}
 window.V37={secOf:secOf,SECS:SECS,CORES:CORES,watchPg:watchPg,drawSecTabs:drawSecTabs};
 
@@ -67,7 +67,7 @@ function coreDots(el){if(!el.querySelector('[data-core]'))return;var draw=functi
  Promise.all([api('GET','/api/nodes').catch(function(){return []}),api('GET','/api/xray').catch(function(){return null}),api('GET','/api/dns').catch(function(){return null})]).then(function(r){
   var nodes=r[0]||[],up=function(n){return n.id=='local'||n.online},num=function(x){return x!=null&&x!==''&&+x>0};
   var st=function(k){var l=nodes.filter(function(n){return num((n.info||{})[k])}),u=l.filter(up).length;return !l.length?'n':u==l.length?'g':u?'y':'r'};
-  var v={wg:st('wg_port'),awg:st('awg_port'),hy2:st('hy2_port'),kmix:st('kmix_port')};
+  var v={wg:st('wg_port'),awg:st('awg_port'),hy2:st('hy2_port')};
   var xr=r[1];if(xr)v.xray=!xr.on?'r':xr.inbounds.some(function(x){return x.enabled&&!x.state})?'g':'y';
   var dn=r[2];if(dn){var sv=dn.servers||[],run=sv.filter(function(x){return x.status&&x.status.active}).length;v.dns=!dn.on?'r':!sv.length?'n':run==sv.length?'g':run?'y':'r'}
   CD={at:Date.now(),v:v};if(el.isConnected)draw(v)})}

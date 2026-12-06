@@ -485,7 +485,7 @@ EOF
   systemctl restart "$1"
 }
 
-# The four cores, by number; $1 = the default ("" = none: the main server runs only the panel and its
+# The three cores, by number; $1 = the default ("" = none: the main server runs only the panel and its
 # agent). Sets CORES (wg,awg,…).
 pick_cores(){
   local d="$1" v n
@@ -493,13 +493,11 @@ pick_cores(){
   echo "  Which VPN cores should this server run?"
   echo "    0) None: only the panel / the server agent (monitoring)"
   echo "    1) WireGuard     2) AmneziaWG     3) Hysteria2"
-  echo "    4) KANKI MIX"
-  read -rp "  Numbers, comma separated (like 1,2 or 1,2,4) [${d:-0}]: " v
+  read -rp "  Numbers, comma separated (like 1,2 or 1,2,3) [${d:-0}]: " v
   v="${v:-${d:-0}}"; CORES=""
   for n in $(echo "$v" | tr ', ' '  '); do
     case "$n" in
       1) CORES="$CORES,wg" ;; 2) CORES="$CORES,awg" ;; 3) CORES="$CORES,hy2" ;;
-      4) CORES="$CORES,kmix" ;;
       0) ;; *) warn "Unknown choice: $n (skipped)" ;;
     esac
   done
@@ -606,7 +604,8 @@ install_node(){
     if [ -n "$DOMAIN" ] && [ -z "$EMAIL" ]; then EMAIL="admin@$DOMAIN"; fi
     # the panel picks ports no other server of it uses (a tunnel entry can then carry them all)
     local pw=51820 pa=51821 ph=8443
-    if [[ "${KANKI_PORTS:-}" =~ ^[0-9]+,[0-9]+,[0-9]+,[0-9]+$ ]]; then IFS=, read -r pw pa ph _ <<< "$KANKI_PORTS"; fi
+    # (an invite made before 3.85 still carries a fourth port: it is ignored)
+    if [[ "${KANKI_PORTS:-}" =~ ^[0-9]+,[0-9]+,[0-9]+(,[0-9]+)?$ ]]; then IFS=, read -r pw pa ph _ <<< "$KANKI_PORTS"; fi
     free_port NODE_PUBLIC_PORT 2096; free_port NODE_PORT "$(rnum 20000 29999)"
     free_port WG_PORT "$pw"; free_port AWG_PORT "$pa"; free_port HY2_PORT "$ph"
     # every core is installed (any can be switched on later with one tap); the panel switches on the
@@ -747,13 +746,13 @@ install_tunnel_agent(){
 }
 
 # One command for a whole server (Servers > Add server in the panel): the server agent (tunnels, Xray,
-# Kanki DNS) and the VPN part (WireGuard, AmneziaWG, Hysteria2, KANKI MIX). What it runs is switched on
+# Kanki DNS) and the VPN part (WireGuard, AmneziaWG, Hysteria2). What it runs is switched on
 # in the panel; nothing else is typed here. The agent goes first: when the VPN part cannot be finished
 # (a package mirror filtered, a firewall), the server still shows in the panel and the VPN part can be
 # installed again from there with one button.
 install_server(){
   install_tunnel_agent
-  echo; say "Installing the VPN part (WireGuard, AmneziaWG, Hysteria2, KANKI MIX) ..."
+  echo; say "Installing the VPN part (WireGuard, AmneziaWG, Hysteria2) ..."
   local rc
   set +e
   ( set -e; KANKI_LOCAL_BIN=1; join_node )
@@ -832,7 +831,7 @@ change_ports(){
 }
 
 status(){
-  for s in kanki-panel kanki-node kanki-tunnel kanki-mix kanki-xray kanki-dns caddy wg-quick@wg0 awg-quick@awg0 hysteria-server; do
+  for s in kanki-panel kanki-node kanki-tunnel kanki-xray kanki-dns caddy wg-quick@wg0 awg-quick@awg0 hysteria-server; do
     systemctl list-unit-files "$s.service" >/dev/null 2>&1 || continue
     st=$(systemctl is-active "$s" 2>/dev/null || true)
     [ "$st" = "inactive" ] && ! systemctl is-enabled "$s" >/dev/null 2>&1 && continue
@@ -845,7 +844,7 @@ uninstall(){
   yes_no "Remove the panel, database and settings?" N || exit 0
   # every Kanki service (they restart by themselves, so a deleted program would keep failing)
   local k
-  for k in kanki-panel kanki-node kanki-tunnel kanki-emergency kanki-dns kanki-mix kanki-xray; do
+  for k in kanki-panel kanki-node kanki-tunnel kanki-emergency kanki-dns kanki-xray; do
     systemctl disable --now "$k" 2>/dev/null || true
     rm -f "/etc/systemd/system/$k.service"
   done

@@ -231,7 +231,6 @@ pub const PANEL_JS: &str = concat!(
     include_str!("../../assets/panel/js/02-components.js"),
     include_str!("../../assets/panel/js/03-xray.js"),
     include_str!("../../assets/panel/js/05-dns.js"),
-    include_str!("../../assets/panel/js/06-kmix.js"),
     include_str!("../../assets/panel/js/08-translations.js"),
     include_str!("../../assets/panel/js/09-base-login-shell.js"),
     include_str!("../../assets/panel/js/10-dashboard-users-servers-settings.js"),
@@ -489,7 +488,6 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::tunnel::panel::router())
         .merge(crate::dns::panel::router())
         .merge(crate::xray::panel::router())
-        .merge(crate::kmix::router())
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::auth::middleware))
         .layer(axum::middleware::from_fn(security_headers))
         // 2 MiB for every route: login, join and hy2/auth are open to strangers and must not make the
@@ -508,7 +506,6 @@ pub fn node_router(app: Arc<App>) -> Router {
         .route("/agent/ports", post(agent_ports))
         .route("/agent/remove", post(agent_remove))
         .route("/agent/setup-tunnel", post(agent_setup_tunnel))
-        .route("/agent/kmix/record", post(agent_kmix_record))
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), node_signed));
     Router::new()
         .merge(agent)
@@ -570,7 +567,7 @@ async fn overview(State(app): St, h: HeaderMap) -> Response {
     // customer opened and never paid is not the admin's business (it is removed by itself, `appapi::sweep`)
     let pending: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE status='pending'", [], |r| r.get(0)).unwrap_or(0));
     let mut protos: HashMap<&str, usize> = HashMap::new();
-    for p in ["wg", "awg", "hy2", "kmix", "xray", "dns"] {
+    for p in USER_PROTOS {
         protos.insert(p, us.iter().filter(|u| u.has_proto(p)).count());
     }
     // online: a VPN session, or Xray / Kanki DNS use right now
@@ -655,7 +652,7 @@ fn list_or(v: &Value, def: &str) -> String {
 }
 
 /// Every protocol an account can have (what the user form offers)
-pub const USER_PROTOS: &[&str] = &["wg", "awg", "hy2", "kmix", "xray", "dns"];
+pub const USER_PROTOS: &[&str] = &["wg", "awg", "hy2", "xray", "dns"];
 
 /// A typed protocol or server list as it may be saved: known names only, once each. An unknown one was
 /// saved before and gave the user nothing there, without a word.
@@ -944,8 +941,8 @@ pub(crate) fn node_json(app: &App, n: &Node, users: &[User]) -> Value {
     // kept users) with a core of this server, and per core
     let keep = app.db.drain_keep(n);
     let served: Vec<&User> = users.iter().filter(|u| app.db.serves(u, n, keep.as_ref())).collect();
-    let by: HashMap<&str, usize> = ["wg", "awg", "hy2", "kmix"].iter().map(|p| (*p, served.iter().filter(|u| u.has_proto(p)).count())).collect();
-    let assigned = served.iter().filter(|u| ["wg", "awg", "hy2", "kmix"].iter().any(|p| u.has_proto(p))).count();
+    let by: HashMap<&str, usize> = crate::servers::PROTOS.iter().map(|p| (*p, served.iter().filter(|u| u.has_proto(p)).count())).collect();
+    let assigned = served.iter().filter(|u| crate::servers::PROTOS.iter().any(|p| u.has_proto(p))).count();
     json!({
         "id": n.id, "name": n.name, "address": n.address, "endpoint": n.endpoint, "endpoint_mode": n.endpoint_mode,
         "effective_endpoint": endpoint(app, n), "enabled": n.enabled, "online": n.online, "last_sync": n.last_sync,
@@ -1080,11 +1077,11 @@ fn save_leftovers(app: &App, v: &[Leftover]) {
     app.db.set("nodes_leftover", &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()));
 }
 
-/// Asks the node to cut its users off, stop KANKI MIX, remove its VPN services, close their ports and
+/// Asks the node to cut its users off, remove its VPN services, close their ports and
 /// uninstall its agent (3.6.8+). True when the node confirmed it.
 /// 3.77.1: quiet (a deleted server that is gone must not write an error into the log every time it is asked)
 async fn remove_remote(app: &Arc<App>, n: &Node) -> bool {
-    let empty = SyncReq { kmix: Some(crate::kmix::KmixCfg::default()), kcore: Some(json!({})), ..Default::default() };
+    let empty = SyncReq { kcore: Some(json!({})), ..Default::default() };
     if sync::remote_call_quiet(app, n, "/agent/sync", Some(&json!(empty))).await.is_err() {
         return false;
     }
@@ -1151,13 +1148,13 @@ pub async fn leftover_loop(app: Arc<App>) {
     }
 }
 
-/// Removes a VPN node from the panel right away (its users, KANKI MIX settings, direct name …) and
+/// Removes a VPN node from the panel right away (its users, direct name …) and
 /// gives it back, so its server can be told to remove itself (`spawn_node_removal`).
 pub(crate) fn delete_node(app: &Arc<App>, id: &str) -> Option<Node> {
     let n = app.db.node(id);
     let _ = app.db.exec("DELETE FROM nodes WHERE id=?1", &[&id]);
     let _ = app.db.exec("DELETE FROM peers WHERE node_id=?1", &[&id]);
-    // nothing of it stays in the panel: users' server lists, its KANKI MIX settings, its direct name,
+    // nothing of it stays in the panel: users' server lists, its direct name,
     // where its traffic left to
     for u in app.db.users().into_iter().filter(|u| u.nodes.split(',').any(|x| x.trim() == id)) {
         let left: Vec<&str> = u.nodes.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && *x != id).collect();
@@ -1165,7 +1162,6 @@ pub(crate) fn delete_node(app: &Arc<App>, id: &str) -> Option<Node> {
         let list = if left.is_empty() { "local".to_string() } else { left.join(",") };
         let _ = app.db.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&list, &u.id]);
     }
-    crate::kmix::forget_node(app, id);
     crate::twin::forget(app, &format!("node:{}", id));
     crate::cores::forget(app, id);
     crate::direct::forget(app, id);
@@ -1262,7 +1258,7 @@ async fn nodes_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
 /// Their servers take the new user list on their next report, within a few seconds.
 async fn proto_all(State(app): St, h: HeaderMap, Path((proto, action)): Path<(String, String)>) -> Response {
     let _ = guard!(app, h, "users:write");
-    if !matches!(proto.as_str(), "xray" | "dns" | "wg" | "awg" | "hy2" | "kmix") {
+    if !USER_PROTOS.contains(&proto.as_str()) {
         return err(StatusCode::BAD_REQUEST, "unknown protocol");
     }
     let add = match action.as_str() {
@@ -1376,7 +1372,7 @@ mod token_rights_tests {
         // 3.70: the old default list never decides the cores of a new user; the default tier does
         app.db.set("default_protocols", "wg,ovpn,hy2");
         assert_eq!(call(json!({"username": "carol1"})).await, StatusCode::OK);
-        assert_eq!(app.db.users().iter().find(|u| u.username == "carol1").unwrap().protocols, "xray,hy2,kmix,awg,wg,dns");
+        assert_eq!(app.db.users().iter().find(|u| u.username == "carol1").unwrap().protocols, "xray,hy2,awg,wg,dns");
         assert!(app.db.users().iter().all(|u| !u.username.starts_with("alice") || u.username == "alice4"));
         // a server whose VPN serves nobody is left out of a user's list; a list of only such servers is refused
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,enabled) VALUES('r1','IR','https://b','','t','panel',0)", &[]).unwrap();
@@ -2104,7 +2100,6 @@ pub fn node_protos(app: &App, u: &User, n: &Node) -> Vec<&'static str> {
     if u.has_proto("wg") && has("wg_pub") && on("wg") && crate::direct::through_tunnel(app, n) { v.push("wireguard"); }
     if u.has_proto("awg") && has("awg_pub") && on("awg") { v.push("amneziawg"); }
     if u.has_proto("hy2") && has("hy2_port") && on("hy2") { v.push("hysteria2"); }
-    if u.has_proto("kmix") && info["kmix_port"].as_u64().is_some() { v.push("kankimix"); }
     v
 }
 
@@ -2124,11 +2119,9 @@ pub fn wg_direct_for_app(app: &App, u: &User, n: &Node) -> bool {
 pub const WG_DIRECT_JUNK: &str = "Jc = 4\nJmin = 40\nJmax = 70\n";
 
 /// What a server's second entry (its configs through the tunnel) offers this user: each protocol whose
-/// core has an Iran address (its own, or the server's tunnel on the Servers page), and KANKI MIX's own
-/// second config (KANKI MIX page).
+/// core has an Iran address (its own, or the server's tunnel on the Servers page).
 /// WireGuard is here even when the main entry has none: through the tunnel it passes.
 pub fn twin_protos(app: &App, u: &User, n: &Node) -> Vec<&'static str> {
-    let kmix = crate::kmix::link_tunnel(app, u, n).is_some();
     let info = node_info(n);
     let has = |k: &str| info[k].as_str().map(|s| !s.is_empty()).unwrap_or(false);
     // each core through its own Iran address, else the server's
@@ -2141,37 +2134,27 @@ pub fn twin_protos(app: &App, u: &User, n: &Node) -> Vec<&'static str> {
     if u.has_proto("wg") && has("wg_pub") && on("wg") && wg_tunnel && tun("wg") { v.push("wireguard"); }
     if u.has_proto("awg") && has("awg_pub") && on("awg") && tun("awg") { v.push("amneziawg"); }
     if u.has_proto("hy2") && has("hy2_port") && on("hy2") && tun("hy2") { v.push("hysteria2"); }
-    if kmix { v.push("kankimix"); }
     v
 }
 
 /// { protocol: "tunnel" | "direct" } of one subscription entry (`twin`: the copies through the tunnel)
 fn via_proto(app: &App, n: &Node, protos: &[&str], twin: bool) -> Value {
     let ep = if crate::direct::through_tunnel(app, n) { "tunnel" } else { "direct" };
-    let kmix = if crate::kmix::settings(app).nodes.get(&n.id).map(|o| o.route == "tunnel").unwrap_or(false) { "tunnel" } else { "direct" };
-    let m: serde_json::Map<String, Value> =
-        protos.iter().map(|p| (p.to_string(), json!(if twin { "tunnel" } else if *p == "kankimix" { kmix } else { ep }))).collect();
+    let m: serde_json::Map<String, Value> = protos.iter().map(|p| (p.to_string(), json!(if twin { "tunnel" } else { ep }))).collect();
     Value::Object(m)
 }
 
 /// The name of a server's second entry in the app
 pub fn twin_name(app: &App, n: &Node) -> String {
-    crate::twin::name_of_node(app, n).unwrap_or_else(|| crate::kmix::tunnel_name(app, n))
+    crate::twin::name_of_node(app, n).unwrap_or_else(|| crate::twin::named(&n.name, ""))
 }
 
 /// id of the second (through the tunnel) entry of a server in the subscription data
 pub const TUNNEL_SUFFIX: &str = "@tunnel";
 
-/// Tests: the data block the Kanki app reads
-#[cfg(test)]
-pub(crate) fn sub_data_for_tests(app: &App, u: &User) -> Value {
-    sub_data(app, u, true)
-}
-
 fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
     let mut nodes: Vec<Value> = vec![];
     for n in user_nodes(app, u).iter() {
-        let tun = crate::kmix::link_tunnel(app, u, n);
         let mut main = node_protos(app, u, n);
         // the Kanki app (sealed): direct WireGuard with junk packets too
         if sealed && !main.contains(&"wireguard") && wg_direct_for_app(app, u, n) {
@@ -2180,10 +2163,6 @@ fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
         let mut v = json!({
             "id": n.id, "name": n.name, "main": n.id == "local", "protocols": main,
             "hy2": hy2_uri(app, u, n),
-            // KANKI MIX: kanki://key@host:port?fec=10-3… (Null = not for this user / not on this server)
-            "kmix": crate::kmix::link(app, u, n),
-            // the second KANKI MIX config, through the Iran tunnel (Null = none)
-            "kmix_tunnel": tun,
             // MIX+ is gone: always empty, kept for apps that still read the list
             "kcore": [],
         });
@@ -2192,7 +2171,7 @@ fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
             o.extend(e.clone());
         }
         // each protocol of this entry: "tunnel" when its config points at an Iran entry, "direct" when at the
-        // server itself (the app labels them; KANKI MIX has its own address setting)
+        // server itself (the app labels them)
         v["via_proto"] = via_proto(app, n, main.as_slice(), false);
         // AmneziaWG: whether its endpoint goes through the tunnel or straight to the server, and the address
         // of the second, direct config ("" = none; the app no longer guesses it from the server's name)
@@ -2201,8 +2180,8 @@ fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
             v["awg_via"] = json!(via);
             v["awg_direct"] = json!(direct);
         }
-        // the configs through the tunnel are the server's second entry, so every app (one that knows only
-        // "kmix" too) lists them as a server of their own; "via" and "parent" tell a newer app they are the
+        // the configs through the tunnel are the server's second entry, so every app lists them as a server
+        // of their own; "via" and "parent" tell a newer app they are the
         // tunnel configs of that server
         let tp = twin_protos(app, u, n);
         if !tp.is_empty() {
@@ -2213,8 +2192,6 @@ fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
             e["main"] = json!(false);
             e["protocols"] = json!(tp);
             e["hy2"] = if tp.contains(&"hysteria2") { json!(hy2_link(app, u, n, tw.as_ref())) } else { Value::Null };
-            e["kmix"] = json!(tun);
-            e["kmix_tunnel"] = Value::Null;
             e["via"] = json!("tunnel");
             e["via_proto"] = via_proto(app, n, &tp, true);
             e["parent"] = json!(n.id);
@@ -2231,26 +2208,6 @@ fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
             nodes.push(e);
         } else {
             nodes.push(v.clone());
-        }
-        // 3.67: the other Iran entries of KANKI MIX, each an entry of its own (only KANKI MIX: the other cores have
-        // one tunnel entry); same server, same exit, its own Iran address
-        for (id, name, link) in crate::kmix::link_tunnels(app, u, n) {
-            let mut x = v.clone();
-            x["id"] = json!(id);
-            x["name"] = json!(name);
-            x["main"] = json!(false);
-            x["protocols"] = json!(["kankimix"]);
-            x["hy2"] = Value::Null;
-            x["kmix"] = json!(link);
-            x["kmix_tunnel"] = Value::Null;
-            x["via"] = json!("tunnel");
-            x["via_proto"] = json!({ "kankimix": "tunnel" });
-            x["parent"] = json!(n.id);
-            if let Some(o) = x.as_object_mut() {
-                o.remove("awg_via");
-                o.remove("awg_direct");
-            }
-            nodes.push(x);
         }
     }
     json!({
@@ -2279,24 +2236,11 @@ fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
 /// One protocol of one server on the subscription page (`tunnel`: its copy through the server's tunnel)
 fn proto_row(app: &App, u: &User, n: &Node, p: &str, tunnel: bool) -> String {
     let sub = u.sub_code();
-    let (title, letter) = match p { "wireguard" => ("WireGuard", "W"), "amneziawg" => ("AmneziaWG", "A"), "kankimix" => ("KANKI MIX", "K"), _ => ("Hysteria2", "H") };
+    let (title, letter) = match p { "wireguard" => ("WireGuard", "W"), "amneziawg" => ("AmneziaWG", "A"), _ => ("Hysteria2", "H") };
     let node = format!("{}{}", esc(&n.id), if tunnel { TUNNEL_SUFFIX } else { "" });
     let base = format!("/api/config/{}/{}?sub={}&amp;node={}", u.id, p, sub, node);
     let mut btns = String::new();
     match p {
-        // KANKI MIX works only in the Kanki app: the page shows no link, copy or QR (the link is the user's
-        // own key; there is no other app to paste it in). The app finds the address of the link text in the
-        // hidden tag, as it found the QR button's before.
-        "kankimix" => {
-            let link = if tunnel { crate::kmix::link_tunnel(app, u, n) } else { crate::kmix::link(app, u, n) };
-            if link.is_some() {
-                btns.push_str(&format!(
-                    "<i hidden{} data-url=\"/api/config/{}/kankimix?sub={}&amp;node={}\"></i>",
-                    if tunnel { " data-via=\"tunnel\"" } else { "" }, u.id, sub, node
-                ));
-                btns.push_str("<p class=\"apponly\" data-i18n=\"app_only\">Only in the Kanki VPN app</p>");
-            }
-        }
         "hysteria2" => {
             let tw = if tunnel { crate::twin::of_node_core(app, n, "hy2") } else { None };
             if let Some(hu) = hy2_link(app, u, n, tw.as_ref()) {
@@ -2349,10 +2293,6 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         if sealed && !main.contains(&"wireguard") && wg_direct_for_app(app, u, &n) {
             main.insert(0, "wireguard");
         }
-        // KANKI MIX is the Kanki app's own core: a browser never sees it (no row, no address)
-        if !sealed {
-            main.retain(|p| *p != "kankimix");
-        }
         let rows: String = main.into_iter().map(|p| proto_row(app, u, &n, p, false)).collect();
         if !rows.is_empty() {
             nodes_html.push_str(&format!(
@@ -2362,21 +2302,12 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         }
         // the configs through the server's tunnel: its second entry, under its own heading (the app names
         // each config by the last heading before it)
-        let rows: String = twin_protos(app, u, &n).into_iter().filter(|p| sealed || *p != "kankimix").map(|p| proto_row(app, u, &n, p, true)).collect();
+        let rows: String = twin_protos(app, u, &n).into_iter().map(|p| proto_row(app, u, &n, p, true)).collect();
         if !rows.is_empty() {
             nodes_html.push_str(&format!(
                 "<section class=\"node\" data-node=\"{}{}\" data-via=\"tunnel\"><h3>{}<small data-i18n=\"tunnel\"></small></h3>{}</section>",
                 esc(&n.id), TUNNEL_SUFFIX, esc(&twin_name(app, &n)), rows
             ));
-        }
-        // 3.67: KANKI MIX through the server's other Iran entries (the Kanki app only, like KANKI MIX itself)
-        if sealed {
-            for (id, name, _) in crate::kmix::link_tunnels(app, u, &n) {
-                nodes_html.push_str(&format!(
-                    "<section class=\"node\" data-node=\"{id}\" data-via=\"tunnel\"><h3>{name}<small data-i18n=\"tunnel\"></small></h3><div class=\"row proto\" data-proto=\"kankimix\"><div class=\"ph\"><i class=\"pl pl-kankimix\">K</i><div><b>KANKI MIX</b><small>kankimix</small></div></div><div class=\"acts\"><i hidden data-via=\"tunnel\" data-url=\"/api/config/{uid}/kankimix?sub={sub}&amp;node={id}\"></i><p class=\"apponly\" data-i18n=\"app_only\">Only in the Kanki VPN app</p></div></div></section>",
-                    id = esc(&id), name = esc(&name), uid = u.id, sub = sub
-                ));
-            }
         }
     }
     // Xray links (copy / QR) and the user's Kanki DNS addresses
@@ -2424,7 +2355,7 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
 }
 
 /// 3.77: the browser's account page (`assets/sub/sub.html`): a summary card and three folds (one open at a time) —
-/// V2Ray (Xray · Hysteria2) by country, the AmneziaVPN backup, the WireGuard files. Never KANKI MIX or Kanki DNS (the
+/// V2Ray (Xray · Hysteria2) by country, the AmneziaVPN backup, the WireGuard files. Never Kanki DNS (the
 /// Kanki app's own, reached with its activation code), never a raw data dump, never a link with a secret in the markup:
 /// every copy fetches its text when it is tapped.
 fn web_page(app: &App, u: &User) -> Response {
@@ -2683,9 +2614,8 @@ pub(crate) fn mask_uri(l: &str) -> String {
     if host.is_empty() { format!("{}://••••", scheme) } else { format!("{}://••••@{}", scheme, host) }
 }
 
-/// The data block of the page a browser gets: KANKI MIX (the Kanki app's own core, read by the app from
-/// its sealed page and `/json`) leaves every server entry, and a server left with nothing goes. 3.71: no link
-/// with a password either (Hysteria2, Xray): the page fetches one when its copy button is tapped.
+/// The data block of the page a browser gets (3.71): no link with a password (Hysteria2, Xray): the page fetches
+/// one when its copy button is tapped.
 pub(crate) fn web_only(data: &mut Value) {
     if let Some(list) = data["xray"].as_array_mut() {
         for x in list.iter_mut() {
@@ -2697,15 +2627,9 @@ pub(crate) fn web_only(data: &mut Value) {
     if let Some(list) = data["nodes"].as_array_mut() {
         for n in list.iter_mut() {
             if let Some(o) = n.as_object_mut() {
-                o.remove("kmix");
-                o.remove("kmix_tunnel");
                 o.remove("hy2");
             }
-            if let Some(p) = n["protocols"].as_array_mut() {
-                p.retain(|x| x.as_str() != Some("kankimix"));
-            }
         }
-        list.retain(|n| n["protocols"].as_array().map(|p| !p.is_empty()).unwrap_or(true));
     }
 }
 
@@ -2745,7 +2669,7 @@ async fn sub_json(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
     crate::devices::note(&app, &u, &h);
     let sealed = crate::devices::wants_seal(&h);
     let mut data = sub_data(&app, &u, sealed);
-    // 3.77: anything but the Kanki app gets no KANKI MIX, no Kanki DNS and no link with a secret
+    // 3.77: anything but the Kanki app gets no Kanki DNS and no link with a secret
     if !sealed {
         web_only(&mut data);
         if let Some(o) = data.as_object_mut() {
@@ -3109,19 +3033,11 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
         crate::devices::note(&app, &u, h);
     }
     let node_id = q.get("node").cloned().unwrap_or_else(|| "local".into());
-    // the second KANKI MIX entry of a server: the same server, the link through the tunnel
+    // the second entry of a server: the same server, the link through the tunnel
     let (node_id, via_tunnel) = match node_id.strip_suffix(TUNNEL_SUFFIX) {
         Some(b) => (b.to_string(), true),
         None => (node_id, q.get("via").map(|v| v == "tunnel").unwrap_or(false)),
     };
-    // 3.67: KANKI MIX through another Iran entry of the server ("<node>~<k>@tunnel"); only KANKI MIX has those
-    let (node_id, entry) = match crate::kmix::parse_extra(&node_id).filter(|_| via_tunnel) {
-        Some((nid, k)) => (nid.to_string(), k),
-        None => (node_id, 1),
-    };
-    if entry > 1 && proto != "kankimix" {
-        return (StatusCode::NOT_FOUND, "only KANKI MIX has more than one tunnel entry").into_response();
-    }
     let Some(n) = app.db.node(&node_id) else { return (StatusCode::NOT_FOUND, "node").into_response() };
     if !app.db.serves(&u, &n, app.db.drain_keep(&n).as_ref()) {
         return (StatusCode::FORBIDDEN, "node not allowed").into_response();
@@ -3135,7 +3051,7 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
     };
     // the copy through the server's tunnel: its Iran address and the port that address carries here
     let core = match proto.as_str() { "wireguard" => "wg", "amneziawg" => "awg", _ => "hy2" };
-    let tw = if via_tunnel && proto != "kankimix" {
+    let tw = if via_tunnel {
         match crate::twin::of_node_core(&app, &n, core) {
             Some(t) => Some(t),
             None => return (StatusCode::NOT_FOUND, "this server has no tunnel").into_response(),
@@ -3145,11 +3061,6 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
     };
     if proto == "hysteria2" {
         let s = hy2_link(&app, &u, &n, tw.as_ref()).unwrap_or_default();
-        return if extra == "qr" { qr(&s) } else { text_conf(s) };
-    }
-    if proto == "kankimix" {
-        let link = if entry > 1 { crate::kmix::link_tunnel_k(&app, &u, &n, entry) } else if via_tunnel { crate::kmix::link_tunnel(&app, &u, &n) } else { crate::kmix::link(&app, &u, &n) };
-        let Some(s) = link else { return (StatusCode::NOT_FOUND, "KANKI MIX is not on for this user / server").into_response() };
         return if extra == "qr" { qr(&s) } else { text_conf(s) };
     }
     let p = match proto.as_str() { "amneziawg" => "awg", "wireguard" => "wg", _ => return (StatusCode::NOT_FOUND, "proto").into_response() };
@@ -3258,11 +3169,6 @@ async fn agent_repair(State(_): St) -> Response {
 
 async fn agent_ports(State(_): St, Json(b): Json<Value>) -> Response {
     Json(tokio::task::spawn_blocking(move || crate::admin::set_ports(&b)).await.unwrap_or_else(|_| json!({"ok": false}))).into_response()
-}
-
-/// The panel asks this node's KANKI MIX about the game recorder (`kmix::record_local`)
-async fn agent_kmix_record(State(_): St, Json(b): Json<Value>) -> Response {
-    Json(crate::kmix::record_local(&b).await).into_response()
 }
 
 /// The panel deleted this node: everything the node runs is removed (just after this answer)
@@ -3385,7 +3291,7 @@ mod account_page_tests {
         let (_, _, txt) = all(u.sub_code()).await;
         assert_eq!(txt.lines().count(), 1, "BASIC: only its tier's server: {}", txt);
         assert!(!txt.contains("198.51.100.9"));
-        let v = app.db.create_user("vipuser", 10.0, 30, 1, "xray,hy2,awg,wg,kmix,dns", "", "", 0).unwrap();
+        let v = app.db.create_user("vipuser", 10.0, 30, 1, "xray,hy2,awg,wg,dns", "", "", 0).unwrap();
         assert_eq!(v.tier(), crate::access::Tier::Vip);
         let (st, _, txt) = all(v.sub_code()).await;
         assert_eq!(st, axum::http::StatusCode::OK);
@@ -3417,43 +3323,37 @@ mod account_page_tests {
         assert_eq!(super::script_json(&serde_json::json!({"a": "</script>&\u{2029}"})), "{\"a\":\"\\u003c/script\\u003e\\u0026\\u2029\"}");
     }
 
-    /// KANKI MIX and Kanki DNS are the Kanki app's own: a browser's account page and `/json` without the app's seal
-    /// have none of them; the app's sealed page keeps them; the WireGuard files carry readable names
+    /// Kanki DNS is the Kanki app's own: a browser's account page and `/json` without the app's seal have none of it
+    /// and no link with a secret; the WireGuard files carry readable names
     #[tokio::test]
     async fn the_browser_page_never_shows_app_only_protocols() {
         use tower::ServiceExt;
         let app = crate::test_app();
-        let info = r#"{"wg_pub":"Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg=","wg_port":"51820","awg_pub":"Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg=","awg_port":"51821","kmix_port":4000}"#;
+        let info = r#"{"wg_pub":"Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg=","wg_port":"51820","awg_pub":"Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg=","awg_port":"51821","hy2_port":"8443"}"#;
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info) VALUES('n1','DE','https://127.0.0.1:9','198.51.100.7','t','custom',?1)", &[&info]).unwrap();
         app.db.set("exit_geo", &serde_json::json!({ "n1": { "ip": "198.51.100.7", "cc": "SE" } }).to_string());
-        let u = app.db.create_user("mixer", 10.0, 30, 1, "wg,awg,kmix,dns", "", "", 0).unwrap();
+        let u = app.db.create_user("mixer", 10.0, 30, 1, "wg,awg,hy2,dns", "", "", 0).unwrap();
         // 3.82: a strict VIP account's page lists no file at all (the app only); one from before keeps its files
         assert!(crate::api::web_data(&app, &u)["wg"].as_array().unwrap().is_empty());
         app.db.exec("UPDATE users SET strict=0 WHERE id=?1", &[&u.id]).unwrap();
         let u = app.db.user(u.id).unwrap();
-        let n = app.db.node("n1").unwrap();
-        assert!(crate::kmix::link(&app, &u, &n).is_some(), "the account has a KANKI MIX link to hide");
         let web = body(super::sub_page_of(&app, &u, false)).await;
-        let app_page = body(super::sub_page_of(&app, &u, true)).await;
-        assert!(!web.contains("kankimix") && !web.contains("kanki://") && !web.contains("KANKI MIX") && !web.contains("\"dns\""), "browser page leaks an app-only protocol");
-        assert!(app_page.contains("data-proto=\"kankimix\"") && app_page.contains("/kankimix?"), "the app's page keeps KANKI MIX");
+        assert!(!web.contains("\"dns\"") && !web.contains("hysteria2://"), "browser page leaks an app-only protocol or a secret link");
         let d = data_of(&web);
         let files: Vec<&str> = d["wg"].as_array().unwrap().iter().map(|x| x["file"].as_str().unwrap()).collect();
         // AmneziaWG straight to the server (a browser gets no direct WireGuard): the country, never the address
         assert_eq!(files, vec!["Sweden.conf"]);
         assert!(d["amnezia"].as_bool().unwrap());
-        // `/json` without the app's seal: no KANKI MIX, no Kanki DNS
+        // `/json` without the app's seal: no Kanki DNS, no Hysteria2 link with its password
         let r = crate::api::master_router(app.clone()).oneshot(axum::http::Request::get(format!("/sub/{}/json", u.sub_code())).header("user-agent", "Mozilla/5.0").body(axum::body::Body::empty()).unwrap()).await.unwrap();
         let j: serde_json::Value = serde_json::from_str(&body(r).await).unwrap();
         assert!(j.get("dns").is_none(), "{}", j);
         for n in j["nodes"].as_array().unwrap() {
-            assert!(n.get("kmix").is_none() && n.get("kmix_tunnel").is_none(), "{}", n);
-            assert!(!n["protocols"].as_array().unwrap().iter().any(|p| p == "kankimix"), "{}", n);
+            assert!(n.get("hy2").is_none(), "{}", n);
         }
-        // a node left with only KANKI MIX disappears from the browser's data
-        let mut only = serde_json::json!({ "nodes": [{ "id": "a", "protocols": ["kankimix"], "kmix": "kanki://x" }, { "id": "b", "protocols": ["hysteria2", "kankimix"] }] });
+        let mut only = serde_json::json!({ "nodes": [{ "id": "b", "protocols": ["hysteria2"], "hy2": "hysteria2://secret@x:1" }], "xray": [{ "link": "vless://s@x:1" }] });
         super::web_only(&mut only);
-        assert_eq!(only["nodes"], serde_json::json!([{ "id": "b", "protocols": ["hysteria2"] }]));
+        assert_eq!(only, serde_json::json!({ "nodes": [{ "id": "b", "protocols": ["hysteria2"] }], "xray": [{}] }));
     }
 
     /// The one subscription link (`/sub/h/<hash>`): a V2Ray client gets the V2Ray subscription with the volume
@@ -3621,7 +3521,7 @@ mod media_tests {
         }
         // 3.80: the browser page's own copy never names a core (the template; its data is checked in the sub tests)
         let tpl = include_str!("../../assets/sub/sub.html");
-        for bad in ["Xray", "Hysteria2", "KankiMix", "KANKI MIX", "AWG", "github.com"] {
+        for bad in ["Xray", "Hysteria2", "AWG", "github.com"] {
             assert!(!tpl.contains(bad), "sub.html says {}", bad);
         }
         // the copy-all button fetches the plain list; every download goes through /dl/ or an official store

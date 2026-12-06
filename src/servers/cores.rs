@@ -219,7 +219,7 @@ mod tests {
         assert!(super::is_off(&a, "new", "wg") && super::is_off(&a, "new", "awg") && super::is_off(&a, "new", "hy2"));
         super::set(&a, "new", "awg", false).unwrap();
         assert_eq!(super::off_list(&a, "new"), vec!["hy2".to_string(), "wg".to_string()]);
-        assert!(super::set(&a, "new", "kmix", true).is_err());
+        assert!(super::set(&a, "new", "dns", true).is_err());
         super::forget(&a, "new");
         assert!(super::off_list(&a, "new").is_empty());
     }

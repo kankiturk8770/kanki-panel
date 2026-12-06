@@ -83,8 +83,7 @@ pub struct Spec {
     /// duplication
     pub fec: String,
     pub dup: bool,
-    /// Game-FEC Pro: the core the tunnel carries ("kmix" | "wg" | ""). "kmix" splits
-    /// each flow by the server's game mark: the game with FEC, its KCP (the app's TCP) without
+    /// Game-FEC Pro: the core the tunnel carries ("wg" | ""), a label only
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
 }
@@ -176,9 +175,6 @@ pub struct Status {
     pub quality: Option<serde_json::Value>,
     /// links whose UDP takes the datagram lane (`game` transport, both ends updated)
     pub lanes: usize,
-    /// Game-FEC Pro, KANKI MIX profile (entry): flows found to be no game (sent without FEC)
-    #[serde(default)]
-    pub bulk_flows: usize,
 }
 
 struct State {
@@ -200,7 +196,7 @@ struct State {
 const LANE_HOLD_MS: u64 = 10 * 60_000;
 
 /// Which live link (index into `len` links) carries a connection. With two or more links and both
-/// kinds of traffic going, UDP (games, WireGuard, AmneziaWG, KANKI MIX) gets the first half of the
+/// kinds of traffic going, UDP (games, WireGuard, AmneziaWG) gets the first half of the
 /// links and TCP (Xray, downloads) the rest: a big TCP download then never sits in the same ordered
 /// link as game packets, so a game packet never waits for a lost download packet to be sent again.
 /// Otherwise each kind uses every link.
@@ -267,9 +263,6 @@ pub struct Running {
 impl Running {
     pub fn start(spec: Spec) -> Running {
         let shared = Arc::new(Shared::default());
-        if spec.transport == "game" && spec.fec.trim() == "auto" && spec.profile == "kmix" {
-            shared.classify.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
         if spec.role == "exit" {
             // the exit only dials what this tunnel forwards
             let host = spec.target_host();
@@ -362,7 +355,6 @@ impl Running {
             probe: self.state.probe.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             quality: self.state.quality.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             lanes: alive.iter().filter(|s| s.lane_on()).count(),
-            bulk_flows: sh.bulk.lock().unwrap_or_else(|e| e.into_inner()).len(),
         }
     }
 }

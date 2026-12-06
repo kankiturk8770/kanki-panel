@@ -2,7 +2,7 @@
 //!
 //! The panel runs on one server ("local"). Every other server is a node of the panel and is added
 //! with ONE command, which installs everything a server can do: the VPN (WireGuard, AmneziaWG,
-//! Hysteria2, KANKI MIX: the node agent) and the server agent (tunnels, Xray, Kanki DNS
+//! Hysteria2: the node agent) and the server agent (tunnels, Xray, Kanki DNS
 //! chat). What a server actually runs is then switched on in the panel, nothing more is typed on it.
 //!
 //! Inside, a server is still two records that run as two services on the machine: a VPN node (the
@@ -12,7 +12,7 @@
 //! for the VPN part by itself.
 //!
 //! The VPN ports of every server are different from those of every other server (WireGuard,
-//! AmneziaWG, Hysteria2 and KANKI MIX), so one tunnel entry (the Iran server) can carry the ports of
+//! AmneziaWG and Hysteria2), so one tunnel entry (the Iran server) can carry the ports of
 //! all servers at once. A new server gets free ports before it is installed; servers that clash are
 //! moved with `fix-ports`, and the tunnels that forward the old port follow.
 use crate::api::err;
@@ -55,7 +55,6 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/servers/:id/drop-vpn", post(drop_vpn))
         .route("/api/servers/:id/core", post(core_switch))
         .route("/api/servers/:id/ports", post(set_ports))
-        .route("/api/servers/:id/kmix", post(kmix_switch))
         .route("/api/servers/:id/role", post(role_set))
         .route("/api/servers/:id/tiers", post(tiers_set))
         .route("/api/servers/:id/cores", post(cores_set))
@@ -164,17 +163,15 @@ pub struct Use {
     pub port: u16,
 }
 
-pub const PROTOS: [&str; 4] = ["wg", "awg", "hy2", "kmix"];
-/// every protocol with a port of its own per server
-pub const ALL_PROTOS: [&str; 4] = PROTOS;
+/// every protocol with a port of its own per server: [WireGuard, AmneziaWG, Hysteria2]
+pub const PROTOS: [&str; 3] = ["wg", "awg", "hy2"];
 
 fn num(v: &Value) -> Option<u16> {
     v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
 }
 
-/// The VPN ports of one node: from what it reported, KANKI MIX from the panel's setting (where the
-/// node moves on its next sync).
-fn node_uses(n: &Node, km: &crate::kmix::Settings) -> Vec<Use> {
+/// The VPN ports of one node, from what it reported
+fn node_uses(n: &Node) -> Vec<Use> {
     let i = crate::api::node_info(n);
     let has = |k: &str| i[k].as_str().map(|s| !s.is_empty()).unwrap_or(false);
     let mut v = vec![];
@@ -186,20 +183,14 @@ fn node_uses(n: &Node, km: &crate::kmix::Settings) -> Vec<Use> {
     push("wg", if has("wg_pub") { num(&i["wg_port"]) } else { None });
     push("awg", if has("awg_pub") { num(&i["awg_port"]) } else { None });
     push("hy2", num(&i["hy2_port"]));
-    let kmix_installed = !i["kmix_port"].is_null() || n.id == "local";
-    // a server given its own KANKI MIX port when it joined holds it from then on, also before its first
-    // sync installs KANKI MIX there (else the next server added got the same port)
-    let kmix_given = km.nodes.get(&n.id).map(|o| o.port > 0).unwrap_or(false);
-    push("kmix", if km.node_on(&n.id) && (kmix_installed || kmix_given) { Some(km.node_port(&n.id)) } else { None });
     v
 }
 
 /// Every VPN port of every server; the panel server first, then the others in the order they joined
 fn all_uses(app: &App) -> Vec<Use> {
-    let km = crate::kmix::settings(app);
     let mut nodes = app.db.nodes();
     nodes.sort_by_key(|n| n.id != "local");
-    nodes.iter().flat_map(|n| node_uses(n, &km)).collect()
+    nodes.iter().flat_map(node_uses).collect()
 }
 
 /// The clashes: one server with the same UDP port for two of its cores (3.58.1: the same port on two different
@@ -218,17 +209,13 @@ pub fn clashes(uses: &[Use]) -> Vec<(u16, Vec<(String, &'static str)>)> {
 }
 
 /// Every port a new VPN port must not be: the VPN ports of all servers, the ports of tunnels (both
-/// ends), Xray inbounds, servers being installed, KANKI MIX port-hop ranges, and the well-known ones.
+/// ends), Xray inbounds, servers being installed, and the well-known ones.
 fn taken(app: &App, uses: &[Use]) -> HashSet<u16> {
     let mut t: HashSet<u16> = [22, 53, 80, 443, 853, 2053, 2083, 2087, 2096, 8080, 8880].into_iter().collect();
     if let Some(p) = app.env.get("HTTPS_PORT").and_then(|p| p.trim().parse().ok()) {
         t.insert(p);
     }
     t.extend(uses.iter().map(|u| u.port));
-    let km = crate::kmix::settings(app);
-    if let Some((a, b)) = crate::kmix::hop_range(&km.hop) {
-        t.extend(a..=b);
-    }
     for tu in tp::tunnels(app) {
         if tu.port > 0 {
             t.insert(tu.port);
@@ -258,8 +245,7 @@ pub(crate) fn all_taken(app: &App) -> HashSet<u16> {
 fn pick(taken: &mut HashSet<u16>, proto: &str) -> u16 {
     let ranges: &[(u16, u16)] = match proto {
         "wg" | "awg" => &[(51820, 51999), (52000, 52999)],
-        "hy2" => &[(8443, 8499), (30000, 30999)],
-        _ => &[(4000, 4199), (40000, 40999)],
+        _ => &[(8443, 8499), (30000, 30999)],
     };
     for (a, b) in ranges {
         if let Some(p) = (*a..=*b).find(|p| !taken.contains(p)) {
@@ -270,7 +256,7 @@ fn pick(taken: &mut HashSet<u16>, proto: &str) -> u16 {
     0
 }
 
-/// Four free ports for a new server: [WireGuard, AmneziaWG, Hysteria2, KANKI MIX]
+/// Free ports for a new server, one per `PROTOS`: [WireGuard, AmneziaWG, Hysteria2]
 pub fn allocate(app: &App) -> Vec<u16> {
     let uses = all_uses(app);
     let mut t = taken(app, &uses);
@@ -356,7 +342,7 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
     for (nid, list) in by_node {
         let Some(n) = app.db.node(&nid) else { continue };
         let mut body = json!({});
-        for (p, _, nw) in list.iter().filter(|(p, _, _)| *p != "kmix") {
+        for (p, _, nw) in list.iter() {
             body[*p] = json!(nw);
         }
         let mut errs: Vec<String> = vec![];
@@ -381,12 +367,8 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
         }
         let agent = agent_of(app, &nid);
         for (p, old, new) in list {
-            let failed = p != "kmix" && errs.iter().any(|e| e.starts_with(p) || e.contains("did not answer"));
+            let failed = errs.iter().any(|e| e.starts_with(p) || e.contains("did not answer"));
             if !failed {
-                if p == "kmix" {
-                    crate::kmix::set_node_port(app, &nid, new);
-                    crate::kmix::move_tunnel_port(app, &nid, old, new);
-                }
                 // the tunnels that carry this port to this server follow it
                 if let Some(a) = &agent {
                     let mut tl = tp::tunnels(app);
@@ -449,7 +431,7 @@ pub fn node_owner(app: &App, nid: &str) -> Option<String> {
     tp::servers(app).into_iter().find(|s| s.node == nid).map(|s| s.id)
 }
 
-/// The VPN part of server `sid` joined as node `nid`: linked, the token used up, its KANKI MIX port set.
+/// The VPN part of server `sid` joined as node `nid`: linked, the token used up.
 pub fn joined(app: &App, sid: &str, nid: &str) {
     let mut list = tp::servers(app);
     let Some(s) = list.iter_mut().find(|s| s.id == sid) else { return };
@@ -472,15 +454,7 @@ pub fn joined(app: &App, sid: &str, nid: &str) {
     for c in chosen.iter().filter(|c| matches!(c.as_str(), "wg" | "awg" | "hy2")) {
         let _ = crate::cores::set(app, nid, c, false);
     }
-    let km = s.ports.get(3).copied().unwrap_or(0);
     tp::save_servers(app, &list);
-    if km > 0 {
-        crate::kmix::set_node_port(app, nid, km);
-        // not ticked (or nothing ticked): off like the others
-        if !chosen.iter().any(|c| c == "kmix") {
-            crate::kmix::set_node_off(app, nid, true);
-        }
-    }
 }
 
 /// The cores picked in the installer's menu for the panel server itself (`CORES=` in kanki.env), put in
@@ -496,13 +470,12 @@ pub fn install_cores(app: &App) {
     for c in ["wg", "awg", "hy2"] {
         let _ = crate::cores::set(app, "local", c, !has(c));
     }
-    crate::kmix::set_node_off(app, "local", !has("kmix"));
     app.db.set("install_cores_done", "1");
     eprintln!("cores of this server from the installer: {}", if chosen.is_empty() { "none".to_string() } else { chosen.join(",") });
 }
 
-/// The four cores a server can run
-pub const ALL_CORES: [&str; 4] = ["wg", "awg", "hy2", "kmix"];
+/// The VPN cores a server can run
+pub const ALL_CORES: [&str; 3] = ["wg", "awg", "hy2"];
 
 /// The known cores of a list, in their order, once each
 pub fn clean_cores(v: &Value) -> Vec<String> {
@@ -866,11 +839,11 @@ async fn replace_machine(State(app): St, h: HeaderMap, Path(id): Path<String>, J
     Json(json!({ "ok": true, "command": command(&app, &c), "expires": c.join_exp, "node": node_alive })).into_response()
 }
 
-/// [WireGuard, AmneziaWG, Hysteria2, KANKI MIX] ports node `nid` uses now (0 = none known)
+/// [WireGuard, AmneziaWG, Hysteria2] ports node `nid` uses now (0 = none known)
 fn node_ports(app: &App, nid: &str) -> Vec<u16> {
     let info = app.db.node(nid).map(|n| crate::api::node_info(&n)).unwrap_or(Value::Null);
     let p = |k: &str| info[k].as_str().and_then(|x| x.trim().parse().ok()).or_else(|| info[k].as_u64().map(|x| x as u16)).unwrap_or(0);
-    vec![p("wg_port"), p("awg_port"), p("hy2_port"), crate::kmix::settings(app).node_port(nid)]
+    vec![p("wg_port"), p("awg_port"), p("hy2_port")]
 }
 
 /// The command of a server again (a new join token when the old one ran out)
@@ -883,7 +856,7 @@ async fn command_again(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
     if !relay && s.node.is_empty() && (s.join.is_empty() || s.join_exp <= now()) {
         s.join = rand_token(40);
         s.join_exp = now() + JOIN_VALID;
-        if s.ports.len() != 4 {
+        if s.ports.len() != PROTOS.len() {
             s.ports = vec![];
         }
     }
@@ -1062,7 +1035,7 @@ pub(crate) fn ask_vpn_install(app: &App, id: &str, serve: bool, domain: Option<S
     s.join = rand_token(40);
     s.join_exp = now() + SETUP_JOIN_VALID;
     s.setup_at = now();
-    let need = s.ports.len() != 4;
+    let need = s.ports.len() != PROTOS.len();
     tp::save_servers(app, &list);
     if need {
         let ports = allocate(app);
@@ -1107,11 +1080,11 @@ fn node_of_key(app: &App, id: &str) -> Result<String, Response> {
 fn port_user(app: &App, nid: &str, proto: &str, port: u16) -> Option<String> {
     let names: HashMap<String, String> = app.db.nodes().into_iter().map(|n| (n.id, n.name)).collect();
     all_uses(app).into_iter().find(|u| u.port == port && !(u.node == nid && u.proto == proto)).map(|u| {
-        format!("UDP {} is already used by {} ({})", port, names.get(&u.node).cloned().unwrap_or(u.node.clone()), match u.proto { "wg" => "WireGuard", "awg" => "AmneziaWG", "hy2" => "Hysteria2", _ => "KANKI MIX" })
+        format!("UDP {} is already used by {} ({})", port, names.get(&u.node).cloned().unwrap_or(u.node.clone()), crate::access::core_name(u.proto))
     })
 }
 
-/// { wg?, awg?, hy2?, kmix? }: new ports for this server's VPN. A port another server (or another
+/// { wg?, awg?, hy2? }: new ports for this server's VPN. A port another server (or another
 /// protocol here) uses is refused, so a tunnel entry can always carry every server.
 async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
@@ -1121,7 +1094,7 @@ async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
     };
     let Some(n) = app.db.node(&nid) else { return err(StatusCode::NOT_FOUND, "unknown server") };
     let mut want: Vec<(&'static str, u16)> = vec![];
-    for p in ALL_PROTOS {
+    for p in PROTOS {
         if b[p].is_null() {
             continue;
         }
@@ -1139,7 +1112,7 @@ async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
         }
     }
     let mut body = json!({});
-    for (p, port) in want.iter().filter(|(p, _)| *p != "kmix") {
+    for (p, port) in want.iter() {
         body[*p] = json!(port);
     }
     let mut errors: Vec<String> = vec![];
@@ -1155,11 +1128,6 @@ async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
             None => errors.push("the server did not answer: press Update agent on it, then try again".into()),
         }
     }
-    if let Some((_, port)) = want.iter().find(|(p, _)| *p == "kmix") {
-        let old = crate::kmix::settings(&app).node_port(&nid);
-        crate::kmix::set_node_port(&app, &nid, *port);
-        crate::kmix::move_tunnel_port(&app, &nid, old, *port);
-    }
     crate::api::spawn_sync(&app);
     if errors.is_empty() {
         Json(json!({ "ok": true })).into_response()
@@ -1168,25 +1136,8 @@ async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
     }
 }
 
-/// { on }: KANKI MIX on this server (the rest of its settings stay)
-async fn kmix_switch(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
-    let nid = match node_of_key(&app, &id) {
-        Ok(n) => n,
-        Err(r) => return r,
-    };
-    let on = b["on"].as_bool().unwrap_or(true);
-    let role = crate::access::node_role(&app, &nid);
-    if on && !role.allows("kmix") {
-        return err(StatusCode::CONFLICT, &role.refusal("kmix"));
-    }
-    crate::kmix::set_node_off(&app, &nid, !on);
-    crate::api::spawn_sync(&app);
-    Json(json!({ "ok": true })).into_response()
-}
-
-/// The six cores of a server in the panel's order
-pub const SWITCH_CORES: [&str; 6] = ["wg", "awg", "kmix", "dns", "xray", "hy2"];
+/// The five cores of a server in the panel's order
+pub const SWITCH_CORES: [&str; 5] = ["wg", "awg", "dns", "xray", "hy2"];
 
 /// The VPN node and the agent server of a server key ("local", an agent id, or "node:<id>")
 fn parts_of_key(app: &App, key: &str) -> (Option<String>, Option<String>) {
@@ -1203,12 +1154,11 @@ fn parts_of_key(app: &App, key: &str) -> (Option<String>, Option<String>) {
 }
 
 /// What each core of a server can do and does now: { core: { can, on, why } }. `can` false = the part
-/// it runs in is missing (no VPN node: WireGuard, AmneziaWG, Hysteria2, KANKI MIX; no agent: Xray, DNS)
+/// it runs in is missing (no VPN node: WireGuard, AmneziaWG, Hysteria2; no agent: Xray, DNS)
 /// or the server's role does not run it (`why` says which).
 pub fn cores_state(app: &App, key: &str) -> Value {
     let (node, agent) = parts_of_key(app, key);
     let role = node.as_deref().map(|n| crate::access::node_role(app, n)).or_else(|| agent.as_deref().map(|a| crate::access::server_role(app, a))).unwrap_or(crate::access::Role::Hybrid);
-    let km = crate::kmix::settings(app);
     let mut m = serde_json::Map::new();
     for c in SWITCH_CORES {
         let vpn = c != "xray" && c != "dns";
@@ -1224,7 +1174,6 @@ pub fn cores_state(app: &App, key: &str) -> Value {
                 // installs it (`ask_vpn_install`); the cores asked for show on until it joins
                 None if agent.is_some() => (true, agent.as_deref().and_then(|a| install_wanted(app, a)).is_some_and(|w| w.iter().any(|x| x == c)), String::new()),
                 None => (false, false, "the VPN part is not installed on this server".to_string()),
-                Some(n) if c == "kmix" => (true, km.node_on(n), String::new()),
                 Some(n) => (true, !crate::cores::is_off(app, n, c), String::new()),
             }
         } else {
@@ -1243,7 +1192,7 @@ pub fn cores_state(app: &App, key: &str) -> Value {
     json!({ "role": role.as_str(), "cores": m, "vpn_part": node.is_some(), "installing": installing })
 }
 
-/// { wg?, awg?, kmix?, dns?, xray?, hy2?: bool } — switches the given cores of this server on or off at
+/// { wg?, awg?, dns?, xray?, hy2?: bool } — switches the given cores of this server on or off at
 /// once. Everything is checked before anything changes; a core switched off keeps its settings (Xray
 /// inbounds, the DNS entry), switching it on again brings them back. Xray and DNS switched on for the
 /// first time get a server entry with what the server reports (nothing to type).
@@ -1291,14 +1240,6 @@ async fn cores_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
     }
     for (c, on) in want {
         let r = match c {
-            // no VPN part yet: asked for above, switched on when it joins
-            "kmix" => match node.as_deref() {
-                Some(n) => {
-                    crate::kmix::set_node_off(&app, n, !on);
-                    Ok(())
-                }
-                None => Ok(()),
-            },
             "xray" | "dns" => match agent.as_deref() {
                 Some(a) => (|| {
                     if on && c == "xray" {
@@ -1423,7 +1364,7 @@ async fn vpn_switch(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b
 }
 
 /// Takes the VPN part off one server and keeps the rest (tunnels, Xray, Kanki DNS): its node leaves the
-/// panel and the server stops and removes WireGuard, AmneziaWG, Hysteria2 and KANKI MIX, closes their
+/// panel and the server stops and removes WireGuard, AmneziaWG and Hysteria2, closes their
 /// ports and frees them (the same as deleting a node; the server agent stays)
 fn drop_node(app: &Arc<App>, nid: &str) -> Option<String> {
     let n = crate::api::delete_node(app, nid)?;
@@ -1485,7 +1426,7 @@ async fn remove(State(app): St, h: HeaderMap, Path(id): Path<String>, Query(q): 
 }
 
 /// Removes a server from the root: its agent part (tunnels through it, Xray, Kanki DNS, the
-/// subscription link), its VPN node (users' server lists, KANKI MIX,
+/// subscription link), its VPN node (users' server lists,
 /// core switches, the second config, direct name, exit country, live sessions, pins) and its reserved
 /// ports; the server itself is told to remove everything. Every way of deleting a server ends here.
 /// Gives the id of the removal to follow.
@@ -1659,11 +1600,10 @@ mod tests {
         let mut list = tp::servers(&app);
         list.push(de.clone());
         tp::save_servers(&app, &list);
-        let info = json!({ "wg_port": "51820", "awg_port": "51821", "hy2_port": "8443", "kmix_port": 4000 });
+        let info = json!({ "wg_port": "51820", "awg_port": "51821", "hy2_port": "8443" });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('node-de','Germany','https://de.example.com:2096','de.example.com','t',?1,1)", &[&info.to_string()]).unwrap();
         joined(&app, &de.id, "node-de");
         let _ = crate::cores::set(&app, "node-de", "hy2", false);
-        crate::kmix::set_node_port(&app, "node-de", 4000);
         let before = tp::servers(&app).into_iter().find(|s| s.id == de.id).unwrap();
         assert!(before.join.is_empty() && before.node == "node-de");
         let hy2_on = !crate::cores::is_off(&app, "node-de", "hy2");
@@ -1700,7 +1640,6 @@ mod tests {
         let after = tp::servers(&app).into_iter().find(|s| s.id == de.id).unwrap();
         assert!(!after.replace && after.join.is_empty() && after.node == "node-de" && after.ports == before.ports);
         assert_eq!(!crate::cores::is_off(&app, "node-de", "hy2"), hy2_on);
-        assert_eq!(crate::kmix::settings(&app).node_port("node-de"), 4000);
         assert_eq!(app.db.nodes().len(), 1);
     }
 
@@ -1709,17 +1648,16 @@ mod tests {
     fn the_chosen_cores_are_switched_on_when_the_server_joins() {
         let app = test_app();
         let mut de = new_server(&app, "Germany".into(), "abroad".into(), String::new(), Some(true), true);
-        de.cores = clean_cores(&json!(["awg", "wg", "nope", "kmix"]));
-        assert_eq!(de.cores, vec!["wg", "awg", "kmix"]);
+        de.cores = clean_cores(&json!(["awg", "wg", "nope", "ovpn"]));
+        assert_eq!(de.cores, vec!["wg", "awg"]);
         let mut list = tp::servers(&app);
         list.push(de.clone());
         tp::save_servers(&app, &list);
-        assert!(command(&app, &de).ends_with("bash /tmp/kanki-install.sh --cores=wg,awg,kmix"), "{}", command(&app, &de));
+        assert!(command(&app, &de).ends_with("bash /tmp/kanki-install.sh --cores=wg,awg"), "{}", command(&app, &de));
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('n1','Germany','https://de.example.com:2096','de.example.com','t','{}',1)", &[]).unwrap();
         joined(&app, &de.id, "n1");
         assert!(!crate::cores::is_off(&app, "n1", "wg") && !crate::cores::is_off(&app, "n1", "awg"));
         assert!(crate::cores::is_off(&app, "n1", "hy2"));
-        assert!(crate::kmix::settings(&app).node_on("n1"));
         // a server from before (no cores chosen): everything off, as it always was; its command is the same
         let old = new_server(&app, "Old".into(), "abroad".into(), String::new(), Some(true), true);
         assert!(!command(&app, &old).contains("--cores"));
@@ -1728,8 +1666,6 @@ mod tests {
         tp::save_servers(&app, &list);
         joined(&app, &old.id, "n2");
         assert!(["wg", "awg", "hy2"].iter().all(|c| crate::cores::is_off(&app, "n2", c)));
-        // KANKI MIX too (it was left on: nothing ticked switched a core on)
-        assert!(!crate::kmix::settings(&app).node_on("n2"));
     }
 
     #[test]
@@ -1743,7 +1679,7 @@ mod tests {
             assert!(cmd.contains("KANKI_TUNNEL=") && !cmd.contains("KANKI_JOIN") && !cmd.contains("KANKI_PORTS"), "{loc}");
             // a VPN core ticked: the VPN part comes too, inside Iran exactly as abroad
             let full = new_server(&app, format!("{loc}-full"), loc.into(), String::new(), None, true);
-            assert!(full.ports.len() == 4 && !full.join.is_empty() && full.vpn && !agent_only(&full), "{loc}");
+            assert!(full.ports.len() == PROTOS.len() && !full.join.is_empty() && full.vpn && !agent_only(&full), "{loc}");
             assert!(command(&app, &full).contains("KANKI_JOIN="), "{loc}");
         }
     }
@@ -1751,7 +1687,7 @@ mod tests {
     #[test]
     fn only_one_port_twice_on_the_same_server_is_a_clash() {
         // the same port on different servers: each its own machine, no clash
-        let uses = vec![u("local", "wg", 51820), u("local", "kmix", 4000), u("a", "wg", 51819), u("a", "kmix", 4000), u("b", "kmix", 4000)];
+        let uses = vec![u("local", "wg", 51820), u("local", "hy2", 8443), u("a", "wg", 51819), u("a", "hy2", 8443), u("b", "hy2", 8443)];
         assert!(clashes(&uses).is_empty());
         // two cores of one server on one port: a clash
         let c = clashes(&[u("a", "wg", 1), u("a", "awg", 1), u("b", "wg", 1)]);
@@ -1762,12 +1698,11 @@ mod tests {
 
     #[test]
     fn picks_free_ports_per_protocol() {
-        let mut t: HashSet<u16> = [51820, 51821, 4000, 8443].into_iter().collect();
+        let mut t: HashSet<u16> = [51820, 51821, 8443].into_iter().collect();
         assert_eq!(pick(&mut t, "wg"), 51822);
         assert_eq!(pick(&mut t, "awg"), 51823);
         assert_eq!(pick(&mut t, "hy2"), 8444);
-        assert_eq!(pick(&mut t, "kmix"), 4001);
-        assert_eq!(pick(&mut t, "kmix"), 4002);
+        assert_eq!(pick(&mut t, "hy2"), 8445);
     }
 
     #[test]
@@ -1790,22 +1725,6 @@ mod tests {
         assert_eq!(remap(&v(&["4000,51820"]), 51820, 51830), Some(v(&["4000,51830"])));
         assert_eq!(remap(&v(&["3990-4010"]), 4000, 4001), None);
         assert_eq!(remap(&v(&["4000:5000"]), 4000, 4001), None);
-    }
-
-    #[test]
-    fn a_new_server_holds_its_kanki_mix_port_before_it_is_installed() {
-        let n = crate::db::Node {
-            id: "n1".into(), name: "Germany".into(), address: String::new(), endpoint: String::new(), token: String::new(),
-            enabled: true, online: true, last_sync: 0, info: r#"{"wg_pub":"k","wg_port":"51824"}"#.into(), note: String::new(),
-            insecure: false, drain: false, maint: false, accept_all: true, endpoint_mode: "custom".into(), sync_state: String::new(),
-            role_raw: String::new(), allowed_tiers: String::new(),
-        };
-        let mut km = crate::kmix::Settings { on: true, port: 4000, parity: 3, legacy_parity: 3, hop: String::new(), gaming: true, nodes: Default::default() };
-        // not installed and no port of its own: nothing to hold yet
-        assert!(!node_uses(&n, &km).iter().any(|u| u.proto == "kmix"));
-        // given 4001 when it joined: held from then on, so the next server gets another one
-        km.nodes.insert("n1".into(), crate::kmix::NodeOpt { port: 4001, ..Default::default() });
-        assert!(node_uses(&n, &km).contains(&Use { node: "n1".into(), proto: "kmix", port: 4001 }));
     }
 
     #[test]

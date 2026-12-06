@@ -1,5 +1,4 @@
-//! The firewall (ufw) ports Kanki opens, kept per service ("owner": the tunnels, Kanki DNS, Xray, the
-//! KANKI MIX …), so a port is closed again as soon as what needed it is removed: a
+//! The firewall (ufw) ports Kanki opens, kept per service ("owner": the tunnels, Kanki DNS, Xray …), so a port is closed again as soon as what needed it is removed: a
 //! deleted tunnel, a DNS server taken out of the panel, an Xray inbound, a server removed from the panel.
 //!
 //! A port is closed only when no other owner still needs it, never for SSH, and never while a program
@@ -78,7 +77,7 @@ fn ufw_delete(r: &str) -> bool {
     !status_rules(&status).contains(r)
 }
 
-/// The port ranges the panel gives Kanki's cores (WireGuard/AmneziaWG, Hysteria2, KANKI MIX):
+/// The port ranges the panel gives Kanki's cores (WireGuard/AmneziaWG, Hysteria2):
 /// an unused open rule in them was left by Kanki (an older version, a moved port), not opened by hand
 fn kanki_range(r: &str) -> bool {
     let Some(p) = r.split('/').next().and_then(|p| p.parse::<u16>().ok()) else { return false };
@@ -392,7 +391,7 @@ fn hidden_users() -> BTreeSet<String> {
 // ------------------------------------------------------------------ the guard
 
 /// programs of Kanki (and the services it installs) whose listening ports the guard keeps open
-const OURS: &[&str] = &["kanki-panel", "caddy", "hysteria", "xray", "kanki-mix-serve", "kanki-mix-server", "sshd"];
+const OURS: &[&str] = &["kanki-panel", "caddy", "hysteria", "xray", "sshd"];
 
 /// whether a public listener belongs to Kanki (or SSH)
 fn ours(prog: &str, unit: &str) -> bool {
@@ -409,33 +408,6 @@ fn conf_port(path: &str) -> Option<u16> {
 
 /// Every port Kanki needs open here, whatever ufw says now: SSH, the cores' configs, the web ports in
 /// kanki.env, what Kanki's programs listen on from outside, NAT redirects and every owner's rules.
-/// Every UDP port something on this server uses, except what only `owner` itself opened (single ports and
-/// each port of a range, at most 20000 ports). Blocking.
-pub fn udp_ports_in_use(owner: &str) -> Vec<u16> {
-    let st = load();
-    let mut v = vec![];
-    for (r, what) in labeled(&st) {
-        if !r.ends_with("/udp") || (what.len() == 1 && what.contains(owner)) {
-            continue;
-        }
-        let p = r.trim_end_matches("/udp");
-        let (a, b) = match p.split_once(':') {
-            Some((a, b)) => (a.parse::<u16>().unwrap_or(0), b.parse::<u16>().unwrap_or(0)),
-            None => (p.parse::<u16>().unwrap_or(0), p.parse::<u16>().unwrap_or(0)),
-        };
-        if a == 0 || b < a {
-            continue;
-        }
-        v.extend(a..=b);
-        if v.len() > 20000 {
-            break;
-        }
-    }
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
 fn needed(st: &State) -> BTreeSet<String> {
     labeled(st).into_keys().collect()
 }

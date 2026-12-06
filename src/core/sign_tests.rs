@@ -34,9 +34,9 @@ fn node_req(path: &str, body: &[u8], sign_with: Option<&str>, bare: Option<&str>
 async fn a_node_takes_only_requests_the_panel_signed() {
     let app = crate::test_app_env(&[("NODE_TOKEN", NODE_TOKEN)]);
     let router = || crate::api::node_router(app.clone());
-    // a body that does nothing on this machine: an unknown recorder action answers without touching it
-    let body = br#"{"action":"nothing-here"}"#;
-    let path = "/agent/kmix/record";
+    // a body that does nothing on this machine: a port that is no port is refused before anything is touched
+    let body = br#"{"wg":"not-a-port"}"#;
+    let path = "/agent/ports";
     // nothing, the bare token of before, a wrong key: 401 before any handler runs
     for (sign, bare) in [(None, None), (None, Some(NODE_TOKEN)), (Some("not-the-token"), None), (Some(""), None)] {
         let (st, b) = send(router(), node_req(path, body, sign, bare)).await;
@@ -60,7 +60,7 @@ async fn a_node_takes_only_requests_the_panel_signed() {
     for (k, v) in crate::sign::headers(NODE_TOKEN, "POST", path, body) {
         r = r.header(k, v);
     }
-    let (st, _) = send(router(), r.body(Body::from(br#"{"action":"clear"}"#.to_vec())).unwrap()).await;
+    let (st, _) = send(router(), r.body(Body::from(br#"{"wg":"also-not-a-port"}"#.to_vec())).unwrap()).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     // signed for another route: refused
     let mut r = Request::post("/agent/remove").header("content-type", "application/json");

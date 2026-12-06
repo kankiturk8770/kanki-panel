@@ -1,7 +1,16 @@
 // ==================================================================== VPN services tabs
-// VPN services: one tab per service (KANKI MIX, Xray, WireGuard, AmneziaWG, Hysteria2). Each tab
+// VPN services: one tab per service (Xray, WireGuard, AmneziaWG, Hysteria2). Each tab
 // lists the servers that run it (abroad and Iran apart); a row's arrow opens that service's settings
 // on that server (one row at a time, closed on leaving the page or after saving).
+// the tabs every core has (CLAUDE.md, design rules); a core with more adds its own
+var CTABS=[['status','Status'],['servers','Servers'],['tunnel','Tunnel'],['settings','Settings']];
+function ctabOf(sub,tabs){return (tabs||CTABS).some(function(x){return x[0]==sub})?sub:'status'}
+// a core page: the head, its tabs and the body (#<id>); an unknown tab opens the status tab
+function corePage(page,id,icon,title,desc,tabs){tabs=tabs||CTABS;var k=ctabOf(S.sub,tabs);if(S.sub&&k!=S.sub){location.replace('#'+page+'/'+k);return ''}
+ $('#pg').innerHTML='<div class="ku">'+kuHead(icon,title,desc)+'<nav class="ptabs ku-tabs" id="'+id+'_tabs">'+kuTabs(page,tabs,k)+'</nav><div id="'+id+'">'+skel()+'</div></div>';return k}
+function coreTabsMark(page,id,k,tabs){var el=$('#'+id+'_tabs');if(el)el.innerHTML=kuTabs(page,tabs||CTABS,k)}
+// (3.58.1) a server that serves no user (an Iran relay, or the panel without VPN) is left off every core page
+function srvRelay(s){return !!(s&&s.node&&!s.node.enabled)}
 (function(){
 'use strict';
 var ACC=KAcc;
@@ -31,7 +40,7 @@ function routeVia(sid,port){var tl=((TN.d&&TN.d.tunnels)||[]).filter(function(x)
  return names.length?{via:names,port:p}:null}
 function viaLine(r,me){return r?'<span class="kxr-st g">'+t('Through a tunnel')+'</span> <span>'+r.via.map(esc).join(' → ')+' → '+esc(me)+'</span>'+(r.port?' · <span class="ltr">UDP '+N(r.port)+'</span>':''):''}
 
-window.svcReload=function(){var f=ACC.draw['pv_'+S.page]||ACC.draw[S.page=='kmix'?'km':''];if(f)f(true)};
+window.svcReload=function(){var f=ACC.draw['pv_'+S.page];if(f)f(true)};
 
 // ---------------------------------------------------------------- WireGuard, AmneziaWG, Hysteria2
 var PV={wg:{name:'WireGuard',svc:'wireguard',desc:'Plain WireGuard on every VPN server. Inside Iran it works only through a tunnel.'},
@@ -103,60 +112,6 @@ function dirDraw(){var el=$('#pv_dir'),d=PD.dir;if(!el||!d)return;
 window.svcDirBase=function(){var v=prompt(t('Base domain for the direct names (like example.com); empty = the panel domain without its first part'),(PD.dir&&PD.dir.base)||'');if(v===null)return;
  api('PUT','/api/servers/direct',{base:v.trim()}).then(function(d){PD.dir=d;dirDraw();drawPv('awg',true)}).catch(fail)};
 window.p_wg=function(){protoPage('wg')};window.p_awg=function(){protoPage('awg')};window.p_hy2=function(){protoPage('hy2')};
-
-// ---------------------------------------------------------------- KANKI MIX: a row per server
- window.kmServers=function(d){var list=(d.servers||[]).map(function(x){var s=srvByNode(x.id)||{key:'node:'+x.id,name:x.name,cc:'',loc:''};return {k:x,s:s,key:s.key||x.id,name:x.name,cc:s.cc,loc:s.loc,local:x.main}});
-  if(!list.length)return '<p class="muted">—</p>';
-  return boxes('km',list,function(r){return kmRow(d,r)})};
- function kmRow(d,r){var x=r.k,st=kmState(x),port=x.port||x.want_port;
-  var head='<span class="dot '+(st[0]||'')+'"></span>'+fl(r.cc)+'<b>'+esc(x.name)+'</b>'+(x.main?'<span class="kxc-tag main">'+t('Main server')+'</span>':'')+'<span class="sp"></span>'+
-   '<span class="kxr-st '+(st[0]||'')+'">'+t(st[1])+'</span>'+(x.second?'<span class="kxr-st g">+ '+t('tunnel')+'</span>':'')+'<small class="ltr">UDP '+N(port)+'</small>';
-  return accRow('km',x.id,head,function(){return kmBody(d,r)})}
- function kmBody(d,r){var x=r.k,o=(d.settings.nodes||{})[x.id]||{},id=esc(x.id),port=x.port||x.want_port,tun=o.route=='tunnel',ni=id,via=x.route_via;
-  var hl=x.health,hp=hl&&hl.hop||{};
-  var h='<div class="kxr-line"><span><b>'+t(kmState(x)[1])+'</b></span><span>·</span><span>'+N(x.users)+' '+t('users')+'</span><span>·</span><span class="ltr">'+esc(x.endpoint||'?')+':'+esc(String(port))+(x.parity!=null?' · FEC 10+'+esc(String(x.parity)):'')+'</span></div>'+
-   // (3.67) live: sessions, gaming ones, those on routing hints (new apps), the loss the apps measured, the extra ports
-   (hl&&!hl.old?'<div class="kxr-line"><span>'+t('Live sessions')+': <b>'+N(hl.sessions||0)+'</b></span><span>·</span><span>🎮 '+N(hl.gaming||0)+'</span><span>·</span><span>'+t('Fast roaming')+': '+N(hl.hinted||0)+'</span><span>·</span><span>'+t('Average loss (games)')+': <b class="'+kmLossCol(hl.loss_permille)+'">'+kmLossTxt(hl.loss_permille)+'</b></span>'+
-    (hp.want?'<span>·</span><span>'+t('Extra ports')+' <span class="ltr">'+esc(hp.want)+'</span>: <b class="'+(hp.active?'g':'r')+'">'+t(hp.active?'Active':'Not active')+'</b></span>':'')+'</div>':
-    hl&&hl.old?'<div class="kxr-line"><span class="muted">'+t('Update this server to see its live numbers')+'</span></div>':'')+
-   '<div class="kxsw"><span>'+t('KANKI MIX on this server')+'</span>'+sw('',x.on,"kmNodeOn('"+id+"',this.checked)")+'</div>'+
-   '<div class="kxr-sec">'+t('Port of this server')+'</div><div class="kxm-row"><div><input id="km_p1" class="ltr" inputmode="numeric" value="'+esc(String(port||''))+'"></div><button class="btn sm" id="km_ps">'+t('Save port')+'</button></div><div class="kxm-warn" id="km_pw"></div>'+
-   '<div class="kxr-sec">'+t('Route')+'</div><div class="kxf"><div><select id="km_rt1"><option value=""'+(tun?'':' selected')+'>'+t("Direct (the server's own address)")+' · '+esc(x.direct_host||'?')+'</option><option value="tunnel"'+(tun?' selected':'')+'>'+t('Through the tunnel (Iran server)')+' · '+esc(x.tunnel_host||'?')+'</option></select></div>'+
-   '<div><input id="km_ho1" class="ltr" placeholder="'+esc(t('Address'))+': '+esc(t('automatic'))+'" value="'+esc(o.host||'')+'"></div></div>'+
-   (x.on&&x.error?'<div class="warnbox'+(x.error=='not running'?'':' ltr')+'" style="margin:6px 0 0">'+esc(t(x.error))+'</div>':'')+
-   '<div class="kxsave"><button class="b2 sm" onclick="accClose(\'km\')">'+t('Cancel')+'</button><button class="btn sm" onclick="kmSaveOne(\''+id+'\')">'+t('Save')+'</button></div>'+
-   '<div class="kxacts"><button class="b2 sm" onclick="nAct(\''+ni+'\',\'repair\')">↻ '+t('Restart VPN services')+'</button></div>';
-  setTimeout(function(){var el=$('#km_p1'),w=$('#km_pw'),b=$('#km_ps');if(!el)return;var f=function(){var m=srvPortClash(r.key,'kmix',el.value);w.textContent=m;b.disabled=!!m};el.oninput=f;f();
-   b.onclick=function(){if(String(r.key).indexOf('node:')==0)return kmSetNodePort(x.id,+unN(el.value),function(){accClose('km')});srvSavePort(r.key,'kmix',el.value,function(){accClose('km');kmLoad(true)})}},0);
-  return h}
- window.kmSaveOne=function(id){var d=KM.d,m={};Object.keys((d&&d.settings.nodes)||{}).forEach(function(k){m[k]=Object.assign({},d.settings.nodes[k])});var o=m[id]||{};
-  o.route=$('#km_rt1').value;o.host=$('#km_ho1').value.trim();m[id]=o;
-  api('PUT','/api/kmix',{nodes:m}).then(function(){toast(t('Saved'));accClose('km');kmLoad(true)}).catch(fail)};
- // the settings of every server, in the list; the page keeps its numbers and the general settings
-  ACC.draw.km=function(){var c=$('#km_srv');if(c&&KM.d)c.innerHTML=kmServers(KM.d)};
-  // the Tunnel tab: the second config of each server through an Iran server
-  window.kmTunRows=function(d){var list=(d.servers||[]).map(function(x){var s=srvByNode(x.id)||{key:'node:'+x.id,name:x.name,cc:'',loc:''};return {k:x,s:s,key:s.key||x.id,name:x.name,cc:s.cc,loc:s.loc}});
-   if(!list.length)return '<p class="muted ku-empty">'+t('No VPN server yet')+'</p>';
-   window.KMT=list;
-   return kuTunTable(list.map(function(r){var x=r.k,sc=x.second;
-    return {cc:r.cc,name:x.name,direct:srvDirect(r.s)||x.host||'',tun:sc?sc.host+':'+sc.port:'',note:sc?t('from the tunnel that carries this port'):t('Make a tunnel that carries this port: the second config comes by itself'),
-     st:sc?(x.route_via?['g',t('Through a tunnel')]:['y',t('No tunnel carries the port')]):['',t('Off')],edit:"kmTunEdit('"+esc(x.id)+"')"}}))};
-  window.kmTunEdit=function(id){var r=(window.KMT||[]).filter(function(z){return z.k.id==id})[0];if(!r||!KM.d)return;
-   modal(mhead(t('Second config through the tunnel'),r.k.name)+kmTunBody(KM.d,r))};
-  function kmTunBody(d,r){var x=r.k,o=(d.settings.nodes||{})[x.id]||{},id=esc(x.id),via=x.route_via;
-   // (3.61) the Iran server of the tunnel that carries the KANKI MIX port gives the address by itself; only on/off and the name here
-   return ''+
-   '<label class="kxsw" style="cursor:pointer"><span>'+(x.second?t('Users also get')+' <b class="ltr">'+esc(x.second.host)+':'+esc(String(x.second.port))+'</b>':t('Make a tunnel that carries this port: the second config comes by itself'))+'</span><input type="checkbox" id="km_t21" style="width:auto"'+(o.tun_off?'':' checked')+'></label>'+
-   '<div class="kxf"><div class="wide"><label class="f">'+t('Name in the app')+'</label><input id="km_tn1" maxlength="40" placeholder="'+esc(x.name+' ('+t('tunnel')+')')+'" value="'+esc(o.tun_name||'')+'"></div></div>'+
-   // (3.67) the other Iran servers whose tunnels carry the port: each its own entry in the app, on or off here
-   ((x.entries||[]).filter(function(e){return !e.first}).length?'<label class="f">'+t('More Iran entries (each a separate config in the app)')+'</label>'+
-    (x.entries||[]).filter(function(e){return !e.first}).map(function(e){return '<label class="kxsw" style="cursor:pointer"><span>'+esc(e.name)+' · <b class="ltr">'+esc(e.host)+':'+esc(String(e.port))+'</b></span><input type="checkbox" class="km_ent" data-sid="'+esc(e.sid)+'" style="width:auto"'+(e.on?' checked':'')+'></label>'}).join(''):'')+
-   '<div class="kxr-line">'+(via?viaLine(via,x.name):'')+'</div>'+
-    '<div class="kxsave"><button class="b2 sm" onclick="closeModal()">'+t('Cancel')+'</button><button class="btn sm" onclick="kmSaveTun(\''+id+'\')">'+t('Save')+'</button></div>'}
-  window.kmSaveTun=function(id){var m=kmNodes(),o=m[id]||{};o.tun_off=!$('#km_t21').checked;o.tun_host='';o.tun_port=0;o.tun_name=$('#km_tn1').value.trim();o.tun_skip=$$('.km_ent').filter(function(c){return !c.checked}).map(function(c){return c.dataset.sid});m[id]=o;
-   api('PUT','/api/kmix',{nodes:m}).then(function(){toast(t('Saved'));closeModal();kmLoad(true)}).catch(fail)};
-  ACC.draw.kmt=function(){var c=$('#km_tun');if(c&&KM.d)c.innerHTML=kmTunRows(KM.d)};
- 
 
 // ---------------------------------------------------------------- Xray: a row per server with its inbounds
  window.xrServers=function(d){if(!d.servers.length)return '<p class="muted">'+t('No Xray server yet: add one in Servers')+'</p>';

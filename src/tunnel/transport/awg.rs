@@ -647,7 +647,6 @@ pub fn statuses() -> Vec<super::engine::Status> {
             probe: None,
             quality: if alive && w.role == "entry" { super::meter::get(&w.tid) } else { None },
             lanes: 0,
-            bulk_flows: 0,
         });
     }
     out

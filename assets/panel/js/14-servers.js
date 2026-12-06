@@ -62,9 +62,9 @@ function fwState(x){var g=x.guard||{};
  return ['',t('Off: every port is reachable'),'']}
 function fwLoad(){api('GET','/api/firewall/guard').then(function(d){FWD=d;fwDraw()}).catch(function(){})}
 // (3.62) what each open port is for, in plain words
-var FW_FOR={ssh:'SSH',wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2',kmix:'KANKI MIX',panel:'Panel (web)',node:'VPN part (panel link)',nat:'Forwarded port (NAT)',kernel:'WireGuard / AmneziaWG',
+var FW_FOR={ssh:'SSH',wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2',panel:'Panel (web)',node:'VPN part (panel link)',nat:'Forwarded port (NAT)',kernel:'WireGuard / AmneziaWG',
  tunnels:'Tunnels',dns:'Kanki DNS','kanki-dns':'Kanki DNS',xray:'Xray',subsrv:'Subscription link',acme:'SSL (Let\'s Encrypt)',caddy:'Web (Caddy)','kanki-panel':'Kanki panel',
- 'hysteria-server':'Hysteria2','kanki-mix':'KANKI MIX','kanki-mix-server':'KANKI MIX',sshd:'SSH','kanki-tunnel':'Tunnels','kanki-node':'VPN part (panel link)'};
+ 'hysteria-server':'Hysteria2',sshd:'SSH','kanki-tunnel':'Tunnels','kanki-node':'VPN part (panel link)'};
 function fwFor(w){w=String(w||'');if(FW_FOR[w])return t(FW_FOR[w]);if(/^kanki-up/.test(w))return 'KANKI-UP';if(/^xray/.test(w))return 'Xray';if(/^kanki-tunnel/.test(w))return t('Tunnels');return w}
 // the server of a firewall row (for its flag): the panel's own is "local"
 function fwSrv(k){var l=(SV.d&&SV.d.servers)||[];for(var i=0;i<l.length;i++){var s=l[i];if(k=='local'?s.local:(s.agent&&s.agent.id==k))return s}return null}
@@ -137,12 +137,12 @@ function srvBox(kind,title,icon,rows){
  return kuGroup(icon+' '+t(title),rows.length,'<button class="b2 sm" onclick="srvAdd(\''+kind+'\')">'+ic('plus',14)+' '+t('Add')+'</button>',
   rows.length?'<div class="svgrid">'+rows.map(tile).join('')+'</div>':'<p class="muted ku-empty">'+t('No server yet')+'</p>')}
 
-function protoName(p){return ({wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2',kmix:'KANKI MIX'})[p]||p}
+function protoName(p){return ({wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2'})[p]||p}
 function online(s){var a=s.agent,n=s.node;return !!(s.local||(a&&a.online)||(n&&n.online))}
 function srvIp(s){var a=s.agent||{},n=s.node||{};return a.addr||a.ip||(n.effective_endpoint&&n.effective_endpoint!=n.endpoint?'':n.endpoint)||''}
 
 // (3.62) a server is a tile: its flag, its name, a dot for its state and its cores in short; a tap opens everything
-var CORE_SHORT={wg:'WG',awg:'AWG',hy2:'HY2',kmix:'MIX',xray:'XR',dns:'DNS'};
+var CORE_SHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR',dns:'DNS'};
 function stOf(s){var n=s.node,on=online(s),h=n?nHealthOf(n):null,col=!on?'r':h&&h.c=='r'?'y':h?h.c:'g';
  return {col:col,txt:!on?t('Not connected'):col=='y'?t('Needs a look'):t('Online')}}
 function verOf(s){var n=s.node,a=s.agent;return (a&&a.version)||(n&&n.info&&n.info.version)||''}
@@ -184,17 +184,16 @@ function coresOf(s){var n=s.node,i=(n&&n.info)||{},j=s.jobs||{},pt=s.ports||{},o
  var off=((SV.d&&SV.d.core_off)||{})[n?n.id:'']||[];
  var vpn=function(p,name,key,port){if(!n)return;var sv=svc(key);if(!port&&!sv)return;out.push([p,name,!n.enabled||off.indexOf(p)>=0?'':sv&&!sv.active?'r':'g',port])};
  vpn('wg','WireGuard','wireguard',pt.wg||i.wg_port);vpn('awg','AmneziaWG','amneziawg',i.awg_port);vpn('hy2','Hysteria2','hysteria2',pt.hy2||i.hy2_port);
- if(n&&(pt.kmix||i.kmix_port))out.push(['kmix','KANKI MIX',n.enabled?'g':'',pt.kmix||i.kmix_port]);
  if(j.xray_on)out.push(['xray','Xray','g',j.xray?N(j.xray)+' '+t('inbounds'):'']);
  if(j.dns)out.push(['dns','Kanki DNS','g','']);
  return out}
 // (3.64) one switch per core: tick exactly what this server runs. A core that cannot run here (no VPN part, no
 // agent, or not allowed by the server's role) is shown off with the reason; a core switched off keeps its settings.
-var SW_CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['kmix','KANKI MIX'],['dns','Kanki DNS'],['xray','Xray'],['hy2','Hysteria2']];
+var SW_CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['dns','Kanki DNS'],['xray','Xray'],['hy2','Hysteria2']];
 function srvCores(s){var sw=(s.switches&&s.switches.cores)||{},live={};coresOf(s).forEach(function(c){live[c[0]]=c});
  var role=(s.switches&&s.switches.role)||'hybrid',roles=s.node?(s.node.id=='local'?['hybrid','panel','gaming','antifilter']:['hybrid','gaming','antifilter','iran']):[];
  return '<div class="kxr-sec">'+t('Cores on this server')+(role!='hybrid'?'<small>'+t('Role')+': '+esc(t(role))+'</small>':'')+'</div>'+
-  // (3.70) the server's role: panel and iran run no VPN core and carry no user; gaming = KANKI MIX / AmneziaWG / WireGuard; antifilter = Xray / Hysteria2
+  // (3.70) the server's role: panel and iran run no VPN core and carry no user; gaming = AmneziaWG / WireGuard; antifilter = Xray / Hysteria2
   (roles.length?'<label class="f" for="srole_'+esc(s.key)+'">'+t('Role')+'</label><select id="srole_'+esc(s.key)+'" data-srole="'+esc(s.key)+'">'+roles.map(function(r){return '<option value="'+r+'"'+(r==role?' selected':'')+'>'+esc(t(r))+'</option>'}).join('')+'</select>':'')+
   // (3.78) which tiers' accounts this server takes (a dedicated VIP server, one server per protocol, …)
   (s.node&&role!='panel'&&role!='iran'?'<label class="f">'+t('Tiers on this server')+'</label><div class="srv-tiers" role="group" data-stiers="'+esc(s.key)+'">'+TIER_KEYS.map(function(k){var on=nodeTiers(s.node).indexOf(k)>=0;
@@ -203,7 +202,7 @@ function srvCores(s){var sw=(s.switches&&s.switches.cores)||{},live={};coresOf(s
    return '<label class="csw'+(x.on?' on':'')+(x.can?'':' dis')+'" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'"'+(x.why?' title="'+esc(t(x.why))+'"':'')+'>'+
     '<span class="nm"><b>'+c[1]+'</b><small>'+(x.can?(l&&l[3]?'<span class="ltr">'+esc(String(l[3]))+'</span>':t(x.on?'On':'Off')):esc(t(x.why||'Not available')))+'</small></span>'+
     '<span class="sw"><input type="checkbox" data-csw="'+c[0]+'" data-key="'+esc(s.key)+'"'+(x.on?' checked':'')+(x.can||x.on?'':' disabled')+' aria-label="'+esc(c[1])+'"><span></span></span></label>'}).join('')+'</div>'+
-  '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('Switched off, a core stops and closes its port; its settings stay for when it is switched on again.')+(s.switches&&s.switches.vpn_part===false&&s.agent?' '+t('WireGuard, AmneziaWG, Hysteria2 and KANKI MIX are not installed here yet: switching one on installs them (a few minutes), inside Iran as abroad.'):'')+'</p>'}
+  '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('Switched off, a core stops and closes its port; its settings stay for when it is switched on again.')+(s.switches&&s.switches.vpn_part===false&&s.agent?' '+t('WireGuard, AmneziaWG and Hysteria2 are not installed here yet: switching one on installs them (a few minutes), inside Iran as abroad.'):'')+'</p>'}
 // (3.78) a tier tag was flipped: at least one stays; users without their own server list follow on the next sync
 document.addEventListener('change',function(e){var x=e.target,g=x&&x.closest&&x.closest('[data-stiers]');if(!g)return;
  var on=$$('input',g).filter(function(c){return c.checked}).map(function(c){return c.value});
@@ -303,7 +302,7 @@ function tunBox(s){var tn=s.tunnel||{},n=s.node,ents=entriesOf(s);
 
 // Save of the open server: its name, place and address (the server), who gets it and where users connect (its VPN)
 // the VPN part off an Iran server (or all of them): tunnels, Xray and Kanki DNS stay
-window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG, Hysteria2 and KANKI MIX from this server? Its tunnels, Xray and Kanki DNS stay. Install VPN brings them back.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
+window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG and Hysteria2 from this server? Its tunnels, Xray and Kanki DNS stay. Install VPN brings them back.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
  api('POST','/api/servers/'+q(key)+'/drop-vpn').then(function(r){if(window.kdFollowRemoval)kdFollowRemoval(r.removal);srvClose();load(true)}).catch(fail)})};
 window.srvSave=function(key){var s=find(key);if(!s)return;var n=s.node,a=s.agent,jobs=[];
  var loc=(($$('#sx_loc button.on')[0]||{}).dataset||{}).l||(isIr(s)?'iran':'abroad');
@@ -322,7 +321,7 @@ window.srvFind=find;
 window.srvUpdate=function(k){api('POST','/api/servers/'+encodeURIComponent(k)+'/update').then(function(r){toast(t('The server takes the new version in a minute')+' (v'+r.version+')');setTimeout(function(){load(true)},60000)}).catch(fail)};
 
 // ---------------------------------------------------------------- add a server (one command)
-var SA_CORES=[['wg','WireGuard',1],['awg','AmneziaWG',1],['kmix','KANKI MIX',1],['dns','Kanki DNS',0],['xray','Xray',0],['hy2','Hysteria2',1]];
+var SA_CORES=[['wg','WireGuard',1],['awg','AmneziaWG',1],['dns','Kanki DNS',0],['xray','Xray',0],['hy2','Hysteria2',1]];
 window.srvAdd=function(loc){loc=loc=='iran'?'iran':'abroad';
  modal(mhead(t('Add server'))+
   '<p class="muted" style="margin:0 0 8px">'+t('Everything is installed on the server (VPN, tunnels, Xray, Kanki DNS) with one command. Off = installed, but no user is sent there (an Iran relay).')+'</p>'+
@@ -351,7 +350,7 @@ window.srvAdd=function(loc){loc=loc=='iran'?'iran':'abroad';
 function showCmd(cmd,ports,id){var o=$('#sa_out')||$('#mbox');if(!o)return;
  o.innerHTML='<label class="f">'+t('Run this on the new server, as root (Ubuntu / Debian)')+'</label><pre class="cmd" id="sa_cmd">'+esc(cmd)+'</pre>'+
   '<button class="btn" style="width:100%" id="sa_cp">'+ic('link',16)+' '+t('Copy command')+'</button>'+
-  (ports&&ports.length==4?'<p class="muted" style="margin:10px 0 0">'+t('Ports given to this server (no other server uses them)')+'</p><div class="kxp-ports">'+['WireGuard','AmneziaWG','Hysteria2','KANKI MIX'].map(function(x,i){return '<span>'+x+' '+N(ports[i])+'</span>'}).join('')+'</div>':'')+
+  (ports&&ports.length==3?'<p class="muted" style="margin:10px 0 0">'+t('Ports given to this server (no other server uses them)')+'</p><div class="kxp-ports">'+['WireGuard','AmneziaWG','Hysteria2'].map(function(x,i){return '<span>'+x+' '+N(ports[i])+'</span>'}).join('')+'</div>':'')+
   '<div class="kxp-steps" id="sa_steps"></div>'+
   '<p class="muted" style="margin:8px 0 0">'+t('Valid for 6 hours. Run it once; it can be run again on the same server.')+'</p>';
  $('#sa_cp').onclick=function(){copy(cmd)};

@@ -1,13 +1,13 @@
 //! A server's tunnel configs.
 //!
 //! Users get, next to the direct configs (the server's own address), a second copy of every config through
-//! Iran: WireGuard, AmneziaWG, Hysteria2, KANKI MIX and Xray. The copies are the server's second entry in the
+//! Iran: WireGuard, AmneziaWG, Hysteria2 and Xray. The copies are the server's second entry in the
 //! subscription (`<id>@tunnel`), so every app, old or new, lists them as a server of their own. Plain
 //! WireGuard is given only this way: straight to a server abroad it does not pass in Iran.
 //!
 //! 3.61: nothing is typed any more. The address of each copy is the Iran server of the tunnel that really
 //! carries that core's port here (a tunnel, a multi-location route or the forwarded ports of an AmneziaWG
-//! link): WireGuard through Iran 2 and KANKI MIX through Iran 3 give Iran 2's and Iran 3's address, and a
+//! link): WireGuard through Iran 2 and Hysteria2 through Iran 3 give Iran 2's and Iran 3's address, and a
 //! tunnel moved to another Iran server moves the copy with it at the users' next subscription update. Each
 //! port is the one that Iran server really carries to this server (4002 on Iran → 4001 here). A port no
 //! tunnel carries gets no copy (it would never connect).
@@ -40,7 +40,7 @@ pub fn all(app: &App) -> HashMap<String, Opt> {
     serde_json::from_str(&app.db.get(KEY)).unwrap_or_default()
 }
 
-/// 3.61: the typed Iran addresses (server, every core, KANKI MIX's own) go once: the tunnels give them now
+/// 3.61: the typed Iran addresses (server, every core) go once: the tunnels give them now
 pub fn drop_retired(app: &App) {
     if app.db.get("twin_auto_v1") == "1" {
         return;
@@ -53,7 +53,6 @@ pub fn drop_retired(app: &App) {
     }
     m.retain(|_, o| *o != Opt::default());
     store(app, &m);
-    crate::kmix::forget_tunnel_hosts(app);
     app.db.set("twin_auto_v1", "1");
 }
 
@@ -223,18 +222,12 @@ pub fn of_node_core(app: &App, n: &Node, core: &str) -> Option<Twin> {
     }
 }
 
-/// The tunnel of a VPN server for a port of its own (KANKI MIX): the Iran server that carries it, found by itself
-pub fn of_node_port(app: &App, n: &Node, port: u16) -> Option<Twin> {
-    make(app, &sid_of_node(app, &n.id), Some(port), Some(false))
-}
-
 /// The UDP port of a core on a VPN server (None = not known yet)
 pub fn core_port(n: &Node, core: &str) -> Option<u16> {
     let k = match core {
         "wg" => "wg_port",
         "awg" => "awg_port",
         "hy2" => "hy2_port",
-        "kmix" => "kmix_port",
         _ => return None,
     };
     let i = crate::api::node_info(n);
@@ -282,13 +275,6 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
                 ports.extend(row(p.to_string(), c, port, false));
             }
         }
-        // KANKI MIX: the address its config really uses
-        if let Some(port) = num("kmix_port") {
-            let km = crate::kmix::settings(app);
-            if let Some((h, via)) = crate::kmix::tunnel_target(app, &km, &n, port) {
-                ports.push(json!({ "proto": "KANKI MIX", "core": "kmix", "host": h, "port": port, "via": via, "tcp": false, "carried": true, "auto": true }));
-            }
-        }
     }
     if !sid.is_empty() {
         let x = crate::xray::panel::settings(app);
@@ -330,16 +316,16 @@ mod tests {
     #[test]
     fn each_core_follows_the_tunnel_of_its_port() {
         let app = crate::test_app();
-        let info = json!({ "wg_port": "51820", "awg_port": "51821", "hy2_port": "8443", "kmix_port": "4000" });
+        let info = json!({ "wg_port": "51820", "awg_port": "51821", "hy2_port": "8443" });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info) VALUES('tr','Turkey','tr.example.com','tr.example.com','t',?1)", &[&info.to_string()]).unwrap();
         let n = app.db.node("tr").unwrap();
         let srv = json!([{ "id": "ir2", "name": "Iran 2", "token": "x", "addr": "ir2.example.com" }, { "id": "ir3", "name": "Iran 3", "token": "y", "addr": "ir3.example.com" },
             { "id": "ir4", "name": "Iran 4", "token": "z", "addr": "ir4.example.com" }, { "id": "s-tr", "name": "Turkey", "token": "w", "node": "tr" }]);
         app.db.set("tun_servers", &srv.to_string());
-        // WireGuard and AmneziaWG through Iran 2; Hysteria2 and KANKI MIX through Iran 3 (KANKI-UP, 4001 on Iran)
+        // WireGuard and AmneziaWG through Iran 2; Hysteria2 through Iran 3 (KANKI-UP, 8444 on Iran)
         let list = json!([
             { "id": "a", "name": "a", "entry": "ir2", "exit": "s-tr", "transport": "game", "enabled": true, "udp": ["51820", "51821"] },
-            { "id": "b", "name": "b", "entry": "ir3", "exit": "s-tr", "kind": "kup", "transport": "kup", "mode": "direct", "port": 29000, "enabled": true, "udp": ["8443", "4001:4000"] },
+            { "id": "b", "name": "b", "entry": "ir3", "exit": "s-tr", "kind": "kup", "transport": "kup", "mode": "direct", "port": 29000, "enabled": true, "udp": ["8444:8443"] },
         ]);
         app.db.set("tun_list", &list.to_string());
         // an address typed before 3.61 changes nothing
@@ -348,23 +334,23 @@ mod tests {
         assert_eq!(host("wg").as_deref(), Some("ir2.example.com"));
         assert_eq!(host("awg").as_deref(), Some("ir2.example.com"));
         assert_eq!(host("hy2").as_deref(), Some("ir3.example.com"));
-        let km = crate::kmix::settings(&app);
-        assert_eq!(crate::kmix::tunnel_target(&app, &km, &n, 4000), Some(("ir3.example.com".to_string(), 4001)));
-        // the KANKI MIX tunnel moved to Iran 4, as an AmneziaWG link forwarding the port: the address follows
+        // the Hysteria2 tunnel moved to Iran 4, as an AmneziaWG link forwarding the port: the address follows
         let list = json!([
             { "id": "a", "name": "a", "entry": "ir2", "exit": "s-tr", "transport": "game", "enabled": true, "udp": ["51820", "51821"] },
-            { "id": "c", "name": "c", "entry": "ir4", "exit": "s-tr", "kind": "awg", "enabled": true, "awg": { "n": 2, "port": 51900, "fwd_udp": ["4000"] } },
+            { "id": "c", "name": "c", "entry": "ir4", "exit": "s-tr", "kind": "awg", "enabled": true, "awg": { "n": 2, "port": 51900, "fwd_udp": ["8443"] } },
         ]);
         app.db.set("tun_list", &list.to_string());
-        assert_eq!(crate::kmix::tunnel_target(&app, &km, &n, 4000), Some(("ir4.example.com".to_string(), 4000)));
-        // Hysteria2's port is carried by no tunnel now: no second config that would never connect
-        assert!(host("hy2").is_none());
-        assert_eq!(host("wg").as_deref(), Some("ir2.example.com"));
+        assert_eq!(host("hy2").as_deref(), Some("ir4.example.com"));
         // the Servers page shows the same, and names the copies
         let v = super::info(&app, "s-tr", Some("tr"));
         let ports = v["ports"].as_array().unwrap();
         assert!(ports.iter().any(|p| p["core"] == "wg" && p["host"] == "ir2.example.com"));
-        assert!(ports.iter().any(|p| p["core"] == "kmix" && p["host"] == "ir4.example.com"));
+        assert!(ports.iter().any(|p| p["core"] == "hy2" && p["host"] == "ir4.example.com"));
+        // Hysteria2's port is carried by no tunnel now: no second config that would never connect
+        let list = json!([{ "id": "a", "name": "a", "entry": "ir2", "exit": "s-tr", "transport": "game", "enabled": true, "udp": ["51820", "51821"] }]);
+        app.db.set("tun_list", &list.to_string());
+        assert!(host("hy2").is_none());
+        assert_eq!(host("wg").as_deref(), Some("ir2.example.com"));
         assert_eq!(name_of_node(&app, &n).as_deref(), Some("Turkey (تانل)"));
     }
 

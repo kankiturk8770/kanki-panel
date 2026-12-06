@@ -31,7 +31,7 @@ The panel runs on one server; every other server is a node of it.
 1. In the panel: **Servers > Add server**. Give it a name, pick Abroad or Inside Iran, optionally a domain (for a
    real SSL certificate), and whether it serves VPN users (an Iran relay: off).
 2. Run the one command it shows on the new server, as root (Ubuntu / Debian). It installs everything: the server
-   agent (tunnels, Xray, Kanki DNS) and the VPN part (WireGuard, AmneziaWG, Hysteria2, KANKI MIX), on ports no
+   agent (tunnels, Xray, Kanki DNS) and the VPN part (WireGuard, AmneziaWG, Hysteria2), on ports no
    other server of the panel uses. The installer and the program come from the panel itself (GitHub second).
 3. The card shows «agent connected» and «VPN part installed». From then on everything is switched on in the panel.
 

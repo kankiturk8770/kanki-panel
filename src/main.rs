@@ -89,8 +89,6 @@ mod wg;
 mod isolate;
 #[path = "vpn/hy2.rs"]
 mod hy2;
-#[path = "vpn/kmix.rs"]
-mod kmix;
 #[path = "vpn/sync.rs"]
 mod sync;
 #[path = "vpn/amnezia.rs"]
@@ -347,7 +345,7 @@ async fn main() {
         }
         "tunnel-agent" => {
             netq::spawn();
-            // what microtun and KPING (gone in 3.60) left on this server
+            // what the retired cores (microtun, KPING, the old gaming core) left on this server
             let _ = tokio::task::spawn_blocking(sync::forget_retired).await;
             tunnel::agent::run(VERSION).await;
             return;
@@ -487,7 +485,7 @@ async fn main() {
 
     // OpenVPN left by a very old version (servers installed before it was dropped)
     let _ = tokio::task::spawn_blocking(admin::drop_legacy_openvpn).await;
-    // and what microtun and KPING (gone in 3.60) left
+    // and what the retired cores (microtun, KPING, the old gaming core) left
     let _ = tokio::task::spawn_blocking(sync::forget_retired).await;
     // short, fair network queues (games): panel and VPN node alike
     netq::spawn();

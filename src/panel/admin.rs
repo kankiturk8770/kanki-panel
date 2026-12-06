@@ -19,7 +19,6 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("wireguard", "wg-quick@wg0"),
     ("amneziawg", "awg-quick@awg0"),
     ("hysteria2", "hysteria-server"),
-    ("kankimix", "kanki-mix"),
     ("web", "caddy"),
     ("panel", "kanki-panel"),
     ("node", "kanki-node"),
@@ -181,7 +180,7 @@ pub fn set_ports(b: &Value) -> Value {
 }
 
 /// Restart VPN services that are installed; returns their new state
-/// This node was deleted in the panel: its VPN services (WireGuard, AmneziaWG, Hysteria2, KANKI MIX)
+/// This node was deleted in the panel: its VPN services (WireGuard, AmneziaWG, Hysteria2)
 /// are stopped and turned off, their firewall ports closed, the web server in front of the node agent
 /// goes when it serves nothing else, and the node agent removes itself. Runs a moment after the answer
 /// was sent (the answer goes through that web server). Blocking.
@@ -201,7 +200,6 @@ pub fn remove_node() {
     for p in [conf_port(WGC, "ListenPort"), conf_port(AWGC, "ListenPort"), conf_port(ENVF, "HY2_PORT")].into_iter().flatten() {
         close.push(crate::fw::rule(p, true));
     }
-    let _ = crate::kmix::apply(&crate::kmix::KmixCfg::default());
     for unit in ["wg-quick@wg0", "awg-quick@awg0", "hysteria-server"] {
         let _ = Command::new("systemctl").args(["disable", "--now", "-q", unit]).status();
     }
@@ -231,25 +229,33 @@ pub fn remove_node() {
 }
 
 /// The files of the VPN part a removed node leaves (its services are already off): WireGuard and
-/// AmneziaWG configs, Hysteria2's config and units, KANKI MIX, the node's certificate, settings and
+/// AmneziaWG configs, Hysteria2's config and units, the node's certificate, settings and
 /// kernel settings. Blocking.
 pub fn wipe_vpn_files() {
     for f in [
         "/etc/wireguard/wg0.conf",
         "/etc/amnezia/amneziawg/awg0.conf",
         "/etc/hysteria/config.yaml",
-        "/etc/systemd/system/kanki-mix.service",
-        "/usr/local/bin/kanki-mix-server",
         "/etc/letsencrypt/renewal-hooks/deploy/kanki.sh",
         "/etc/sysctl.d/99-kanki.conf",
         "/etc/kanki/kanki.env",
     ] {
-        let _ = std::fs::remove_file(f);
+        if let Err(e) = std::fs::remove_file(f) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("wipe: {}: {}", f, e);
+            }
+        }
     }
-    for d in ["/etc/kanki/kmix", "/etc/kanki/tls"] {
-        let _ = std::fs::remove_dir_all(d);
+    if let Err(e) = std::fs::remove_dir_all("/etc/kanki/tls") {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("wipe: /etc/kanki/tls: {}", e);
+        }
     }
-    let _ = Command::new("systemctl").arg("daemon-reload").status();
+    match Command::new("systemctl").arg("daemon-reload").status() {
+        Ok(st) if !st.success() => eprintln!("wipe: systemctl daemon-reload: {}", st),
+        Err(e) => eprintln!("wipe: systemctl daemon-reload: {}", e),
+        Ok(_) => {}
+    }
 }
 
 /// When nothing of Kanki is left on this machine (no panel, no node, no server agent), the rest goes
@@ -261,14 +267,14 @@ pub fn wipe_all_if_last() {
     if unit("kanki-panel") || unit("kanki-node") || unit("kanki-tunnel") {
         return;
     }
-    for u in ["kanki-xray", "kanki-dns", "kanki-mix", "kanki-gre"] {
+    for u in ["kanki-xray", "kanki-dns", "kanki-gre"] {
         let _ = Command::new("sh").arg("-c").arg(format!("systemctl disable --now -q {u} 2>/dev/null; rm -f /etc/systemd/system/{u}.service")).status();
     }
     let _ = Command::new("systemctl").arg("daemon-reload").status();
     if let Ok(exe) = crate::util::exe_path() {
         let _ = std::fs::remove_file(exe);
     }
-    for f in ["/usr/local/bin/kanki", "/usr/local/bin/kanki-panel", "/usr/local/bin/kanki-xray", "/usr/local/bin/kanki-mix-server", "/etc/sysctl.d/90-kanki-tunnel.conf", crate::netq::CONF] {
+    for f in ["/usr/local/bin/kanki", "/usr/local/bin/kanki-panel", "/usr/local/bin/kanki-xray", "/etc/sysctl.d/90-kanki-tunnel.conf", crate::netq::CONF] {
         let _ = std::fs::remove_file(f);
     }
     for d in ["/etc/kanki", "/var/lib/kanki", "/usr/local/share/kanki-xray"] {
@@ -636,7 +642,7 @@ pub fn known_secrets(app: &App) -> Vec<String> {
 
 /// The settings that hold secrets (masked in logs and answers, sealed at rest)
 pub const SECRET_SETTINGS: &[&str] = &[
-    "totp_secret", "totp_pending", "sub_link_key", "kmix_secret", "bot_token", "mon_token", "tgb_token", "tgb_pass", "ai_key", "np_key",
+    "totp_secret", "totp_pending", "sub_link_key", "bot_token", "mon_token", "tgb_token", "tgb_pass", "ai_key", "np_key",
     "zp_merchant", "toncenter_key", "card_number", "giveaway_secret", "join_token", "api_key", "cred_key",
 ];
 

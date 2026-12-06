@@ -1,5 +1,5 @@
 //! VPN users never reach this server's management ports or private networks through the kernel cores
-//! (3.68). Hysteria2 (ACL), Xray (routing) and KANKI MIX (its own dialer) refuse those destinations
+//! (3.68). Hysteria2 (ACL) and Xray (routing) refuse those destinations
 //! themselves; WireGuard and AmneziaWG users' packets are plain kernel traffic, so `iptables`/`ip6tables` do it:
 //!
 //! * `KANKI-ISO-IN` (INPUT, from `wg0`/`awg0`): TCP and UDP to the panel, node agent, Hysteria2 stats, Xray API,

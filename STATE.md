@@ -1,5 +1,11 @@
 # STATE
 
+## 3.85.0 — KANKI MIX removed everywhere (done; version bumped)
+- Gone: `src/vpn/kmix.rs`, `src/vpn/kmix-server/` (Go), `assets/bin/kanki-mix-server`, `assets/panel/js/06-kmix.js`, all `/api/kmix*` routes, sub/SyncReq/SyncResp fields, tunnel profile `kmix`, Game-FEC classify/bulk lane (`netq` game TOS), install menu 4, CI Go step. Entries below that mention it are history.
+- `db::RETIRED_CORES` (mtun, kping, kmix) + `retire_cores_once` (`mig_385_cores`); `migrate_phase3` keeps a stored tier when the list has only retired names (untiered old accounts still derive from them: nobody loses a tier); `migrate_access` no longer recomputes stored `basic`/`pro` tiers.
+- Node purge: `sync::retire_gaming_core` (from `forget_retired`): unit, binary, /etc/kanki/kmix, NAT `kanki-mix-hop` rules (iptables -w, arg arrays), `fw::close("kmix")`.
+- Cores: `servers::PROTOS` = wg, awg, hy2 (3 install ports; install.sh accepts a legacy 4th); `api::USER_PROTOS` = wg, awg, hy2, xray, dns.
+
 ## 3.84.1 — the toman status is bound to the device (done; version bumped; with app 1.50.0)
 - `POST /api/app/toman-intent` requires `device_id` (400 `invalid_device_id`); `app_intents.dev` = `intent_device_hash` (HMAC with
   the panel's device key, label `kanki-app-intent-v1:`, never the trial's hash). Status moved to `POST /api/app/toman-intent/status

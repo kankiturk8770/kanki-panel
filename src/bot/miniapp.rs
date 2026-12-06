@@ -850,7 +850,7 @@ async fn shop(State(app): St, h: HeaderMap) -> Response {
     // the header's badge: how many servers answer now (only counts, never a name or an address)
     let (up, all): (i64, i64) = app.db.with(|c| c.query_row(
         "SELECT COALESCE(SUM(CASE WHEN online=1 THEN 1 ELSE 0 END),0), COUNT(*) FROM nodes WHERE COALESCE(enabled,1)=1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0)));
-    let live = json!({ "online": up, "total": all, "gaming": app.db.get("kmix_on") != "0" });
+    let live = json!({ "online": up, "total": all });
     // 3.82: each tier's locations (the servers tagged for it in the panel): flag and Persian name
     let locs: serde_json::Map<String, Value> = crate::access::TIERS.iter().map(|t| (t.as_str().to_string(),
         Value::Array(crate::api::tier_locations(&app, *t).into_iter().map(|(cc, f, n)| json!({ "cc": cc, "flag": f, "fa": n })).collect()))).collect();

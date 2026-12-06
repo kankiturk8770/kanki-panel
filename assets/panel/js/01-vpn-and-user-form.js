@@ -46,7 +46,7 @@ function srvHealth(kind,id){var d=srvData(kind),x=d&&(d.servers||[]).filter(func
   api('POST','/api/tunnels/servers/'+encodeURIComponent(id)+'/free-ports',{units:fr}).then(function(){closeModal();toast(t('Sent: the server frees the ports on its next report (a few seconds)'))}).catch(fail)}}
 // the firewall of a server: ports Kanki opened (closed again when what needed them is removed), and open
 // ports nothing uses any more (opened by an older version for something deleted since, or by hand)
-var FW_NAMES={tunnels:'Tunnels',dns:'Kanki DNS',xray:'Xray',kmix:'KANKI MIX',subsrv:'Subscription link',acme:'SSL (port 80)'};
+var FW_NAMES={tunnels:'Tunnels',dns:'Kanki DNS',xray:'Xray',subsrv:'Subscription link',acme:'SSL (port 80)'};
 function srvFirewall(id,box){if(!box)return;api('GET','/api/tunnels/servers/'+encodeURIComponent(id)+'/firewall').then(function(f){if(!f||!box.isConnected)return;
  var own=f.owners||{},un=f.unused||[],keys=Object.keys(own);if(!keys.length&&!un.length)return;
  box.innerHTML='<div class="box" style="margin-top:10px;padding:10px 12px"><b>'+t('Firewall (ufw)')+'</b>'+
@@ -76,11 +76,11 @@ function vhGrid(nodes,o,xr,dn){var el=$('#vh_g');if(!el)return;var pr=o.protocol
  // servers that run a core (the agent reports its port) and how many of them are up
  var on=function(k){var l=nodes.filter(function(n){return num((n.info||{})[k])});return [l.filter(up).length,l.length]};
  var K=[['wg','WireGuard','shield2','Standard and fast; through Iran only',on('wg_port')],['awg','AmneziaWG','security','WireGuard with hidden packets; direct or through Iran',on('awg_port')],
-  ['hy2','Hysteria2','globe','QUIC, fast on weak internet',on('hy2_port')],['kmix','KANKI MIX','game','Kanki\'s own game protocol, low ping',on('kmix_port')]];
+  ['hy2','Hysteria2','globe','QUIC, fast on weak internet',on('hy2_port')]];
  var card=function(href,col,icon,name,sub,st,stats){return '<a class="ccard" href="'+href+'" style="--pc:'+col+'"><div class="cc1"><span class="cci">'+ic(icon,20)+'</span><span class="ccs '+st[0]+'"><i></i>'+st[1]+'</span></div>'+
   '<b class="ccn">'+name+'</b><small class="ccd">'+t(sub)+'</small><div class="ccst">'+stats.map(function(x){return '<div><small>'+x[0]+'</small><b class="ltr">'+x[1]+'</b></div>'}).join('')+'</div></a>'};
  var state=function(u,all){return all==0?['n',t('Not installed')]:u==all?['g',t('Running')]:u==0?['r',t('Down')]:['y',t('Partly down')]};
- // (3.57) three groups: the game cores, the VPN cores, the services; each card as tall as the others
+ // two groups: the VPN cores and the services; each card as tall as the others
  var by={};K.forEach(function(c){var u=c[4][0],all=c[4][1];by[c[0]]=card('#'+c[0],PCOL[c[0]],c[2],c[1],c[3],state(u,all),[[t('Servers'),N(u)+' / '+N(all)],[t('Users'),N(pr[c[0]]||0)]])});
  var sv='';
  if(xr){var act=xr.inbounds.filter(function(x){return x.enabled&&!x.state}).length;
@@ -88,7 +88,7 @@ function vhGrid(nodes,o,xr,dn){var el=$('#vh_g');if(!el)return;var pr=o.protocol
  if(dn){var run=dn.servers.filter(function(x){return x.status&&x.status.active}).length;
   sv+=card('#dns/overview',PCOL.dns,'dns','Kanki DNS','Private DNS for sanctioned sites',dn.on?(run?['g',t('Running')]:['y',t('No server')]):['r',t('Off')],[[t('Servers'),N(run)+' / '+N(dn.servers.length)],[t('Users'),N(dn.users||0)]])}
  var grp=function(title,keys,extra){var c=keys.map(function(k){return by[k]||''}).join('')+(extra||'');return c?'<section class="cgrp"><h3 class="cgrp-h">'+t(title)+'</h3><div class="cgrid">'+c+'</div></section>':''};
- el.innerHTML=grp('Game cores',['kmix'])+grp('VPN cores',['wg','awg','hy2'])+grp('Services',[],sv);
+ el.innerHTML=grp('VPN cores',['wg','awg','hy2'])+grp('Services',[],sv);
  var ups=nodes.filter(up).length,s=$('#vh_s');
  var ex=nodes.filter(function(n){return n.enabled!==false&&n.role!='panel'&&n.role!='iran'}),exUp=ex.filter(up).length;
  if(s)s.innerHTML=kuStats([[t('VPN exits online'),N(exUp)+' / '+N(ex.length),exUp<ex.length?'warn':'ok'],[t('Online now'),N(o.online||0),'ok'],[t('Total traffic'),'<span class="ltr">'+N(o.traffic_gb||0)+' GB</span>'],[t('Users'),N(o.users||0)]])}
@@ -102,11 +102,11 @@ var TIER_KEYS=['basic','pro','vip'];
 // 3.82: the three strict tiers by what they are (the keys basic / pro / vip stay)
 var TIER_NAMES={basic:'V2Ray',pro:'آمنزیا و وایرگارد',vip:'Kanki VPN'};
 var TIER_SHORT={basic:'V2Ray',pro:'آمنزیا/وایرگارد',vip:'Kanki VPN'};
-var TIER_CORES={basic:['xray','hy2'],pro:['awg','wg'],vip:['xray','hy2','kmix','awg','wg','dns']};
+var TIER_CORES={basic:['xray','hy2'],pro:['awg','wg'],vip:['xray','hy2','awg','wg','dns']};
 // an account from before 3.82 keeps its tier's older, wider set while it stays in that tier (PRO still had V2Ray)
-var TIER_WIDE={basic:['xray','hy2'],pro:['xray','hy2','awg','wg'],vip:['xray','hy2','kmix','awg','wg','dns']};
+var TIER_WIDE={basic:['xray','hy2'],pro:['xray','hy2','awg','wg'],vip:['xray','hy2','awg','wg','dns']};
 var UF_KEEP=null,UF_HAD=[];
-var TIER_HINT={basic:'Xray · Hy2',pro:'AWG · WG',vip:'App · MIX · DNS'};
+var TIER_HINT={basic:'Xray · Hy2',pro:'AWG · WG',vip:'App · DNS'};
 // the names before 3.78 still read: v2ray = basic, gaming / game = pro, combo = vip
 function tierKey(k){k=String(k||'').toLowerCase();return k=='v2ray'?'basic':(k=='gaming'||k=='game')?'pro':k=='combo'?'vip':(TIER_CORES[k]?k:'')}
 // 3.80: the three tier crowns (the same drawing in the panel, the mini app and the subscription page): Silver = V2Ray,
@@ -132,7 +132,7 @@ if(document.body)kcDefs();else document.addEventListener('DOMContentLoaded',kcDe
 function tierCrown(k,sz){k=tierKey(k)||'vip';return '<span class="ucr" title="'+TIER_SHORT[k]+'">'+crown(k,sz||17)+'</span>'}
 function tierBadge(k){k=tierKey(k)||'vip';return '<span class="tb tb-'+k+'" dir="auto">'+TIER_SHORT[k]+'</span>'}
 function nodeTiers(n){var l=(n&&n.allowed_tiers)||[];l=l.map(tierKey).filter(Boolean);return l.length?l:TIER_KEYS.slice()}
-var UF_CORES=[['xray','Xray','xray'],['hy2','Hysteria2','globe'],['awg','AmneziaWG','security'],['wg','WireGuard','shield2'],['kmix','KANKI MIX','game'],['dns','Kanki DNS','dns']];
+var UF_CORES=[['xray','Xray','xray'],['hy2','Hysteria2','globe'],['awg','AmneziaWG','security'],['wg','WireGuard','shield2'],['dns','Kanki DNS','dns']];
 function tierOfProtos(protos){var ps=protos.filter(Boolean);
  if(!ps.length||ps.some(function(p){return TIER_WIDE.pro.indexOf(p)<0}))return 'vip';
  return ps.some(function(p){return p=='wg'||p=='awg'})?'pro':'basic'}

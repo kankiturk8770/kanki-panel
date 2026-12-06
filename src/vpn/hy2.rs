@@ -10,18 +10,12 @@ fn client() -> &'static reqwest::Client {
 
 /// Per-user traffic since last call (clear=1)
 pub async fn traffic(port: &str, secret: &str) -> HashMap<String, (i64, i64)> {
-    traffic_by(port, secret, false).await
-}
-
-/// `traffic` with POST (KANKI MIX's own API takes the clearing read only as POST, 3.68; Hysteria's takes GET)
-pub async fn traffic_by(port: &str, secret: &str, post: bool) -> HashMap<String, (i64, i64)> {
     let mut m = HashMap::new();
     if port.is_empty() {
         return m;
     }
     let url = format!("http://127.0.0.1:{}/traffic?clear=1", port);
-    let req = if post { client().post(&url) } else { client().get(&url) };
-    if let Ok(r) = req.header("Authorization", secret).send().await {
+    if let Ok(r) = client().get(&url).header("Authorization", secret).send().await {
         if let Ok(v) = r.json::<serde_json::Value>().await {
             if let Some(o) = v.as_object() {
                 for (k, x) in o {

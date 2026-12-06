@@ -7,8 +7,8 @@ Prints the account, then every counter the panel keeps per source:
 - WireGuard / AmneziaWG: bytes per server (the `peers` table, the server's own counter)
 - Xray, Kanki DNS: the last running total per server (settings `xray_prev_*`, `dns_prev_*`)
 - after 3.52: data that came after the account had ended, by server and protocol (`after_limit`)
-Hysteria2 and KANKI MIX are added per round and not kept per source: what the list above
-does not explain came through those three.
+Hysteria2 is added per round and not kept per source: what the list above
+does not explain came through it.
 """
 import json, sqlite3, sys, datetime
 
@@ -42,7 +42,7 @@ for k, v in c.execute("SELECT k,v FROM settings WHERE k LIKE 'xray_prev_%' OR k 
     if b:
         known += b
         print("  %-30s %s" % (k, gb(b)))
-print("\nexplained above: %s of %s; the rest came through Hysteria2 or KANKI MIX" % (gb(known), gb(u[3])))
+print("\nexplained above: %s of %s; the rest came through Hysteria2" % (gb(known), gb(u[3])))
 al = c.execute("SELECT v FROM settings WHERE k='after_limit'").fetchone()
 if al:
     e = (json.loads(al[0]) or {}).get(str(uid))

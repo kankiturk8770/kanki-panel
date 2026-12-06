@@ -265,7 +265,7 @@ pub fn setup_status() -> Value {
 }
 
 /// Runs the installer of this very program for the VPN part of this server (WireGuard, AmneziaWG,
-/// Hysteria2, KANKI MIX and the node agent), the way the panel asked. It runs as its own systemd
+/// Hysteria2 and the node agent), the way the panel asked. It runs as its own systemd
 /// unit, so a restart of this agent does not cut it off. Blocking, returns at once.
 fn start_setup(cfg: &Value) -> Result<(), String> {
     let req = cfg["req"].as_i64().unwrap_or(0);
@@ -515,7 +515,7 @@ pub async fn run(version: &str) {
         // the last warnings and errors of Kanki's services here, once a minute, for the panel's Logs page (3.58.1)
         if logs_at.elapsed() >= std::time::Duration::from_secs(60) {
             logs_at = std::time::Instant::now();
-            let units: Vec<String> = ["kanki-tunnel", "kanki-node", "kanki-mix", "hysteria-server", "wg-quick@wg0", "awg-quick@awg0"].iter().map(|u| u.to_string()).collect();
+            let units: Vec<String> = ["kanki-tunnel", "kanki-node", "hysteria-server", "wg-quick@wg0", "awg-quick@awg0"].iter().map(|u| u.to_string()).collect();
             body["logs"] = json!(tokio::task::spawn_blocking(move || crate::admin::journal(&units, 40, true)).await.unwrap_or_default());
         }
         if panel_old.is_some() {

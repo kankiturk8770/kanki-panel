@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------- dashboard (live)
 var DB={h:{},last:null,iv:+localStorage.getItem('kk_div')||2,paused:false,cpu:0,max:60,peak:{rx:0,tx:0},sys:null,ov:null};
-var SVN={wireguard:'WireGuard',amneziawg:'AmneziaWG',hysteria2:'Hysteria2',kankimix:'KANKI MIX',web:'Web (Caddy)',panel:'Kanki Panel',node:'Node agent'};
+var SVN={wireguard:'WireGuard',amneziawg:'AmneziaWG',hysteria2:'Hysteria2',web:'Web (Caddy)',panel:'Kanki Panel',node:'Node agent'};
 function dbReset(){DB.h={cpu:[],ram:[],swap:[],disk:[],rx:[],tx:[],tcp:[],udp:[]};DB.last=null;DB.cpu=0;DB.peak={rx:0,tx:0};DB.sys=null;DB.paused=false;DB.dp=null}
 function pushH(k,v){var a=DB.h[k];a.push(v);if(a.length>DB.max)a.shift()}
 function pc(u,tt){return tt>0?Math.max(0,Math.min(100,100*u/tt)):0}
@@ -62,7 +62,7 @@ function svc(k,a){var go=function(){toast(t('Checking…'));api('POST','/api/ser
  if(a=='start')go();else confirmDo(go)}
 
 // ---------------------------------------------------------------- users
-var PCOL={wg:'#1fa36b',awg:'#7c5cf0',hy2:'#d1497a',kmix:'#ff7a1a',xray:'#e0a020',dns:'#2a9df4'};
+var PCOL={wg:'#1fa36b',awg:'#7c5cf0',hy2:'#d1497a',xray:'#e0a020',dns:'#2a9df4'};
 var SORTS={new:function(a,b){return b.id-a.id},old:function(a,b){return a.id-b.id},name:function(a,b){return a.username.toLowerCase()<b.username.toLowerCase()?-1:1},
  usage:function(a,b){return usageVal(b)-usageVal(a)},expiry:function(a,b){return expVal(a)-expVal(b)},seen:function(a,b){return (b.last_seen_ts||0)-(a.last_seen_ts||0)}};
 function usageVal(u){return u.traffic_limit_gb>0?u.traffic_used_gb/u.traffic_limit_gb:-1}
@@ -127,7 +127,7 @@ function drawLive(){var el=$('#ulv');if(!el)return;var cnt={},any=0;
   '<button class="sc'+(S.lv?'':' act')+'" data-lv=""><span class="dot g"></span>'+t('All')+' <b>'+N(any)+'</b></button>'+
   PROTOS.filter(function(p){return cnt[p[0]]}).map(function(p){return '<button class="sc'+(S.lv==p[0]?' act':'')+'" data-lv="'+p[0]+'" style="--pc:'+(PCOL[p[0]]||'#999')+'"><i></i><bdi dir="ltr">'+p[1]+'</bdi> <b>'+N(cnt[p[0]])+'</b></button>'}).join('');
  el.onclick=function(e){var b=e.target.closest('[data-lv]');if(!b)return;S.lv=b.dataset.lv;S.pg=1;drawLive();drawUsers()}}
-function liveShort(p){return {wg:'WG',awg:'AWG',hy2:'HY2',kmix:'MIX',xray:'XR',dns:'DNS'}[p]||p.toUpperCase()}
+function liveShort(p){return {wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR',dns:'DNS'}[p]||p.toUpperCase()}
 // what a user is connected with: one badge per protocol, the flag of the server's exit country and a small
 // Iran flag when that config goes through an Iran tunnel
 function liveBadges(lv){var by={},order=[];lv.forEach(function(c){if(!by[c.p]){by[c.p]=[];order.push(c.p)}by[c.p].push(c)});
@@ -174,12 +174,12 @@ function bulkExtend(ids){modal(mhead(t('Extend'),N(ids.length)+' '+t('selected')
 
 // ---- QR / configs
 function qrInto(el,text){el.innerHTML='<div class="qr" style="margin:8px 0"></div>';api('GET','/api/qr?text='+encodeURIComponent(text),undefined,{blob:1}).then(function(r){var i=new Image();i.alt='QR';i.src=URL.createObjectURL(r.blob);el.querySelector('.qr').appendChild(i)}).catch(fail)}
-function sheetCfg(id){var u=findU(id);if(!u)return;var un=u.nodes.split(',').filter(Boolean),pr=u.protocols.split(','),map={wg:'wireguard',awg:'amneziawg',hy2:'hysteria2',kmix:'kankimix'},rows='';
+function sheetCfg(id){var u=findU(id);if(!u)return;var un=u.nodes.split(',').filter(Boolean),pr=u.protocols.split(','),map={wg:'wireguard',awg:'amneziawg',hy2:'hysteria2'},rows='';
  S.nodes.forEach(function(n){if(un.length&&un.indexOf(n.id)<0)return;if(!un.length&&!n.accept_all)return;var inf=n.info||{},b='';
   pr.forEach(function(p){if(!map[p])return;var base='/api/config/'+u.id+'/'+map[p]+'?sub='+encodeURIComponent(u.code)+'&node='+encodeURIComponent(n.id);
    var cb=function(nm,tg){return '<a class="cfgb" style="--pc:'+PCOL[p]+'"'+(tg?' target="_blank"':'')+' href="'+base+'">'+ic('dl',14)+nm+'</a>'};
    if(p=='wg'&&inf.wg_pub)b+=cb('WireGuard');if(p=='awg'&&inf.awg_pub)b+=cb('AmneziaWG');
-   if(p=='hy2'&&inf.hy2_port)b+=cb('Hysteria2',1);if(p=='kmix'&&inf.kmix_port)b+=cb('KANKI MIX',1)});
+   if(p=='hy2'&&inf.hy2_port)b+=cb('Hysteria2',1);});
   if(b)rows+='<div class="li" style="flex-wrap:wrap"><b>'+esc(n.name)+'</b><span class="row">'+b+'</span></div>'});
  // (3.77) the full Xray client configs live with the user (one Users list for every core)
  if(hasP(u,'xray'))rows+='<div class="li"><b>Xray</b><span class="row"><button type="button" class="cfgb" style="--pc:'+PCOL.xray+'" id="sx_x">'+ic('xray',14)+t('Full client config')+'</button></span></div>';
@@ -569,7 +569,7 @@ function stMtu(){var box=$('#mtu_rep');if(!box)return;api('GET','/api/mtu').then
  var xr=(r.xray_kcp||[]).map(function(x){return kuItem({dot:x.fits?'g':'y',name:'Xray mKCP · '+esc(x.id),act:'<b class="ltr">'+N(x.mtu)+'</b>',tags:x.fits?'':kuTag(t('Bigger than the limit'),'y'),addr:N(x.wire)+' / '+N(r.budget)})});
  box.innerHTML=(r.auto?'':'<div class="warnbox">'+t('Automatic MTU is off: every config gets the MTU set above.')+'</div>')+
   (rows.length||xr.length?rows.concat(xr).join(''):'<p class="muted">'+t('No server runs WireGuard or AmneziaWG yet.')+'</p>')+
-  '<div class="hint">'+t('Hysteria2 sizes its own packets (QUIC, never fragmented); KANKI MIX packet size is set in the app.')+'</div>'}).catch(function(){var b=$('#mtu_rep');if(b)b.textContent=t('Could not load')})}
+  '<div class="hint">'+t('Hysteria2 sizes its own packets (QUIC, never fragmented).')+'</div>'}).catch(function(){var b=$('#mtu_rep');if(b)b.textContent=t('Could not load')})}
 // subscription served from a tunnel server inside Iran
 function stIran(){var box=$('#si_in');if(!box)return;api('GET','/api/sub-iran').then(function(r){if(!$('#si_in'))return;
  var st=r.status||{},msg='';

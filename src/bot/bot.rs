@@ -1049,7 +1049,7 @@ pub(crate) fn revenue(db: &crate::db::Db) -> Revenue {
 }
 
 /// The three tiers a plan can sell, in the shop's order (V2Ray first, then PRO, then VIP): (tier, callback code,
-/// full-width button, the head of its plans). 3.80: no coloured balls and no core names (Xray, Hysteria2, KankiMix,
+/// full-width button, the head of its plans). 3.80: no coloured balls and no core names (Xray, Hysteria2,
 /// AWG, WG) in the customer's copy — ▫️ V2Ray, 🔸 PRO, 👑 VIP and what each one does for them. Every line starts with a
 /// right-to-left mark and each Latin name is isolated (U+2066 … U+2069), so Telegram on Android, iOS and desktop never
 /// reverses it; the platforms sit on short lines of their own. The codes `v` / `g` / `p` of the buttons before 3.78
@@ -6121,10 +6121,10 @@ mod flow_tests {
         bot.set_service(v.id, "basic", true).unwrap();
         let u = bot.db().user(v.id).unwrap();
         assert_eq!((u.protocols.as_str(), u.tier()), ("awg,wg", Tier::Pro));
-        // PRO renewed with VIP: vip with KANKI MIX and DNS added
+        // PRO renewed with VIP: vip with Kanki DNS added
         bot.set_service(g.id, "vip", true).unwrap();
         let u = bot.db().user(g.id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,hy2,kmix,awg,wg,dns", Tier::Vip));
+        assert_eq!((u.protocols.as_str(), u.tier()), ("xray,hy2,awg,wg,dns", Tier::Vip));
         // 3.82: an account from before keeps its list until its renewal, then it is delivered as its strict tier
         let old = bot.create_account_svc(7204, 20.0, 30, 1, "", 0, "pro").unwrap();
         bot.db().exec("UPDATE users SET protocols='xray,hy2,awg,wg', strict=0 WHERE id=?1", &[&old.id]).unwrap();
@@ -6316,7 +6316,7 @@ mod flow_tests {
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
         let u = db.user(acc[0].id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier(), db.users_of_tg(buyer).len()), ("xray,hy2,kmix,awg,wg,dns", crate::access::Tier::Vip, 1));
+        assert_eq!((u.protocols.as_str(), u.tier(), db.users_of_tg(buyer).len()), ("xray,hy2,awg,wg,dns", crate::access::Tier::Vip, 1));
         assert!(crate::access::VIP_PROTOS.iter().all(|p| u.has_proto(p)), "{}", u.protocols);
         // 3.77: with one service on sale, «buy» opens straight on its plans
         db.exec("UPDATE plans SET active=0 WHERE name='Std'", &[]).unwrap();
@@ -6437,7 +6437,7 @@ mod flow_tests {
         let t = last(&log, c);
         assert_eq!(t, "✨ <b>به کانکی وی‌پی‌ان خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی کانکی وی‌پی‌ان و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:");
         assert!(!t.chars().any(|c| ('\u{06F0}'..='\u{06F9}').contains(&c)), "English digits only: {}", t);
-        for gone in ["Kanki VPN", "KANKI MIX", "قطعی", "آلمان", "پینگ", "لوکیشن"] {
+        for gone in ["Kanki VPN", "قطعی", "آلمان", "پینگ", "لوکیشن"] {
             assert!(!t.contains(gone), "{}: {}", gone, t);
         }
         // the configured brand name takes its place
@@ -6662,7 +6662,7 @@ mod flow_tests {
         let all = std::iter::once(BUY_HEAD).chain(SERVICES.iter().flat_map(|s| [s.2, s.3]));
         for x in all {
             // 3.82: the owner's copy names Xray (the V2Ray head's protocol) and WireGuard (the PRO head's client)
-            for bad in ["🔵", "🟣", "🟡", "Hysteria2", "KankiMix", "KANKI MIX", "AWG", "Basic", "BASIC", "⚡ PRO"] {
+            for bad in ["🔵", "🟣", "🟡", "Hysteria2", "AWG", "Basic", "BASIC", "⚡ PRO"] {
                 assert!(!x.contains(bad), "{:?} in {:?}", bad, x);
             }
             assert!(!x.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "WG"), "{}", x);
@@ -6782,7 +6782,7 @@ mod flow_tests {
         for svc in ["basic", "pro", "vip"] {
             assert!(!tier_head(&bot.app, svc).contains("📍"), "{}", svc);
         }
-        let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443","kmix_port":4000}"#;
+        let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443"}"#;
         db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online,role,allowed_tiers) VALUES
             ('de','DE','https://x','198.51.100.8','t','custom',?1,1,'hybrid','basic,pro,vip'),
             ('nl','NL','https://y','198.51.100.9','t','custom',?1,1,'antifilter','basic,pro,vip'),
@@ -8168,7 +8168,7 @@ mod flow_tests {
         let u = db.user(v.id).unwrap();
         assert_eq!(db.users_of_tg(buyer).len(), 1);
         // the same account and code; VIP with every core; a fresh 30 days (not 15 + 30) and a fresh 50 GB with nothing used
-        assert_eq!((u.id, u.code.as_str(), u.tier(), u.protocols.as_str()), (v.id, v.code.as_str(), crate::access::Tier::Vip, "xray,hy2,kmix,awg,wg,dns"));
+        assert_eq!((u.id, u.code.as_str(), u.tier(), u.protocols.as_str()), (v.id, v.code.as_str(), crate::access::Tier::Vip, "xray,hy2,awg,wg,dns"));
         assert_eq!((u.limit_gb, u.used_bytes, u.max_conn), (50.0, 0, 1));
         assert!((u.expires_at - (now() + 30 * 86400)).abs() < 120, "{} vs {}", u.expires_at, now() + 30 * 86400);
         let done = last(&log, buyer);

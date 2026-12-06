@@ -1,6 +1,6 @@
 //! Who may run and who may use which core.
 //!
-//! A server has a role: `gaming` servers run only the gaming cores (KANKI MIX, WireGuard, AmneziaWG, Kanki DNS),
+//! A server has a role: `gaming` servers run only the gaming cores (WireGuard, AmneziaWG, Kanki DNS),
 //! `antifilter` servers only the anti-filter cores (Xray, Hysteria2), `panel` (the panel's own machine) and `iran`
 //! (an Iran entry that only carries tunnels) run no VPN core and get no VPN user, `hybrid` servers (every server
 //! made before roles existed) run everything. A core the role does not allow counts as switched off on that server,
@@ -10,7 +10,7 @@
 //!
 //! A user has one of three nested tiers (3.78), one account and one subscription code whatever the tier:
 //! `basic` «🛡️ BASIC» (Xray + Hysteria2: the V2Ray link only), `pro` «⚡ PRO» (BASIC + AmneziaWG + WireGuard: the
-//! AmneziaVPN backup, the WireGuard files and the V2Ray link), `vip` «👑 VIP» (every core: PRO + KANKI MIX + Kanki DNS
+//! AmneziaVPN backup, the WireGuard files and the V2Ray link), `vip` «👑 VIP» (every core: PRO + Kanki DNS
 //! and the Kanki app). An account only ever has the protocols of its tier (`Tier::clamp`); an upgrade goes strictly up
 //! (basic → pro / vip, pro → vip) on the same account. The names before 3.78 still read: `v2ray` is basic,
 //! `gaming` / `game` is pro, `combo` is vip.
@@ -20,7 +20,7 @@ use crate::App;
 pub const BASIC_PROTOS: &[&str] = &["xray", "hy2"];
 pub const PRO_PROTOS: &[&str] = &["xray", "hy2", "awg", "wg"];
 /// Every user protocol, in the order a full (vip) account lists them
-pub const VIP_PROTOS: &[&str] = &["xray", "hy2", "kmix", "awg", "wg", "dns"];
+pub const VIP_PROTOS: &[&str] = &["xray", "hy2", "awg", "wg", "dns"];
 /// 3.82: the strict tiers delivered from now on (new accounts, renewals, upgrades): PRO is AmneziaWG + WireGuard only,
 /// no V2Ray. An account delivered before 3.82 (`users.strict` = 0) keeps the protocols it has until its next renewal.
 pub const STRICT_PRO_PROTOS: &[&str] = &["awg", "wg"];
@@ -194,9 +194,9 @@ pub enum Role {
     Iran,
 }
 
-/// Every core a role decides about (wg, awg, hy2, kmix are VPN cores of the node; xray and dns run
+/// Every core a role decides about (wg, awg, hy2 are VPN cores of the node; xray and dns run
 /// in the server agent)
-pub const SERVER_CORES: &[&str] = &["wg", "awg", "hy2", "kmix", "xray", "dns"];
+pub const SERVER_CORES: &[&str] = &["wg", "awg", "hy2", "xray", "dns"];
 
 impl Role {
     pub fn parse(s: &str) -> Option<Role> {
@@ -228,7 +228,7 @@ impl Role {
     pub fn allows(self, core: &str) -> bool {
         match self {
             // AmneziaWG is WireGuard with hidden packets: as good for games as WireGuard itself
-            Role::Gaming => matches!(core, "kmix" | "wg" | "awg" | "dns"),
+            Role::Gaming => matches!(core, "wg" | "awg" | "dns"),
             Role::Antifilter => matches!(core, "xray" | "hy2"),
             Role::Hybrid => true,
             Role::Panel | Role::Iran => false,
@@ -276,7 +276,6 @@ pub fn core_name(core: &str) -> &'static str {
         "wg" => "WireGuard",
         "awg" => "AmneziaWG",
         "hy2" => "Hysteria2",
-        "kmix" => "KANKI MIX",
         "xray" => "Xray",
         "dns" => "Kanki DNS",
         _ => "this core",
@@ -360,7 +359,7 @@ mod tests {
 
     #[test]
     fn roles_split_the_cores_and_hybrid_keeps_everything() {
-        for c in ["kmix", "wg", "awg", "dns"] {
+        for c in ["wg", "awg", "dns"] {
             assert!(Role::Gaming.allows(c) && !Role::Antifilter.allows(c), "{}", c);
         }
         for c in ["xray", "hy2"] {
@@ -369,7 +368,7 @@ mod tests {
         assert!(SERVER_CORES.iter().all(|c| Role::Hybrid.allows(c)));
         assert!(Role::Hybrid.denied().is_empty());
         assert_eq!(Role::Gaming.denied(), vec!["hy2", "xray"]);
-        assert_eq!(Role::Antifilter.denied(), vec!["wg", "awg", "kmix", "dns"]);
+        assert_eq!(Role::Antifilter.denied(), vec!["wg", "awg", "dns"]);
         // the panel and an Iran entry run no VPN core and carry no user
         for r in [Role::Panel, Role::Iran] {
             assert_eq!(r.denied().len(), SERVER_CORES.len());
@@ -390,16 +389,14 @@ mod tests {
         for p in ["wg", "awg"] {
             assert!(!Tier::Basic.allows(p) && Tier::Pro.allows(p) && Tier::Vip.allows(p), "{}", p);
         }
-        for p in ["kmix", "dns"] {
-            assert!(!Tier::Basic.allows(p) && !Tier::Pro.allows(p) && Tier::Vip.allows(p), "{}", p);
-        }
+        assert!(!Tier::Basic.allows("dns") && !Tier::Pro.allows("dns") && Tier::Vip.allows("dns"));
         for p in ["xray", "hy2"] {
             assert!(TIERS.iter().all(|t| t.allows(p)), "{}", p);
         }
         assert!(!Tier::Vip.allows("ovpn") && !Tier::Vip.allows(""));
         assert_eq!(Tier::Basic.clamp("wg,xray,awg,hy2,xray"), "xray,hy2");
-        assert_eq!(Tier::Pro.clamp("xray,kmix,wg,dns,hy2,awg"), "xray,wg,hy2,awg");
-        assert_eq!(Tier::Pro.outside("xray,kmix,dns"), vec!["kmix".to_string(), "dns".to_string()]);
+        assert_eq!(Tier::Pro.clamp("xray,wg,dns,hy2,awg"), "xray,wg,hy2,awg");
+        assert_eq!(Tier::Pro.outside("xray,wg,dns"), vec!["dns".to_string()]);
         assert_eq!(Tier::Basic.with(Tier::Pro), Tier::Pro);
         assert_eq!(Tier::Vip.with(Tier::Basic), Tier::Vip);
         // the names before 3.78 still read

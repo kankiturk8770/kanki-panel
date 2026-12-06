@@ -286,7 +286,7 @@ async fn done(State(app): St, h: HeaderMap) -> Response {
 /// server) the old server's IP in them would send users and servers to the old machine.
 const ADDR_KEYS: &[&str] = &["tun_local_addr", "endpoint", "sub_base"];
 /// JSON settings where the old IP is replaced by "" (= the automatic address of this server)
-const ADDR_JSON_KEYS: &[&str] = &["kmix_nodes", "xray_cfg"];
+const ADDR_JSON_KEYS: &[&str] = &["xray_cfg"];
 
 /// `v` with every exact JSON string `"old"` emptied, and `old` as the host of a URL replaced by `new`
 /// (left as it is when there is no `new`: "https://:2053" would be no address at all)
@@ -410,11 +410,11 @@ mod tests {
         };
         app.db.set("sub_base", "https://1.2.3.4:2053");
         app.db.set("tun_local_addr", "1.2.3.4");
-        app.db.set("kmix_nodes", r#"{"local":{"host":"1.2.3.4","tun_host":"ir.example.com"}}"#);
+        app.db.set("xray_cfg", r#"{"local":{"host":"1.2.3.4","tun_host":"ir.example.com"}}"#);
         super::forget_ip(&app, "1.2.3.4", "5.6.7.8");
         assert_eq!(app.db.get("sub_base"), "https://p.example.com:2053");
         assert_eq!(app.db.get("tun_local_addr"), "");
-        assert_eq!(app.db.get("kmix_nodes"), r#"{"local":{"host":"","tun_host":"ir.example.com"}}"#);
+        assert_eq!(app.db.get("xray_cfg"), r#"{"local":{"host":"","tun_host":"ir.example.com"}}"#);
         // users connected to the old IP (the settings file's ENDPOINT): now the domain
         assert_eq!(app.db.get("endpoint"), "p.example.com");
         assert_eq!(crate::api::panel_endpoint(&app), "p.example.com");

@@ -832,7 +832,6 @@ pub fn statuses() -> Vec<super::engine::Status> {
             probe: None,
             quality: q,
             lanes: 0,
-            bulk_flows: 0,
         });
     }
     out

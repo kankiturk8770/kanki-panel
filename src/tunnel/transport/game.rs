@@ -21,8 +21,7 @@
 //! lost (`0xF5 | sent (4, BE) | loss per mille (2, BE)`), and each end shapes its own FEC groups from
 //! what the other lost: none on a clean line (under 1 %), 10:1 to 5:1 up to 15 %, more past it, never
 //! more repair bytes than data bytes (a 30 %+ outage cannot make it flood). Only the game is coded:
-//! the KCP stream (TCP of the users, control) and flows that are not the game (`dgram` bulk: the KCP of
-//! KANKI MIX, downloads) go as plain payloads, `0xF6 | payload`. Duplication is off.
+//! the KCP stream (TCP of the users, control) goes as plain payloads, `0xF6 | payload`. Duplication is off.
 
 use super::fec::{FecDecoder, FecEncoder, Shard};
 use super::link::{Bag, BoxIo, Inbox, Res};
@@ -156,8 +155,6 @@ enum Kind {
     Stream,
     /// a game datagram (lane)
     Game,
-    /// a datagram of a flow that is not the game (lane, bulk)
-    Bulk,
 }
 /// a group closes at the latest this long after its first packet (game traffic is latency-bound)
 const FEC_DELAY: Duration = Duration::from_millis(4);
@@ -501,7 +498,7 @@ pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientG
     let local = inner.local_addr()?;
     let kcp_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
     let (port, lane) = super::dgram::Port::pair();
-    let super::dgram::RelayEnd { out: mut lane_out, bulk: mut lane_bulk, inbox: lane_in } = lane;
+    let super::dgram::RelayEnd { out: mut lane_out, inbox: lane_in } = lane;
     let ad: Option<Arc<Adapt>> = g.pro.then(|| Arc::new(Adapt::default()));
 
     // KCP and the datagram lane -> FEC/dup -> mask -> peer (the game lane first: a burst of the stream
@@ -515,7 +512,6 @@ pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientG
             tokio::select! {
                 biased;
                 Some(w) = lane_out.recv() => out.push_as(&outer1, None, &mask1, &w, g.dup, Kind::Game).await,
-                Some(w) = lane_bulk.recv() => out.push_as(&outer1, None, &mask1, &w, g.dup, Kind::Bulk).await,
                 r = inner1.recv_from(&mut a) => match r {
                     Ok((n, from)) => {
                         *ka1.lock().unwrap_or_else(|e| e.into_inner()) = Some(from);
@@ -596,7 +592,6 @@ impl Drop for ServerGame {
 /// KCP and the datagram lane -> FEC/dup -> mask -> client, for one client.
 struct Lanes {
     out: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    bulk: tokio::sync::mpsc::Receiver<Vec<u8>>,
 }
 
 async fn pump(sock: Arc<UdpSocket>, public: Arc<UdpSocket>, mask: Arc<Mask>, to: SocketAddr, g: GameOpts, mut lanes: Lanes, ad: Option<Arc<Adapt>>) {
@@ -607,7 +602,6 @@ async fn pump(sock: Arc<UdpSocket>, public: Arc<UdpSocket>, mask: Arc<Mask>, to:
         tokio::select! {
             biased;
             Some(w) = lanes.out.recv() => out.push_as(&public, Some(to), &mask, &w, g.dup, Kind::Game).await,
-            Some(w) = lanes.bulk.recv() => out.push_as(&public, Some(to), &mask, &w, g.dup, Kind::Bulk).await,
             r = sock.recv(&mut b) => match r {
                 Ok(n) => out.push_as(&public, Some(to), &mask, &b[..n], g.dup, Kind::Stream).await,
                 Err(_) => break,
@@ -657,7 +651,7 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr, g: GameOpts) 
                             ports1.lock().unwrap_or_else(|e| e.into_inner()).insert(a, port);
                         }
                         let ad: Option<Arc<Adapt>> = g.pro.then(|| Arc::new(Adapt::default()));
-                        let pump = tokio::spawn(pump(sock.clone(), public1.clone(), mask1.clone(), from, g, Lanes { out: lane.out, bulk: lane.bulk }, ad.clone()));
+                        let pump = tokio::spawn(pump(sock.clone(), public1.clone(), mask1.clone(), from, g, Lanes { out: lane.out }, ad.clone()));
                         peers1.lock().unwrap_or_else(|e| e.into_inner()).insert(from, Peer { sock: sock.clone(), last: StdInstant::now(), pump, dec: dec.clone(), lane_in: lane.inbox.clone(), ad: ad.clone() });
                         entry = Some((sock, dec, lane.inbox, ad));
                     }
@@ -902,7 +896,7 @@ mod tests {
         assert_eq!(a.losses().0, 13);
     }
 
-    /// Game-FEC Pro on the wire: the stream and bulk go plain, the game is coded; a clean line sends no
+    /// Game-FEC Pro on the wire: the stream goes plain, the game is coded; a clean line sends no
     /// repairs, a bad one sends some but never more than the data (a lone game packet: one repair)
     #[tokio::test]
     async fn pro_codes_only_the_game_and_follows_the_line() {
@@ -920,9 +914,6 @@ mod tests {
         out.push_as(&tx, Some(to), &mask, b"stream-bytes", false, Kind::Stream).await;
         let n = rx.recv(&mut b).await.unwrap();
         assert_eq!(got(&mut b, n), [&[PLAIN][..], b"stream-bytes"].concat());
-        out.push_as(&tx, Some(to), &mask, b"kcp-of-kmix", false, Kind::Bulk).await;
-        let n = rx.recv(&mut b).await.unwrap();
-        assert_eq!(got(&mut b, n)[0], PLAIN);
         // the other end says it loses 40 %: the next report takes the breaker's shape at once
         ad.on_stat(0, 400);
         out.next_stat = Instant::now();
