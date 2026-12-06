@@ -1627,16 +1627,10 @@ async fn probe_start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
     let skipped: Vec<String> = skipped.into_iter().chain(too_old).collect();
     // the test ports must not collide with a tunnel that already listens there (on either server)
     let span = (transports.len() * PROBE_MODES.len() + kinds.len()) as u16;
-    for t in tunnels(&app) {
-        let l = if t.mode == "direct" { &t.exit } else { &t.entry };
-        if (*l == entry || *l == exit) && t.port >= port && t.port < port + span {
-            return err(StatusCode::BAD_REQUEST, &format!("port {} is used by tunnel {}; pick another test port", t.port, t.name));
-        }
-    }
-    // … nor a port another tunnel forwards there, nor one a program holds there now (the test listens on
-    // TCP and UDP of each port on both servers)
-    for t in tunnels(&app).into_iter().filter(|t| t.enabled && (t.entry == entry || t.entry == exit)) {
-        if let Some(p) = parse_ports(&t.tcp).into_iter().chain(parse_ports(&t.udp)).map(|x| x.0).find(|p| *p >= port && *p < port + span) {
+    // (3.85: every port a tunnel needs, by the same rule as saving one: `tunnel_needs`), nor one a program
+    // holds there now (the test listens on TCP and UDP of each port on both servers)
+    for t in tunnels(&app).into_iter().filter(|t| t.enabled) {
+        if let Some((_, p, _)) = tunnel_needs(&t).into_iter().find(|(sid, p, _)| (*sid == entry || *sid == exit) && *p >= port && *p < port + span) {
             return err(StatusCode::BAD_REQUEST, &format!("port {} is used by tunnel {}; pick another test port", p, t.name));
         }
     }
@@ -1835,19 +1829,10 @@ pub(crate) fn rotate_clash(app: &App, list: &[Tunnel], tu: &Tunnel, tr: &str) ->
     let listener = &tu.entry;
     let (tcp, udp) = port_protos(tr);
     let port = tu.port;
-    let fwd = |l: &[String]| -> Vec<u16> { parse_ports(l).into_iter().map(|p| p.0).collect() };
-    if (tcp && fwd(&tu.tcp).contains(&port)) || (udp && fwd(&tu.udp).contains(&port)) {
+    let mut next = tu.clone();
+    next.transport = tr.to_string();
+    if own_clash(&next).is_some() || clash_with(list, &next).is_some() {
         return true;
-    }
-    for o in list.iter().filter(|o| o.id != tu.id && o.enabled && !(o.kind == "awg" && !o.awg.wrap)) {
-        let o_listener = if o.mode == "direct" { &o.exit } else { &o.entry };
-        let (ot, ou) = port_protos(&o.transport);
-        if o_listener == listener && o.port == port && ((tcp && ot) || (udp && ou)) {
-            return true;
-        }
-        if &o.entry == listener && ((tcp && fwd(&o.tcp).contains(&port)) || (udp && fwd(&o.udp).contains(&port))) {
-            return true;
-        }
     }
     // a protocol the tunnel does not hold now: whoever listens there is someone else
     let (now_tcp, now_udp) = if tu.mode == "direct" { (false, false) } else { port_protos(&tu.transport) };
@@ -1862,6 +1847,17 @@ fn next_transport(order: &[String], cur: &str, ok: impl Fn(&str) -> bool) -> Opt
 
 // ------------------------------------------------------------------ the engine on the panel server
 
+/// Runs blocking work off the async workers; a panic in it is logged (the loop goes on)
+async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!("{}: the work stopped: {}", what, e);
+            None
+        }
+    }
+}
+
 pub async fn local_loop(app: Arc<App>) {
     let mgr = Manager::default();
     loop {
@@ -1869,33 +1865,39 @@ pub async fn local_loop(app: Arc<App>) {
         let ps = specs.clone();
         // stopped first, so the ports of a deleted tunnel are free when they are closed
         mgr.apply(specs).await;
-        let _ = tokio::task::spawn_blocking(move || super::agent::open_ports(&ps)).await;
+        blocking("tunnel ports", move || super::agent::open_ports(&ps)).await;
         let st = mgr.statuses().await;
         note_report("local", &st, false, false);
         seen().lock().unwrap_or_else(|e| e.into_inner()).insert(
             "local".into(),
             Seen { at: now(), version: crate::VERSION.into(), ip: host_of(&app, "local"), status: st, fw: Value::Null, listen: Value::Null, setup: Value::Null, stats: Value::Null },
         );
-        // the newest live measurements of every tunnel, for the path-quality report
-        super::quality::ingest(&app);
+        // the newest live measurements of every tunnel, for the path-quality report (3.85: nothing is written
+        // while the panel is being moved: the new server has the backup)
+        let frozen = crate::migrate::frozen();
+        if !frozen {
+            super::quality::ingest(&app);
+        }
         // the firewall guard of the panel's own server
         let g = tokio::task::spawn_blocking(|| crate::fw::report()["guard"].clone()).await.unwrap_or(Value::Null);
         let (fw_want, fw_confirm) = guard_answer(&app, "local", &g);
         let fw_fresh = guard_fresh().lock().unwrap_or_else(|e| e.into_inner()).remove("local");
-        let _ = tokio::task::spawn_blocking(move || {
+        blocking("firewall guard", move || {
             if fw_fresh {
                 crate::fw::guard_reset_note();
             }
             crate::fw::guard_tick(Some(fw_want), fw_confirm)
         })
         .await;
-        rotate_tick(&app);
+        if !frozen {
+            rotate_tick(&app);
+        }
         let want: Vec<(u8, String)> = servers(&app)
             .iter()
             .filter(|x| x.gre_n > 0 && x.gre_ip.parse::<std::net::Ipv4Addr>().is_ok())
             .map(|x| (x.gre_n, x.gre_ip.clone()))
             .collect();
-        let _ = tokio::task::spawn_blocking(move || gre_ensure(&want)).await;
+        blocking("GRE links", move || gre_ensure(&want)).await;
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
@@ -2269,6 +2271,9 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
             "down"
         };
         let mut v = serde_json::to_value(&tu).unwrap_or(Value::Null);
+        // 3.85: the link token is the tunnel's key (with it anyone can open a link to the exit): it never
+        // leaves the panel, only the servers get it
+        v["token"] = json!("");
         if tu.kind == "awg" {
             for k in ["entry_priv", "exit_priv", "psk"] {
                 v["awg"][k] = json!("");
@@ -2414,10 +2419,65 @@ fn holder_name(prog: &str, unit: &str) -> String {
 }
 
 /// Ports tunnel `t` listens on, per server: (server, port, udp)
+/// 3.85: whether a tunnel's own port is also one of the ports it forwards on the same server
+fn own_clash(t: &Tunnel) -> Option<String> {
+    if t.kind == "kup" || t.kind == "hy2" || t.kind == "fwd" || (t.kind == "awg" && !t.awg.wrap) || t.port == 0 {
+        return None;
+    }
+    let listener = if t.mode == "direct" { &t.exit } else { &t.entry };
+    if listener != &t.entry {
+        return None;
+    }
+    let (tcp, udp) = port_protos(&t.transport);
+    let has = |l: &[String]| parse_ports(l).into_iter().any(|p| p.0 == t.port);
+    if tcp && has(&t.tcp) {
+        return Some("the tunnel port is also in the forwarded TCP ports".into());
+    }
+    if udp && has(&t.udp) {
+        return Some("the tunnel port is also in the forwarded UDP ports".into());
+    }
+    None
+}
+
+/// 3.85: the one rule for every place a tunnel is turned on or changed (save, enable, a transport rotation): two
+/// enabled tunnels may not need the same port of the same protocol on the same server (`tunnel_needs`), and one
+/// ICMP KANKI-UP per exit (ICMP has no ports). Each place had its own copy of this, and they had drifted apart.
+fn clash_with(list: &[Tunnel], t: &Tunnel) -> Option<String> {
+    let mine = tunnel_needs(t);
+    let icmp = |x: &Tunnel| x.kind == "kup" && x.kup.as_ref().map(|c| c.raw_mode == "icmp").unwrap_or(false);
+    for o in list.iter().filter(|o| o.id != t.id && o.enabled) {
+        if icmp(t) && icmp(o) && o.exit == t.exit {
+            return Some(format!("the exit already has an ICMP KANKI-UP: \"{}\" (ICMP has no ports, one per server)", o.name));
+        }
+        let theirs = tunnel_needs(o);
+        if let Some((_, p, udp)) = mine.iter().find(|x| theirs.contains(x)) {
+            return Some(format!("{} port {} is already used by the tunnel \"{}\"", if *udp { "UDP" } else { "TCP" }, p, o.name));
+        }
+    }
+    None
+}
+
 fn tunnel_needs(t: &Tunnel) -> Vec<(String, u16, bool)> {
     let mut v = vec![];
-    // AmneziaWG and Hysteria2 links listen in their own programs (checked by the other tunnels' rules)
-    if t.kind == "hy2" || (t.kind == "awg" && !t.awg.wrap) {
+    // 3.85: Hysteria2 listens (UDP) on the exit and its client opens the forwarded ports on the entry; an
+    // AmneziaWG interface listens (UDP) on its listening side (its forwards go through the interface only).
+    // They were left out, so another tunnel could take the same port and one of the two never started
+    if t.kind == "hy2" {
+        if t.hy2.port > 0 {
+            v.push((t.exit.clone(), t.hy2.port, true));
+        }
+        for (p, _) in parse_ports(&t.tcp) {
+            v.push((t.entry.clone(), p, false));
+        }
+        for (p, _) in parse_ports(&t.udp) {
+            v.push((t.entry.clone(), p, true));
+        }
+        return v;
+    }
+    if t.kind == "awg" && !t.awg.wrap {
+        if t.awg.port > 0 {
+            v.push((if t.mode == "direct" { t.exit.clone() } else { t.entry.clone() }, t.awg.port, true));
+        }
         return v;
     }
     // KANKI-UP: the exit's raw ports (TCP or UDP by the raw mode; ICMP none) and the entry's UDP ports
@@ -2782,6 +2842,9 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
             return err(StatusCode::CONFLICT, &e);
         }
         if !t.awg.wrap {
+            if let Some(e) = clash_with(&list, &t) {
+                return err(StatusCode::CONFLICT, &e);
+            }
             if let Some(x) = list.iter_mut().find(|x| x.id == t.id) {
                 *x = t.clone();
             } else {
@@ -2835,62 +2898,12 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if !hy2_src && parse_ports(&t.tcp).is_empty() && parse_ports(&t.udp).is_empty() {
         return err(StatusCode::BAD_REQUEST, "add at least one TCP or UDP port to forward");
     }
-    // Ports each server must listen on, per protocol: the tunnel port on the listening side
-    // (UDP for quic / kcp / hq, TCP for the rest, both for dual) and the forwarded ports on the entry. Two enabled
-    // tunnels may not need the same port of the same protocol on the same server.
-    let listener = if t.mode == "direct" { t.exit.clone() } else { t.entry.clone() };
-    let mine_tcp: Vec<u16> = parse_ports(&t.tcp).into_iter().map(|p| p.0).collect();
-    let mine_udp: Vec<u16> = parse_ports(&t.udp).into_iter().map(|p| p.0).collect();
-    let my_pr = port_protos(&t.transport);
-    // does a tunnel port (of a transport with these protocols) hit one of these forwarded ports?
-    let hits = |pr: (bool, bool), port: u16, tcp: &[u16], udp: &[u16]| (pr.0 && tcp.contains(&port)) || (pr.1 && udp.contains(&port));
-    if listener == t.entry && t.port > 0 && t.kind != "kup" {
-        if my_pr.0 && mine_tcp.contains(&t.port) {
-            return err(StatusCode::BAD_REQUEST, "the tunnel port is also in the forwarded TCP ports");
-        }
-        if my_pr.1 && mine_udp.contains(&t.port) {
-            return err(StatusCode::BAD_REQUEST, "the tunnel port is also in the forwarded UDP ports");
-        }
+    // Ports each server must listen on, per protocol (`tunnel_needs`): the same rule as enabling and rotating
+    if let Some(e) = own_clash(&t) {
+        return err(StatusCode::BAD_REQUEST, &e);
     }
-    for o in list.iter().filter(|o| o.id != t.id && o.enabled && !(o.kind == "awg" && !o.awg.wrap)) {
-        // KANKI-UP holds a row of raw ports: every port either tunnel needs, on each server, by protocol
-        if t.kind == "kup" || o.kind == "kup" {
-            // ICMP has no port numbers: one ICMP KANKI-UP per exit server takes its echo packets
-            let icmp = |x: &Tunnel| x.kind == "kup" && x.kup.as_ref().map(|c| c.raw_mode == "icmp").unwrap_or(false);
-            if icmp(&t) && icmp(o) && o.exit == t.exit {
-                return err(StatusCode::CONFLICT, &format!("the exit already has an ICMP KANKI-UP: \"{}\" (ICMP has no ports, one per server)", o.name));
-            }
-            let theirs = tunnel_needs(o);
-            if let Some((_, p, udp)) = tunnel_needs(&t).into_iter().find(|x| theirs.contains(x)) {
-                return err(StatusCode::CONFLICT, &format!("{} port {} is already used by the tunnel \"{}\"", if udp { "UDP" } else { "TCP" }, p, o.name));
-            }
-            continue;
-        }
-        let o_listener: String = if o.mode == "direct" { o.exit.clone() } else { o.entry.clone() };
-        let o_pr = port_protos(&o.transport);
-        let o_tcp: Vec<u16> = parse_ports(&o.tcp).into_iter().map(|p| p.0).collect();
-        let o_udp: Vec<u16> = parse_ports(&o.udp).into_iter().map(|p| p.0).collect();
-        // tunnel port against the tunnel port of the other one (a protocol both use)
-        if t.port > 0 && o_listener == listener && ((my_pr.0 && o_pr.0) || (my_pr.1 && o_pr.1)) && o.port == t.port {
-            return err(StatusCode::CONFLICT, &format!("port {} is already used by the tunnel \"{}\"", t.port, o.name));
-        }
-        // my tunnel port against the ports the other one opens on its entry
-        if t.port > 0 && o.entry == listener && hits(my_pr, t.port, &o_tcp, &o_udp) {
-            return err(StatusCode::CONFLICT, &format!("port {} is already used by the tunnel \"{}\"", t.port, o.name));
-        }
-        // the tunnel port of the other one against the ports I open on my entry
-        if o.port > 0 && t.entry == o_listener && hits(o_pr, o.port, &mine_tcp, &mine_udp) {
-            return err(StatusCode::CONFLICT, &format!("port {} is already used by the tunnel \"{}\"", o.port, o.name));
-        }
-        // forwarded ports against forwarded ports on the same entry
-        if o.entry == t.entry {
-            if let Some(p) = mine_tcp.iter().find(|p| o_tcp.contains(p)) {
-                return err(StatusCode::CONFLICT, &format!("TCP port {} is already used by the tunnel \"{}\"", p, o.name));
-            }
-            if let Some(p) = mine_udp.iter().find(|p| o_udp.contains(p)) {
-                return err(StatusCode::CONFLICT, &format!("UDP port {} is already used by the tunnel \"{}\"", p, o.name));
-            }
-        }
+    if let Some(e) = clash_with(&list, &t) {
+        return err(StatusCode::CONFLICT, &e);
     }
     // what the servers themselves say: a port another program (or another Kanki service) holds
     if t.enabled {
@@ -3105,6 +3118,19 @@ async fn tunnel_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(S
     let _ = guard!(app, h, "nodes");
     let _edit = tunnels_edit();
     let mut list = tunnels(&app);
+    // 3.85: turning a tunnel on is held to the same port rule as saving it (a disabled tunnel's ports may
+    // have been taken since)
+    if action == "enable" {
+        let Some(t) = list.iter().find(|t| t.id == id) else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
+        if !t.enabled {
+            if let Some(e) = clash_with(&list, t) {
+                return err(StatusCode::CONFLICT, &e);
+            }
+            if let Some(e) = live_clash(&app, t, None) {
+                return err(StatusCode::CONFLICT, &e);
+            }
+        }
+    }
     let Some(t) = list.iter_mut().find(|t| t.id == id) else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
     match action.as_str() {
         "enable" => t.enabled = true,
@@ -3423,7 +3449,7 @@ pub(crate) fn ask_ssl_retry(id: &str) {
 async fn server_ssl_retry(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     let _ = guard!(app, h, "nodes");
     if id == "local" {
-        let _ = tokio::task::spawn_blocking(crate::certbot::retry_now).await;
+        blocking("certificate retry", crate::certbot::retry_now).await;
         return Json(json!({ "ok": true })).into_response();
     }
     if !servers(&app).iter().any(|s| s.id == id) {
@@ -3448,7 +3474,7 @@ async fn server_fw_close(State(app): St, h: HeaderMap, Path(id): Path<String>, J
         return err(StatusCode::BAD_REQUEST, "no port to close");
     }
     if id == "local" {
-        let _ = tokio::task::spawn_blocking(move || crate::fw::close_unused(&rules)).await;
+        blocking("firewall close", move || crate::fw::close_unused(&rules)).await;
         return Json(json!({ "ok": true })).into_response();
     }
     if !servers(&app).iter().any(|s| s.id == id) {
@@ -3568,11 +3594,25 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         // removed here: the agent stops its tunnels and uninstalls. Unknown (never added here): it is
         // told nothing that makes it remove anything
         if was_removed(&app, &id) {
-            note_gone(&id);
-            // 3.69: signed with its old token when the report was (the agent only trusts a signed «gone» then)
-            if let Some(tok) = removed_token(&app, &id).filter(|t| crate::sign::verify(t, &h, "POST", REPORT_PATH, &raw, now()).is_ok()) {
+            // 3.85: only the removed server itself moves its removal on (anyone who knew its id could mark it
+            // done, and the panel stopped waiting for a server that never uninstalled): signed with its old
+            // token, or the old token sent. Removals from before the panel kept tokens have none to check
+            let Some(tok) = removed_token(&app, &id) else {
+                note_gone(&id);
+                return (StatusCode::GONE, "this server is not in the panel any more").into_response();
+            };
+            if crate::sign::is_signed(&h) {
+                if let Err(r) = crate::sign::verify(&tok, &h, "POST", REPORT_PATH, &raw, now()) {
+                    return err(StatusCode::UNAUTHORIZED, r.text());
+                }
+                note_gone(&id);
+                // 3.69: signed with its old token (the agent only trusts a signed «gone» then)
                 return signed_answer(&tok, &h, StatusCode::GONE, &[], b"this server is not in the panel any more".to_vec());
             }
+            if token.is_empty() || !util::ct_eq(&token, &tok) {
+                return err(StatusCode::FORBIDDEN, "wrong token");
+            }
+            note_gone(&id);
             return (StatusCode::GONE, "this server is not in the panel any more").into_response();
         }
         return (StatusCode::NOT_FOUND, "this panel does not know this server").into_response();
@@ -4555,6 +4595,75 @@ mod fwd_tests {
 #[cfg(test)]
 mod input_tests {
     use super::*;
+
+    fn t(id: &str, kind: &str, entry: &str, exit: &str, tr: &str, port: u16) -> Tunnel {
+        Tunnel { id: id.into(), name: id.into(), kind: kind.into(), entry: entry.into(), exit: exit.into(), mode: "reverse".into(), transport: tr.into(), port, enabled: true, ..Default::default() }
+    }
+
+    /// 3.85: Hysteria2 and plain AmneziaWG count in the one port rule, which save, enable and rotation share
+    #[test]
+    fn hysteria_and_amneziawg_ports_clash_like_any_tunnel() {
+        let mut hy = t("hy", "hy2", "ir", "de", "", 0);
+        hy.hy2.port = 8443;
+        hy.tcp = vec!["2096".into()];
+        assert!(tunnel_needs(&hy).contains(&("de".into(), 8443, true)));
+        assert!(tunnel_needs(&hy).contains(&("ir".into(), 2096, false)));
+        let mut aw = t("aw", "awg", "ir", "de", "", 0);
+        aw.awg.port = 51820;
+        assert_eq!(tunnel_needs(&aw), vec![("ir".to_string(), 51820, true)]);
+        aw.mode = "direct".into();
+        assert_eq!(tunnel_needs(&aw), vec![("de".to_string(), 51820, true)]);
+
+        // a direct QUIC tunnel listening on the exit's UDP 8443 meets the Hysteria2 server there
+        let mut q = t("q", "", "fr", "de", "quic", 8443);
+        q.mode = "direct".into();
+        q.udp = vec!["5000".into()];
+        assert!(clash_with(&[hy.clone()], &q).is_some_and(|e| e.contains("UDP port 8443") && e.contains("\"hy\"")));
+        // TCP on the same number is another socket
+        q.transport = "tcp".into();
+        assert!(clash_with(&[hy.clone()], &q).is_none());
+        // a ws tunnel forwarding TCP 2096 on the same entry meets the Hysteria2 client's port
+        let mut w = t("w", "", "ir", "nl", "ws", 9000);
+        w.tcp = vec!["2096".into()];
+        assert!(clash_with(&[hy.clone()], &w).is_some());
+        // a disabled tunnel holds nothing; the tunnel itself is not its own rival
+        hy.enabled = false;
+        assert!(clash_with(&[hy.clone()], &w).is_none());
+        assert!(clash_with(&[w.clone()], &w).is_none());
+        // rotation sees the AmneziaWG port too: a UDP transport on 51820 at the same listener is refused
+        let app = super::quality_tests::test_app();
+        let mut r = t("r", "", "ir", "de", "tcp", 51820);
+        r.tcp = vec!["443".into()];
+        aw.mode = "reverse".into();
+        assert!(rotate_clash(&app, &[aw.clone()], &r, "quic"));
+        assert!(!rotate_clash(&app, &[aw], &r, "ws"));
+        // its own forwarded port
+        r.tcp = vec!["51820".into()];
+        assert!(own_clash(&r).is_some());
+    }
+
+    /// 3.85: a removed server's removal moves on only for the server itself; the token stays out of the list
+    #[tokio::test]
+    async fn only_the_removed_server_can_say_it_is_gone() {
+        let app = super::quality_tests::test_app();
+        let id = format!("gone{}", rand_token(6).to_lowercase());
+        mark_removed(&app, &id, "the-old-token-0123456789");
+        removals().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            id.clone(),
+            Removal { id: id.clone(), kind: "server".into(), name: "x".into(), at: now(), steps: vec![Step { server: id.clone(), name: "x".into(), what: "server".into(), tunnel: String::new(), state: "wait".into(), ping: 0, gone: 0 }] },
+        );
+        let gone = || removals().lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|r| r.steps[0].gone).unwrap_or(99);
+        let report = |tok: &str| axum::body::Bytes::from(serde_json::to_vec(&json!({ "id": id, "token": tok })).unwrap_or_default());
+        for bad in ["", "guess"] {
+            let r = agent_report(State(app.clone()), HeaderMap::new(), report(bad)).await;
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(gone(), 0, "a stranger did not move the removal on");
+        let r = agent_report(State(app.clone()), HeaderMap::new(), report("the-old-token-0123456789")).await;
+        assert_eq!(r.status(), StatusCode::GONE);
+        assert_eq!(gone(), 1);
+        removals().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
 
     #[test]
     fn hosts_paths_and_ports_with_a_line_break_or_quote_are_refused() {
