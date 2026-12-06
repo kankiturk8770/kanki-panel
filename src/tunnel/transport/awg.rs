@@ -10,7 +10,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -303,6 +302,44 @@ fn safe(s: &AwgSpec) -> AwgSpec {
     x
 }
 
+/// Networks the far end of a tunnel never reaches through an exit unless the admin named them: this machine,
+/// private and carrier networks, link-local (the cloud metadata service) and multicast
+const PRIVATE_V4: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"];
+
+/// 3.85: what an exit lets in from its tunnel interface, as `INPUT ...` / `FORWARD ...` rules in the order they are
+/// inserted (each `-I` goes on top, so the last one here is the first one checked). The entry (or anyone holding
+/// its key) reached SSH, the panel, the agent and the cloud metadata service of the exit through it. Now:
+/// INPUT only replies, ping and the forwarded ports when they end here; FORWARD nothing private but the forward
+/// target and the routes the admin sent through the tunnel; the metadata address never.
+fn exit_isolation(s: &AwgSpec) -> Vec<String> {
+    let mut v = vec!["INPUT -i %i -j DROP".to_string()];
+    if s.fwd_target.trim().is_empty() {
+        for (proto, list) in [("tcp", &s.fwd_tcp), ("udp", &s.fwd_udp)] {
+            let mut ports: Vec<u16> = fwd_pairs(list).into_iter().map(|p| p.1).collect();
+            ports.sort_unstable();
+            ports.dedup();
+            for p in ports {
+                v.push(format!("INPUT -i %i -p {} --dport {} -j ACCEPT", proto, p));
+            }
+        }
+    }
+    v.push("INPUT -i %i -p icmp --icmp-type echo-request -j ACCEPT".into());
+    v.push("INPUT -i %i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT".into());
+    for net in PRIVATE_V4 {
+        v.push(format!("FORWARD -i %i -d {} -j DROP", net));
+    }
+    let mut allow: Vec<String> = s.routes.iter().map(|r| r.trim().to_string()).filter(|r| cidr_ok(r)).collect();
+    if let Ok(ip) = s.fwd_target.trim().parse::<std::net::Ipv4Addr>() {
+        allow.push(format!("{}/32", ip));
+    }
+    allow.dedup();
+    for a in allow {
+        v.push(format!("FORWARD -i %i -d {} -j ACCEPT", a));
+    }
+    v.push("FORWARD -i %i -d 169.254.169.254/32 -j DROP".into());
+    v
+}
+
 /// the text of the .conf file (also what the panel offers for download)
 pub fn render(s: &AwgSpec) -> String {
     let s = &safe(s);
@@ -318,7 +355,8 @@ pub fn render(s: &AwgSpec) -> String {
         up.push(add);
         down.push(del);
     };
-    let ipt = |a: &str| format!("iptables {} || true", a);
+    // -w: wait for the xtables lock (another rule change at the same moment failed the whole PostUp line)
+    let ipt = |a: &str| format!("iptables -w {} || true", a);
     // let the traffic through the interface
     both(ipt("-I FORWARD -i %i -j ACCEPT"), ipt("-D FORWARD -i %i -j ACCEPT"));
     both(ipt("-I FORWARD -o %i -j ACCEPT"), ipt("-D FORWARD -o %i -j ACCEPT"));
@@ -331,6 +369,9 @@ pub fn render(s: &AwgSpec) -> String {
         if s.nat_exit {
             let r = format!("-t nat -A POSTROUTING -s {} ! -o %i -j MASQUERADE", net30(&s.peer_ip));
             both(ipt(&r), ipt(&r.replace("-A POSTROUTING", "-D POSTROUTING")));
+        }
+        for r in exit_isolation(s) {
+            both(ipt(&format!("-I {}", r)), ipt(&format!("-D {}", r)));
         }
     } else {
         let any = !s.routes.is_empty() || !s.src_routes.is_empty() || !s.fwd_tcp.is_empty() || !s.fwd_udp.is_empty();
@@ -354,7 +395,9 @@ pub fn render(s: &AwgSpec) -> String {
         }
         for (proto, list) in [("tcp", &s.fwd_tcp), ("udp", &s.fwd_udp)] {
             for (a, b) in fwd_pairs(list) {
-                let r = format!("-t nat -A PREROUTING -p {} --dport {} -j DNAT --to-destination {}:{}", proto, a, tgt, b);
+                // 3.85: only what comes to this machine (a packet routed through it to another host on that port
+                // was taken into the tunnel too)
+                let r = format!("-t nat -A PREROUTING -p {} -m addrtype --dst-type LOCAL --dport {} -j DNAT --to-destination {}:{}", proto, a, tgt, b);
                 both(ipt(&r), ipt(&r.replace("-A PREROUTING", "-D PREROUTING")));
             }
         }
@@ -400,7 +443,8 @@ struct Shared {
     stamp: Option<Instant>,
     errors: HashMap<String, String>,
     rtt: HashMap<String, u64>,
-    installed: Option<Result<(), String>>,
+    /// the last try to install the tools and when (a failure is tried again after `INSTALL_RETRY`)
+    installed: Option<(Result<(), String>, Instant)>,
     since: HashMap<String, u64>,
 }
 
@@ -431,20 +475,10 @@ impl Drop for BusyGuard {
     }
 }
 
-fn sh(cmd: &str) -> (bool, String) {
-    match Command::new("sh").arg("-c").arg(cmd).stdin(Stdio::null()).output() {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stdout).to_string();
-            t.push_str(&String::from_utf8_lossy(&o.stderr));
-            (o.status.success(), t.trim().to_string())
-        }
-        Err(e) => (false, e.to_string()),
-    }
-}
+use super::sys::{have, logged, run, run_env};
 
-fn have(tool: &str) -> bool {
-    sh(&format!("command -v {} >/dev/null 2>&1", tool)).0
-}
+/// 3.85: a failed install is tried again after this long (it ran apt on every reconcile, every few seconds)
+const INSTALL_RETRY: Duration = Duration::from_secs(600);
 
 /// installs AmneziaWG (and iptables) on Debian / Ubuntu the first time it is needed
 fn ensure_tools() -> Result<(), String> {
@@ -455,12 +489,28 @@ fn ensure_tools() -> Result<(), String> {
         return Err("awg-quick is not installed (only Debian / Ubuntu are installed automatically). Install amneziawg-tools and amneziawg-go / the kernel module".into());
     }
     eprintln!("awg tunnel: installing AmneziaWG ...");
-    let script = "export DEBIAN_FRONTEND=noninteractive; \
-        (command -v add-apt-repository >/dev/null 2>&1 || apt-get install -y -qq software-properties-common >/dev/null 2>&1); \
-        add-apt-repository -y ppa:amnezia/ppa >/dev/null 2>&1; apt-get update -qq >/dev/null 2>&1; \
-        apt-get install -y -qq iproute2 iptables >/dev/null 2>&1; \
-        apt-get install -y -qq amneziawg amneziawg-tools >/dev/null 2>&1 || apt-get install -y -qq amneziawg-dkms amneziawg-tools >/dev/null 2>&1 || apt-get install -y -qq amneziawg-tools >/dev/null 2>&1";
-    let _ = sh(script);
+    let env = [("DEBIAN_FRONTEND", "noninteractive")];
+    let apt = |args: &[&str]| {
+        let (ok, out) = run_env("apt-get", args, &env, 600);
+        if !ok {
+            eprintln!("awg tunnel: apt-get {} failed: {}", args.join(" "), super::sys::last_line(&out));
+        }
+        ok
+    };
+    if !have("add-apt-repository") {
+        apt(&["install", "-y", "-qq", "software-properties-common"]);
+    }
+    if !run_env("add-apt-repository", &["-y", "ppa:amnezia/ppa"], &env, 300).0 {
+        eprintln!("awg tunnel: the Amnezia PPA could not be added");
+    }
+    apt(&["update", "-qq"]);
+    apt(&["install", "-y", "-qq", "iproute2", "iptables"]);
+    // the kernel module package first, then the DKMS build, then the tools alone (amneziawg-go does the rest)
+    for pkgs in [["amneziawg", "amneziawg-tools"].as_slice(), &["amneziawg-dkms", "amneziawg-tools"], &["amneziawg-tools"]] {
+        if apt(&[&["install", "-y", "-qq"][..], pkgs].concat()) {
+            break;
+        }
+    }
     if have("awg-quick") && have("awg") {
         Ok(())
     } else {
@@ -469,7 +519,11 @@ fn ensure_tools() -> Result<(), String> {
 }
 
 fn up_now(iface: &str) -> bool {
-    sh(&format!("awg show {} >/dev/null 2>&1", iface)).0
+    run("awg", &["show", iface], 10).0
+}
+
+fn down(iface: &str) {
+    logged(&format!("awg tunnel {}", iface), "awg-quick", &["down", iface], 60);
 }
 
 fn conf_path(iface: &str) -> String {
@@ -485,10 +539,11 @@ fn reconcile() {
     } else {
         let cached = guard().installed.clone();
         match cached {
-            Some(Ok(())) => Ok(()),
+            Some((Ok(()), _)) => Ok(()),
+            Some((Err(e), at)) if at.elapsed() < INSTALL_RETRY => Err(e),
             _ => {
                 let r = ensure_tools();
-                guard().installed = Some(r.clone());
+                guard().installed = Some((r.clone(), Instant::now()));
                 r
             }
         }
@@ -500,8 +555,11 @@ fn reconcile() {
             if let Some(i) = name.strip_suffix(".conf") {
                 if i.starts_with(PREFIX) && !want.iter().any(|w| w.iface == i) {
                     eprintln!("awg tunnel {}: removing", i);
-                    let _ = sh(&format!("awg-quick down {} 2>&1", i));
-                    let _ = std::fs::remove_file(e.path());
+                    // only interfaces this agent made: the name went into a command line
+                    if i.len() <= 15 && i.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        down(i);
+                    }
+                    super::sys::remove(&e.path());
                 }
             }
         }
@@ -516,19 +574,18 @@ fn reconcile() {
                 let same = std::fs::read_to_string(&path).map(|t| t == text).unwrap_or(false);
                 let up = up_now(&w.iface);
                 if !same || !up {
-                    let _ = std::fs::create_dir_all(CONF_DIR);
                     if up {
-                        let _ = sh(&format!("awg-quick down {} 2>&1", w.iface));
+                        down(&w.iface);
                     }
-                    if let Err(e) = std::fs::write(&path, &text) {
+                    // 3.85: the private key goes in at once with 0600, in one rename (it was written world-readable
+                    // and chmod-ed after)
+                    if let Err(e) = std::fs::create_dir_all(CONF_DIR).and_then(|_| crate::util::write_private(&path, &text)) {
                         err = format!("cannot write {}: {}", path, e);
                     } else {
-                        let _ = sh(&format!("chmod 600 {}", path));
-                        let (ok, out) = sh(&format!("awg-quick up {} 2>&1", w.iface));
+                        let (ok, out) = run("awg-quick", &["up", &w.iface], 120);
                         if !ok {
-                            let line = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("awg-quick failed").to_string();
-                            err = format!("awg-quick up: {}", line);
-                            let _ = sh(&format!("awg-quick down {} 2>&1", w.iface));
+                            err = format!("awg-quick up: {}", super::sys::last_line(&out));
+                            down(&w.iface);
                         } else {
                             eprintln!("awg tunnel {}: up", w.iface);
                             guard().since.insert(w.iface.clone(), crate::util::now() as u64);
@@ -537,11 +594,9 @@ fn reconcile() {
                 }
                 if err.is_empty() {
                     // delay to the other end of the link (only meaningful once it answers)
-                    let (ok, out) = sh(&format!("ping -c 1 -W 1 -I {} {} 2>/dev/null | sed -n 's/.*time=\\([0-9.]*\\) ms.*/\\1/p'", w.iface, w.peer_ip));
-                    if ok {
-                        if let Ok(v) = out.trim().parse::<f64>() {
-                            guard().rtt.insert(w.iface.clone(), v.round() as u64);
-                        }
+                    let (ok, out) = run("ping", &["-n", "-c", "1", "-W", "1", "-I", &w.iface, "--", &w.peer_ip], 5);
+                    if let Some(v) = ok.then(|| super::sys::ping_ms(&out)).flatten() {
+                        guard().rtt.insert(w.iface.clone(), v);
                     }
                 }
             }
@@ -614,7 +669,7 @@ pub fn statuses() -> Vec<super::engine::Status> {
     let now = crate::util::now();
     let mut out = vec![];
     for w in want {
-        let (_, dump) = sh(&format!("awg show {} dump 2>/dev/null", w.iface));
+        let (_, dump) = run("awg", &["show", &w.iface, "dump"], 10);
         let mut hs = 0i64;
         let (mut rx, mut tx) = (0u64, 0u64);
         for line in dump.lines().skip(1) {
@@ -675,6 +730,30 @@ mod tests {
         assert!(c.contains("Jc = 4"));
         assert!(c.contains("10.0.0.0/8"));
         assert!(!c.contains("rm -rf") && !c.contains("reboot") && !c.contains("touch") && !c.contains("PostUp = rm"));
+    }
+
+    /// The entry reaches only the forwarded ports and the routes it was given on the exit: never SSH, the panel or
+    /// the cloud metadata service
+    #[test]
+    fn an_exit_lets_the_tunnel_reach_only_what_was_forwarded() {
+        let s = AwgSpec { iface: "kawg1".into(), role: "exit".into(), address: "10.88.1.2/30".into(), peer_ip: "10.88.1.1".into(), fwd_tcp: vec!["8443:443".into()], fwd_udp: vec!["51820".into()], routes: vec!["192.168.50.0/24".into()], ..Default::default() };
+        let c = render(&s);
+        let up: Vec<&str> = c.lines().filter(|l| l.starts_with("PostUp = iptables")).collect();
+        let pos = |needle: &str| up.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {up:#?}"));
+        // inserted at the top one after another: the DROP goes in first, so it is checked last
+        assert!(pos("-I INPUT -i %i -j DROP") < pos("-I INPUT -i %i -p tcp --dport 443 -j ACCEPT"));
+        assert!(pos("-p udp --dport 51820 -j ACCEPT") > pos("-I INPUT -i %i -j DROP"));
+        assert!(!up.iter().any(|l| l.contains("--dport 22 ") || l.contains("--dport 8443 -j ACCEPT")));
+        assert!(pos("-I FORWARD -i %i -d 192.168.0.0/16 -j DROP") < pos("-I FORWARD -i %i -d 192.168.50.0/24 -j ACCEPT"));
+        assert!(pos("-d 192.168.50.0/24 -j ACCEPT") < pos("-d 169.254.169.254/32 -j DROP"));
+        assert!(c.contains("PostDown = iptables -w -D INPUT -i %i -j DROP || true"));
+        // a forward to another host: nothing of the exit itself is opened, the host is let through
+        let t = AwgSpec { fwd_target: "10.1.2.3".into(), ..s.clone() };
+        let c = render(&t);
+        assert!(!c.contains("--dport 443 -j ACCEPT") && c.contains("-I FORWARD -i %i -d 10.1.2.3/32 -j ACCEPT"));
+        // the entry DNATs only what is addressed to it
+        let e = AwgSpec { role: "entry".into(), ..s };
+        assert!(render(&e).contains("-t nat -A PREROUTING -p tcp -m addrtype --dst-type LOCAL --dport 8443 -j DNAT --to-destination 10.88.1.1:443"));
     }
 
     /// The core of the port-leak fix: a panic that poisons the shared lock must not wedge the

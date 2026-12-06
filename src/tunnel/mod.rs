@@ -36,6 +36,7 @@ pub mod quality;
 pub mod quic;
 #[path = "transport/salamander.rs"]
 pub mod salamander;
+pub mod sys;
 
 #[cfg(test)]
 mod tests;

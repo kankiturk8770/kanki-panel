@@ -755,10 +755,11 @@ fn awg_spec(app: &App, t: &Tunnel, role: &str) -> AwgSpec {
         params: c.params.clone(),
         lockdown: c.wrap && c.lockdown,
         nat_exit: c.nat_exit,
-        routes: if entry { c.routes.clone() } else { vec![] },
+        // 3.85: the exit gets the routes and forwarded ports too: they are all its tunnel interface lets through
+        routes: c.routes.clone(),
         src_routes: if entry { c.src_routes.clone() } else { vec![] },
-        fwd_tcp: if entry { c.fwd_tcp.clone() } else { vec![] },
-        fwd_udp: if entry { c.fwd_udp.clone() } else { vec![] },
+        fwd_tcp: c.fwd_tcp.clone(),
+        fwd_udp: c.fwd_udp.clone(),
         fwd_target: c.fwd_target.clone(),
         open_udp,
         table: 20000 + c.n as u32,
@@ -998,9 +999,10 @@ fn hy2_spec(app: &App, t: &Tunnel, role: &str) -> Hy2Spec {
         sni: if entry { c.sni.clone() } else { String::new() },
         up_mbps: c.up_mbps,
         down_mbps: c.down_mbps,
-        fwd_tcp: if entry { t.tcp.clone() } else { vec![] },
-        fwd_udp: if entry { t.udp.clone() } else { vec![] },
-        target: if entry { t.target.clone() } else { String::new() },
+        // 3.85: the exit gets them too: they are all its ACL lets the client reach on private addresses
+        fwd_tcp: t.tcp.clone(),
+        fwd_udp: t.udp.clone(),
+        target: t.target.clone(),
         src_routes: if entry { c.src_routes.clone() } else { vec![] },
         n: c.n,
         mtu: c.mtu,
@@ -1008,7 +1010,7 @@ fn hy2_spec(app: &App, t: &Tunnel, role: &str) -> Hy2Spec {
         // picks its random ports from (the VPN Hysteria2 stats port is 30000-39999)
         stats_port: if entry { 0 } else { 61000 + c.n as u16 },
         // the stats API only listens on 127.0.0.1 of the exit; its secret is derived from the password
-        stats_secret: if entry { String::new() } else { format!("s{}", &c.auth[..c.auth.len().min(24)]) },
+        stats_secret: if entry { String::new() } else { hy2t::stats_secret(&c.auth) },
         // the measuring forward (UDP; the stats API on the same number is TCP)
         probe: 61000 + c.n as u16,
     }

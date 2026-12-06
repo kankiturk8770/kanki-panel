@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, ToSocketAddrs};
-use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -104,6 +104,15 @@ pub(crate) fn resolve(h: &str) -> Option<Ipv4Addr> {
     })
 }
 
+/// A tunnel whose values may go into the commands. 3.85: the exit of a nat tunnel needs no address of the entry
+/// (it may have none yet: it was dropped, and its rules with it)
+fn usable(w: &FwdSpec) -> bool {
+    let shape = matches!(w.mode.as_str(), "nat" | "gre") && matches!(w.role.as_str(), "entry" | "exit") && (!w.gre() || (1..=250).contains(&w.n));
+    let p = w.peer.trim();
+    let peer = (w.mode == "nat" && w.role == "exit" && p.is_empty()) || p.parse::<Ipv4Addr>().is_ok() || host_ok(p.trim_start_matches('[').trim_end_matches(']').rsplit_once(':').map(|x| x.0).unwrap_or(p));
+    shape && peer
+}
+
 /// One `iptables` call: (table, arguments)
 type Rule = (&'static str, Vec<String>);
 
@@ -118,8 +127,22 @@ pub fn rules(w: &FwdSpec, peer: Ipv4Addr) -> Vec<Rule> {
     if w.gre() {
         // GRE packets of the other server only
         out.push(("filter", s(&["-A", "KFWD-IN", "-p", "gre", "-s", &peer, "-j", "ACCEPT"])));
-        // what comes in through the link reaches this server (the cores listen on every address)
-        out.push(("filter", s(&["-A", "KFWD-IN", "-i", &w.iface(), "-j", "ACCEPT"])));
+        // 3.85: what comes in through the link reaches this server only on the forwarded ports (the exit, when they
+        // end here) and as ping and replies; the rest is dropped (the other end reached SSH, the panel and the agent)
+        let i = w.iface();
+        out.push(("filter", s(&["-A", "KFWD-IN", "-i", &i, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"])));
+        out.push(("filter", s(&["-A", "KFWD-IN", "-i", &i, "-p", "icmp", "--icmp-type", "echo-request", "-j", "ACCEPT"])));
+        if w.role == "exit" && w.target.trim().parse::<Ipv4Addr>().is_err() {
+            for (proto, list) in [("tcp", &w.tcp), ("udp", &w.udp)] {
+                let mut ports: Vec<u16> = crate::tunnel::engine::parse_ports(list).into_iter().map(|p| p.1).collect();
+                ports.sort_unstable();
+                ports.dedup();
+                for p in ports {
+                    out.push(("filter", s(&["-A", "KFWD-IN", "-i", &i, "-p", proto, "--dport", &p.to_string(), "-j", "ACCEPT"])));
+                }
+            }
+        }
+        out.push(("filter", s(&["-A", "KFWD-IN", "-i", &i, "-j", "DROP"])));
         // TCP through the link: segments that fit its MTU, never a black hole
         out.push(("mangle", s(&["-A", "KFWD-MSS", "-o", &w.iface(), "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"])));
     }
@@ -185,6 +208,22 @@ struct Shared {
     rtt: HashMap<String, u64>,
     peers: HashMap<String, Ipv4Addr>,
     since: HashMap<String, u64>,
+    /// the /32 routes put into GRE links: (target, link). 3.85: the ones no tunnel wants any more are taken out
+    /// (a target that changed left its old route behind, pointing into the link)
+    routes: Vec<(String, String)>,
+}
+
+fn busy() -> &'static AtomicBool {
+    static B: AtomicBool = AtomicBool::new(false);
+    &B
+}
+
+/// Clears `busy` whatever happens to the worker (a panic too)
+struct BusyGuard;
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        busy().store(false, Ordering::SeqCst);
+    }
 }
 
 fn shared() -> &'static Mutex<Shared> {
@@ -197,14 +236,25 @@ fn guard() -> std::sync::MutexGuard<'static, Shared> {
 }
 
 fn run(prog: &str, args: &[String]) -> (bool, String) {
-    match Command::new(prog).args(args).stdin(Stdio::null()).output() {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stdout).to_string();
-            t.push_str(&String::from_utf8_lossy(&o.stderr));
-            (o.status.success(), t.trim().to_string())
-        }
-        Err(e) => (false, e.to_string()),
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    super::sys::run(prog, &a, 30)
+}
+
+/// Runs it and logs a failure (the round goes on: the next one tries again)
+fn must(prog: &str, args: &[String]) -> bool {
+    let (ok, out) = run(prog, args);
+    if !ok {
+        eprintln!("direct tunnel: {} {} failed: {}", prog, args.join(" "), super::sys::last_line(&out));
     }
+    ok
+}
+
+fn must_ipt(table: &str, args: &[String]) -> bool {
+    let (ok, out) = ipt(table, args);
+    if !ok {
+        eprintln!("direct tunnel: iptables -t {} {} failed: {}", table, args.join(" "), super::sys::last_line(&out));
+    }
+    ok
 }
 
 fn ipt(table: &str, args: &[String]) -> (bool, String) {
@@ -217,16 +267,21 @@ fn ipt(table: &str, args: &[String]) -> (bool, String) {
 fn chains(empty: bool) {
     for (table, ch, from) in CHAINS {
         let jump = s(&[from, "-j", ch]);
+        let there = ipt(table, &s(&["-S", ch])).0;
         if empty {
             while ipt(table, &[vec!["-D".to_string()], jump.clone()].concat()).0 {}
-            let _ = ipt(table, &s(&["-F", ch]));
-            let _ = ipt(table, &s(&["-X", ch]));
+            if there {
+                must_ipt(table, &s(&["-F", ch]));
+                must_ipt(table, &s(&["-X", ch]));
+            }
             continue;
         }
-        let _ = ipt(table, &s(&["-N", ch]));
-        let _ = ipt(table, &s(&["-F", ch]));
+        if !there {
+            must_ipt(table, &s(&["-N", ch]));
+        }
+        must_ipt(table, &s(&["-F", ch]));
         if !ipt(table, &[vec!["-C".to_string()], jump.clone()].concat()).0 {
-            let _ = ipt(table, &[vec!["-I".to_string()], jump.clone()].concat());
+            must_ipt(table, &[vec!["-I".to_string()], jump.clone()].concat());
         }
     }
 }
@@ -242,7 +297,7 @@ fn keep_first() {
         }
         let jump = s(&[from, "-j", ch]);
         while ipt(table, &[vec!["-D".to_string()], jump.clone()].concat()).0 {}
-        let _ = ipt(table, &[vec!["-I".to_string()], jump].concat());
+        must_ipt(table, &[vec!["-I".to_string()], jump].concat());
     }
 }
 
@@ -257,19 +312,21 @@ fn gre_links(want: &[(FwdSpec, Ipv4Addr)]) -> HashMap<String, String> {
         .collect();
     for n in &have {
         if !want.iter().any(|(w, _)| w.gre() && &w.iface() == n) {
-            let _ = run("ip", &s(&["link", "del", n]));
+            must("ip", &s(&["link", "del", n]));
         }
     }
-    if want.iter().any(|(w, _)| w.gre()) {
+    if want.iter().any(|(w, _)| w.gre()) && !std::path::Path::new("/sys/module/ip_gre").exists() {
         // the GRE module is not always loaded
-        let _ = run("modprobe", &s(&["ip_gre"]));
+        must("modprobe", &s(&["ip_gre"]));
     }
     for (w, peer) in want.iter().filter(|(w, _)| w.gre()) {
         let name = w.iface();
         let (_, d) = run("ip", &s(&["-d", "link", "show", &name]));
         let right = d.contains(&format!("remote {}", peer));
         if !right {
-            let _ = run("ip", &s(&["link", "del", &name]));
+            if d.contains(&name) {
+                must("ip", &s(&["link", "del", &name]));
+            }
             let (ok, out) = run("ip", &s(&["tunnel", "add", &name, "mode", "gre", "remote", &peer.to_string(), "ttl", "255"]));
             if !ok {
                 let why = out.lines().last().unwrap_or("ip tunnel add failed");
@@ -281,8 +338,9 @@ fn gre_links(want: &[(FwdSpec, Ipv4Addr)]) -> HashMap<String, String> {
                 continue;
             }
         }
-        let _ = run("ip", &s(&["addr", "replace", &format!("{}/30", w.own_ip()), "dev", &name]));
-        let _ = run("ip", &s(&["link", "set", &name, "mtu", "1476", "up"]));
+        if !must("ip", &s(&["addr", "replace", &format!("{}/30", w.own_ip()), "dev", &name])) || !must("ip", &s(&["link", "set", &name, "mtu", "1476", "up"])) {
+            err.insert(w.tid.clone(), "GRE link: its address could not be set".into());
+        }
     }
     err
 }
@@ -309,11 +367,21 @@ fn reconcile() {
     // a round that failed somewhere is tried again (a module loaded, an address learned since)
     let same = applied.as_ref() == Some(&want) && guard().peers == peers_now && guard().errors.values().all(|e| e.is_empty()) && errors.is_empty();
     if !same {
+        // routes into links of the last round that this one does not make again
+        let new_routes: Vec<(String, String)> = ready
+            .iter()
+            .filter(|(w, _)| w.gre())
+            .flat_map(|(w, p)| rules(w, *p).into_iter().filter(|(t, _)| *t == "route").map(|(_, a)| (a[0].clone(), w.iface())).collect::<Vec<_>>())
+            .collect();
+        let old_routes = std::mem::take(&mut guard().routes);
+        for (t, dev) in old_routes.iter().filter(|r| !new_routes.contains(r)) {
+            must("ip", &s(&["route", "del", &format!("{}/32", t), "dev", dev]));
+        }
         if want.is_empty() {
             chains(true);
             gre_links(&[]);
         } else {
-            let _ = run("sysctl", &s(&["-w", "net.ipv4.ip_forward=1"]));
+            must("sysctl", &s(&["-w", "net.ipv4.ip_forward=1"]));
             errors.extend(gre_links(&ready));
             chains(false);
             for (w, peer) in &ready {
@@ -322,7 +390,9 @@ fn reconcile() {
                 }
                 for (table, args) in rules(w, *peer) {
                     if table == "route" {
-                        let _ = run("ip", &s(&["route", "replace", &format!("{}/32", args[0]), "dev", &w.iface()]));
+                        if !must("ip", &s(&["route", "replace", &format!("{}/32", args[0]), "dev", &w.iface()])) {
+                            errors.insert(w.tid.clone(), format!("the route to {} could not be set", args[0]));
+                        }
                         continue;
                     }
                     let (ok, out) = ipt(table, &args);
@@ -337,6 +407,7 @@ fn reconcile() {
         g.applied = Some(want.clone());
         g.peers = peers_now;
         g.errors = errors.clone();
+        g.routes = new_routes;
     } else {
         if !want.is_empty() {
             keep_first();
@@ -358,12 +429,12 @@ fn reconcile() {
     // delay to the other server: through the link (gre) or straight (nat)
     for (w, peer) in ready.iter().filter(|(_, p)| !p.is_unspecified()) {
         let to = if w.gre() { w.peer_inner() } else { peer.to_string() };
-        let (_, out) = run("ping", &s(&["-c", "1", "-W", "1", &to]));
-        let rtt = out.split("time=").nth(1).and_then(|x| x.split_whitespace().next()).and_then(|x| x.parse::<f64>().ok());
+        let (_, out) = run("ping", &s(&["-n", "-c", "1", "-W", "1", "--", &to]));
+        let rtt = super::sys::ping_ms(&out);
         let mut g = guard();
         match rtt {
             Some(v) => {
-                g.rtt.insert(w.tid.clone(), v.round().max(1.0) as u64);
+                g.rtt.insert(w.tid.clone(), v.max(1));
             }
             None => {
                 g.rtt.remove(&w.tid);
@@ -377,8 +448,7 @@ pub fn set_desired(want: Vec<FwdSpec>) {
     // only values that can go into the commands as they are
     let want: Vec<FwdSpec> = want
         .into_iter()
-        .filter(|w| matches!(w.mode.as_str(), "nat" | "gre") && matches!(w.role.as_str(), "entry" | "exit") && (!w.gre() || (1..=250).contains(&w.n)))
-        .filter(|w| host_ok(w.peer.trim().trim_start_matches('[').trim_end_matches(']').rsplit_once(':').map(|x| x.0).unwrap_or(w.peer.trim())) || w.peer.parse::<Ipv4Addr>().is_ok())
+        .filter(usable)
         .map(|mut w| {
             if !w.target.trim().is_empty() && w.target.trim().parse::<Ipv4Addr>().is_err() {
                 w.target.clear();
@@ -398,9 +468,26 @@ pub fn set_desired(want: Vec<FwdSpec>) {
     if !run_now {
         return;
     }
+    // 3.85: one worker at a time (two at once rebuilt the chains over each other); a change that comes while it
+    // runs is taken by its next loop
+    if busy().swap(true, Ordering::SeqCst) {
+        return;
+    }
     guard().stamp = Some(Instant::now());
     std::thread::spawn(|| {
-        let _ = std::panic::catch_unwind(reconcile);
+        let _reset = BusyGuard;
+        loop {
+            let before = guard().want.clone();
+            let r = std::panic::catch_unwind(reconcile);
+            guard().stamp = Some(Instant::now());
+            if r.is_err() {
+                eprintln!("direct tunnel: a round failed; the next one starts over");
+                break;
+            }
+            if guard().want == before {
+                break;
+            }
+        }
     });
 }
 
@@ -504,6 +591,41 @@ mod tests {
         let e = FwdSpec { role: "exit".into(), ..w.clone() };
         let re = joined(&rules(&e, "198.51.100.1".parse().unwrap()));
         assert!(re.iter().any(|x| x.contains("-p gre -s 198.51.100.1")) && !re.iter().any(|x| x.contains("DNAT")));
+    }
+
+    /// 3.85: the far end reaches this server through a GRE link only on the forwarded ports, by ping and as replies
+    #[test]
+    fn a_gre_link_lets_in_only_the_forwarded_ports() {
+        let e = FwdSpec { tid: "t4".into(), role: "exit".into(), mode: "gre".into(), peer: "198.51.100.1".into(), n: 4, tcp: vec!["8443:443".into()], udp: vec!["4000".into()], ..Default::default() };
+        let r = joined(&rules(&e, "198.51.100.1".parse().unwrap()));
+        let ins: Vec<&String> = r.iter().filter(|x| x.contains("KFWD-IN -i kfg4")).collect();
+        assert_eq!(ins.last().map(|x| x.as_str()), Some("filter -A KFWD-IN -i kfg4 -j DROP"));
+        assert!(ins.iter().any(|x| x.ends_with("-p tcp --dport 443 -j ACCEPT")) && ins.iter().any(|x| x.ends_with("-p udp --dport 4000 -j ACCEPT")));
+        assert!(!ins.iter().any(|x| x.ends_with("-i kfg4 -j ACCEPT") || x.contains("--dport 8443") || x.contains("--dport 22")));
+        // a target beyond the exit: nothing of the exit is opened
+        let t = FwdSpec { target: "10.0.0.9".into(), ..e.clone() };
+        assert!(!joined(&rules(&t, "198.51.100.1".parse().unwrap())).iter().any(|x| x.contains("KFWD-IN") && x.contains("--dport")));
+        // the entry: replies and ping only
+        let n = FwdSpec { role: "entry".into(), ..e };
+        let ri = joined(&rules(&n, "203.0.113.7".parse().unwrap()));
+        assert!(!ri.iter().any(|x| x.contains("KFWD-IN") && x.contains("--dport")) && ri.iter().any(|x| x == "filter -A KFWD-IN -i kfg4 -j DROP"));
+    }
+
+    /// 3.85: the exit of a nat tunnel is kept with no address of the entry; a worker that panics frees the flag
+    #[test]
+    fn a_nat_exit_needs_no_peer_and_the_worker_flag_always_clears() {
+        let e = FwdSpec { tid: "nx".into(), role: "exit".into(), mode: "nat".into(), ..Default::default() };
+        assert!(usable(&e));
+        assert!(!usable(&FwdSpec { role: "entry".into(), ..e.clone() }), "an entry needs the exit's address");
+        assert!(!usable(&FwdSpec { mode: "gre".into(), n: 3, ..e.clone() }), "a GRE link needs the other end");
+        assert!(!usable(&FwdSpec { peer: "1.2.3.4; reboot".into(), ..e }));
+        busy().store(true, Ordering::SeqCst);
+        assert!(std::panic::catch_unwind(|| {
+            let _g = BusyGuard;
+            panic!("round failed");
+        })
+        .is_err());
+        assert!(!busy().load(Ordering::SeqCst));
     }
 
     /// values that are not addresses or ports never reach a command

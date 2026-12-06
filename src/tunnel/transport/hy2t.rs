@@ -16,7 +16,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -168,6 +167,48 @@ pub fn clean_url(s: &str) -> String {
 
 // ------------------------------------------------------------------ config text
 
+/// Where the forwarded ports go on the exit (brackets of an IPv6 address taken off; 127.0.0.1 when not set)
+fn target_host(s: &Hy2Spec) -> String {
+    let t = s.target.trim().trim_start_matches('[').trim_end_matches(']');
+    if t.is_empty() { "127.0.0.1".into() } else { t.to_string() }
+}
+
+/// Networks a client never reaches through an exit unless they are its forward target: this machine, private and
+/// carrier networks, link-local (the cloud metadata service), multicast
+const ACL_PRIVATE: &[&str] = &[
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
+    "::/128", "::1/128", "::ffff:0:0/96", "fc00::/7", "fe80::/10", "ff00::/8",
+];
+
+/// 3.85: the exit's ACL. Hysteria connects wherever the client asks: anyone holding the tunnel password reached the
+/// exit's SSH, panel, agent and stats API on 127.0.0.1, its private networks and the cloud metadata service. Now
+/// only the forwarded ports on the target (and the measuring echo) are allowed there; the rest of those networks
+/// is refused and the public internet stays open (a source-routed entry sends its users' traffic out here).
+fn exit_acl(s: &Hy2Spec) -> String {
+    let target = target_host(s);
+    let mut rules: Vec<String> = vec![];
+    for (proto, list) in [("tcp", &s.fwd_tcp), ("udp", &s.fwd_udp)] {
+        let mut ports: Vec<u16> = super::engine::parse_ports(list).into_iter().map(|p| p.1).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        for p in ports {
+            rules.push(format!("direct({}, {}/{})", target, proto, p));
+        }
+    }
+    if s.probe > 0 {
+        rules.push(format!("direct(127.0.0.1, udp/{})", s.probe));
+    }
+    rules.push("reject(169.254.169.254)".into());
+    for net in ACL_PRIVATE {
+        rules.push(format!("reject({})", net));
+    }
+    let mut c = String::from("acl:\n  inline:\n");
+    for r in rules {
+        c.push_str(&format!("    - {}\n", q(&r)));
+    }
+    c
+}
+
 /// A YAML double-quoted scalar (3.68: escaped, never stripped): \\ and \" escaped, control characters as \uXXXX
 fn q(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -229,6 +270,7 @@ pub fn render(s: &Hy2Spec) -> String {
         if s.stats_port > 0 {
             c.push_str(&format!("trafficStats:\n  listen: 127.0.0.1:{}\n  secret: {}\n", s.stats_port, q(&s.stats_secret)));
         }
+        c.push_str(&exit_acl(s));
         return c;
     }
     c.push_str(&format!("server: {}\nauth: {}\n", q(&s.server), q(&s.auth)));
@@ -242,19 +284,19 @@ pub fn render(s: &Hy2Spec) -> String {
     bw(&mut c);
     c.push_str("quic:\n  initStreamReceiveWindow: 16777216\n  maxStreamReceiveWindow: 16777216\n  initConnReceiveWindow: 33554432\n  maxConnReceiveWindow: 33554432\n  maxIdleTimeout: 30s\n  keepAlivePeriod: 10s\n");
     c.push_str("fastOpen: true\n");
-    let target = if s.target.trim().is_empty() { "127.0.0.1".to_string() } else { s.target.trim().to_string() };
+    let target = target_host(s);
     let tpairs = super::engine::parse_ports(&s.fwd_tcp);
     if !tpairs.is_empty() {
         c.push_str("tcpForwarding:\n");
         for (a, b) in tpairs {
-            c.push_str(&format!("  - listen: 0.0.0.0:{}\n    remote: {}\n", a, q(&format!("{}:{}", target, b))));
+            c.push_str(&format!("  - listen: 0.0.0.0:{}\n    remote: {}\n", a, q(&super::engine::host_port(&target, b))));
         }
     }
     let upairs = super::engine::parse_ports(&s.fwd_udp);
     if !upairs.is_empty() || s.probe > 0 {
         c.push_str("udpForwarding:\n");
         for (a, b) in upairs {
-            c.push_str(&format!("  - listen: 0.0.0.0:{}\n    remote: {}\n    timeout: 120s\n", a, q(&format!("{}:{}", target, b))));
+            c.push_str(&format!("  - listen: 0.0.0.0:{}\n    remote: {}\n    timeout: 120s\n", a, q(&super::engine::host_port(&target, b))));
         }
         // ping, loss and jitter through the tunnel: only for this machine, to the exit's echo
         if s.probe > 0 {
@@ -285,7 +327,7 @@ fn route_script(s: &Hy2Spec, up: bool) -> String {
         c.push_str(&format!("while ip rule del from {} table {} priority {} 2>/dev/null; do :; done\n", r, t, prio));
     }
     c.push_str(&format!("ip route flush table {} 2>/dev/null\n", t));
-    c.push_str(&format!("iptables -D FORWARD -i {} -j ACCEPT 2>/dev/null\niptables -D FORWARD -o {} -j ACCEPT 2>/dev/null\n", tun, tun));
+    c.push_str(&format!("iptables -w -D FORWARD -i {} -j ACCEPT 2>/dev/null\niptables -w -D FORWARD -o {} -j ACCEPT 2>/dev/null\n", tun, tun));
     if up {
         c.push_str(&format!("i=0; while [ $i -lt 60 ] && ! ip link show {} >/dev/null 2>&1; do sleep 0.5; i=$((i+1)); done\n", tun));
         c.push_str("sysctl -qw net.ipv4.ip_forward=1\nsysctl -qw net.ipv4.conf.all.rp_filter=2\nsysctl -qw net.ipv4.conf.default.rp_filter=2\n");
@@ -294,7 +336,7 @@ fn route_script(s: &Hy2Spec, up: bool) -> String {
         for r in &s.src_routes {
             c.push_str(&format!("ip rule add from {} table {} priority {}\n", r, t, prio));
         }
-        c.push_str(&format!("iptables -I FORWARD -i {} -j ACCEPT\niptables -I FORWARD -o {} -j ACCEPT\n", tun, tun));
+        c.push_str(&format!("iptables -w -I FORWARD -i {} -j ACCEPT\niptables -w -I FORWARD -o {} -j ACCEPT\n", tun, tun));
     }
     c.push_str("exit 0\n");
     c
@@ -349,16 +391,7 @@ impl Drop for BusyGuard {
     }
 }
 
-fn sh(cmd: &str) -> (bool, String) {
-    match Command::new("sh").arg("-c").arg(cmd).stdin(Stdio::null()).output() {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stdout).to_string();
-            t.push_str(&String::from_utf8_lossy(&o.stderr));
-            (o.status.success(), t.trim().to_string())
-        }
-        Err(e) => (false, e.to_string()),
-    }
-}
+use super::sys::{have, logged, run};
 
 fn find_bin() -> Option<String> {
     for p in ["/usr/local/bin/hysteria", "/usr/bin/hysteria"] {
@@ -366,8 +399,12 @@ fn find_bin() -> Option<String> {
             return Some(p.into());
         }
     }
-    let (ok, out) = sh("command -v hysteria");
-    if ok && !out.is_empty() { Some(out.lines().next().unwrap_or("").to_string()) } else { None }
+    if !have("hysteria") {
+        return None;
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let found = path.split(':').filter(|d| !d.is_empty()).map(|d| format!("{}/hysteria", d)).find(|p| std::path::Path::new(p).is_file());
+    found
 }
 
 /// Hysteria2 release name of a CPU type ("x86_64" -> "amd64")
@@ -415,17 +452,20 @@ fn take(tmp: &str) -> bool {
     if !pinned {
         eprintln!("hy2 tunnel: the downloaded file is not the pinned Hysteria2 {} release: not used", crate::release::HY2_VERSION);
     }
-    let ok = pinned && std::fs::read(tmp).map(|b| looks_like_binary(&b)).unwrap_or(false) && {
-        let _ = sh(&format!("chmod 755 {}", tmp));
-        sh(&format!("{} version 2>&1 | grep -qi version", tmp)).0
-    };
+    use std::os::unix::fs::PermissionsExt;
+    let ok = pinned
+        && std::fs::read(tmp).map(|b| looks_like_binary(&b)).unwrap_or(false)
+        && std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o755)).is_ok()
+        && run(tmp, &["version"], 20).1.to_lowercase().contains("version");
+    // 3.85: put in place with one rename (the binary never exists half-written under its real name)
     if ok {
-        let _ = std::fs::create_dir_all("/usr/local/bin");
-        ok && sh(&format!("mv -f {} /usr/local/bin/hysteria", tmp)).0
-    } else {
-        let _ = std::fs::remove_file(tmp);
-        false
+        match std::fs::rename(tmp, "/usr/local/bin/hysteria") {
+            Ok(()) => return true,
+            Err(e) => eprintln!("hy2 tunnel: cannot put the program in /usr/local/bin: {}", e),
+        }
     }
+    remove_quiet(tmp);
+    false
 }
 
 fn agent_env() -> Option<(String, String, String, bool)> {
@@ -448,7 +488,8 @@ fn agent_env() -> Option<(String, String, String, bool)> {
 /// /etc/kanki/panel.pin with INSECURE=1), so the connection whose certificate is checked is the
 /// one that carries the data. Returns the `x-sha256` header and the body. Runs on the reconcile
 /// thread, which has no async runtime of its own.
-fn panel_post(insecure: bool, timeout: Duration, url: &str, headers: &[(&str, String)], body: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+fn panel_post(insecure: bool, timeout: Duration, url: &str, token: &str, headers: &[(&str, String)], body: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+    let nonce = headers.iter().find(|(k, _)| *k == crate::sign::NONCE).map(|(_, v)| v.clone()).unwrap_or_default();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     rt.block_on(async {
         let mut rq = super::agent::panel_client(insecure, timeout).post(url).body(body);
@@ -459,8 +500,11 @@ fn panel_post(insecure: bool, timeout: Duration, url: &str, headers: &[(&str, St
         if !r.status().is_success() {
             return Err(format!("the panel answered {}", r.status()));
         }
-        let sum = r.headers().get("x-sha256").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_lowercase();
+        let (status, h) = (r.status().as_u16(), r.headers().clone());
+        let sum = h.get("x-sha256").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_lowercase();
         let b = r.bytes().await.map_err(|e| crate::pin::error_text(&e))?;
+        // 3.85: the panel's signature on the answer is checked like on every other answer
+        super::agent::check_reply(token, &nonce, &h, status, &b)?;
         Ok((sum, b.to_vec()))
     })
 }
@@ -473,12 +517,12 @@ fn from_panel(tmp: &str) -> Result<(), String> {
     let path = crate::tunnel::panel::HY2BIN_PATH;
     let (body, mut headers) = super::agent::signed_body(&id, &token, path, serde_json::json!({ "arch": std::env::consts::ARCH }));
     headers.push(("content-type", "application/json".to_string()));
-    let (_, bytes) = panel_post(insecure, Duration::from_secs(300), &format!("{}{}", panel, path), &headers, body)
+    let (_, bytes) = panel_post(insecure, Duration::from_secs(300), &format!("{}{}", panel, path), &token, &headers, body)
         .map_err(|e| format!("the panel did not give it ({})", e))?;
     if !crate::release::matches(&bytes, want) {
         return Err(format!("the file from the panel is not the pinned Hysteria2 {} release", crate::release::HY2_VERSION));
     }
-    std::fs::write(tmp, &bytes).map_err(|e| format!("cannot write {}: {}", tmp, e))
+    crate::util::write_private_bytes(tmp, &bytes).map_err(|e| format!("cannot write {}: {}", tmp, e))
 }
 
 /// Gets the pinned Hysteria2 release onto this server (3.69: no remote install script runs as root any more):
@@ -498,13 +542,13 @@ fn ensure_bin() -> Result<String, String> {
         return Err(format!("/usr/local/bin: {}", e));
     }
     for url in download_urls(std::env::consts::ARCH) {
-        let (ok, out) = sh(&format!("curl -fsSL --connect-timeout 10 --max-time 180 -o {} '{}' 2>&1", tmp, url));
+        let (ok, out) = run("curl", &["-fsSL", "--connect-timeout", "10", "--max-time", "180", "-o", tmp, "--", &url], 200);
         if ok && take(tmp) {
             eprintln!("hy2 tunnel: installed from {}", url);
             return find_bin().ok_or_else(|| "install failed".to_string());
         }
         remove_quiet(tmp);
-        why.push(format!("{}: {}", url.split('/').nth(2).unwrap_or(""), if ok { "not the pinned release (filtered?)".to_string() } else { out.lines().last().unwrap_or("unreachable").trim().to_string() }));
+        why.push(format!("{}: {}", url.split('/').nth(2).unwrap_or(""), if ok { "not the pinned release (filtered?)".to_string() } else { super::sys::last_line(&out) }));
     }
     // a copy the panel server keeps for its agents (when this server is the panel itself)
     if let Some(a) = arch_name(std::env::consts::ARCH) {
@@ -536,18 +580,31 @@ fn remove_quiet(p: &str) {
     }
 }
 
+/// 3.85: written in one rename with 0600 from the start (the key, the password and the obfuscation secret were
+/// readable by everyone between the write and the chmod); `mode` is set after, for files that are not secret
 fn write_if_changed(path: &str, text: &str, mode: u32) -> Result<bool, String> {
     if std::fs::read_to_string(path).map(|t| t == text).unwrap_or(false) {
         return Ok(false);
     }
-    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {}", path, e))?;
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    crate::util::write_private(path, text).map_err(|e| format!("cannot write {}: {}", path, e))?;
+    if mode != 0o600 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| format!("cannot set the mode of {}: {}", path, e))?;
+    }
     Ok(true)
 }
 
 fn active(unit: &str) -> bool {
-    sh(&format!("systemctl is-active --quiet {}.service", unit)).0
+    run("systemctl", &["is-active", "--quiet", &format!("{}.service", unit)], 10).0
+}
+
+fn systemctl(what: &str, args: &[&str]) -> bool {
+    logged(what, "systemctl", args, 60)
+}
+
+/// runs a route script this agent wrote (its old settings come down)
+fn run_script(path: &str) {
+    logged("hy2 tunnel", "/bin/sh", &[path], 60);
 }
 
 fn apply_one(s: &Hy2Spec, bin: &str) -> Result<(), String> {
@@ -555,7 +612,7 @@ fn apply_one(s: &Hy2Spec, bin: &str) -> Result<(), String> {
     let mut clean = s.clone();
     clean.src_routes.retain(|r| super::awg::cidr_ok(r));
     let s = &clean;
-    let _ = std::fs::create_dir_all(CONF_DIR);
+    std::fs::create_dir_all(CONF_DIR).map_err(|e| format!("{}: {}", CONF_DIR, e))?;
     let u = s.unit();
     let mut changed = false;
     // routes of the previous settings go before new ones are written (the new unit may have no
@@ -564,9 +621,9 @@ fn apply_one(s: &Hy2Spec, bin: &str) -> Result<(), String> {
     let new_down = if s.role == "entry" && !s.src_routes.is_empty() { Some(route_script(s, false)) } else { None };
     if let Ok(old) = std::fs::read_to_string(&down) {
         if new_down.as_deref() != Some(old.as_str()) {
-            let _ = sh(&format!("sh {} 2>&1", down));
-            let _ = std::fs::remove_file(&down);
-            let _ = std::fs::remove_file(format!("{}/{}-up.sh", CONF_DIR, u));
+            run_script(&down);
+            remove_quiet(&down);
+            remove_quiet(&format!("{}/{}-up.sh", CONF_DIR, u));
             changed = true;
         }
     }
@@ -579,14 +636,15 @@ fn apply_one(s: &Hy2Spec, bin: &str) -> Result<(), String> {
     }
     changed |= write_if_changed(&conf_path(s), &render(s), 0o600)?;
     let unit_changed = write_if_changed(&format!("{}/{}.service", UNIT_DIR, u), &unit_text(s, bin), 0o644)?;
+    let service = format!("{}.service", u);
     if unit_changed {
-        let _ = sh("systemctl daemon-reload");
-        let _ = sh(&format!("systemctl enable -q {}.service", u));
+        systemctl("hy2 tunnel", &["daemon-reload"]);
+        systemctl("hy2 tunnel", &["enable", "-q", &service]);
     }
     if changed || unit_changed || !active(&u) {
-        let (ok, out) = sh(&format!("systemctl restart {}.service 2>&1", u));
+        let (ok, out) = run("systemctl", &["restart", &service], 90);
         if !ok {
-            return Err(format!("systemctl restart {}: {}", u, out.lines().last().unwrap_or("")));
+            return Err(format!("systemctl restart {}: {}", u, super::sys::last_line(&out)));
         }
         eprintln!("hy2 tunnel {} ({}): started", s.name, s.role);
         guard().since.insert(u, crate::util::now() as u64);
@@ -596,18 +654,21 @@ fn apply_one(s: &Hy2Spec, bin: &str) -> Result<(), String> {
 
 fn remove_unit(u: &str) {
     eprintln!("hy2 tunnel {}: removing", u);
-    let _ = sh(&format!("systemctl disable --now -q {}.service 2>&1", u));
-    // stopped for sure (frees the UDP port and the forwarded ports) even if disable failed
-    let _ = sh(&format!("systemctl kill -q {}.service 2>&1; systemctl reset-failed -q {}.service 2>&1", u, u));
+    let service = format!("{}.service", u);
+    if !systemctl("hy2 tunnel", &["disable", "--now", "-q", &service]) {
+        // stopped for sure (frees the UDP port and the forwarded ports) even if disable failed
+        systemctl("hy2 tunnel", &["kill", "-q", &service]);
+        systemctl("hy2 tunnel", &["reset-failed", "-q", &service]);
+    }
     let down = format!("{}/{}-down.sh", CONF_DIR, u);
     if std::path::Path::new(&down).exists() {
-        let _ = sh(&format!("sh {} 2>&1", down));
+        run_script(&down);
     }
-    let _ = std::fs::remove_file(format!("{}/{}.service", UNIT_DIR, u));
+    remove_quiet(&format!("{}/{}", UNIT_DIR, service));
     for ext in [".yaml", ".crt", ".key", "-up.sh", "-down.sh"] {
-        let _ = std::fs::remove_file(format!("{}/{}{}", CONF_DIR, u, ext));
+        remove_quiet(&format!("{}/{}{}", CONF_DIR, u, ext));
     }
-    let _ = sh("systemctl daemon-reload");
+    systemctl("hy2 tunnel", &["daemon-reload"]);
 }
 
 fn reconcile() {
@@ -694,14 +755,9 @@ fn exit_stats(s: &Hy2Spec) -> Option<(i64, u64, u64)> {
     if s.stats_port == 0 {
         return None;
     }
-    let get = |path: &str| -> Option<serde_json::Value> {
-        // no shell: the secret and the URL are arguments of their own (3.68)
-        let o = std::process::Command::new("curl")
-            .args(["-fsS", "--max-time", "2", "-H", &format!("Authorization: {}", s.stats_secret), &format!("http://127.0.0.1:{}/{}", s.stats_port, path)])
-            .output()
-            .ok()?;
-        if o.status.success() { serde_json::from_slice(&o.stdout).ok() } else { None }
-    };
+    // 3.85: asked here, not through curl: the secret was on curl's command line, which every user of the machine
+    // reads in the process list
+    let get = |path: &str| local_get(s.stats_port, path, &s.stats_secret);
     let online: i64 = get("online")?.as_object().map(|o| o.values().filter_map(|v| v.as_i64()).sum()).unwrap_or(0);
     let (mut rx, mut tx) = (0u64, 0u64);
     if let Some(o) = get("traffic").and_then(|v| v.as_object().cloned()) {
@@ -711,6 +767,43 @@ fn exit_stats(s: &Hy2Spec) -> Option<(i64, u64, u64)> {
         }
     }
     Some((online, rx, tx))
+}
+
+/// GET http://127.0.0.1:<port>/<path> with the stats secret, the JSON answer of a 200 (2 s for all of it, 1 MiB
+/// at most)
+fn local_get(port: u16, path: &str, secret: &str) -> Option<serde_json::Value> {
+    use std::io::{Read, Write};
+    if secret.contains(['\r', '\n']) || !path.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut c = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    c.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    c.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
+    c.write_all(format!("GET /{} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: {}\r\nConnection: close\r\n\r\n", path, secret).as_bytes()).ok()?;
+    let mut buf = vec![];
+    c.take(1 << 20).read_to_end(&mut buf).ok()?;
+    http_json(&buf)
+}
+
+/// The JSON body of a raw HTTP/1.x answer when its status is 200
+fn http_json(raw: &[u8]) -> Option<serde_json::Value> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..end]).ok()?;
+    let status = head.lines().next()?.split_whitespace().nth(1)?;
+    if status != "200" {
+        return None;
+    }
+    serde_json::from_slice(&raw[end + 4..]).ok()
+}
+
+/// 3.85: the stats API's secret, derived from the tunnel password with HMAC-SHA256 (it was the password's first 24
+/// characters: knowing the stats secret gave away most of the password)
+pub fn stats_secret(auth: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(auth.as_bytes()) else { return String::new() };
+    m.update(b"kanki hysteria2 tunnel stats");
+    m.finalize().into_bytes().iter().take(16).map(|b| format!("{:02x}", b)).collect()
 }
 
 /// (3.63.2) what the client said so far in its current run: unit -> (run, cursor, connected, last error)
@@ -743,7 +836,7 @@ fn entry_state(unit: &str) -> (bool, String) {
         return r;
     }
     drop(l);
-    let (_, log) = sh(&format!("journalctl -u {}.service -n 200 --no-pager -o cat 2>/dev/null", unit));
+    let (_, log) = run("journalctl", &["-u", &format!("{}.service", unit), "-n", "200", "--no-pager", "-o", "cat"], 15);
     let lines: Vec<&str> = log.lines().collect();
     let last_ok = lines.iter().rposition(|l| l.contains("connected to server"));
     let last_bad = lines.iter().rposition(|l| l.contains("FATAL") || l.contains("failed to initialize client") || l.contains("Started Kanki") || l.contains("connect error"));
@@ -771,7 +864,7 @@ pub fn statuses() -> Vec<super::engine::Status> {
         entry_logs().lock().unwrap_or_else(|e| e.into_inner()).retain(|u, _| {
             let keep = units.contains(u);
             if !keep {
-                let _ = std::fs::remove_file(format!("{}/{}.cursor", super::kup::CURSOR_DIR, u));
+                remove_quiet(&format!("{}/{}.cursor", super::kup::CURSOR_DIR, u));
             }
             keep
         });
@@ -801,7 +894,7 @@ pub fn statuses() -> Vec<super::engine::Status> {
             if !up && e.is_empty() {
                 e = if le.is_empty() { "connecting to the exit ...".into() } else { le };
             }
-            if up && !w.src_routes.is_empty() && !sh(&format!("ip link show {} >/dev/null 2>&1", w.tun())).0 {
+            if up && !w.src_routes.is_empty() && !run("ip", &["link", "show", &w.tun()], 10).0 {
                 e = "connected, but the TUN interface is missing".into();
             }
             (if up { 1 } else { 0 }, 0, 0)
@@ -890,6 +983,50 @@ mod tests {
         assert!(c.contains("type: password"));
         assert!(c.contains("trafficStats:\n  listen: 127.0.0.1:37003"));
         assert!(!c.contains("tcpForwarding"));
+    }
+
+    /// The exit lets the client reach the forwarded ports of its target and the echo, and nothing else on this
+    /// machine, its private networks or the metadata service; the public internet stays open
+    #[test]
+    fn an_exit_refuses_its_own_and_private_addresses() {
+        let mut x = spec("exit");
+        x.fwd_tcp = vec!["443".into(), "8080:80".into()];
+        x.fwd_udp = vec!["51820".into()];
+        x.target = String::new();
+        x.probe = 61003;
+        let c = render(&x);
+        let acl = &c[c.find("acl:\n  inline:\n").expect("acl")..];
+        let rules: Vec<&str> = acl.lines().skip(2).map(|l| l.trim().trim_start_matches("- ").trim_matches('"')).collect();
+        let at = |r: &str| rules.iter().position(|x| *x == r).unwrap_or_else(|| panic!("{r} missing: {rules:?}"));
+        for allowed in ["direct(127.0.0.1, tcp/443)", "direct(127.0.0.1, tcp/80)", "direct(127.0.0.1, udp/51820)", "direct(127.0.0.1, udp/61003)"] {
+            assert!(at(allowed) < at("reject(127.0.0.0/8)"), "{allowed}");
+        }
+        assert!(!rules.iter().any(|r| r.contains("tcp/8080") || r.contains("tcp/22")));
+        for net in ["169.254.169.254", "10.0.0.0/8", "192.168.0.0/16", "::1/128", "fc00::/7"] {
+            at(&format!("reject({net})"));
+        }
+        assert!(!rules.iter().any(|r| r.starts_with("reject(all") || r.starts_with("reject(0.0.0.0/0")));
+        // an IPv6 target: the client config brackets it, the ACL names it bare
+        let mut e = spec("entry");
+        e.target = "[2001:db8::5]".into();
+        assert!(render(&e).contains("remote: \"[2001:db8::5]:443\""));
+        x.target = "[2001:db8::5]".into();
+        assert!(render(&x).contains("direct(2001:db8::5, tcp/443)"));
+    }
+
+    #[test]
+    fn the_stats_secret_gives_nothing_of_the_password_and_the_answer_is_checked() {
+        let pw = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+        let s = stats_secret(pw);
+        assert_eq!(s.len(), 32);
+        assert_eq!(s, stats_secret(pw));
+        assert_ne!(s, stats_secret("other"));
+        assert!(!pw.contains(&s[..8]) && !s.contains(&pw[..8]));
+        assert_eq!(http_json(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}"), Some(serde_json::json!({"a": 1})));
+        assert_eq!(http_json(b"HTTP/1.0 401 Unauthorized\r\n\r\n{\"a\":1}"), None);
+        assert_eq!(http_json(b"garbage"), None);
+        // a secret with a line break never goes out as a header
+        assert_eq!(local_get(1, "online", "x\r\nEvil: 1"), None);
     }
 
     #[test]
