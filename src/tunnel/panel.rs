@@ -172,17 +172,18 @@ pub const TRANSPORTS: &[&str] = &["tcp", "tcpmux", "ws", "wss", "quic", "kcp", "
 /// Agents older than this run `hq` / `h2` / `dual` as plain TCP (they do not know the names), so
 /// a tunnel with one of them is refused while an agent is older.
 const NEW_TRANSPORTS_FROM: &str = "2.9.0";
-/// `game` and `faketcp` exist from this agent version on.
-const GAME_TRANSPORTS_FROM: &str = "3.5.3";
+/// The masked datagram transports (`hq`, `kcp`, `dual`, `game`, `faketcp`) carry an authenticated
+/// mask from this agent version on (salamander.rs): older agents speak the old mask and cannot talk to it.
+const MASK_MAC_FROM: &str = "3.85.0";
 
 fn is_new_transport(tr: &str) -> bool {
-    matches!(tr, "hq" | "h2" | "dual" | "game" | "faketcp")
+    matches!(tr, "hq" | "h2" | "dual" | "game" | "faketcp" | "kcp")
 }
 
 /// the agent version a transport needs
 fn transport_min_version(tr: &str) -> &'static str {
-    if matches!(tr, "game" | "faketcp") {
-        GAME_TRANSPORTS_FROM
+    if matches!(tr, "hq" | "kcp" | "dual" | "game" | "faketcp") {
+        MASK_MAC_FROM
     } else {
         NEW_TRANSPORTS_FROM
     }
@@ -3901,10 +3902,13 @@ mod version_gate_tests {
     #[test]
     fn old_agents_do_not_get_game_or_faketcp() {
         assert!(!agent_knows("3.5.2", "game"));
-        assert!(!agent_knows("3.5.2", "faketcp"));
-        assert!(agent_knows("3.5.3", "game"));
-        assert!(agent_knows("3.6.0", "faketcp"));
-        assert!(agent_knows("3.5.2", "hq"));
+        assert!(!agent_knows("3.84.9", "faketcp"));
+        assert!(agent_knows("3.85.0", "game"));
+        assert!(agent_knows("3.86.0", "faketcp"));
+        assert!(!agent_knows("3.84.0", "hq"), "the old mask cannot talk to the authenticated one");
+        assert!(!agent_knows("3.84.0", "kcp"));
+        assert!(agent_knows("3.85.0", "kcp"));
+        assert!(agent_knows("3.5.2", "h2"));
         assert!(!agent_knows("2.8.0", "hq"));
         assert!(agent_knows("1.0.0", "tcp"));
         // not reported yet
@@ -3913,17 +3917,17 @@ mod version_gate_tests {
 
     #[test]
     fn rotation_skips_transports_an_agent_does_not_know() {
-        let order: Vec<String> = ["kcp", "game", "faketcp", "tcp"].iter().map(|x| x.to_string()).collect();
-        let old = |tr: &str| agent_knows("3.5.2", tr);
-        assert_eq!(next_transport(&order, "kcp", old).as_deref(), Some("tcp"));
-        assert_eq!(next_transport(&order, "tcp", old).as_deref(), Some("kcp"));
-        let new = |tr: &str| agent_knows("3.5.3", tr);
-        assert_eq!(next_transport(&order, "kcp", new).as_deref(), Some("game"));
+        let order: Vec<String> = ["ws", "game", "faketcp", "tcp"].iter().map(|x| x.to_string()).collect();
+        let old = |tr: &str| agent_knows("3.84.0", tr);
+        assert_eq!(next_transport(&order, "ws", old).as_deref(), Some("tcp"));
+        assert_eq!(next_transport(&order, "tcp", old).as_deref(), Some("ws"));
+        let new = |tr: &str| agent_knows("3.85.0", tr);
+        assert_eq!(next_transport(&order, "ws", new).as_deref(), Some("game"));
         // current transport not in the list: start from the top
-        assert_eq!(next_transport(&order, "ws", old).as_deref(), Some("kcp"));
+        assert_eq!(next_transport(&order, "kcp", old).as_deref(), Some("ws"));
         // nothing else allowed
-        let only: Vec<String> = vec!["kcp".into(), "game".into()];
-        assert_eq!(next_transport(&only, "kcp", old), None);
+        let only: Vec<String> = vec!["ws".into(), "game".into()];
+        assert_eq!(next_transport(&only, "ws", old), None);
     }
 }
 

@@ -85,12 +85,6 @@ impl UdpPoller for Poller {
     }
 }
 
-/// errors of a receive that say nothing about the socket itself (an ICMP error, an interrupted call)
-fn transient(e: &io::Error) -> bool {
-    use io::ErrorKind as K;
-    matches!(e.kind(), K::ConnectionReset | K::ConnectionRefused | K::ConnectionAborted | K::Interrupted | K::TimedOut | K::NotConnected)
-}
-
 impl AsyncUdpSocket for MaskedSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
         Box::pin(Poller { sock: self, fut: None })
@@ -140,7 +134,7 @@ impl AsyncUdpSocket for MaskedSocket {
                     },
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     // an ICMP error and the like: count it as noise so a stuck socket cannot spin us
-                    Err(e) if transient(&e) => junk += 1,
+                    Err(e) if super::dgram::transient(&e) => junk += 1,
                     Err(e) => return Poll::Ready(Err(e)),
                 }
             }

@@ -27,7 +27,8 @@ use super::fec::{FecDecoder, FecEncoder, Shard};
 use super::link::{Bag, BoxIo, Inbox, Res};
 use super::salamander::Mask;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -134,7 +135,8 @@ impl Adapt {
                     return;
                 }
                 let dr = r.wrapping_sub(pr).min(ds);
-                let now = (ds - dr) * 1000 / ds;
+                // 3.85: in u64 (ds up to 2^24 times 1000 overflowed u32: a panic in debug, a wrong loss in release)
+                let now = ((ds - dr) as u64 * 1000 / ds as u64) as u32;
                 let old = self.in_loss.load(Ordering::Relaxed);
                 self.in_loss.store((old + now).div_ceil(2), Ordering::Relaxed);
                 *m = Some((sent, r));
@@ -147,6 +149,9 @@ impl Adapt {
         (self.in_loss.load(Ordering::Relaxed), self.out_loss.load(Ordering::Relaxed))
     }
 }
+
+/// Payloads that may wait for their time in one direction
+const LATER_MAX: usize = 2048;
 
 /// What a payload is to Game-FEC Pro
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -266,7 +271,11 @@ fn decode_in(dec: Option<&mut FecDecoder>, payload: &[u8]) -> Vec<Vec<u8>> {
 struct Out {
     enc: Option<FecEncoder>,
     data: usize,
-    later: Vec<(Instant, Vec<u8>)>,
+    /// payloads waiting for their time, soonest first (3.85: at most `LATER_MAX`; it had no bound, and was searched
+    /// whole for every deadline)
+    later: BinaryHeap<Reverse<(Instant, u64, Vec<u8>)>>,
+    /// order of payloads with the same time
+    seq: u64,
     /// Game-FEC Pro: the link's accounting, the shape now, reports that wanted less, the next report
     pro: Option<Arc<Adapt>>,
     level: usize,
@@ -293,11 +302,11 @@ impl Out {
             a.level.store(START as u32, Ordering::Relaxed);
         }
         let data = enc.as_ref().map(|e| e.shape().0).unwrap_or(g.fec_data as usize);
-        Out { enc, data, later: vec![], pro, level: START, calm: 0, next_stat: Instant::now() + STAT_EVERY }
+        Out { enc, data, later: BinaryHeap::new(), seq: 0, pro, level: START, calm: 0, next_stat: Instant::now() + STAT_EVERY }
     }
     fn deadline(&self) -> Option<Instant> {
         let a = self.enc.as_ref().and_then(|e| e.deadline());
-        let b = self.later.iter().map(|x| x.0).min();
+        let b = self.later.peek().map(|x| x.0 .0);
         let c = self.pro.as_ref().map(|_| self.next_stat);
         [a, b, c].into_iter().flatten().min()
     }
@@ -346,8 +355,20 @@ impl Out {
             self.shards(sock, to, mask, jobs, dup).await;
         }
     }
+    /// A payload for later; past `LATER_MAX` waiting it is dropped (a repair or a second copy: the first copy went)
     fn wait(&mut self, at: Instant, p: Vec<u8>) {
-        self.later.push((at, p));
+        if self.later.len() >= LATER_MAX {
+            return;
+        }
+        self.seq += 1;
+        self.later.push(Reverse((at, self.seq, p)));
+    }
+    /// 3.85: what is due goes before anything new is taken (with a steady stream of new packets the timer branch of
+    /// the loop never won, and repairs and copies waited without end)
+    async fn flush_if_due(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, dup: bool) {
+        if self.deadline().is_some_and(|d| d <= Instant::now()) {
+            self.flush_due(sock, to, mask, dup).await;
+        }
     }
     /// One payload now (its second copy later when `dup`)
     async fn send(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, p: Vec<u8>, dup: bool, now: Instant) {
@@ -408,11 +429,12 @@ impl Out {
             self.shards(sock, to, mask, jobs, dup).await;
         }
         let now = Instant::now();
-        let due: Vec<Vec<u8>> = {
-            let (d, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later).into_iter().partition(|x| x.0 <= now);
-            self.later = keep;
-            d.into_iter().map(|x| x.1).collect()
-        };
+        let mut due: Vec<Vec<u8>> = vec![];
+        while self.later.peek().is_some_and(|x| x.0 .0 <= now) {
+            if let Some(Reverse((_, _, p))) = self.later.pop() {
+                due.push(p);
+            }
+        }
         for p in due {
             self.wire(sock, to, mask, &p).await;
         }
@@ -508,6 +530,7 @@ pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientG
         let mut out = Out::with(g, ad1);
         let mut a = vec![0u8; 65535];
         loop {
+            out.flush_if_due(&outer1, None, &mask1, g.dup).await;
             let dl = out.deadline();
             tokio::select! {
                 biased;
@@ -530,20 +553,18 @@ pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientG
         loop {
             let n = match outer.recv(&mut b).await {
                 Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => continue,
-                Err(_) => break,
+                Err(e) if super::dgram::transient(&e) => continue,
+                Err(e) => {
+                    eprintln!("game link: {}", e);
+                    break;
+                }
             };
             let dst = *kcp_addr.lock().unwrap_or_else(|e| e.into_inner());
             let Some(dst) = dst else { continue };
             let Some((s, e)) = mask.open(&mut b[..n]) else { continue };
             let payload = b[s..e].to_vec();
             for pkt in decode_any(dec.as_mut(), ad.as_deref(), &payload) {
-                if super::dgram::looks_like(&pkt) {
-                    // the session checks it (a full queue drops it: too late for a game anyway)
-                    let _ = lane_in.try_send(pkt);
-                } else {
-                    let _ = inner.send_to(&pkt, dst).await;
-                }
+                super::dgram::deliver("game link", pkt, &lane_in, &inner, Some(dst)).await;
             }
         }
     });
@@ -598,6 +619,7 @@ async fn pump(sock: Arc<UdpSocket>, public: Arc<UdpSocket>, mask: Arc<Mask>, to:
     let mut out = Out::with(g, ad);
     let mut b = vec![0u8; 65535];
     loop {
+        out.flush_if_due(&public, Some(to), &mask, g.dup).await;
         let dl = out.deadline();
         tokio::select! {
             biased;
@@ -664,11 +686,7 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr, g: GameOpts) 
                 decode_any(if g.fec_on() { Some(&mut *d) } else { None }, ad.as_deref(), &payload)
             };
             for pkt in packets {
-                if super::dgram::looks_like(&pkt) {
-                    let _ = lane_in.try_send(pkt);
-                } else {
-                    let _ = sock.send(&pkt).await;
-                }
+                super::dgram::deliver("game link", pkt, &lane_in, &sock, None).await;
             }
         }
     });
@@ -756,7 +774,7 @@ pub async fn serve_game(port: u16, token: &str, g: GameOpts, out: Inbox, sem: Ar
 
 /// Dials a `game` server through the FEC/mask relay; the stream and its datagram lane.
 pub async fn dial_game(remote: &str, token: &str, g: GameOpts) -> Res<(BoxIo, Arc<super::dgram::Port>)> {
-    let addr: SocketAddr = tokio::net::lookup_host(remote).await?.next().ok_or("cannot resolve the tunnel address")?;
+    let addr = super::quic::resolve(remote).await?;
     let relay = client(addr, token, g).await?;
     let port = relay.port.clone();
     let stream = tokio::time::timeout(Duration::from_secs(12), tokio_kcp::KcpStream::connect(&game_kcp_config(), relay.local))
@@ -894,6 +912,40 @@ mod tests {
         a.recv.fetch_add(40, Ordering::Relaxed);
         a.on_stat(43, 0);
         assert_eq!(a.losses().0, 13);
+    }
+
+    /// 3.85: a big report gap counts in u64 (it overflowed u32), and what waits is bounded and goes in time order
+    #[tokio::test]
+    async fn big_reports_count_right_and_waiting_payloads_are_bounded() {
+        let a = Adapt::default();
+        a.on_stat(0, 0);
+        // the other end sent 2^23 more, none came: 100 % (5 000 000 * 1000 overflowed u32)
+        a.on_stat(1 << 23, 0);
+        assert_eq!(a.losses().0, 500, "half of 100 % after one report (smoothed)");
+
+        let rx = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let to = rx.local_addr().unwrap();
+        let mask = Mask::new("t");
+        let mut out = Out::new(GameOpts::default());
+        let now = Instant::now();
+        for i in 0..(LATER_MAX + 100) {
+            out.wait(now + Duration::from_millis(300 + 999 - (i % 1000) as u64), vec![i as u8; 20]);
+        }
+        assert_eq!(out.later.len(), LATER_MAX);
+        assert_eq!(out.deadline(), Some(now + Duration::from_millis(300)), "the soonest one decides");
+        // nothing is due yet: nothing goes; once due, only the due ones go
+        out.flush_if_due(&tx, Some(to), &mask, false).await;
+        assert_eq!(out.later.len(), LATER_MAX);
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let at = Instant::now();
+        out.flush_if_due(&tx, Some(to), &mask, false).await;
+        let left = out.later.len();
+        assert!(left < LATER_MAX && left > LATER_MAX - 400, "{left}");
+        assert!(out.deadline().is_some_and(|d| d > at), "only what was due went");
+        let mut b = [0u8; 128];
+        assert!(tokio::time::timeout(Duration::from_secs(1), rx.recv(&mut b)).await.is_ok(), "the due ones were sent");
+        assert!(super::super::dgram::transient(&std::io::Error::from_raw_os_error(105)) && !super::super::dgram::transient(&std::io::Error::from_raw_os_error(9)));
     }
 
     /// Game-FEC Pro on the wire: the stream goes plain, the game is coded; a clean line sends no

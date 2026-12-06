@@ -5,16 +5,18 @@
 //! quinn sends is wrapped before it leaves the machine, and unwrapped when it arrives:
 //!
 //! ```text
-//!   wire = salt(8) | mask( tag(4) | pad_len(1) | pad(pad_len) | quic_datagram )
+//!   wire = salt(8) | mask( pad_len(1) | pad(pad_len) | quic_datagram ) | mac(8)
 //! ```
 //!
 //! * `salt` is fresh random bytes for every datagram. It is the nonce of a ChaCha20 keystream whose
 //!   key comes from the shared secret (the tunnel token), so the masked part is a plain XOR with a
 //!   keystream: no byte on the wire is fixed, and two packets never share a pattern. This is the
 //!   idea of Hysteria 2's "Salamander", with a stream cipher instead of a repeating 32-byte XOR.
-//! * `tag` is a 4-byte value known to both ends (derived from the secret). A datagram that does not
-//!   unmask to the right tag is not ours: it is dropped *silently*, before QUIC sees it. A scanner
-//!   or a probe therefore gets no answer at all, not even a QUIC "version negotiation".
+//! * `mac` is HMAC-SHA256 (under a key of its own from the secret) of everything before it, cut to 8 bytes
+//!   (3.85: it was a fixed 4-byte tag inside the mask, so a captured datagram with its body changed, or any
+//!   datagram with a known first block, still opened: whoever saw one packet could make the relays create
+//!   peers and forward garbage). A datagram whose mac does not match is not ours: it is dropped *silently*,
+//!   before anything is unmasked or QUIC sees it. A scanner or a probe gets no answer at all.
 //! * `pad` is random filler of random length, so the size of a datagram does not tell what it is
 //!   (an ACK, a window update and a full data packet no longer have three typical sizes). Big
 //!   packets get little padding (it would only cost speed), small ones get a lot. A datagram never
@@ -30,20 +32,23 @@ use sha2::{Digest, Sha256};
 
 /// random bytes in front of every datagram (the keystream nonce)
 pub const SALT: usize = 8;
-/// bytes of the check value
-pub const TAG: usize = 4;
-/// what is added in front of the payload, without the padding: salt + tag + pad length
-pub const HEAD: usize = SALT + TAG + 1;
+/// bytes of the authentication value at the end
+pub const MAC: usize = 8;
+/// what is added to the payload, without the padding: salt + pad length + mac
+pub const HEAD: usize = SALT + 1 + MAC;
 /// no datagram leaves bigger than this (unless QUIC itself produced a bigger one)
 pub const MAX_WIRE: usize = 1232;
 /// the smallest per-secret cap: hq's 1200-byte QUIC packets (1213 on the wire) still get 0–8
 /// random bytes, so even the biggest packets do not leave with one fixed size
 const MIN_CAP: usize = 1221;
 
+type HmacSha256 = hmac::Hmac<Sha256>;
+
 #[derive(Clone)]
 pub struct Mask {
     key: [u8; 32],
-    tag: [u8; TAG],
+    /// the HMAC with its key, ready to be cloned for every datagram
+    mac: HmacSha256,
     /// the largest wire datagram of this tunnel: derived from the secret (1221–1232), so two
     /// tunnels — and the same tunnel at two times with different tokens — do not share the
     /// fixed ~1213–1232-byte first-packet size a filter could recognise
@@ -60,10 +65,24 @@ impl Mask {
         h.update(b"kanki-hq-mask-tag|");
         h.update(secret.as_bytes());
         let t: [u8; 32] = h.finalize().into();
-        let mut tag = [0u8; TAG];
-        tag.copy_from_slice(&t[..TAG]);
+        let mut h = Sha256::new();
+        h.update(b"kanki-hq-mask-mac|");
+        h.update(secret.as_bytes());
+        let mk: [u8; 32] = h.finalize().into();
+        let mac = <HmacSha256 as hmac::Mac>::new_from_slice(&mk).unwrap_or_else(|_| unreachable!("HMAC takes a key of any length"));
         let wire_cap = MIN_CAP + (t[4] as usize % (MAX_WIRE - MIN_CAP + 1));
-        Mask { key, tag, wire_cap }
+        Mask { key, mac, wire_cap }
+    }
+
+    /// The 8-byte mac of `data`
+    fn mac_of(&self, data: &[u8]) -> [u8; MAC] {
+        use hmac::Mac;
+        let mut m = self.mac.clone();
+        m.update(data);
+        let full = m.finalize().into_bytes();
+        let mut out = [0u8; MAC];
+        out.copy_from_slice(&full[..MAC]);
+        out
     }
 
     /// XORs `data` with the keystream of this salt (the same call masks and unmasks).
@@ -99,36 +118,41 @@ impl Mask {
         let mut salt = [0u8; SALT];
         rng.fill_bytes(&mut salt);
         out.extend_from_slice(&salt);
-        out.extend_from_slice(&self.tag);
         out.push(pad as u8);
         let pad_at = out.len();
         out.resize(pad_at + pad, 0);
         rng.fill_bytes(&mut out[pad_at..]);
         out.extend_from_slice(payload);
         self.xor(&salt, &mut out[start + SALT..]);
+        let mac = self.mac_of(&out[start..]);
+        out.extend_from_slice(&mac);
     }
 
-    /// Unmasks `pkt` in place. Returns where the payload is inside `pkt` (start..end), or `None`
-    /// when the datagram is not ours (wrong tag, too short, impossible padding length).
-    /// Garbage costs one keystream block, not a full decryption.
+    /// Checks and unmasks `pkt` in place. Returns where the payload is inside `pkt` (start..end), or `None`
+    /// when the datagram is not ours (a mac that does not match, too short, impossible padding length).
+    /// Nothing is unmasked before the mac matched (compared in constant time).
     pub fn open(&self, pkt: &mut [u8]) -> Option<(usize, usize)> {
         if pkt.len() < HEAD + 1 {
             return None;
         }
+        let body = pkt.len() - MAC;
+        {
+            use hmac::Mac;
+            let mut m = self.mac.clone();
+            m.update(&pkt[..body]);
+            // constant-time compare of the first MAC bytes
+            if m.verify_truncated_left(&pkt[body..]).is_err() {
+                return None;
+            }
+        }
         let mut salt = [0u8; SALT];
         salt.copy_from_slice(&pkt[..SALT]);
-        let mut head = [0u8; TAG + 1];
-        head.copy_from_slice(&pkt[SALT..SALT + TAG + 1]);
-        self.xor(&salt, &mut head);
-        if head[..TAG] != self.tag[..] {
+        self.xor(&salt, &mut pkt[SALT..body]);
+        let start = SALT + 1 + pkt[SALT] as usize;
+        if start >= body {
             return None;
         }
-        let start = HEAD + head[TAG] as usize;
-        if start >= pkt.len() {
-            return None;
-        }
-        self.xor(&salt, &mut pkt[SALT..]);
-        Some((start, pkt.len()))
+        Some((start, body))
     }
 }
 
@@ -197,7 +221,32 @@ mod tests {
         m.seal(&sample(3), &mut wire);
         wire.truncate(HEAD + 1);
         // after truncation the pad (if any) may exceed the length; either way it must not panic
-        let _ = m.open(&mut wire);
+        assert!(m.open(&mut wire).is_none(), "a cut datagram never opens");
+    }
+
+    /// 3.85: a datagram changed anywhere (header, padding, payload, mac) or cut is not opened
+    #[test]
+    fn a_changed_datagram_never_opens() {
+        let m = Mask::new("secret");
+        let mut wire = vec![];
+        m.seal(&sample(200), &mut wire);
+        for i in 0..wire.len() {
+            for bit in [0x01u8, 0x80] {
+                let mut w = wire.clone();
+                w[i] ^= bit;
+                assert!(m.open(&mut w).is_none(), "byte {i} changed and it still opened");
+            }
+        }
+        for cut in 1..20 {
+            let mut w = wire[..wire.len() - cut].to_vec();
+            assert!(m.open(&mut w).is_none());
+        }
+        let mut w = wire.clone();
+        w.extend_from_slice(&[0u8; 3]);
+        assert!(m.open(&mut w).is_none());
+        let mut ok = wire.clone();
+        let (s, e) = m.open(&mut ok).expect("the datagram as sealed opens");
+        assert_eq!(&ok[s..e], &sample(200)[..]);
     }
 
     #[test]

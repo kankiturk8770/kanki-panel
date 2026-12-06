@@ -45,6 +45,36 @@ pub fn looks_like(p: &[u8]) -> bool {
     p.len() > HEAD + TAG && p[..4] == MAGIC
 }
 
+/// Errors of a UDP send or receive that say nothing about the socket itself: an ICMP error from the peer,
+/// an interrupted call, a full socket buffer (ENOBUFS), an unreachable network for a moment. The packet is
+/// lost (the protocols above resend), the socket stays in use.
+pub(super) fn transient(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), ConnectionRefused | ConnectionReset | ConnectionAborted | Interrupted | WouldBlock | TimedOut | NotConnected | OutOfMemory)
+        || matches!(e.raw_os_error(), Some(105) | Some(111) | Some(113) | Some(101))
+}
+
+/// One unmasked packet to its place: the datagram lane (a full queue drops it: a late datagram is worth
+/// nothing) or the local KCP / QUIC socket (`to` = None: a connected one). A packet that cannot go is a lost
+/// UDP packet and the protocol above resends it; only an error of the socket itself is logged.
+pub(super) async fn deliver(what: &str, pkt: Vec<u8>, lane_in: &mpsc::Sender<Vec<u8>>, sock: &tokio::net::UdpSocket, to: Option<std::net::SocketAddr>) {
+    if looks_like(&pkt) {
+        if let Err(mpsc::error::TrySendError::Closed(_)) = lane_in.try_send(pkt) {
+            eprintln!("{}: the datagram lane is closed", what);
+        }
+        return;
+    }
+    let r = match to {
+        Some(a) => sock.send_to(&pkt, a).await,
+        None => sock.send(&pkt).await,
+    };
+    if let Err(e) = r {
+        if !transient(&e) {
+            eprintln!("{}: local socket: {}", what, e);
+        }
+    }
+}
+
 /// The relay's half: what the session wants sent, and where received payloads go.
 pub struct RelayEnd {
     pub out: mpsc::Receiver<Vec<u8>>,
