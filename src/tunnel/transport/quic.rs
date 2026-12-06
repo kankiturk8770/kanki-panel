@@ -250,6 +250,30 @@ pub(super) async fn resolve(remote: &str) -> Res<SocketAddr> {
         .ok_or_else(|| "cannot resolve the tunnel address".into())
 }
 
+/// Opens the link's stream on a new connection and sends the prime (the stream only truly exists on the peer
+/// once some bytes are sent), in at most 10 s; the connection is closed when that fails
+pub(super) async fn open_primed(conn: &quinn::Connection) -> Res<(quinn::SendStream, quinn::RecvStream)> {
+    use tokio::io::AsyncWriteExt;
+    let opened = tokio::time::timeout(Duration::from_secs(10), async {
+        let (mut send, recv) = conn.open_bi().await?;
+        AsyncWriteExt::write_all(&mut send, QUIC_PRIME).await?;
+        AsyncWriteExt::flush(&mut send).await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((send, recv))
+    })
+    .await;
+    match opened {
+        Ok(Ok(x)) => Ok(x),
+        Ok(Err(e)) => {
+            conn.close(0u32.into(), b"bye");
+            Err(e)
+        }
+        Err(_) => {
+            conn.close(0u32.into(), b"bye");
+            Err("quic stream timeout".into())
+        }
+    }
+}
+
 /// Dials a QUIC server and opens one bidirectional stream (with the connection's datagram lane).
 pub async fn dial(remote: &str, sni: &str) -> Res<Raw> {
     let addr = resolve(remote).await?;
@@ -258,26 +282,7 @@ pub async fn dial(remote: &str, sni: &str) -> Res<Raw> {
     endpoint.set_default_client_config(client_config(transport_config())?);
     let name = if sni.is_empty() { "www.cloudflare.com" } else { sni };
     let conn = tokio::time::timeout(Duration::from_secs(12), endpoint.connect(addr, name)?).await.map_err(|_| "quic connect timeout")??;
-    use tokio::io::AsyncWriteExt;
-    let opened = tokio::time::timeout(Duration::from_secs(10), async {
-        let (mut send, recv) = conn.open_bi().await?;
-        // the stream only truly exists on the peer once some bytes are sent
-        AsyncWriteExt::write_all(&mut send, QUIC_PRIME).await?;
-        AsyncWriteExt::flush(&mut send).await?;
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((send, recv))
-    })
-    .await;
-    let (send, recv) = match opened {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => {
-            conn.close(0u32.into(), b"bye");
-            return Err(e);
-        }
-        Err(_) => {
-            conn.close(0u32.into(), b"bye");
-            return Err("quic stream timeout".into());
-        }
-    };
+    let (send, recv) = open_primed(&conn).await?;
     let lane = quic_lane(&conn);
     let io: BoxIo = Box::new(QuicIo { send, recv, _conn: conn });
     Ok(match lane {

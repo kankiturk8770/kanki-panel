@@ -177,7 +177,9 @@ impl FecDecoder {
             return Vec::new();
         }
         let Some(g) = self.group(group) else { return Vec::new() };
-        if g.done || g.counts.is_some_and(|c| c != (k, m)) {
+        // 3.85: every parity shard of a group has the same length (they were made over equally padded data);
+        // one of another length is not of this group, and the decoder refused the whole group for it
+        if g.done || g.counts.is_some_and(|c| c != (k, m)) || g.parity.values().next().is_some_and(|p| p.len() != shard.len()) {
             return Vec::new();
         }
         g.counts = Some((k, m));
@@ -189,7 +191,7 @@ impl FecDecoder {
     fn group(&mut self, id: u32) -> Option<&mut Group> {
         if !self.groups.contains_key(&id) {
             if self.groups.len() >= KEEP_GROUPS {
-                let oldest = *self.order.front().expect("not empty");
+                let oldest = self.order.front().copied()?;
                 // a late shard of a group older than every kept one (wrapping: id is "behind" oldest)
                 if (oldest.wrapping_sub(id) as i32) > 0 {
                     return None;
@@ -228,11 +230,11 @@ impl FecDecoder {
             })
             .collect();
         let recovery = g.parity.iter().map(|(&i, s)| (i as usize, s));
-        let rebuilt = reed_solomon_simd::decode(k, m, originals, recovery);
+        // 3.85: only a group that was rebuilt is done; one that could not be (a damaged shard) waits for more
+        let Ok(rebuilt) = reed_solomon_simd::decode(k, m, originals, recovery) else { return Vec::new() };
         g.done = true;
         g.data.clear();
         g.parity.clear();
-        let Ok(rebuilt) = rebuilt else { return Vec::new() };
         rebuilt
             .into_values()
             .filter_map(|shard| {
@@ -245,6 +247,34 @@ impl FecDecoder {
 
 #[cfg(test)]
 mod tests {
+    /// 3.85: a parity shard of another length than the group's is not taken (it made the rebuild fail and the
+    /// group was given up); the right ones still rebuild the lost packets
+    #[test]
+    fn a_parity_shard_of_the_wrong_length_does_not_spoil_the_group() {
+        use super::*;
+        let mut enc = FecEncoder::new(2, 2, std::time::Duration::from_secs(1));
+        let now = tokio::time::Instant::now();
+        let mut parity: Vec<(u32, u8, u8, u8, Vec<u8>)> = vec![];
+        for p in [&b"first packet"[..], &b"second"[..]] {
+            enc.push(p, now, &mut |s| {
+                if let Shard::Parity { group, index, data_count, parity_count, shard } = s {
+                    parity.push((group, index, data_count, parity_count, shard.to_vec()));
+                }
+            });
+        }
+        assert_eq!(parity.len(), 2);
+        let mut dec = FecDecoder::default();
+        let (g, i, k, m, ref sh) = parity[0];
+        assert!(dec.parity(g, i, k, m, sh).is_empty());
+        // a forged second shard, two bytes longer
+        let mut bad = parity[1].4.clone();
+        bad.extend_from_slice(&[0, 0]);
+        assert!(dec.parity(g, parity[1].1, k, m, &bad).is_empty());
+        let mut back = dec.parity(g, parity[1].1, k, m, &parity[1].4);
+        back.sort();
+        assert_eq!(back, vec![b"first packet".to_vec(), b"second".to_vec()], "both data shards were lost and rebuilt");
+    }
+
     #[test]
     fn recovery_keeps_working_after_the_group_number_wraps() {
         let mut enc = FecEncoder::new(2, 1, std::time::Duration::from_secs(1));

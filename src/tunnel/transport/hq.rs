@@ -17,7 +17,7 @@
 //! The key of the mask is the tunnel token, which both ends already share.
 
 use super::link::{Bag, BoxIo, Inbox, Raw, Res};
-use super::quic::{accept_loop, client_config, server_config, QuicIo, QUIC_PRIME};
+use super::quic::{accept_loop, client_config, server_config, QuicIo};
 use super::salamander::Mask;
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, TokioRuntime, TransportConfig, UdpPoller};
@@ -123,14 +123,15 @@ impl AsyncUdpSocket for MaskedSocket {
                 let buf: &mut [u8] = &mut bufs[n];
                 match self.io.try_recv_from(buf) {
                     Ok((len, addr)) => match self.mask.open(&mut buf[..len]) {
-                        Some((s, e)) => {
+                        // (open never gives an empty payload; checked here too, quinn takes `len` as the size)
+                        Some((s, e)) if e > s => {
                             buf.copy_within(s..e, 0);
                             // quinn splits a buffer by `stride`: it must be the datagram size, never 0
                             meta[n] = RecvMeta { addr, len: e - s, stride: e - s, ..Default::default() };
                             n += 1;
                         }
                         // not ours: dropped without a trace
-                        None => junk += 1,
+                        _ => junk += 1,
                     },
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     // an ICMP error and the like: count it as noise so a stuck socket cannot spin us
@@ -161,7 +162,7 @@ fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     // keep NAT mappings alive and notice a dead path quickly
     t.keep_alive_interval(Some(Duration::from_secs(5)));
-    t.max_idle_timeout(Some(Duration::from_secs(30).try_into().unwrap()));
+    t.max_idle_timeout(Some(quinn::IdleTimeout::from(quinn::VarInt::from_u32(30_000))));
     // big flow-control windows so a fast burst on one stream is not stalled
     t.stream_receive_window((8u32 * 1024 * 1024).into());
     t.receive_window((32u32 * 1024 * 1024).into());
@@ -188,18 +189,14 @@ pub async fn serve(port: u16, token: &str, out: Inbox, sem: Arc<Semaphore>) -> R
 
 /// Dials an `hq` server and opens one bidirectional stream (with the connection's datagram lane).
 pub async fn dial(remote: &str, sni: &str, token: &str) -> Res<Raw> {
-    use tokio::io::AsyncWriteExt;
-    let addr: SocketAddr = tokio::net::lookup_host(remote).await?.next().ok_or("cannot resolve the tunnel address")?;
+    let addr = super::quic::resolve(remote).await?;
     let bind: SocketAddr = if addr.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? };
     let sock = MaskedSocket::bind(bind, Mask::new(token))?;
     let mut endpoint = Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, sock, Arc::new(TokioRuntime))?;
     endpoint.set_default_client_config(client_config(transport())?);
     let name = if sni.is_empty() { "www.cloudflare.com" } else { sni };
     let conn = tokio::time::timeout(Duration::from_secs(12), endpoint.connect(addr, name)?).await.map_err(|_| "hq connect timeout")??;
-    let (mut send, recv) = conn.open_bi().await?;
-    // the stream only truly exists on the peer once some bytes are sent
-    AsyncWriteExt::write_all(&mut send, QUIC_PRIME).await?;
-    AsyncWriteExt::flush(&mut send).await?;
+    let (send, recv) = super::quic::open_primed(&conn).await?;
     let lane = super::quic::quic_lane(&conn);
     let io: BoxIo = Box::new(QuicIo::new(send, recv, conn));
     Ok(match lane {
