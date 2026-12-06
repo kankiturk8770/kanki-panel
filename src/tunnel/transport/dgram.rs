@@ -91,7 +91,13 @@ pub struct Port {
     /// `hq`), so a lost game packet is not gone (the replay window drops the second copy); 1 on
     /// `game`, whose relay has FEC (and its own duplication switch)
     copies: usize,
+    /// (3.85) the second copies, waiting their `DUP_GAP`: one queue and one task per lane, made on the first
+    /// copy (it was a task per packet: a busy game lane started thousands a second)
+    dup: std::sync::OnceLock<mpsc::Sender<(tokio::time::Instant, Vec<u8>)>>,
 }
+
+/// most second copies waiting on one lane; more are not made (the first copy went)
+const DUP_MAX: usize = 1024;
 
 impl Port {
     /// A lane on a carrier with FEC (`game`): every payload once
@@ -105,7 +111,28 @@ impl Port {
     fn pair_with(max: usize, copies: usize) -> (Arc<Port>, RelayEnd) {
         let (out_tx, out_rx) = mpsc::channel(QUEUE);
         let (in_tx, in_rx) = mpsc::channel(QUEUE);
-        (Arc::new(Port { out: out_tx, inbox: Mutex::new(Some(in_rx)), max: max.min(MAX_WIRE), copies }), RelayEnd { out: out_rx, inbox: in_tx })
+        (Arc::new(Port { out: out_tx, inbox: Mutex::new(Some(in_rx)), max: max.min(MAX_WIRE), copies, dup: std::sync::OnceLock::new() }), RelayEnd { out: out_rx, inbox: in_tx })
+    }
+
+    /// Queues the second copy of a payload, to leave `DUP_GAP` after the first. false: not queued (no runtime
+    /// here, or the queue is full: the copy is not made). The task ends with the lane (its sender is the
+    /// lane's), and a copy whose time came while the relay queue is full is dropped like any extra copy.
+    fn later(&self, w: Vec<u8>) -> bool {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return false };
+        let tx = self.dup.get_or_init(|| {
+            let (tx, mut rx) = mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(DUP_MAX);
+            let out = self.out.clone();
+            rt.spawn(async move {
+                while let Some((at, c)) = rx.recv().await {
+                    tokio::time::sleep_until(at).await;
+                    if let Err(mpsc::error::TrySendError::Closed(_)) = out.try_send(c) {
+                        break;
+                    }
+                }
+            });
+            tx
+        });
+        tx.try_send((tokio::time::Instant::now() + DUP_GAP, w)).is_ok()
     }
     /// The received payloads (once: the session's reader takes them)
     pub fn take_inbox(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
@@ -216,12 +243,8 @@ impl Lane {
             return false;
         }
         // the second copy waits: right behind the first, one short outage of the link took both
-        if let (Some(c), Ok(rt)) = (copy, tokio::runtime::Handle::try_current()) {
-            let out = self.port.out.clone();
-            rt.spawn(async move {
-                tokio::time::sleep(DUP_GAP).await;
-                let _ = out.try_send(c);
-            });
+        if let Some(c) = copy {
+            self.port.later(c);
         }
         true
     }
@@ -291,6 +314,23 @@ mod tests {
         let x = Lane::new(p, &Keys { tx: k, rx: k });
         assert!(x.seal(&[0; 200 - HEAD - TAG]).is_some());
         assert!(x.seal(&[0; 200 - HEAD - TAG + 1]).is_none());
+    }
+
+    /// 3.85: the second copies wait in one bounded queue per lane, and its task ends with the lane
+    #[tokio::test]
+    async fn waiting_copies_are_bounded_and_end_with_the_lane() {
+        let (p, mut end) = Port::pair_twice(MAX_WIRE);
+        let queued = (0..3 * DUP_MAX).filter(|i| p.later(vec![(*i % 251) as u8; 40])).count();
+        assert_eq!(queued, DUP_MAX, "no more than DUP_MAX copies wait");
+        drop(p);
+        tokio::time::sleep(DUP_GAP * 4).await;
+        let mut n = 0;
+        while let Ok(Some(_)) = tokio::time::timeout(std::time::Duration::from_secs(2), end.out.recv()).await {
+            n += 1;
+        }
+        assert!(n > 0 && n <= QUEUE, "the copies went while the relay queue had room ({n})");
+        // the queue's task let go of the relay queue: it reads as closed, not as waiting
+        assert!(matches!(tokio::time::timeout(std::time::Duration::from_millis(200), end.out.recv()).await, Ok(None)));
     }
 
     /// The second copy comes later (not right behind the first, so one short outage does not take both)
