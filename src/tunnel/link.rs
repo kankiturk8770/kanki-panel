@@ -483,6 +483,14 @@ pub(super) fn request_parts(remote: &str, sni: &str, host_header: &str, path: &s
     (path, req_host, sni_name)
 }
 
+/// A link still there this long after it was handed over has passed the token handshake (`handshake` gives up
+/// after 12 s and the engine drops a link that fails it): until then a listener keeps the connection's pending slot
+#[cfg(not(test))]
+pub(super) const PROVEN_AFTER: Duration = Duration::from_secs(13);
+/// (the same rule in the tests, without their waiting 13 s)
+#[cfg(test)]
+pub(super) const PROVEN_AFTER: Duration = Duration::from_millis(400);
+
 /// How many half-open connections (TLS / WebSocket / QUIC handshakes that have not yet become a
 /// link) a listener keeps at the same time. More than this are dropped at once.
 const MAX_PENDING: usize = 256;

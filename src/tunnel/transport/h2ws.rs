@@ -51,20 +51,26 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 // ------------------------------------------------------------------ one HTTP/2 stream as a byte stream
 
 /// Counts the open links of a connection; the count goes down when the link is dropped.
-pub struct StreamGuard(Arc<AtomicUsize>);
+pub struct StreamGuard {
+    count: Arc<AtomicUsize>,
+    /// gone with the link: lets the server see that a link is still there later on
+    alive: Arc<()>,
+}
 
 impl StreamGuard {
     fn new(counter: Arc<AtomicUsize>) -> StreamGuard {
         counter.fetch_add(1, Ordering::Relaxed);
-        StreamGuard(counter)
+        StreamGuard { count: counter, alive: Arc::new(()) }
     }
 }
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.count.fetch_sub(1, Ordering::Relaxed);
     }
 }
+
+use super::link::PROVEN_AFTER;
 
 /// The two halves of one HTTP/2 stream, as one AsyncRead + AsyncWrite.
 pub struct H2Io {
@@ -193,14 +199,28 @@ pub(super) async fn serve_h2(io: BoxIo, peer: String, out: Inbox, permit: Option
         _ => return,
     };
     let live = Arc::new(AtomicUsize::new(0));
+    // 3.85: set once one link of this connection passed the token handshake. Until then the connection keeps its
+    // pending slot (a CONNECT stream alone gave it back, so anyone could hold any number of connections open) and
+    // may carry only a few links
+    let proven = Arc::new(AtomicBool::new(false));
+    let woken = Arc::new(tokio::sync::Notify::new());
     let mut permit = permit;
     loop {
-        // while there is no link, an idle connection is closed soon (scanners); with a link, it stays
-        if live.load(Ordering::Relaxed) > 0 {
+        if proven.load(Ordering::Relaxed) {
             permit = None;
         }
-        let wait = if live.load(Ordering::Relaxed) > 0 { Duration::from_secs(3600) } else { Duration::from_secs(20) };
-        let next = match tokio::time::timeout(wait, conn.accept()).await {
+        // while there is no link, an idle connection is closed soon (scanners); with a proven link, it stays
+        let wait = match (live.load(Ordering::Relaxed) > 0, proven.load(Ordering::Relaxed)) {
+            (true, true) => Duration::from_secs(3600),
+            (true, false) => Duration::from_secs(5),
+            _ => Duration::from_secs(20),
+        };
+        // (proven meanwhile: the slot goes back at once, not with the next request)
+        let next = tokio::select! {
+            r = tokio::time::timeout(wait, conn.accept()) => r,
+            _ = woken.notified() => continue,
+        };
+        let next = match next {
             Ok(x) => x,
             Err(_) => {
                 if live.load(Ordering::Relaxed) > 0 {
@@ -213,19 +233,21 @@ pub(super) async fn serve_h2(io: BoxIo, peer: String, out: Inbox, permit: Option
             Some(Ok(x)) => x,
             _ => break,
         };
-        let (out2, peer2, live2) = (out.clone(), peer.clone(), live.clone());
+        let (out2, peer2, live2, proven2, woken2) = (out.clone(), peer.clone(), live.clone(), proven.clone(), woken.clone());
         tokio::spawn(async move {
-            handle(req, respond, out2, peer2, live2).await;
+            handle(req, respond, out2, peer2, live2, proven2, woken2).await;
         });
     }
     drop(permit);
 }
 
 /// One request on the server: a WebSocket CONNECT becomes a link, anything else gets the decoy.
-async fn handle(req: http::Request<RecvStream>, mut respond: h2::server::SendResponse<Bytes>, out: Inbox, peer: String, live: Arc<AtomicUsize>) {
+async fn handle(req: http::Request<RecvStream>, mut respond: h2::server::SendResponse<Bytes>, out: Inbox, peer: String, live: Arc<AtomicUsize>, proven: Arc<AtomicBool>, woken: Arc<tokio::sync::Notify>) {
     let (parts, body) = req.into_parts();
     let is_ws = parts.method == http::Method::CONNECT && parts.extensions.get::<h2::ext::Protocol>().map(|p| p.as_str() == "websocket").unwrap_or(false);
-    if !is_ws {
+    // not proven yet: no more links at once than a client opens on a new connection
+    let room = proven.load(Ordering::Relaxed) || live.load(Ordering::Relaxed) < STREAMS_PER_CONN;
+    if !is_ws || !room {
         decoy(&parts.method, parts.uri.path(), respond);
         return;
     }
@@ -237,9 +259,20 @@ async fn handle(req: http::Request<RecvStream>, mut respond: h2::server::SendRes
         Ok(s) => s,
         Err(_) => return,
     };
-    let io: BoxIo = Box::new(H2Io::new(body, send, Some(StreamGuard::new(live))));
+    let guard = StreamGuard::new(live);
+    let alive = Arc::downgrade(&guard.alive);
+    let io: BoxIo = Box::new(H2Io::new(body, send, Some(guard)));
     let ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(link::ws_config())).await;
-    let _ = out.send((Raw::Ws(ws), peer)).await;
+    if out.send((Raw::Ws(ws), peer)).await.is_err() {
+        // the listener stopped: the link is dropped here
+        return;
+    }
+    if !proven.load(Ordering::Relaxed) {
+        tokio::time::sleep(PROVEN_AFTER).await;
+        if alive.upgrade().is_some() && !proven.swap(true, Ordering::Relaxed) {
+            woken.notify_one();
+        }
+    }
 }
 
 const DECOY_PAGE: &str = "<!DOCTYPE html>\n<html>\n<head>\n<title>Welcome to nginx!</title>\n<style>\nhtml { color-scheme: light dark; }\nbody { width: 35em; margin: 0 auto;\nfont-family: Tahoma, Verdana, Arial, sans-serif; }\n</style>\n</head>\n<body>\n<h1>Welcome to nginx!</h1>\n<p>If you see this page, the nginx web server is successfully installed and\nworking. Further configuration is required.</p>\n<p>For online documentation and support please refer to\n<a href=\"http://nginx.org/\">nginx.org</a>.<br/>\nCommercial support is available at\n<a href=\"http://nginx.com/\">nginx.com</a>.</p>\n<p><em>Thank you for using nginx.</em></p>\n</body>\n</html>\n";
@@ -285,6 +318,21 @@ struct Pool {
 fn pools() -> &'static Mutex<HashMap<String, Pool>> {
     static P: OnceLock<Mutex<HashMap<String, Pool>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A host as the authority of a URL: an IPv6 address in brackets
+fn authority(host: &str) -> String {
+    if host.parse::<std::net::Ipv6Addr>().is_ok() { format!("[{}]", host) } else { host.to_string() }
+}
+
+/// 3.85: pools with no live connection and no dial in progress, and old "no HTTP/2" notes, are forgotten (both
+/// maps grew with every remote ever dialed)
+fn prune() {
+    pools().lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| {
+        p.conns.retain(|c| !c.dead.load(Ordering::Relaxed));
+        !p.conns.is_empty() || Arc::strong_count(&p.gate) > 1
+    });
+    no_h2().lock().unwrap_or_else(|e| e.into_inner()).retain(|_, t| t.elapsed() < Duration::from_secs(600));
 }
 
 /// Remotes that did not accept WebSocket over HTTP/2: skip the attempt for a while.
@@ -338,13 +386,36 @@ async fn h2_connect(io: BoxIo) -> Res<Connected> {
     b.max_header_list_size(262_144);
     b.header_table_size(65_536);
     b.enable_push(false);
-    let (send, conn) = tokio::time::timeout(Duration::from_secs(10), b.handshake::<_, Bytes>(io)).await.map_err(|_| "h2 handshake timeout")??;
+    let (send, mut conn) = tokio::time::timeout(Duration::from_secs(10), b.handshake::<_, Bytes>(io)).await.map_err(|_| "h2 handshake timeout")??;
     let dead = Arc::new(AtomicBool::new(false));
     let dead2 = dead.clone();
-    tokio::spawn(async move {
-        let _ = conn.await;
+    let pings = conn.ping_pong();
+    let driver = tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            if !e.is_go_away() {
+                eprintln!("h2 link connection: {}", e);
+            }
+        }
         dead2.store(true, Ordering::Relaxed);
     });
+    // 3.85: a PING every 30 s; a connection that does not answer within 10 s is dead (a silently dropped TCP
+    // connection kept taking new links that never opened)
+    if let Some(mut pp) = pings {
+        let dead3 = dead.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                if dead3.load(Ordering::Relaxed) {
+                    return;
+                }
+                if !matches!(tokio::time::timeout(Duration::from_secs(10), pp.ping(h2::Ping::opaque())).await, Ok(Ok(_))) {
+                    dead3.store(true, Ordering::Relaxed);
+                    driver.abort();
+                    return;
+                }
+            }
+        });
+    }
     // the server's SETTINGS arrive once the connection task has run: wait for them (up to 5 s)
     for _ in 0..50 {
         if send.is_extended_connect_protocol_enabled() {
@@ -364,6 +435,7 @@ async fn h2_connect(io: BoxIo) -> Res<Connected> {
 /// `sni` = TLS name, `host` = the authority / Host of the request, `path` = request path.
 pub async fn dial(remote: &str, sni: &str, host: &str, path: &str, frag: bool) -> Res<Raw> {
     let key = format!("{}|{}|{}", remote, sni, host);
+    prune();
     // a remote that has no WebSocket over HTTP/2 goes straight to HTTP/1.1 (re-checked every 10 minutes)
     let skip_h2 = {
         let mut g = no_h2().lock().unwrap_or_else(|e| e.into_inner());
@@ -441,15 +513,18 @@ async fn open_stream(conn: &PooledConn, host: &str, path: &str, guard: StreamGua
             conn.dead.store(true, Ordering::Relaxed);
             return Err(e.into());
         }
-        Err(_) => return Err("HTTP/2 stream timeout".into()),
+        Err(_) => {
+            conn.dead.store(true, Ordering::Relaxed);
+            return Err("HTTP/2 stream timeout".into());
+        }
     };
     let req = http::Request::builder()
         .method(http::Method::CONNECT)
-        .uri(format!("https://{}{}", host, path))
+        .uri(format!("https://{}{}", authority(host), path))
         .header("user-agent", USER_AGENT)
         .header("accept-encoding", "gzip, deflate, br")
         .header("accept-language", "en-US,en;q=0.9")
-        .header("origin", format!("https://{}", host))
+        .header("origin", format!("https://{}", authority(host)))
         .header("sec-websocket-version", "13")
         .extension(h2::ext::Protocol::from_static("websocket"))
         .body(())
@@ -461,7 +536,13 @@ async fn open_stream(conn: &PooledConn, host: &str, path: &str, guard: StreamGua
             return Err(e.into());
         }
     };
-    let resp = tokio::time::timeout(Duration::from_secs(10), resp).await.map_err(|_| "HTTP/2 response timeout")??;
+    let resp = match tokio::time::timeout(Duration::from_secs(10), resp).await {
+        Ok(r) => r?,
+        Err(_) => {
+            conn.dead.store(true, Ordering::Relaxed);
+            return Err("HTTP/2 response timeout".into());
+        }
+    };
     if resp.status() != http::StatusCode::OK {
         return Err(format!("the server answered {} to the WebSocket request", resp.status()).into());
     }
@@ -475,7 +556,7 @@ async fn dial_http1(remote: &str, sni: &str, host: &str, path: &str, frag: bool)
 }
 
 async fn upgrade_http1(io: BoxIo, host: &str, path: &str) -> Res<Raw> {
-    let url = format!("ws://{}{}", host, path);
+    let url = format!("ws://{}{}", authority(host), path);
     let (ws, _) = tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(link::ws_config())))
         .await
         .map_err(|_| "the server did not answer the WebSocket request")??;
@@ -544,6 +625,47 @@ mod tests {
             Some(Ok(Message::Binary(b))) => assert_eq!(b, vec![1, 2]),
             other => panic!("unexpected {:?}", other),
         }
+    }
+
+    /// 3.85: a connection keeps its pending slot until one of its links outlives the handshake, and carries only a
+    /// few links until then; a link dropped at once (a failed handshake) never frees the slot
+    #[tokio::test]
+    async fn an_unproven_connection_keeps_its_slot_and_few_links() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(2));
+        let open = |keep: bool| {
+            let sem = sem.clone();
+            async move {
+                let (c_io, s_io) = tokio::io::duplex(1 << 20);
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<(Raw, String)>(8);
+                let permit = sem.try_acquire_owned().expect("slot");
+                tokio::spawn(serve_h2(Box::new(s_io), "p".into(), tx, Some(permit)));
+                let Connected::H2(conn) = h2_connect(Box::new(c_io)).await.expect("h2") else { panic!("extended CONNECT") };
+                let mut held = vec![];
+                let mut streams = vec![];
+                for _ in 0..STREAMS_PER_CONN {
+                    streams.push(open_stream(&conn, "example.com", "/ws", StreamGuard::new(conn.open.clone())).await.expect("stream"));
+                    let (raw, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("in time").expect("link");
+                    if keep {
+                        held.push(raw);
+                    }
+                }
+                (conn, streams, held, rx)
+            }
+        };
+        // links kept (they passed the handshake): a fifth is refused while unproven, then the slot comes back
+        let (conn, _s, held, _rx) = open(true).await;
+        assert_eq!(sem.available_permits(), 1);
+        let fifth = open_stream(&conn, "example.com", "/ws", StreamGuard::new(conn.open.clone())).await;
+        assert!(fifth.is_err(), "no fifth link before one is proven");
+        tokio::time::sleep(PROVEN_AFTER + Duration::from_millis(300)).await;
+        assert_eq!(sem.available_permits(), 2, "a proven connection gives its slot back");
+        drop(held);
+        // links dropped at once (failed handshakes): the slot stays taken
+        let (_c2, _s2, _, _rx2) = open(false).await;
+        tokio::time::sleep(PROVEN_AFTER + Duration::from_millis(300)).await;
+        assert_eq!(sem.available_permits(), 1, "an unproven connection keeps its slot");
+        assert_eq!(authority("2001:db8::1"), "[2001:db8::1]");
+        assert_eq!(authority("cdn.example.com"), "cdn.example.com");
     }
 
     /// A plain GET gets the decoy page, not a link.
