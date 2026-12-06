@@ -79,6 +79,10 @@ pub struct Inbound {
     /// every link, subscription line and client config of this inbound goes through it, never straight
     /// to the server.
     pub cdn_address: String,
+    /// 3.85: the port takes connections only from the CDN (the agent drops every other address), and only then
+    /// does Xray take the user's address from the CDN's header. Needs `cdn_address` (no link goes straight to
+    /// the server); a tunnel that forwards this port from another server stops working.
+    pub cdn_only: bool,
     /// only these user ids (empty = every user with Xray)
     pub only: Vec<i64>,
     /// listen address ("" = every address)
@@ -500,9 +504,10 @@ fn stream(ib: &Inbound) -> Value {
         st["sockopt"] = json!({ "acceptProxyProtocol": true });
     }
     // through a CDN the address Xray sees is the CDN's, shared by many users: the connection limit (which
-    // counts devices by address) would count edges, not phones. Behind Cloudflare (its own header is there)
-    // the first address of X-Forwarded-For is the user's. Direct connections send no such header: unchanged.
-    if ib.cdn && ["ws", "httpupgrade", "xhttp", "grpc"].contains(&ib.network.as_str()) {
+    // counts devices by address) would count edges, not phones. Behind Cloudflare its header carries the
+    // user's address. 3.85: anyone who reaches the port directly could write that header too, so it is
+    // trusted only on a CDN-only inbound, whose port the agent opens to the CDN alone (`cdn_ports`).
+    if cdn_trusted(ib) {
         if !st["sockopt"].is_object() {
             st["sockopt"] = json!({});
         }
@@ -1025,11 +1030,20 @@ fn cdn_view(s: &XraySettings, ib: &Inbound) -> Option<Inbound> {
     Some(x)
 }
 
+/// Does Xray take the user's address from the CDN's header on this inbound (a CDN-only one that can go through
+/// a CDN)?
+fn cdn_trusted(ib: &Inbound) -> bool {
+    ib.cdn_only && !ib.cdn_address.trim().is_empty() && ["ws", "httpupgrade", "xhttp", "grpc"].contains(&ib.network.as_str())
+}
+
 /// Checks (and tidies) an inbound's `cdn_address`: a domain or an IP, an inbound that can go through a
 /// CDN, a CDN domain to send when it is an IP, and not together with a typed link address
 fn check_cdn_address(s: &XraySettings, ib: &mut Inbound) -> Result<(), String> {
     let a = ib.cdn_address.trim().trim_matches('.').to_ascii_lowercase();
     ib.cdn_address = a.clone();
+    if ib.cdn_only && a.is_empty() {
+        return Err("«only through the CDN» needs a CDN address (without one the links go straight to the server)".into());
+    }
     if a.is_empty() {
         return Ok(());
     }
@@ -1420,6 +1434,13 @@ fn note_traffic(sid: &str, st: &Value, now: i64) {
     }
 }
 
+/// How long a server's last report counts as current (3.85: reports come every 15 s plus the time a deploy takes;
+/// 30 s made a server that was a little late drop out of the count)
+const STATUS_FRESH: i64 = 45;
+/// How long an address Xray last listed still counts as a device (3.85: was 15 s, shorter than the time between
+/// two reports, so devices kept falling out of the count between reports)
+const IP_FRESH: i64 = 35;
+
 /// Per (server, user, address): when Xray first and last listed it as an open connection
 type IpSeen = HashMap<(String, i64, String), (i64, i64)>;
 
@@ -1455,7 +1476,7 @@ fn note_ips(sid: &str, st: &Value, now: i64) {
 pub fn live_units(now: i64) -> (Vec<(i64, String, String, i64)>, HashMap<(i64, String, String), Vec<String>>, std::collections::HashSet<String>) {
     let (fresh, by_ip): (std::collections::HashSet<String>, std::collections::HashSet<String>) = {
         let st = last_status().lock().unwrap_or_else(|e| e.into_inner());
-        let fresh: std::collections::HashSet<String> = st.iter().filter(|(_, (t, _))| now - t < 30).map(|(k, _)| k.clone()).collect();
+        let fresh: std::collections::HashSet<String> = st.iter().filter(|(_, (t, _))| now - t < STATUS_FRESH).map(|(k, _)| k.clone()).collect();
         let by_ip = st.iter().filter(|(k, (_, v))| fresh.contains(*k) && v["online_ips"].is_object()).map(|(k, _)| k.clone()).collect();
         (fresh, by_ip)
     };
@@ -1463,7 +1484,7 @@ pub fn live_units(now: i64) -> (Vec<(i64, String, String, i64)>, HashMap<(i64, S
     let mut devs: HashMap<(i64, String), Vec<(i64, String)>> = HashMap::new();
     for ((sid, id, ip), (first, last)) in ip_seen().lock().unwrap_or_else(|e| e.into_inner()).iter() {
         let node = format!("x:{}", sid);
-        if by_ip.contains(sid) && now - last < 15 && last - first >= 10 && !lim.is_dropped(*id, &node, "xray", ip) {
+        if by_ip.contains(sid) && now - last < IP_FRESH && last - first >= 10 && !lim.is_dropped(*id, &node, "xray", ip) {
             devs.entry((*id, node)).or_default().push((*first, ip.clone()));
         }
     }
@@ -2372,6 +2393,9 @@ mod tests {
         // only a real address can be dropped by the limit: the tunnel connection has none to give
         assert_eq!(eps.get(&(7, node.clone(), "xray".to_string())), Some(&vec!["5.120.1.1".to_string()]));
         assert!(!eps.contains_key(&(9, node.clone(), "xray".to_string())));
+        // 3.85: the next report is late (15 s round plus a slow deploy): the device still counts until it is
+        let (units, _, _) = live_units(t + 30);
+        assert!(units.iter().any(|u| u.1 == node && u.0 == 7 && u.3 == 1));
         // a tunnel user whose traffic stopped is offline again
         let (units, _, _) = live_units(t + 70);
         assert!(!units.iter().any(|u| u.1 == node && u.0 == 9));
@@ -2602,12 +2626,20 @@ mod tests {
         assert!(link_cdn(&s, &Inbound { port: 9443, ..ws.clone() }, &u).is_none());
         assert!(link_cdn(&s, &Inbound { host: "de.example.com".into(), ..ws.clone() }, &u).is_none());
         assert!(link_cdn(&s, &Inbound { host: "cdn.example.com".into(), ..ws.clone() }, &u).is_some());
-        // the server: behind the CDN Xray takes the user's address from Cloudflare's header (the connection limit
-        // counts phones, not CDN edges); an inbound without the CDN switch is as before
+        // the server: 3.85: Cloudflare's header is trusted only on a CDN-only inbound (its port open to the CDN alone,
+        // every link through its CDN address); an inbound users can also reach directly never trusts it, or a
+        // direct client could write any address there
         let users = vec![u.clone()];
-        assert_eq!(inbound_json(&ws, &users)["streamSettings"]["sockopt"]["trustedXForwardedFor"], json!(["CF-Connecting-IP"]));
-        assert!(inbound_json(&Inbound { cdn: false, ..ws.clone() }, &users)["streamSettings"]["sockopt"].is_null());
+        assert!(inbound_json(&ws, &users)["streamSettings"]["sockopt"].is_null());
+        let only = Inbound { cdn_only: true, cdn_address: "cdn.example.com".into(), ..ws.clone() };
+        assert_eq!(inbound_json(&only, &users)["streamSettings"]["sockopt"]["trustedXForwardedFor"], json!(["CF-Connecting-IP"]));
+        assert!(inbound_json(&Inbound { cdn_address: String::new(), ..only.clone() }, &users)["streamSettings"]["sockopt"].is_null());
         assert!(inbound_json(&reality, &users)["streamSettings"]["sockopt"].is_null());
+        // a CDN-only inbound without a CDN address is refused
+        let mut no_addr = Inbound { cdn_only: true, ..ws.clone() };
+        assert!(check_cdn_address(&s, &mut no_addr).unwrap_err().contains("CDN address"));
+        let mut ok = only.clone();
+        assert!(check_cdn_address(&s, &mut ok).is_ok());
     }
 
     #[test]

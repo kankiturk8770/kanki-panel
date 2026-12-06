@@ -258,7 +258,9 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
    // (3.64) the explicit CDN address: filled, every link and client config of this inbound goes through the CDN
    '<div class="u-mt3" id="xi_cdaw"><label class="f" for="xi_cda">'+t('CDN address (to route the traffic through a CDN)')+'</label>'+
    '<input id="xi_cda" class="ltr" autocomplete="off" spellcheck="false" maxlength="253" value="'+esc(ib.cdn_address||'')+'" placeholder="'+esc(t('domain behind the CDN, or a clean CDN IP'))+'">'+
-   '<small class="muted" id="xi_cdah">'+t('Filled in: the users\' links and configs of this inbound connect to this address, so their traffic passes through the CDN. Empty: they connect straight to the server.')+'</small></div></div>'+
+   '<small class="muted" id="xi_cdah">'+t('Filled in: the users\' links and configs of this inbound connect to this address, so their traffic passes through the CDN. Empty: they connect straight to the server.')+'</small>'+
+   // (3.85) only the CDN reaches the port; only then is the user's address taken from the CDN's header
+   '<div class="u-mt2">'+ck('xi_cdo','🔒 '+t('Only through the CDN'),!!ib.cdn_only,'The port takes connections from the CDN only, and the connection limit sees each user\'s own address. Needs the CDN address; a tunnel to this port stops working.')+'</div></div></div>'+
   // transport
   '<div class="fsec" data-fs="tr"><div class="g2"><div><label class="f">'+t('Transport')+'</label><select id="xi_nw">'+opt([['tcp','TCP (RAW)'],['ws','WebSocket'],['grpc','gRPC'],['httpupgrade','HTTPUpgrade'],['xhttp','XHTTP'],['kcp','mKCP']],ib.network)+'</select></div></div>'+
    '<div id="xi_tp" class="g2">'+inp('xi_pa','Path',ib.path,t('random if empty'))+inp('xi_ho','Host',ib.host,'')+'</div>'+
@@ -367,7 +369,7 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
    acme:cm=='auto',cert:cm=='pem'?$('#xi_ce').value.trim():'',key:cm=='pem'?($('#xi_ke').value.trim()||(ib.key=='set'?'set':'')):'',cert_file:cm=='file'?v('#xi_cf'):'',key_file:cm=='file'?v('#xi_kf'):'',fp:$('#xi_fp').value,fragment:$('#xi_pr').value!='shadowsocks'&&$('#xi_sc').value=='tls'&&$('#xi_fg').checked,
    dest:v('#xi_de'),names:v('#xi_na'),private:v('#xi_pk')||(ib.private=='set'?'set':''),public:v('#xi_pb'),short_ids:v('#xi_si'),spx:v('#xi_sx'),xver:+$('#xi_xv').value||0,max_time_diff:+v('#xi_mt')||0,
    sniffing:$('#xi_sn').checked,sniff_dest:$$('.xi_sd').filter(function(c){return c.checked}).map(function(c){return c.value}),sniff_override:$('#xi_so').checked,sniff_meta:$('#xi_sm2').checked,
-   cdn:$('#xi_cdn').checked,cdn_address:$('#xi_cda')&&!$('#xi_cda').disabled?$('#xi_cda').value.trim():'',link_host:v('#xi_lh'),link_port:+v('#xi_lp')||0,link_tls:$('#xi_lt').checked,link_sni:v('#xi_ls'),total_gb:+v('#xi_tg')||0,expire:expire,
+   cdn:$('#xi_cdn').checked,cdn_address:$('#xi_cda')&&!$('#xi_cda').disabled?$('#xi_cda').value.trim():'',cdn_only:!!($('#xi_cdo')&&$('#xi_cdo').checked&&$('#xi_cda')&&!$('#xi_cda').disabled&&$('#xi_cda').value.trim()),link_host:v('#xi_lh'),link_port:+v('#xi_lp')||0,link_tls:$('#xi_lt').checked,link_sni:v('#xi_ls'),total_gb:+v('#xi_tg')||0,expire:expire,
    only:$$('.xi_u').filter(function(c){return c.checked}).map(function(c){return +c.value}),fallbacks:FB.filter(function(f){return String(f.dest).trim()})};
   if(b.private&&b.private!='set'&&!b.public)return toast(t('Public key'),1);
   if(!b.port)return toast(t('the port is required'),1);

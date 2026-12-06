@@ -19,8 +19,8 @@ pub async fn traffic(port: &str, secret: &str) -> HashMap<String, (i64, i64)> {
         if let Ok(v) = r.json::<serde_json::Value>().await {
             if let Some(o) = v.as_object() {
                 for (k, x) in o {
-                    let tx = x.get("tx").and_then(|a| a.as_i64()).unwrap_or(0);
-                    let rx = x.get("rx").and_then(|a| a.as_i64()).unwrap_or(0);
+                    let tx = x.get("tx").and_then(|a| a.as_i64()).unwrap_or(0).max(0);
+                    let rx = x.get("rx").and_then(|a| a.as_i64()).unwrap_or(0).max(0);
                     m.insert(k.clone(), (rx, tx));
                 }
             }
@@ -79,14 +79,45 @@ pub async fn moving(port: &str, secret: &str, now: i64) -> Option<HashMap<String
     if !r.status().is_success() {
         return None;
     }
-    let v: serde_json::Value = r.json().await.ok()?;
-    let mut bytes: HashMap<(String, u64), i64> = HashMap::new();
-    for s in v.get("streams")?.as_array()? {
-        let (Some(user), Some(conn)) = (s["auth"].as_str(), s["connection"].as_u64()) else { continue };
-        let b = s["tx"].as_i64().unwrap_or(0) + s["rx"].as_i64().unwrap_or(0);
-        *bytes.entry((user.to_string(), conn)).or_default() += b;
+    let body = read_capped(r, MAX_DUMP).await?;
+    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    Some(note_moving(&stream_bytes(&v)?, now))
+}
+
+/// 3.85: the most of Hysteria's stream list that is read (a server with a huge list, or a broken one, never
+/// fills the agent's memory), the streams counted from it and the connections remembered
+const MAX_DUMP: usize = 16 << 20;
+const MAX_STREAMS: usize = 200_000;
+const MAX_MOVED: usize = 100_000;
+
+/// The body of an answer, at most `max` bytes (None when it is longer or breaks off)
+async fn read_capped(mut r: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    if r.content_length().is_some_and(|n| n > max as u64) {
+        eprintln!("hysteria2: the stream list is larger than {} bytes: not read", max);
+        return None;
     }
-    Some(note_moving(&bytes, now))
+    let mut buf = Vec::new();
+    while let Some(c) = r.chunk().await.ok()? {
+        if buf.len() + c.len() > max {
+            eprintln!("hysteria2: the stream list is larger than {} bytes: not read", max);
+            return None;
+        }
+        buf.extend_from_slice(&c);
+    }
+    Some(buf)
+}
+
+/// Bytes each (user, connection) moved, from a stream list (None = not a stream list); at most `MAX_STREAMS`
+/// streams, negative counters read as nothing
+fn stream_bytes(v: &serde_json::Value) -> Option<HashMap<(String, u64), i64>> {
+    let mut bytes: HashMap<(String, u64), i64> = HashMap::new();
+    for s in v.get("streams")?.as_array()?.iter().take(MAX_STREAMS) {
+        let (Some(user), Some(conn)) = (s["auth"].as_str(), s["connection"].as_u64()) else { continue };
+        let b = s["tx"].as_i64().unwrap_or(0).max(0).saturating_add(s["rx"].as_i64().unwrap_or(0).max(0));
+        let e = bytes.entry((user.to_string(), conn)).or_default();
+        *e = e.saturating_add(b);
+    }
+    Some(bytes)
 }
 
 /// How long a connection that moved data counts as a real one without moving more (an idle device
@@ -108,6 +139,13 @@ fn note_moving(bytes: &HashMap<(String, u64), i64>, now: i64) -> HashMap<String,
         }
     }
     m.retain(|_, t| now - *t < MOVED_FOR);
+    // the oldest go first when there are too many
+    if m.len() > MAX_MOVED {
+        let mut by_age: Vec<i64> = m.values().copied().collect();
+        by_age.sort_unstable();
+        let cut = by_age[m.len() - MAX_MOVED];
+        m.retain(|_, t| *t >= cut);
+    }
     count_moving(m, None, now)
 }
 
@@ -513,6 +551,19 @@ mod tests {
         std::fs::remove_file(&conf).unwrap();
         assert!(apply_auth_key(&p, &"i".repeat(48), &|| true, &|| panic!("no restart"), std::time::Duration::ZERO).is_ok());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_stream_list_is_read_within_its_limits() {
+        let mut streams: Vec<serde_json::Value> = (0..MAX_STREAMS + 10).map(|i| serde_json::json!({ "auth": "hy2cap-u", "connection": i, "tx": 1, "rx": 1 })).collect();
+        streams.push(serde_json::json!({ "auth": "hy2cap-neg", "connection": 1, "tx": -5000, "rx": i64::MAX }));
+        streams.push(serde_json::json!({ "auth": "hy2cap-neg", "connection": 1, "tx": 10, "rx": 10 }));
+        let b = stream_bytes(&serde_json::json!({ "streams": streams[MAX_STREAMS - 2..].to_vec() })).unwrap();
+        // a negative counter is nothing, a huge one does not wrap around
+        assert_eq!(b.get(&("hy2cap-neg".to_string(), 1)), Some(&i64::MAX));
+        let all = stream_bytes(&serde_json::json!({ "streams": streams })).unwrap();
+        assert_eq!(all.len(), MAX_STREAMS);
+        assert!(stream_bytes(&serde_json::json!({ "nope": [] })).is_none());
     }
 
     #[test]

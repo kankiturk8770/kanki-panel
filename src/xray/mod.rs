@@ -336,6 +336,9 @@ fn remove_all(old_domains: Vec<String>) -> Result<(), String> {
     if let Err(e) = loopback_guard(None) {
         errs.push(e);
     }
+    if let Err(e) = cdn_guard(&Value::Null) {
+        errs.push(e);
+    }
     for d in old_domains {
         crate::certbot::forget(&d, SERVICE);
     }
@@ -439,6 +442,7 @@ pub fn deploy(cfg: Option<(&XrayCfg, &str)>, panel: Option<(&str, &str, &str)>) 
     }
     crate::fw::sync("xray", rules);
     loopback_guard(Some(&c.config))?;
+    cdn_guard(&c.config)?;
     // missing certificates: deploy again on the next round (certbot waits 10 minutes after a failure)
     std::fs::write(VER_FILE, if partial { format!("{}-nocert", ver) } else { ver.to_string() }).map_err(|e| format!("cannot write {}: {}", VER_FILE, e))?;
     Ok(())
@@ -1062,13 +1066,82 @@ fn online_ips() -> Option<HashMap<i64, Vec<String>>> {
     got
 }
 
-/// The addresses in a `statsonlineiplist` answer (IPv6 comes as "[2001:db8::1]")
+/// The addresses in a `statsonlineiplist` answer (IPv6 comes as "[2001:db8::1]"). 3.85: a CDN edge is never a
+/// device (many users share one, and one phone moves between them): such addresses are left out.
 fn online_ip_list(out: &str) -> Vec<String> {
     let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
     v["ips"]
         .as_object()
-        .map(|o| o.keys().map(|k| k.trim_matches(|c| c == '[' || c == ']').to_string()).filter(|k| k.parse::<std::net::IpAddr>().is_ok()).collect())
+        .map(|o| o.keys().map(|k| k.trim_matches(|c| c == '[' || c == ']').to_string()).filter(|k| k.parse::<std::net::IpAddr>().is_ok() && !cdn_edge(k)).collect())
         .unwrap_or_default()
+}
+
+/// Cloudflare's addresses (https://www.cloudflare.com/ips/): the only ones that reach a CDN-only port
+const CDN_V4: &[&str] = &[
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+];
+const CDN_V6: &[&str] = &["2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32"];
+
+fn cdn_edge(ip: &str) -> bool {
+    CDN_V4.iter().chain(CDN_V6).any(|c| crate::util::in_cidr(ip, c))
+}
+
+const CDN_CHAIN: &str = "KANKI-XRAY-CDN";
+
+/// The TCP ports of inbounds that trust the CDN's header for the user's address (`trustedXForwardedFor`): only
+/// the CDN may reach them, or anyone could write that header and pass for any address
+fn cdn_ports(config: &Value) -> Vec<u16> {
+    let mut v: Vec<u16> = config["inbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|ib| ib["streamSettings"]["sockopt"]["trustedXForwardedFor"].as_array().is_some_and(|a| !a.is_empty()))
+        .filter(|ib| !matches!(ib["listen"].as_str(), Some("127.0.0.1") | Some("::1") | Some("localhost")))
+        .filter_map(|ib| ib["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// The CDN chain for one tool, as `iptables -S` prints it: each CDN-only port takes the CDN's addresses
+/// (RETURN: the rest of the firewall decides) and drops every other one
+fn cdn_chain_rules(ports: &[u16], v6: bool) -> Vec<String> {
+    let mut v = vec![format!("-N {}", CDN_CHAIN)];
+    for p in ports {
+        for net in if v6 { CDN_V6 } else { CDN_V4 } {
+            v.push(format!("-A {} -s {} -p tcp -m tcp --dport {} -j RETURN", CDN_CHAIN, net, p));
+        }
+        v.push(format!("-A {} -p tcp -m tcp --dport {} -j DROP", CDN_CHAIN, p));
+    }
+    v
+}
+
+/// 3.85: the ports of inbounds that trust the CDN's header take connections only from the CDN (a chain of its
+/// own ahead of the firewall); no such inbound, no chain
+fn cdn_guard(config: &Value) -> Result<(), String> {
+    let ports = cdn_ports(config);
+    let every: &[crate::isolate::Jump] = &[&[]];
+    let mut errs = vec![];
+    for (t, v6) in [("iptables", false), ("ip6tables", true)] {
+        if !run(t, &["-V"], QUICK).0 {
+            continue;
+        }
+        let r = if ports.is_empty() {
+            crate::isolate::remove_chain(t, "INPUT", CDN_CHAIN, every)
+        } else {
+            crate::isolate::ensure_chain(t, "INPUT", CDN_CHAIN, &cdn_chain_rules(&ports, v6), every).and_then(|_| crate::isolate::top_jumps(t, "INPUT", CDN_CHAIN, every))
+        };
+        if let Err(e) = r {
+            errs.push(e);
+        }
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the CDN-only ports: {}", errs.join("; ")))
+    }
 }
 
 /// user ids in `statsgetallonlineusers` ("user>>>u7>>>online")
@@ -1327,9 +1400,29 @@ mod loopback_tests {
         assert!(super::lo_match("::/128").join(" ").contains("--path system.slice/kanki-xray.service"));
     }
 
+    /// 3.85: an inbound that trusts the CDN's header is reachable from the CDN only; the others are not touched
+    #[test]
+    fn only_the_cdn_reaches_an_inbound_that_trusts_its_header() {
+        let c = serde_json::json!({ "inbounds": [
+            { "port": 2053, "streamSettings": { "network": "ws", "sockopt": { "trustedXForwardedFor": ["CF-Connecting-IP"] } } },
+            { "port": 443, "streamSettings": { "network": "tcp", "security": "reality" } },
+            { "port": 8080, "listen": "127.0.0.1", "streamSettings": { "sockopt": { "trustedXForwardedFor": ["CF-Connecting-IP"] } } },
+            { "port": 2083, "streamSettings": { "sockopt": { "trustedXForwardedFor": [] } } }
+        ] });
+        assert_eq!(super::cdn_ports(&c), vec![2053]);
+        let r = super::cdn_chain_rules(&[2053], false);
+        assert_eq!(r[0], "-N KANKI-XRAY-CDN");
+        assert!(r.contains(&"-A KANKI-XRAY-CDN -s 173.245.48.0/20 -p tcp -m tcp --dport 2053 -j RETURN".to_string()));
+        assert_eq!(r.last().map(String::as_str), Some("-A KANKI-XRAY-CDN -p tcp -m tcp --dport 2053 -j DROP"));
+        assert!(super::cdn_chain_rules(&[2053], true).iter().any(|x| x.contains("2606:4700::/32")));
+        assert!(super::cdn_ports(&serde_json::Value::Null).is_empty());
+        // the CDN's edges are not devices
+        assert!(super::cdn_edge("104.16.1.1") && super::cdn_edge("2606:4700::1") && !super::cdn_edge("5.6.7.8"));
+    }
+
     #[test]
     fn the_online_ip_list_keeps_only_addresses() {
-        let out = r#"{ "ips": { "1.2.3.4": 1, "[2001:db8::1]": 2, "not-an-ip": 3 } }"#;
+        let out = r#"{ "ips": { "1.2.3.4": 1, "[2001:db8::1]": 2, "not-an-ip": 3, "172.64.1.2": 4 } }"#;
         let mut v = super::online_ip_list(out);
         v.sort();
         assert_eq!(v, vec!["1.2.3.4", "2001:db8::1"]);

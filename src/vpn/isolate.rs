@@ -19,7 +19,6 @@ const IN_CHAIN: &str = "KANKI-ISO-IN";
 const FWD_CHAIN: &str = "KANKI-ISO-FWD";
 /// The name a chain is built under before it takes the place of the old one
 const NEW_SUFFIX: &str = "-NEW";
-pub const IFACES: [&str; 2] = ["wg0", "awg0"];
 
 const PRIVATE_V4: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"];
 const PRIVATE_V6: &[&str] = &["::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7", "fe80::/10", "ff00::/8"];
@@ -96,30 +95,49 @@ pub fn listed(t: &str, chain: &str) -> Option<Vec<String>> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
 }
 
-/// What has to change so that `parent` sends each interface to `chain` before any rule that is not Kanki's:
-/// (interfaces to put on top, rule numbers to delete afterwards, highest first). `rules` are `-S <parent>` lines.
-pub fn top_jump_plan(rules: &[String], parent: &str, chain: &str, ifaces: &[&str]) -> (Vec<String>, Vec<usize>) {
-    let ours = |r: &str, i: &str| r == format!("-A {} -i {} -j {}", parent, i, chain);
+/// One jump from a parent chain: its match (`["-i", "wg0"]`, or nothing for every packet)
+pub type Jump<'a> = &'a [&'a str];
+
+/// The jumps of the isolation chains: one per VPN interface
+const IFACE_JUMPS: [Jump<'static>; 2] = [&["-i", "wg0"], &["-i", "awg0"]];
+
+/// A jump as `iptables -S` prints it
+fn jump_line(parent: &str, m: Jump, chain: &str) -> String {
+    let mut w = vec!["-A", parent];
+    w.extend_from_slice(m);
+    w.extend(["-j", chain]);
+    w.join(" ")
+}
+
+fn jump_args<'a>(op: &'a str, parent: &'a str, m: Jump<'a>, chain: &'a str, at: Option<&'a str>) -> Vec<&'a str> {
+    let mut a = vec![op, parent];
+    a.extend(at);
+    a.extend_from_slice(m);
+    a.extend(["-j", chain]);
+    a
+}
+
+/// What has to change so that `parent` has each jump to `chain` before any rule that is not Kanki's:
+/// (indexes of the jumps to put on top, rule numbers to delete afterwards, highest first). `rules` are
+/// `-S <parent>` lines.
+pub fn top_jump_plan(rules: &[String], parent: &str, chain: &str, jumps: &[Jump]) -> (Vec<usize>, Vec<usize>) {
+    let ours: Vec<String> = jumps.iter().map(|m| jump_line(parent, m, chain)).collect();
     let numbered: Vec<&String> = rules.iter().filter(|r| r.starts_with("-A ")).collect();
     // the Kanki rules at the very top (jumps to KANKI-* chains)
     let head = numbered.iter().take_while(|r| r.split_whitespace().last().is_some_and(|j| j.starts_with("KANKI-"))).count();
-    let mut add = Vec::new();
-    for i in ifaces {
-        if !numbered[..head].iter().any(|r| ours(r, i)) {
-            add.push(i.to_string());
-        }
-    }
+    let add: Vec<usize> = (0..jumps.len()).filter(|i| !numbered[..head].iter().any(|r| **r == ours[*i])).collect();
     // after the new ones go in at 1, every rule moves down by add.len(); the copies below the Kanki head go
-    let mut del: Vec<usize> = numbered.iter().enumerate().filter(|(n, r)| *n >= head && ifaces.iter().any(|i| ours(r, i))).map(|(n, _)| n + 1 + add.len()).collect();
+    let mut del: Vec<usize> = numbered.iter().enumerate().filter(|(n, r)| *n >= head && ours.contains(r)).map(|(n, _)| n + 1 + add.len()).collect();
     del.sort_unstable_by(|a, b| b.cmp(a));
     (add, del)
 }
 
-fn top_jumps(t: &str, parent: &str, chain: &str) -> Result<(), String> {
+/// Every jump to `chain` stands before any rule of `parent` that is not Kanki's
+pub fn top_jumps(t: &str, parent: &str, chain: &str, jumps: &[Jump]) -> Result<(), String> {
     let rules = listed(t, parent).ok_or_else(|| format!("{} -S {} failed", t, parent))?;
-    let (add, del) = top_jump_plan(&rules, parent, chain, &IFACES);
+    let (add, del) = top_jump_plan(&rules, parent, chain, jumps);
     for i in add.iter().rev() {
-        run(t, &["-I", parent, "1", "-i", i, "-j", chain])?;
+        run(t, &jump_args("-I", parent, jumps[*i], chain, Some("1")))?;
     }
     for n in del {
         run(t, &["-D", parent, &n.to_string()])?;
@@ -128,27 +146,34 @@ fn top_jumps(t: &str, parent: &str, chain: &str) -> Result<(), String> {
 }
 
 /// Removes every jump from `parent` to `chain`
-fn drop_jumps(t: &str, parent: &str, chain: &str) -> Result<(), String> {
-    for i in IFACES {
-        while run(t, &["-C", parent, "-i", i, "-j", chain]).is_ok() {
-            run(t, &["-D", parent, "-i", i, "-j", chain])?;
+fn drop_jumps(t: &str, parent: &str, chain: &str, jumps: &[Jump]) -> Result<(), String> {
+    for m in jumps {
+        while run(t, &jump_args("-C", parent, m, chain, None)).is_ok() {
+            run(t, &jump_args("-D", parent, m, chain, None))?;
         }
     }
     Ok(())
 }
 
-/// `chain` holds exactly `want` (rebuilt under a second name and swapped in when it does not)
-fn ensure_chain(t: &str, parent: &str, chain: &str, want: &[String]) -> Result<(), String> {
+/// `chain` and its jumps from `parent` are gone
+pub fn remove_chain(t: &str, parent: &str, chain: &str, jumps: &[Jump]) -> Result<(), String> {
+    drop_jumps(t, parent, chain, jumps)?;
+    if listed(t, chain).is_some() {
+        run(t, &["-F", chain])?;
+        run(t, &["-X", chain])?;
+    }
+    Ok(())
+}
+
+/// `chain` holds exactly `want` (`-S` lines, the first `-N <chain>`), rebuilt under a second name and swapped in
+/// when it does not, with its jumps from `parent`
+pub fn ensure_chain(t: &str, parent: &str, chain: &str, want: &[String], jumps: &[Jump]) -> Result<(), String> {
     if listed(t, chain).as_deref() == Some(want) {
         return Ok(());
     }
     let tmp = format!("{}{}", chain, NEW_SUFFIX);
     // a half-made chain from a run that stopped
-    if listed(t, &tmp).is_some() {
-        drop_jumps(t, parent, &tmp)?;
-        run(t, &["-F", &tmp])?;
-        run(t, &["-X", &tmp])?;
-    }
+    remove_chain(t, parent, &tmp, jumps)?;
     run(t, &["-N", &tmp])?;
     for r in renamed(want, chain, &tmp).iter().skip(1) {
         let a: Vec<&str> = r.split_whitespace().collect();
@@ -160,14 +185,10 @@ fn ensure_chain(t: &str, parent: &str, chain: &str, want: &[String]) -> Result<(
             return Err(e);
         }
     }
-    for i in IFACES.iter().rev() {
-        run(t, &["-I", parent, "1", "-i", i, "-j", &tmp])?;
+    for m in jumps.iter().rev() {
+        run(t, &jump_args("-I", parent, m, &tmp, Some("1")))?;
     }
-    if listed(t, chain).is_some() {
-        drop_jumps(t, parent, chain)?;
-        run(t, &["-F", chain])?;
-        run(t, &["-X", chain])?;
-    }
+    remove_chain(t, parent, chain, jumps)?;
     run(t, &["-E", &tmp, chain])
 }
 
@@ -181,7 +202,7 @@ pub fn apply(env: &HashMap<String, String>) -> Result<(), String> {
         }
         let (inp, fwd) = rules(v6, &https);
         for (parent, chain, want) in [("INPUT", IN_CHAIN, &inp), ("FORWARD", FWD_CHAIN, &fwd)] {
-            if let Err(e) = ensure_chain(t, parent, chain, want).and_then(|_| top_jumps(t, parent, chain)) {
+            if let Err(e) = ensure_chain(t, parent, chain, want, &IFACE_JUMPS).and_then(|_| top_jumps(t, parent, chain, &IFACE_JUMPS)) {
                 errs.push(e);
             }
         }
@@ -228,12 +249,15 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         // already on top (behind another Kanki jump): nothing to do
         let ok = s(&["-P INPUT ACCEPT", "-A INPUT -j KANKI-LIMIT", "-A INPUT -i wg0 -j KANKI-ISO-IN", "-A INPUT -i awg0 -j KANKI-ISO-IN", "-A INPUT -j ufw-before-input"]);
-        assert_eq!(top_jump_plan(&ok, "INPUT", "KANKI-ISO-IN", &IFACES), (vec![], vec![]));
+        assert_eq!(top_jump_plan(&ok, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS), (vec![], vec![]));
         // ufw put its chain in front: both go in again at 1 and the old ones (rules 2 and 3, now 4 and 5) go
         let moved = s(&["-P INPUT ACCEPT", "-A INPUT -j ufw-before-input", "-A INPUT -i wg0 -j KANKI-ISO-IN", "-A INPUT -i awg0 -j KANKI-ISO-IN"]);
-        assert_eq!(top_jump_plan(&moved, "INPUT", "KANKI-ISO-IN", &IFACES), (vec!["wg0".to_string(), "awg0".to_string()], vec![5, 4]));
+        assert_eq!(top_jump_plan(&moved, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS), (vec![0, 1], vec![5, 4]));
         // one missing
         let half = s(&["-P INPUT ACCEPT", "-A INPUT -i wg0 -j KANKI-ISO-IN", "-A INPUT -j ACCEPT"]);
-        assert_eq!(top_jump_plan(&half, "INPUT", "KANKI-ISO-IN", &IFACES), (vec!["awg0".to_string()], vec![]));
+        assert_eq!(top_jump_plan(&half, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS), (vec![1], vec![]));
+        // a jump that matches every packet
+        let all = s(&["-P INPUT ACCEPT", "-A INPUT -j ufw-before-input", "-A INPUT -j KANKI-XRAY-CDN"]);
+        assert_eq!(top_jump_plan(&all, "INPUT", "KANKI-XRAY-CDN", &[&[]]), (vec![0], vec![3]));
     }
 }

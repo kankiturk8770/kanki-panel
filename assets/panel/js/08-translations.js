@@ -1903,6 +1903,8 @@ var FA={
 "Download":"دانلود",
 "Nothing matches":"چیزی پیدا نشد",
 "CDN address (to route the traffic through a CDN)":"آدرس CDN (برای عبور ترافیک از CDN)",
+ "Only through the CDN":"فقط از راه CDN",
+ "The port takes connections from the CDN only, and the connection limit sees each user's own address. Needs the CDN address; a tunnel to this port stops working.":"این پورت فقط از CDN اتصال می‌گیرد و محدودیت اتصال آدرس خود هر کاربر را می‌بیند. آدرس CDN لازم است؛ تانلی که این پورت را می‌برد دیگر کار نمی‌کند.",
 "domain behind the CDN, or a clean CDN IP":"دامنه‌ی پشت CDN، یا IP تمیز CDN",
 "Filled in: the users' links and configs of this inbound connect to this address, so their traffic passes through the CDN. Empty: they connect straight to the server.":"اگر پر شود، لینک‌ها و کانفیگ‌های کاربران این اینباند به همین آدرس وصل می‌شوند و ترافیکشان از CDN عبور می‌کند. اگر خالی بماند، مستقیم به سرور وصل می‌شوند.",
 "Switched off, a core stops and closes its port; its settings stay for when it is switched on again.":"هسته‌ی خاموش متوقف می‌شود و پورتش بسته می‌شود؛ تنظیماتش می‌ماند تا دوباره روشن شود.",
