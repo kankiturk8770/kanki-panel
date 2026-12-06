@@ -87,15 +87,25 @@ pub async fn local_info_async(app: &Arc<App>) -> Value {
 
 /// Apply on this server
 pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
-    static ACL: std::sync::Once = std::sync::Once::new();
-    if !ACL.is_completed() {
-        let _ = tokio::task::spawn_blocking(|| {
-            ACL.call_once(|| {
-                crate::hy2::ensure_acl();
-                crate::hy2::ensure_auth_key();
-            })
+    // Hysteria's ACL and auth key: until both are in place they are tried again on every round (one at a time)
+    static HY2_SAFE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static HY2_SAFE_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if !HY2_SAFE.load(std::sync::atomic::Ordering::Acquire) {
+        let done = tokio::task::spawn_blocking(|| {
+            let _g = HY2_SAFE_RUN.lock().unwrap_or_else(|e| e.into_inner());
+            if HY2_SAFE.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let r = crate::hy2::ensure_acl().and_then(|_| crate::hy2::ensure_auth_key());
+            match r {
+                Ok(()) => HY2_SAFE.store(true, std::sync::atomic::Ordering::Release),
+                Err(e) => eprintln!("hysteria2: {} (tried again on the next round)", e),
+            }
         })
         .await;
+        if let Err(e) = done {
+            eprintln!("hysteria2: the ACL / auth key task failed: {}", e);
+        }
     }
     // 3.68: users no longer allowed (deleted, disabled, frozen, expired, over their data) are cut off at once
     let gone = {
@@ -110,7 +120,11 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     let _ = tokio::task::spawn_blocking(move || crate::wg::set_blocked(&block)).await;
     // WireGuard / AmneziaWG users never reach the management ports or private networks (3.68)
     let env = app.env.clone();
-    let _ = tokio::task::spawn_blocking(move || crate::isolate::apply(&env)).await;
+    match tokio::task::spawn_blocking(move || crate::isolate::apply(&env)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("isolate: {} (tried again on the next round)", e),
+        Err(e) => eprintln!("isolate: the task failed: {}", e),
+    }
     let off = req.off.clone();
     let _ = tokio::task::spawn_blocking(move || crate::cores::apply(&off)).await;
     let (wgv, awgv, mtu) = (req.wg, req.awg, req.mtu);
@@ -271,9 +285,14 @@ fn remove_logged(path: &str, dir: bool) {
 }
 
 /// Hysteria2 devices of a user on this server: `open` sessions, `real` of them seen moving data (a
-/// session that only logged in is a ping; one that moves only UDP shows no streams, so at least one)
+/// session that only logged in is a ping). When none is seen moving, the sessions may move only UDP
+/// (no streams to see): every open one counts, so many UDP-only devices never pass as one.
 fn hy2_devices(open: i64, real: i64) -> i64 {
-    open.min(real.max(1))
+    if real > 0 {
+        open.min(real)
+    } else {
+        open
+    }
 }
 
 /// Hysteria2 sessions per user this server may have now (set on every sync; empty = no cap)
@@ -955,16 +974,22 @@ const OFF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// The first version whose node agent takes only signed requests (`sign`)
 pub const SIGN_FROM: &str = "3.65.0";
 
-/// Whether node `n` may still be from before signed requests: it never reported a version of 3.65 or
-/// newer. Only such a node may get the bare token, and only after it refused the signed request. 3.69: never
-/// again once it took a signed request (`NodeSig::signed`, kept in the database: a restart of the panel or a
-/// version that reads wrong cannot reopen the fallback).
+/// Whether node `n` may still be from before signed requests: it reported a version older than 3.65. Only
+/// such a node may get the bare token, and only after it refused the signed request. 3.69: never again once
+/// it took a signed request or signed an answer (`NodeSig`, kept in the database: a restart of the panel or a
+/// version that reads wrong cannot reopen the fallback). 3.85: a node that never reported a version (just
+/// added, its info lost) is not taken for an old one: every install since 3.65 takes signed requests.
 fn node_legacy(app: &App, n: &Node) -> bool {
-    if node_sig(app, &n.id).signed || node_sig(app, &n.address).signed {
+    if [n.id.as_str(), n.address.as_str()].iter().any(|k| node_sig(app, k).known()) {
         return false;
     }
     let v = serde_json::from_str::<Value>(&n.info).ok().and_then(|i| i["version"].as_str().map(|s| s.to_string())).unwrap_or_default();
-    v.is_empty() || crate::admin::newer(SIGN_FROM, &v)
+    legacy_version(&v)
+}
+
+/// A reported agent version from before signed requests (an empty one is not)
+fn legacy_version(v: &str) -> bool {
+    !v.trim().is_empty() && crate::admin::newer(SIGN_FROM, v.trim())
 }
 
 /// 3.69: what the panel learned about a node's signing, kept per node id and per address (`node_sig` setting,
@@ -977,17 +1002,47 @@ pub struct NodeSig {
     pub replies: bool,
 }
 
+impl NodeSig {
+    /// The node showed it is from 3.65 on (it took a signed request or signed an answer)
+    pub fn known(self) -> bool {
+        self.signed || self.replies
+    }
+}
+
 static NODE_SIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Every node's ratchet. A setting that does not read is an error, never «nothing learned yet».
+fn node_sigs(app: &App) -> Result<HashMap<String, NodeSig>, String> {
+    let raw = app.db.get("node_sig");
+    if raw.trim().is_empty() {
+        return Ok(HashMap::new());
+    }
+    serde_json::from_str(&raw).map_err(|e| format!("the node_sig setting does not read: {}", e))
+}
+
+/// A node's ratchet. 3.85: when the setting does not read, every node counts as signing both ways (no bare
+/// token, no unsigned answer) rather than as a node from before.
 pub fn node_sig(app: &App, key: &str) -> NodeSig {
-    let m: HashMap<String, NodeSig> = serde_json::from_str(&app.db.get("node_sig")).unwrap_or_default();
-    m.get(key).copied().unwrap_or_default()
+    match node_sigs(app) {
+        Ok(m) => m.get(key).copied().unwrap_or_default(),
+        Err(e) => {
+            eprintln!("{}: every node is held to signed requests and answers", e);
+            NodeSig { signed: true, replies: true }
+        }
+    }
 }
 
 /// Moves a node's ratchet forward (never back)
 fn raise_node_sig(app: &App, key: &str, signed: bool, replies: bool) {
     let _g = NODE_SIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut m: HashMap<String, NodeSig> = serde_json::from_str(&app.db.get("node_sig")).unwrap_or_default();
+    let mut m = match node_sigs(app) {
+        Ok(m) => m,
+        Err(e) => {
+            // never written over: the other nodes' ratchets are in there
+            eprintln!("{}: not changed", e);
+            return;
+        }
+    };
     let cur = m.get(key).copied().unwrap_or_default();
     let next = NodeSig { signed: cur.signed || signed, replies: cur.replies || replies };
     if next != cur {
@@ -999,7 +1054,13 @@ fn raise_node_sig(app: &App, key: &str, signed: bool, replies: bool) {
 /// A node was deleted or re-joined (a reinstall starts from nothing): its ratchet goes with it
 pub fn forget_node_sig(app: &App, keys: &[&str]) {
     let _g = NODE_SIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut m: HashMap<String, NodeSig> = serde_json::from_str(&app.db.get("node_sig")).unwrap_or_default();
+    let mut m = match node_sigs(app) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{}: not changed", e);
+            return;
+        }
+    };
     let before = m.len();
     m.retain(|k, _| !keys.contains(&k.as_str()));
     if m.len() != before {
@@ -1041,7 +1102,11 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
     };
     let (rb, nonce) = build(false);
     let r = rb.send().await.map_err(|e| node_err(addr, &e))?;
-    if r.status() == reqwest::StatusCode::UNAUTHORIZED && legacy {
+    let keys = [key, addr];
+    // 3.85: only an unsigned refusal from a node that never signed may lead to the bare token (a signed 401 is
+    // a real node saying no; a node that ever signed is never asked the old way, whatever `legacy` says)
+    let fallback = legacy && !crate::sign::reply_signed(r.headers()) && !keys.iter().any(|k| node_sig(app, k).known());
+    if r.status() == reqwest::StatusCode::UNAUTHORIZED && fallback {
         // a node from before 3.65: the bare token as before (its answer is not signed either)
         let (rb, _) = build(true);
         let r = rb.send().await.map_err(|e| node_err(addr, &e))?;
@@ -1054,7 +1119,6 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
     let body = r.bytes().await.map_err(|e| node_err(addr, &e))?;
     // 3.69: the node's answer, signed and bound to this request (a node from 3.69 on): a changed or replayed one is
     // refused; once a node signed, an unsigned answer is refused too
-    let keys = [key, addr];
     if crate::sign::reply_signed(&h) {
         crate::sign::verify_reply(token, &nonce, &h, status.as_u16(), &body, crate::util::now()).map_err(|r| format!("{}: the answer {}", addr, r.text()))?;
         for k in keys {
@@ -1120,7 +1184,7 @@ pub async fn remote_info_res(app: &App, addr: &str, token: &str, insecure: bool)
     // keyed by address: for a node being added this is also the TOFU first contact. A node the panel
     // already knows as newer never gets the bare token; one being added may still be from before.
     let legacy = !node_sig(app, addr).signed
-        && app.db.nodes().into_iter().find(|n| n.address.trim_end_matches('/') == addr.trim_end_matches('/')).map(|n| node_legacy(app, &n)).unwrap_or(true);
+        && app.db.nodes().into_iter().find(|n| n.address.trim_end_matches('/') == addr.trim_end_matches('/')).is_some_and(|n| node_legacy(app, &n));
     let r = node_call(app, addr, addr, token, insecure, reqwest::Method::GET, "/agent/info", None, SYNC_TIMEOUT, legacy).await?;
     if !r.status.is_success() {
         return Err(format!("the node answered {}", r.status));
@@ -1377,10 +1441,12 @@ mod live_tests {
     #[test]
     fn hysteria_pings_and_logins_at_once() {
         use super::{hy2_devices, Grants, GRANT_FOR};
-        // two sessions open, one moved data: one device; nothing seen moving (UDP only): one
+        // two sessions open, one moved data: one device; nothing seen moving (UDP only): every open one
         assert_eq!(hy2_devices(2, 1), 1);
-        assert_eq!(hy2_devices(2, 0), 1);
+        assert_eq!(hy2_devices(2, 0), 2);
+        assert_eq!(hy2_devices(5, 0), 5);
         assert_eq!(hy2_devices(1, 3), 1);
+        assert_eq!(hy2_devices(0, 0), 0);
         // a login just let in counts until Hysteria lists it
         let mut g = Grants::default();
         let t = std::time::Instant::now();

@@ -290,3 +290,58 @@ async fn node_answers_are_signed_and_the_ratchet_holds() {
     let e = crate::sync::remote_info_res(&panel, &addr2, NODE_TOKEN, false).await.unwrap_err();
     assert!(e.contains("not signed"), "{}", e);
 }
+
+/// 3.85: the bare token goes only to a node that reported a version from before 3.65 and never signed; a node
+/// with no version, one that ever signed an answer, or a ratchet setting that does not read never gets it
+#[tokio::test]
+async fn the_bare_token_is_never_given_to_a_node_that_is_not_known_to_be_old() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bare = Arc::new(AtomicUsize::new(0));
+    let seen = bare.clone();
+    // a «node» that refuses every signed request with an unsigned 401 and counts the bare tokens it is sent
+    let fake = axum::Router::new().route(
+        "/agent/sync",
+        axum::routing::post(move |h: axum::http::HeaderMap| {
+            let seen = seen.clone();
+            async move {
+                if h.contains_key("x-node-token") {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, "{}")
+                } else {
+                    (StatusCode::UNAUTHORIZED, "")
+                }
+            }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, fake).await });
+    let panel = crate::test_app();
+    let node = |version: &str| {
+        panel.db.exec("DELETE FROM nodes WHERE id='old1'", &[]).unwrap();
+        let info = if version.is_empty() { "{}".to_string() } else { json!({ "version": version }).to_string() };
+        panel.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info) VALUES('old1','DE',?1,'','tok-0123456789abcdef0123456789',?2)", &[&addr, &info]).unwrap();
+        panel.db.node("old1").unwrap()
+    };
+    let sync = |n: crate::db::Node| {
+        let p = panel.clone();
+        async move { crate::sync::remote_post(&p, &n, "/agent/sync").await }
+    };
+    // no version known (just added, info lost): no bare token
+    assert!(sync(node("")).await.is_none());
+    assert_eq!(bare.load(Ordering::SeqCst), 0);
+    // a node that ever signed an answer, whatever version it shows now: no bare token
+    panel.db.set("node_sig", &json!({ "old1": {"signed": false, "replies": true} }).to_string());
+    assert!(sync(node("3.60.0")).await.is_none());
+    assert_eq!(bare.load(Ordering::SeqCst), 0);
+    // the ratchet setting does not read: every node is held to signing, and nothing writes over it
+    panel.db.set("node_sig", "{not json");
+    assert!(sync(node("3.60.0")).await.is_none());
+    assert_eq!(bare.load(Ordering::SeqCst), 0);
+    assert_eq!(crate::sync::node_sig(&panel, "old1"), crate::sync::NodeSig { signed: true, replies: true });
+    assert_eq!(panel.db.get("node_sig"), "{not json");
+    // a node that reported 3.60 and never signed: the bare token, as before 3.65
+    panel.db.set("node_sig", "");
+    assert!(sync(node("3.60.0")).await.is_some());
+    assert_eq!(bare.load(Ordering::SeqCst), 1);
+}

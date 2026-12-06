@@ -1570,7 +1570,6 @@ var FA={
  "automatic":"خودکار",
  "between the servers":"بین سرورها",
  "built in":"پیش‌ساخته",
- "by name (fastest)":"با اسم (سریع‌ترین)",
  "cannot be routed":"قابل مسیردهی نیست",
  "certbot on the server gets a Let's Encrypt certificate for this domain by itself (no e-mail needed) and renews it. The domain must point to the server; whatever uses port 80 is set aside for a few seconds and comes back by itself. The links use the domain.":"certbot روی سرور خودش برای این دامنه از Let's Encrypt گواهی می‌گیرد (ایمیل لازم نیست) و تمدید می‌کند. دامنه باید به سرور وصل باشد؛ هر چه روی پورت ۸۰ باشد چند ثانیه کنار می‌رود و خودش برمی‌گردد. لینک‌ها با همین دامنه ساخته می‌شوند.",
  "certbot on this server gets a Let's Encrypt certificate for the domain (no e-mail needed) and renews it by itself; every TLS inbound of this server uses it. The domain must point to this server. Whatever uses port 80 (Caddy, nginx, an inbound …) is set aside for a few seconds and comes back by itself.":"certbot روی همین سرور برای دامنه از Let's Encrypt گواهی می‌گیرد (ایمیل لازم نیست) و خودش تمدید می‌کند؛ همه‌ی اینباندهای TLS این سرور از آن استفاده می‌کنند. دامنه باید به همین سرور وصل باشد. هر چه روی پورت ۸۰ باشد (Caddy، nginx، یک اینباند …) چند ثانیه کنار می‌رود و خودش برمی‌گردد.",

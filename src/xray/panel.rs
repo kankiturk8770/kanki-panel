@@ -275,7 +275,7 @@ pub struct XraySettings {
     pub secret: String,
     /// none | error | warning | info | debug ("" = warning)
     pub log_level: String,
-    /// AsIs | IPIfNonMatch | IPOnDemand
+    /// IPIfNonMatch | IPOnDemand ("" and the AsIs of before = IPIfNonMatch: see `server_strategy`)
     pub domain_strategy: String,
     /// Xray's own DNS servers (comma separated, empty = the system's)
     pub dns: String,
@@ -559,7 +559,19 @@ fn inbound_json(ib: &Inbound, users: &[User]) -> Value {
     v
 }
 
-const PRIVATE_NETS: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10", "::1/128"];
+/// 3.85: also the unspecified IPv6 address, IPv4-mapped IPv6 and NAT64 (each a way to an IPv4 address the IPv4
+/// rules block)
+const PRIVATE_NETS: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10", "::1/128", "::/128", "::ffff:0:0/96", "64:ff9b::/96"];
+
+/// The server's routing strategy. 3.85: never AsIs: with it a domain that resolves to a private or loopback
+/// address is never matched against the IP rules, so it gets past them; IPIfNonMatch resolves every domain no
+/// domain rule caught and checks the IP rules too.
+fn server_strategy(set: &str) -> &str {
+    match set {
+        "IPOnDemand" => "IPOnDemand",
+        _ => "IPIfNonMatch",
+    }
+}
 
 /// The outbound of a panel-built outbound (None when it cannot be built).
 pub fn out_json(o: &XOut, ipv4: bool) -> Result<Value, String> {
@@ -669,7 +681,7 @@ pub fn build_config(s: &XraySettings, sid: &str, users: &[User]) -> Value {
         rules.extend(extra);
     }
     let level = if s.log_level.is_empty() { "warning" } else { s.log_level.as_str() };
-    let strategy = if s.domain_strategy.is_empty() { "AsIs" } else { s.domain_strategy.as_str() };
+    let strategy = server_strategy(&s.domain_strategy);
     let mut cfg = json!({
         "log": if s.access_log { json!({ "loglevel": level }) } else { json!({ "loglevel": level, "access": "none" }) },
         "api": { "tag": "api", "listen": format!("127.0.0.1:{}", super::API_PORT), "services": ["HandlerService", "StatsService", "RoutingService"] },
@@ -1528,14 +1540,12 @@ pub async fn local_loop(app: Arc<App>) {
         let force = take_repair("local") && cfg.is_some();
         let r = tokio::task::spawn_blocking(move || {
             let applied = super::applied_ver();
-            if force {
-                super::repair_prep();
-            }
-            let res = match &cfg {
+            let prep = if force { super::repair_prep() } else { Ok(()) };
+            let res = prep.and_then(|_| match &cfg {
                 Some((c, v)) if force || *v != applied || !super::running() => super::deploy(Some((c, v)), None),
                 Some(_) => Ok(()),
                 None => super::deploy(None, None),
-            };
+            });
             (res, super::status())
         })
         .await;
@@ -1788,8 +1798,8 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
         s.log_level = v.to_string();
     }
     if let Some(v) = b["domain_strategy"].as_str() {
-        if !["", "AsIs", "IPIfNonMatch", "IPOnDemand"].contains(&v) {
-            return err(StatusCode::BAD_REQUEST, "domain strategy: AsIs, IPIfNonMatch or IPOnDemand");
+        if !["", "IPIfNonMatch", "IPOnDemand"].contains(&v) {
+            return err(StatusCode::BAD_REQUEST, "domain strategy: IPIfNonMatch or IPOnDemand");
         }
         s.domain_strategy = v.to_string();
     }
@@ -2325,6 +2335,21 @@ mod reality_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 3.85: the server resolves names no domain rule caught, so a domain that points at 127.0.0.1, a private
+    /// network or an IPv4-mapped IPv6 address meets the block rules; an AsIs saved before counts as IPIfNonMatch
+    #[test]
+    fn a_domain_pointing_at_a_private_address_is_checked_by_the_ip_rules() {
+        for (set, want) in [("", "IPIfNonMatch"), ("AsIs", "IPIfNonMatch"), ("IPIfNonMatch", "IPIfNonMatch"), ("IPOnDemand", "IPOnDemand")] {
+            let s = XraySettings { domain_strategy: set.into(), ..Default::default() };
+            let c = build_config(&s, "local", &[]);
+            assert_eq!(c["routing"]["domainStrategy"], want, "{}", set);
+            let blocked: Vec<String> = c["routing"]["rules"].as_array().unwrap().iter().filter(|r| r["outboundTag"] == "block").flat_map(|r| r["ip"].as_array().cloned().unwrap_or_default()).filter_map(|x| x.as_str().map(String::from)).collect();
+            for net in ["127.0.0.0/8", "169.254.0.0/16", "::/128", "::ffff:0:0/96", "64:ff9b::/96", "fe80::/10"] {
+                assert!(blocked.iter().any(|b| b == net), "{} not blocked", net);
+            }
+        }
+    }
 
     #[test]
     fn a_connection_through_the_iran_tunnel_is_online_and_counted() {

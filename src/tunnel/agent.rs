@@ -709,7 +709,7 @@ pub async fn run(version: &str) {
                                 let force = v["xray"]["force"].as_bool() == Some(true);
                                 let r = tokio::task::spawn_blocking(move || {
                                     if force {
-                                        crate::xray::repair_prep();
+                                        crate::xray::repair_prep()?;
                                     }
                                     crate::xray::deploy(Some((&c, &ver)), Some((&p, &i, &t)))
                                 })

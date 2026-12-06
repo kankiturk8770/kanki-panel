@@ -468,6 +468,56 @@ pub fn chmod_if_present(path: &str, mode: u32) -> std::io::Result<()> {
     }
 }
 
+/// Runs `prog` with `args` (never through a shell) and `env`, stdin closed, for at most `limit`: (exit status was 0,
+/// stdout followed by stderr, trimmed). A program that does not finish in time is killed: Err. Its output is read
+/// while it runs, so a chatty one never blocks on a full pipe.
+pub fn run_cmd(prog: &str, args: &[&str], env: &[(&str, &str)], limit: std::time::Duration) -> Result<(bool, String), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(prog)
+        .args(args)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {}", prog, e))?;
+    let pipe = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                // at most 4 MiB is kept; a read error ends the output there
+                if let Err(e) = r.by_ref().take(4 << 20).read_to_end(&mut buf) {
+                    buf.extend_from_slice(format!("\n(output cut: {})", e).as_bytes());
+                }
+            }
+            buf
+        })
+    };
+    let out = pipe(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+    let err = pipe(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+    let end = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => {
+                if let Err(e) = child.kill() {
+                    eprintln!("{}: could not be stopped: {}", prog, e);
+                }
+                if let Err(e) = child.wait() {
+                    eprintln!("{}: {}", prog, e);
+                }
+                break Err(format!("{} did not finish within {} s", prog, limit.as_secs()));
+            }
+            Err(e) => break Err(format!("{}: {}", prog, e)),
+        }
+    };
+    let mut text = String::from_utf8_lossy(&out.join().unwrap_or_default()).to_string();
+    text.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
+    status.map(|s| (s.success(), text.trim().to_string()))
+}
+
 /// A directory only its owner can enter (0700), made when missing
 pub fn private_dir(path: &str) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -784,6 +834,25 @@ mod totp_tests {
 #[cfg(test)]
 mod private_tests {
     use super::*;
+
+    /// 3.85: programs run without a shell (an argument is never read as shell code) and are killed at their limit
+    #[test]
+    fn commands_get_their_arguments_whole_and_stop_at_their_limit() {
+        let w = "a'b; echo pwned $(id) `x`";
+        let (ok, out) = run_cmd("printf", &["%s", w], &[], std::time::Duration::from_secs(5)).unwrap();
+        assert!(ok);
+        assert_eq!(out, w);
+        let (ok, out) = run_cmd("sh", &["-c", "printf %s \"$K\"; exit 3"], &[("K", "v1")], std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!((ok, out.as_str()), (false, "v1"));
+        let t = std::time::Instant::now();
+        let e = run_cmd("sleep", &["30"], &[], std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("did not finish"), "{}", e);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        assert!(run_cmd("/nonexistent/program", &[], &[], std::time::Duration::from_secs(1)).is_err());
+        // a big output does not block the program on a full pipe
+        let (ok, out) = run_cmd("sh", &["-c", "head -c 300000 /dev/zero | tr '\\0' x"], &[], std::time::Duration::from_secs(10)).unwrap();
+        assert!(ok && out.len() == 300000);
+    }
 
     #[test]
     fn passwords_of_every_era_open_and_old_ones_are_rewritten() {

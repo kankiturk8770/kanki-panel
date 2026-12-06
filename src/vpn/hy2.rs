@@ -131,10 +131,14 @@ pub fn moving_known(user: &str, now: i64) -> Option<i64> {
 /// What Hysteria2's users may not reach (3.68): this server's loopback (the panel, the stats API, `/hy2/auth`
 /// and the other local services), private and link-local networks (the provider's other machines, cloud
 /// metadata at 169.254.169.254).
-pub const ACL: &str = "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(localhost)\n    - reject(0.0.0.0/8)\n    - reject(10.0.0.0/8)\n    - reject(100.64.0.0/10)\n    - reject(169.254.0.0/16)\n    - reject(172.16.0.0/12)\n    - reject(192.168.0.0/16)\n    - reject(fc00::/7)\n    - reject(fe80::/10)\n";
+/// 3.85: also the unspecified IPv6 address, IPv4-mapped IPv6 (a way around every IPv4 rule) and multicast.
+pub const ACL: &str = "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(::/128)\n    - reject(localhost)\n    - reject(0.0.0.0/8)\n    - reject(10.0.0.0/8)\n    - reject(100.64.0.0/10)\n    - reject(169.254.0.0/16)\n    - reject(172.16.0.0/12)\n    - reject(192.168.0.0/16)\n    - reject(::ffff:0:0/96)\n    - reject(fc00::/7)\n    - reject(fe80::/10)\n    - reject(ff00::/8)\n";
 
-/// The ACL that 3.22.2 to 3.67 wrote (loopback only): replaced by `ACL`
-const OLD_ACL: &str = "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(localhost)\n";
+/// The ACLs Kanki wrote before, oldest first (3.22.2 to 3.67: loopback only; 3.68 to 3.84): replaced by `ACL`
+const OLD_ACLS: [&str; 2] = [
+    "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(localhost)\n",
+    "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(localhost)\n    - reject(0.0.0.0/8)\n    - reject(10.0.0.0/8)\n    - reject(100.64.0.0/10)\n    - reject(169.254.0.0/16)\n    - reject(172.16.0.0/12)\n    - reject(192.168.0.0/16)\n    - reject(fc00::/7)\n    - reject(fe80::/10)\n",
+];
 
 /// The config with Kanki's ACL: added when there is none, the old loopback-only one is widened; an ACL the
 /// admin wrote by hand is left alone (None = nothing to change)
@@ -142,8 +146,11 @@ pub fn with_acl(t: &str) -> Option<String> {
     if t.contains(ACL) {
         return None;
     }
-    if t.contains(OLD_ACL) {
-        return Some(t.replacen(OLD_ACL, ACL, 1));
+    // the newest old one first: the 3.68 ACL starts with the loopback-only one
+    for old in OLD_ACLS.iter().rev() {
+        if t.contains(old) {
+            return Some(t.replacen(old, ACL, 1));
+        }
     }
     if t.lines().any(|l| l.trim_start().starts_with("acl:")) {
         return None;
@@ -153,29 +160,54 @@ pub fn with_acl(t: &str) -> Option<String> {
 
 /// Hysteria2 must not let its users reach this server's own loopback or private networks. Configs written
 /// before have no ACL or the loopback-only one: Kanki's is put in once and Hysteria restarted (back to the
-/// old config if it does not start with it). Blocking.
-pub fn ensure_acl() {
-    const CONF: &str = "/etc/hysteria/config.yaml";
-    let Ok(t) = std::fs::read_to_string(CONF) else { return };
-    let Some(new) = with_acl(&t) else { return };
-    let was_active = std::process::Command::new("systemctl").args(["is-active", "--quiet", "hysteria-server.service"]).status().map(|s| s.success()).unwrap_or(false);
-    if let Err(e) = crate::util::write_private(CONF, &new).and_then(|_| crate::util::service_readable(CONF, "hysteria")) {
-        eprintln!("hysteria2: the ACL could not be written: {}", e);
-        return;
-    }
-    let _ = std::process::Command::new("systemctl").args(["try-restart", "hysteria-server.service"]).status();
+/// old config if it does not start with it). Blocking; an error is returned so the caller tries again later.
+pub fn ensure_acl() -> Result<(), String> {
+    let t = match std::fs::read_to_string(HY2_CONF) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {}", HY2_CONF, e)),
+    };
+    let Some(new) = with_acl(&t) else { return Ok(()) };
+    let was_active = hy2_active();
+    write_conf(HY2_CONF, &new).map_err(|e| format!("the ACL could not be written: {}", e))?;
+    restart_hy2("try-restart")?;
     std::thread::sleep(std::time::Duration::from_secs(3));
-    let active = std::process::Command::new("systemctl").args(["is-active", "--quiet", "hysteria-server.service"]).status().map(|s| s.success()).unwrap_or(false);
-    if was_active && !active {
+    if was_active && !hy2_active() {
         // an older Hysteria that does not take this ACL: the users come first, the old config goes back
-        if let Err(e) = crate::util::write_private(CONF, &t).and_then(|_| crate::util::service_readable(CONF, "hysteria")) {
-            eprintln!("hysteria2: the previous config could not be put back: {}", e);
-        }
-        let _ = std::process::Command::new("systemctl").args(["restart", "hysteria-server.service"]).status();
+        write_conf(HY2_CONF, &t).map_err(|e| format!("the previous config could not be put back: {}", e))?;
+        restart_hy2("restart")?;
         eprintln!("hysteria2: it did not start with the ACL, the previous config is back");
-        return;
+        return Ok(());
     }
     eprintln!("hysteria2: its users can no longer reach this server's loopback or private networks (acl)");
+    Ok(())
+}
+
+/// Hysteria's config file
+const HY2_CONF: &str = "/etc/hysteria/config.yaml";
+
+/// Hysteria's config: written atomically 0600, then root:hysteria 0640 so the service can read it
+fn write_conf(path: &str, text: &str) -> std::io::Result<()> {
+    crate::util::write_private(path, text)?;
+    crate::util::service_readable(path, "hysteria")
+}
+
+fn hy2_active() -> bool {
+    match std::process::Command::new("systemctl").args(["is-active", "--quiet", "hysteria-server.service"]).status() {
+        Ok(s) => s.success(),
+        Err(e) => {
+            eprintln!("hysteria2: systemctl is-active: {}", e);
+            false
+        }
+    }
+}
+
+fn restart_hy2(how: &str) -> Result<(), String> {
+    match std::process::Command::new("systemctl").args([how, "hysteria-server.service"]).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("systemctl {} hysteria-server: {}", how, s)),
+        Err(e) => Err(format!("systemctl {} hysteria-server: {}", how, e)),
+    }
 }
 
 /// The key Hysteria's login check sends to `/hy2/auth` (3.65). Hysteria cannot sign a request, so its
@@ -191,46 +223,49 @@ pub fn keyless_allowed() -> bool {
     std::path::Path::new(KEYLESS_MARK).exists()
 }
 
-fn set_keyless(on: bool) {
-    let r = if on {
-        std::fs::write(KEYLESS_MARK, "the Hysteria of this server runs without the /hy2/auth key\n")
+fn set_keyless(mark: &str, on: bool) -> std::io::Result<()> {
+    if on {
+        crate::util::write_private(mark, "the Hysteria of this server runs without the /hy2/auth key\n")
     } else {
-        match std::fs::remove_file(KEYLESS_MARK) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            x => x,
-        }
-    };
-    if let Err(e) = r {
-        eprintln!("hysteria2: {}: {}", KEYLESS_MARK, e);
+        remove_if_present(mark)
+    }
+}
+
+fn remove_if_present(path: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        x => x,
     }
 }
 
 /// The key `/hy2/auth` asks for (None = no key file)
 pub fn auth_key() -> Option<String> {
-    std::fs::read_to_string(AUTH_KEY_FILE).ok().map(|k| k.trim().to_string()).filter(|k| k.len() >= 32)
+    key_in(AUTH_KEY_FILE)
+}
+
+fn key_in(path: &str) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(|k| k.trim().to_string()).filter(|k| k.len() >= 32)
 }
 
 /// `conf` with the key on its `/hy2/auth` URL: (new config, key in it). A URL that already has a key keeps
-/// it; None when the config has no such URL (no Hysteria here, or an auth this panel did not write).
+/// it; None when the config has no such URL (no Hysteria here, or an auth this panel did not write). The URL
+/// may be quoted, carry a comment after it or a query of its own (then the key goes in as `&k=`).
 pub fn with_auth_key(conf: &str, key: &str) -> Option<(String, String)> {
     let mut out = String::with_capacity(conf.len() + 80);
     let mut used: Option<String> = None;
     for line in conf.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
-        let t = body.trim_start();
         if used.is_none() {
-            if let Some(url) = t.strip_prefix("url:").map(|u| u.trim()) {
-                if url.starts_with("http://127.0.0.1:") && url.contains("/hy2/auth") {
-                    if let Some((_, k)) = url.split_once("?k=") {
-                        used = Some(k.to_string());
-                        out.push_str(line);
-                        continue;
-                    }
-                    let indent = &body[..body.len() - t.len()];
-                    out.push_str(&format!("{}url: {}?k={}{}", indent, url, key, &line[body.len()..]));
-                    used = Some(key.to_string());
+            if let Some((head, url, quote, tail)) = auth_url(body) {
+                if let Some(k) = url_key(url) {
+                    used = Some(k.to_string());
+                    out.push_str(line);
                     continue;
                 }
+                let sep = if url.contains('?') { '&' } else { '?' };
+                out.push_str(&format!("{}{}{}{}k={}{}{}{}", head, quote, url, sep, key, quote, tail, &line[body.len()..]));
+                used = Some(key.to_string());
+                continue;
             }
         }
         out.push_str(line);
@@ -238,53 +273,88 @@ pub fn with_auth_key(conf: &str, key: &str) -> Option<(String, String)> {
     used.filter(|k| k.len() >= 32 && k.bytes().all(|c| c.is_ascii_alphanumeric())).map(|k| (out, k))
 }
 
-/// Puts the key on this machine's Hysteria auth URL once (restarting Hysteria) and keeps it in
-/// `AUTH_KEY_FILE`, where `/hy2/auth` reads it. If Hysteria does not start with it, the old config comes
-/// back and no key is asked for. Blocking.
-pub fn ensure_auth_key() {
-    const CONF: &str = "/etc/hysteria/config.yaml";
-    let Ok(t) = std::fs::read_to_string(CONF) else { return };
-    let Some((new, key)) = with_auth_key(&t, &crate::util::rand_token(48)) else { return };
-    let save_key = |k: &str| {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(AUTH_KEY_FILE).and_then(|mut f| f.write_all(k.as_bytes()));
-        if let Err(e) = r {
-            eprintln!("hysteria2: cannot keep the auth key: {}", e);
+/// A `url:` line that points at this machine's `/hy2/auth`: (everything up to the value, the URL, its quote
+/// ("" when bare), what follows the value: a comment or spaces)
+fn auth_url(body: &str) -> Option<(&str, &str, &str, &str)> {
+    let t = body.trim_start();
+    let rest = t.strip_prefix("url:")?;
+    let v = rest.trim_start();
+    let head = &body[..body.len() - v.len()];
+    let (url, quote, tail) = match v.chars().next() {
+        Some(q @ ('"' | '\'')) => {
+            let end = v[1..].find(q)? + 1;
+            (&v[1..end], &v[..1], &v[end + 1..])
+        }
+        _ => {
+            let end = v.find(" #").or_else(|| v.find("\t#")).unwrap_or(v.len());
+            let url = v[..end].trim_end();
+            (url, "", &v[url.len()..])
         }
     };
+    let path = url.strip_prefix("http://127.0.0.1:")?;
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    path.contains("/hy2/auth").then_some((head, url, quote, tail))
+}
+
+/// The `k` parameter of the URL's query, if there is one
+fn url_key(url: &str) -> Option<&str> {
+    let q = url.split_once('?')?.1;
+    q.split('#').next().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("k="))
+}
+
+/// Puts the key on this machine's Hysteria auth URL once (restarting Hysteria) and keeps it in
+/// `AUTH_KEY_FILE`, where `/hy2/auth` reads it. If Hysteria does not start with it, the old config comes
+/// back and no key is asked for. Blocking; an error leaves things as they were and is tried again later.
+pub fn ensure_auth_key() -> Result<(), String> {
+    let paths = KeyPaths { conf: HY2_CONF, key: AUTH_KEY_FILE, mark: KEYLESS_MARK };
+    apply_auth_key(&paths, &crate::util::rand_token(48), &hy2_active, &|| restart_hy2("try-restart"), std::time::Duration::from_secs(3))
+}
+
+struct KeyPaths<'a> {
+    conf: &'a str,
+    key: &'a str,
+    mark: &'a str,
+}
+
+/// `ensure_auth_key` with its files and its service as arguments. The key file is written (atomically,
+/// 0600) before Hysteria's config, so a Hysteria restarted with the key is never refused by `/hy2/auth`.
+fn apply_auth_key(p: &KeyPaths, fresh: &str, active: &dyn Fn() -> bool, restart: &dyn Fn() -> Result<(), String>, settle: std::time::Duration) -> Result<(), String> {
+    let t = match std::fs::read_to_string(p.conf) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {}", p.conf, e)),
+    };
+    let Some((new, key)) = with_auth_key(&t, fresh) else { return Ok(()) };
+    let save_key = |k: &str| crate::util::write_private(p.key, k).map_err(|e| format!("cannot keep the auth key: {}", e));
     if new == t {
         // the config already carries a key: the file must know it
-        if auth_key().as_deref() != Some(key.as_str()) {
-            save_key(&key);
+        if key_in(p.key).as_deref() != Some(key.as_str()) {
+            save_key(&key)?;
         }
-        set_keyless(false);
-        return;
+        return set_keyless(p.mark, false).map_err(|e| format!("{}: {}", p.mark, e));
     }
-    let active = || std::process::Command::new("systemctl").args(["is-active", "--quiet", "hysteria-server.service"]).status().map(|s| s.success()).unwrap_or(false);
     let was_active = active();
-    if let Err(e) = std::fs::write(CONF, &new) {
-        eprintln!("hysteria2: cannot write its config: {}", e);
-        return;
+    save_key(&key)?;
+    if let Err(e) = write_conf(p.conf, &new) {
+        // nothing changed for Hysteria: the key it does not send must not be asked for either
+        remove_if_present(p.key).map_err(|e2| format!("cannot write its config ({}) nor remove the new key: {}", e, e2))?;
+        return Err(format!("cannot write its config: {}", e));
     }
-    if let Err(e) = std::process::Command::new("systemctl").args(["try-restart", "hysteria-server.service"]).status() {
-        eprintln!("hysteria2: cannot restart it: {}", e);
-    }
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    if was_active && !active() {
-        if let Err(e) = std::fs::write(CONF, &t) {
-            eprintln!("hysteria2: cannot put its previous config back: {}", e);
-        }
-        if let Err(e) = std::process::Command::new("systemctl").args(["restart", "hysteria-server.service"]).status() {
-            eprintln!("hysteria2: cannot restart it: {}", e);
-        }
+    let restarted = restart();
+    std::thread::sleep(settle);
+    if restarted.is_err() || (was_active && !active()) {
+        write_conf(p.conf, &t).map_err(|e| format!("cannot put its previous config back: {}", e))?;
+        // keyless first, then the key goes: `/hy2/auth` never refuses the old Hysteria in between
+        set_keyless(p.mark, true).map_err(|e| format!("{}: {}", p.mark, e))?;
+        remove_if_present(p.key).map_err(|e| format!("{}: {}", p.key, e))?;
+        let back = restart();
         eprintln!("hysteria2: it did not start with the auth key, the previous config is back");
-        set_keyless(true);
-        return;
+        restarted?;
+        return back;
     }
-    save_key(&key);
-    set_keyless(false);
+    set_keyless(p.mark, false).map_err(|e| format!("{}: {}", p.mark, e))?;
     eprintln!("hysteria2: its login check now carries a key only this server knows");
+    Ok(())
 }
 
 /// The Hysteria2 password of an account: made from its subscription code but not the code itself, so a shared
@@ -314,10 +384,16 @@ mod tests {
         let a = with_acl(base).unwrap();
         assert!(a.contains("reject(169.254.0.0/16)") && a.contains("reject(10.0.0.0/8)"));
         assert_eq!(with_acl(&a), None);
-        let old = format!("{}{}", base, OLD_ACL);
-        let w = with_acl(&old).unwrap();
-        assert_eq!(w.matches("acl:").count(), 1);
-        assert!(w.contains("reject(192.168.0.0/16)"));
+        for o in OLD_ACLS {
+            let old = format!("{}{}", base, o);
+            let w = with_acl(&old).unwrap();
+            assert_eq!(w.matches("acl:").count(), 1);
+            assert_eq!(w, format!("{}{}", base, ACL));
+            assert_eq!(with_acl(&w), None);
+        }
+        for net in ["::/128", "::ffff:0:0/96", "ff00::/8", "192.168.0.0/16"] {
+            assert!(ACL.contains(&format!("reject({})", net)), "{}", net);
+        }
         // the admin's own ACL stays
         assert_eq!(with_acl("acl:\n  inline:\n    - direct(all)\n"), None);
     }
@@ -338,6 +414,105 @@ mod tests {
         assert!(with_auth_key("auth:\n  http:\n    url: https://example.net/auth\n", &key).is_none());
         // a key too short to be ours is not trusted
         assert!(with_auth_key("    url: http://127.0.0.1:1/hy2/auth?k=short\n", &key).is_none());
+    }
+
+    #[test]
+    fn a_quoted_commented_or_queried_auth_url_gets_its_key_right() {
+        let key = "c".repeat(48);
+        // quoted, with a comment after it
+        let q = "auth:\n  http:\n    url: \"http://127.0.0.1:2096/hy2/auth\" # kanki\n";
+        let (new, k) = with_auth_key(q, &key).unwrap();
+        assert_eq!(k, key);
+        assert_eq!(new, format!("auth:\n  http:\n    url: \"http://127.0.0.1:2096/hy2/auth?k={}\" # kanki\n", key));
+        let s1 = "    url: 'http://127.0.0.1:2096/hy2/auth'\n";
+        assert_eq!(with_auth_key(s1, &key).unwrap().0, format!("    url: 'http://127.0.0.1:2096/hy2/auth?k={}'\n", key));
+        // bare with a comment: the key goes in the URL, never after the comment
+        let c = "    url: http://127.0.0.1:2096/hy2/auth   # login check\n";
+        assert_eq!(with_auth_key(c, &key).unwrap().0, format!("    url: http://127.0.0.1:2096/hy2/auth?k={}   # login check\n", key));
+        // a query of its own: `&k=`; a key already in a query is found and kept
+        let qq = "    url: http://127.0.0.1:2096/hy2/auth?node=a\n";
+        let (n2, _) = with_auth_key(qq, &key).unwrap();
+        assert_eq!(n2, format!("    url: http://127.0.0.1:2096/hy2/auth?node=a&k={}\n", key));
+        let (n3, k3) = with_auth_key(&n2, &"d".repeat(48)).unwrap();
+        assert_eq!((n3.as_str(), k3.as_str()), (n2.as_str(), key.as_str()));
+        // `/hy2/auth` only in the query, or a commented-out line, is not ours
+        assert!(with_auth_key("    url: http://127.0.0.1:2096/x?next=/hy2/auth\n", &key).is_none());
+        assert!(with_auth_key("    # url: http://127.0.0.1:2096/hy2/auth\n", &key).is_none());
+        // a broken quote is left alone
+        assert!(with_auth_key("    url: \"http://127.0.0.1:2096/hy2/auth\n", &key).is_none());
+    }
+
+    fn key_dir() -> (std::path::PathBuf, String, String, String) {
+        let d = std::env::temp_dir().join(format!("kanki-hy2key-{}", crate::util::rand_token(8)));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = |n: &str| d.join(n).to_str().unwrap().to_string();
+        let (c, k, m) = (f("config.yaml"), f("hy2-auth.key"), f("keyless"));
+        (d, c, k, m)
+    }
+
+    const CONF0: &str = "auth:\n  type: http\n  http:\n    url: http://127.0.0.1:2096/hy2/auth\n";
+
+    #[test]
+    fn the_key_file_is_written_before_the_restart_and_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, conf, key, mark) = key_dir();
+        std::fs::write(&conf, CONF0).unwrap();
+        std::fs::write(&mark, "old").unwrap();
+        let fresh = "e".repeat(48);
+        let p = KeyPaths { conf: &conf, key: &key, mark: &mark };
+        // when Hysteria restarts, the key it will send is already in the file `/hy2/auth` reads
+        let seen = std::cell::RefCell::new(None);
+        let restart = || {
+            *seen.borrow_mut() = key_in(&key);
+            Ok(())
+        };
+        apply_auth_key(&p, &fresh, &|| true, &restart, std::time::Duration::ZERO).unwrap();
+        assert_eq!(seen.borrow().as_deref(), Some(fresh.as_str()));
+        assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::read_to_string(&conf).unwrap().contains(&format!("?k={}", fresh)));
+        assert!(!std::path::Path::new(&mark).exists());
+        // the second run changes nothing and restarts nothing
+        apply_auth_key(&p, &"f".repeat(48), &|| true, &|| panic!("no restart"), std::time::Duration::ZERO).unwrap();
+        assert_eq!(key_in(&key), Some(fresh));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_hysteria_that_does_not_start_with_the_key_gets_its_old_config_and_no_key_is_asked() {
+        let (d, conf, key, mark) = key_dir();
+        std::fs::write(&conf, CONF0).unwrap();
+        let p = KeyPaths { conf: &conf, key: &key, mark: &mark };
+        let up = std::cell::Cell::new(true);
+        let restart = || {
+            up.set(false);
+            Ok(())
+        };
+        apply_auth_key(&p, &"g".repeat(48), &|| up.get(), &restart, std::time::Duration::ZERO).unwrap();
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), CONF0);
+        assert_eq!(key_in(&key), None);
+        assert!(std::path::Path::new(&mark).exists());
+        // a restart that fails is an error (tried again), with the old config back as well
+        std::fs::remove_file(&mark).unwrap();
+        let r = apply_auth_key(&p, &"h".repeat(48), &|| true, &|| Err("systemctl: no".into()), std::time::Duration::ZERO);
+        assert!(r.is_err());
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), CONF0);
+        assert_eq!(key_in(&key), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_key_file_that_cannot_be_written_leaves_hysteria_untouched() {
+        let (d, conf, _, mark) = key_dir();
+        std::fs::write(&conf, CONF0).unwrap();
+        let bad = d.join("missing-dir").join("hy2-auth.key");
+        let p = KeyPaths { conf: &conf, key: bad.to_str().unwrap(), mark: &mark };
+        let r = apply_auth_key(&p, &"i".repeat(48), &|| true, &|| panic!("no restart"), std::time::Duration::ZERO);
+        assert!(r.unwrap_err().contains("auth key"));
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), CONF0);
+        // no Hysteria here: nothing to do
+        std::fs::remove_file(&conf).unwrap();
+        assert!(apply_auth_key(&p, &"i".repeat(48), &|| true, &|| panic!("no restart"), std::time::Duration::ZERO).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
