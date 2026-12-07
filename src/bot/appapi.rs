@@ -784,6 +784,16 @@ async fn toman_intent(State(app): St, raw: axum::body::Bytes) -> Response {
 
 /// Takes a handover token once: (plan id, account to renew or 0, the app trial's offer percent) while it is unused and
 /// fresh; None otherwise
+/// What an unused, unexpired handover is for (plan, account, offer percent), without taking it: the bot checks the
+/// toman payment can be made before the one-time link is spent
+pub fn peek_intent(app: &App, token: &str) -> Option<(i64, i64, i64)> {
+    if !valid_intent_token(token) {
+        return None;
+    }
+    app.db.with(|c| c.query_row("SELECT plan_id, target, pct FROM app_intents WHERE token=?1 AND used=0 AND exp>?2",
+        rusqlite::params![token, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?.clamp(0, 50)))).ok())
+}
+
 pub fn take_intent(app: &App, token: &str) -> Option<(i64, i64, i64)> {
     if !valid_intent_token(token) {
         return None;

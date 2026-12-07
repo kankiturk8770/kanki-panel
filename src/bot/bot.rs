@@ -182,17 +182,17 @@ enum GwState {
 /// NOWPayments `GET /v1/payment/<id>`: only `finished` / `confirmed` of this order (its `order_id`) and this payment
 /// pays; `partially_paid` is partial; `failed` / `expired` / `refunded` are final failures
 fn np_state(v: &Value, oid: i64, pay_id: &str) -> GwState {
+    // 3.85: fail closed: an answer that does not name this very payment and this very order is not believed
     let id = v["payment_id"].as_i64().map(|x| x.to_string()).or_else(|| v["payment_id"].as_str().map(|s| s.to_string())).unwrap_or_default();
-    if !id.is_empty() && id != pay_id.trim() {
-        return GwState::Error("another payment".into());
+    if pay_id.trim().is_empty() || id != pay_id.trim() {
+        return GwState::Error("the answer is for another payment (or names none)".into());
     }
-    if let Some(o) = v["order_id"].as_str() {
-        if o != oid.to_string() {
-            return GwState::Error("another order".into());
-        }
+    let order = v["order_id"].as_str().map(|s| s.to_string()).or_else(|| v["order_id"].as_i64().map(|x| x.to_string()));
+    if order.as_deref() != Some(oid.to_string().as_str()) {
+        return GwState::Error("the answer is for another order (or names none)".into());
     }
     match v["payment_status"].as_str().unwrap_or("") {
-        "finished" | "confirmed" => GwState::Paid(if id.is_empty() { pay_id.trim().to_string() } else { id }),
+        "finished" | "confirmed" => GwState::Paid(id),
         "partially_paid" => GwState::Partial(format!("{} از {} {}", v["actually_paid"], v["pay_amount"], v["pay_currency"].as_str().unwrap_or(""))),
         "failed" => GwState::Failed("ناموفق".into()),
         "expired" => GwState::Failed("منقضی".into()),
@@ -205,11 +205,12 @@ fn np_state(v: &Value, oid: i64, pay_id: &str) -> GwState {
 /// ZarinPal `verify`: 100 (verified now) and 101 (verified before) pay with their `ref_id`; -51 (the payment
 /// failed) and -54 / -55 (authority unknown / expired) are failures; -50 (amount differs) is a failure the admins
 /// see; anything else is a failed check, decided later
-fn zp_state(v: &Value, authority: &str) -> GwState {
+fn zp_state(v: &Value) -> GwState {
     if let Some(code) = v["data"]["code"].as_i64() {
         if code == 100 || code == 101 {
-            let rf = v["data"]["ref_id"].as_i64().map(|x| x.to_string()).or_else(|| v["data"]["ref_id"].as_str().map(|s| s.to_string())).unwrap_or_default();
-            return GwState::Paid(if rf.is_empty() { authority.trim().to_string() } else { rf });
+            // 3.85: fail closed: a verified payment names its bank reference (the ledger keeps it, never twice)
+            let rf = v["data"]["ref_id"].as_i64().map(|x| x.to_string()).or_else(|| v["data"]["ref_id"].as_str().map(|s| s.trim().to_string())).unwrap_or_default();
+            return if rf.is_empty() { GwState::Error("verified without a reference".into()) } else { GwState::Paid(rf) };
         }
     }
     let err = v["errors"]["code"].as_i64().or_else(|| v["data"]["code"].as_i64()).unwrap_or(0);
@@ -3170,7 +3171,18 @@ impl Bot {
             return;
         }
         let photo = m["photo"].as_array().and_then(|a| a.last()).and_then(|x| x["file_id"].as_str()).map(|s| s.to_string());
-        let reference = photo.clone().unwrap_or_else(|| m["text"].as_str().unwrap_or("").to_string());
+        // a card payment is shown by the photo of its receipt; a crypto one by that or its transaction id (one word)
+        let txid = m["text"].as_str().map(|s| s.trim()).filter(|s| method != "card" && (8..=200).contains(&s.len()) && !s.contains(char::is_whitespace));
+        let reference = match (&photo, txid) {
+            (Some(f), _) => f.clone(),
+            (None, Some(t)) => t.to_string(),
+            (None, None) => {
+                self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::Receipt(method.to_string()));
+                let ask = if method == "card" { "📸 لطفاً <b>عکس رسید</b> واریز را بفرستید." } else { "📸 لطفاً <b>عکس رسید</b> یا <b>TXID</b> تراکنش را بفرستید." };
+                self.send(chat, ask, None).await;
+                return;
+            }
+        };
         // the customer has paid by now: the order is kept, and the admin sees when its code is no longer good
         let code_ok = pe.discount.is_empty() || self.code_percent(uid, &pe.discount) == Some(pe.percent);
         let (t, u) = self.price(uid, &p, &pe);
@@ -3182,12 +3194,16 @@ impl Bot {
                 return;
             }
         };
+        // the purchase is an order now: another receipt starts from the plan again (never a second order of it)
+        self.pend.lock().unwrap_or_else(|e| e.into_inner()).remove(&uid);
         self.edit_ok(chat, 0, &format!("✅ <b>رسید سفارش {} ثبت شد</b>\n\nپس از تأیید پشتیبانی، اشتراک به‌صورت خودکار همین‌جا ارسال می‌شود (معمولاً چند دقیقه).\nنیازی به اقدام دیگری نیست 🙏", ltr(&format!("#{}", oid))), Some(self.home_kb(uid))).await;
-        let offer = if pe.discount.is_empty() && pe.kind != "renew" { self.offer(uid).0 } else { 0 };
+        let offer = if pe.discount.is_empty() && pe.kind != "renew" && !pe.app { self.offer(uid).0 } else { 0 };
+        // 3.82.3: a purchase from the app carries the app trial's offer the panel priced it with
+        let app_offer = if pe.app && pe.discount.is_empty() && pe.percent > 0 { format!("\n📱 تخفیف تست اپ {}%", pe.percent) } else { String::new() };
         let cap = format!(
-            "🧾 <b>سفارش جدید #{}</b>\n👤 {} · <code>{}</code>\n📦 {} ({})\n💳 {} · {}{}{}",
+            "🧾 <b>سفارش جدید #{}</b>\n👤 {} · <code>{}</code>\n📦 {} ({})\n💳 {} · {}{}{}{}",
             oid, esc(name), uid, esc(&p.name), match pe.kind.as_str() { "renew" => "تمدید", "upgrade" => "ارتقای سطح", _ => "جدید" }, method, amount,
-            if offer > 0 { format!("\n🎁 تخفیف خرید اول {}%", offer) } else { String::new() },
+            if offer > 0 { format!("\n🎁 تخفیف خرید اول {}%", offer) } else { String::new() }, app_offer,
             if pe.discount.is_empty() { String::new() } else {
                 format!("\n🎟 {} ({}%){}", esc(&pe.discount), pe.percent, if code_ok { "" } else { "\n⚠️ این کد تخفیف دیگر معتبر نیست (تمام، حذف یا منقضی شده)" })
             }
@@ -3245,6 +3261,29 @@ impl Bot {
                 Some("⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.".to_string())
             }
         }
+    }
+
+    /// The encrypted full backup, made off the async threads; one at a time (a second tap waits for nothing: it is
+    /// refused while one is being made)
+    async fn archive(&self) -> Result<(Vec<u8>, String), String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        /// frees the slot however the wait ends (done, failed, or the caller dropped)
+        struct Slot;
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                BUSY.store(false, Ordering::Release);
+            }
+        }
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return Err("a backup is being made".into());
+        }
+        let _slot = Slot;
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || {
+            let pass = crate::backup::backup_pass(&app);
+            make_archive(&app, &pass)
+        }).await.map_err(|e| format!("the backup task stopped: {}", e)).and_then(|x| x)
     }
 
     /// The gateway reference of a waiting order (an authority, a payment id, a memo); Err when it is not stored (the
@@ -3782,8 +3821,10 @@ impl Bot {
         if self.sales_closed(uid) {
             return self.edit(chat, 0, SALES_CLOSED, home).await;
         }
-        let Some((pid, target, offer)) = crate::appapi::take_intent(&self.app, token) else {
-            return self.edit(chat, 0, "⚠️ این لینک پرداخت منقضی شده یا قبلاً استفاده شده است.\nاز داخل اپلیکیشن دوباره «پرداخت تومانی» را بزنید.", home).await;
+        let gone = "⚠️ این لینک پرداخت منقضی شده یا قبلاً استفاده شده است.\nاز داخل اپلیکیشن دوباره «پرداخت تومانی» را بزنید.";
+        // the plan and the card payment are checked first: a link that cannot be paid here is not spent
+        let Some((pid, target, offer)) = crate::appapi::peek_intent(&self.app, token) else {
+            return self.edit(chat, 0, gone, home).await;
         };
         let Some(p) = self.plan_on_sale(pid) else {
             return self.edit(chat, 0, "⚠️ این پلن دیگر فروخته نمی‌شود؛ از داخل اپلیکیشن پلن دیگری انتخاب کنید.", home).await;
@@ -3793,6 +3834,10 @@ impl Bot {
         let (t, u) = self.price(uid, &p, &pe);
         if !self.method_ok("card", t, u) {
             return self.edit(chat, 0, "⚠️ پرداخت تومانی الان فعال نیست؛ از داخل اپلیکیشن با \u{2066}TON\u{2069} پرداخت کنید یا با پشتیبانی در تماس باشید.", home).await;
+        }
+        // now the one use of the link (a second tap at the same moment finds it taken)
+        if crate::appapi::take_intent(&self.app, token) != Some((pid, target, offer)) {
+            return self.edit(chat, 0, gone, home).await;
         }
         self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, pe);
         self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::Receipt("card".into()));
@@ -4239,6 +4284,8 @@ impl Bot {
             let r = self.http.get(format!("https://api.nowpayments.io/v1/payment/{}", o.8)).header("x-api-key", self.db().get("np_key"))
                 .timeout(std::time::Duration::from_secs(15)).send().await;
             let v = match r {
+                // an error page or a refused key is never read as a state
+                Ok(r) if !r.status().is_success() => return GwState::Error(format!("NOWPayments: HTTP {}", r.status())),
                 Ok(r) => match r.json::<Value>().await {
                     Ok(v) => v,
                     Err(e) => return GwState::Error(format!("NOWPayments answer: {}", e)),
@@ -4253,13 +4300,15 @@ impl Bot {
                 "merchant_id": self.db().get("zp_merchant"), "amount": amount * 10, "authority": o.8
             })).timeout(std::time::Duration::from_secs(15)).send().await;
             let v = match r {
+                // an error page or a refused key is never read as a state
+                Ok(r) if !r.status().is_success() => return GwState::Error(format!("ZarinPal: HTTP {}", r.status())),
                 Ok(r) => match r.json::<Value>().await {
                     Ok(v) => v,
                     Err(e) => return GwState::Error(format!("ZarinPal answer: {}", e)),
                 },
                 Err(e) => return GwState::Error(format!("ZarinPal: {}", e)),
             };
-            return zp_state(&v, &o.8);
+            return zp_state(&v);
         }
         GwState::Error("not a gateway order".into())
     }
@@ -5016,9 +5065,9 @@ impl Bot {
                 true
             }
             "a:backup" => {
-                let pass = crate::backup::backup_pass(&self.app);
-                if let Ok((bytes, name)) = tokio::task::block_in_place(|| make_archive(&self.app, &pass)) {
-                    self.send_doc(chat, bytes, &name, "💾 بکاپ کامل پنل (رمزدار — رمز در پنل > بکاپ)").await;
+                match self.archive().await {
+                    Ok((bytes, name)) => { self.send_doc(chat, bytes, &name, "💾 بکاپ کامل پنل (رمزدار — رمز در پنل > بکاپ)").await; }
+                    Err(e) => { self.send(chat, &format!("⚠️ بکاپ ساخته نشد: <code>{}</code>", esc(&e)), None).await; }
                 }
                 true
             }
@@ -5304,7 +5353,8 @@ impl Bot {
                     None => self.txt_view(chat, mid, rest).await,
                 }
             }
-            "hd" => {
+            // only a main-menu button can be hidden (any other text in a button would write a setting of its own)
+            "hd" if MAIN_BTNS.contains(&rest) => {
                 let k = format!("hide_{}", rest);
                 db.set(&k, if db.on(&k) { "0" } else { "1" });
                 self.btn_view(chat, mid, rest).await;
@@ -5578,7 +5628,9 @@ impl Bot {
                 let num_max = match k.as_str() { "ref_pct" | "renew_bonus_pct" => 100, "ref_new_pct" | "trial_offer_pct" | "back_pct" => 90, "ref_days" => 365, "ref_gb" => 1000, "trial_mb" | "app_trial_mb" => 10240, "trial_hours" | "app_trial_hours" | "trial_offer_hours" | "back_hours" => 720, "app_offer_pct" => 50, "app_offer_hours" => 168, _ => -1 };
                 let v = if num_max >= 0 {
                     match digits.trim().parse::<f64>() {
-                        Ok(x) if x >= 0.0 && x <= num_max as f64 && (k.ends_with("_gb") || x.fract() == 0.0) => digits.trim().to_string(),
+                        // a whole number is stored as one («10», never «10.0» or «1e1»)
+                        Ok(x) if x >= 0.0 && x <= num_max as f64 && k.ends_with("_gb") => x.to_string(),
+                        Ok(x) if x >= 0.0 && x <= num_max as f64 && x.fract() == 0.0 => (x as i64).to_string(),
                         _ => {
                             self.send(chat, &format!("⚠️ یک عدد بین 0 و {} بفرستید.", num_max), retry(to)).await;
                             return;
@@ -5590,7 +5642,19 @@ impl Bot {
                     self.send(chat, "⚠️ یک عدد مثل 0.013 بفرستید.", retry(to)).await;
                     return;
                 }
-                db.set(&k, v);
+                // every other setting passes the panel's own checks for that key (a URL, an address, a range)
+                let v = if is_text_key(&k) || k.starts_with("btn_") {
+                    v.to_string()
+                } else {
+                    match crate::api::setting_value(&k, &Value::String(v.to_string()), v) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            self.send(chat, &format!("⚠️ ذخیره نشد: {}", esc(&e)), retry(to)).await;
+                            return;
+                        }
+                    }
+                };
+                db.set(&k, &v);
                 self.send(chat, "✅ ذخیره شد", None).await;
                 if let (Some(x), Some(id)) = (k.strip_prefix("btn_"), btn_icon) {
                     self.try_icon(chat, x, &id).await;
@@ -6065,18 +6129,31 @@ impl Bot {
             if tick.is_multiple_of(5) && self.db().on("warn_on") {
                 self.retention(now()).await;
             }
-            // بکاپ روزانه برای ادمین‌ها
-            if tick.is_multiple_of(24 * 60) && self.db().on("backup_on") && !crate::monitor::on() {
-                let pass = crate::backup::backup_pass(&self.app);
-                if let Ok((bytes, name)) = tokio::task::block_in_place(|| make_archive(&self.app, &pass)) {
-                    for a in self.admins.clone() {
-                        self.send_doc(a, bytes.clone(), &name, "💾 بکاپ خودکار روزانه").await;
+            // بکاپ روزانه برای ادمین‌ها: once a Tehran day (the day is kept in the database, so a restart neither skips
+            // nor repeats it), marked only when it was made and sent
+            let day = ((now() + TEHRAN_OFFSET) / 86400).to_string();
+            if self.db().on("backup_on") && !crate::monitor::on() && self.db().get(BACKUP_DAY_KEY) != day {
+                match self.archive().await {
+                    Ok((bytes, name)) => {
+                        let mut sent = false;
+                        for a in self.admins.clone() {
+                            sent |= self.send_doc(a, bytes.clone(), &name, "💾 بکاپ خودکار روزانه").await;
+                        }
+                        if sent {
+                            self.db().set(BACKUP_DAY_KEY, &day);
+                        }
                     }
+                    Err(e) => eprintln!("bot: the daily backup was not made: {}", e),
                 }
             }
         }
     }
 }
+
+/// Tehran's offset from UTC in seconds (+03:30)
+const TEHRAN_OFFSET: i64 = 12_600;
+/// The Tehran day (days since 1970) of the last daily backup the bot sent
+const BACKUP_DAY_KEY: &str = "bot_backup_day";
 
 /// One step of sending the app's files: what to send now
 fn app_step_text(step: usize) -> String {
@@ -6412,6 +6489,60 @@ mod flow_tests {
         assert!(t.contains(&want) && !t.contains(&toman(p.toman)), "{} / {}", want, t);
     }
 
+    /// 3.85: what an admin sets in the bot is stored the way the panel stores it: a whole number as one, only a main
+    /// menu button hidden
+    #[tokio::test]
+    async fn admin_settings_from_the_bot_are_stored_checked() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        let a = || from(ADMIN, "Admin", "admin");
+        tap(&bot, a(), "set:ref_pct").await;
+        say(&bot, a(), "۱۰.0").await;
+        assert_eq!(db.get("ref_pct"), "10");
+        tap(&bot, a(), "set:ref_pct").await;
+        say(&bot, a(), "1e9").await;
+        assert_eq!(db.get("ref_pct"), "10");
+        assert!(last(&log, ADMIN).contains("یک عدد بین 0 و 100"), "{}", last(&log, ADMIN));
+        tap(&bot, a(), "hd:trial").await;
+        assert!(db.on("hide_trial"));
+        tap(&bot, a(), "hd:bot_token").await;
+        assert_eq!(db.stored("hide_bot_token"), Ok(None));
+    }
+
+    /// 3.85: the app's one-time link is spent only when the card payment can be made; a card receipt is its photo
+    /// (a text is asked again, no order), and the admin sees the app trial's offer the price carries
+    #[tokio::test]
+    async fn an_app_link_is_spent_only_when_payable_and_a_card_receipt_is_a_photo() {
+        let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com")]).await;
+        let db = bot.db();
+        kanki_plans_once(db);
+        let pid = crate::appapi::listed_plans(&bot.app)[1].id;
+        let token = "SpEnDoNlYwHeNpAyAbLe12";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,pct) VALUES(?1,?2,0,?3,?4,15)", &[&token, &pid, &now(), &(now() + 1800)]).unwrap();
+        let used = |db: &crate::db::Db| -> i64 { db.with(|c| c.query_row("SELECT used FROM app_intents WHERE token=?1", [token], |r| r.get(0)).unwrap()) };
+        let buyer = 7381;
+        // card payment off: told so, the link stays good
+        say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
+        assert!(last(&log, buyer).contains("فعال نیست"), "{}", last(&log, buyer));
+        assert_eq!(used(db), 0);
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", token)).await;
+        assert!(last(&log, buyer).contains("عکس رسید"), "{}", last(&log, buyer));
+        assert_eq!(used(db), 1);
+        let orders = |db: &crate::db::Db| -> i64 { db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE tg_id=?1", [buyer], |r| r.get(0)).unwrap()) };
+        // a text is not a card receipt: asked again, nothing ordered; the photo then is
+        say(&bot, from(buyer, "Ali", "ali"), "paid it").await;
+        assert!(last(&log, buyer).contains("عکس رسید"), "{}", last(&log, buyer));
+        assert_eq!(orders(db), 0);
+        receipt(&bot, from(buyer, "Ali", "ali")).await;
+        assert_eq!(orders(db), 1);
+        assert!(last(&log, ADMIN).contains("تخفیف تست اپ 15%"), "{}", last(&log, ADMIN));
+        // a second photo is not a second order of the same purchase
+        receipt(&bot, from(buyer, "Ali", "ali")).await;
+        assert_eq!(orders(db), 1);
+    }
+
     /// 3.84: an app's toman purchase goes straight to the payment; the app reads where it is by its own token
     /// (pending → paid with the new account's code, or rejected); the delivery has no «back to the app» link at all
     #[tokio::test]
@@ -6432,7 +6563,7 @@ mod flow_tests {
         let t = last(&log, buyer);
         assert!(t.contains("270,000") && t.contains("6037000011112222") && t.contains("عکس رسید") && t.contains("\u{2066}100\u{2069} گیگ") && t.contains("از اپلیکیشن"), "{}", t);
         assert!(!t.chars().any(|c| ('۰'..='۹').contains(&c)), "English digits only: {}", t);
-        say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
+        receipt(&bot, from(buyer, "Ali", "ali")).await;
         let (src, amount): (String, String) = db.with(|c| c.query_row("SELECT src, amount FROM orders ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
         assert_eq!((src.as_str(), amount.as_str()), ("app", "270000"));
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
@@ -6457,7 +6588,7 @@ mod flow_tests {
         let renew = "RrEeNnEeWwAaLlTtOoKkEe";
         db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,?3,?4,?5)", &[&renew, &pid, &acc[0].id, &now(), &(now() + 1800)]).unwrap();
         say(&bot, from(buyer, "Ali", "ali"), &format!("/start pay_{}", renew)).await;
-        say(&bot, from(buyer, "Ali", "ali"), "رسید").await;
+        receipt(&bot, from(buyer, "Ali", "ali")).await;
         let rj: i64 = buttons(&log, ADMIN).iter().rev().find(|b| b.1.starts_with("rj:")).unwrap().1[3..].parse().unwrap();
         assert_ne!(rj, oid);
         assert_eq!(state(renew), Some(("pending", true)));
@@ -6517,7 +6648,7 @@ mod flow_tests {
     /// The buttons of the last message to a chat: (text, callback data or web app url, colour)
     fn buttons(log: &Log, chat: i64) -> Vec<(String, String, String)> {
         let l = log.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((_, v)) = l.iter().rev().find(|(m, v)| (m == "sendMessage" || m == "editMessageText") && v["chat_id"].as_i64() == Some(chat)) else { return vec![] };
+        let Some((_, v)) = l.iter().rev().find(|(m, v)| (m == "sendMessage" || m == "editMessageText" || m == "sendPhoto" || m == "editMessageCaption") && v["chat_id"].as_i64() == Some(chat)) else { return vec![] };
         v["reply_markup"]["inline_keyboard"].as_array().cloned().unwrap_or_default().iter().flat_map(|r| r.as_array().cloned().unwrap_or_default()).map(|b| (
             b["text"].as_str().unwrap_or("").to_string(),
             b["callback_data"].as_str().or(b["web_app"]["url"].as_str()).map(|s| s.to_string())
@@ -6529,7 +6660,7 @@ mod flow_tests {
     /// The rows of the keyboard of the last message to `chat`
     fn last_kb(log: &Log, chat: i64) -> Vec<Vec<Value>> {
         let l = log.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((_, v)) = l.iter().rev().find(|(m, v)| (m == "sendMessage" || m == "editMessageText") && v["chat_id"].as_i64() == Some(chat)) else { return vec![] };
+        let Some((_, v)) = l.iter().rev().find(|(m, v)| (m == "sendMessage" || m == "editMessageText" || m == "sendPhoto" || m == "editMessageCaption") && v["chat_id"].as_i64() == Some(chat)) else { return vec![] };
         v["reply_markup"]["inline_keyboard"].as_array().cloned().unwrap_or_default().iter().map(|r| r.as_array().cloned().unwrap_or_default()).collect()
     }
 
@@ -6589,7 +6720,7 @@ mod flow_tests {
         // paid by card: the receipt, the admin approves (green / red buttons), the account has the custom volume and days
         bot.start_purchase(buyer, pid, 0).await;
         tap(&bot, from(buyer, "Sara", "sara"), "pay:card").await;
-        say(&bot, from(buyer, "Sara", "sara"), "رسید").await;
+        receipt(&bot, from(buyer, "Sara", "sara")).await;
         let adm = buttons(&log, ADMIN);
         assert!(adm.iter().any(|b| b.1.starts_with("ap:") && b.2 == "success") && adm.iter().any(|b| b.1.starts_with("rj:") && b.2 == "danger"), "{:?}", adm);
         let oid: i64 = adm.iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
@@ -6602,7 +6733,7 @@ mod flow_tests {
         let duo: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE name='Duo'", [], |r| r.get(0)).unwrap());
         bot.start_purchase(buyer, duo, acc[0].id).await;
         tap(&bot, from(buyer, "Sara", "sara"), "pay:card").await;
-        say(&bot, from(buyer, "Sara", "sara"), "رسید").await;
+        receipt(&bot, from(buyer, "Sara", "sara")).await;
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
         tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
         let u = db.user(acc[0].id).unwrap();
@@ -6639,14 +6770,16 @@ mod flow_tests {
         // the v2ray plan, paid by card and approved: an Xray-only account and the v2ray guide
         tap(&bot, from(buyer, "Nima", "nima"), &format!("pl:{}", std_id)).await;
         tap(&bot, from(buyer, "Nima", "nima"), "pay:card").await;
-        say(&bot, from(buyer, "Nima", "nima"), "رسید").await;
+        receipt(&bot, from(buyer, "Nima", "nima")).await;
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
         tap_id(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid), "qap").await;
         // the tap is answered with the success text, and the receipt has no buttons and says when it was delivered
         assert_eq!(answers(&log, "qap"), vec!["✅ سفارش تأیید شد؛ کانفیگ برای مشتری ارسال می‌شود".to_string()]);
-        let edits: Vec<Value> = log.lock().unwrap().iter().filter(|(m, v)| m == "editMessageText" && v["chat_id"].as_i64() == Some(ADMIN)).map(|x| x.1.clone()).collect();
+        // a photo receipt is changed in its caption
+        let edits: Vec<Value> = log.lock().unwrap().iter().filter(|(m, v)| (m == "editMessageText" || m == "editMessageCaption") && v["chat_id"].as_i64() == Some(ADMIN)).map(|x| x.1.clone()).collect();
         let fin = edits.last().unwrap();
-        assert!(fin["text"].as_str().unwrap().contains("تأیید و تحویل شد") && fin["text"].as_str().unwrap().contains("ساعت"), "{}", fin);
+        let fin_t = fin["text"].as_str().or(fin["caption"].as_str()).unwrap();
+        assert!(fin_t.contains("تأیید و تحویل شد") && fin_t.contains("ساعت"), "{}", fin);
         assert!(fin.get("reply_markup").is_none(), "no approve / reject buttons left: {}", fin);
         // no call carries an empty keyboard
         assert!(!log.lock().unwrap().iter().any(|(_, v)| v.get("reply_markup").map(|r| r["inline_keyboard"].is_null() && r.get("keyboard").is_none() && r.get("remove_keyboard").is_none()).unwrap_or(false)));
@@ -7958,11 +8091,17 @@ mod flow_tests {
         say(&bot, f(), "off50").await;
         assert!(last(&log, buyer).contains("50,000"), "{}", last(&log, buyer));
         tap(&bot, f(), "pay:card").await;
-        say(&bot, f(), "رسید").await;
-        assert!(bot.pend.lock().unwrap().get(&buyer).map(|p| p.discount.is_empty()).unwrap_or(false));
+        receipt(&bot, f()).await;
+        // 3.85: the receipt made the order: the purchase is over, an old «card» button starts nothing
+        assert!(bot.pend.lock().unwrap().get(&buyer).is_none());
+        let n = log.lock().unwrap().len();
+        tap(&bot, f(), "pay:card").await;
+        assert!(!log.lock().unwrap()[n..].iter().any(|(m, v)| m == "editMessageText" && v["chat_id"] == buyer));
+        // the plan chosen again: the code was used, the full price
+        tap(&bot, f(), &format!("pl:{}", plan)).await;
         tap(&bot, f(), "pay:card").await;
         assert!(last(&log, buyer).contains("100,000"), "{}", last(&log, buyer));
-        say(&bot, f(), "رسید 2").await;
+        receipt(&bot, f()).await;
         let codes: Vec<String> = db.with(|c| {
             let mut s = c.prepare("SELECT discount FROM orders WHERE tg_id=?1 AND status='pending' ORDER BY id").unwrap();
             let v: Vec<String> = s.query_map([buyer], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect();
@@ -7971,6 +8110,7 @@ mod flow_tests {
         assert_eq!(codes, vec!["OFF50".to_string(), String::new()]);
         // a code deleted after it was typed: the payment shows the price again without it
         db.exec("INSERT INTO discounts(code,percent,uses_left) VALUES('GONE',20,5)", &[]).unwrap();
+        tap(&bot, f(), &format!("pl:{}", plan)).await;
         tap(&bot, f(), "disc").await;
         say(&bot, f(), "gone").await;
         db.exec("DELETE FROM discounts WHERE code='GONE'", &[]).unwrap();
@@ -8076,6 +8216,12 @@ mod flow_tests {
         bot.on_callback(&json!({"id": "q", "from": f, "data": data, "message": {"message_id": 5, "chat": {"id": chat}}})).await;
     }
 
+    /// A receipt photo sent to the bot
+    async fn receipt(bot: &Bot, f: Value) {
+        let chat = f["id"].clone();
+        bot.on_message(&json!({"from": f, "chat": {"id": chat}, "photo": [{"file_id": "small"}, {"file_id": format!("receipt-{}", now())}]})).await;
+    }
+
     async fn say(bot: &Bot, f: Value, text: &str) {
         let chat = f["id"].clone();
         bot.on_message(&json!({"from": f, "chat": {"id": chat}, "text": text})).await;
@@ -8084,8 +8230,8 @@ mod flow_tests {
     /// The last text sent to / edited for this chat
     fn last(log: &Log, chat: i64) -> String {
         log.lock().unwrap_or_else(|e| e.into_inner()).iter().rev()
-            .find(|(m, v)| (m == "sendMessage" || m == "editMessageText") && v["chat_id"].as_i64() == Some(chat))
-            .map(|(_, v)| v["text"].as_str().unwrap_or("").to_string()).unwrap_or_default()
+            .find(|(m, v)| (m == "sendMessage" || m == "editMessageText" || m == "sendPhoto" || m == "editMessageCaption") && v["chat_id"].as_i64() == Some(chat))
+            .map(|(_, v)| v["text"].as_str().or(v["caption"].as_str()).unwrap_or("").to_string()).unwrap_or_default()
     }
 
     fn accounts(bot: &Bot, tg: i64) -> Vec<(i64, String, String)> {
@@ -8619,7 +8765,7 @@ mod flow_tests {
         }
         assert!(!buttons(&log, buyer).iter().any(|b| b.1 == "disc"));
         tap(&bot, from(buyer, "Mina", "mina"), "pay:card").await;
-        say(&bot, from(buyer, "Mina", "mina"), "رسید").await;
+        receipt(&bot, from(buyer, "Mina", "mina")).await;
         let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
         let (kind, target, plan, amount): (String, i64, i64, String) = db.with(|c| c.query_row("SELECT kind,target,plan_id,amount FROM orders WHERE id=?1", [oid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap());
         assert_eq!((kind.as_str(), target, plan), ("upgrade", v.id, pid));
@@ -8678,7 +8824,7 @@ mod flow_tests {
         for i in 0..2 {
             tap(&bot, from(buyer, "Fake", "fake"), &format!("pl:{}", pid)).await;
             tap(&bot, from(buyer, "Fake", "fake"), "pay:card").await;
-            say(&bot, from(buyer, "Fake", "fake"), "رسید").await;
+            receipt(&bot, from(buyer, "Fake", "fake")).await;
             let oid: i64 = buttons(&log, ADMIN).iter().rev().find(|b| b.1.starts_with("rj:")).unwrap().1[3..].parse().unwrap();
             tap(&bot, from(ADMIN, "Admin", "admin"), &format!("rj:{}", oid)).await;
             assert_eq!(status(&bot, oid), "rejected");
@@ -8692,7 +8838,7 @@ mod flow_tests {
         let orders_before: i64 = db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE tg_id=?1", [buyer], |r| r.get(0)).unwrap());
         tap(&bot, from(buyer, "Fake", "fake"), &format!("pl:{}", pid)).await;
         tap(&bot, from(buyer, "Fake", "fake"), "pay:card").await;
-        say(&bot, from(buyer, "Fake", "fake"), "رسید").await;
+        receipt(&bot, from(buyer, "Fake", "fake")).await;
         let orders_after: i64 = db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE tg_id=?1", [buyer], |r| r.get(0)).unwrap());
         assert_eq!(orders_before, orders_after);
         assert!(last(&log, buyer).contains("پذیرفته نمی‌شود"), "{}", last(&log, buyer));
@@ -8741,13 +8887,23 @@ mod flow_tests {
         assert!(matches!(np_state(&np("finished", json!({"payment_id": 56})), 9, "55"), GwState::Error(_)));
         assert!(matches!(np_state(&np("weird", json!({})), 9, "55"), GwState::Error(_)));
         // ZarinPal: 100 / 101 pay, -51 / -54 / -50 fail, anything else is decided later
-        assert_eq!(zp_state(&json!({"data": {"code": 100, "ref_id": 201}, "errors": []}), "A1"), GwState::Paid("201".into()));
-        assert_eq!(zp_state(&json!({"data": {"code": 101, "ref_id": 201}}), "A1"), GwState::Paid("201".into()));
-        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -51}}), "A1"), GwState::Failed(_)));
-        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -50}}), "A1"), GwState::Failed(_)));
-        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -54}}), "A1"), GwState::Failed(_)));
-        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -9}}), "A1"), GwState::Error(_)));
-        assert!(matches!(zp_state(&json!({}), "A1"), GwState::Error(_)));
+        assert_eq!(zp_state(&json!({"data": {"code": 100, "ref_id": 201}, "errors": []})), GwState::Paid("201".into()));
+        assert_eq!(zp_state(&json!({"data": {"code": 101, "ref_id": 201}})), GwState::Paid("201".into()));
+        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -51}})), GwState::Failed(_)));
+        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -50}})), GwState::Failed(_)));
+        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -54}})), GwState::Failed(_)));
+        assert!(matches!(zp_state(&json!({"data": [], "errors": {"code": -9}})), GwState::Error(_)));
+        assert!(matches!(zp_state(&json!({})), GwState::Error(_)));
+        assert!(matches!(zp_state(&json!({"data": {"code": 100}})), GwState::Error(_)), "no reference: not paid");
+        // 3.85: an answer that does not name the payment or the order is not believed
+        let mut bare = np("finished", json!({}));
+        bare.as_object_mut().unwrap().remove("order_id");
+        assert!(matches!(np_state(&bare, 9, "55"), GwState::Error(_)));
+        let mut bare = np("finished", json!({}));
+        bare.as_object_mut().unwrap().remove("payment_id");
+        assert!(matches!(np_state(&bare, 9, "55"), GwState::Error(_)));
+        assert!(matches!(np_state(&np("finished", json!({})), 9, ""), GwState::Error(_)));
+        assert_eq!(np_state(&np("finished", json!({"order_id": 9})), 9, "55"), GwState::Paid("55".into()));
     }
 
 }
