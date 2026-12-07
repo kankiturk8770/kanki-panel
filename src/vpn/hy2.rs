@@ -196,27 +196,52 @@ pub fn with_acl(t: &str) -> Option<String> {
 pub fn ensure_acl() -> Result<(), String> {
     let t = match std::fs::read_to_string(HY2_CONF) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            ACL_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        }
         Err(e) => return Err(format!("{}: {}", HY2_CONF, e)),
     };
-    let Some(new) = with_acl(&t) else { return Ok(()) };
+    let Some(new) = with_acl(&t) else {
+        ACL_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
+        return Ok(());
+    };
+    // 3.85.1: after a refused ACL the next try waits (each try restarts Hysteria twice)
+    let since = crate::util::now() - ACL_REFUSED_AT.load(std::sync::atomic::Ordering::Relaxed);
+    if since < ACL_RETRY_AFTER {
+        return Err(String::new());
+    }
     let was_active = hy2_active();
     write_conf(HY2_CONF, &new).map_err(|e| format!("the ACL could not be written: {}", e))?;
     restart_hy2("try-restart")?;
     std::thread::sleep(std::time::Duration::from_secs(3));
     if was_active && !hy2_active() {
-        // an older Hysteria that does not take this ACL: the users come first, the old config goes back
+        // Hysteria does not start with this ACL: the users come first, the old config goes back. 3.85.1: this is
+        // not taken as done: the panel shows the server as unsafe (`acl_off`) and the ACL is tried again later
         write_conf(HY2_CONF, &t).map_err(|e| format!("the previous config could not be put back: {}", e))?;
         restart_hy2("restart")?;
-        eprintln!("hysteria2: it did not start with the ACL, the previous config is back");
-        return Ok(());
+        ACL_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+        ACL_REFUSED_AT.store(crate::util::now(), std::sync::atomic::Ordering::Relaxed);
+        return Err(format!("it did not start with the ACL, the previous config is back: its users can reach this server's loopback and private networks until it does (tried again in {} minutes)", ACL_RETRY_AFTER / 60));
     }
+    ACL_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
     eprintln!("hysteria2: its users can no longer reach this server's loopback or private networks (acl)");
     Ok(())
 }
 
 /// Hysteria's config file
 const HY2_CONF: &str = "/etc/hysteria/config.yaml";
+
+/// 3.85.1: Hysteria runs without Kanki's ACL because it did not start with it (shown in the panel)
+static ACL_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// When it last refused the ACL (unix seconds), and how long the next try waits
+static ACL_REFUSED_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+const ACL_RETRY_AFTER: i64 = 6 * 3600;
+
+/// Whether Hysteria runs without Kanki's ACL on this server
+pub fn acl_off() -> bool {
+    ACL_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Hysteria's config: written atomically 0600, then root:hysteria 0640 so the service can read it
 fn write_conf(path: &str, text: &str) -> std::io::Result<()> {
@@ -391,6 +416,23 @@ fn apply_auth_key(p: &KeyPaths, fresh: &str, active: &dyn Fn() -> bool, restart:
 
 /// The Hysteria2 password of an account: made from its subscription code but not the code itself, so a shared
 /// hysteria2:// link does not open the subscription (and every other config) of its owner
+/// 3.85.1: what a node gets instead of an account's code, for Hysteria2 links from before 3.51 that carry the code as
+/// their password. The code opens the whole account (subscription, app, every config), so it never leaves the panel:
+/// the node keeps this one-way digest and checks a login's password against it (`allowed_name`).
+pub fn code_key(code: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("c:{}", hex::encode(Sha256::digest(format!("kanki-hy2-code|{}", code).as_bytes())))
+}
+
+/// The user a Hysteria2 login's password names on this server: a derived password as it is, or a code from a
+/// link made before 3.51 through its digest. A password that is itself in the digest form is never taken.
+pub fn allowed_name(allowed: &HashMap<String, String>, auth: &str) -> Option<String> {
+    if auth.is_empty() || auth.starts_with("c:") {
+        return None;
+    }
+    allowed.get(auth).or_else(|| allowed.get(&code_key(auth))).cloned()
+}
+
 pub fn user_pass(code: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(format!("kanki-hy2|{}", code).as_bytes()))[..32].to_string()

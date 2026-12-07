@@ -1,5 +1,10 @@
 # STATE
 
+## 3.85.1 — connection-path security review (done)
+- Node info cleaned (`sync::clean_info`, also in `api::node_info`); `14-servers.js` health list escaped. Nodes get `hy2::code_key(code)`, never the code (`hy2::allowed_name` on `/hy2/auth`).
+- `http://` nodes: `node_call` seals body (`sign::seal_body`, header `x-kanki-enc: 1`, signed over the sealed bytes) when info has `seal`; `node_signed` opens it after `sign::verify` and seals the reply.
+- `util::limit_key`: IPv6 as /64 in `limit::hit/over` and the login lock. Refused hy2 ACL: `hy2::acl_off` -> info `hy2_acl_off` -> red health item; retry after 6 h.
+
 ## 3.85.1 — IPv4-mapped block removed (done)
 - `::ffff:0:0/96` out of hy2 `ACL`, xray `PRIVATE_NETS`, hy2t `ACL_PRIVATE`: Go treats it as 0.0.0.0/0 (all IPv4 refused, no client connected). The 3.85.0 ACL is in `OLD_ACLS` and is replaced on sync. ip6tables lists (isolate.rs) keep it (kernel, IPv6 only).
 

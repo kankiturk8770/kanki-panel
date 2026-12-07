@@ -180,6 +180,22 @@ pub fn client_ip(h: &HeaderMap) -> String {
         .unwrap_or_else(|| "0.0.0.0".into())
 }
 
+/// 3.85.1: the key a rate limit counts an address under. One IPv6 customer holds a whole /64 (2^64 addresses), so
+/// an IPv6 address counts as its /64; IPv4 (and IPv4-mapped IPv6) as itself; anything else as it is.
+pub fn limit_key(key: &str) -> String {
+    match key.trim().parse::<IpAddr>() {
+        Ok(IpAddr::V6(v)) => match v.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+        Ok(v4) => v4.to_string(),
+        Err(_) => key.to_string(),
+    }
+}
+
 pub fn user_agent(h: &HeaderMap) -> String {
     h.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").chars().take(200).collect()
 }

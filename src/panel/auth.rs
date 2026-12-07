@@ -478,7 +478,7 @@ fn fail(app: &App, ip: &str) {
 fn count_fail(m: &mut std::collections::HashMap<String, (u32, i64)>, ip: &str) {
     // forget old entries so the table cannot grow without limit (many source addresses)
     crate::limit::trim(m, 5000, MAX_FAILS, FAIL_WINDOW, now());
-    let e = m.entry(ip.to_string()).or_insert((0, now()));
+    let e = m.entry(util::limit_key(ip)).or_insert((0, now()));
     if now() - e.1 >= FAIL_WINDOW {
         *e = (0, now());
     }
@@ -494,7 +494,7 @@ fn count_fail(m: &mut std::collections::HashMap<String, (u32, i64)>, ip: &str) {
 /// PBKDF2; `undo_fail` takes it back when the password was right.
 fn begin_try(app: &App, ip: &str) -> bool {
     let mut m = app.login_fails.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(m.get(ip), Some((n, t)) if *n >= MAX_FAILS && now() - *t < FAIL_WINDOW) {
+    if matches!(m.get(&util::limit_key(ip)), Some((n, t)) if *n >= MAX_FAILS && now() - *t < FAIL_WINDOW) {
         return false;
     }
     count_fail(&mut m, ip);
@@ -503,7 +503,7 @@ fn begin_try(app: &App, ip: &str) -> bool {
 
 fn undo_fail(app: &App, ip: &str) {
     let mut m = app.login_fails.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(e) = m.get_mut(ip) {
+    if let Some(e) = m.get_mut(&util::limit_key(ip)) {
         e.0 = e.0.saturating_sub(1);
     }
 }
@@ -602,7 +602,7 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
             Err(e) => eprintln!("login: the password hash could not be upgraded: {}", e),
         }
     }
-    app.login_fails.lock().unwrap_or_else(|e| e.into_inner()).remove(&ip);
+    app.login_fails.lock().unwrap_or_else(|e| e.into_inner()).remove(&util::limit_key(&ip));
     let t = rand_token(48);
     let hours: i64 = app.db.get("session_hours").parse::<i64>().unwrap_or(24).clamp(1, 24 * 90);
     let id = rand_token(8).to_lowercase();

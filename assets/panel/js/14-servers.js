@@ -262,7 +262,7 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
  var stt=(n&&n.info&&n.info.stats)||(a&&a.stats);
  if(stt)netH+='<div class="kxm3">'+nMeter('CPU',+stt.cpu||0,N(Math.round(+stt.cpu||0))+'%')+nMeter('RAM',pc(stt.mem_used,stt.mem_total),N(Math.round(pc(stt.mem_used,stt.mem_total)))+'%')+nMeter('Disk',pc(stt.disk_used,stt.disk_total),N(Math.round(pc(stt.disk_used,stt.disk_total)))+'%')+'</div>';
  var hh=n?nHealthOf(n):null;
- if(hh&&hh.r&&hh.r.length&&n.enabled)netH+='<ul class="nwhy">'+hh.r.map(function(x){return '<li class="l'+x[0]+'">'+t(x[1])+'</li>'}).join('')+'</ul>';
+ if(hh&&hh.r&&hh.r.length&&n.enabled)netH+='<ul class="nwhy">'+hh.r.map(function(x){return '<li class="l'+(+x[0]||0)+'">'+esc(t(x[1]))+'</li>'}).join('')+'</ul>';
  h+=netH+(n||(!isIr(s)&&s.tunnel)?save:'')+'</div>'+part('ctl');
  // (3.62) the controls in three short groups, each a grid of buttons: its VPN part, its agent, the server itself
  var grp=function(title,sub,btns){return btns.length?'<div class="svc-g"><div class="kxr-sec">'+title+(sub?'<small>'+sub+'</small>':'')+'</div><div class="svbtns">'+btns.join('')+'</div></div>':''};

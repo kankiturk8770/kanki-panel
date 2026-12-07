@@ -73,6 +73,10 @@ pub fn local_info(app: &App) -> Value {
         "awg": wg::awg_params(),
         "hy2_port": g("HY2_PORT"), "hy2_obfs": g("HY2_OBFS"), "hy2_sni": g("DOMAIN"),
         "hy2_insecure": g("HY2_INSECURE"),
+        // 3.85.1: this agent opens sealed bodies (`sign::seal_body`): the panel seals what it sends over plain http
+        "seal": true,
+        // 3.85.1: Hysteria2 runs without Kanki's ACL here (it did not start with it): shown as a problem in the panel
+        "hy2_acl_off": crate::hy2::acl_off(),
         "services": crate::admin::service_states(), "version": crate::VERSION, "load": loadavg(),
         "stats": crate::admin::node_stats(),
     })
@@ -99,7 +103,9 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
             let r = crate::hy2::ensure_acl().and_then(|_| crate::hy2::ensure_auth_key());
             match r {
                 Ok(()) => HY2_SAFE.store(true, std::sync::atomic::Ordering::Release),
-                Err(e) => eprintln!("hysteria2: {} (tried again on the next round)", e),
+                // an empty error: a refused ACL waiting for its next try (already said once)
+                Err(e) if e.is_empty() => {}
+                Err(e) => eprintln!("hysteria2: {} (tried again later)", e),
             }
         })
         .await;
@@ -656,9 +662,10 @@ fn desired_for(app: &App, users: &[User], n: &Node) -> (SyncReq, Vec<(i64, Strin
             }
         }
         if u.has_proto("hy2") && !is_off("hy2") && !shut(u, "hy2") {
-            // the links carry the derived password; the code itself still works for links made before 3.51
+            // the links carry the derived password; a link made before 3.51 carries the code, which the node only
+            // gets as a one-way digest (3.85.1: the code itself never leaves the panel)
             req.hy2.insert(crate::creds::hy2_pass(u), u.username.clone());
-            req.hy2.insert(u.code.clone(), u.username.clone());
+            req.hy2.insert(crate::hy2::code_key(&u.code), u.username.clone());
             if let Some(a) = lim.allowed(u.id, &n.id, "hy2") {
                 req.hy2_cap.insert(u.username.clone(), a);
             }
@@ -1212,9 +1219,18 @@ impl NodeAnswer {
 async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool, method: reqwest::Method, path: &str, body: Option<Vec<u8>>, timeout: std::time::Duration, legacy: bool) -> Result<NodeAnswer, String> {
     let c = app.node_client(key, insecure);
     let url = format!("{}{}", addr.trim_end_matches('/'), path);
-    let build = |bare: bool| {
+    // 3.85.1: over plain http a body is sealed (only for a node that said it opens sealed bodies), and so is its answer
+    let seal = body.is_some() && plain_http(addr) && node_seals(app, key);
+    let build = |bare: bool| -> Result<(reqwest::RequestBuilder, String), String> {
         let raw = body.clone().unwrap_or_default();
         let mut rb = c.request(method.clone(), &url).timeout(timeout);
+        if seal && !bare {
+            let nonce = crate::sign::new_nonce();
+            let sealed = crate::sign::seal_body(token, crate::sign::Way::Request, &nonce, &raw).ok_or_else(|| format!("{}: the request could not be sealed", addr))?;
+            let hs = crate::sign::headers_with(token, &nonce, method.as_str(), path, &sealed);
+            rb = rb.header(reqwest::header::CONTENT_TYPE, "application/json").header(crate::sign::ENC, crate::sign::ENC_V1).body(sealed);
+            return Ok((hs.into_iter().fold(rb, |rb, (k, v)| rb.header(k, v)), nonce));
+        }
         if body.is_some() {
             rb = rb.header(reqwest::header::CONTENT_TYPE, "application/json").body(raw.clone());
         }
@@ -1222,9 +1238,9 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
         if bare {
             rb = rb.header("X-Node-Token", token);
         }
-        (rb, nonce)
+        Ok((rb, nonce))
     };
-    let (rb, nonce) = build(false);
+    let (rb, nonce) = build(false)?;
     let r = rb.send().await.map_err(|e| node_err(addr, &e))?;
     let keys = [key, addr];
     // 3.85: only an unsigned refusal from a node that never signed may lead to the bare token (a signed 401 is
@@ -1232,7 +1248,7 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
     let fallback = legacy && !crate::sign::reply_signed(r.headers()) && !keys.iter().any(|k| node_sig(app, k).known());
     if r.status() == reqwest::StatusCode::UNAUTHORIZED && fallback {
         // a node from before 3.65: the bare token as before (its answer is not signed either)
-        let (rb, _) = build(true);
+        let (rb, _) = build(true)?;
         let r = rb.send().await.map_err(|e| node_err(addr, &e))?;
         let status = r.status();
         let body = r.bytes().await.map_err(|e| node_err(addr, &e))?;
@@ -1248,6 +1264,15 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
         for k in keys {
             raise_node_sig(app, k, status.is_success(), true);
         }
+        if seal {
+            if h.get(crate::sign::ENC).and_then(|v| v.to_str().ok()) != Some(crate::sign::ENC_V1) {
+                return Err(format!("{}: the answer is not sealed", addr));
+            }
+            let plain = crate::sign::open_body(token, crate::sign::Way::Reply, &nonce, &body).ok_or_else(|| format!("{}: the sealed answer does not open", addr))?;
+            return Ok(NodeAnswer { status, body: bytes::Bytes::from(plain) });
+        }
+    } else if seal {
+        return Err(format!("{}: the answer to a sealed request is not signed: refused", addr));
     } else if keys.iter().any(|k| node_sig(app, k).replies) {
         return Err(format!("{}: the answer is not signed (this node signed before): refused", addr));
     } else if status.is_success() {
@@ -1257,6 +1282,16 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
         }
     }
     Ok(NodeAnswer { status, body })
+}
+
+/// A node address over plain http (no TLS)
+fn plain_http(addr: &str) -> bool {
+    addr.trim().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+}
+
+/// Whether the node known under `key` said it opens sealed bodies (`seal` in its info, agents from 3.85.1 on)
+fn node_seals(app: &App, key: &str) -> bool {
+    app.db.node(key).is_some_and(|n| crate::api::node_info(&n)["seal"].as_bool() == Some(true))
 }
 
 async fn remote_sync(app: &App, n: &Node, req: &SyncReq) -> Result<SyncResp, String> {
@@ -1319,7 +1354,29 @@ pub async fn probe_info(app: &App, key: &str, addr: &str, token: &str, insecure:
     if !r.status.is_success() {
         return Err(format!("the node answered {}", r.status));
     }
-    r.json::<Value>()
+    r.json::<Value>().map(|v| clean_info(v, 0))
+}
+
+/// The deepest a node's info may nest, and the longest text it may hold (a real one is a few levels and short)
+const INFO_DEPTH: usize = 8;
+const INFO_TEXT_MAX: usize = 4096;
+
+/// 3.85.1: a node's info is the node's word, and the admin page shows parts of it (its version, its services).
+/// A node that was taken over must not be able to put markup into the admin's page: every text loses the
+/// characters that open a tag or an attribute (`<`, `>`, quotes, backtick) and control characters, and is cut
+/// to a sane length; nesting deeper than any real info is dropped.
+pub fn clean_info(v: Value, depth: usize) -> Value {
+    match v {
+        Value::String(s) => Value::String(s.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | '`')).take(INFO_TEXT_MAX).collect()),
+        Value::Array(a) if depth < INFO_DEPTH => Value::Array(a.into_iter().map(|x| clean_info(x, depth + 1)).collect()),
+        Value::Object(o) if depth < INFO_DEPTH => Value::Object(
+            o.into_iter()
+                .map(|(k, x)| (k.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')).take(64).collect::<String>(), clean_info(x, depth + 1)))
+                .collect(),
+        ),
+        Value::Array(_) | Value::Object(_) => Value::Null,
+        other => other,
+    }
 }
 
 pub async fn remote_post(app: &App, n: &Node, path: &str) -> Option<Value> {
@@ -1743,5 +1800,61 @@ mod after_limit_tests {
         let ok = app.db.create_user("paid1", 50.0, 30, 1, "xray", "", "", 0).unwrap();
         crate::dns::panel::count_usage(&app, "xray_prev_de1", &serde_json::json!({ "run": "r", "users": { ok.id.to_string(): [700] } }));
         assert!(super::after_limit_of(&app, ok.id).is_null());
+    }
+}
+
+#[cfg(test)]
+mod hy2_code_tests {
+    /// 3.85.1: a node gets every Hysteria2 user's derived password and only a digest of the account code; a login with
+    /// the code of a link from before 3.51 still names its user, the digest itself or a wrong code names nobody
+    #[test]
+    fn a_node_never_gets_the_account_code() {
+        let app = crate::test_app();
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all) VALUES('n1','DE','https://a','','t',1,'panel',1)", &[]).unwrap();
+        let u = app.db.create_user("ali", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
+        let n = app.db.node("n1").unwrap();
+        let (req, _) = super::desired_for(&app, &app.db.users(), &n);
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(!wire.contains(&u.code), "the account code went to the node");
+        let pass = crate::creds::hy2_pass(&u);
+        assert_eq!(crate::hy2::allowed_name(&req.hy2, &pass).as_deref(), Some("ali"));
+        assert_eq!(crate::hy2::allowed_name(&req.hy2, &u.code).as_deref(), Some("ali"));
+        let digest = crate::hy2::code_key(&u.code);
+        assert!(req.hy2.contains_key(&digest));
+        for wrong in [digest.as_str(), "", "123456789012345678901234567890123456789"] {
+            assert_eq!(crate::hy2::allowed_name(&req.hy2, wrong), None, "{}", wrong);
+        }
+    }
+}
+
+#[cfg(test)]
+mod clean_info_tests {
+    use serde_json::json;
+
+    /// 3.85.1: what a node says about itself reaches the admin page without markup, control characters or depth
+    #[test]
+    fn a_node_cannot_put_markup_into_its_info() {
+        let bad = json!({
+            "version": "1<img src=x onerror=alert(1)>",
+            "services": [{ "key": "panel\"><script>x()</script>", "state": "fa'iled`", "active": false }],
+            "hy2_obfs": "abcDEF123+/=", "wg_port": 51820, "stats": { "cpu": 3.5 },
+            "k<e>y": "v\u{0}\n",
+            "deep": [[[[[[[[[["x"]]]]]]]]]],
+        });
+        let c = super::clean_info(bad, 0);
+        let s = c.to_string();
+        for x in ['<', '>', '`'] {
+            assert!(!s.contains(x), "{} in {}", x, s);
+        }
+        assert_eq!(c["version"], json!("1img src=x onerror=alert(1)"));
+        assert_eq!(c["services"][0]["key"], json!("panelscriptx()/script"));
+        assert_eq!(c["services"][0]["state"], json!("failed"));
+        // keys, ports and numbers that make configs are kept as they were
+        assert_eq!((c["hy2_obfs"].clone(), c["wg_port"].clone(), c["stats"]["cpu"].clone()), (json!("abcDEF123+/="), json!(51820), json!(3.5)));
+        assert_eq!(c["key"], json!("v"));
+        assert!(s.len() < 400 && !s.contains("\"x\""), "{}", s);
+        // what the panel reads from the database is cleaned too
+        let n = crate::db::Node { info: json!({ "version": "<b>" }).to_string(), ..Default::default() };
+        assert_eq!(crate::api::node_info(&n)["version"], json!("b"));
     }
 }

@@ -345,3 +345,127 @@ async fn the_bare_token_is_never_given_to_a_node_that_is_not_known_to_be_old() {
     assert!(sync(node("3.60.0")).await.is_some());
     assert_eq!(bare.load(Ordering::SeqCst), 1);
 }
+
+/// A sealed request to a node: (request, its nonce). `nonce_for_seal` lets a test bind the body to another nonce.
+fn sealed_req(path: &str, plain: &[u8], key: &str, nonce_for_seal: Option<&str>, enc: &str, tamper: bool) -> (Request<Body>, String) {
+    let nonce = crate::sign::new_nonce();
+    let mut sealed = crate::sign::seal_body(key, crate::sign::Way::Request, nonce_for_seal.unwrap_or(&nonce), plain).unwrap();
+    if tamper {
+        let last = sealed.len() - 1;
+        sealed[last] ^= 1;
+    }
+    let mut r = Request::post(path).header("content-type", "application/json").header(crate::sign::ENC, enc);
+    for (h, v) in crate::sign::headers_with(key, &nonce, "POST", path, &sealed) {
+        r = r.header(h, v);
+    }
+    (r.body(Body::from(sealed)).unwrap(), nonce)
+}
+
+/// 3.85.1: over plain http the panel seals what it sends a node; the node opens it only after the signature
+/// checked out, answers sealed (bound to the request), and refuses a sealed body that was changed, bound to
+/// another request, sealed another way or sent twice
+#[tokio::test]
+async fn a_sealed_request_is_opened_and_answered_sealed() {
+    let app = crate::test_app_env(&[("NODE_TOKEN", NODE_TOKEN)]);
+    let router = || crate::api::node_router(app.clone());
+    let path = "/agent/ports";
+    let plain = br#"{"wg":"not-a-port"}"#;
+    // the same request unsealed: what the handler answers
+    let res = router().oneshot(node_req(path, plain, Some(NODE_TOKEN), None)).await.unwrap();
+    let want = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    // sealed: the handler sees the plain body; the answer is sealed and signed for this request
+    let (r, nonce) = sealed_req(path, plain, NODE_TOKEN, None, crate::sign::ENC_V1, false);
+    let replay = {
+        let mut x = Request::post(path);
+        for (k, v) in r.headers() {
+            x = x.header(k, v);
+        }
+        x
+    };
+    let res = router().oneshot(r).await.unwrap();
+    let (st, h) = (res.status(), res.headers().clone());
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h.get(crate::sign::ENC).and_then(|v| v.to_str().ok()), Some(crate::sign::ENC_V1));
+    assert_ne!(body, want, "the answer went out in the clear");
+    let mut rh = reqwest::header::HeaderMap::new();
+    for (k, v) in h.iter() {
+        rh.insert(reqwest::header::HeaderName::from_bytes(k.as_str().as_bytes()).unwrap(), reqwest::header::HeaderValue::from_bytes(v.as_bytes()).unwrap());
+    }
+    crate::sign::verify_reply(NODE_TOKEN, &nonce, &rh, st.as_u16(), &body, crate::util::now()).unwrap();
+    assert_eq!(crate::sign::open_body(NODE_TOKEN, crate::sign::Way::Reply, &nonce, &body).as_deref(), Some(&want[..]));
+    // the answer does not open as a request, nor for another request
+    assert!(crate::sign::open_body(NODE_TOKEN, crate::sign::Way::Request, &nonce, &body).is_none());
+    assert!(crate::sign::open_body(NODE_TOKEN, crate::sign::Way::Reply, &crate::sign::new_nonce(), &body).is_none());
+    // sent again: refused before it is opened
+    let (st, _) = send(router(), replay.body(Body::from(vec![0u8; 40])).unwrap()).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    // changed (and signed again by someone with the token? no: signed by us, the box itself fails), bound to another
+    // nonce, an unknown sealing, sealed with another key: 400 or 401, the handler never runs
+    let other = crate::sign::new_nonce();
+    for (r, why) in [
+        (sealed_req(path, plain, NODE_TOKEN, None, crate::sign::ENC_V1, true).0, "changed"),
+        (sealed_req(path, plain, NODE_TOKEN, Some(&other), crate::sign::ENC_V1, false).0, "other nonce"),
+        (sealed_req(path, plain, NODE_TOKEN, None, "2", false).0, "unknown sealing"),
+    ] {
+        let (st, b) = send(router(), r).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{}: {}", why, b);
+    }
+    let (st, _) = send(router(), sealed_req(path, plain, "not-the-token", None, crate::sign::ENC_V1, false).0).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    // the node says it opens sealed bodies
+    assert_eq!(crate::sync::local_info(&app)["seal"], json!(true));
+}
+
+#[test]
+fn a_sealed_body_needs_its_key_way_and_nonce() {
+    let n = crate::sign::new_nonce();
+    let s = crate::sign::seal_body("k1", crate::sign::Way::Request, &n, b"secret users").unwrap();
+    assert!(!s.windows(12).any(|w| w == b"secret users"));
+    assert_eq!(crate::sign::open_body("k1", crate::sign::Way::Request, &n, &s).as_deref(), Some(&b"secret users"[..]));
+    assert!(crate::sign::open_body("k2", crate::sign::Way::Request, &n, &s).is_none());
+    assert!(crate::sign::open_body("k1", crate::sign::Way::Reply, &n, &s).is_none());
+    assert!(crate::sign::open_body("k1", crate::sign::Way::Request, &n, &s[..20]).is_none());
+    assert!(crate::sign::seal_body("", crate::sign::Way::Request, &n, b"x").is_none());
+    // two seals of the same body differ (a fresh IV each time)
+    assert_ne!(s, crate::sign::seal_body("k1", crate::sign::Way::Request, &n, b"secret users").unwrap());
+}
+
+/// 3.85.1: the panel's own client seals what it sends a node over plain http (one that said it opens sealed bodies)
+/// and opens the sealed answer: on the wire there is neither the request nor the answer in the clear
+#[tokio::test]
+async fn the_panel_seals_a_call_to_a_plain_http_node() {
+    let node = crate::test_app_env(&[("NODE_TOKEN", NODE_TOKEN)]);
+    let seen: Arc<std::sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let s2 = seen.clone();
+    let router = crate::api::node_router(node).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+        let s2 = s2.clone();
+        async move {
+            let (p, b) = req.into_parts();
+            let b = axum::body::to_bytes(b, 1 << 20).await.unwrap();
+            s2.lock().unwrap().push(b.to_vec());
+            let res = next.run(axum::extract::Request::from_parts(p, Body::from(b))).await;
+            let (rp, rb) = res.into_parts();
+            let rb = axum::body::to_bytes(rb, 1 << 20).await.unwrap();
+            s2.lock().unwrap().push(rb.to_vec());
+            axum::response::Response::from_parts(rp, Body::from(rb))
+        }
+    }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", l.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(l, router).await });
+    let panel = crate::test_app();
+    panel.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all,info) VALUES('n1','DE',?1,'',?2,1,'panel',1,'{\"seal\":true}')", &[&addr, &NODE_TOKEN]).unwrap();
+    let n = panel.db.node("n1").unwrap();
+    let body = json!({ "wg": "not-a-port", "marker": "plaintext-marker-users" });
+    let got = crate::sync::remote_post_json(&panel, &n, "/agent/ports", &body).await;
+    server.abort();
+    let got = got.expect("the sealed call failed");
+    let wire = seen.lock().unwrap().clone();
+    assert_eq!(wire.len(), 2);
+    assert!(!wire[0].windows(9).any(|w| w == b"plaintext"), "the request went out in the clear");
+    // the answer opened on the panel is the handler's JSON, and it was not readable on the wire
+    let plain = serde_json::to_vec(&got).unwrap();
+    assert!(!plain.is_empty() && wire[1] != plain);
+    assert!(serde_json::from_slice::<Value>(&wire[1]).is_err(), "the answer went out in the clear");
+}

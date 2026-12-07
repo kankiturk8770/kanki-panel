@@ -14,11 +14,12 @@ fn table(name: &'static str) -> &'static Table {
 
 /// Counts one request of `key`; false when it is past `max` in the last `window` seconds
 pub fn hit(name: &'static str, key: &str, max: u32, window: i64) -> bool {
+    let key = crate::util::limit_key(key);
     let mut m = table(name).lock().unwrap_or_else(|e| e.into_inner());
     let t = now();
     // old entries go, so many addresses cannot grow the table without limit
     trim(&mut m, 20000, max.saturating_add(1), window, t);
-    let e = m.entry(key.to_string()).or_insert((0, t));
+    let e = m.entry(key).or_insert((0, t));
     if t - e.1 >= window {
         *e = (0, t);
     }
@@ -55,7 +56,7 @@ pub fn trim(m: &mut HashMap<String, (u32, i64)>, cap: usize, locked: u32, window
 /// Whether `key` is already past `max` (without counting this request)
 pub fn over(name: &'static str, key: &str, max: u32, window: i64) -> bool {
     let m = table(name).lock().unwrap_or_else(|e| e.into_inner());
-    matches!(m.get(key), Some((n, t)) if *n >= max && now() - *t < window)
+    matches!(m.get(&crate::util::limit_key(key)), Some((n, t)) if *n >= max && now() - *t < window)
 }
 
 /// Login: at most 20 tries a minute from one address (5 wrong passwords also lock it for an hour, auth.rs)
@@ -175,5 +176,28 @@ mod tests {
             n = n.saturating_add(1);
         }
         assert_eq!(n, u32::MAX);
+    }
+}
+
+#[cfg(test)]
+mod v6_tests {
+    /// 3.85.1: one IPv6 customer holds a whole /64: every address in it shares one count, another /64 has its own,
+    /// IPv4 and IPv4-mapped IPv6 count as the same IPv4 address
+    #[test]
+    fn a_v6_prefix_is_one_address_for_the_limits() {
+        assert_eq!(crate::util::limit_key("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+        assert_eq!(crate::util::limit_key("::ffff:1.2.3.4"), "1.2.3.4");
+        assert_eq!(crate::util::limit_key("1.2.3.4"), "1.2.3.4");
+        assert_eq!(crate::util::limit_key("not-an-ip"), "not-an-ip");
+        let n = "v6test";
+        for i in 0..3u16 {
+            assert!(super::hit(n, &format!("2001:db8:1:2::{:x}", i + 1), 3, 60), "{}", i);
+        }
+        // the fourth from the same /64, from another address in it: refused
+        assert!(!super::hit(n, "2001:db8:1:2:ffff:ffff:ffff:ffff", 3, 60));
+        assert!(super::over(n, "2001:db8:1:2::99", 3, 60));
+        // the next /64 is someone else
+        assert!(super::hit(n, "2001:db8:1:3::1", 3, 60));
+        assert!(!super::over(n, "2001:db8:1:3::1", 3, 60));
     }
 }

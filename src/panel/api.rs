@@ -576,6 +576,25 @@ async fn node_signed(State(app): St, req: axum::extract::Request, next: axum::mi
         return err(StatusCode::UNAUTHORIZED, r.text());
     }
     let nonce = crate::sign::nonce_of(&parts.headers);
+    // 3.85.1: a body sealed by the panel (a node reached over plain http) is opened here, after its signature
+    // checked out; its answer is then sealed the same way
+    let mut parts = parts;
+    let sealed = match parts.headers.get(crate::sign::ENC).map(|v| v.to_str().unwrap_or("")) {
+        None => false,
+        Some(crate::sign::ENC_V1) => true,
+        Some(_) => return err(StatusCode::BAD_REQUEST, "unknown body sealing"),
+    };
+    let bytes = if sealed {
+        let Some(n) = nonce.as_deref() else { return err(StatusCode::BAD_REQUEST, "a sealed body needs a nonce") };
+        let Some(plain) = crate::sign::open_body(&want, crate::sign::Way::Request, n, &bytes) else {
+            return err(StatusCode::BAD_REQUEST, "the sealed body does not open");
+        };
+        parts.headers.remove(crate::sign::ENC);
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        axum::body::Bytes::from(plain)
+    } else {
+        bytes
+    };
     let res = next.run(axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))).await;
     // 3.69: the answer is signed too (the node's token, bound to the panel's request): a changed SyncResp or one
     // played back from before is refused by the panel
@@ -583,6 +602,18 @@ async fn node_signed(State(app): St, req: axum::extract::Request, next: axum::mi
     let (mut rp, body) = res.into_parts();
     let Ok(body) = axum::body::to_bytes(body, NODE_REPLY_MAX).await else {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "answer too large");
+    };
+    let body = if sealed {
+        let Some(b) = crate::sign::seal_body(&want, crate::sign::Way::Reply, &nonce, &body) else {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "the answer could not be sealed");
+        };
+        rp.headers.remove(axum::http::header::CONTENT_LENGTH);
+        if let Ok(v) = axum::http::HeaderValue::from_str(crate::sign::ENC_V1) {
+            rp.headers.insert(crate::sign::ENC, v);
+        }
+        axum::body::Bytes::from(b)
+    } else {
+        body
     };
     for (k, v) in crate::sign::reply_headers(&want, &nonce, rp.status.as_u16(), &body) {
         if let Ok(v) = axum::http::HeaderValue::from_str(&v) {
@@ -993,7 +1024,8 @@ async fn users_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(i6
 // ============================================================ nodes
 
 pub fn node_info(n: &Node) -> Value {
-    serde_json::from_str(&n.info).unwrap_or(json!({}))
+    // 3.85.1: an info stored before it was cleaned on arrival is cleaned here too (`sync::clean_info`)
+    serde_json::from_str(&n.info).map(|v| sync::clean_info(v, 0)).unwrap_or(json!({}))
 }
 
 pub(crate) fn node_json(app: &App, n: &Node, users: &[User]) -> Value {
@@ -3658,7 +3690,7 @@ async fn hy2_auth(State(app): St, peer: axum::extract::ConnectInfo<std::net::Soc
         return Json(json!({ "ok": false })).into_response();
     }
     let auth = b["auth"].as_str().unwrap_or("").to_string();
-    let name = app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner()).get(&auth).cloned();
+    let name = crate::hy2::allowed_name(&app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner()), &auth);
     if let Some(n) = name {
         if sync::conn_allowed(&app, &n).await {
             return Json(json!({ "ok": true, "id": n })).into_response();

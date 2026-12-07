@@ -6,6 +6,17 @@
   checked as the IPv4 address it is, so the private IPv4 rules still cover it.
 - A node with the 3.85.0 Hysteria2 ACL gets the fixed one on its first sync after the update (Hysteria restarts once).
 
+Security review of every connection path (same version):
+- A node can no longer put markup into the admin page: its info is cleaned when it arrives and when it is read
+  (`sync::clean_info`), and the server health list escapes what it shows.
+- A node no longer gets any account code: links from before 3.51 that carry the code as the Hysteria2 password are
+  checked against a one-way digest (`hy2::code_key` / `hy2::allowed_name`).
+- Panel ↔ node over plain `http://`: bodies and answers are sealed (ChaCha20-Poly1305, key from the node token, bound
+  to the signed request: `sign::seal_body`); only for agents that report `"seal": true` (3.85.1 on).
+- Rate limits and the login lock count an IPv6 address as its /64 (`util::limit_key`).
+- A Hysteria2 that does not start with Kanki's ACL is no longer taken as done: the server shows a red problem in the
+  panel and the ACL is tried again after 6 hours.
+
 # v3.85.0 — the old gaming core is gone, root and branch
 - **Removed completely:** its Go server (`src/vpn/kmix-server`), the binary in `assets/bin`, the panel module and its page, every API route (`/api/kmix*`, `/api/servers/:id/kmix`, `/agent/kmix/record`), the subscription fields, the tunnel profile and the Game-FEC Pro classifier with its marked lane, the install menu entry, the CI build step and every setting and secret.
 - **Accounts:** a one-shot migration (`mig_385_cores`) takes it (with microtun and KPING) out of every account and every protocol list; an account left with nothing gets its tier's list. A list holding only a retired core no longer lifts a stored tier, and a stored `pro` / `basic` tier is no longer recomputed on every start.

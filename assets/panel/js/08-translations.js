@@ -1445,6 +1445,7 @@ var FA={
  "UDP travels inside hand-crafted TCP packets with a fake handshake: to DPI it is an ordinary TCP session, but with the speed of UDP. Both servers need root and the port on TCP.":"UDP داخل بسته‌های TCP دست‌ساز با دست‌دادن ساختگی حرکت می‌کند: برای DPI یک نشست TCP معمولی است، اما با سرعت UDP. هر دو سرور به root و پورت روی TCP نیاز دارند.",
  "Under maintenance":"در تعمیر",
  "Under maintenance: new users are not sent here":"در تعمیر: کاربر جدید به اینجا فرستاده نمی‌شود",
+ "Hysteria2 runs without its safety rules (ACL): its users can reach this server itself":"Hysteria2 بدون قوانین امنیتی (ACL) اجرا می‌شود: کاربرانش به خود این سرور دسترسی دارند",
  "Under pressure":"تحت فشار",
  "Undo":"برگرداندن",
  "Unknown":"نامشخص",

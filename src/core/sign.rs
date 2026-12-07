@@ -76,8 +76,18 @@ fn mac(secret: &str, ts: i64, nonce: &str, method: &str, path: &str, body: &[u8]
 
 /// The three headers of a request (name, value). `path` is the path and query as sent ("/agent/sync").
 pub fn headers(secret: &str, method: &str, path: &str, body: &[u8]) -> Vec<(&'static str, String)> {
+    headers_with(secret, &new_nonce(), method, path, body)
+}
+
+/// A fresh request nonce (16 random bytes, hex)
+pub fn new_nonce() -> String {
+    hex::encode(rand::random::<[u8; 16]>())
+}
+
+/// `headers` with a nonce made beforehand (a sealed body is bound to it before it is signed)
+pub fn headers_with(secret: &str, nonce: &str, method: &str, path: &str, body: &[u8]) -> Vec<(&'static str, String)> {
+    let nonce = nonce.to_string();
     let ts = crate::util::now();
-    let nonce = hex::encode(rand::random::<[u8; 16]>());
     let sig = mac(secret, ts, &nonce, method, path, body).map(|m| hex::encode(m.finalize().into_bytes())).unwrap_or_default();
     vec![(TS, ts.to_string()), (NONCE, nonce), (SIG, sig)]
 }
@@ -278,6 +288,52 @@ fn seen() -> &'static Mutex<Seen> {
 pub(crate) fn remember_relay(nonce: &str, ts: i64, now: i64) -> bool {
     static S: Mutex<Seen> = Mutex::new(Seen::new());
     S.lock().unwrap_or_else(|e| e.into_inner()).remember(nonce, ts, now)
+}
+
+/// 3.85.1: the header that says a body is sealed (`seal_body`)
+pub const ENC: &str = "x-kanki-enc";
+/// The only sealing there is so far
+pub const ENC_V1: &str = "1";
+
+/// Which way a sealed body goes: a request and its answer never open each other
+#[derive(Clone, Copy)]
+pub enum Way {
+    Request,
+    Reply,
+}
+
+/// The key of one way, from the shared secret (HKDF-SHA256)
+fn body_key(secret: &str, way: Way) -> Option<chacha20poly1305::Key> {
+    let hk = hkdf::Hkdf::<Sha256>::new(Some(b"kanki-agent-body-v1"), secret.as_bytes());
+    let mut k = [0u8; 32];
+    hk.expand(match way { Way::Request => b"request".as_slice(), Way::Reply => b"reply".as_slice() }, &mut k).ok()?;
+    Some(k.into())
+}
+
+/// 3.85.1: a body to or from a node reached over plain http is sealed with a key made from the node's token
+/// (ChaCha20-Poly1305): signing keeps a body from being changed, this keeps it from being read (a sync carries
+/// every user's keys and passwords). `nonce` is the request's signature nonce, bound in, so a body cannot be moved
+/// to another request. The result is 12 random bytes, then the ciphertext. Empty secret: None.
+pub fn seal_body(secret: &str, way: Way, nonce: &str, plain: &[u8]) -> Option<Vec<u8>> {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    if secret.is_empty() {
+        return None;
+    }
+    let c = chacha20poly1305::ChaCha20Poly1305::new(&body_key(secret, way)?);
+    let iv: [u8; 12] = rand::random();
+    let mut out = iv.to_vec();
+    out.extend(c.encrypt(chacha20poly1305::Nonce::from_slice(&iv), Payload { msg: plain, aad: nonce.as_bytes() }).ok()?);
+    Some(out)
+}
+
+/// The plain body of `seal_body` (None: not sealed with this secret, way and nonce, or changed)
+pub fn open_body(secret: &str, way: Way, nonce: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    if secret.is_empty() || sealed.len() < 12 + 16 {
+        return None;
+    }
+    let c = chacha20poly1305::ChaCha20Poly1305::new(&body_key(secret, way)?);
+    c.decrypt(chacha20poly1305::Nonce::from_slice(&sealed[..12]), Payload { msg: &sealed[12..], aad: nonce.as_bytes() }).ok()
 }
 
 #[cfg(test)]
