@@ -1,4 +1,4 @@
-# REST API
+# REST API (3.85.0)
 
 Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API tokens** and pick scopes:
 `users:read`, `users:write`, `nodes`, `settings`, `backup`, `admin` (everything).
@@ -12,7 +12,7 @@ Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API 
 | PUT | `/api/users/:id` | users:write | same fields + `add_days`, `add_gb`, `enabled` |
 | DELETE | `/api/users/:id` | users:write | |
 | POST | `/api/users/:id/:action` | users:write | `extend {days,gb}`, `reset`, `toggle`, `enable`, `disable`, `regen` |
-| POST | `/api/bulk/users` | users:write | `{ids:[..], action, days?, gb?}` |
+| POST | `/api/bulk/users` | users:write | `{ids:[..], action, days?, gb?, tier?}`: at most 1000 positive ids (a repeated id is changed once); the action (`extend`, `reset`, `toggle`, `enable`, `disable`, `regen`, `delete`, `upgrade`) and `tier` are checked first, `400` changes nobody |
 
 Protocols: `wg`, `awg`, `hy2`, `xray`, `dns`. Empty `nodes` = every node that accepts unassigned users.
 
@@ -87,7 +87,7 @@ Scope `nodes` unless noted. Tunnel servers, tunnels and the panel's own tunnel e
 - Server role: `POST /api/servers/:key/role` (scope `nodes`) `{"role": "gaming" | "antifilter" | "hybrid"}`. `gaming` runs only WireGuard and Kanki DNS; `antifilter` only Xray, Hysteria2 and AmneziaWG; `hybrid` (every server from before) runs everything. A core the role does not run counts as off (no service, no link); switching it on answers `409`. Servers (`GET /api/servers`) show `node.role`; `core_off` is the effective list.
 - User tier: `tier` on `POST /api/users` and `PUT /api/users/:id`: `v2ray` (Xray + Hysteria2), `gaming` (WireGuard + AmneziaWG) or `combo` (everything). A new user with a tier and no `protocols` gets that tier's protocols. Users show `tier`. Existing accounts got the tier their protocols already made.
 - «Give everyone» `POST /api/protocols/:proto/assign-all` (scope `users:write`) only adds the protocol to users whose tier has it. One user's own protocols can still be changed by hand.
-- Bot purchases: a plan enables only its tier's cores; renewing an account with a plan of the other tier makes it `combo` and adds that tier's cores (nothing is removed).
+- Bot purchases: a plan enables only its tier's cores. A renewal stays in the account's own tier (a trial takes any plan): the bot lists only that tier's plans and refuses another tier's; moving to another tier is the upgrade.
 - Xray inbound `cdn_address` (in `POST /api/xray/inbounds`): a domain behind the CDN or a clean CDN IP (then the CDN domain comes from `host` or the server's CDN domain). When set, every link, subscription line and client config of the inbound dials it; only CDN-capable inbounds (WS / HTTPUpgrade / XHTTP / gRPC, CDN ports, not REALITY / Shadowsocks) take it. `cdn_only` (3.85, needs `cdn_address`): the agent lets only Cloudflare's addresses reach the inbound's port, and only then does Xray take the user's address from `CF-Connecting-IP`.
 - `GET /api/xray/inbounds/:id/client/:uid` (scope `nodes`): `{link, config}`, the share link and the full Xray client config of one inbound for one user. `POST /api/xray/keys` also returns `short_ids` (2, 4, 8 and 16 hex digits) and a `uuid`.
 - Subscriptions `/sub/<code>/v2`, `/xray`, `/raw`: for accounts with Xray or Hysteria2 the first line is a status entry whose name shows the remaining volume and days (refreshed on every update); headers `subscription-userinfo` and `profile-title` (`base64:` of «panel name · user»). `/sub/<code>/xjson`: every Xray link as a full client config (JSON array).
@@ -96,3 +96,10 @@ Scope `nodes` unless noted. Tunnel servers, tunnels and the panel's own tunnel e
 - `POST /api/servers/:key/cores` (scope `nodes`) `{"wg"?, "awg"?, "dns"?, "xray"?, "hy2"?: bool}`: switches the given cores of one server at once (all checked first, `409` with the reason when one cannot run there). A core switched off keeps its settings (Xray inbounds, the DNS entry); Xray and DNS switched on for the first time get a server entry with nothing to type. `GET /api/servers` gives each server `switches: {role, cores: {core: {can, on, why}}}`. `POST /api/servers` takes `xray` and `dns` in `cores` too.
 - Server roles: `gaming` now runs AmneziaWG as well (WireGuard, AmneziaWG, Kanki DNS). New servers stay `hybrid`; the per-core switches are the normal way to choose what a server runs.
 - `GET /sub/<code>/v2qr`: QR code (SVG) of the combined V2Ray subscription link (accounts with Xray or Hysteria2).
+
+## 3.85.0 changes
+- App orders: `POST /api/app/orders/:id/status` `{device_id}` (was `GET`): answers only the device that made the order; any other device, or the id alone, gets `404 unknown_order`. A paid order shows the account's code for a day after delivery.
+- Mini app admin: `POST /tg/api/admin/ask` `{key}` and `POST /tg/api/admin/preview` (were `GET`) need the `X-Tg-Nonce` header (16–64 of `A-Z a-z 0-9 _ -`), used once: a repeated nonce gets `409`. `GET` answers `405`.
+- Mini app `POST /tg/api/buy`: a renewal (`renew`: one of the buyer's own accounts; anyone else's is refused) with a plan (`pid`) or a custom plan (`svc`) of another tier gets `409` before anything is made; an upgrade is the way to another tier.
+- `POST /api/servers/:key/ports` is the one route that changes a server's WireGuard / AmneziaWG / Hysteria2 ports (`/api/node-ports/:id` is gone). A port that does not come up is put back and the answer says so.
+- `POST /api/protocols/:proto/assign-all` / `unassign-all` change every account in one transaction (`500` changes nothing).

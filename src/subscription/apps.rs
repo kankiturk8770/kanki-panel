@@ -267,13 +267,13 @@ fn info(f: &AppFile) -> Value {
 }
 
 async fn get_list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     Json(json!({ "files": list(&app).iter().map(info).collect::<Vec<_>>() })).into_response()
 }
 
 /// POST /api/apps?name=<file name>&abi=<type, or empty = from the name>&version=<or empty = from the name>
 async fn upload(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let name = q.get("name").cloned().unwrap_or_default();
     let abi = match q.get("abi").map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(a) => match ABIS.iter().find(|x| **x == a) {
@@ -344,7 +344,7 @@ async fn upload(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, St
 
 /// PUT /api/apps/:abi { version }
 async fn edit(State(app): St, h: HeaderMap, Path(abi): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let _g = files_edit();
     let mut v = list(&app);
     let Some(f) = v.iter_mut().find(|f| f.abi == abi) else { return err(StatusCode::NOT_FOUND, "no such file") };
@@ -356,7 +356,7 @@ async fn edit(State(app): St, h: HeaderMap, Path(abi): Path<String>, Json(b): Js
 }
 
 async fn remove(State(app): St, h: HeaderMap, Path(abi): Path<String>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     if !ABIS.contains(&abi.as_str()) {
         return err(StatusCode::NOT_FOUND, "no such file");
     }

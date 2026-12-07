@@ -233,7 +233,7 @@ pub fn strip_tags(s: &str) -> String {
         out.push_str(&rest[..i]);
         let after = &rest[i + 1..];
         let name = after.strip_prefix('/').unwrap_or(after);
-        let end = after.find(|c| c == '>' || c == '<' || c == '\n');
+        let end = after.find(['>', '<', '\n']);
         match end {
             Some(e) if after[e..].starts_with('>') && name.starts_with(|c: char| c.is_ascii_alphabetic()) => rest = &after[e + 1..],
             _ => {

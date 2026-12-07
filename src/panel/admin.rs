@@ -117,27 +117,60 @@ fn parse_port(v: &Value) -> Result<Option<u16>, String> {
     }
 }
 
-fn apply_wg(tool: &str, iface: &str, conf: &str, unit: &str, port: u16) -> Result<(), String> {
+/// Moves a WireGuard / AmneziaWG interface to `port` and checks that it listens there; when it does not, the
+/// config goes back to `old` and the interface is brought back up on it, so a failed change leaves the users on
+/// the port their configs point at
+fn apply_wg(tool: &str, iface: &str, conf: &str, unit: &str, port: u16, old: u16) -> Result<(), String> {
     set_line(conf, "ListenPort", &format!("ListenPort = {}", port))?;
-    // change it live so the connected users are not dropped; fall back to a restart
-    let live = crate::sys::run(tool, &["set", iface, "listen-port", &port.to_string()], 15).0;
-    if !live {
-        let (ok, out) = crate::sys::run("systemctl", &["restart", unit], 60);
-        if !ok {
-            return Err(format!("systemctl restart {}: {}", unit, crate::sys::last_line(&out)));
+    let moved = (|| {
+        // change it live so the connected users are not dropped; fall back to a restart
+        if !crate::sys::run(tool, &["set", iface, "listen-port", &port.to_string()], 15).0 {
+            let (ok, out) = crate::sys::run("systemctl", &["restart", unit], 60);
+            if !ok {
+                return Err(format!("systemctl restart {}: {}", unit, crate::sys::last_line(&out)));
+            }
         }
-    }
-    Ok(())
+        let (ok, out) = crate::sys::run(tool, &["show", iface, "listen-port"], 15);
+        match out.trim().parse::<u16>() {
+            Ok(p) if ok && p == port => Ok(()),
+            _ => Err(format!("{} does not listen on {} after the change", iface, port)),
+        }
+    })();
+    let Err(e) = moved else { return Ok(()) };
+    let back = set_line(conf, "ListenPort", &format!("ListenPort = {}", old)).and_then(|()| {
+        let (ok, out) = crate::sys::run("systemctl", &["restart", unit], 60);
+        if ok { Ok(()) } else { Err(format!("systemctl restart {}: {}", unit, crate::sys::last_line(&out))) }
+    });
+    Err(match back {
+        Ok(()) => format!("{} (port {} kept)", e, old),
+        Err(b) => format!("{}; putting back port {} failed too: {}", e, old, b),
+    })
 }
 
-fn apply_hy2(hyc: &str, envf: &str, port: u16) -> Result<(), String> {
-    set_line(hyc, "listen:", &format!("listen: :{}", port))?;
-    set_line(envf, "HY2_PORT=", &format!("HY2_PORT={}", port))?;
-    let (ok, out) = crate::sys::run("systemctl", &["restart", "hysteria-server"], 60);
-    if !ok {
-        return Err(format!("systemctl restart hysteria-server: {}", crate::sys::last_line(&out)));
-    }
-    Ok(())
+/// Moves Hysteria2 to `port` and checks that it stays up there; otherwise both files go back to `old` and it is
+/// restarted on it
+fn apply_hy2(hyc: &str, envf: &str, port: u16, old: u16) -> Result<(), String> {
+    let put = |p: u16| -> Result<(), String> {
+        set_line(hyc, "listen:", &format!("listen: :{}", p))?;
+        set_line(envf, "HY2_PORT=", &format!("HY2_PORT={}", p))
+    };
+    let up = || -> Result<(), String> {
+        let (ok, out) = crate::sys::run("systemctl", &["restart", "hysteria-server"], 60);
+        if !ok {
+            return Err(format!("systemctl restart hysteria-server: {}", crate::sys::last_line(&out)));
+        }
+        // a bad config makes it exit a moment after a successful start
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if !crate::sys::run("systemctl", &["is-active", "--quiet", "hysteria-server"], 15).0 {
+            return Err("hysteria-server stopped after the restart".into());
+        }
+        Ok(())
+    };
+    let Err(e) = put(port).and_then(|()| up()) else { return Ok(()) };
+    Err(match put(old).and_then(|()| up()) {
+        Ok(()) => format!("{} (port {} kept)", e, old),
+        Err(b) => format!("{}; putting back port {} failed too: {}", e, old, b),
+    })
 }
 
 /// Changes the WireGuard / AmneziaWG / Hysteria2 UDP ports of this server: edits the configs, applies
@@ -184,18 +217,18 @@ pub fn set_ports(b: &Value) -> Value {
             status.insert(name.to_string(), json!({ "ok": true }));
             continue;
         }
-        if cur.is_none() {
+        let Some(old) = *cur else {
             fail(&mut status, name, "not installed on this server".into());
             continue;
-        }
+        };
         if std::net::UdpSocket::bind(("0.0.0.0", p)).is_err() {
             fail(&mut status, name, format!("UDP port {} is already in use", p));
             continue;
         }
         let r = match *name {
-            "wg" => apply_wg("wg", "wg0", WGC, "wg-quick@wg0", p),
-            "awg" => apply_wg("awg", "awg0", AWGC, "awg-quick@awg0", p),
-            _ => apply_hy2(HYC, ENVF, p),
+            "wg" => apply_wg("wg", "wg0", WGC, "wg-quick@wg0", p, old),
+            "awg" => apply_wg("awg", "awg0", AWGC, "awg-quick@awg0", p, old),
+            _ => apply_hy2(HYC, ENVF, p, old),
         };
         match r {
             Ok(()) => {
@@ -397,7 +430,7 @@ pub fn router() -> Router<Arc<App>> {
 const QR_MAX: usize = 2048;
 
 async fn qr(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    let _ = guard!(app, h, "users:read");
+    guard!(app, h, "users:read");
     let text = q.get("text").cloned().unwrap_or_default();
     // 3.68: a QR code holds at most ~2.9 KB; longer input is refused before any work
     if text.is_empty() || text.len() > QR_MAX {
@@ -465,7 +498,7 @@ pub fn nic_bytes() -> (String, u64, u64) {
 }
 
 async fn system(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "admin");
+    guard!(app, h, "admin");
     // systemctl for every service, df and ip: off the async workers (the dashboard asks often)
     match tokio::task::spawn_blocking(system_info).await {
         Ok(v) => Json(v).into_response(),
@@ -594,7 +627,7 @@ fn count_socks(path: &str, state: &str) -> i64 {
 }
 
 async fn live(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "admin");
+    guard!(app, h, "admin");
     // cumulative CPU jiffies: the browser turns two samples into a real CPU percentage
     let stat = read("/proc/stat");
     let cf: Vec<f64> = stat.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
@@ -640,7 +673,7 @@ async fn live(State(app): St, h: HeaderMap) -> Response {
 // ---------------------------------------------------------------- live logs (journald) for the dashboard
 /// `src` is a key of SERVICES or "all"; returns the newest `n` lines, oldest first
 async fn logs(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    let _ = guard!(app, h, "admin");
+    guard!(app, h, "admin");
     let src = q.get("src").cloned().unwrap_or_else(|| "all".to_string());
     let n: usize = q.get("n").and_then(|x| x.parse().ok()).unwrap_or(300);
     let n = n.clamp(20, 2000);
@@ -763,12 +796,18 @@ pub fn journal(units: &[String], n: usize, warnings: bool) -> Vec<Value> {
 }
 
 // ---------------------------------------------------------------- Telegram sales bot
+/// The first 6 and last 4 characters of a secret, by character (a byte cut inside a multi-byte one would panic)
 fn mask(t: &str) -> String {
-    if t.len() > 10 { format!("{}…{}", &t[..6], &t[t.len() - 4..]) } else { String::new() }
+    let c: Vec<char> = t.chars().collect();
+    if c.len() > 10 {
+        format!("{}…{}", c[..6].iter().collect::<String>(), c[c.len() - 4..].iter().collect::<String>())
+    } else {
+        String::new()
+    }
 }
 
 async fn bot_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let t = crate::bot::bot_token(&app);
     let alive = app.bot_alive.load(Ordering::Relaxed);
     Json(json!({
@@ -807,7 +846,7 @@ pub fn admin_ids(a: &str) -> Result<String, String> {
 }
 
 async fn bot_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     // the bot token and the bot admins can make users: an API token cannot change them
     let sensitive = b["token"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false) || b["admins"].is_string()
         || b["mon_token"].is_string() || b["mon_admins"].is_string() || b["mon_clear"].as_bool() == Some(true);
@@ -944,7 +983,7 @@ pub(crate) async fn bot_put_for_test(app: std::sync::Arc<App>, h: HeaderMap, b: 
 }
 
 async fn bot_delete(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     // removing the sales bot stops every sale: a login, never an API token
     if let Err(r) = crate::auth::check_session(&app, &h) {
         return r;
@@ -970,7 +1009,7 @@ pub async fn tg_get_me(app: &App, token: &str) -> Option<Value> {
 }
 
 async fn bot_test(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let t = crate::bot::bot_token(&app);
     if t.is_empty() {
         return err(StatusCode::BAD_REQUEST, "no bot token");
@@ -982,7 +1021,7 @@ async fn bot_test(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn bot_pause(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let v = if app.db.on("bot_paused") { "0" } else { "1" };
     app.db.set("bot_paused", v);
     Json(json!({"ok": true, "paused": v == "1"})).into_response()
@@ -993,21 +1032,40 @@ async fn bot_pause(State(app): St, h: HeaderMap) -> Response {
 const BULK_MAX: usize = 1000;
 
 async fn bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "users:write");
-    let ids: Vec<i64> = b["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+    guard!(app, h, "users:write");
+    let Some(raw) = b["ids"].as_array() else { return err(StatusCode::BAD_REQUEST, "ids: a list of user ids") };
     // 3.68: one request changes at most this many users (each change is a database write and a sync)
-    if ids.len() > BULK_MAX {
+    if raw.len() > BULK_MAX {
         return err(StatusCode::BAD_REQUEST, &format!("at most {} users at once", BULK_MAX));
     }
+    // 3.85: every id is a user id (none silently left out), each once; the action is known before any user changes
+    let mut ids: Vec<i64> = Vec::with_capacity(raw.len());
+    for x in raw {
+        match x.as_i64() {
+            Some(i) if i > 0 => {
+                if !ids.contains(&i) {
+                    ids.push(i);
+                }
+            }
+            _ => return err(StatusCode::BAD_REQUEST, "ids: a list of user ids"),
+        }
+    }
+    if ids.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "no users chosen");
+    }
     let action = b["action"].as_str().unwrap_or("").to_string();
+    if let Err(e) = crate::api::check_user_action(&action, &b) {
+        return err(StatusCode::BAD_REQUEST, &e);
+    }
     let mut failed: Vec<Value> = vec![];
     for id in &ids {
         if let Err(e) = crate::api::user_action(&app, *id, &action, &b) {
             failed.push(json!({ "id": id, "error": e }));
         }
     }
-    let a = app.clone();
-    tokio::spawn(async move { crate::sync::sync_all(&a).await });
+    if failed.len() < ids.len() {
+        crate::api::spawn_sync(&app);
+    }
     let users: Vec<Value> = ids.iter().filter_map(|i| app.db.user(*i)).map(|u| user_json(&app, &u)).collect();
     Json(json!({"ok": failed.is_empty(), "count": ids.len() - failed.len(), "failed": failed, "users": users})).into_response()
 }
@@ -1024,11 +1082,12 @@ pub async fn latest_version(app: &App) -> Result<String, String> {
         return Err("GitHub repo is not configured (/etc/kanki/repo)".into());
     }
     let url = format!("https://github.com/{}/releases/download/latest/version.txt", r);
-    let res = app.http.get(&url).send().await.map_err(|e| e.to_string())?;
+    let res = app.http.get(&url).timeout(std::time::Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(format!("cannot read {} ({})", url, res.status()));
     }
-    Ok(res.text().await.map_err(|e| e.to_string())?.trim().to_string())
+    let b = crate::util::body_capped(res, 256).await?;
+    Ok(String::from_utf8_lossy(&b).trim().to_string())
 }
 
 pub fn newer(latest: &str, cur: &str) -> bool {
@@ -1037,12 +1096,15 @@ pub fn newer(latest: &str, cur: &str) -> bool {
 }
 
 async fn update_check(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "admin");
+    guard!(app, h, "admin");
     match latest_version(&app).await {
         Ok(l) => Json(json!({"current": crate::VERSION, "latest": l, "available": newer(&l, crate::VERSION)})).into_response(),
         Err(e) => Json(json!({"current": crate::VERSION, "latest": "", "available": false, "error": e})).into_response(),
     }
 }
+
+/// The largest program an update downloads
+const UPDATE_MAX: usize = 256 << 20;
 
 /// Download, verify the minisign signature (3.69: with the key built into this program, before the file is ever
 /// started), verify sha256, swap binary, restart
@@ -1055,27 +1117,33 @@ pub async fn self_update(app: &App) -> Result<String, String> {
     if r.is_empty() {
         return Err("GitHub repo is not configured".into());
     }
+    // 3.85: one update at a time (two would download twice and swap the program under each other); a second one
+    // is told so at once
+    static UPDATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = UPDATING.try_lock().map_err(|_| "an update is already running".to_string())?;
     let base = format!("https://github.com/{}/releases/download/latest", r);
-    let bin = app.http.get(format!("{}/kanki-panel", base)).timeout(std::time::Duration::from_secs(300)).send().await
-        .map_err(|e| e.to_string())?;
-    if !bin.status().is_success() {
-        return Err(format!("download failed ({})", bin.status()));
-    }
-    let bytes = bin.bytes().await.map_err(|e| e.to_string())?;
-    let sig = app.http.get(format!("{}/kanki-panel.minisig", base)).send().await.map_err(|e| e.to_string())?;
-    if !sig.status().is_success() {
-        return Err(format!("the release has no signature ({}): update aborted", sig.status()));
-    }
-    let sig = sig.text().await.map_err(|e| e.to_string())?;
+    // every download is read at most to its limit while it streams, and only after a 2xx answer
+    let fetch = |name: &str, max: usize, secs: u64| {
+        let req = app.http.get(format!("{}/{}", base, name)).timeout(std::time::Duration::from_secs(secs)).send();
+        let name = name.to_string();
+        async move {
+            let res = req.await.map_err(|e| format!("{}: {}", name, e))?;
+            if !res.status().is_success() {
+                return Err(format!("{}: the release has no such file ({}): update aborted", name, res.status()));
+            }
+            crate::util::body_capped(res, max).await.map_err(|e| format!("{}: {}", name, e))
+        }
+    };
+    let bytes = fetch("kanki-panel", UPDATE_MAX, 300).await?;
+    let sig = String::from_utf8(fetch("kanki-panel.minisig", 4 << 10, 30).await?).map_err(|_| "the signature is not text: update aborted".to_string())?;
     let v = crate::release::verify_update(&bytes, &sig).map_err(|e| format!("signature check failed, update aborted: {}", e))?;
     // never back to an older program: the version is the signed one (a replayed old release is refused)
     let signed_ver = v.version().ok_or("the signature names no version: update aborted")?;
     if newer(crate::VERSION, &signed_ver) {
         return Err(format!("the release ({}) is older than this program ({}): not installed", signed_ver, crate::VERSION));
     }
-    let sum = app.http.get(format!("{}/kanki-panel.sha256", base)).send().await.map_err(|e| e.to_string())?
-        .text().await.map_err(|e| e.to_string())?;
-    let want = sum.split_whitespace().next().unwrap_or("").to_lowercase();
+    let sum = fetch("kanki-panel.sha256", 1 << 10, 30).await?;
+    let want = String::from_utf8_lossy(&sum).split_whitespace().next().unwrap_or("").to_lowercase();
     if want.is_empty() || !crate::release::matches(&bytes, &want) {
         return Err("checksum mismatch, update aborted".into());
     }
@@ -1155,6 +1223,14 @@ mod conf_port_tests {
         assert_eq!(super::port_of_line("HY2_PORT=\"8443\"\n", "HY2_PORT"), Some(8443));
         assert_eq!(super::port_of_line("ListenPort = 70000\n", "ListenPort"), None);
         assert_eq!(super::port_of_line("# ListenPort = 1\n", "ListenPort"), None);
+    }
+    /// 3.85: a token with multi-byte characters is cut by character, never inside one
+    #[test]
+    fn a_masked_secret_keeps_whole_characters() {
+        assert_eq!(super::mask("123456:ABCDEFGHijkl"), "123456…ijkl");
+        assert_eq!(super::mask("توکنِ‌خیلی‌بلندِ‌ربات"), "توکنِ‌…ربات");
+        assert_eq!(super::mask("short"), "");
+        assert_eq!(super::mask("ééééééééééé"), "éééééé…éééé");
     }
 }
 

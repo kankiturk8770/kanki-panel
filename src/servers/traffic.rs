@@ -234,7 +234,7 @@ fn row(s: &Src, t: i64) -> Value {
 }
 
 async fn table(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let list = crate::servers::list_json(&app);
     let t = now();
     let g = store(&app).lock().unwrap_or_else(|e| e.into_inner());

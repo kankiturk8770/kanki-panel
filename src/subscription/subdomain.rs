@@ -209,13 +209,13 @@ pub fn ensure_on_start(app: &App) {
 }
 
 async fn status(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let cf = std::fs::read_to_string(CADDYFILE).unwrap_or_default();
     Json(json!({ "domain": app.db.get("sub_domain"), "caddy": !cf.is_empty(), "in_caddyfile": cf.contains(BEGIN) })).into_response()
 }
 
 async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let raw = b.get("domain").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
     let d = raw.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
     let port = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());

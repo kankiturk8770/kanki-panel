@@ -363,7 +363,7 @@ pub fn router() -> Router<Arc<App>> {
 }
 
 async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let s = settings(&app);
     let names = crate::tunnel::panel::server_names(&app);
     let locs = crate::tunnel::panel::server_locs(&app);
@@ -403,7 +403,7 @@ async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let mut s = settings(&app);
     let server = b["server"].as_str().unwrap_or("").trim().to_string();

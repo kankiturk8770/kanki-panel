@@ -946,7 +946,7 @@ async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) -> Response {
 
 /// After a restore: whether every server and service came back (the Backup page shows it)
 async fn restore_check(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "backup");
+    guard!(app, h, "backup");
     let list = crate::servers::list_json(&app);
     let mut servers = vec![];
     for s in list["servers"].as_array().into_iter().flatten() {
@@ -978,7 +978,7 @@ fn tgb_token(app: &App) -> String {
 }
 
 async fn tgb_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "backup");
+    guard!(app, h, "backup");
     let t = app.db.get("tgb_token");
     let pass = backup_pass(&app);
     Json(json!({
@@ -994,7 +994,7 @@ async fn tgb_get(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "backup");
+    guard!(app, h, "backup");
     // everything is checked before anything is written
     let token = b["token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
     if token.is_some_and(|t| !crate::admin::valid_bot_token(t)) {
@@ -1093,7 +1093,7 @@ fn admin_chat(ups: &[Value], admins: &str) -> Option<String> {
 }
 
 async fn tgb_test(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "backup");
+    guard!(app, h, "backup");
     let token = tgb_token(&app);
     if token.is_empty() {
         return err(StatusCode::BAD_REQUEST, "set a bot token first");
@@ -1167,7 +1167,7 @@ pub async fn send_backup(app: &Arc<App>) -> Result<(), String> {
 }
 
 async fn tgb_send(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "backup");
+    guard!(app, h, "backup");
     let r = send_backup(&app).await;
     record(&app, &r);
     match r {

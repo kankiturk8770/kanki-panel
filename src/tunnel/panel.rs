@@ -970,7 +970,7 @@ fn ver_lt(a: &str, b: &str) -> bool {
 }
 
 async fn awg_conf(State(app): St, h: HeaderMap, Path((id, side)): Path<(String, String)>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(t) = tunnels(&app).into_iter().find(|t| t.id == id && t.kind == "awg") else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
     let role = if side == "exit" { "exit" } else { "entry" };
     let body = awg::render(&awg_spec(&app, &t, role));
@@ -1293,7 +1293,7 @@ fn hy2_checks(app: &App, t: &Tunnel) -> Result<(), String> {
 }
 
 async fn hy2_conf(State(app): St, h: HeaderMap, Path((id, side)): Path<(String, String)>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(t) = tunnels(&app).into_iter().find(|t| t.id == id && t.kind == "hy2") else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
     let role = if side == "exit" { "exit" } else { "entry" };
     let sp = hy2_spec(&app, &t, role);
@@ -1577,7 +1577,7 @@ fn probe_wanted(b: &Value) -> (Vec<String>, Vec<String>) {
 }
 
 async fn probe_start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let entry = b["entry"].as_str().unwrap_or("").to_string();
     let exit = b["exit"].as_str().unwrap_or("").to_string();
     let known = |id: &str| id == "local" || servers(&app).iter().any(|s| s.id == id);
@@ -1677,7 +1677,7 @@ async fn probe_start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
 }
 
 async fn probe_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let mut g = probe_job().lock().unwrap_or_else(|e| e.into_inner());
     let Some(p) = g.as_mut() else { return Json(json!({"job": null})).into_response() };
     let t = now();
@@ -1753,7 +1753,7 @@ async fn probe_get(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn probe_stop(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     if let Some(p) = probe_job().lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         p.finished = true;
     }
@@ -1995,7 +1995,7 @@ pub const TUNNEL_SLOW_MS: u64 = 800;
 /// CDN passed it to the origin. No tunnel is needed. Note: this runs on the panel server, not on the
 /// entry, so it proves the CDN + origin setup; the network of the entry is proven by its tunnel.
 async fn cdn_test(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let list = |k: &str| -> Vec<String> {
         b[k].as_str()
             .unwrap_or("")
@@ -2235,7 +2235,7 @@ pub fn server_hosts(app: &App) -> Vec<(String, String)> {
 }
 
 async fn list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let seen = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let t = now();
     let locs = server_locs(&app);
@@ -2589,7 +2589,7 @@ pub(crate) fn free_ports(app: &App, sid: &str, from: u16, need: u16) -> Option<u
 /// Live check from the tunnel form: which of these ports are taken on a server
 /// GET /api/tunnels/servers/:id/ports → { known: bool, used: [{port, proto, by}] }
 async fn server_ports(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     match listening_on(&id) {
         None => Json(json!({ "known": false, "used": [] })).into_response(),
         Some(l) => Json(json!({
@@ -2645,7 +2645,7 @@ fn management_forward(app: &App, tcp: &[String], udp: &[String]) -> Option<Strin
 }
 
 async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let _edit = tunnels_edit();
     let mut list = tunnels(&app);
     let id = b["id"].as_str().unwrap_or("").to_string();
@@ -3069,7 +3069,7 @@ async fn guard_all(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
 
 /// the guard of every server, for the panel page: {id: {want, note, guard, active, ufw}}
 async fn guard_list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let sn = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let local_fw = tokio::task::spawn_blocking(crate::fw::report).await.unwrap_or_default();
     let mut out = serde_json::Map::new();
@@ -3096,7 +3096,7 @@ pub(crate) async fn save_json(app: Arc<App>, h: HeaderMap, b: Value) -> Response
 }
 
 async fn tunnel_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     match remove_tunnel(&app, &id) {
         Some(rid) => Json(json!({ "ok": true, "removal": rid })).into_response(),
         None => err(StatusCode::NOT_FOUND, "tunnel not found"),
@@ -3117,7 +3117,7 @@ pub fn remove_tunnel(app: &App, id: &str) -> Option<String> {
 }
 
 async fn tunnel_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(String, String)>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let _edit = tunnels_edit();
     let mut list = tunnels(&app);
     // 3.85: turning a tunnel on is held to the same port rule as saving it (a disabled tunnel's ports may
@@ -3326,7 +3326,7 @@ fn gre_apply_body(list: &mut [TServer], id: &str, b: &Value) -> Result<(), Strin
 }
 
 async fn server_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let edit = servers_edit();
     let mut list = servers(&app);
     let name = b["name"].as_str().unwrap_or("").trim().to_string();
@@ -3356,7 +3356,7 @@ async fn server_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
 }
 
 async fn server_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     if id == "local" {
         if let Some(a) = b["addr"].as_str() {
             match host_field("the address", a) {
@@ -3432,7 +3432,7 @@ fn agent_asks() -> &'static Mutex<HashMap<String, HashSet<String>>> {
 /// POST /api/tunnels/servers/:id/agent/sync | restart (an agent older than 3.57.0 does not know them: it
 /// keeps doing its usual round, which applies everything every five seconds anyway)
 async fn server_agent_act(State(app): St, h: HeaderMap, Path((id, act)): Path<(String, String)>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     if act != "sync" && act != "restart" {
         return err(StatusCode::NOT_FOUND, "unknown action");
     }
@@ -3446,7 +3446,7 @@ async fn server_agent_act(State(app): St, h: HeaderMap, Path((id, act)): Path<(S
 /// GET /api/tunnels/servers/:id/health: what the server's agent said last: when, its version, each tunnel
 /// (links, error), the firewall and the machine, and what needs a look
 async fn server_health(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(srv) = servers(&app).into_iter().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "unknown server") };
     let sn = seen().lock().unwrap_or_else(|e| e.into_inner());
     let Some(x) = sn.get(&id) else {
@@ -3483,7 +3483,7 @@ pub(crate) fn ask_ssl_retry(id: &str) {
 }
 
 async fn server_ssl_retry(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     if id == "local" {
         blocking("certificate retry", crate::certbot::retry_now).await;
         return Json(json!({ "ok": true })).into_response();
@@ -3497,14 +3497,14 @@ async fn server_ssl_retry(State(app): St, h: HeaderMap, Path(id): Path<String>) 
 
 /// The firewall of a server: { owners: { tunnels: [...], dns: [...] }, unused: ["8443/tcp"] }
 async fn server_fw(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let v = if id == "local" { tokio::task::spawn_blocking(crate::fw::report).await.unwrap_or_default() } else { seen().lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|x| x.fw.clone()).unwrap_or(Value::Null) };
     Json(v).into_response()
 }
 
 /// { rules: ["8443/tcp"] }: close firewall ports nothing uses (the server checks each one again)
 async fn server_fw_close(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let rules: Vec<String> = b["rules"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).filter(|r| crate::fw::valid_rule(r)).map(|r| r.to_string()).collect();
     if rules.is_empty() {
         return err(StatusCode::BAD_REQUEST, "no port to close");
@@ -3522,7 +3522,7 @@ async fn server_fw_close(State(app): St, h: HeaderMap, Path(id): Path<String>, J
 
 /// { units: ["caddy.service"] } (Health › Free the ports)
 async fn server_free_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     if id == "local" {
         // on the panel's own server a web server usually fronts the panel itself
         return err(StatusCode::BAD_REQUEST, "on the panel's own server stop it by hand (systemctl disable --now <service>)");
@@ -3546,7 +3546,7 @@ async fn server_free_ports(State(app): St, h: HeaderMap, Path(id): Path<String>,
 }
 
 async fn server_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let st = step(&app, &id, "server", "");
     match delete_server(&app, &id, false) {
         Ok(()) => Json(json!({ "ok": true, "removal": track("server", &st.name.clone(), vec![st]) })).into_response(),
@@ -3933,14 +3933,14 @@ fn note_auto_update(app: &App, msg: &str) {
 }
 
 async fn auto_update_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "admin");
+    guard!(app, h, "admin");
     let last: Value = serde_json::from_str(&app.db.get("auto_update_last")).unwrap_or(Value::Null);
     let signed = crate::release::signing_active();
     Json(json!({ "on": signed && app.db.get("auto_update") == "1", "signed": signed, "next": next_run_ts(), "last": last })).into_response()
 }
 
 async fn auto_update_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "admin");
+    guard!(app, h, "admin");
     let on = b["on"].as_bool().unwrap_or(false);
     // 3.69: off until signed updates are active in this build (an unsigned file would run as root every night)
     if on && !crate::release::signing_active() {
@@ -4238,7 +4238,7 @@ pub(crate) fn removal(id: &str) -> Option<Removal> {
 }
 
 async fn removal_get(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     match removal(&id) {
         Some(x) => Json(json!(x)).into_response(),
         None => err(StatusCode::NOT_FOUND, "unknown removal"),

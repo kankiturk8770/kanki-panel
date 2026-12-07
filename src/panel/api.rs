@@ -329,6 +329,51 @@ fn versioned(html: &str, v: &str) -> String {
 }
 
 #[cfg(test)]
+mod leftover_tests {
+    use super::{leftover_round, save_leftovers, leftovers, Leftover, LEFTOVER_TTL};
+
+    /// 3.85: a deleted node given up on leaves no certificate pin behind; one whose address a new node took keeps
+    /// the address's pin (the new node's) and loses only its own id's
+    #[tokio::test]
+    async fn an_expired_leftover_takes_its_pins_along() {
+        let data = std::env::temp_dir().join(format!("kanki-pins-{}", crate::util::rand_token(8)));
+        let app = crate::test_app_env(&[("DATA_DIR", &data.to_string_lossy())]);
+        let dir = data.join("nodepins");
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let pin = |k: &str| app.node_pin_file(k);
+        for k in ["old", "https://10.9.9.9:2096", "gone2", "https://10.8.8.8:2096"] {
+            assert!(std::fs::write(pin(k), b"x").is_ok());
+        }
+        assert!(app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token) VALUES('new','new','https://10.8.8.8:2096','','t')", &[]).is_ok());
+        let at = crate::util::now() - LEFTOVER_TTL - 5;
+        let l = |id: &str, a: &str| Leftover { id: id.into(), name: id.into(), address: a.into(), token: "t".into(), insecure: true, at };
+        save_leftovers(&app, &[l("old", "https://10.9.9.9:2096"), l("gone2", "https://10.8.8.8:2096")]);
+        leftover_round(&app).await;
+        assert!(leftovers(&app).is_empty());
+        assert!(!pin("old").exists() && !pin("https://10.9.9.9:2096").exists(), "the expired node's pins are gone");
+        assert!(!pin("gone2").exists(), "the old id's pin is gone");
+        assert!(pin("https://10.8.8.8:2096").exists(), "the address's pin belongs to the node added again");
+        assert!(std::fs::remove_dir_all(&data).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    /// 3.85: an IPv6 address is one host, not a host and a port
+    #[test]
+    fn hosts_of_addresses_keep_ipv6_whole() {
+        use super::host_part;
+        assert_eq!(host_part("https://[2001:db8::1]:8443/agent"), "2001:db8::1");
+        assert_eq!(host_part("[2001:db8::1]:51820"), "2001:db8::1");
+        assert_eq!(host_part("2001:db8::1"), "2001:db8::1");
+        assert_eq!(host_part(" http://vpn.example.com:2096/x?y "), "vpn.example.com");
+        assert_eq!(host_part("1.2.3.4:443"), "1.2.3.4");
+        assert_eq!(host_part("1.2.3.4"), "1.2.3.4");
+        assert_eq!(host_part(""), "");
+    }
+}
+
+#[cfg(test)]
 mod versioned_tests {
     #[test]
     fn every_script_gets_the_version() {
@@ -438,7 +483,6 @@ pub fn master_router(app: Arc<App>) -> Router {
         .route("/api/nodes/:id", axum::routing::put(nodes_edit).delete(nodes_delete))
         .route("/api/nodes/:id/:action", post(nodes_action))
         .route("/api/protocols/:proto/:action", post(proto_all))
-        .route("/api/node-ports/:id", post(node_ports))
         .route("/api/node-join", post(node_join_token))
         .route("/join/register", post(node_join_register))
         .route("/api/settings", get(settings_get).put(settings_put))
@@ -554,7 +598,7 @@ const NODE_REPLY_MAX: usize = 64 << 20;
 // ============================================================ overview
 
 async fn overview(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "users:read");
+    guard!(app, h, "users:read");
     // 3.77: free trials (bot and app) are never counted with the customers; they have their own number
     let (trials, us): (Vec<User>, Vec<User>) = app.db.users().into_iter().partition(is_trial);
     let nodes = app.db.nodes();
@@ -592,7 +636,7 @@ pub fn is_trial(u: &User) -> bool {
 
 /// The customers: every account of every core in one list, never a free trial (those are under `/api/trials`)
 async fn users_list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "users:read");
+    guard!(app, h, "users:read");
     let v: Vec<Value> = app.db.users().iter().filter(|u| !is_trial(u)).map(|u| user_json(&app, u)).collect();
     Json(json!(v)).into_response()
 }
@@ -600,7 +644,7 @@ async fn users_list(State(app): St, h: HeaderMap) -> Response {
 /// GET /api/trials: the free trials alone, newest first, with where they came from (bot / app), the device's
 /// hash (its first 12 characters, never the device id) and the seconds left
 async fn trials_list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "users:read");
+    guard!(app, h, "users:read");
     let devices: HashMap<i64, String> = app.db.with(|c| {
         let mut m = HashMap::new();
         if let Ok(mut st) = c.prepare("SELECT user_id, device_hash FROM app_trials") {
@@ -630,7 +674,7 @@ async fn trials_list(State(app): St, h: HeaderMap) -> Response {
 
 /// DELETE /api/trials/:id: removes one free trial now (a customer's account is never removed here)
 async fn trials_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
-    let _ = guard!(app, h, "users:write");
+    guard!(app, h, "users:write");
     match app.db.user(id) {
         Some(u) if is_trial(&u) => {
             if let Err(e) = delete_user(&app, id) {
@@ -706,7 +750,7 @@ fn gb_of(g: f64) -> f64 {
 }
 
 async fn users_create(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "users:write");
+    guard!(app, h, "users:write");
     let count = num(&b["count"]).unwrap_or(1.0).clamp(1.0, 200.0) as i64;
     let base = b["username"].as_str().unwrap_or("").trim().to_string();
     if !base.is_empty() && !valid_cfg_name(&base) {
@@ -803,7 +847,7 @@ fn tier_field(b: &Value) -> Result<Option<crate::access::Tier>, Response> {
 }
 
 async fn users_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "users:write");
+    guard!(app, h, "users:write");
     let Some(u) = app.db.user(id) else { return err(StatusCode::NOT_FOUND, "not found") };
     let gb = gb_of(num(&b["traffic_limit_gb"]).unwrap_or(u.limit_gb)).max(0.0);
     let exp = match b["expires_ts"].as_i64() {
@@ -889,7 +933,7 @@ pub fn delete_user(app: &App, id: i64) -> Result<(), String> {
 }
 
 async fn users_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
-    let _ = guard!(app, h, "users:write");
+    guard!(app, h, "users:write");
     if let Err(e) = delete_user(&app, id) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the user was not removed: {}", e));
     }
@@ -897,7 +941,22 @@ async fn users_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Resp
     Json(json!({ "ok": true })).into_response()
 }
 
+/// What a user action may be (the bulk route checks it before it changes anyone)
+pub const USER_ACTIONS: [&str; 10] = ["extend", "reset", "reset-traffic", "toggle", "freeze", "enable", "disable", "regen", "delete", "upgrade"];
+
+/// Whether `action` with its body can run at all, before any user is touched
+pub fn check_user_action(action: &str, b: &Value) -> Result<(), String> {
+    if !USER_ACTIONS.contains(&action) {
+        return Err("unknown action".into());
+    }
+    if action == "upgrade" && !b["tier"].is_null() && b["tier"].as_str().and_then(crate::access::Tier::parse).is_none() {
+        return Err("unknown tier".into());
+    }
+    Ok(())
+}
+
 pub fn user_action(app: &App, id: i64, action: &str, b: &Value) -> Result<(), String> {
+    check_user_action(action, b)?;
     match action {
         "extend" => app.db.extend(id, days_of(num(&b["days"]).unwrap_or(0.0)), gb_of(num(&b["gb"]).unwrap_or(0.0))).map(|_| app.db.promote_trial(id)),
         "reset" | "reset-traffic" => app.db.exec("UPDATE users SET used_bytes=0, warned=0 WHERE id=?1", &[&id]).map(|_| ()),
@@ -919,7 +978,7 @@ pub fn user_action(app: &App, id: i64, action: &str, b: &Value) -> Result<(), St
 }
 
 async fn users_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(i64, String)>, body: Option<Json<Value>>) -> Response {
-    let _ = guard!(app, h, "users:write");
+    guard!(app, h, "users:write");
     let b = body.map(|j| j.0).unwrap_or(Value::Null);
     if let Err(e) = user_action(&app, id, &action, &b) {
         return err(StatusCode::BAD_REQUEST, &e);
@@ -958,7 +1017,7 @@ pub(crate) fn node_json(app: &App, n: &Node, users: &[User]) -> Value {
 }
 
 async fn nodes_list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let users = app.db.users();
     let v: Vec<Value> = app.db.nodes().iter().map(|n| node_json(&app, n, &users)).collect();
     Json(json!(v)).into_response()
@@ -970,7 +1029,7 @@ fn private_nodes_ok(app: &App) -> bool {
 }
 
 async fn nodes_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let name = b["name"].as_str().unwrap_or("").trim().to_string();
     let addr = b["address"].as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
     let endpoint = b["endpoint"].as_str().unwrap_or("").trim().to_string();
@@ -1019,7 +1078,7 @@ async fn nodes_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
 }
 
 async fn nodes_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(n) = app.db.node(&id) else { return err(StatusCode::NOT_FOUND, "not found") };
     let name = b["name"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(n.name.clone());
     let note = b["note"].as_str().unwrap_or(&n.note).to_string();
@@ -1062,7 +1121,7 @@ async fn nodes_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b
 }
 
 async fn nodes_delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     if id == "local" {
         return err(StatusCode::BAD_REQUEST, "the main server cannot be deleted");
     }
@@ -1132,6 +1191,11 @@ pub(crate) fn spawn_node_removal(app: &Arc<App>, n: Node) {
     });
 }
 
+/// Whether a deleted node that never answered is past the time it is asked again
+fn leftover_expired(x: &Leftover, t: i64) -> bool {
+    t - x.at > LEFTOVER_TTL
+}
+
 /// How long a deleted node that does not answer is asked again: 3.77.1 15 minutes (3.68 had 72 hours; a deleted server
 /// has nothing to do with the panel any more, and one that is gone was asked and logged every 30 minutes for days)
 const LEFTOVER_TTL: i64 = 15 * 60;
@@ -1141,35 +1205,45 @@ const LEFTOVER_TTL: i64 = 15 * 60;
 pub async fn leftover_loop(app: Arc<App>) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        if crate::migrate::frozen() {
-            continue;
+        if !crate::migrate::frozen() {
+            leftover_round(&app).await;
         }
-        let list = leftovers(&app);
-        if list.is_empty() {
-            continue;
-        }
-        let used: Vec<String> = app.db.nodes().into_iter().map(|n| n.address).collect();
-        let tried: Vec<String> = list.iter().map(|x| x.id.clone()).collect();
-        let mut keep = vec![];
-        for x in list {
-            let age = now() - x.at;
-            if age > LEFTOVER_TTL || used.contains(&x.address) {
-                continue;
-            }
-            let n = Node { id: x.id.clone(), name: x.name.clone(), address: x.address.clone(), token: x.token.clone(), insecure: x.insecure, ..Default::default() };
-            if remove_remote(&app, &n).await {
-                app.forget_node_pins(&n.id, &n.address);
-                crate::tunnel::panel::note_node(&n.id, "done");
-            } else {
-                keep.push(x);
-            }
-        }
-        // a node deleted while this ran is not lost
-        let _g = LEFTOVER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut now_list = leftovers(&app);
-        now_list.retain(|x| keep.iter().any(|k| k.id == x.id) || !tried.contains(&x.id));
-        save_leftovers(&app, &now_list);
     }
+}
+
+/// One round of `leftover_loop`
+async fn leftover_round(app: &Arc<App>) {
+    let list = leftovers(app);
+    if list.is_empty() {
+        return;
+    }
+    let used: Vec<String> = app.db.nodes().into_iter().map(|n| n.address).collect();
+    let tried: Vec<String> = list.iter().map(|x| x.id.clone()).collect();
+    let mut keep = vec![];
+    for x in list {
+        // 3.85: given up on, its certificate pins and signing state go too (they stayed for good before); the pins
+        // of an address a node added again uses are that node's now, only the old id's go
+        if used.contains(&x.address) {
+            app.forget_node_pins(&x.id, &x.id);
+            continue;
+        }
+        if leftover_expired(&x, now()) {
+            app.forget_node_pins(&x.id, &x.address);
+            continue;
+        }
+        let n = Node { id: x.id.clone(), name: x.name.clone(), address: x.address.clone(), token: x.token.clone(), insecure: x.insecure, ..Default::default() };
+        if remove_remote(app, &n).await {
+            app.forget_node_pins(&n.id, &n.address);
+            crate::tunnel::panel::note_node(&n.id, "done");
+        } else {
+            keep.push(x);
+        }
+    }
+    // a node deleted while this ran is not lost
+    let _g = LEFTOVER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut now_list = leftovers(app);
+    now_list.retain(|x| keep.iter().any(|k| k.id == x.id) || !tried.contains(&x.id));
+    save_leftovers(app, &now_list);
 }
 
 /// Removes a VPN node from the panel right away (its users, direct name …) and
@@ -1228,21 +1302,8 @@ fn assign_everyone(app: &App, id: &str, add: bool) -> Result<(), String> {
     })
 }
 
-/// Changes the WireGuard / AmneziaWG / Hysteria2 ports of a node (or of the panel server) in one go
-async fn node_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
-    let Some(n) = app.db.node(&id) else { return err(StatusCode::NOT_FOUND, "not found") };
-    // the panel server's own ports: config edits and service restarts, off the async workers
-    let r = if n.id == "local" { tokio::task::spawn_blocking(move || crate::admin::set_ports(&b)).await.ok() } else { sync::remote_post_json(&app, &n, "/agent/ports", &b).await };
-    spawn_sync(&app);
-    match r {
-        Some(v) => Json(v).into_response(),
-        None => err(StatusCode::BAD_GATEWAY, "the node did not answer: update the node agent first (Update agent), then try again"),
-    }
-}
-
 async fn nodes_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(String, String)>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(n) = app.db.node(&id) else { return err(StatusCode::NOT_FOUND, "not found") };
     match action.as_str() {
         "toggle" | "maint" | "maintenance" => {
@@ -1306,7 +1367,7 @@ async fn nodes_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
 /// Ticks (or unticks) a protocol that is not tied to a VPN node (Xray, Kanki DNS) for every user.
 /// Their servers take the new user list on their next report, within a few seconds.
 async fn proto_all(State(app): St, h: HeaderMap, Path((proto, action)): Path<(String, String)>) -> Response {
-    let _ = guard!(app, h, "users:write");
+    guard!(app, h, "users:write");
     if !USER_PROTOS.contains(&proto.as_str()) {
         return err(StatusCode::BAD_REQUEST, "unknown protocol");
     }
@@ -1315,39 +1376,12 @@ async fn proto_all(State(app): St, h: HeaderMap, Path((proto, action)): Path<(St
         "unassign-all" => false,
         _ => return err(StatusCode::BAD_REQUEST, "unknown action"),
     };
-    let mut changed = 0;
-    for u in app.db.users() {
-        if add && !assign_fits(&app, &u, &proto) {
-            continue;
-        }
-        let Some(list) = toggle_proto(&u.protocols, &proto, add) else { continue };
-        let _ = app.db.exec("UPDATE users SET protocols=?1 WHERE id=?2", &[&list, &u.id]);
-        changed += 1;
-    }
+    let changed = match app.db.proto_all(&proto, add) {
+        Ok(n) => n,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("nothing was changed: {}", e)),
+    };
     spawn_sync(&app);
     Json(json!({ "ok": true, "changed": changed })).into_response()
-}
-
-/// «Give everyone» a protocol: only the accounts whose tier has it (a `v2ray` account never gets WireGuard,
-/// a `gaming` one never gets Xray; else a V2Ray account turned into VIP and the bot handed it WireGuard and
-/// the app's code, 3.58.1). `combo` accounts take anything. One user's own list can still be changed by hand.
-pub(crate) fn assign_fits(_app: &App, u: &User, proto: &str) -> bool {
-    u.fits(proto)
-}
-
-/// The protocol list with `p` added or removed; None when it is already that way.
-fn toggle_proto(list: &str, p: &str, add: bool) -> Option<String> {
-    let mut v: Vec<&str> = list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
-    let has = v.contains(&p);
-    if add == has {
-        return None;
-    }
-    if add {
-        v.push(p);
-    } else {
-        v.retain(|x| *x != p);
-    }
-    Some(v.join(","))
 }
 
 #[cfg(test)]
@@ -1655,7 +1689,7 @@ mod size_tests {
 
 #[cfg(test)]
 mod proto_all_tests {
-    use super::toggle_proto;
+    use crate::db::toggle_proto;
 
     #[test]
     fn adds_and_removes_one_protocol() {
@@ -1678,7 +1712,7 @@ mod proto_all_tests {
 
 /// Admin: make a one-time token (3.69: valid for 15 minutes). The new server runs the installer with it and registers itself.
 async fn node_join_token(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let token = rand_token(40);
     // 3.69: 15 minutes, one use
     let exp = now() + crate::servers::JOIN_VALID;
@@ -1701,7 +1735,7 @@ enum Claimed {
     /// the panel-wide token of Add node, and when it runs out
     Panel { token: String, expires: String },
     /// the token of one server added in Servers (its VPN part)
-    Server(crate::tunnel::panel::TServer),
+    Server(Box<crate::tunnel::panel::TServer>),
 }
 
 static JOIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1710,7 +1744,7 @@ impl JoinClaim {
     fn take(app: &Arc<App>, given: &str) -> Option<JoinClaim> {
         let _g = JOIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = crate::servers::claim_join(app, given) {
-            return Some(JoinClaim { app: app.clone(), what: Claimed::Server(s), used: false });
+            return Some(JoinClaim { app: app.clone(), what: Claimed::Server(Box::new(s)), used: false });
         }
         let want = app.db.get("join_token");
         let exp: i64 = app.db.get("join_expires").parse().unwrap_or(0);
@@ -1743,6 +1777,20 @@ impl Drop for JoinClaim {
                 }
             }
         }
+    }
+}
+
+/// The pin, client and signing state a join's first contact made under its one-off key: they go on every way out
+/// of the join (an error, or the installer hanging up while the panel waits, which drops the request), so no
+/// stray pin is left behind. `take_probe_pin` has copied it to the node's keys by then on success.
+struct ProbePin {
+    app: Arc<App>,
+    key: String,
+}
+
+impl Drop for ProbePin {
+    fn drop(&mut self) {
+        self.app.forget_node_pins(&self.key, &self.key);
     }
 }
 
@@ -1794,11 +1842,10 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
         }
     }
     // asked under a one-off key: the pins of a known node stay until the new one answered with its token
-    let probe = format!("join-{}", rand_token(10).to_lowercase());
-    let info = match sync::probe_info(&app, &probe, &addr, &token, insecure).await {
+    let probe = ProbePin { app: app.clone(), key: format!("join-{}", rand_token(10).to_lowercase()) };
+    let info = match sync::probe_info(&app, &probe.key, &addr, &token, insecure).await {
         Ok(i) => i,
         Err(e) => {
-            app.forget_node_pins(&probe, &probe);
             eprintln!("join: {} did not answer: {}", addr, e);
             return err(StatusCode::BAD_GATEWAY, "the panel cannot reach the node (open the node API port in its firewall, then run the same command again)");
         }
@@ -1813,7 +1860,6 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
                 &[&crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &endpoint, &mode, &(insecure as i64), &info.to_string(), &id, &addr],
             );
             if let Err(e) = r {
-                app.forget_node_pins(&probe, &probe);
                 return err(StatusCode::BAD_REQUEST, &e);
             }
             id
@@ -1825,7 +1871,6 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
                 &[&id, &name, &addr, &endpoint, &crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &info.to_string(), &(insecure as i64), &mode, &"joined with a one-time token", &enabled],
             );
             if let Err(e) = r {
-                app.forget_node_pins(&probe, &probe);
                 return err(StatusCode::BAD_REQUEST, &e);
             }
             id
@@ -1833,7 +1878,7 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
     };
     // its old pins (a reinstall has a new self-signed certificate) give way to the one it answered with
     let old_addr = replacing.as_ref().map(|n| n.address.clone()).unwrap_or_else(|| addr.clone());
-    app.take_probe_pin(&probe, &id, &old_addr, &addr);
+    app.take_probe_pin(&probe.key, &id, &old_addr, &addr);
     // one use only
     claim.used = true;
     if let Some(s) = &server {
@@ -1903,7 +1948,7 @@ fn valid_repo(r: &str) -> bool {
 }
 
 async fn settings_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let mut m = serde_json::Map::new();
     for k in SETTING_KEYS {
         let v = app.db.get(k);
@@ -1926,67 +1971,94 @@ async fn settings_get(State(app): St, h: HeaderMap) -> Response {
     Json(Value::Object(m)).into_response()
 }
 
+/// The host of an address: "https://[2001:db8::1]:443/x" → "2001:db8::1", "vpn.example.com:51820" → "vpn.example.com",
+/// a bare IPv6 stays whole (its colons are not a port)
+pub(crate) fn host_part(a: &str) -> String {
+    let a = a.trim();
+    let a = a.split_once("://").map(|x| x.1).unwrap_or(a);
+    let a = a.split(['/', '?', '#']).next().unwrap_or("");
+    if let Some(r) = a.strip_prefix('[') {
+        return r.split(']').next().unwrap_or("").to_string();
+    }
+    if a.matches(':').count() > 1 {
+        return a.to_string();
+    }
+    a.split(':').next().unwrap_or("").to_string()
+}
+
+/// How long an answer of `endpoint_stale` is reused: the settings page asks it on every visit, and each answer
+/// looks up every server's name
+const STALE_TTL: i64 = 300;
+
 /// (3.58.1) The default address (`endpoint`) points to no server of this panel: it resolves, but none of its
 /// IPs is the IP of a VPN server, a tunnel server or the panel itself (an old server that is gone).
 /// Unknown (no endpoint, does not resolve) = false: only a sure mismatch is shown.
+/// 3.85: the names are looked up together (not one after another, 3 s each), IPv6 addresses are read whole, and
+/// the answer is kept for `STALE_TTL` for the same address and servers.
 async fn endpoint_stale(app: &App) -> bool {
-    let ep = app.db.get("endpoint").trim().to_string();
+    let ep = host_part(&app.db.get("endpoint"));
     if ep.is_empty() {
         return false;
     }
     let mut hosts: Vec<String> = Vec::new();
     for n in app.db.nodes() {
-        for h in [n.address.clone(), n.endpoint.clone()] {
-            let h = h.trim().trim_start_matches("https://").trim_start_matches("http://").split(['/', ':']).next().unwrap_or("").to_string();
-            if !h.is_empty() {
-                hosts.push(h);
-            }
-        }
+        hosts.push(host_part(&n.address));
+        hosts.push(host_part(&n.endpoint));
     }
     for t in crate::tunnel::panel::servers(app) {
-        hosts.push(crate::tunnel::panel::host_of(app, &t.id));
+        hosts.push(host_part(&crate::tunnel::panel::host_of(app, &t.id)));
         if let Some(ip) = crate::tunnel::panel::seen_ip(&t.id) {
-            hosts.push(ip);
+            hosts.push(host_part(&ip));
         }
     }
-    hosts.push(crate::tunnel::panel::host_of(app, "local"));
+    hosts.push(host_part(&crate::tunnel::panel::host_of(app, "local")));
     for k in ["DOMAIN", "ENDPOINT"] {
         if let Some(h) = app.env.get(k) {
-            hosts.push(h.clone());
+            hosts.push(host_part(h));
         }
     }
-    async fn ips(h: &str) -> Vec<std::net::IpAddr> {
-        let h = h.trim();
-        if h.is_empty() || h.len() > 253 {
+    let own = app.db.get("tun_local_addr");
+    hosts.retain(|h| !h.is_empty() && *h != ep);
+    hosts.sort();
+    hosts.dedup();
+    let key = format!("{}|{}|{}", ep, own.trim(), hosts.join(","));
+    static CACHE: std::sync::Mutex<Option<(String, i64, bool)>> = std::sync::Mutex::new(None);
+    let t = crate::util::now();
+    if let Some((k, at, v)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *k == key && t - at < STALE_TTL {
+            return *v;
+        }
+    }
+    async fn ips(h: String) -> Vec<std::net::IpAddr> {
+        if h.len() > 253 {
             return vec![];
         }
         if let Ok(ip) = h.parse::<std::net::IpAddr>() {
             return vec![ip];
         }
-        match tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::lookup_host((h, 0))).await {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::lookup_host((h.as_str(), 0))).await {
             Ok(Ok(a)) => a.map(|x| x.ip()).collect(),
             _ => vec![],
         }
     }
-    let want = ips(&ep).await;
+    let want = ips(ep).await;
+    // an address that does not resolve now is not cached: it may be a passing DNS failure
     if want.is_empty() {
         return false;
     }
-    let mut known = std::collections::HashSet::new();
-    hosts.sort();
-    hosts.dedup();
-    for h in hosts.iter().filter(|h| h.as_str() != ep) {
-        known.extend(ips(h).await);
-    }
+    let mut known: std::collections::HashSet<std::net::IpAddr> =
+        futures_util::future::join_all(hosts.into_iter().take(200).map(ips)).await.into_iter().flatten().collect();
     // the panel's own public IP, as the agents see it
-    if let Ok(ip) = app.db.get("tun_local_addr").parse::<std::net::IpAddr>() {
+    if let Ok(ip) = host_part(&own).parse::<std::net::IpAddr>() {
         known.insert(ip);
     }
-    !want.iter().any(|ip| known.contains(ip))
+    let stale = !want.iter().any(|ip| known.contains(ip));
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, t, stale));
+    stale
 }
 
 async fn settings_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     // the update source decides which program runs as root: only a login session may change it
     if b.get("update_repo").is_some() {
         if let Err(r) = crate::auth::check_session(&app, &h) {
@@ -2131,12 +2203,12 @@ pub(crate) fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, Str
 
 /// Automatic MTU: what every config and server gets, and why (`mtu.rs`)
 async fn mtu_report(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     Json(crate::mtu::report(&app)).into_response()
 }
 
 async fn apply_endpoint_all(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     match app.db.exec("UPDATE nodes SET endpoint_mode='panel'", &[]) {
         Ok(_) => Json(json!({"ok": true})).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -2163,7 +2235,7 @@ fn app_msg(app: &App, username: &str) -> Option<Value> {
 }
 
 async fn app_msg_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let until: i64 = app.db.get("app_msg_until").parse().unwrap_or(0);
     let text = app.db.get("app_msg");
     let active = !text.trim().is_empty() && (until == 0 || now() < until);
@@ -2172,7 +2244,7 @@ async fn app_msg_get(State(app): St, h: HeaderMap) -> Response {
 
 /// { text, minutes (0 = until removed), users ("" = everyone, or usernames separated by commas) }
 async fn app_msg_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let text = b["text"].as_str().unwrap_or("").trim().to_string();
     if text.is_empty() {
         return err(StatusCode::BAD_REQUEST, "the message is empty");
@@ -2196,14 +2268,14 @@ async fn app_msg_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
 }
 
 async fn app_msg_delete(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     app.db.set("app_msg", "");
     app.db.set("app_msg_until", "0");
     Json(json!({ "ok": true })).into_response()
 }
 
 async fn plans_list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let v: Vec<Value> = app.db.with(|c| {
         // custom purchases (active = 2) are not plans the admin manages
         let mut s = c.prepare("SELECT id,name,COALESCE(days,0),COALESCE(gb,0),COALESCE(toman,0),COALESCE(usd,0),COALESCE(conns,1),COALESCE(active,1),COALESCE(countries,0),COALESCE(category,''),COALESCE(style,''),COALESCE(service,'vip'),COALESCE(badge,''),COALESCE(old_toman,0) FROM plans WHERE COALESCE(active,1)<>2 ORDER BY toman").unwrap();
@@ -2277,7 +2349,7 @@ pub fn plan_service(s: &str) -> String {
 }
 
 async fn plans_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let p = match new_plan(&b) {
         Ok(p) => p,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
@@ -2291,13 +2363,13 @@ async fn plans_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
 /// Smart plan builder: many plans at once (the panel computes the prices).
 /// The listed plans of the shop's price list (V2Ray, gaming and VIP) in place of every plan on sale now
 async fn plans_standard(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let n = crate::shop::load_standard(&app.db);
     Json(json!({ "ok": true, "added": n })).into_response()
 }
 
 async fn plans_bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     // every plan checked first, then the old ones go and the new ones come in ONE transaction: a wrong plan changes nothing
     let list = b["plans"].as_array().cloned().unwrap_or_default();
     if list.len() > 200 {
@@ -2337,7 +2409,7 @@ async fn plans_bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
 /// One plan edited (3.78: the Plans page edits a plan whole: title, GB, days, users, price, tier, active). Every field
 /// is checked first, then all are written in one transaction: a wrong value changes nothing.
 async fn plans_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let mut sets: Vec<(&str, rusqlite::types::Value)> = vec![];
     use rusqlite::types::Value as Sv;
     if let Some(a) = b.get("active").filter(|v| !v.is_null()) {
@@ -2398,7 +2470,7 @@ async fn plans_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b)
 
 /// Rename a plan category (from = "" renames the uncategorised plans, to = "" removes the category).
 async fn plans_cat_rename(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let from = b["from"].as_str().unwrap_or("").trim().to_string();
     let to = b["to"].as_str().unwrap_or("").trim().to_string();
     let to: String = to.chars().take(40).collect();
@@ -2409,7 +2481,7 @@ async fn plans_cat_rename(State(app): St, h: HeaderMap, Json(b): Json<Value>) ->
 }
 
 async fn plans_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     match app.db.immediate(|c| remove_plans(c, Some(id))) {
         Ok(0) => err(StatusCode::NOT_FOUND, "unknown plan"),
         Ok(_) => Json(json!({ "ok": true })).into_response(),
@@ -2418,7 +2490,7 @@ async fn plans_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Resp
 }
 
 async fn force_sync(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     sync::sync_all(&app).await;
     Json(json!({ "ok": true })).into_response()
 }
@@ -3417,7 +3489,7 @@ mod amnezia_name_tests {
 
 /// GET /api/users/:id/amnezia/:platform (i, a, w): the AmneziaVPN backup file of a user
 async fn users_amnezia(State(app): St, h: HeaderMap, Path((id, platform)): Path<(i64, String)>) -> Response {
-    let _ = guard!(app, h, "users:read");
+    guard!(app, h, "users:read");
     let Some(plat) = crate::amnezia::platform(&platform) else { return err(StatusCode::BAD_REQUEST, "platform: i, a or w") };
     let Some(u) = app.db.user(id) else { return err(StatusCode::NOT_FOUND, "user") };
     let Some(body) = crate::amnezia::backup(&amnezia_configs(&app, &u).await, plat) else {

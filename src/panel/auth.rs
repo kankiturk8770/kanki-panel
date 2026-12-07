@@ -477,12 +477,12 @@ fn fail(app: &App, ip: &str) {
 
 fn count_fail(m: &mut std::collections::HashMap<String, (u32, i64)>, ip: &str) {
     // forget old entries so the table cannot grow without limit (many source addresses)
-    crate::limit::trim(m, 5000, FAIL_WINDOW, now());
+    crate::limit::trim(m, 5000, MAX_FAILS, FAIL_WINDOW, now());
     let e = m.entry(ip.to_string()).or_insert((0, now()));
     if now() - e.1 >= FAIL_WINDOW {
         *e = (0, now());
     }
-    e.0 += 1;
+    e.0 = e.0.saturating_add(1);
     // the lock hour starts at the last wrong try
     if e.0 >= MAX_FAILS {
         e.1 = now();

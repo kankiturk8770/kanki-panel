@@ -17,29 +17,38 @@ pub fn hit(name: &'static str, key: &str, max: u32, window: i64) -> bool {
     let mut m = table(name).lock().unwrap_or_else(|e| e.into_inner());
     let t = now();
     // old entries go, so many addresses cannot grow the table without limit
-    trim(&mut m, 20000, window, t);
+    trim(&mut m, 20000, max.saturating_add(1), window, t);
     let e = m.entry(key.to_string()).or_insert((0, t));
     if t - e.1 >= window {
         *e = (0, t);
     }
-    e.0 += 1;
+    e.0 = e.0.saturating_add(1);
     e.0 <= max
 }
 
-/// Keeps a table of (count, window start) per address below `cap`: entries older than `window` go, and
-/// when that is not enough the older half goes too, so the next full scan is `cap / 2` new addresses
-/// away (not one on every request).
-pub fn trim(m: &mut HashMap<String, (u32, i64)>, cap: usize, window: i64, t: i64) {
+/// Keeps a table of (count, window start) per address below `cap`: entries older than `window` go, then the oldest
+/// ones that are not locked (a count of `locked` or more) until half of `cap` is left, so the next full scan is `cap
+/// / 2` new addresses away (not one on every request). A locked address is kept: many new addresses cannot buy its
+/// way out of its lock; only when locked ones alone pass `cap` do the oldest of them go. Exactly as many go as must
+/// (never the whole table because their window starts are equal).
+pub fn trim(m: &mut HashMap<String, (u32, i64)>, cap: usize, locked: u32, window: i64, t: i64) {
     if m.len() <= cap {
         return;
     }
     m.retain(|_, e| t - e.1 < window);
-    if m.len() > cap / 2 {
-        let mut starts: Vec<i64> = m.values().map(|e| e.1).collect();
-        let mid = starts.len() - cap / 2;
-        let (_, cut, _) = starts.select_nth_unstable(mid);
-        let cut = *cut;
-        m.retain(|_, e| e.1 > cut);
+    let target = cap / 2;
+    if m.len() <= target {
+        return;
+    }
+    // unlocked first, each kind oldest first
+    let mut order: Vec<(bool, i64, String)> = m.iter().map(|(k, e)| (e.0 >= locked, e.1, k.clone())).collect();
+    order.sort_unstable();
+    let excess = m.len() - target;
+    for (is_locked, _, k) in order.into_iter().take(excess) {
+        if is_locked && m.len() <= cap {
+            break;
+        }
+        m.remove(&k);
     }
 }
 
@@ -138,12 +147,33 @@ mod tests {
     fn a_full_table_drops_its_older_half() {
         let mut m: HashMap<String, (u32, i64)> = (0..101).map(|i| (format!("ip{}", i), (1, 1000 + i))).collect();
         // all still inside the window: the older entries go, the newest stay
-        trim(&mut m, 100, 3600, 1200);
-        assert!(m.len() <= 50 && m.len() >= 40, "{}", m.len());
+        trim(&mut m, 100, 5, 3600, 1200);
+        assert_eq!(m.len(), 50);
         assert!(m.contains_key("ip100") && !m.contains_key("ip0"));
         // below the cap nothing is touched
         let n = m.len();
-        trim(&mut m, 100, 1, 99999);
+        trim(&mut m, 100, 5, 1, 99999);
         assert_eq!(m.len(), n);
+    }
+
+    /// 3.85: equal window starts never empty the table, and a locked address survives a flood of new ones
+    #[test]
+    fn a_flood_neither_wipes_the_table_nor_frees_a_lock() {
+        let mut m: HashMap<String, (u32, i64)> = (0..101).map(|i| (format!("ip{}", i), (1, 1000))).collect();
+        m.insert("bad".into(), (9, 900));
+        trim(&mut m, 100, 5, 3600, 1200);
+        assert_eq!(m.len(), 50);
+        assert_eq!(m.get("bad"), Some(&(9, 900)), "the oldest entry, but locked");
+        // locked ones alone past the cap: the oldest of them go, down to the cap
+        let mut m: HashMap<String, (u32, i64)> = (0..150).map(|i| (format!("l{}", i), (9, 1000 + i))).collect();
+        trim(&mut m, 100, 5, 3600, 1200);
+        assert_eq!(m.len(), 100);
+        assert!(m.contains_key("l149") && !m.contains_key("l0"));
+        // the counter never wraps around to «allowed»
+        let mut n = u32::MAX - 1;
+        for _ in 0..3 {
+            n = n.saturating_add(1);
+        }
+        assert_eq!(n, u32::MAX);
     }
 }

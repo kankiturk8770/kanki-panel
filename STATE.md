@@ -1,5 +1,11 @@
 # STATE
 
+## 3.85.0 — Phase 4 hardening (done)
+- Bot: private chats only; deliveries gated by `bot::delivers`/`may_deliver`; renewals stay in the account's tier (`renews_with`, miniapp `buy` 409); TON taken into `pay_tx` only at approval (`decide`, one txn), canonical hex `pay::tx_key`; failed gateway starts `'failed'`; admin inputs bounded (`plan_field`, `parse_discount`, `https_link`); upgrade invoices expire (`upgrade::still_good`/`prune`).
+- Monitor/backup: `backup::sealed_archive` (single-flight), daily backup marked only after a send; lost first alerts re-sent; strangers rate-limited. `limit::trim(cap, locked, …)` never frees a locked IP nor wipes the table; counters saturate.
+- Panel: `btn_icons` RMW under a lock, emoji picture via `body_capped`; port changes verified and rolled back (`apply_wg`/`apply_hy2`), `/api/node-ports` removed (only `/api/servers/:key/ports`); `bulk` checks ids/action first (`api::check_user_action`) + `spawn_sync`; `self_update` single-flight with capped, status-checked downloads; `endpoint_stale` parallel, IPv6-aware (`api::host_part`), cached 300 s; join probe pins dropped by a guard, expired leftovers forget their pins; `Db::proto_all` one transaction.
+- Breaking: `POST /api/app/orders/:id/status` (was GET), mini app admin ask/preview are POST + nonce: kanki-app must follow (app not touched). docs/API.md at 3.85.0.
+
 ## 3.85.0 — Phase 3 hardening (done)
 - Panel core: CLI parsed before side effects; sealed server tokens; fail-closed pins; `creds::init` -> Result (a stored but unreadable `cred_key` stops the start, never replaced); `Db::stored` (raw row); `util::body_capped` (shared capped reader, hy2 + clientdl); `access` switch RMW under `off_edit()`, damaged JSON never overwritten.
 - Servers: edits validated whole before any write (`twin::check`/`check_core`/`valid_host` label rules, `put_opt`); missing node 404; `merge_ports` on a moved machine; own update signature handed out only if it verifies and names a version; direct/exitgeo/traffic loops idle while `migrate::frozen()`; exitgeo never looks up non-public IPs, `split_once("://")`.

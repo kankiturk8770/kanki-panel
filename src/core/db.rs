@@ -312,6 +312,20 @@ pub const MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub const CODE_DIGITS: usize = 39;
 
+/// The protocol list with `p` added or removed; None when it is already that way.
+pub(crate) fn toggle_proto(list: &str, p: &str, add: bool) -> Option<String> {
+    let mut v: Vec<&str> = list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    if v.contains(&p) == add {
+        return None;
+    }
+    if add {
+        v.push(p);
+    } else {
+        v.retain(|x| *x != p);
+    }
+    Some(v.join(","))
+}
+
 const USER_COLS: &str = "id,username,code,limit_gb,used_bytes,expires_at,max_conn,enabled,protocols,nodes,notes,tg_id,created_at,last_seen,online,warned,tier,cred,strict";
 const NODE_COLS: &str = "id,name,address,endpoint,token,enabled,online,last_sync,info,note,insecure,drain,maint,accept_all,endpoint_mode,sync_state,role,allowed_tiers";
 
@@ -1020,6 +1034,29 @@ impl Db {
 
     pub fn user(&self, id: i64) -> Option<User> {
         self.with(|c| txn::user(c, id))
+    }
+
+    /// «Give everyone» / «take from everyone» protocol `proto`: each account whose tier has it gets it (or loses
+    /// it), read and written in one transaction, so a change to an account's list made meanwhile is never written
+    /// over with what it was before. The number of accounts changed.
+    pub fn proto_all(&self, proto: &str, add: bool) -> Result<usize, String> {
+        self.immediate(|c| {
+            let users: Vec<User> = {
+                let mut s = c.prepare(&format!("SELECT {} FROM users", USER_COLS)).map_err(|e| e.to_string())?;
+                let v = s.query_map([], User::from_row).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<User>>>();
+                v.map_err(|e| e.to_string())?
+            };
+            let mut changed = 0;
+            for u in users {
+                if add && !u.fits(proto) {
+                    continue;
+                }
+                let Some(list) = toggle_proto(&u.protocols, proto, add) else { continue };
+                c.execute("UPDATE users SET protocols=?1 WHERE id=?2", params![list, u.id]).map_err(|e| e.to_string())?;
+                changed += 1;
+            }
+            Ok(changed)
+        })
     }
 
     pub fn user_by_code(&self, id: i64, code: &str) -> Option<User> {

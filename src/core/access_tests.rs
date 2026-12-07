@@ -954,3 +954,39 @@ async fn a_servers_tier_tags_are_checked_and_saved() {
     assert_eq!(l.as_array().unwrap().iter().find(|n| n["id"] == "n1").unwrap()["allowed_tiers"], json!(["pro", "vip"]));
     assert_eq!(call(&app, Method::POST, "/api/servers/node:nope/tiers", Some(&admin), Some(json!({"tiers": ["vip"]}))).await.0, StatusCode::NOT_FOUND);
 }
+
+/// 3.85: a bulk change checks its whole request first: a bad id or action changes nobody; a weak token is refused
+#[tokio::test]
+async fn a_bulk_change_is_checked_before_anyone_changes() {
+    let app = crate::test_app();
+    let a = user(&app, "a", "wg", Tier::Vip);
+    let b = user(&app, "b", "wg", Tier::Vip);
+    let enabled = |id: i64| app.db.user(id).unwrap().enabled;
+    let path = "/api/bulk/users";
+    assert_eq!(call(&app, Method::POST, path, None, Some(json!({"ids": [a], "action": "disable"}))).await.0, StatusCode::UNAUTHORIZED);
+    let weak = token(&app, "users:read");
+    assert_eq!(call(&app, Method::POST, path, Some(&weak), Some(json!({"ids": [a], "action": "disable"}))).await.0, StatusCode::FORBIDDEN);
+    let w = token(&app, "users:write");
+    for bad in [
+        json!({"ids": [a, b], "action": "drop table"}),
+        json!({"ids": [a, "b"], "action": "disable"}),
+        json!({"ids": [a, -1], "action": "disable"}),
+        json!({"ids": [], "action": "disable"}),
+        json!({"ids": a, "action": "disable"}),
+        json!({"ids": [a], "action": "upgrade", "tier": "root"}),
+        json!({"ids": (0..1001).collect::<Vec<i64>>(), "action": "disable"}),
+    ] {
+        let (st, _) = call(&app, Method::POST, path, Some(&w), Some(bad.clone())).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{}", bad);
+    }
+    assert!(enabled(a) && enabled(b), "a refused request changed nobody");
+    // a repeated id is changed once (a toggle twice would undo itself)
+    let (st, v) = call(&app, Method::POST, path, Some(&w), Some(json!({"ids": [a, a, b], "action": "toggle"}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["count"], 2);
+    assert!(!enabled(a) && !enabled(b));
+    // an id that is no user is reported, the others still change
+    let (_, v) = call(&app, Method::POST, path, Some(&w), Some(json!({"ids": [a, 999_999], "action": "enable"}))).await;
+    assert!(enabled(a));
+    assert_eq!(v["users"].as_array().map(|x| x.len()), Some(1));
+}

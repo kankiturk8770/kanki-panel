@@ -551,7 +551,7 @@ struct LogQuery {
 
 /// The query log, newest first, and the same queries grouped by name (most asked first).
 async fn get_log(State(app): St, h: HeaderMap, axum::extract::Query(f): axum::extract::Query<LogQuery>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let names = crate::tunnel::panel::server_names(&app);
     let users: HashMap<i64, String> = app.db.users().into_iter().map(|u| (u.id, u.username)).collect();
     let labels = service_labels();
@@ -610,7 +610,7 @@ async fn get_log(State(app): St, h: HeaderMap, axum::extract::Query(f): axum::ex
 }
 
 async fn clear_log(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     qstore().lock().unwrap_or_else(|e| e.into_inner()).items.clear();
     Json(json!({ "ok": true })).into_response()
 }
@@ -773,7 +773,7 @@ fn report_age(sid: &str) -> Option<i64> {
 }
 
 async fn repair_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     if !s.servers.iter().any(|x| x.server == id) {
         return err(StatusCode::NOT_FOUND, "this server is not an DNS server");
@@ -809,7 +809,7 @@ fn cert_info(pem: &str) -> Value {
 }
 
 async fn get_all(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     let names = crate::tunnel::panel::server_names(&app);
     let st = last_status().lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -932,7 +932,7 @@ fn port_clash(app: &App, x: &DnsSrv) -> Option<String> {
 }
 
 async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let _edit = edit();
     let mut s = settings(&app);
     if let Some(v) = b["on"].as_bool() {
@@ -984,7 +984,7 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
 }
 
 async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let sid = b["server"].as_str().unwrap_or("").trim().to_string();
     let names = crate::tunnel::panel::server_names(&app);
     if !names.contains_key(&sid) {
@@ -1099,7 +1099,7 @@ fn forget_memory(sid: &str) {
 }
 
 async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     {
         let _edit = edit();
         let mut s = settings(&app);
@@ -1169,7 +1169,7 @@ pub(crate) fn forget_server(app: &App, id: &str) {
 /// The users with DNS: their queries and bytes on each server (since its service started) and the
 /// addresses allowed for them right now.
 async fn get_users(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let names = crate::tunnel::panel::server_names(&app);
     let st = last_status().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let users: Vec<Value> = app
@@ -1198,7 +1198,7 @@ async fn get_users(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn kick_user(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     kick(&app, id);
     Json(json!({ "ok": true })).into_response()
 }
@@ -1212,7 +1212,7 @@ pub fn kick(app: &App, id: i64) {
 
 /// Would this name be routed, and by which service?
 async fn check_name(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     let raw = b["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
     // a pasted address: keep only the host

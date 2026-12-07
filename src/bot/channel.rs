@@ -983,7 +983,7 @@ pub fn router() -> Router<Arc<App>> {
 }
 
 async fn ch_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     migrate_kinds(&app);
     let db = &app.db;
     let kinds = db.get("ch_kinds");
@@ -1104,7 +1104,7 @@ fn channel_settings(b: &Value) -> Result<Vec<(&'static str, String)>, String> {
 }
 
 async fn ch_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let set = match channel_settings(&b) {
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
@@ -1116,7 +1116,7 @@ async fn ch_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response 
 }
 
 async fn ch_preview(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let kind = b["kind"].as_str().unwrap_or("auto");
     if kind != "auto" && !KINDS.iter().any(|k| k.0 == kind) {
         return err(StatusCode::BAD_REQUEST, "unknown post kind");
@@ -1127,7 +1127,7 @@ async fn ch_preview(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
 
 /// "Test the key": one short call to Grok with the saved key and model (nothing is posted).
 async fn ai_test(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let f = facts(&app);
     let (system, user) = super::ai::prompt(&app, "mood", &facts_text(&app, &f, "mood"), &[]);
     match super::ai::write(&app, &system, &user).await {
@@ -1143,7 +1143,7 @@ async fn ai_test(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn ch_post(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let text = b["text"].as_str().unwrap_or("").to_string();
     if text.trim().is_empty() {
         return err(StatusCode::BAD_REQUEST, "text is empty");
@@ -1164,7 +1164,7 @@ async fn ch_post(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
 }
 
 async fn ch_campaign(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let pct = b["percent"].as_i64().unwrap_or(15);
     let hours = b["hours"].as_i64().unwrap_or(48);
     let uses = b["uses"].as_i64().unwrap_or(200);
@@ -1188,7 +1188,7 @@ async fn ch_campaign(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
 }
 
 async fn disc_list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let t = now();
     // expired or used-up codes are removed so the list stays clean
     if let Err(e) = app.db.exec("DELETE FROM discounts WHERE uses_left<=0 OR (COALESCE(expires,0)>0 AND expires<?1)", &[&t]) {
@@ -1206,7 +1206,7 @@ async fn disc_list(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn disc_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     let code: String = b["code"].as_str().unwrap_or("").trim().to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(24).collect();
     if code.is_empty() {
         return err(StatusCode::BAD_REQUEST, "code is required");
@@ -1221,7 +1221,7 @@ async fn disc_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
 }
 
 async fn disc_del(State(app): St, h: HeaderMap, Path(code): Path<String>) -> Response {
-    let _ = guard!(app, h, "settings");
+    guard!(app, h, "settings");
     match app.db.exec("DELETE FROM discounts WHERE code=?1", &[&code]) {
         Ok(0) => err(StatusCode::NOT_FOUND, "no such code"),
         Ok(_) => Json(json!({"ok": true})).into_response(),

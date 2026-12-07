@@ -1745,7 +1745,7 @@ fn report_age(sid: &str) -> Option<i64> {
 }
 
 async fn repair_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     if !s.servers.iter().any(|x| x.server == id) {
         return err(StatusCode::NOT_FOUND, "this server is not an Xray server");
@@ -1778,7 +1778,7 @@ struct RealityTest {
 /// POST /api/xray/reality/test {targets: [] = the suggested ones}: can each one be a REALITY target?
 /// Tested from the panel server: TLS 1.3 with a valid certificate for the name, and HTTP/2 offered.
 async fn reality_test(State(app): St, h: HeaderMap, Json(b): Json<RealityTest>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let list: Vec<String> = if b.targets.is_empty() {
         REALITY_TARGETS.iter().map(|s| s.to_string()).collect()
     } else {
@@ -1860,7 +1860,7 @@ pub fn router() -> Router<Arc<App>> {
 }
 
 async fn get_all(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     let mut names = crate::tunnel::panel::server_names(&app);
     names.insert("local".into(), app.env.get("LOCAL_NAME").cloned().filter(|x| !x.is_empty()).unwrap_or_else(|| "Main".into()));
@@ -1937,7 +1937,7 @@ fn json_array_ok(t: &str) -> bool {
 }
 
 async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let (_cfg, mut s) = edit(&app);
     if let Some(v) = b["on"].as_bool() {
         s.on = v;
@@ -2029,7 +2029,7 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
 }
 
 async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let sid = b["server"].as_str().unwrap_or("").trim().to_string();
     if sid != "local" && !crate::tunnel::panel::server_names(&app).contains_key(&sid) {
         return err(StatusCode::BAD_REQUEST, "pick a server (add it first with its one-line install command)");
@@ -2070,7 +2070,7 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
 }
 
 async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let (_cfg, mut s) = edit(&app);
     if s.inbounds.iter().any(|ib| ib.server == id) {
         return err(StatusCode::BAD_REQUEST, "delete the inbounds of this server first");
@@ -2126,7 +2126,7 @@ fn unique_remark(list: &[Inbound], id: &str, base: &str) -> String {
 }
 
 async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let (_cfg, mut s) = edit(&app);
     let id = b["id"].as_str().unwrap_or("").trim().to_string();
     let old = s.inbounds.iter().find(|x| x.id == id && !id.is_empty()).cloned();
@@ -2308,7 +2308,7 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
 }
 
 async fn del_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let (_cfg, mut s) = edit(&app);
     s.inbounds.retain(|x| x.id != id);
     save(&app, &s);
@@ -2316,7 +2316,7 @@ async fn del_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Re
 }
 
 async fn reset_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let _one = ibt_lock();
     let mut t = ib_traffic(&app);
     t.remove(&id);
@@ -2326,7 +2326,7 @@ async fn reset_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
 
 /// A copy of an inbound on the next free port, switched off until the admin checks it.
 async fn clone_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let (_cfg, mut s) = edit(&app);
     let Some(mut ib) = s.inbounds.iter().find(|x| x.id == id).cloned() else { return err(StatusCode::NOT_FOUND, "no such inbound") };
     let taken = taken_ports(&app, &ib.server);
@@ -2348,7 +2348,7 @@ async fn clone_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
 
 /// The users of an inbound with their links, traffic and whether they are online.
 async fn inbound_clients(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     let Some(ib) = s.inbounds.iter().find(|x| x.id == id) else { return err(StatusCode::NOT_FOUND, "no such inbound") };
     let online: Vec<i64> = last_status().lock().unwrap_or_else(|e| e.into_inner()).values().flat_map(|(_, v)| v["online"].as_array().cloned().unwrap_or_default()).filter_map(|x| x.as_i64()).collect();
@@ -2369,7 +2369,7 @@ async fn inbound_clients(State(app): St, h: HeaderMap, Path(id): Path<String>) -
 }
 
 async fn inbound_preview(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     let Some(ib) = s.inbounds.iter().find(|x| x.id == id) else { return err(StatusCode::NOT_FOUND, "no such inbound") };
     let mut v = inbound_json(ib, &xray_users(&app));
@@ -2464,7 +2464,7 @@ fn unmasked_out(mut o: XOut, saved: &[XOut]) -> XOut {
 /// The share link and the full client config of one inbound for one user (the admin's preview: the
 /// inbound may be stopped; the user must have Xray)
 async fn inbound_client_config(State(app): St, h: HeaderMap, Path((id, uid)): Path<(String, i64)>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let s = settings(&app);
     let Some(ib) = s.inbounds.iter().find(|x| x.id == id) else { return err(StatusCode::NOT_FOUND, "no such inbound") };
     let Some(u) = app.db.user(uid) else { return err(StatusCode::NOT_FOUND, "no such user") };
@@ -2481,7 +2481,7 @@ async fn inbound_client_config(State(app): St, h: HeaderMap, Path((id, uid)): Pa
 
 /// Build one outbound without saving it (the form shows what Xray will get).
 async fn check_out(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let o: XOut = match serde_json::from_value(b) {
         Ok(x) => x,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
@@ -2497,7 +2497,7 @@ async fn check_out(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
 }
 
 async fn new_keys(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let (p, q) = reality_keys();
     // short ids of every length Xray takes (2 to 16 hex digits), and a client UUID
     let short_ids: Vec<String> = [1usize, 2, 4, 8].iter().map(|n| hex::encode((0..*n).map(|_| rand::random::<u8>()).collect::<Vec<u8>>())).collect();
@@ -2505,7 +2505,7 @@ async fn new_keys(State(app): St, h: HeaderMap) -> Response {
 }
 
 async fn preview(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     // what the server really gets (no stopped inbounds, certificates filled in)
     let s = runnable(&app);
     let mut v = build_config(&s, &id, &xray_users(&app));

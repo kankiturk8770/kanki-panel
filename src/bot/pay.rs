@@ -39,7 +39,7 @@ pub fn ton_nano(toman: i64, r: &Rates) -> Option<u64> {
     }
     let milli = (toman as f64 / rate * 1000.0).ceil();
     // the whole TON supply is far below u64 nanoTON: anything near it is a broken rate
-    if !milli.is_finite() || milli < 0.0 || milli > 1e12 {
+    if !milli.is_finite() || !(0.0..=1e12).contains(&milli) {
         return None;
     }
     let nano = (milli as u128).checked_mul(1_000_000)?.max(MIN_NANO);

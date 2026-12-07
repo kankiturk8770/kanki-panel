@@ -418,19 +418,19 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
 }
 
 async fn fix_ports(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     Json(fix_ports_of(&app, None).await).into_response()
 }
 
 /// The direct names of the servers (fr.example.com …), the IP each must point at and whether it does
 async fn direct_get(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     Json(crate::direct::table(&app)).into_response()
 }
 
 /// { base: "example.com" } ("" = the panel domain without its first label)
 async fn direct_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let v = b["base"].as_str().unwrap_or("").trim().trim_matches('.').to_ascii_lowercase();
     let ok = v.is_empty() || (v.contains('.') && v.len() <= 200 && v.split('.').all(|l| !l.is_empty() && l.len() <= 63 && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')));
     if !ok {
@@ -678,7 +678,7 @@ fn ports_json(uses: &[Use], nid: &str) -> Value {
 }
 
 async fn list(State(app): St, h: HeaderMap) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     Json(list_json(&app)).into_response()
 }
 
@@ -804,7 +804,7 @@ fn agent_only(s: &TServer) -> bool {
 
 /// { name, loc: iran|abroad, domain?, vpn? } -> a new server and the one command for it
 async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     // 3.85: the answer holds the new server's agent token and join token: a login, not an API token
     if let Err(r) = crate::auth::check_session(&app, &h) {
         return r;
@@ -858,7 +858,7 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
 /// One server takes the panel's program (an Iran server too: it never needs GitHub). Its VPN part, if
 /// any, runs the same file and restarts with it.
 async fn update_one(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "admin");
+    guard!(app, h, "admin");
     if !tp::servers(&app).iter().any(|s| s.id == id) {
         return err(StatusCode::NOT_FOUND, "unknown server");
     }
@@ -924,7 +924,7 @@ fn merge_ports(planned: &[u16], now: &[u16]) -> Vec<u16> {
 
 /// The command of a server again (a new join token when the old one ran out)
 async fn command_again(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     // 3.85: the command carries the server's agent token (its whole identity): a login, not an API token
     if let Err(r) = crate::auth::check_session(&app, &h) {
         return r;
@@ -968,7 +968,7 @@ const BAD_ADDR: &str = "server address: a domain or IP only, without port, space
 
 /// { name?, loc?, addr?, tunnel?, tunnel_core? }
 async fn edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     // everything is checked first: a refused field leaves every other one as it was
     let known = match id.strip_prefix("node:") {
         Some(nid) => app.db.node(nid).is_some(),
@@ -1044,7 +1044,7 @@ async fn edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Jso
 /// Installs the part a server is missing, from the panel: a VPN node gets the agent next to it; an
 /// agent server installs the VPN part itself. { vpn?: serve users once installed, domain? }
 async fn complete(State(app): St, h: HeaderMap, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let b = body.map(|j| j.0).unwrap_or(Value::Null);
     if let Some(nid) = id.strip_prefix("node:") {
         let Some(n) = app.db.node(nid) else { return err(StatusCode::NOT_FOUND, "unknown server") };
@@ -1176,7 +1176,7 @@ fn port_user(app: &App, nid: &str, proto: &str, port: u16) -> Option<String> {
 /// { wg?, awg?, hy2? }: new ports for this server's VPN. A port another server (or another
 /// protocol here) uses is refused, so a tunnel entry can always carry every server.
 async fn set_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let nid = match node_of_key(&app, &id) {
         Ok(n) => n,
         Err(r) => return r,
@@ -1315,7 +1315,7 @@ pub fn cores_state(app: &App, key: &str) -> Value {
 /// inbounds, the DNS entry), switching it on again brings them back. Xray and DNS switched on for the
 /// first time get a server entry with what the server reports (nothing to type).
 async fn cores_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(obj) = b.as_object() else { return err(StatusCode::BAD_REQUEST, "send { core: true | false }") };
     let (node, agent) = parts_of_key(&app, &id);
     if node.is_none() && agent.is_none() {
@@ -1393,7 +1393,7 @@ async fn cores_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
 /// run stop on the next sync (their own switches are kept and come back with a role that runs them);
 /// its Xray and Kanki DNS stop with it when the role does not run them.
 async fn role_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(role) = b["role"].as_str().and_then(crate::access::Role::parse) else {
         return err(StatusCode::BAD_REQUEST, "role: gaming, antifilter, hybrid, panel or iran");
     };
@@ -1416,7 +1416,7 @@ async fn role_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b):
 /// { tiers: ["basic","pro","vip"] } (3.78) — which tiers' accounts this server takes (one at least). A user without
 /// their own server list lands only on servers tagged for their tier; their links and files follow on the next sync.
 async fn tiers_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let Some(list) = b["tiers"].as_array().filter(|a| a.len() <= 3) else {
         return err(StatusCode::BAD_REQUEST, "tiers: a list of basic, pro, vip");
     };
@@ -1443,7 +1443,7 @@ async fn tiers_set(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b)
 
 /// { core: wg|awg|hy2, on: bool } — one core of this server on or off (stopped, port closed, no links)
 async fn core_switch(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let nid = match node_of_key(&app, &id) {
         Ok(n) => n,
         Err(r) => return r,
@@ -1463,7 +1463,7 @@ async fn core_switch(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(
 
 /// { on: bool } — the VPN of this server serves users, or nobody (it stays installed)
 async fn vpn_switch(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let nid = match node_of_key(&app, &id) {
         Ok(n) => n,
         Err(r) => return r,
@@ -1496,7 +1496,7 @@ fn drop_node(app: &Arc<App>, nid: &str) -> Option<String> {
 }
 
 async fn drop_vpn(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     if id == "local" {
         return err(StatusCode::BAD_REQUEST, "the panel server keeps its VPN");
     }
@@ -1518,7 +1518,7 @@ async fn drop_vpn(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respo
 /// Removes the whole server, from the panel and from the server itself. ?tunnels=1: the tunnels that
 /// use it go too (without it, a server with tunnels answers 409 with their names, to ask first).
 async fn remove(State(app): St, h: HeaderMap, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let _ = guard!(app, h, "nodes");
+    guard!(app, h, "nodes");
     let with_tunnels = q.get("tunnels").map(|v| v == "1").unwrap_or(false);
     let used: Vec<Value> = tp::tunnels(&app)
         .into_iter()

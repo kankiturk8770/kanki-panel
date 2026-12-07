@@ -18,7 +18,21 @@ pub fn icons(db: &Db) -> HashMap<String, String> {
     serde_json::from_str::<HashMap<String, String>>(&db.get("btn_icons")).unwrap_or_default()
 }
 
+/// One writer at a time for `btn_icons`: it is read, changed and written back whole, so the bot's admin menu and
+/// the panel (or two panel tabs) saving together would otherwise drop each other's change
+static ICONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn icons_lock() -> std::sync::MutexGuard<'static, ()> {
+    ICONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn store_icons(db: &Db, m: &HashMap<String, String>) {
+    let o: serde_json::Map<String, Value> = m.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+    db.set("btn_icons", &Value::Object(o).to_string());
+}
+
 pub fn set_icon(db: &Db, key: &str, id: Option<&str>) {
+    let _held = icons_lock();
     let mut m = icons(db);
     match id {
         Some(i) if valid_id(i) => {
@@ -28,7 +42,7 @@ pub fn set_icon(db: &Db, key: &str, id: Option<&str>) {
             m.remove(key);
         }
     }
-    db.set("btn_icons", &serde_json::to_string(&m).unwrap_or_default());
+    store_icons(db, &m);
 }
 
 /// A custom emoji id is a plain number (Telegram's are about 19 digits)
@@ -136,6 +150,7 @@ pub fn save(app: &App, b: &Value) -> Result<(), String> {
             }
         }
     }
+    let _held = icons_lock();
     let mut ic = icons(db);
     for (k, v) in m {
         if let Some(t) = v["text"].as_str() {
@@ -153,9 +168,12 @@ pub fn save(app: &App, b: &Value) -> Result<(), String> {
             }
         }
     }
-    db.set("btn_icons", &serde_json::to_string(&ic).unwrap_or_default());
+    store_icons(db, &ic);
     Ok(())
 }
+
+/// The largest premium emoji picture the panel's preview reads
+const EMOJI_MAX: usize = 512 * 1024;
 
 /// The picture of a premium emoji for the panel's preview: its still thumbnail (WebP), read once from Telegram
 pub async fn emoji_image(app: &App, id: &str) -> Option<(Vec<u8>, &'static str)> {
@@ -186,11 +204,20 @@ pub async fn emoji_image(app: &App, id: &str) -> Option<(Vec<u8>, &'static str)>
     };
     let f = call("getFile", json!({"file_id": fid})).await?;
     let path = f["file_path"].as_str()?;
-    let bytes = app.http.get(format!("https://api.telegram.org/file/bot{}/{}", tok, path)).timeout(std::time::Duration::from_secs(15))
-        .send().await.ok()?.bytes().await.ok()?.to_vec();
-    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+    let r = app.http.get(format!("https://api.telegram.org/file/bot{}/{}", tok, path)).timeout(std::time::Duration::from_secs(15))
+        .send().await.ok()?;
+    if !r.status().is_success() {
         return None;
     }
+    // read at most 512 KiB: a bigger answer is refused while it streams, never held whole
+    let bytes = match crate::util::body_capped(r, EMOJI_MAX).await {
+        Ok(b) if !b.is_empty() => b,
+        Ok(_) => return None,
+        Err(e) => {
+            eprintln!("premium emoji picture: {}", e);
+            return None;
+        }
+    };
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     if c.len() > 300 {
         c.clear();
@@ -202,6 +229,28 @@ pub async fn emoji_image(app: &App, id: &str) -> Option<(Vec<u8>, &'static str)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 3.85: icons written from many threads at once are all kept (the read-change-write is one at a time)
+    #[test]
+    fn icons_saved_together_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("kanki-icons-{}", crate::util::rand_token(8)));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let db = std::sync::Arc::new(Db::open(&dir.join("t.db").to_string_lossy()));
+        let hs: Vec<_> = (0..16).map(|i| {
+            let db = db.clone();
+            std::thread::spawn(move || set_icon(&db, &format!("k{}", i), Some(&format!("5368324170671{:06}", i))))
+        }).collect();
+        for h in hs {
+            assert!(h.join().is_ok());
+        }
+        let m = icons(&db);
+        assert_eq!(m.len(), 16);
+        assert_eq!(m.get("k3").map(String::as_str), Some("5368324170671000003"));
+        set_icon(&db, "k3", None);
+        assert_eq!(icons(&db).len(), 15);
+        drop(db);
+        assert!(std::fs::remove_dir_all(&dir).is_ok());
+    }
 
     #[test]
     fn a_premium_emoji_takes_the_place_of_the_plain_one() {
