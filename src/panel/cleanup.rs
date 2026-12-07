@@ -20,6 +20,12 @@ pub fn sweep(app: &App) -> Vec<String> {
     let mut gone: Vec<String> = vec![];
     // apps of users that stopped using them (a bound device stays, see devices.rs)
     crate::devices::prune(app);
+    // hidden plan rows (upgrade invoices, custom purchases) nothing bought: an old quote is never paid
+    match crate::upgrade::prune(&app.db, crate::util::now()) {
+        Ok(0) => {}
+        Ok(n) => gone.push(format!("{} unused invoice plans", n)),
+        Err(e) => eprintln!("cleanup: unused invoice plans: {}", e),
+    }
     // per node settings
     for id in crate::cores::load(app).into_keys().filter(|id| !nodes.contains(id)) {
         crate::cores::forget(app, &id);

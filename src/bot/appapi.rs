@@ -547,7 +547,10 @@ fn pending_orders(app: &App) -> Vec<AppOrder> {
 }
 
 fn tx_used(app: &App, hash: &str) -> bool {
-    app.db.with(|c| c.query_row("SELECT (SELECT COUNT(*) FROM pay_tx WHERE id=?1) + (SELECT COUNT(*) FROM app_orders WHERE tx_hash=?1)", [hash], |r| r.get::<_, i64>(0)).unwrap_or(1)) > 0
+    let (key, old) = crate::pay::tx_forms(hash);
+    // a read error counts as used
+    app.db.with(|c| c.query_row("SELECT (SELECT COUNT(*) FROM pay_tx WHERE id IN (?1,?2)) + (SELECT COUNT(*) FROM app_orders WHERE tx_hash IN (?1,?2))",
+        [key, old], |r| r.get::<_, i64>(0)).unwrap_or(1)) > 0
 }
 
 fn union_list(a: &str, b: &str) -> String {

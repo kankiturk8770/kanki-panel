@@ -1362,11 +1362,46 @@ mod plan_tests {
         }
         db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(1,1,'new',0,'card','1','wait','','',0)", &[]).unwrap();
         let state = || -> Vec<(String, i64)> { db.with(|c| { let mut s = c.prepare("SELECT name,active FROM plans ORDER BY id").unwrap(); let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(|x| x.ok()).collect(); v }) };
+        // an order with no plan (NULL) must not make `NOT IN` match nothing
+        db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(1,NULL,'new',0,'card','1','wait','','',0)", &[]).unwrap();
         // «replace all plans»: the sold one is hidden (its order still finds it), the free one goes, the custom one stays
-        super::remove_plans(&db, None);
+        db.immediate(|c| super::remove_plans(c, None)).unwrap();
         assert_eq!(state(), vec![("sold".to_string(), 0), ("custom".to_string(), 2)]);
-        super::remove_plans(&db, Some(1));
+        db.immediate(|c| super::remove_plans(c, Some(1))).unwrap();
         assert_eq!(state().len(), 2);
+        // a custom purchase is never removed here; a plan an app order or handover points at is only retired
+        assert_eq!(db.immediate(|c| super::remove_plans(c, Some(3))).unwrap(), 0);
+        db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES('app',30,10,1,0,1,1),('intent',30,10,1,0,1,1)", &[]).unwrap();
+        db.exec("INSERT INTO app_orders(public_id,plan_id,toman,ton_nano,memo,wallet,created) SELECT 'x',id,1,'1','m','w',0 FROM plans WHERE name='app'", &[]).unwrap();
+        db.exec("INSERT INTO app_intents(token,plan_id,created,exp) SELECT 't',id,0,0 FROM plans WHERE name='intent'", &[]).unwrap();
+        db.immediate(|c| super::remove_plans(c, None)).unwrap();
+        let s = state();
+        assert!(s.contains(&("app".to_string(), 0)) && s.contains(&("intent".to_string(), 0)), "{:?}", s);
+    }
+
+    /// a plan list with one wrong plan adds nothing and keeps the old plans; days may not be negative
+    #[tokio::test]
+    async fn a_bulk_plan_load_is_all_or_nothing() {
+        use axum::http::StatusCode;
+        use tower::ServiceExt;
+        let app = crate::test_app();
+        let t = crate::auth::test_session(&app);
+        let count = || app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE active=1", [], |r| r.get::<_, i64>(0)).unwrap());
+        let before = count();
+        let call = |b: serde_json::Value| {
+            let (app, t) = (app.clone(), t.clone());
+            async move {
+                let r = axum::http::Request::builder().method("POST").uri("/api/plans/bulk").header("content-type", "application/json")
+                    .header("x-forwarded-for", "203.0.113.72").header("authorization", format!("Bearer {}", t)).body(axum::body::Body::from(b.to_string())).unwrap();
+                crate::api::master_router(app).oneshot(r).await.unwrap().status()
+            }
+        };
+        let bad = serde_json::json!({"replace": true, "plans": [{"name": "a", "days": 30, "toman": 1000}, {"name": "b", "days": -5}]});
+        assert_eq!(call(bad).await, StatusCode::BAD_REQUEST);
+        assert_eq!(count(), before);
+        let ok = serde_json::json!({"replace": true, "plans": [{"name": "a", "days": 30, "toman": 1000}, {"name": "b", "days": 0, "gb": 10}]});
+        assert_eq!(call(ok).await, StatusCode::OK);
+        assert_eq!(count(), 2);
     }
 }
 
@@ -2189,24 +2224,50 @@ fn plan_style(s: &str) -> String {
     if ["success", "primary", "danger", "none"].contains(&s) { s.to_string() } else { String::new() }
 }
 
-/// Removes plans; one an order points at is only hidden, so a payment approved later still finds its plan
-/// (a deleted plan left that order without an account). Custom purchases (active = 2) stay.
-fn remove_plans(db: &crate::db::Db, only: Option<i64>) {
-    let (cond, id) = match only { Some(id) => ("id=?1", id), None => ("COALESCE(active,1)<>2 AND ?1=?1", 0) };
-    let _ = db.exec(&format!("UPDATE plans SET active=0 WHERE {} AND id IN (SELECT plan_id FROM orders)", cond), &[&id]);
-    let _ = db.exec(&format!("DELETE FROM plans WHERE {} AND id NOT IN (SELECT plan_id FROM orders)", cond), &[&id]);
+/// Removes plans (one, or every one the admin lists: never a custom purchase or an upgrade, active 2); one a
+/// purchase points at (`PLANS_IN_USE`) is only retired, so a payment approved later still finds its plan. Returns how
+/// many plans it touched.
+pub(crate) fn remove_plans(c: &rusqlite::Connection, only: Option<i64>) -> Result<usize, String> {
+    let (cond, id) = match only { Some(id) => ("id=?1 AND COALESCE(active,1)<>2", id), None => ("COALESCE(active,1)<>2 AND ?1=?1", 0) };
+    let used = crate::db::PLANS_IN_USE;
+    let e = |x: rusqlite::Error| x.to_string();
+    let n = c.execute(&format!("UPDATE plans SET active=0 WHERE {} AND id IN ({})", cond, used), [id]).map_err(e)?;
+    Ok(n + c.execute(&format!("DELETE FROM plans WHERE {} AND id NOT IN ({})", cond, used), [id]).map_err(e)?)
 }
 
-fn insert_plan(app: &App, b: &Value) -> Result<usize, String> {
-    let name = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("Plan").to_string();
-    let cat = b["category"].as_str().map(|s| s.trim().to_string()).unwrap_or_default();
-    app.db.exec(
+/// A new plan from the admin's body, every field checked: (name, days, gb, toman, usd, conns, countries, category,
+/// style, service)
+type NewPlan = (String, i64, f64, i64, f64, i64, i64, String, String, String);
+
+fn new_plan(b: &Value) -> Result<NewPlan, String> {
+    let name: String = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("Plan").chars().take(80).collect();
+    let cat: String = b["category"].as_str().map(|s| s.trim()).unwrap_or_default().chars().take(40).collect();
+    let field = |k: &str, d: f64, max: f64| -> Result<f64, String> {
+        match &b[k] {
+            Value::Null => Ok(d),
+            v => num(v).filter(|x| x.is_finite() && (0.0..=max).contains(x)).ok_or_else(|| format!("{}: 0 to {}", k, max)),
+        }
+    };
+    let days = days_of(field("days", 30.0, MAX_DAYS)?);
+    let gb = gb_of(field("gb", 0.0, 100_000.0)?);
+    let toman = field("toman", 0.0, 1_000_000_000.0)? as i64;
+    let usd = (field("usd", 0.0, 100_000.0)? * 100.0).round() / 100.0;
+    let conns = field("conns", 1.0, 100.0)?.max(1.0) as i64;
+    let countries = field("countries", 0.0, 100.0)? as i64;
+    if let Some(sv) = b["service"].as_str().filter(|s| !s.trim().is_empty()) {
+        if crate::access::Tier::parse(sv).is_none() {
+            return Err("service: basic, pro or vip".into());
+        }
+    }
+    Ok((name, days, gb, toman, usd, conns, countries, cat, plan_style(b["style"].as_str().unwrap_or("")), plan_service(b["service"].as_str().unwrap_or(""))))
+}
+
+fn insert_plan(c: &rusqlite::Connection, p: &NewPlan) -> Result<usize, String> {
+    c.execute(
         "INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,style,service) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10)",
-        &[&name, &days_of(num(&b["days"]).unwrap_or(30.0)), &gb_of(num(&b["gb"]).unwrap_or(0.0)).max(0.0),
-          &(num(&b["toman"]).unwrap_or(0.0).max(0.0) as i64), &num(&b["usd"]).unwrap_or(0.0).max(0.0),
-          &(num(&b["conns"]).unwrap_or(1.0).max(1.0) as i64), &(num(&b["countries"]).unwrap_or(0.0).max(0.0) as i64), &cat,
-          &plan_style(b["style"].as_str().unwrap_or("")), &plan_service(b["service"].as_str().unwrap_or(""))],
+        rusqlite::params![p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7, p.8, p.9],
     )
+    .map_err(|e| e.to_string())
 }
 
 /// The tier a plan sells (3.78): 'basic' (the V2Ray link), 'pro' (+ AmneziaVPN / WireGuard) or 'vip' (everything, the
@@ -2217,9 +2278,13 @@ pub fn plan_service(s: &str) -> String {
 
 async fn plans_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "settings");
-    match insert_plan(&app, &b) {
+    let p = match new_plan(&b) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    match app.db.with(|c| insert_plan(c, &p)) {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
 }
 
@@ -2233,19 +2298,40 @@ async fn plans_standard(State(app): St, h: HeaderMap) -> Response {
 
 async fn plans_bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "settings");
-    if b["replace"].as_bool() == Some(true) {
-        remove_plans(&app.db, None);
+    // every plan checked first, then the old ones go and the new ones come in ONE transaction: a wrong plan changes nothing
+    let list = b["plans"].as_array().cloned().unwrap_or_default();
+    if list.len() > 200 {
+        return err(StatusCode::BAD_REQUEST, "200 plans at most");
     }
-    let mut n = 0;
-    for p in b["plans"].as_array().cloned().unwrap_or_default() {
-        if insert_plan(&app, &p).is_ok() {
-            n += 1;
+    let mut plans = vec![];
+    for (i, p) in list.iter().enumerate() {
+        match new_plan(p) {
+            Ok(p) => plans.push(p),
+            Err(e) => return err(StatusCode::BAD_REQUEST, &format!("plan {}: {}", i + 1, e)),
         }
     }
-    if let Some(r) = b.get("rules").filter(|r| r.is_object()) {
-        app.db.set("price_rules", &r.to_string());
+    let rules = match b.get("rules") {
+        None | Some(Value::Null) => None,
+        Some(r) if r.is_object() && r.to_string().len() <= 64 << 10 => Some(r.to_string()),
+        Some(_) => return err(StatusCode::BAD_REQUEST, "rules: a JSON object"),
+    };
+    let replace = b["replace"].as_bool() == Some(true);
+    let res = app.db.immediate(|c| {
+        if replace {
+            remove_plans(c, None)?;
+        }
+        for p in &plans {
+            insert_plan(c, p)?;
+        }
+        if let Some(r) = &rules {
+            c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('price_rules',?1)", [r]).map_err(|e| e.to_string())?;
+        }
+        Ok(plans.len())
+    });
+    match res {
+        Ok(n) => Json(json!({ "ok": true, "added": n })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
-    Json(json!({ "ok": true, "added": n })).into_response()
 }
 
 /// One plan edited (3.78: the Plans page edits a plan whole: title, GB, days, users, price, tier, active). Every field
@@ -2315,14 +2401,20 @@ async fn plans_cat_rename(State(app): St, h: HeaderMap, Json(b): Json<Value>) ->
     let _ = guard!(app, h, "settings");
     let from = b["from"].as_str().unwrap_or("").trim().to_string();
     let to = b["to"].as_str().unwrap_or("").trim().to_string();
-    let _ = app.db.exec("UPDATE plans SET category=?1 WHERE COALESCE(category,'')=?2", &[&to, &from]);
-    Json(json!({ "ok": true })).into_response()
+    let to: String = to.chars().take(40).collect();
+    match app.db.exec("UPDATE plans SET category=?1 WHERE COALESCE(category,'')=?2 AND COALESCE(active,1)<>2", &[&to, &from]) {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 async fn plans_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
     let _ = guard!(app, h, "settings");
-    remove_plans(&app.db, Some(id));
-    Json(json!({ "ok": true })).into_response()
+    match app.db.immediate(|c| remove_plans(c, Some(id))) {
+        Ok(0) => err(StatusCode::NOT_FOUND, "unknown plan"),
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 async fn force_sync(State(app): St, h: HeaderMap) -> Response {

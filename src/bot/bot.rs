@@ -1154,18 +1154,19 @@ fn all_plans(db: &crate::db::Db) -> Vec<(Plan, bool)> {
 }
 
 fn all_plans_now(db: &crate::db::Db) -> Vec<(Plan, bool)> {
-    db.with(|c| {
-        let mut s = c.prepare("SELECT id,name,COALESCE(days,0),COALESCE(gb,0),COALESCE(toman,0),COALESCE(usd,0),COALESCE(conns,1),COALESCE(active,1),COALESCE(countries,0),COALESCE(category,''),COALESCE(style,''),COALESCE(service,'vip'),COALESCE(badge,''),COALESCE(old_toman,0) FROM plans ORDER BY toman").unwrap();
-        let v: Vec<(Plan, bool)> = s.query_map([], |r| {
-            let active: i64 = r.get(7)?;
-            Ok((Plan {
-                id: r.get(0)?, name: r.get(1)?, days: r.get(2)?, gb: r.get(3)?, toman: r.get(4)?, usd: r.get(5)?, conns: r.get(6)?,
-                countries: r.get(8)?, category: r.get(9)?, style: r.get(10)?, custom: active == 2,
-                service: crate::api::plan_service(&r.get::<_, String>(11)?),
-                badge: r.get(12)?, old_toman: r.get(13)?,
-            }, active == 1))
-        }).unwrap().filter_map(|x| x.ok()).collect();
-        v
+    let read = db.rows("SELECT id,name,COALESCE(days,0),COALESCE(gb,0),COALESCE(toman,0),COALESCE(usd,0),COALESCE(conns,1),COALESCE(active,1),COALESCE(countries,0),COALESCE(category,''),COALESCE(style,''),COALESCE(service,'vip'),COALESCE(badge,''),COALESCE(old_toman,0) FROM plans ORDER BY toman", [], |r| {
+        let active: i64 = r.get(7)?;
+        Ok((Plan {
+            id: r.get(0)?, name: r.get(1)?, days: r.get(2)?, gb: r.get(3)?, toman: r.get(4)?, usd: r.get(5)?, conns: r.get(6)?,
+            countries: r.get(8)?, category: r.get(9)?, style: r.get(10)?, custom: active == 2,
+            service: crate::api::plan_service(&r.get::<_, String>(11)?),
+            badge: r.get(12)?, old_toman: r.get(13)?,
+        }, active == 1))
+    });
+    // nothing is on sale while the plans cannot be read (never a price from half a list)
+    read.unwrap_or_else(|e| {
+        eprintln!("bot: plans not read: {}", e);
+        vec![]
     })
 }
 
@@ -1399,8 +1400,8 @@ impl Bot {
     pub(crate) fn set_name(&self, uid: i64, name: &str) -> Result<String, String> {
         let n = self.check_name(name.trim(), 0)?;
         // a customer who never wrote to the bot has no row yet (the names Telegram gave stay as they are)
-        let _ = self.db().exec("INSERT OR IGNORE INTO bot_users(tg_id,joined) VALUES(?1,?2)", &[&uid, &now()]);
-        let _ = self.db().exec("UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&n, &uid]);
+        self.db().exec("INSERT OR IGNORE INTO bot_users(tg_id,joined) VALUES(?1,?2)", &[&uid, &now()])?;
+        self.db().exec("UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&n, &uid])?;
         Ok(n)
     }
 
@@ -1574,11 +1575,13 @@ impl Bot {
     /// Copies one message to every bot user (optionally pinning it in each chat); returns how many got it.
     async fn broadcast(&self, from: i64, msg_id: i64, pin: bool) -> i64 {
         let db = &self.app.db;
-        let ids: Vec<i64> = db.with(|c| {
-            let mut s = c.prepare("SELECT tg_id FROM bot_users WHERE blocked=0").unwrap();
-            let v: Vec<i64> = s.query_map([], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect();
-            v
-        });
+        let ids: Vec<i64> = match db.rows("SELECT tg_id FROM bot_users WHERE blocked=0", [], |r| r.get(0)) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("bot: broadcast list not read: {}", e);
+                return 0;
+            }
+        };
         let mut ok = 0;
         for t in ids {
             match self.call_res("copyMessage", json!({"chat_id": t, "from_chat_id": from, "message_id": msg_id})).await {
@@ -1586,13 +1589,13 @@ impl Bot {
                     ok += 1;
                     if pin {
                         if let Some(nid) = res["message_id"].as_i64() {
-                            let _ = self.call("pinChatMessage", json!({"chat_id": t, "message_id": nid, "disable_notification": true})).await;
+                            self.best_effort("pinChatMessage", json!({"chat_id": t, "message_id": nid, "disable_notification": true})).await;
                         }
                     }
                 }
                 // only when Telegram says this chat is gone for the bot; a busy moment (429) or a cut connection is not
                 Err(e) if gone_chat(&e) => {
-                    let _ = db.exec("UPDATE bot_users SET blocked=1 WHERE tg_id=?1", &[&t]);
+                    self.note_write("a gone chat not marked", "UPDATE bot_users SET blocked=1 WHERE tg_id=?1", &[&t]);
                 }
                 Err(_) => {}
             }
@@ -1731,7 +1734,7 @@ impl Bot {
             if keep { g.remove(&chat) } else { g.insert(chat, mid) }
         };
         if let Some(o) = old.filter(|o| *o != mid) {
-            let _ = self.call_res("deleteMessage", json!({"chat_id": chat, "message_id": o})).await;
+            self.best_effort("deleteMessage", json!({"chat_id": chat, "message_id": o})).await;
         }
     }
 
@@ -1739,7 +1742,7 @@ impl Bot {
     async fn close_screen(&self, chat: i64) {
         let old = self.screens.lock().unwrap_or_else(|e| e.into_inner()).remove(&chat);
         if let Some(o) = old {
-            let _ = self.call_res("deleteMessage", json!({"chat_id": chat, "message_id": o})).await;
+            self.best_effort("deleteMessage", json!({"chat_id": chat, "message_id": o})).await;
         }
     }
 
@@ -1747,7 +1750,7 @@ impl Bot {
     async fn drop_typed(&self, m: &Value) {
         let (chat, id) = (m["chat"]["id"].as_i64().unwrap_or(0), m["message_id"].as_i64().unwrap_or(0));
         if chat != 0 && id != 0 {
-            let _ = self.call_res("deleteMessage", json!({"chat_id": chat, "message_id": id})).await;
+            self.best_effort("deleteMessage", json!({"chat_id": chat, "message_id": id})).await;
         }
     }
 
@@ -1768,7 +1771,7 @@ impl Bot {
         }
         let mine = self.db().users_of_tg(tg).iter().any(|u| u.active());
         let text = if mine { MENU_MINE } else { MENU_NEW };
-        let _ = self.call("setChatMenuButton", json!({"chat_id": tg, "menu_button": {"type": "web_app", "text": text, "web_app": {"url": mini}}})).await;
+        self.best_effort("setChatMenuButton", json!({"chat_id": tg, "menu_button": {"type": "web_app", "text": text, "web_app": {"url": mini}}})).await;
     }
 
     /// An order's receipt to every admin, remembering each copy so the decision can be written on all of them
@@ -1877,7 +1880,7 @@ impl Bot {
             self.send(chat, "⚠️ ارسال فایل ناموفق بود؛ لطفاً چند دقیقه‌ی دیگر دوباره امتحان کنید یا با پشتیبانی در تماس باشید.", None).await;
             return;
         };
-        let _ = self.call("sendChatAction", json!({"chat_id": chat, "action": "upload_document"})).await;
+        self.best_effort("sendChatAction", json!({"chat_id": chat, "action": "upload_document"})).await;
         let part = match reqwest::multipart::Part::bytes(bytes).file_name(f.file_name()).mime_str(crate::apps::mime(abi)) {
             Ok(p) => p,
             Err(e) => {
@@ -2680,15 +2683,20 @@ impl Bot {
         // the chat's menu button opens the mini app (an admin can switch it off: mini_menu = 0)
         let mini = crate::miniapp::url(&self.app);
         if mini.starts_with("https://") && self.db().get("mini_menu") != "0" {
-            let _ = self.call("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": MENU_NEW, "web_app": {"url": mini}}})).await;
+            self.best_effort("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": MENU_NEW, "web_app": {"url": mini}}})).await;
         }
         // every chat that got an older menu button text gets the new one, once (a few per second, under Telegram's limit)
         if self.db().get("menu_text_v") != "2" {
             self.db().set("menu_text_v", "2");
             let me = self.clone();
             tokio::spawn(async move {
-                let ids: Vec<i64> = me.db().with(|c| { let mut s = c.prepare("SELECT tg_id FROM bot_users WHERE blocked=0").unwrap();
-                    let v = s.query_map([], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect(); v });
+                let ids: Vec<i64> = match me.db().rows("SELECT tg_id FROM bot_users WHERE blocked=0", [], |r| r.get(0)) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("bot: chats for the menu button not read: {}", e);
+                        return;
+                    }
+                };
                 for id in ids {
                     me.set_menu(id).await;
                     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
@@ -2714,7 +2722,7 @@ impl Bot {
                     self.set_poll_error(e);
                     // a webhook left on this token (it was used by another panel or service) blocks getUpdates
                     if e.contains("webhook is active") {
-                        let _ = self.call_res("deleteWebhook", json!({"drop_pending_updates": false})).await;
+                        self.best_effort("deleteWebhook", json!({"drop_pending_updates": false})).await;
                     }
                 }
             }
@@ -2757,7 +2765,7 @@ impl Bot {
         let name = from["first_name"].as_str().unwrap_or("");
         let lname = from["last_name"].as_str().unwrap_or("");
         let uname = from["username"].as_str().unwrap_or("");
-        let _ = self.db().exec(
+        self.note_write("a customer's row not written", 
             "INSERT INTO bot_users(tg_id,name,joined,ref_by,lname,uname) VALUES(?1,?2,?3,?4,?5,?6) \
              ON CONFLICT(tg_id) DO UPDATE SET name=excluded.name, lname=excluded.lname, uname=excluded.uname, blocked=0",
             &[&uid, &name, &now(), &ref_by, &lname, &uname],
@@ -2839,7 +2847,7 @@ impl Bot {
                 return;
             }
             let k = k.trim();
-            let _ = self.call("deleteMessage", json!({"chat_id": chat, "message_id": m["message_id"]})).await;
+            self.best_effort("deleteMessage", json!({"chat_id": chat, "message_id": m["message_id"]})).await;
             if k.len() < 32 || !k.chars().all(|c| c.is_ascii_alphanumeric()) {
                 self.send(chat, "⚠️ کلید باید حداقل 32 حرف و فقط حروف انگلیسی و عدد باشه.", None).await;
                 return;
@@ -2858,6 +2866,11 @@ impl Bot {
             Wait::Receipt(method) => self.got_receipt(uid, chat, &name, &method, m).await,
             Wait::TonTx(oid) => {
                 self.drop_typed(m).await;
+                // the same limit as receipts: after REJECT_LIMIT rejected in 24 hours no transaction is taken
+                if !self.admin(uid) && self.rejected_recently(uid) >= REJECT_LIMIT {
+                    self.send(chat, "⛔️ چند رسید شما در 24 ساعت گذشته رد شده؛ تا پایان این مدت رسید جدید پذیرفته نمی‌شود. برای پیگیری با پشتیبانی تماس بگیرید.", None).await;
+                    return;
+                }
                 let again = |me: &Self| me.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::TonTx(oid));
                 let kb = Some(ik(vec![vec![b("🔍 بررسی پرداخت", &format!("tchk:{}", oid))], vec![b(&self.bt("home"), "home")]]));
                 let Some(h) = crate::pay::hash_in(&text) else {
@@ -2883,7 +2896,10 @@ impl Bot {
                 self.drop_typed(m).await;
                 match self.check_name(&text, 0) {
                     Ok(n) => {
-                        let _ = self.db().exec("UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&n, &uid]);
+                        if !self.note_write("a config name not saved", "UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&n, &uid]) {
+                            self.send(chat, "⚠️ ذخیره‌ی نام نشد؛ چند لحظه بعد دوباره امتحان کنید.", None).await;
+                            return;
+                        }
                         self.after_name(uid, chat, &next).await;
                     }
                     Err(e) => {
@@ -2896,9 +2912,13 @@ impl Bot {
                 let Some(u) = self.db().user(id).filter(|_| self.admin(uid)) else { return };
                 match self.check_name(&text, id) {
                     Ok(n) => {
-                        let _ = self.db().exec("UPDATE users SET username=?1 WHERE id=?2", &[&n, &id]);
+                        let renamed = self.db().exec("UPDATE users SET username=?1 WHERE id=?2", &[&n, &id]);
+                        if let Err(e) = renamed {
+                            self.send(chat, &format!("⚠️ نام عوض نشد: <code>{}</code>", esc(&e)), None).await;
+                            return;
+                        }
                         if u.tg_id == uid {
-                            let _ = self.db().exec("UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&n, &uid]);
+                            self.note_write("the admin's config name not saved", "UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&n, &uid]);
                         }
                         let a = self.app.clone();
                         tokio::spawn(async move { sync::sync_all(&a).await });
@@ -3043,7 +3063,13 @@ impl Bot {
         let code_ok = pe.discount.is_empty() || self.code_percent(uid, &pe.discount) == Some(pe.percent);
         let (t, u) = self.price(uid, &p, &pe);
         let amount = if method == "card" { t.to_string() } else { u.to_string() };
-        let oid = self.new_order(uid, &p, &pe, method, &amount, "pending", &reference);
+        let oid = match self.new_order(uid, &p, &pe, method, &amount, "pending", &reference) {
+            Ok(oid) => oid,
+            Err(why) => {
+                self.send(chat, &format!("{}\nرسید شما را دوباره بفرستید یا با پشتیبانی تماس بگیرید.", why), None).await;
+                return;
+            }
+        };
         self.edit_ok(chat, 0, &format!("✅ <b>رسید سفارش {} ثبت شد</b>\n\nپس از تأیید پشتیبانی، اشتراک به‌صورت خودکار همین‌جا ارسال می‌شود (معمولاً چند دقیقه).\nنیازی به اقدام دیگری نیست 🙏", ltr(&format!("#{}", oid))), Some(self.home_kb(uid))).await;
         let offer = if pe.discount.is_empty() && pe.kind != "renew" { self.offer(uid).0 } else { 0 };
         let cap = format!(
@@ -3063,8 +3089,25 @@ impl Bot {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn new_order(&self, uid: i64, p: &Plan, pe: &Pending, method: &str, amount: &str, status: &str, reference: &str) -> i64 {
+    /// The order of a purchase, written before any payment starts. Err (for the customer) when it cannot be written
+    /// or its upgrade quote is no longer good (`upgrade::still_good`): nothing is charged then.
+    fn new_order(&self, uid: i64, p: &Plan, pe: &Pending, method: &str, amount: &str, status: &str, reference: &str) -> Result<i64, String> {
         let kind = if pe.kind.is_empty() { "new".to_string() } else { pe.kind.clone() };
+        let at = now();
+        // a receipt is for money already sent: it is always kept, the admin decides; a gateway payment starts only
+        // on a quote that is still good
+        if status == "waiting" {
+            if let Some(why) = self.quote_problem(p.id) {
+                return Err(why);
+            }
+        }
+        let oid = self.db().with(|c| -> rusqlite::Result<i64> {
+            c.execute(
+                "INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                rusqlite::params![uid, p.id, kind, pe.target, method, amount, status, reference, pe.discount, at, if pe.app { "app" } else { "" }],
+            )?;
+            Ok(c.last_insert_rowid())
+        }).map_err(|e| { eprintln!("bot: order of {} not written: {}", uid, e); "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.".to_string() })?;
         // the code belongs to this order now: an old button of the same purchase cannot use it again
         if !pe.discount.is_empty() {
             if let Some(x) = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&uid) {
@@ -3072,17 +3115,61 @@ impl Bot {
                 x.percent = 0;
             }
         }
-        let oid = self.db().with(|c| {
-            let _ = c.execute(
-                "INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                rusqlite::params![uid, p.id, kind, pe.target, method, amount, status, reference, pe.discount, now(), if pe.app { "app" } else { "" }],
-            );
-            c.last_insert_rowid()
-        });
         if pe.app && !pe.intent.is_empty() {
             crate::appapi::intent_order(&self.app, &pe.intent, oid);
         }
-        oid
+        Ok(oid)
+    }
+
+    /// Why an upgrade invoice can no longer be paid (its quote ran out or the account changed since), for the customer;
+    /// None for every other plan
+    fn quote_problem(&self, pid: i64) -> Option<String> {
+        match crate::upgrade::still_good(self.db(), pid, now()) {
+            Ok(()) => None,
+            Err(why) if why == "expired" || why == "changed" =>
+                Some("⏱ قیمت این ارتقا دیگر معتبر نیست (زمانش گذشته یا مصرف اشتراک تغییر کرده). از «ارتقا» دوباره قیمت بگیرید.".to_string()),
+            Err(why) => {
+                eprintln!("bot: upgrade quote {} not checked: {}", pid, why);
+                Some("⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.".to_string())
+            }
+        }
+    }
+
+    /// The gateway reference of a waiting order (an authority, a payment id, a memo); Err when it is not stored (the
+    /// payment could never be matched, so it must not start)
+    fn order_ref(&self, oid: i64, reference: &str) -> Result<(), String> {
+        match self.db().exec("UPDATE orders SET ref=?1 WHERE id=?2", &[&reference, &oid]) {
+            Ok(1) => Ok(()),
+            Ok(_) => Err(format!("order {} is gone", oid)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A waiting order whose payment never started (the gateway refused, the invoice was not made): `failed`, so it
+    /// never counts as open and the sweep removes it
+    fn order_failed(&self, oid: i64, why: &str) {
+        eprintln!("bot: order {} failed to start: {}", oid, why);
+        if let Err(e) = self.db().exec("UPDATE orders SET status='failed' WHERE id=?1 AND status='waiting'", &[&oid]) {
+            eprintln!("bot: order {} not marked failed: {}", oid, e);
+        }
+    }
+
+    /// A database write whose failure changes nothing for the customer (a name, a flag): logged under `what`
+    fn note_write(&self, what: &str, sql: &str, p: &[&dyn rusqlite::ToSql]) -> bool {
+        match self.db().exec(sql, p) {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("bot: {}: {}", what, e);
+                false
+            }
+        }
+    }
+
+    /// A Bot API call nothing waits on (a chat action, removing an old message): its failure is logged
+    async fn best_effort(&self, m: &str, body: Value) {
+        if let Err(e) = self.call_res(m, body).await {
+            eprintln!("bot: {} failed: {}", m, e.chars().take(200).collect::<String>());
+        }
     }
 
     // ============================================================ دکمه‌ها
@@ -3143,7 +3230,10 @@ impl Bot {
             // «use my Telegram name»: the name made from it, then on with the purchase or the trial
             "cfgsk:buy" | "cfgsk:trial" => {
                 let Some(h) = self.name_hint(uid) else { return };
-                let _ = self.db().exec("UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&h, &uid]);
+                if !self.note_write("a config name not saved", "UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2", &[&h, &uid]) {
+                    self.send(chat, "⚠️ ذخیره‌ی نام نشد؛ چند لحظه بعد دوباره امتحان کنید.", None).await;
+                    return;
+                }
                 self.waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&uid);
                 return self.after_name(uid, chat, if d.ends_with("trial") { "trial" } else { "buy" }).await;
             }
@@ -3592,9 +3682,12 @@ impl Bot {
         if !self.discount_still_ok(uid, &pe) {
             return self.discount_gone(uid, chat, &pe).await;
         }
+        let home = Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]));
+        if let Some(why) = self.quote_problem(p.id) {
+            return self.edit(chat, mid, &why, home).await;
+        }
         let (t, u) = self.price(uid, &p, &pe);
         let db = self.db();
-        let home = Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]));
         // an old button (the method was switched off or the plan has no price for it since)
         if !self.method_ok(method, t, u) {
             return self.edit(chat, mid, "⚠️ این روش پرداخت الان فعال نیست؛ روش دیگری انتخاب کنید.", home).await;
@@ -3645,16 +3738,26 @@ impl Bot {
                 self.edit(chat, mid, "🪙 <b>پرداخت ارزی</b>\n\n👇 ارز پرداخت را انتخاب کنید:", Some(ik(rows))).await;
             }
             "zp" => {
-                let oid = self.new_order(uid, &p, &pe, "zp", &t.to_string(), "waiting", "");
+                let oid = match self.new_order(uid, &p, &pe, "zp", &t.to_string(), "waiting", "") {
+                    Ok(oid) => oid,
+                    Err(why) => return self.edit(chat, mid, &why, home).await,
+                };
                 let cb = { let c = db.get("zp_callback"); if c.is_empty() { origin(&self.app) } else { c } };
                 let r = self.http.post("https://payment.zarinpal.com/pg/v4/payment/request.json").json(&json!({
                     "merchant_id": db.get("zp_merchant"), "amount": t * 10, "callback_url": cb, "description": format!("order {}", oid)
                 })).send().await;
-                let auth = match r { Ok(r) => r.json::<Value>().await.ok().and_then(|v| v["data"]["authority"].as_str().map(|s| s.to_string())), Err(_) => None };
-                let Some(auth) = auth else {
-                    return self.edit(chat, mid, "⚠️ خطای درگاه زرین‌پال؛ بعداً امتحان کنید.", home).await;
+                let auth = match r {
+                    Ok(r) => r.json::<Value>().await.map_err(|e| e.to_string())
+                        .and_then(|v| v["data"]["authority"].as_str().map(|s| s.to_string()).ok_or_else(|| format!("no authority: {}", v["errors"]))),
+                    Err(e) => Err(e.to_string()),
+                }.and_then(|a| self.order_ref(oid, &a).map(|()| a));
+                let auth = match auth {
+                    Ok(a) => a,
+                    Err(e) => {
+                        self.order_failed(oid, &e);
+                        return self.edit(chat, mid, "⚠️ خطای درگاه زرین‌پال؛ بعداً امتحان کنید.", home).await;
+                    }
                 };
-                let _ = db.exec("UPDATE orders SET ref=?1 WHERE id=?2", &[&auth, &oid]);
                 self.edit(chat, mid, &format!("🏦 مبلغ: <b>{}</b>\n\n1. «پرداخت» را بزنید\n2. بعد از پرداخت «بررسی پرداخت» را بزنید.", toman(t)),
                     Some(ik(vec![vec![b("💳 پرداخت", &format!("url:https://payment.zarinpal.com/pg/StartPay/{}", auth))],
                                  vec![b("🔍 بررسی پرداخت", &format!("chk:{}", oid))]]))).await;
@@ -3682,16 +3785,27 @@ impl Bot {
         if !self.db().get("np_coins").split(',').any(|c| !c.trim().is_empty() && c.trim() == coin) {
             return self.edit(chat, mid, "⚠️ این ارز الان برای پرداخت فعال نیست؛ ارز دیگری انتخاب کنید.", home).await;
         }
-        let oid = self.new_order(uid, &p, &pe, "np", &usd.to_string(), "waiting", "");
+        let oid = match self.new_order(uid, &p, &pe, "np", &usd.to_string(), "waiting", "") {
+            Ok(oid) => oid,
+            Err(why) => return self.edit(chat, mid, &why, home).await,
+        };
         let r = self.http.post("https://api.nowpayments.io/v1/payment").header("x-api-key", self.db().get("np_key")).json(&json!({
             "price_amount": usd, "price_currency": "usd", "pay_currency": coin, "order_id": oid.to_string(), "order_description": format!("order {}", oid)
         })).send().await;
-        let v = match r { Ok(r) => r.json::<Value>().await.ok(), Err(_) => None }.unwrap_or(Value::Null);
-        let pid = v["payment_id"].as_i64().map(|x| x.to_string()).or_else(|| v["payment_id"].as_str().map(|s| s.to_string()));
-        let Some(pid) = pid else {
-            return self.edit(chat, mid, "⚠️ خطای درگاه ارزی؛ بعداً امتحان کنید.", Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]))).await;
+        let v = match r { Ok(r) => r.json::<Value>().await.map_err(|e| e.to_string()), Err(e) => Err(e.to_string()) };
+        let started = v.and_then(|v| {
+            let pid = v["payment_id"].as_i64().map(|x| x.to_string()).or_else(|| v["payment_id"].as_str().map(|s| s.to_string()))
+                .ok_or_else(|| format!("no payment id: {}", v["message"]))?;
+            self.order_ref(oid, &pid)?;
+            Ok(v)
+        });
+        let v = match started {
+            Ok(v) => v,
+            Err(e) => {
+                self.order_failed(oid, &e);
+                return self.edit(chat, mid, "⚠️ خطای درگاه ارزی؛ بعداً امتحان کنید.", home).await;
+            }
         };
-        let _ = self.db().exec("UPDATE orders SET ref=?1 WHERE id=?2", &[&pid, &oid]);
         self.edit(chat, mid, &format!(
             "🪙 دقیقاً این مقدار را بفرستید:\n<b>{} {}</b>\n\nبه آدرس:\n<code>{}</code>\n\n✅ بعد از تأیید شبکه، اشتراک <b>خودکار</b> فعال می‌شود.",
             v["pay_amount"], esc(&coin.to_uppercase()), esc(v["pay_address"].as_str().unwrap_or(""))),
@@ -3719,9 +3833,15 @@ impl Bot {
         let Some(nano) = crate::pay::ton_nano(t, &r) else {
             return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای TON الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
         };
-        let oid = self.new_order(uid, p, pe, "ton", &t.to_string(), "waiting", "");
+        let oid = match self.new_order(uid, p, pe, "ton", &t.to_string(), "waiting", "") {
+            Ok(oid) => oid,
+            Err(why) => return self.edit(chat, mid, &why, home).await,
+        };
         let memo = format!("KANKI-{}-{}", oid, crate::util::rand_digits(4));
-        let _ = self.db().exec("UPDATE orders SET ref=?1 WHERE id=?2", &[&format!("{} {}", memo, nano), &oid]);
+        if let Err(e) = self.order_ref(oid, &format!("{} {}", memo, nano)) {
+            self.order_failed(oid, &e);
+            return self.edit(chat, mid, "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.", home).await;
+        }
         self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::TonTx(oid));
         let ton = crate::pay::ton_text(nano);
         let txt = format!(
@@ -3740,10 +3860,13 @@ impl Bot {
     fn tx_used(&self, hash: &str) -> bool {
         // 3.70: every used payment has its permanent row in `pay_tx`; the hash is also the last word of a paid
         // order's ref (orders from before; instr: no LIKE wildcards in a payment id). A read error counts as used.
-        let word = format!(" {}", hash);
+        // a TON hash under its hex key or the base64 older rows kept; a Stars charge id is the same in both. Only a
+        // paid order's ref counts: a claim waiting for an admin does not hold the payment (see `decide`)
+        let (key, old) = crate::pay::tx_forms(hash);
         self.db().with(|c| {
-            let ledger = c.query_row("SELECT COUNT(*) FROM pay_tx WHERE id=?1", [hash.trim()], |r| r.get::<_, i64>(0)).unwrap_or(1);
-            let refs = c.query_row("SELECT COUNT(*) FROM orders WHERE method IN ('ton','stars') AND instr(ref || ' ', ?1 || ' ')>0", [word], |r| r.get::<_, i64>(0)).unwrap_or(1);
+            let ledger = c.query_row("SELECT COUNT(*) FROM pay_tx WHERE id IN (?1,?2)", [&key, &old], |r| r.get::<_, i64>(0)).unwrap_or(1);
+            let refs = c.query_row("SELECT COUNT(*) FROM orders WHERE method IN ('ton','stars') AND status IN ('paid','approved','done','error') AND (instr(ref || ' ', ' ' || ?1 || ' ')>0 OR instr(ref || ' ', ' ' || ?2 || ' ')>0)",
+                [&key, &old], |r| r.get::<_, i64>(0)).unwrap_or(1);
             ledger + refs
         }) > 0
     }
@@ -3804,11 +3927,14 @@ impl Bot {
         }
         // a real payment into the wallet that does not fit this order by itself: the admins decide
         let why = if !by_comment { "بدون کامنت سفارش" } else if short { "کمتر از مبلغ سفارش" } else { "بعد از 2 ساعت (قیمت قدیمی)" };
-        if !self.claim_payment(oid, "pending", &format!("{} {} {}", memo, need, tx.hash), "ton", &tx.hash)? {
+        // 3.85: only named in the order; the payment is taken as used when an admin approves it (`review`), so an
+        // unverified claim never blocks the order the money was really for
+        let marked = self.db().exec("UPDATE orders SET status='pending', ref=?1 WHERE id=?2 AND status='waiting'", &[&format!("{} {} {}", memo, need, tx.hash), &oid])?;
+        if marked != 1 {
             return Ok(false);
         }
         self.waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&tg);
-        let hash_hex = crate::tunnel::link::b64decode(&tx.hash).map(hex::encode).unwrap_or_else(|| tx.hash.clone());
+        let hash_hex = tx.hash.clone();
         let cap = format!("🧾 <b>سفارش #{} · TON</b> ({})\n👤 <code>{}</code>\n💎 رسیده: <b>{} TON</b> · لازم: {} TON\n📝 کامنت: <code>{}</code> (باید: <code>{}</code>)\n🔗 https://tonviewer.com/transaction/{}",
             oid, why, tg, crate::pay::ton_text(tx.nano as u64), crate::pay::ton_text(need as u64), esc(&tx.comment), memo, hash_hex);
         self.notify_order(oid, &cap, ik(vec![vec![b("✅ تأیید", &format!("ap:{}", oid)), b("❌ رد", &format!("rj:{}", oid))]]), None).await;
@@ -3816,13 +3942,20 @@ impl Bot {
         Ok(false)
     }
 
+    /// The payment of a TON order among the wallet's last ones: its exact comment, never one already used, a full
+    /// one before a short one (a short one goes to the admins)
+    fn pick_ton<'a>(&self, list: &'a [crate::pay::TonIn], memo: &str, need: u128) -> Option<&'a crate::pay::TonIn> {
+        let mine: Vec<&crate::pay::TonIn> = list.iter().filter(|t| crate::pay::same_memo(&t.comment, memo) && !self.tx_used(&t.hash)).collect();
+        mine.iter().find(|t| t.nano >= need).or_else(|| mine.first()).copied()
+    }
+
     /// Looks for the payment of one TON order: by its comment among the wallet's last payments, then (when the
     /// customer sent one) by the transaction's hash. Ok(true) delivered, Ok(false) not found yet.
     async fn ton_check(&self, oid: i64, hash: Option<&str>) -> Result<bool, String> {
-        let Some((_, memo, _, created)) = self.ton_order(oid) else { return Err("این سفارش دیگر منتظر پرداخت نیست.".into()) };
+        let Some((_, memo, need, created)) = self.ton_order(oid) else { return Err("این سفارش دیگر منتظر پرداخت نیست.".into()) };
         let addr = self.db().get("ton_address");
         let list = crate::pay::recent(&self.app, &addr, created - 120).await.map_err(|_| "الان به شبکه‌ی TON دسترسی نیست؛ چند ثانیه بعد دوباره امتحان کنید.".to_string())?;
-        if let Some(tx) = list.iter().find(|t| crate::pay::same_memo(&t.comment, &memo)) {
+        if let Some(tx) = self.pick_ton(&list, &memo, need) {
             return self.ton_settle(oid, tx, true).await;
         }
         let Some(h) = hash else { return Ok(false) };
@@ -3843,18 +3976,23 @@ impl Bot {
             if crate::migrate::frozen() {
                 continue;
             }
-            let ids: Vec<(i64, i64)> = self.db().with(|c| {
-                let mut s = c.prepare("SELECT id,created FROM orders WHERE method='ton' AND status='waiting' AND created>?1").unwrap();
-                let v: Vec<(i64, i64)> = s.query_map([now() - 3 * 3600], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(|x| x.ok()).collect();
-                v
-            });
+            let ids: Vec<(i64, i64)> = match self.db().rows("SELECT id,created FROM orders WHERE method='ton' AND status='waiting' AND created>?1",
+                [now() - 3 * 3600], |r| Ok((r.get(0)?, r.get(1)?))) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("bot: waiting TON orders not read: {}", e);
+                    continue;
+                }
+            };
             let Some(since) = ids.iter().map(|x| x.1).min() else { continue };
             let Ok(list) = crate::pay::recent(&self.app, &self.db().get("ton_address"), since - 120).await else { continue };
             let ids: Vec<i64> = ids.into_iter().map(|x| x.0).collect();
             for oid in ids {
-                let Some((_, memo, _, _)) = self.ton_order(oid) else { continue };
-                if let Some(tx) = list.iter().find(|t| crate::pay::same_memo(&t.comment, &memo)) {
-                    let _ = self.ton_settle(oid, tx, true).await;
+                let Some((_, memo, need, _)) = self.ton_order(oid) else { continue };
+                if let Some(tx) = self.pick_ton(&list, &memo, need) {
+                    if let Err(e) = self.ton_settle(oid, tx, true).await {
+                        eprintln!("bot: TON order {} not settled: {}", oid, e);
+                    }
                 }
             }
         }
@@ -3869,9 +4007,15 @@ impl Bot {
         };
         let su = crate::pay::star_usd(self.db());
         let n = crate::pay::stars_for(t, &r, su);
-        let oid = self.new_order(uid, p, pe, "stars", &t.to_string(), "waiting", "");
+        let oid = match self.new_order(uid, p, pe, "stars", &t.to_string(), "waiting", "") {
+            Ok(oid) => oid,
+            Err(why) => return self.edit(chat, mid, &why, home).await,
+        };
         let nonce = crate::util::rand_token(10);
-        let _ = self.db().exec("UPDATE orders SET ref=?1 WHERE id=?2", &[&format!("{} {}", nonce, n), &oid]);
+        if let Err(e) = self.order_ref(oid, &format!("{} {}", nonce, n)) {
+            self.order_failed(oid, &e);
+            return self.edit(chat, mid, "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.", home).await;
+        }
         // 3.73: no dollar rate or formula for the customer; the amount alone on its line
         self.edit(chat, mid, &format!(
             "⭐️ <b>پرداخت با استارز تلگرام</b> · سفارش {}\n\n💰 مبلغ:\n{}\n(معادل {})\n\n👇 روی دکمه پرداخت در پیام زیر بزنید.\nپس از پرداخت، اشتراک به‌صورت <b>خودکار</b> همین‌جا تحویل می‌شود.",
@@ -3882,7 +4026,7 @@ impl Bot {
             "payload": format!("kk:{}:{}", oid, nonce), "currency": "XTR", "prices": [{"label": p.name.chars().take(30).collect::<String>(), "amount": n}],
         })).await;
         if let Err(e) = res {
-            let _ = self.db().exec("UPDATE orders SET status='error' WHERE id=?1 AND status='waiting'", &[&oid]);
+            self.order_failed(oid, &e);
             self.send(chat, &format!("⚠️ ساختن فاکتور استارز نشد: {}\nروش دیگری انتخاب کنید.", esc(&e)), None).await;
         }
     }
@@ -3910,7 +4054,7 @@ impl Bot {
         if !ok {
             body["error_message"] = json!("این فاکتور دیگر معتبر نیست؛ از ربات دوباره خرید کنید.");
         }
-        let _ = self.call_res("answerPreCheckoutQuery", body).await;
+        self.best_effort("answerPreCheckoutQuery", body).await;
     }
 
     /// The Stars were really paid (Telegram's own message): the order is delivered once; a payment that fits
@@ -4070,7 +4214,7 @@ impl Bot {
             // another call delivered it (or it was rejected) meanwhile
             Ok(None) => return,
             Err(e) => {
-                let _ = self.db().exec("UPDATE orders SET status='error' WHERE id=?1 AND status NOT IN ('done','rejected','failed')", &[&oid]);
+                self.note_write("a failed delivery not marked", "UPDATE orders SET status='error' WHERE id=?1 AND status NOT IN ('done','rejected','failed')", &[&oid]);
                 self.notify_admins(&format!("⚠️ خطا در سفارش #{}: <code>{}</code>", oid, esc(&e)), None, None).await;
                 self.send(o.1, "⚠️ پرداخت ثبت شد ولی ساخت اشتراک خطا داد؛ پشتیبانی پیگیری می‌کند.", None).await;
                 return;
@@ -4213,6 +4357,33 @@ impl Bot {
         self.db().with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE tg_id=?1 AND status='rejected' AND decided>?2", rusqlite::params![uid, now() - 86400], |r| r.get(0)).unwrap_or(REJECT_LIMIT))
     }
 
+    /// An admin's decision on a pending (or failed-delivery) order, in one transaction: `to` is approved or rejected.
+    /// An approved TON order the chain did not match by itself takes its transaction now (`pay_tx`): one another
+    /// order already took is refused (Err "payment already used"). Ok(false) when someone decided first.
+    fn decide(&self, oid: i64, to: &str) -> Result<bool, String> {
+        self.db().immediate(|c| {
+            let n = c.execute("UPDATE orders SET status=?1, decided=?3 WHERE id=?2 AND status IN ('pending','error')", rusqlite::params![to, oid, now()]).map_err(sqlerr)?;
+            if n != 1 {
+                return Ok(false);
+            }
+            let (method, rf): (String, String) = c.query_row("SELECT method, COALESCE(ref,'') FROM orders WHERE id=?1", [oid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sqlerr)?;
+            if to != "approved" || method != "ton" {
+                return Ok(true);
+            }
+            // «memo nano hash»: an order paid by the chain alone has its hash already taken for itself
+            let Some(h) = rf.split_whitespace().nth(2) else { return Ok(true) };
+            let (key, old) = crate::pay::tx_forms(h);
+            let owner: Option<i64> = rusqlite::OptionalExtension::optional(
+                c.query_row("SELECT oid FROM pay_tx WHERE id IN (?1,?2) LIMIT 1", [&key, &old], |r| r.get(0))).map_err(sqlerr)?;
+            match owner {
+                Some(x) if x == oid => Ok(true),
+                Some(_) => Err("payment already used".into()),
+                None if crate::db::txn::use_payment(c, &key, "ton", oid)? => Ok(true),
+                None => Err("payment already used".into()),
+            }
+        })
+    }
+
     async fn review(&self, _chat: i64, _mid: i64, q: &Value, approve: bool, oid: i64) {
         let qid = q["id"].as_str().unwrap_or("").to_string();
         let Some(o) = self.order(oid) else {
@@ -4220,8 +4391,11 @@ impl Bot {
         };
         // approve and reject tapped together (or twice): only the first decision counts
         let to = if approve { "approved" } else { "rejected" };
-        if !matches!(self.db().exec("UPDATE orders SET status=?1, decided=?3 WHERE id=?2 AND status IN ('pending','error')", &[&to, &oid, &now()]), Ok(1)) {
-            return self.answer(&qid, "این سفارش قبلاً بررسی شده.", true).await;
+        match self.decide(oid, to) {
+            Ok(true) => {}
+            Ok(false) => return self.answer(&qid, "این سفارش قبلاً بررسی شده.", true).await,
+            Err(e) if e == "payment already used" => return self.answer(&qid, "⚠️ این تراکنش TON قبلاً برای سفارش دیگری پذیرفته شده؛ تأیید نشد.", true).await,
+            Err(e) => return self.answer(&qid, &format!("⚠️ ثبت تصمیم نشد: {}", e), true).await,
         }
         // the button stops loading at once: making the account and sending it can take a few seconds
         self.answer(&qid, if approve { "✅ سفارش تأیید شد؛ کانفیگ برای مشتری ارسال می‌شود" } else { "❌ سفارش رد شد" }, false).await;
@@ -4491,11 +4665,15 @@ impl Bot {
                 { self.edit(chat, mid, &txt, back).await; true }
             }
             "a:pend" => {
-                let rows: Vec<(i64, String, String, String, i64)> = db.with(|c| {
-                    let mut s = c.prepare("SELECT id,method,amount,status,tg_id FROM orders WHERE status IN ('pending','waiting','error') ORDER BY id DESC LIMIT 15").unwrap();
-                    let v: Vec<(i64, String, String, String, i64)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().filter_map(|x| x.ok()).collect();
-                    v
-                });
+                let rows: Vec<(i64, String, String, String, i64)> = match db.rows(
+                    "SELECT id,method,amount,status,tg_id FROM orders WHERE status IN ('pending','waiting','error') ORDER BY id DESC LIMIT 15", [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.edit(chat, mid, &format!("⚠️ خواندن سفارش‌ها نشد: <code>{}</code>", esc(&e)), back).await;
+                        return true;
+                    }
+                };
                 if rows.is_empty() {
                     { self.edit(chat, mid, "سفارش بازی وجود ندارد ✅", back).await; return true; }
                 }
@@ -4670,11 +4848,13 @@ impl Bot {
                 { self.edit(chat, mid, &format!("🖥 <b>نودها</b>\n\n{}\n\nافزودن نود از پنل وب انجام می‌شود.", txt.join("\n")), back).await; true }
             }
             "a:disc" => {
-                let rows: Vec<(String, i64, i64)> = db.with(|c| {
-                    let mut s = c.prepare("SELECT code,percent,uses_left FROM discounts").unwrap();
-                    let v: Vec<(String, i64, i64)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().filter_map(|x| x.ok()).collect();
-                    v
-                });
+                let rows: Vec<(String, i64, i64)> = match db.rows("SELECT code,percent,uses_left FROM discounts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.edit(chat, mid, &format!("⚠️ خواندن کدهای تخفیف نشد: <code>{}</code>", esc(&e)), back).await;
+                        return true;
+                    }
+                };
                 let mut kb: Kb = rows.iter().map(|r| vec![b(&format!("🎟 {} · {}% · {} بار", r.0, r.1, r.2), "noop"), b("🗑", &format!("dd:{}", r.0))]).collect();
                 kb.push(vec![b("➕ کد جدید", "da")]);
                 kb.push(vec![b("⬅️ پنل مدیریت", "adm")]);
@@ -5057,7 +5237,8 @@ impl Bot {
             "psw" => {
                 // the plan's tier: basic -> pro -> vip -> basic (accounts already sold keep what they have)
                 let id: i64 = rest.parse().unwrap_or(0);
-                if let Err(e) = db.exec("UPDATE plans SET service=CASE COALESCE(service,'vip') WHEN 'basic' THEN 'pro' WHEN 'pro' THEN 'vip' ELSE 'basic' END WHERE id=?1", &[&id]) {
+                // a listed plan only: a custom purchase or an upgrade invoice (2) keeps the tier it was sold at
+                if let Err(e) = db.exec("UPDATE plans SET service=CASE COALESCE(service,'vip') WHEN 'basic' THEN 'pro' WHEN 'pro' THEN 'vip' ELSE 'basic' END WHERE id=?1 AND COALESCE(active,1) IN (0,1)", &[&id]) {
                     eprintln!("bot: plan {} tier not changed: {}", id, e);
                 }
                 self.plan_view(chat, mid, id).await;
@@ -5065,7 +5246,10 @@ impl Bot {
             "pt" => {
                 let id: i64 = rest.parse().unwrap_or(0);
                 // only on (1) and off (0): a custom purchase's plan (2) would become -1
-                let _ = db.exec("UPDATE plans SET active=1-active WHERE id=?1 AND active IN (0,1)", &[&id]);
+                let done = db.exec("UPDATE plans SET active=1-active WHERE id=?1 AND active IN (0,1)", &[&id]);
+                if let Err(e) = done {
+                    return self.edit(chat, mid, &format!("⚠️ پلن عوض نشد: <code>{}</code>", esc(&e)), Some(ik(vec![vec![b("📦 پلن‌ها", "a:plans")]]))).await;
+                }
                 self.plan_view(chat, mid, id).await;
             }
             "pd" => {
@@ -5074,8 +5258,12 @@ impl Bot {
             }
             "pdy" => {
                 let id: i64 = rest.parse().unwrap_or(0);
-                let _ = db.exec("DELETE FROM plans WHERE id=?1", &[&id]);
-                self.admin_view(uid, chat, mid, "a:plans").await;
+                // a plan a purchase points at is only retired (a payment approved later still finds it); a custom
+                // purchase or an upgrade invoice is never removed here
+                match db.immediate(|c| crate::api::remove_plans(c, Some(id))) {
+                    Ok(_) => { self.admin_view(uid, chat, mid, "a:plans").await; }
+                    Err(e) => self.edit(chat, mid, &format!("⚠️ پلن حذف نشد: <code>{}</code>", esc(&e)), Some(ik(vec![vec![b("📦 پلن‌ها", "a:plans")]]))).await,
+                }
             }
             "ck" => self.cat_view(chat, mid, rest.parse().unwrap_or(usize::MAX)).await,
             "cr" | "cx" => {
@@ -5084,7 +5272,10 @@ impl Bot {
                     return;
                 };
                 if head == "cx" {
-                    let _ = db.exec("UPDATE plans SET category='' WHERE category=?1", &[&name]);
+                    let done = db.exec("UPDATE plans SET category='' WHERE category=?1", &[&name]);
+                    if let Err(e) = done {
+                        return self.edit(chat, mid, &format!("⚠️ دسته حذف نشد: <code>{}</code>", esc(&e)), Some(ik(vec![vec![b("⬅️ دسته‌بندی‌ها", "a:cats")]]))).await;
+                    }
                     self.admin_view(uid, chat, mid, "a:cats").await;
                     return;
                 }
@@ -5165,7 +5356,10 @@ impl Bot {
                     Some(ik(vec![vec![b("⬅️ پنل مدیریت", "adm")]]))).await;
             }
             "dd" => {
-                let _ = db.exec("DELETE FROM discounts WHERE code=?1", &[&rest]);
+                let done = db.exec("DELETE FROM discounts WHERE code=?1", &[&rest]);
+                if let Err(e) = done {
+                    return self.edit(chat, mid, &format!("⚠️ کد حذف نشد: <code>{}</code>", esc(&e)), Some(ik(vec![vec![b("🎟 کدها", "a:disc")]]))).await;
+                }
                 self.admin_view(uid, chat, mid, "a:disc").await;
             }
             "u" => {
@@ -5360,11 +5554,15 @@ impl Bot {
             }
             Wait::CatRename(old) => {
                 let v = text.trim();
-                if v.is_empty() || v == "-" {
-                    self.send(chat, "⚠️ اسم دسته خالی نباشد.", Some(ik(vec![vec![b("⬅️ دسته‌بندی‌ها", "a:cats")]]))).await;
+                if v.is_empty() || v == "-" || v.chars().count() > 40 {
+                    self.send(chat, "⚠️ اسم دسته خالی نباشد و حداکثر 40 حرف باشد.", Some(ik(vec![vec![b("⬅️ دسته‌بندی‌ها", "a:cats")]]))).await;
                     return;
                 }
-                let _ = db.exec("UPDATE plans SET category=?1 WHERE category=?2", &[&v, &old]);
+                let renamed = db.exec("UPDATE plans SET category=?1 WHERE category=?2", &[&v, &old]);
+                if let Err(e) = renamed {
+                    self.send(chat, &format!("⚠️ اسم دسته عوض نشد: <code>{}</code>", esc(&e)), Some(ik(vec![vec![b("⬅️ دسته‌بندی‌ها", "a:cats")]]))).await;
+                    return;
+                }
                 self.send(chat, "✅ اسم دسته عوض شد", None).await;
                 self.admin_view(uid, chat, 0, "a:cats").await;
             }
@@ -5503,7 +5701,6 @@ impl Bot {
             }
             _ => {}
         }
-        let _ = uid;
     }
 
     // ============================================================ هدیه (جبران قطعی)
@@ -5600,7 +5797,10 @@ impl Bot {
             if !used_up && t - u.created_at < 2 * 3600 && !u.expired() {
                 continue;
             }
-            let _ = self.db().exec("UPDATE users SET warned=warned|16 WHERE id=?1", &[&u.id]);
+            // the flag first: a message that cannot be marked as sent would go again every round
+            if !self.note_write("the trial offer not marked", "UPDATE users SET warned=warned|16 WHERE id=?1", &[&u.id]) {
+                continue;
+            }
             self.trial_offer_msg(u.tg_id, used_up || u.expired()).await;
         }
     }
@@ -5627,16 +5827,26 @@ impl Bot {
     /// volume when renewed now; 4 = the end; 8 = the win-back, 5 days after the end with nothing renewed: the
     /// BACK20 code for `back_hours`.
     async fn retention(&self, t: i64) {
-        let users: Vec<User> = self.db().users().into_iter().filter(|u| u.tg_id != 0 && u.notes != "trial").collect();
+        // offers that ran out (the renewal bonus of an account, a win-back of a customer): their rows go
+        if let Err(e) = self.db().exec("DELETE FROM settings WHERE (k LIKE 'rbonus:%' OR k LIKE 'pc_back:%') AND CAST(v AS INTEGER)<?1", &[&t]) {
+            eprintln!("bot: old renewal offers not removed: {}", e);
+        }
+        // an account the admin switched off is not reminded or courted
+        let users: Vec<User> = self.db().users().into_iter().filter(|u| u.tg_id != 0 && u.notes != "trial" && u.enabled).collect();
+        let pace = || tokio::time::sleep(std::time::Duration::from_millis(60));
         for u in &users {
             let mut flag = u.warned;
+            // the flag first: a message that cannot be marked as sent would go again every round
+            let mark = |flag: i64| self.note_write("a retention message not marked", "UPDATE users SET warned=?1 WHERE id=?2", &[&flag, &u.id]);
             let renew = |id: i64, label: &str| vec![vec![b(label, &format!("rnw:{}", id))]];
             if u.active() {
                 let near_end = u.expires_at > 0 && u.expires_at - t < 48 * 3600;
                 let near_full = u.limit_gb > 0.0 && u.used_gb() >= u.limit_gb * 0.85;
                 if (near_end || near_full) && flag & 2 == 0 {
                     flag |= 2 | 1;
-                    let _ = self.db().exec("UPDATE users SET warned=?1 WHERE id=?2", &[&flag, &u.id]);
+                    if !mark(flag) {
+                        continue;
+                    }
                     let pct = self.num_set("renew_bonus_pct", 0, 100);
                     // the extra volume waits for a renewal until a day after the end
                     let until = if u.expires_at > 0 { u.expires_at.max(t) + 86400 } else { t + 3 * 86400 };
@@ -5649,13 +5859,16 @@ impl Bot {
                         msg.push_str(&format!("\n\n🎁 با تمدید در همین زمان، <b>{} حجم هدیه</b> دریافت می‌کنید.", pct_fa(pct)));
                     }
                     self.send(u.tg_id, &msg, Some(ik(renew(u.id, "🔄 تمدید همین سرویس")))).await;
+                    pace().await;
                 }
                 continue;
             }
             if flag & 4 == 0 {
                 flag |= 4;
-                let _ = self.db().exec("UPDATE users SET warned=?1 WHERE id=?2", &[&flag, &u.id]);
-                self.send(u.tg_id, &format!("⛔ <b>اشتراک {} به پایان رسید</b>\n\n👇 برای اتصال مجدد، اشتراک خود را تمدید کنید.", esc(&u.username)), Some(ik(renew(u.id, "🔄 تمدید همین سرویس")))).await;
+                if mark(flag) {
+                    self.send(u.tg_id, &format!("⛔ <b>اشتراک {} به پایان رسید</b>\n\n👇 برای اتصال مجدد، اشتراک خود را تمدید کنید.", esc(&u.username)), Some(ik(renew(u.id, "🔄 تمدید همین سرویس")))).await;
+                    pace().await;
+                }
                 continue;
             }
             // the win-back: ended 5 days ago (not long before: an old account is left alone), nothing renewed,
@@ -5664,7 +5877,9 @@ impl Bot {
             let others = users.iter().any(|x| x.tg_id == u.tg_id && x.id != u.id && x.active());
             if ended && flag & 8 == 0 && !others {
                 flag |= 8;
-                let _ = self.db().exec("UPDATE users SET warned=?1 WHERE id=?2", &[&flag, &u.id]);
+                if !mark(flag) {
+                    continue;
+                }
                 let (pct, hours) = (self.num_set("back_pct", 0, 90), self.num_set("back_hours", 1, 720));
                 if pct <= 0 {
                     continue;
@@ -5673,6 +5888,7 @@ impl Bot {
                 let msg = format!("💙 <b>منتظر بازگشت شما هستیم</b>\n\nاشتراک <b>{}</b> را می‌توانید با <b>{} تخفیف</b> تمدید کنید (معتبر تا {} ساعت).\n\n🎟 کد تخفیف: <code>{}</code>",
                     esc(&u.username), pct_fa(pct), fa_digits(&hours.to_string()), self.back_code());
                 self.send(u.tg_id, &msg, Some(ik(vec![vec![b(&format!("🔄 تمدید با {} تخفیف", pct_fa(pct)), &format!("rbk:{}", u.id))]]))).await;
+                pace().await;
             }
         }
     }
@@ -5701,10 +5917,10 @@ impl Bot {
                 crate::monitor::notify("⚠️ <b>یک برنامه‌ی دیگر هم از همین ربات فروش استفاده می‌کند</b> (مثلاً پنل روی سرور قبلی هنوز روشن است).\nهر دو به مشتری‌ها جواب می‌دهند و هر دو در کانال پست می‌گذارند. پنل قدیمی را خاموش کن: <code>systemctl disable --now kanki-panel</code>", None).await;
             }
             // پرداخت‌های ارزی خودکار
-            let waiting: Vec<i64> = self.db().with(|c| {
-                let mut s = c.prepare("SELECT id FROM orders WHERE status='waiting' AND method='np' AND created>?1").unwrap();
-                let v: Vec<i64> = s.query_map([now() - 2 * 86400], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect();
-                v
+            let waiting: Vec<i64> = self.db().rows("SELECT id FROM orders WHERE status='waiting' AND method='np' AND created>?1",
+                [now() - 2 * 86400], |r| r.get(0)).unwrap_or_else(|e| {
+                eprintln!("bot: waiting crypto orders not read: {}", e);
+                vec![]
             });
             for oid in waiting {
                 self.settle_gateway(oid).await;
@@ -6721,9 +6937,10 @@ mod flow_tests {
 
     fn ton_tx(hash_byte: u8, nano: u64, comment: &str, at: i64) -> Value {
         let hash = crate::util::b64(&[hash_byte; 32]);
-        json!({"account": "0:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8", "hash": hash, "now": at,
+        let me = "0:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8";
+        json!({"account": me, "hash": hash, "now": at,
             "description": {"aborted": false, "credit_ph": {"credit": nano.to_string()}},
-            "in_msg": {"source": "0:ABCD", "value": nano.to_string(), "bounced": false,
+            "in_msg": {"source": "0:ABCD", "destination": me, "value": nano.to_string(), "bounced": false,
                 "message_content": {"decoded": {"type": "text_comment", "comment": comment}}},
             "out_msgs": [], "finality": "finalized"})
     }
@@ -6958,10 +7175,60 @@ mod flow_tests {
         assert!(buttons(&log, ADMIN).iter().any(|b| b.1 == format!("ap:{}", oid2)), "{:?}", buttons(&log, ADMIN));
         assert!(last(&log, ADMIN).contains("کمتر از مبلغ"), "{}", last(&log, ADMIN));
         assert_eq!(db.users_of_tg(buyer).len(), 1);
+        // 3.85: a claim the chain does not settle alone takes its transaction only when an admin approves it
+        let short = crate::pay::tx_key(&crate::util::b64(&[3u8; 32]));
+        let taken = |db: &crate::db::Db| -> Option<i64> { db.with(|c| c.query_row("SELECT oid FROM pay_tx WHERE id=?1", [&short], |r| r.get(0)).ok()) };
+        assert_eq!(taken(db), None);
+        assert!(!bot.tx_used(&crate::util::b64(&[3u8; 32])), "a claim waiting for an admin does not hold the payment");
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid2)).await;
+        assert_eq!(taken(db), Some(oid2));
+        assert_eq!(last_order(&bot, buyer).2, "done");
+        // another pending order naming the same transaction cannot be approved with it
+        let oid3 = db.with(|c| {
+            c.execute("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(?1,1,'new',0,'ton','1','pending',?2,'',?3)",
+                rusqlite::params![buyer, format!("KANKI-0-1 1 {}", crate::util::b64(&[3u8; 32])), now()]).unwrap();
+            c.last_insert_rowid()
+        });
+        assert_eq!(bot.decide(oid3, "approved"), Err("payment already used".to_string()));
+        assert_eq!(bot.order(oid3).map(|o| o.6), Some("pending".to_string()), "the refusal rolls the decision back");
         // a TON address with a wrong checksum is not saved
         tap(&bot, from(ADMIN, "Admin", "admin"), "set:ton_address").await;
         say(&bot, from(ADMIN, "Admin", "admin"), "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBJ").await;
         assert_eq!(db.get("ton_address"), MY_TON);
+    }
+
+    /// 3.85: an upgrade invoice whose quote ran out starts no payment (card shown or gateway order): a fresh upgrade
+    /// prices it again
+    #[tokio::test]
+    async fn a_stale_upgrade_invoice_starts_no_payment() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        let buyer = 7351;
+        paying(&bot, buyer).await;
+        db.set("ton_on", "1");
+        db.set("ton_address", MY_TON);
+        db.set("card_on", "1");
+        db.set("card_number", "6037991234567890");
+        let u = bot.create_account_svc(buyer, 20.0, 30, 1, "", 0, "basic").unwrap();
+        let t = now();
+        let inv = db.with(|c| {
+            c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,service,old_toman,made,quote_exp,quote_ratio) VALUES('up',30,50,90000,0,1,0,2,?1,'vip',190000,?2,?3,0.5)",
+                rusqlite::params![format!("upgrade:{}:1", u.id), t - 3 * 3600, t - 3600]).unwrap();
+            c.last_insert_rowid()
+        });
+        let orders = |db: &crate::db::Db| -> i64 { db.with(|c| c.query_row("SELECT COUNT(*) FROM orders WHERE tg_id=?1", [buyer], |r| r.get(0)).unwrap()) };
+        for m in ["pay:card", "pay:ton"] {
+            bot.pend.lock().unwrap().insert(buyer, Pending { plan: inv, kind: "upgrade".into(), target: u.id, ..Default::default() });
+            tap(&bot, from(buyer, "Ali", "ali"), m).await;
+            assert!(last(&log, buyer).contains("معتبر نیست"), "{}: {}", m, last(&log, buyer));
+            assert!(!last(&log, buyer).contains("TON</b>") && !last(&log, buyer).contains("شماره کارت"), "{}", last(&log, buyer));
+        }
+        assert_eq!(orders(db), 0);
+        // the same invoice within its time: the card page shows
+        db.exec("UPDATE plans SET quote_exp=?1, quote_ratio=0 WHERE id=?2", &[&(t + 3600), &inv]).unwrap();
+        bot.pend.lock().unwrap().insert(buyer, Pending { plan: inv, kind: "upgrade".into(), target: u.id, ..Default::default() });
+        tap(&bot, from(buyer, "Ali", "ali"), "pay:card").await;
+        assert!(last(&log, buyer).contains("شماره کارت"), "{}", last(&log, buyer));
     }
 
     #[tokio::test]

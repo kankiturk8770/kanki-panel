@@ -189,8 +189,30 @@ fn num(v: &Value) -> Option<f64> {
 }
 
 /// The price list from a JSON object (any part missing or wrong keeps its default); Err for a value out of range
+/// 3.85: a part that is there but is not what it should be (a word for a number, a list that is not one) is an Err too,
+/// and at most `MAX_TIERS` volume tiers.
 pub fn parse(v: &Value) -> Result<Pricing, String> {
     let mut p = Pricing::default();
+    if !v.is_object() {
+        return Err("pricing".into());
+    }
+    // a value given must be a number (a missing or null one keeps its default)
+    let given = |x: &Value, what: &str| -> Result<Option<f64>, String> {
+        match x {
+            Value::Null => Ok(None),
+            x => num(x).map(Some).ok_or_else(|| what.to_string()),
+        }
+    };
+    match &v["tiers"] {
+        Value::Null => {}
+        Value::Array(a) if !a.is_empty() && a.len() <= MAX_TIERS => {}
+        _ => return Err("tiers".into()),
+    }
+    for k in ["gb", "days"] {
+        if !matches!(&v[k], Value::Null | Value::Array(_)) {
+            return Err(k.into());
+        }
+    }
     if let Some(a) = v["tiers"].as_array() {
         let mut t = vec![];
         for x in a {
@@ -217,7 +239,11 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
         let (o, was) = (&v["services"][k], &v["services"][old]);
         for (f, slot, max) in [("base", &mut s.base, 10_000_000.0), ("factor", &mut s.factor, 10.0), ("user", &mut s.user, 10_000_000.0), ("month", &mut s.month, 10_000_000.0), ("mult", &mut s.mult, 5.0)] {
             // each value under the tier's name, else under its name before 3.78
-            if let Some(x) = num(&o[f]).or_else(|| num(&was[f])) {
+            let x = match given(&o[f], &format!("{}.{}", k, f))? {
+                Some(x) => Some(x),
+                None => given(&was[f], &format!("{}.{}", k, f))?,
+            };
+            if let Some(x) = x {
                 if !(0.0..=max).contains(&x) || (f == "mult" && x < 0.5) {
                     return Err(format!("{}.{}", k, f));
                 }
@@ -225,25 +251,25 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
             }
         }
     }
-    if let Some(x) = num(&v["margin"]) {
+    if let Some(x) = given(&v["margin"], "margin")? {
         if !(0.0..=100.0).contains(&x) { return Err("margin".into()); }
         p.margin = x;
     }
-    if let Some(x) = num(&v["round"]) {
+    if let Some(x) = given(&v["round"], "round")? {
         if !(1.0..=1_000_000.0).contains(&x) { return Err("round".into()); }
         p.round = x;
     }
-    let int = |x: &Value| num(x).map(|f| f.round() as i64);
-    if let (Some(a), Some(b)) = (int(&v["gb"][0]), int(&v["gb"][1])) {
+    let int = |x: &Value, what: &str| given(x, what).map(|o| o.map(|f| f.round() as i64));
+    if let (Some(a), Some(b)) = (int(&v["gb"][0], "gb")?, int(&v["gb"][1], "gb")?) {
         if a < 1 || b < a || b > 5000 { return Err("gb".into()); }
         (p.min_gb, p.max_gb) = (a, b);
     }
-    if let (Some(a), Some(b)) = (int(&v["days"][0]), int(&v["days"][1])) {
-        let st = int(&v["days"][2]).unwrap_or(p.step_days);
+    if let (Some(a), Some(b)) = (int(&v["days"][0], "days")?, int(&v["days"][1], "days")?) {
+        let st = int(&v["days"][2], "days")?.unwrap_or(p.step_days);
         if a < 1 || b < a || b > 730 || st < 1 { return Err("days".into()); }
         (p.min_days, p.max_days, p.step_days) = (a, b, st);
     }
-    if let Some(u) = int(&v["users"]) {
+    if let Some(u) = int(&v["users"], "users")? {
         if !(1..=10).contains(&u) { return Err("users".into()); }
         p.max_users = u;
     }
@@ -336,8 +362,8 @@ pub fn custom_plan(db: &Db, requested: &str, gb: i64, days: i64, users: i64) -> 
         if let Some(id) = old {
             return Ok(id);
         }
-        c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,service) VALUES(?1,?2,?3,?4,0,?5,0,2,'',?6)",
-            rusqlite::params![name, days, gb as f64, toman, users, svc]).map_err(|e| e.to_string())?;
+        c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,service,made) VALUES(?1,?2,?3,?4,0,?5,0,2,'',?6,?7)",
+            rusqlite::params![name, days, gb as f64, toman, users, svc, crate::util::now()]).map_err(|e| e.to_string())?;
         Ok(c.last_insert_rowid())
     })
 }
@@ -376,17 +402,25 @@ pub fn standard_plans(_p: &Pricing) -> Vec<(&'static str, String, i64, f64, i64,
 /// (active 0), so every order keeps its plan's name and service. Custom purchases and upgrades (active 2) stay.
 /// Returns how many plans were added (0 when the transaction failed and nothing changed).
 pub fn load_standard(db: &Db) -> usize {
+    load(db, None)
+}
+
+/// `load_standard`, and the meta flag `flag` set in the same transaction (a load that failed leaves it unset)
+fn load(db: &Db, flag: Option<&str>) -> usize {
     let p = pricing(db);
     let list = standard_plans(&p);
     let res = db.immediate(|c| {
         let e = |x: rusqlite::Error| x.to_string();
-        c.execute("DELETE FROM plans WHERE COALESCE(active,1) IN (0,1) AND id NOT IN (SELECT DISTINCT plan_id FROM orders WHERE plan_id IS NOT NULL)", []).map_err(e)?;
+        c.execute(&format!("DELETE FROM plans WHERE COALESCE(active,1) IN (0,1) AND id NOT IN ({})", crate::db::PLANS_IN_USE), []).map_err(e)?;
         c.execute("UPDATE plans SET active=0 WHERE active=1", []).map_err(e)?;
         let mut n = 0;
         for (svc, name, days, gb, users, t, badge, cat) in &list {
             c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,style,service,badge,old_toman) VALUES(?1,?2,?3,?4,0,?5,0,1,?6,'',?7,?8,0)",
                 rusqlite::params![name, days, gb, t, users, cat, svc, badge]).map_err(e)?;
             n += 1;
+        }
+        if let Some(f) = flag {
+            c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES(?1,'1')", [f]).map_err(e)?;
         }
         Ok(n)
     });
@@ -406,12 +440,11 @@ pub fn curated_once(db: &Db) -> bool {
     if db.get(CURATED_FLAG) == "1" {
         return false;
     }
-    if load_standard(db) == CURATED.len() {
-        db.set(CURATED_FLAG, "1");
-        return true;
-    }
-    false
+    load(db, Some(CURATED_FLAG)) == CURATED.len()
 }
+
+/// The most volume tiers a price list may have
+const MAX_TIERS: usize = 20;
 
 /// The meta flag of the catalog load that ran
 pub const CURATED_FLAG: &str = "plans_curated_v3";
@@ -426,6 +459,19 @@ pub fn custom_json(db: &Db) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// 3.85: a part that is given but wrong is refused (never quietly the default); 20 volume tiers at most
+    #[test]
+    fn a_wrong_price_list_part_is_refused() {
+        use serde_json::json;
+        assert!(super::parse(&json!({"margin": 20})).is_ok());
+        for bad in [json!({"margin": "abc"}), json!({"tiers": "x"}), json!({"tiers": []}), json!({"gb": 5}), json!({"days": [1, "x"]}),
+                    json!({"services": {"vip": {"base": "lots"}}}), json!({"users": true}), json!("nope")] {
+            assert!(super::parse(&bad).is_err(), "{}", bad);
+        }
+        let many: Vec<_> = (1..=21).map(|i| json!([i * 10, 1000])).collect();
+        assert!(super::parse(&json!({"tiers": many})).is_err());
+    }
+
     use super::*;
 
     /// The default price list with the curated catalog as its floor (as `pricing(db)` gives after the migration)

@@ -306,13 +306,33 @@ pub fn incoming(v: &Value) -> Vec<TonIn> {
         let dec = &m["message_content"]["decoded"];
         let comment = if dec["type"].as_str() == Some("text_comment") { dec["comment"].as_str().unwrap_or("").to_string() } else { String::new() };
         Some(TonIn {
-            hash: t["hash"].as_str().unwrap_or("").to_lowercase(),
+            hash: tx_key(t["hash"].as_str().unwrap_or("")),
             nano,
             comment,
             at: t["now"].as_i64().unwrap_or(0),
             account: t["account"].as_str().unwrap_or("").to_uppercase(),
         })
     }).filter(|x| !x.hash.is_empty()).collect()
+}
+
+/// One spelling of a transaction hash: 64 lowercase hex digits (toncenter answers in base64, explorers show hex; base64
+/// is case-sensitive, so it is never lowercased itself). Anything else stays as it is.
+pub fn tx_key(h: &str) -> String {
+    let h = h.trim();
+    if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return h.to_ascii_lowercase();
+    }
+    match crate::tunnel::link::b64decode(h) {
+        Some(b) if b.len() == 32 => hex::encode(b),
+        _ => h.to_string(),
+    }
+}
+
+/// The spellings a used payment may be stored under: its key and, for a 32-byte hash, the base64 rows before 3.85 kept
+pub fn tx_forms(h: &str) -> (String, String) {
+    let key = tx_key(h);
+    let old = hex::decode(&key).ok().filter(|b| b.len() == 32).map(|b| crate::util::b64(&b)).unwrap_or_else(|| key.clone());
+    (key, old)
 }
 
 /// 3.70: the order's comment exactly (only spaces around it are ignored; the Tonkeeper button fills it in)
@@ -520,7 +540,16 @@ mod tests {
         ]});
         let got = incoming(&v);
         assert_eq!(got.len(), 1, "{:?}", got);
-        assert_eq!(got[0].hash, "a");
+        // not a 32-byte hash: kept as it is (base64 is case-sensitive, never lowercased)
+        assert_eq!(got[0].hash, "A");
+        // 3.85: one spelling for a hash however it is written; the base64 form older rows kept is found too
+        let b = crate::util::b64(&[0xABu8; 32]);
+        let h = "ab".repeat(32);
+        assert_eq!(tx_key(&b), h);
+        assert_eq!(tx_key(&h.to_uppercase()), h);
+        assert_eq!(tx_forms(&h), (h.clone(), b.clone()));
+        let mixed = crate::util::b64(&(0u8..32).collect::<Vec<u8>>());
+        assert_ne!(tx_key(&mixed), tx_key(&mixed.to_lowercase()), "two payments never share a key");
         assert_eq!(got[0].nano, 252_000_000);
         assert_eq!(got[0].comment, "KANKI-7-X1");
         assert!(same_memo(" KANKI-7-X1 ", "KANKI-7-X1"));

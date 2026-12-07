@@ -6,6 +6,10 @@ use std::sync::Mutex;
 
 pub struct Db(pub Mutex<Connection>, pub Memo, pub Kept);
 
+/// Every plan an order, an app order or an app handover points at: such a plan is only retired (active 0), never
+/// deleted, so the purchase still finds its plan when it is paid or read
+pub const PLANS_IN_USE: &str = "SELECT plan_id FROM orders WHERE plan_id IS NOT NULL UNION SELECT plan_id FROM app_orders UNION SELECT plan_id FROM app_intents";
+
 /// Values that never change once made (a key made on first use): read from the database once, then kept
 #[derive(Default)]
 pub struct Kept(Mutex<std::collections::HashMap<&'static str, String>>);
@@ -532,6 +536,11 @@ fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
     add_column(c, "app_intents", "offer_dev", "TEXT NOT NULL DEFAULT ''")?;
     add_column(c, "app_intents", "reveal_until", "INTEGER NOT NULL DEFAULT 0")?;
     add_column(c, "app_trials", "offer_used", "INTEGER NOT NULL DEFAULT 0")?;
+    // 3.85: when a hidden plan row (a custom purchase, an upgrade invoice) was made, and an upgrade invoice's quote:
+    // until when its credit holds and what was left of the account when it was priced
+    add_column(c, "plans", "made", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(c, "plans", "quote_exp", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(c, "plans", "quote_ratio", "REAL NOT NULL DEFAULT 0")?;
     c.execute_batch("DROP TABLE IF EXISTS app_returns;")
 }
 
@@ -788,6 +797,15 @@ impl Db {
         // a panic inside one query must not leave the database locked out for the rest of the run
         let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
         f(&c)
+    }
+
+    /// Every row of `sql` mapped by `f`; Err on the first one that cannot be read (never a silently shorter list)
+    pub fn rows<T>(&self, sql: &str, p: impl rusqlite::Params, f: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>) -> Result<Vec<T>, String> {
+        self.with(|c| -> rusqlite::Result<Vec<T>> {
+            let mut s = c.prepare(sql)?;
+            let v = s.query_map(p, f)?.collect::<rusqlite::Result<Vec<T>>>();
+            v
+        }).map_err(|e| e.to_string())
     }
 
     /// The stamp of the database's content: rows changed on this connection, and `data_version` (bumped by

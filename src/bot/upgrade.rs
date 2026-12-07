@@ -4,15 +4,20 @@
 //! is what is left of what the account was paid for, never more than half of the new plan:
 //!
 //!   time_ratio = clamp(remaining seconds / seconds of the paid period, 0, 1)
-//!   data_ratio = time_ratio on an unlimited volume, else clamp(remaining bytes / volume, 0, 1)
+//!   data_ratio = time_ratio on an unlimited volume, else clamp(remaining bytes / the paid plan's volume, 0, 1)
 //!   r          = min(time_ratio, data_ratio)                  (burning the volume first does not pay)
 //!   credit     = 0 when fewer than 3 days are left or r < 10 %, else
 //!                floor(base × r × factor / 5,000) × 5,000, at most floor(target × 50 % / 5,000) × 5,000
 //!   payable    = target − credit
 //!
 //! `base` is what the account's last delivered order paid (its plan's list price, or less when less was paid; an
-//! upgrade counts its target plan's list price), else the cheapest listed plan of the account's tier (a hand-made
-//! account). `factor` is the setting `upgrade_credit_pct` (85 %). Only plans dearer than `base` are offered.
+//! upgrade counts its target plan's list price, never more than what was paid for it plus the credit it got), else the
+//! cheapest listed plan of the account's tier (a hand-made account). `factor` is the setting `upgrade_credit_pct`
+//! (85 %). Only plans dearer than `base` are offered.
+//!
+//! 3.85: an invoice keeps its quote for `QUOTE_TTL` and remembers what was left of the account; a payment started
+//! after that, or after the account lost more than `QUOTE_DROP` of what was left, is refused (a fresh upgrade prices
+//! it again). Invoice rows no purchase points at go after `PRUNE_AFTER`.
 //!
 //! The upgrade is paid as a hidden plan row (`active` 2, category `upgrade:<account>:<target plan>`) with the target's
 //! tier, volume, days and users and the payable price (`old_toman` = the target's list price). Its delivery
@@ -35,6 +40,13 @@ pub const STEP: i64 = 5000;
 pub const CAP: f64 = 0.50;
 /// The default trade-in factor (percent), setting `upgrade_credit_pct`
 pub const DEFAULT_PCT: f64 = 85.0;
+/// How long an invoice's credit holds
+pub const QUOTE_TTL: i64 = 2 * 3600;
+/// A drop of what is left of the account (its ratio) larger than this makes an invoice stale
+pub const QUOTE_DROP: f64 = 0.05;
+/// Hidden plan rows (active 2) no purchase points at go after this long
+pub const PRUNE_AFTER: i64 = 3 * 86400;
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// What is left of the account and what it was paid for
 #[derive(Clone, Debug, PartialEq)]
@@ -72,10 +84,12 @@ impl Quote {
 }
 
 /// The two ratios of what is left: (time, data), each in 0..=1. No end date: no time basis (0). No volume limit: the
-/// data ratio is the time ratio.
-pub fn ratios(remaining_secs: i64, total_secs: i64, limit_bytes: i64, used_bytes: i64, has_end: bool) -> (f64, f64) {
+/// data ratio is the time ratio. `plan_bytes` is the volume the account was paid for (0 = the account's own limit): a
+/// renewal that carried unused volume over does not make the paid part look untouched.
+pub fn ratios(remaining_secs: i64, total_secs: i64, limit_bytes: i64, used_bytes: i64, has_end: bool, plan_bytes: i64) -> (f64, f64) {
     let time = if !has_end || total_secs <= 0 { 0.0 } else { (remaining_secs as f64 / total_secs as f64).clamp(0.0, 1.0) };
-    let data = if limit_bytes <= 0 { time } else { ((limit_bytes - used_bytes) as f64 / limit_bytes as f64).clamp(0.0, 1.0) };
+    let paid = if plan_bytes > 0 { plan_bytes } else { limit_bytes };
+    let data = if limit_bytes <= 0 || paid <= 0 { time } else { (limit_bytes.saturating_sub(used_bytes) as f64 / paid as f64).clamp(0.0, 1.0) };
     (time, data)
 }
 
@@ -109,41 +123,53 @@ fn factor(db: &Db) -> f64 {
     db.get("upgrade_credit_pct").trim().parse::<f64>().ok().filter(|x| x.is_finite() && (0.0..=100.0).contains(x)).unwrap_or(DEFAULT_PCT) / 100.0
 }
 
-/// (price paid, days of that period) of the account's last delivered purchase; None for a hand-made account
-fn last_paid(db: &Db, u: &User) -> Option<(i64, i64)> {
+/// (price paid, days of that period, GB of its plan) of the account's last delivered purchase; None for a hand-made
+/// account
+fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
     let note = u.notes.clone();
-    db.with(|c| -> rusqlite::Result<Option<(i64, i64)>> {
+    db.with(|c| -> rusqlite::Result<Option<(i64, i64, f64)>> {
         // a bot order: a renewal names its account, a new account carries «order #<id>» in its note
-        let bot: Option<(i64, i64, i64, String, String, String, i64)> = c.query_row(
+        let bot: Option<(i64, i64, i64, String, String, String, i64, f64)> = c.query_row(
             "SELECT COALESCE(p.toman,0), COALESCE(p.old_toman,0), COALESCE(p.days,0), COALESCE(p.category,''), COALESCE(o.method,''),
-                    COALESCE(o.amount,''), COALESCE(o.created,0)
+                    COALESCE(o.amount,''), COALESCE(o.created,0), COALESCE(p.gb,0)
              FROM orders o JOIN plans p ON p.id=o.plan_id
              WHERE o.status='done' AND (o.target=?1 OR ('order #'||o.id)=?2) ORDER BY o.id DESC LIMIT 1",
-            rusqlite::params![u.id, note], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).optional()?;
+            rusqlite::params![u.id, note], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))).optional()?;
         // an order from the Kanki app (TON), paid in toman at the plan's price
-        let app: Option<(i64, i64, i64, i64)> = c.query_row(
-            "SELECT COALESCE(p.toman,0), COALESCE(a.toman,0), COALESCE(p.days,0), COALESCE(a.paid_at,0)
+        let app: Option<(i64, i64, i64, i64, f64)> = c.query_row(
+            "SELECT COALESCE(p.toman,0), COALESCE(a.toman,0), COALESCE(p.days,0), COALESCE(a.paid_at,0), COALESCE(p.gb,0)
              FROM app_orders a JOIN plans p ON p.id=a.plan_id WHERE a.status='paid' AND a.user_id=?1 ORDER BY a.paid_at DESC LIMIT 1",
-            [u.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
-        let from_bot = bot.map(|(toman, old, days, cat, method, amount, at)| {
-            // an upgrade's row holds the payable price; what the account is worth is its target's list price
-            let list = if cat.starts_with("upgrade:") && old > 0 { old } else { toman };
-            let paid = amount.trim().parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0).map(|x| x as i64);
-            // card, bank gateway, TON and Stars record toman; another method's amount is not toman
-            let price = match (method.as_str(), paid) {
-                ("card" | "zp" | "ton" | "stars", Some(x)) if !cat.starts_with("upgrade:") => list.min(x),
-                _ => list,
-            };
-            (price, days, at)
-        });
-        let from_app = app.map(|(list, paid, days, at)| (if paid > 0 { list.min(paid) } else { list }, days, at));
+            [u.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
+        let from_bot = bot.map(|(toman, old, days, cat, method, amount, at, gb)| (bot_price(toman, old, &cat, &method, &amount), days, at, gb));
+        let from_app = app.map(|(list, paid, days, at, gb)| (if paid > 0 { list.min(paid) } else { list }, days, at, gb));
+        let pick = |x: (i64, i64, i64, f64)| (x.0, x.1, x.3);
         Ok(match (from_bot, from_app) {
-            (Some(b), Some(a)) => Some(if a.2 > b.2 { (a.0, a.1) } else { (b.0, b.1) }),
-            (Some(b), None) => Some((b.0, b.1)),
-            (None, Some(a)) => Some((a.0, a.1)),
+            (Some(b), Some(a)) => Some(pick(if a.2 > b.2 { a } else { b })),
+            (Some(b), None) => Some(pick(b)),
+            (None, Some(a)) => Some(pick(a)),
             (None, None) => None,
         })
     }).ok().flatten()
+}
+
+/// What a delivered bot order is worth: its plan's list price, or less when less was paid (card, bank gateway, TON and
+/// Stars record toman; another method's amount is not toman). An upgrade's row holds the payable price and its
+/// target's list price (`old`): it is worth that list price, never more than what was paid for it plus its credit.
+fn bot_price(toman: i64, old: i64, cat: &str, method: &str, amount: &str) -> i64 {
+    let paid = amount.trim().parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0).map(|x| x as i64);
+    let in_toman = matches!(method, "card" | "zp" | "ton" | "stars");
+    if cat.starts_with("upgrade:") && old > 0 {
+        let credited = (old - toman).max(0);
+        let paid_now = match paid {
+            Some(x) if in_toman => x.min(toman),
+            _ => toman,
+        };
+        return old.min(paid_now.saturating_add(credited));
+    }
+    match paid {
+        Some(x) if in_toman => toman.min(x),
+        _ => toman,
+    }
 }
 
 /// The cheapest listed plan of tier `t` (the base of a hand-made account); 0 when none is on sale
@@ -159,12 +185,13 @@ pub fn basis(db: &Db, u: &User, now: i64) -> Result<Basis, String> {
     if let Some(why) = refusal(u) {
         return Err(why.into());
     }
-    let (base_price, days) = last_paid(db, u).filter(|x| x.0 > 0).unwrap_or_else(|| (cheapest(db, u.tier()), 0));
+    let (base_price, days, plan_gb) = last_paid(db, u).filter(|x| x.0 > 0).unwrap_or_else(|| (cheapest(db, u.tier()), 0, 0.0));
     let has_end = u.expires_at > 0;
     let remaining = (u.expires_at - now).max(0);
     let total = if days > 0 { days * 86400 } else { (u.expires_at - u.created_at).max(remaining) };
-    let limit_bytes = (u.limit_gb.max(0.0) * 1024.0 * 1024.0 * 1024.0) as i64;
-    let (time_ratio, data_ratio) = ratios(remaining, total, limit_bytes, u.used_bytes, has_end);
+    let limit_bytes = (u.limit_gb.max(0.0) * GIB) as i64;
+    let plan_bytes = if plan_gb.is_finite() && plan_gb > 0.0 { (plan_gb * GIB) as i64 } else { 0 };
+    let (time_ratio, data_ratio) = ratios(remaining, total, limit_bytes, u.used_bytes, has_end, plan_bytes);
     Ok(Basis {
         base_price,
         time_ratio,
@@ -203,16 +230,47 @@ pub fn quote(db: &Db, u: &User, plan_id: i64, now: i64) -> Result<Quote, String>
 }
 
 /// The hidden plan row an upgrade of `u` to plan `plan_id` is paid with (a fresh row each time, today's credit)
+/// 3.85: with the quote's end (`QUOTE_TTL`) and what was left of the account (`still_good` checks both).
 pub fn invoice(db: &Db, u: &User, plan_id: i64, now: i64) -> Result<(i64, Quote), String> {
+    let b = basis(db, u, now)?;
     let q = quote(db, u, plan_id, now)?;
     let name = format!("ارتقا به {} · {}", q.tier.label(), u.username);
     let id = db.with(|c| {
-        c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,service,old_toman) VALUES(?1,?2,?3,?4,0,?5,0,2,?6,?7,?8)",
-            rusqlite::params![name, q.days, q.gb, q.payable, q.users, format!("upgrade:{}:{}", u.id, q.plan_id), q.tier.as_str(), q.price])
+        c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,service,old_toman,made,quote_exp,quote_ratio) VALUES(?1,?2,?3,?4,0,?5,0,2,?6,?7,?8,?9,?10,?11)",
+            rusqlite::params![name, q.days, q.gb, q.payable, q.users, format!("upgrade:{}:{}", u.id, q.plan_id), q.tier.as_str(), q.price, now, now + QUOTE_TTL, b.ratio])
             .map_err(|e| e.to_string())?;
         Ok::<i64, String>(c.last_insert_rowid())
     })?;
     Ok((id, q))
+}
+
+/// May a payment of upgrade invoice `pid` start now? Err when its quote ran out (`QUOTE_TTL`) or what is left of its
+/// account dropped by more than `QUOTE_DROP` since it was priced (the credit would be too high): a fresh upgrade prices
+/// it again. A plan that is not an upgrade invoice of 3.85 is always fine.
+pub fn still_good(db: &Db, pid: i64, now: i64) -> Result<(), String> {
+    let row: Option<(String, i64, f64)> = db.with(|c| c.query_row(
+        "SELECT COALESCE(category,''), COALESCE(quote_exp,0), COALESCE(quote_ratio,0) FROM plans WHERE id=?1 AND active=2", [pid],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()).map_err(|e| e.to_string())?;
+    let Some((cat, exp, ratio)) = row else { return Ok(()) };
+    let Some(uid) = target(&cat).filter(|_| fresh(&cat) && exp > 0) else { return Ok(()) };
+    if now > exp {
+        return Err("expired".into());
+    }
+    let u = db.user(uid).ok_or("the account is gone")?;
+    let b = basis(db, &u, now)?;
+    if b.ratio + QUOTE_DROP < ratio {
+        return Err("changed".into());
+    }
+    Ok(())
+}
+
+/// Hidden plan rows (custom purchases, upgrade invoices) no purchase points at and older than `PRUNE_AFTER`: removed.
+/// Returns how many.
+pub fn prune(db: &Db, now: i64) -> Result<usize, String> {
+    db.immediate(|c| {
+        c.execute(&format!("DELETE FROM plans WHERE active=2 AND COALESCE(made,0)<?1 AND id NOT IN ({})", crate::db::PLANS_IN_USE), [now - PRUNE_AFTER])
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// The account an upgrade plan is for (None for every other plan). `upgrade:<account>` (3.70–3.77, in place) and
@@ -226,9 +284,6 @@ pub fn fresh(category: &str) -> bool {
     category.strip_prefix("upgrade:").is_some_and(|r| r.split(':').count() == 2)
 }
 
-/// The delivery of a paid upgrade, inside the order's transaction: tier `to` (strictly up from the account's), its
-/// cores added to what the account has (`add`), and a fresh period `f` (now + its days, its GB with nothing used, its
-/// users). Only from the tier read here: two deliveries at once change it once.
 /// The fresh period an upgrade starts: the target plan's days, volume and users
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fresh {
@@ -237,9 +292,17 @@ pub struct Fresh {
     pub users: i64,
 }
 
+/// The delivery of a paid upgrade, inside the order's transaction: tier `to` (strictly up from the account's), its
+/// cores added to what the account has (`add`), and a fresh period `f` (now + its days, its GB with nothing used, its
+/// users). Only from the tier read here: two deliveries at once change it once. A switched-off or trial account is
+/// refused.
 pub fn fulfil(c: &rusqlite::Connection, id: i64, to: Tier, add: &str, f: Fresh, now: i64) -> Result<User, String> {
     let Fresh { days, gb, users } = f;
     let u = crate::db::txn::user(c, id).ok_or("the account to upgrade is gone")?;
+    // a trial or an account the admin switched off is never upgraded (whatever was paid, the admin decides)
+    if !u.enabled || u.notes == "trial" {
+        return Err("the account is a trial or switched off".into());
+    }
     if !u.tier().upgrades_to(to) {
         return Err(format!("an account of tier {} cannot be upgraded to {}", u.tier().as_str(), to.as_str()));
     }
@@ -300,16 +363,20 @@ mod tests {
     fn burning_the_volume_first_does_not_pay() {
         let gb = 1i64 << 30;
         // 28 of 30 days left but 29 of 30 GB used: the data ratio decides
-        let (t, d) = ratios(28 * 86400, 30 * 86400, 30 * gb, 29 * gb, true);
+        let (t, d) = ratios(28 * 86400, 30 * 86400, 30 * gb, 29 * gb, true, 0);
         assert!((t - 28.0 / 30.0).abs() < 1e-9 && (d - 1.0 / 30.0).abs() < 1e-9);
         assert!(t.min(d) < MIN_RATIO);
         // an unlimited volume: the time ratio counts twice
-        assert_eq!(ratios(15 * 86400, 30 * 86400, 0, 999 * gb, true), (0.5, 0.5));
+        assert_eq!(ratios(15 * 86400, 30 * 86400, 0, 999 * gb, true, 0), (0.5, 0.5));
         // over the quota, past the end, a renewed period longer than the plan: clamped to 0..=1
-        assert_eq!(ratios(-5, 30 * 86400, 10 * gb, 11 * gb, true), (0.0, 0.0));
-        assert_eq!(ratios(60 * 86400, 30 * 86400, 10 * gb, 0, true), (1.0, 1.0));
+        assert_eq!(ratios(-5, 30 * 86400, 10 * gb, 11 * gb, true, 0), (0.0, 0.0));
+        assert_eq!(ratios(60 * 86400, 30 * 86400, 10 * gb, 0, true, 0), (1.0, 1.0));
         // no end date: no time basis, no credit
-        assert_eq!(ratios(0, 0, 10 * gb, 0, false).0, 0.0);
+        assert_eq!(ratios(0, 0, 10 * gb, 0, false, 0).0, 0.0);
+        // 3.85: the volume left against what was paid for, not against a limit that carried old volume over: a 30 GB
+        // plan renewed onto 25 unused GB (limit 55) with 30 used has 25 of the paid 30 left, not 25 of 55
+        assert!((ratios(20 * 86400, 30 * 86400, 55 * gb, 30 * gb, true, 30 * gb).1 - 25.0 / 30.0).abs() < 1e-9);
+        assert_eq!(ratios(20 * 86400, 30 * 86400, 55 * gb, 0, true, 30 * gb).1, 1.0);
     }
 
     fn db() -> Db {
@@ -433,6 +500,54 @@ mod tests {
         let st: String = d.with(|c| c.query_row("SELECT status FROM orders WHERE id=?1", [oid], |r| r.get(0)).unwrap());
         assert_eq!(st, "pending");
         assert_eq!(d.user(p.id).unwrap().tier(), Tier::Pro);
+        // a switched-off account is never upgraded by a delivery
+        let off = bought(&d, "offup", "xray,hy2", b30, 90_000, 20.0, 5.0, 10 * 86400);
+        d.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&off.id]).unwrap();
+        assert!(d.immediate(|c| fulfil(c, off.id, Tier::Vip, "", Fresh { days: 30, gb: 50.0, users: 1 }, now)).is_err());
+    }
+
+    /// 3.85: an invoice holds its credit for `QUOTE_TTL` and while the account keeps what it had; afterwards a payment
+    /// is refused (a fresh upgrade prices it again). Unreferenced invoice rows go after `PRUNE_AFTER`.
+    #[test]
+    fn a_stale_invoice_is_refused_and_old_rows_go() {
+        let d = db();
+        let now = crate::util::now();
+        let (b30, v50) = (plan(&d, "basic", 30.0), plan(&d, "vip", 50.0));
+        let u = bought(&d, "stale", "xray,hy2", b30, 90_000, 15.0, 10.0, 15 * 86400);
+        let (pid, q) = invoice(&d, &u, v50, now).unwrap();
+        assert!(q.credit > 0);
+        assert_eq!(still_good(&d, pid, now + 60), Ok(()));
+        assert_eq!(still_good(&d, pid, now + QUOTE_TTL + 1), Err("expired".into()));
+        // the volume burnt after the quote: the credit it was priced at is no longer there
+        d.exec("UPDATE users SET used_bytes=used_bytes+?1 WHERE id=?2", &[&(15i64 << 30), &u.id]).unwrap();
+        assert_eq!(still_good(&d, pid, now + 60), Err("changed".into()));
+        // a listed plan is never stale
+        assert_eq!(still_good(&d, v50, now + QUOTE_TTL * 10), Ok(()));
+        // invoice rows: kept while young; an old one goes unless an order points at it
+        assert_eq!(prune(&d, now).unwrap(), 0);
+        let (spare, _) = invoice(&d, &u, v50, now).unwrap();
+        d.exec("UPDATE plans SET made=?1 WHERE active=2", &[&(now - PRUNE_AFTER - 10)]).unwrap();
+        d.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(9,?1,'upgrade',?2,'card','1','pending','','',?3)",
+            &[&pid, &u.id, &now]).unwrap();
+        assert_eq!(prune(&d, now).unwrap(), 1);
+        let gone: i64 = d.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE id=?1", [spare], |r| r.get(0)).unwrap());
+        assert_eq!(gone, 0);
+        let left: i64 = d.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE id=?1", [pid], |r| r.get(0)).unwrap());
+        assert_eq!(left, 1, "the row an order points at stays");
+    }
+
+    /// 3.85: a prior upgrade is worth its target's list price only up to what was paid for it plus its credit
+    #[test]
+    fn a_prior_upgrade_is_worth_what_was_paid_plus_its_credit() {
+        // list 270,000, payable 200,000 (credit 70,000), paid 200,000 by card: 270,000
+        assert_eq!(super::bot_price(200_000, 270_000, "upgrade:5:9", "card", "200000"), 270_000);
+        // a discount paid only 150,000 of the 200,000: 150,000 + 70,000
+        assert_eq!(super::bot_price(200_000, 270_000, "upgrade:5:9", "card", "150000"), 220_000);
+        // an amount that is not toman (NOWPayments): the payable price counts
+        assert_eq!(super::bot_price(200_000, 270_000, "upgrade:5:9", "np", "5.2"), 270_000);
+        // a plain plan: the list price, or less when less was paid in toman
+        assert_eq!(super::bot_price(90_000, 0, "", "card", "60000"), 60_000);
+        assert_eq!(super::bot_price(90_000, 0, "", "np", "2"), 90_000);
     }
 
     #[test]
