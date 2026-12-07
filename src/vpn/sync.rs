@@ -1305,11 +1305,17 @@ pub async fn remote_info(app: &App, addr: &str, token: &str, insecure: bool) -> 
 
 /// `remote_info` with the reason it failed
 pub async fn remote_info_res(app: &App, addr: &str, token: &str, insecure: bool) -> Result<Value, String> {
+    probe_info(app, addr, addr, token, insecure).await
+}
+
+/// `remote_info_res` with its certificate pin and signing state kept under `key` (a joining node is first
+/// asked under a one-off key, so the pins of a node already known are not touched before it answered)
+pub async fn probe_info(app: &App, key: &str, addr: &str, token: &str, insecure: bool) -> Result<Value, String> {
     // keyed by address: for a node being added this is also the TOFU first contact. A node the panel
     // already knows as newer never gets the bare token; one being added may still be from before.
     let legacy = !node_sig(app, addr).signed
         && app.db.nodes().into_iter().find(|n| n.address.trim_end_matches('/') == addr.trim_end_matches('/')).is_some_and(|n| node_legacy(app, &n));
-    let r = node_call(app, addr, addr, token, insecure, reqwest::Method::GET, "/agent/info", None, SYNC_TIMEOUT, legacy).await?;
+    let r = node_call(app, key, addr, token, insecure, reqwest::Method::GET, "/agent/info", None, SYNC_TIMEOUT, legacy).await?;
     if !r.status.is_success() {
         return Err(format!("the node answered {}", r.status));
     }

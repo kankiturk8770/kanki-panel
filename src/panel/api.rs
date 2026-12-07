@@ -1009,7 +1009,10 @@ async fn nodes_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
     let a = app.clone();
     let nid = id.clone();
     tokio::spawn(async move {
-        let _ = crate::servers::fix_ports_of(&a, Some(&nid)).await;
+        let fixed = crate::servers::fix_ports_of(&a, Some(&nid)).await;
+        for m in fixed["moved"].as_array().into_iter().flatten().filter(|m| m["ok"].as_bool() != Some(true)) {
+            eprintln!("nodes: a port of {} was not moved: {}", nid, m);
+        }
         spawn_sync(&a);
     });
     Json(json!({ "ok": true, "id": id })).into_response()
@@ -1023,9 +1026,25 @@ async fn nodes_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b
     let accept = b["accept_all"].as_bool().unwrap_or(n.accept_all) as i64;
     let mode = match b["endpoint_mode"].as_str() { Some("panel") => "panel", Some("custom") => "custom", _ => n.endpoint_mode.as_str() }.to_string();
     let ep = b["endpoint"].as_str().map(|s| s.trim().to_string()).unwrap_or(n.endpoint.clone());
-    let addr = b["address"].as_str().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).unwrap_or(n.address.clone());
-    let token = b["token"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(n.token.clone());
-    let insecure = b["insecure"].as_bool().unwrap_or(n.insecure) as i64;
+    let new_addr = b["address"].as_str().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty());
+    let new_token = b["token"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let new_insecure = b["insecure"].as_bool();
+    // the panel server reaches itself through its own loopback: its address, token and certificate are not set here
+    if id == "local" && (new_addr.as_ref().is_some_and(|a| *a != n.address) || new_token.as_ref().is_some_and(|t| *t != n.token) || new_insecure.is_some_and(|i| i != n.insecure)) {
+        return err(StatusCode::BAD_REQUEST, "the address, token and certificate of the main server cannot be changed");
+    }
+    if let Some(a) = new_addr.as_deref().filter(|a| *a != n.address) {
+        if !a.starts_with("http://") && !a.starts_with("https://") {
+            return err(StatusCode::BAD_REQUEST, "API address must start with https:// (or http:// for old nodes)");
+        }
+        // the same SSRF guard as a new node: never this server's own loopback or metadata
+        if let Err(e) = crate::util::public_url(a, private_nodes_ok(&app)).await {
+            return err(StatusCode::BAD_REQUEST, &format!("API address: {}", e));
+        }
+    }
+    let addr = new_addr.unwrap_or(n.address.clone());
+    let token = new_token.unwrap_or(n.token.clone());
+    let insecure = new_insecure.unwrap_or(n.insecure) as i64;
     let r = app.db.exec(
         "UPDATE nodes SET name=?1, note=?2, accept_all=?3, endpoint_mode=?4, endpoint=?5, address=?6, token=?7, insecure=?8 WHERE id=?9",
         &[&name, &note, &accept, &mode, &ep, &addr, &crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &insecure, &id],
@@ -1046,6 +1065,9 @@ async fn nodes_delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> R
     let _ = guard!(app, h, "nodes");
     if id == "local" {
         return err(StatusCode::BAD_REQUEST, "the main server cannot be deleted");
+    }
+    if app.db.node(&id).is_none() {
+        return err(StatusCode::NOT_FOUND, "not found");
     }
     let n = delete_node(&app, &id);
     let name = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
@@ -1177,6 +1199,35 @@ pub(crate) fn delete_node(app: &Arc<App>, id: &str) -> Option<Node> {
     n
 }
 
+/// Puts server `id` on every account (`add`) or takes it off every one, in one transaction. Accounts without a
+/// list follow the server's `accept_all`; an account whose own list would be left empty moves to the panel
+/// server (an empty list means "every server", the opposite of what was asked).
+fn assign_everyone(app: &App, id: &str, add: bool) -> Result<(), String> {
+    app.db.immediate(|c| {
+        c.execute("UPDATE nodes SET accept_all=?1 WHERE id=?2", rusqlite::params![add as i64, id]).map_err(|e| e.to_string())?;
+        let lists: Vec<(i64, String)> = {
+            let mut q = c.prepare("SELECT id, nodes FROM users WHERE TRIM(nodes)<>''").map_err(|e| e.to_string())?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
+        };
+        for (uid, nodes) in lists {
+            let mut list: Vec<&str> = nodes.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            let has = list.contains(&id);
+            if add == has {
+                continue;
+            }
+            if add {
+                list.push(id);
+            } else {
+                list.retain(|x| *x != id);
+            }
+            let joined = if list.is_empty() { "local".to_string() } else { list.join(",") };
+            c.execute("UPDATE users SET nodes=?1 WHERE id=?2", rusqlite::params![joined, uid]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+}
+
 /// Changes the WireGuard / AmneziaWG / Hysteria2 ports of a node (or of the panel server) in one go
 async fn node_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
@@ -1194,38 +1245,30 @@ async fn nodes_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(St
     let _ = guard!(app, h, "nodes");
     let Some(n) = app.db.node(&id) else { return err(StatusCode::NOT_FOUND, "not found") };
     match action.as_str() {
-        "toggle" => { let _ = app.db.exec("UPDATE nodes SET enabled=1-enabled WHERE id=?1", &[&id]); spawn_sync(&app); }
+        "toggle" | "maint" | "maintenance" => {
+            let sql = if action == "toggle" { "UPDATE nodes SET enabled=1-enabled WHERE id=?1" } else { "UPDATE nodes SET maint=1-maint WHERE id=?1" };
+            if let Err(e) = app.db.exec(sql, &[&id]) {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+            }
+            spawn_sync(&app);
+        }
         "drain" => {
-            let _ = app.db.exec("UPDATE nodes SET drain=1-drain WHERE id=?1", &[&id]);
+            if let Err(e) = app.db.exec("UPDATE nodes SET drain=1-drain WHERE id=?1", &[&id]) {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+            }
             if let Some(n) = app.db.node(&id) {
                 app.db.drain_changed(&n);
             }
             spawn_sync(&app);
         }
-        "maint" | "maintenance" => { let _ = app.db.exec("UPDATE nodes SET maint=1-maint WHERE id=?1", &[&id]); spawn_sync(&app); }
         "sync" => { sync::sync_all(&app).await; }
         "assign-all" | "unassign-all" => {
             let add = action == "assign-all";
             if !add && id == "local" {
                 return err(StatusCode::BAD_REQUEST, "the main server cannot be removed from all users");
             }
-            // users without a node list follow the node's accept_all flag, users with a list need the id in it
-            let _ = app.db.exec("UPDATE nodes SET accept_all=?1 WHERE id=?2", &[&(add as i64), &id]);
-            for u in app.db.users() {
-                if !u.explicit_nodes() {
-                    continue;
-                }
-                let mut list: Vec<String> = u.nodes.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                let has = list.contains(&id);
-                if add && !has {
-                    list.push(id.clone());
-                } else if !add && has {
-                    list.retain(|x| *x != id);
-                } else {
-                    continue;
-                }
-                let joined = list.join(",");
-                let _ = app.db.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&joined, &u.id]);
+            if let Err(e) = assign_everyone(&app, &id, add) {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
             }
             spawn_sync(&app);
         }
@@ -1423,6 +1466,143 @@ mod token_rights_tests {
 }
 
 #[cfg(test)]
+mod node_route_tests {
+    use axum::http::StatusCode;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    async fn call(app: &std::sync::Arc<crate::App>, t: &str, m: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+        let mut r = axum::http::Request::builder().method(m).uri(uri).header("content-type", "application/json").header("x-forwarded-for", "203.0.113.72");
+        if !t.is_empty() {
+            r = r.header("authorization", format!("Bearer {}", t));
+        }
+        let res = crate::api::master_router(app.clone()).oneshot(r.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
+        let st = res.status();
+        let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        (st, serde_json::from_slice(&b).unwrap_or_default())
+    }
+
+    /// the panel server keeps its own address, token and certificate; another server's address is checked
+    /// like a new one's (no loopback, no metadata, a scheme)
+    #[tokio::test]
+    async fn a_node_edit_cannot_point_the_panel_at_itself() {
+        let app = crate::test_app();
+        let t = crate::auth::test_session(&app);
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode) VALUES('n1','DE','https://5.5.5.1:2096','','tok','panel')", &[]).unwrap();
+        for bad in ["http://127.0.0.1:2096", "https://169.254.169.254", "ftp://5.5.5.2", "5.5.5.2:2096"] {
+            let (st, _) = call(&app, &t, "PUT", "/api/nodes/n1", json!({ "address": bad })).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{}", bad);
+            assert_eq!(app.db.node("n1").unwrap().address, "https://5.5.5.1:2096");
+        }
+        if app.db.node("local").is_none() {
+            app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode) VALUES('local','Main','http://127.0.0.1:2096','','ltok','panel')", &[]).unwrap();
+        }
+        let local = app.db.node("local").unwrap();
+        for b in [json!({ "address": "https://5.5.5.3:2096" }), json!({ "token": "other-token" }), json!({ "insecure": !local.insecure })] {
+            let (st, _) = call(&app, &t, "PUT", "/api/nodes/local", b.clone()).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{}", b);
+        }
+        let after = app.db.node("local").unwrap();
+        assert_eq!((after.address, after.token, after.insecure), (local.address, local.token, local.insecure));
+        // its name may change
+        let (st, _) = call(&app, &t, "PUT", "/api/nodes/local", json!({ "name": "Main" })).await;
+        assert_eq!(st, StatusCode::OK);
+        // no session: refused
+        let (st, _) = call(&app, "", "PUT", "/api/nodes/n1", json!({ "name": "x" })).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        // a server that is not there
+        let (st, _) = call(&app, &t, "DELETE", "/api/nodes/n-missing", json!({})).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+
+    /// one bad field refuses the whole save; DNS servers are IP addresses and links are https:// addresses
+    #[tokio::test]
+    async fn settings_are_checked_whole_before_any_is_saved() {
+        let app = crate::test_app();
+        let t = crate::auth::test_session(&app);
+        for bad in [
+            json!({ "panel_name": "X", "dns": "1.1.1.1, evil.example.com" }),
+            json!({ "panel_name": "X", "dns": "1.1.1.1\nPostUp = rm -rf /" }),
+            json!({ "panel_name": "X", "sub_base": "http://sub.example.com" }),
+            json!({ "panel_name": "X", "zp_callback": "https://a.example.com/\r\nX: y" }),
+            json!({ "panel_name": "X", "endpoint": "a.example.com:443" }),
+            json!({ "panel_name": "X", "update_repo": "../evil" }),
+        ] {
+            let (st, _) = call(&app, &t, "PUT", "/api/settings", bad.clone()).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{}", bad);
+            assert_ne!(app.db.get("panel_name"), "X", "{}", bad);
+        }
+        let (st, v) = call(&app, &t, "PUT", "/api/settings", json!({ "panel_name": "X", "dns": "1.1.1.1,2606:4700::1111", "sub_base": "https://sub.example.com/" })).await;
+        assert_eq!(st, StatusCode::OK, "{}", v);
+        assert_eq!((app.db.get("panel_name"), app.db.get("dns"), app.db.get("sub_base")), ("X".into(), "1.1.1.1, 2606:4700::1111".into(), "https://sub.example.com".into()));
+        assert!(!super::valid_repo("a/..") && !super::valid_repo("./b") && super::valid_repo("kanki/kanki-panel"));
+    }
+
+    /// an account that is off gets no config and no link; a server that is off or has no Hysteria2 gives 404
+    #[tokio::test]
+    async fn only_an_active_account_gets_configs_and_links() {
+        let app = crate::test_app();
+        let info = json!({ "hy2_port": "8443", "wg_pub": "c2VydmVy", "wg_port": "51820" }).to_string();
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('n1','DE','https://5.5.5.1:2096','5.5.5.1','tok','custom',?1,1)", &[&info]).unwrap();
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online,enabled) VALUES('n2','FR','https://5.5.5.2:2096','5.5.5.2','tok','custom',?1,1,0)", &[&info]).unwrap();
+        let u = app.db.create_user("act", 0.0, 30, 1, "hy2,wg,awg,xray", "n1,n2", "", 0).unwrap();
+        let uri = |node: &str, proto: &str| format!("/api/config/{}/{}?sub={}&node={}", u.id, proto, u.sub_code(), node);
+        let (st, _) = call(&app, "", "GET", &uri("n1", "hysteria2"), json!(null)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!super::v2_links(&app, &u).is_empty());
+        let (st, _) = call(&app, "", "GET", &uri("n2", "hysteria2"), json!(null)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "a server that is off");
+        let (st, _) = call(&app, "", "GET", &uri("n1", "vless"), json!(null)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&u.id]).unwrap();
+        let off = app.db.user(u.id).unwrap();
+        let (st, _) = call(&app, "", "GET", &uri("n1", "hysteria2"), json!(null)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert!(super::v2_links(&app, &off).is_empty() && super::other_app_links(&app, &off).is_empty());
+        assert!(super::amnezia_configs(&app, &off).await.is_empty());
+        assert_eq!(super::host_port("2001:db8::1", "443"), "[2001:db8::1]:443");
+    }
+
+    /// taking a server off everyone never leaves an account with an empty list (= every server)
+    #[tokio::test]
+    async fn unassigning_a_server_never_opens_every_server() {
+        let app = crate::test_app();
+        let t = crate::auth::test_session(&app);
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode) VALUES('n1','DE','https://5.5.5.1:2096','','tok','panel')", &[]).unwrap();
+        let only = app.db.create_user("only-n1", 0.0, 30, 1, "wg", "n1", "", 0).unwrap();
+        let both = app.db.create_user("both", 0.0, 30, 1, "wg", "n1,local", "", 0).unwrap();
+        let all = app.db.create_user("all", 0.0, 30, 1, "wg", "", "", 0).unwrap();
+        let (st, _) = call(&app, &t, "POST", "/api/nodes/n1/unassign-all", json!({})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(app.db.user(only.id).unwrap().nodes, "local");
+        assert_eq!(app.db.user(both.id).unwrap().nodes, "local");
+        assert_eq!(app.db.user(all.id).unwrap().nodes, "");
+        assert!(!app.db.node("n1").unwrap().accept_all);
+        let (st, _) = call(&app, &t, "POST", "/api/nodes/n1/assign-all", json!({})).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(app.db.user(only.id).unwrap().nodes, "local,n1");
+        assert!(app.db.node("n1").unwrap().accept_all);
+    }
+
+    /// the panel-wide join token adds a server; it cannot take over one added in Servers, and a refused join
+    /// gives the token back
+    #[tokio::test]
+    async fn the_panel_wide_token_cannot_take_over_a_servers_node() {
+        let app = crate::test_app();
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode) VALUES('n-de','DE','https://5.5.5.9:2096','','tok','panel')", &[]).unwrap();
+        crate::tunnel::panel::save_servers(&app, &[crate::tunnel::panel::TServer { id: "s-de".into(), name: "DE".into(), node: "n-de".into(), ..Default::default() }]);
+        app.db.set("join_token", "panel-wide-join-token-0123456789");
+        app.db.set("join_expires", &(crate::util::now() + 3600).to_string());
+        let (st, _) = call(&app, "", "POST", "/join/register", json!({ "token": "panel-wide-join-token-0123456789", "address": "https://5.5.5.9:2096", "node_token": "new-token" })).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(app.db.node("n-de").unwrap().token, "tok");
+        assert_eq!(app.db.get("join_token"), "panel-wide-join-token-0123456789", "given back");
+        let (st, _) = call(&app, "", "POST", "/join/register", json!({ "token": "wrong", "address": "https://5.5.5.9:2096", "node_token": "x" })).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+}
+
+#[cfg(test)]
 mod size_tests {
     #[test]
     fn huge_days_and_gb_are_capped() {
@@ -1473,13 +1653,20 @@ async fn node_join_token(State(app): St, h: HeaderMap) -> Response {
     Json(json!({ "token": token, "expires": exp, "panel": crate::servers::panel_url(&app), "repo": crate::admin::repo(), "pin": crate::servers::panel_pin_word() })).into_response()
 }
 
-/// The panel-wide join token, taken out of the settings while one registration runs. Dropped
-/// without `used` (the registration failed), it is put back unless a new token was made meanwhile.
+/// The join token of a registration, taken (out of the settings, or out of its server) while the registration
+/// runs, so two registrations at once cannot both use it. Dropped without `used` (the registration failed), it is
+/// put back unless a new token was made meanwhile.
 struct JoinClaim {
     app: Arc<App>,
-    token: String,
-    expires: String,
+    what: Claimed,
     used: bool,
+}
+
+enum Claimed {
+    /// the panel-wide token of Add node, and when it runs out
+    Panel { token: String, expires: String },
+    /// the token of one server added in Servers (its VPN part)
+    Server(crate::tunnel::panel::TServer),
 }
 
 static JOIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1487,13 +1674,23 @@ static JOIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl JoinClaim {
     fn take(app: &Arc<App>, given: &str) -> Option<JoinClaim> {
         let _g = JOIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = crate::servers::claim_join(app, given) {
+            return Some(JoinClaim { app: app.clone(), what: Claimed::Server(s), used: false });
+        }
         let want = app.db.get("join_token");
         let exp: i64 = app.db.get("join_expires").parse().unwrap_or(0);
         if want.is_empty() || given.is_empty() || !util::ct_eq(given, &want) || exp < now() {
             return None;
         }
         app.db.set("join_token", "");
-        Some(JoinClaim { app: app.clone(), token: want, expires: exp.to_string(), used: false })
+        Some(JoinClaim { app: app.clone(), what: Claimed::Panel { token: want, expires: exp.to_string() }, used: false })
+    }
+
+    fn server(&self) -> Option<&crate::tunnel::panel::TServer> {
+        match &self.what {
+            Claimed::Server(s) => Some(s),
+            Claimed::Panel { .. } => None,
+        }
     }
 }
 
@@ -1503,8 +1700,13 @@ impl Drop for JoinClaim {
             return;
         }
         let _g = JOIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if self.app.db.get("join_token").is_empty() && self.app.db.get("join_expires") == self.expires {
-            self.app.db.set("join_token", &self.token);
+        match &self.what {
+            Claimed::Server(s) => crate::servers::give_join_back(&self.app, s),
+            Claimed::Panel { token, expires } => {
+                if self.app.db.get("join_token").is_empty() && self.app.db.get("join_expires") == *expires {
+                    self.app.db.set("join_token", token);
+                }
+            }
         }
     }
 }
@@ -1512,17 +1714,13 @@ impl Drop for JoinClaim {
 /// Public: called by the installer on the new server once its agent runs. The one-time token is the only credential.
 async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
     let given = b["token"].as_str().unwrap_or("").trim().to_string();
-    // the token of one server added in Servers (its VPN part), or the panel-wide one of Add node
-    let server = crate::servers::join_server(&app, &given);
-    // the panel-wide token is taken here, before any wait, so two registrations at once cannot
-    // both use it; it is given back if this one fails (the installer says "run the same command again")
-    let mut claim = None;
-    if server.is_none() {
-        match JoinClaim::take(&app, &given) {
-            Some(c) => claim = Some(c),
-            None => return err(StatusCode::FORBIDDEN, "the join token is wrong, already used or expired"),
-        }
-    }
+    // the token of one server added in Servers (its VPN part), or the panel-wide one of Add node, taken here
+    // before any wait, so two registrations at once cannot both use it; it is given back if this one fails (the
+    // installer says "run the same command again")
+    let Some(mut claim) = JoinClaim::take(&app, &given) else {
+        return err(StatusCode::FORBIDDEN, "the join token is wrong, already used or expired");
+    };
+    let server = claim.server().cloned();
     let name = server.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| b["name"].as_str().unwrap_or("").trim().to_string());
     let addr = b["address"].as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
     let endpoint = b["endpoint"].as_str().unwrap_or("").trim().to_string();
@@ -1554,14 +1752,21 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
             return err(StatusCode::CONFLICT, "this address belongs to another server's node");
         }
     }
-    if let Some(n) = &replacing {
-        app.forget_node_pins(&n.id, &n.address);
+    // the panel-wide token adds a server; it never takes over the panel server or one added in Servers
+    if let (None, Some(id)) = (&server, &existing) {
+        if id == "local" || crate::servers::node_owner(&app, id).is_some() {
+            return err(StatusCode::CONFLICT, "this address belongs to a server added in Servers: use its own command");
+        }
     }
-    if let Some(id) = &existing {
-        app.forget_node_pins(id, &addr);
-    }
-    let Some(info) = sync::remote_info(&app, &addr, &token, insecure).await else {
-        return err(StatusCode::BAD_GATEWAY, "the panel cannot reach the node (open the node API port in its firewall, then run the same command again)");
+    // asked under a one-off key: the pins of a known node stay until the new one answered with its token
+    let probe = format!("join-{}", rand_token(10).to_lowercase());
+    let info = match sync::probe_info(&app, &probe, &addr, &token, insecure).await {
+        Ok(i) => i,
+        Err(e) => {
+            app.forget_node_pins(&probe, &probe);
+            eprintln!("join: {} did not answer: {}", addr, e);
+            return err(StatusCode::BAD_GATEWAY, "the panel cannot reach the node (open the node API port in its firewall, then run the same command again)");
+        }
     };
     let mode = if endpoint.is_empty() { "panel" } else { "custom" };
     // a server added in Servers says whether its VPN serves users (a relay in Iran: off)
@@ -1573,6 +1778,7 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
                 &[&crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &endpoint, &mode, &(insecure as i64), &info.to_string(), &id, &addr],
             );
             if let Err(e) = r {
+                app.forget_node_pins(&probe, &probe);
                 return err(StatusCode::BAD_REQUEST, &e);
             }
             id
@@ -1584,28 +1790,28 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
                 &[&id, &name, &addr, &endpoint, &crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &info.to_string(), &(insecure as i64), &mode, &"joined with a one-time token", &enabled],
             );
             if let Err(e) = r {
+                app.forget_node_pins(&probe, &probe);
                 return err(StatusCode::BAD_REQUEST, &e);
             }
             id
         }
     };
-    if insecure {
-        app.adopt_node_pin(&addr, &id);
-    }
+    // its old pins (a reinstall has a new self-signed certificate) give way to the one it answered with
+    let old_addr = replacing.as_ref().map(|n| n.address.clone()).unwrap_or_else(|| addr.clone());
+    app.take_probe_pin(&probe, &id, &old_addr, &addr);
     // one use only
-    match &server {
-        Some(s) => crate::servers::joined(&app, &s.id, &id),
-        None => {
-            if let Some(c) = claim.as_mut() {
-                c.used = true;
-            }
-        }
+    claim.used = true;
+    if let Some(s) = &server {
+        crate::servers::joined(&app, &s.id, &id);
     }
     // a new server never shares a VPN port with another one (a tunnel entry could not carry both)
     let a = app.clone();
     let nid = id.clone();
     tokio::spawn(async move {
-        let _ = crate::servers::fix_ports_of(&a, Some(&nid)).await;
+        let fixed = crate::servers::fix_ports_of(&a, Some(&nid)).await;
+        for m in fixed["moved"].as_array().into_iter().flatten().filter(|m| m["ok"].as_bool() != Some(true)) {
+            eprintln!("join: a port of {} was not moved: {}", nid, m);
+        }
         sync::sync_all(&a).await;
     });
     Json(json!({ "ok": true, "id": id })).into_response()
@@ -1654,10 +1860,10 @@ pub const SETTING_KEYS: &[&str] = &[
     "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "app_offer_pct", "app_offer_hours", "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
 ];
 
-/// "owner/repo" with only the characters GitHub allows
+/// "owner/repo" with only the characters GitHub allows (never "." or "..": the name goes into a URL path)
 fn valid_repo(r: &str) -> bool {
     let mut it = r.split('/');
-    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
+    let ok = |s: &str| !s.is_empty() && !s.contains("..") && s != "." && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
     matches!((it.next(), it.next(), it.next()), (Some(a), Some(b), None) if ok(a) && ok(b))
 }
 
@@ -1752,61 +1958,117 @@ async fn settings_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
             return r;
         }
     }
-    if let Some(o) = b.as_object() {
-        if let Some(r) = o.get("update_repo").and_then(|v| v.as_str()) {
+    let Some(o) = b.as_object() else { return err(StatusCode::BAD_REQUEST, "an object of settings") };
+    // every field is checked first: one refused field changes nothing
+    let repo = match o.get("update_repo").and_then(|v| v.as_str()) {
+        Some(r) => {
             let r = r.trim().trim_start_matches("https://github.com/").trim_end_matches('/').trim_end_matches(".git");
-            if r.is_empty() {
-                let _ = std::fs::remove_file("/etc/kanki/repo");
-            } else if valid_repo(r) {
-                let _ = std::fs::create_dir_all("/etc/kanki");
-                if let Err(e) = std::fs::write("/etc/kanki/repo", format!("{}\n", r)) {
-                    return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot write /etc/kanki/repo: {}", e));
-                }
-            } else {
+            if !r.is_empty() && !valid_repo(r) {
                 return err(StatusCode::BAD_REQUEST, "update source must look like owner/repo");
             }
+            Some(r.to_string())
         }
-        // the price list is checked first: a wrong one changes nothing
-        let mut pricing = None;
-        if let Some(v) = o.get("pricing") {
-            let v = match v { Value::String(s) if s.trim().is_empty() => json!({}), Value::String(s) => match serde_json::from_str::<Value>(s) { Ok(x) => x, Err(_) => return err(StatusCode::BAD_REQUEST, "pricing: not JSON") }, x => x.clone() };
-            match crate::shop::parse(&v) {
-                Ok(p) => pricing = Some(p.to_json().to_string()),
-                Err(e) => return err(StatusCode::BAD_REQUEST, &format!("pricing: {} is out of range", e)),
+        None => None,
+    };
+    let mut put: Vec<(&str, String)> = vec![];
+    for (k, v) in o {
+        let Some(k) = SETTING_KEYS.iter().copied().find(|x| *x == k) else { continue };
+        let s = match v { Value::String(s) => s.clone(), Value::Bool(x) => if *x { "1".into() } else { "0".into() }, other => other.to_string() };
+        // the masked value of a GET sent back as it was: the stored one stays
+        if MASKED_SETTINGS.contains(&k) && s.starts_with(MASK) {
+            continue;
+        }
+        match setting_value(k, v, &s) {
+            Ok(x) => put.push((k, x)),
+            Err(e) => return err(StatusCode::BAD_REQUEST, &format!("{}: {}", k, e)),
+        }
+    }
+    if let Some(r) = &repo {
+        let written = if r.is_empty() {
+            match std::fs::remove_file("/etc/kanki/repo") {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
             }
+        } else {
+            std::fs::create_dir_all("/etc/kanki").and_then(|()| util::write_private("/etc/kanki/repo", &format!("{}\n", r))).map_err(|e| e.to_string())
+        };
+        if let Err(e) = written {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot write /etc/kanki/repo: {}", e));
         }
-        for (k, v) in o {
-            if SETTING_KEYS.contains(&k.as_str()) {
-                let s = match v { Value::String(s) => s.clone(), Value::Bool(x) => if *x { "1".into() } else { "0".into() }, other => other.to_string() };
-                // the masked value of a GET sent back as it was: the stored one stays
-                if MASKED_SETTINGS.contains(&k.as_str()) && s.starts_with(MASK) {
-                    continue;
-                }
-                let s = match k.as_str() {
-                    "pricing" => pricing.clone().unwrap_or_default(),
-                    "game_protocols" => s.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "wg" | "awg")).collect::<Vec<_>>().join(","),
-                    "v2ray_protocols" => {
-                        let v: Vec<&str> = s.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "xray" | "hy2")).collect();
-                        if v.contains(&"xray") { v.join(",") } else { "xray".into() }
-                    }
-                    "wg_tunnel_on" => if s.trim() == "0" { "0".into() } else { "1".into() },
-                    "default_tier" => match crate::access::Tier::parse(&s) {
-                        Some(t) => t.as_str().to_string(),
-                        None => return err(StatusCode::BAD_REQUEST, "default_tier: basic, pro or vip"),
-                    },
-                    // 3.78: the trade-in credit of a mid-cycle upgrade, a whole percent 0–100
-                    "upgrade_credit_pct" => match s.trim().parse::<f64>().ok().filter(|x| x.is_finite() && (0.0..=100.0).contains(x)) {
-                        Some(x) => (x.round() as i64).to_string(),
-                        None => return err(StatusCode::BAD_REQUEST, "upgrade_credit_pct: 0 to 100"),
-                    },
-                    _ => s,
-                };
-                app.db.set(k, s.trim());
-            }
-        }
+    }
+    for (k, v) in put {
+        app.db.set(k, &v);
     }
     spawn_sync(&app);
     Json(json!({ "ok": true })).into_response()
+}
+
+/// The value a setting is saved as, or why it is refused
+fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, String> {
+    let t = s.trim();
+    // a value that ends up in a config file or a header never carries a line break or another control character
+    if t.chars().any(|c| c.is_control() && !matches!(k, "welcome" | "wallet_text" | "price_rules" | "pricing")) {
+        return Err("no line breaks or control characters".into());
+    }
+    let url = |t: &str| -> Result<String, String> {
+        if t.is_empty() {
+            return Ok(String::new());
+        }
+        let host = t.strip_prefix("https://").map(|r| r.split(['/', '?', '#']).next().unwrap_or("")).unwrap_or("");
+        if t.len() > 300 || host.is_empty() || t.chars().any(|c| c.is_whitespace() || c == '"' || c == '<' || c == '>') {
+            return Err("an https:// address".into());
+        }
+        Ok(t.trim_end_matches('/').to_string())
+    };
+    Ok(match k {
+        "pricing" => {
+            let v = match raw {
+                Value::String(x) if x.trim().is_empty() => json!({}),
+                Value::String(x) => serde_json::from_str::<Value>(x).map_err(|_| "not JSON".to_string())?,
+                x => x.clone(),
+            };
+            crate::shop::parse(&v).map_err(|e| format!("{} is out of range", e))?.to_json().to_string()
+        }
+        // the DNS servers of every config: IP addresses only
+        "dns" => {
+            let ips: Vec<&str> = t.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            if ips.len() > 4 || ips.iter().any(|x| x.parse::<std::net::IpAddr>().is_err()) {
+                return Err("up to 4 IP addresses, comma separated".into());
+            }
+            ips.join(", ")
+        }
+        "sub_base" | "zp_callback" => url(t)?,
+        "endpoint" => {
+            if !t.is_empty() && !crate::twin::valid_host(t) {
+                return Err("a domain or IP address".into());
+            }
+            t.to_string()
+        }
+        "mtu" => {
+            if !t.is_empty() && !t.parse::<u16>().is_ok_and(|m| (576..=9000).contains(&m)) {
+                return Err("576 to 9000".into());
+            }
+            t.to_string()
+        }
+        "game_protocols" => t.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "wg" | "awg")).collect::<Vec<_>>().join(","),
+        "v2ray_protocols" => {
+            let v: Vec<&str> = t.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "xray" | "hy2")).collect();
+            if v.contains(&"xray") { v.join(",") } else { "xray".into() }
+        }
+        "wg_tunnel_on" => if t == "0" { "0".into() } else { "1".into() },
+        "default_tier" => crate::access::Tier::parse(t).ok_or("basic, pro or vip")?.as_str().to_string(),
+        // 3.78: the trade-in credit of a mid-cycle upgrade, a whole percent 0–100
+        "upgrade_credit_pct" => match t.parse::<f64>().ok().filter(|x| x.is_finite() && (0.0..=100.0).contains(x)) {
+            Some(x) => (x.round() as i64).to_string(),
+            None => return Err("0 to 100".into()),
+        },
+        _ => {
+            if t.len() > 64 << 10 {
+                return Err("too long".into());
+            }
+            t.to_string()
+        }
+    })
 }
 
 /// Automatic MTU: what every config and server gets, and why (`mtu.rs`)
@@ -2064,8 +2326,9 @@ fn hy2_uri(app: &App, u: &User, n: &Node) -> Option<String> {
 fn hy2_link(app: &App, u: &User, n: &Node, tw: Option<&crate::twin::Twin>) -> Option<String> {
     let info = node_info(n);
     let port = info["hy2_port"].as_str().unwrap_or("");
-    // a server whose Hysteria2 is switched off (or not run by its role) gives no Hysteria2 link
-    if port.is_empty() || !u.has_proto("hy2") || crate::cores::is_off(app, &n.id, "hy2") {
+    // a server whose Hysteria2 is switched off (or not run by its role), or an account that is not active, gives
+    // no Hysteria2 link
+    if !u.active() || port.is_empty() || !u.has_proto("hy2") || crate::cores::is_off(app, &n.id, "hy2") {
         return None;
     }
     let mut q = vec![];
@@ -2087,12 +2350,16 @@ fn hy2_link(app: &App, u: &User, n: &Node, tw: Option<&crate::twin::Twin>) -> Op
     }
     let (addr, name) = match tw {
         Some(t) => (t.addr(t.port(app, port.parse().unwrap_or(0), false)), format!("{} (Tunnel)", n.name)),
-        // an IPv6 address goes in brackets, or V2Box and v2rayNG read its last group as the port
-        None => (if ep.contains(':') && !ep.starts_with('[') { format!("[{}]:{}", ep, port) } else { format!("{}:{}", ep, port) }, n.name.clone()),
+        None => (host_port(&ep, port), n.name.clone()),
     };
     // no empty "?": some iPhone apps (V2Box, Streisand) refuse a link that ends its address with "/?#"
     let query = if q.is_empty() { String::new() } else { format!("?{}", q.join("&")) };
     Some(format!("hysteria2://{}@{}/{}#{}", pct(&crate::creds::hy2_pass(u)), addr, query, pct(&name)))
+}
+
+/// `host:port`; an IPv6 address goes in brackets, or the apps read its last group as the port
+fn host_port(host: &str, port: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') { format!("[{}]:{}", host, port) } else { format!("{}:{}", host, port) }
 }
 
 pub fn user_nodes(app: &App, u: &User) -> Vec<Node> {
@@ -2756,6 +3023,10 @@ async fn sub_xray_json(State(app): St, Path(code): Path<String>, h: HeaderMap) -
 /// and every Xray link
 pub(crate) fn v2_links(app: &App, u: &User) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
+    // an account that is not active (off, run out, over its data) gets no link
+    if !u.active() {
+        return lines;
+    }
     for n in user_nodes(app, u) {
         let tw = crate::twin::of_node_core(app, &n, "hy2");
         let hy = if twin_protos(app, u, &n).contains(&"hysteria2") { hy2_link(app, u, &n, tw.as_ref()) } else { None };
@@ -2863,6 +3134,9 @@ async fn sub_xray(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
 /// Every standard link of a user for other apps (Hysteria2 and WireGuard URIs, then Xray)
 pub(crate) fn other_app_links(app: &App, u: &User) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
+    if !u.active() {
+        return lines;
+    }
     for n in user_nodes(app, u) {
         if let Some(h) = hy2_uri(app, u, &n) {
             lines.push(h);
@@ -2896,13 +3170,16 @@ async fn sub_raw(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Resp
 
 /// The WireGuard link, to the server's endpoint or through its tunnel (`tw`)
 fn wg_uri(app: &App, u: &User, n: &Node, tw: Option<&crate::twin::Twin>) -> Option<String> {
+    if !u.active() || !u.has_proto("wg") || crate::cores::is_off(app, &n.id, "wg") {
+        return None;
+    }
     let info = node_info(n);
     let spub = info["wg_pub"].as_str().filter(|s| !s.is_empty())?.to_string();
     let port = info["wg_port"].as_str().unwrap_or("").to_string();
     let peer = app.db.ensure_peer(u.id, &n.id, "wg")?;
     let (addr, name) = match tw {
         Some(t) => (t.addr(t.port(app, port.parse().unwrap_or(0), false)), format!("{}-{}-tunnel", n.name, u.username)),
-        None => (format!("{}:{}", endpoint(app, n), port), format!("{}-{}", n.name, u.username)),
+        None => (host_port(&endpoint(app, n), &port), format!("{}-{}", n.name, u.username)),
     };
     Some(format!(
         "wireguard://{}@{}?publickey={}&presharedkey={}&address={}&mtu={}#{}",
@@ -2947,8 +3224,9 @@ pub async fn bot_config(app: &Arc<App>, u: &User, n: &Node, proto: &str, tunnel:
 /// then the Xray links. 3.77: the names are short and visual: «🇩🇪 AWG» straight, «🇮🇷→🇩🇪 AWG» through Iran (WG, AWG, Xray).
 pub async fn amnezia_configs(app: &Arc<App>, u: &User) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
-    // 3.78: the AmneziaVPN backup (AWG + WG + Xray) is PRO and VIP; a BASIC account has only the V2Ray link
-    if u.tier() == crate::access::Tier::Basic {
+    // 3.78: the AmneziaVPN backup (AWG + WG + Xray) is PRO and VIP; a BASIC account has only the V2Ray link; an
+    // account that is not active has none
+    if u.tier() == crate::access::Tier::Basic || !u.active() {
         return out;
     }
     let nodes = user_nodes(app, u);
@@ -3047,7 +3325,11 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
         Some(b) => (b.to_string(), true),
         None => (node_id, q.get("via").map(|v| v == "tunnel").unwrap_or(false)),
     };
-    let Some(n) = app.db.node(&node_id) else { return (StatusCode::NOT_FOUND, "node").into_response() };
+    // an account that is off, run out or over its data gets no config
+    if !u.active() {
+        return (StatusCode::FORBIDDEN, "account not active").into_response();
+    }
+    let Some(n) = app.db.node(&node_id).filter(|n| n.enabled) else { return (StatusCode::NOT_FOUND, "node").into_response() };
     if !app.db.serves(&u, &n, app.db.drain_keep(&n).as_ref()) {
         return (StatusCode::FORBIDDEN, "node not allowed").into_response();
     }
@@ -3059,7 +3341,11 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
         }
     };
     // the copy through the server's tunnel: its Iran address and the port that address carries here
-    let core = match proto.as_str() { "wireguard" => "wg", "amneziawg" => "awg", _ => "hy2" };
+    let core = match proto.as_str() { "wireguard" => "wg", "amneziawg" => "awg", "hysteria2" => "hy2", _ => return (StatusCode::NOT_FOUND, "proto").into_response() };
+    // a core switched off on this server gives no config
+    if crate::cores::is_off(&app, &n.id, core) {
+        return (StatusCode::NOT_FOUND, "protocol switched off on this server").into_response();
+    }
     let tw = if via_tunnel {
         match crate::twin::of_node_core(&app, &n, core) {
             Some(t) => Some(t),
@@ -3069,10 +3355,13 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
         None
     };
     if proto == "hysteria2" {
-        let s = hy2_link(&app, &u, &n, tw.as_ref()).unwrap_or_default();
+        if !u.has_proto("hy2") {
+            return (StatusCode::FORBIDDEN, "protocol not allowed").into_response();
+        }
+        let Some(s) = hy2_link(&app, &u, &n, tw.as_ref()) else { return (StatusCode::NOT_FOUND, "Hysteria2 is not on this server").into_response() };
         return if extra == "qr" { qr(&s) } else { text_conf(s) };
     }
-    let p = match proto.as_str() { "amneziawg" => "awg", "wireguard" => "wg", _ => return (StatusCode::NOT_FOUND, "proto").into_response() };
+    let p = core;
     if !u.has_proto(p) {
         return (StatusCode::FORBIDDEN, "protocol not allowed").into_response();
     }
@@ -3082,7 +3371,10 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
         return (StatusCode::FORBIDDEN, "direct WireGuard is only in the Kanki app").into_response();
     }
     if p == "wg" && extra == "uri" {
-        return text_conf(wg_uri(&app, &u, &n, tw.as_ref()).unwrap_or_default());
+        return match wg_uri(&app, &u, &n, tw.as_ref()) {
+            Some(x) => text_conf(x),
+            None => (StatusCode::NOT_FOUND, "protocol not installed on this server").into_response(),
+        };
     }
     let spub = info[format!("{}_pub", p)].as_str().unwrap_or("").to_string();
     let port = info[format!("{}_port", p)].as_str().unwrap_or("").to_string();
@@ -3113,7 +3405,7 @@ async fn build_config(State(app): St, id: i64, proto: String, q: HashMap<String,
     }
     let ep = match &tw {
         Some(t) => t.addr(t.port(&app, port.parse().unwrap_or(0), false)),
-        None => format!("{}:{}", endpoint(&app, &n), port),
+        None => host_port(&endpoint(&app, &n), &port),
     };
     s.push_str(&format!(
         "\n[Peer]\nPublicKey = {}\nPresharedKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = 25\n",

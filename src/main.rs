@@ -214,7 +214,7 @@ impl App {
     pub fn forget_node_pins(&self, id: &str, addr: &str) {
         let mut g = self.pin_clients.lock().unwrap_or_else(|e| e.into_inner());
         for key in [id, addr] {
-            let _ = std::fs::remove_file(self.node_pin_file(key));
+            crate::sys::remove(&self.node_pin_file(key));
             g.remove(&pin_key(key));
         }
         drop(g);
@@ -224,8 +224,26 @@ impl App {
     /// The pin a node's first contact made (keyed by address) also becomes the pin of its id,
     /// so the certificate the admin added is the one later syncs expect.
     pub fn adopt_node_pin(&self, addr: &str, id: &str) {
-        let _ = std::fs::copy(self.node_pin_file(addr), self.node_pin_file(id));
+        if let Err(e) = std::fs::copy(self.node_pin_file(addr), self.node_pin_file(id)) {
+            eprintln!("{}: the certificate pin of {} not kept: {}", id, addr, e);
+        }
         self.pin_clients.lock().unwrap_or_else(|e| e.into_inner()).remove(&pin_key(id));
+    }
+    /// The pin a joining node's first contact made under the one-off key `probe` becomes the pin of its
+    /// address and id (their old pins go only now, once the new node answered with its token); the probe's
+    /// own pin, client and signing state go.
+    pub fn take_probe_pin(&self, probe: &str, id: &str, old_addr: &str, addr: &str) {
+        self.forget_node_pins(id, old_addr);
+        self.forget_node_pins(id, addr);
+        let from = self.node_pin_file(probe);
+        if from.exists() {
+            for key in [addr, id] {
+                if let Err(e) = std::fs::copy(&from, self.node_pin_file(key)) {
+                    eprintln!("{}: the certificate pin not kept: {}", key, e);
+                }
+            }
+        }
+        self.forget_node_pins(probe, probe);
     }
     pub fn data_dir(&self) -> String {
         self.env.get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into())

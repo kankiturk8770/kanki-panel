@@ -87,11 +87,19 @@ fn set_line(path: &str, prefix: &str, new: &str) -> Result<(), String> {
     if !hit {
         return Err(format!("{} has no {} line", path, prefix));
     }
-    std::fs::write(path, out.join("\n") + "\n").map_err(|e| format!("{}: {}", path, e))
+    // these files hold private keys: written whole (no half file on a crash), owner only, owner kept
+    crate::util::write_private(path, &(out.join("\n") + "\n")).map_err(|e| format!("{}: {}", path, e))
 }
 
+/// The port of `key = 51820` (a trailing `# comment` is not part of it)
 fn conf_port(path: &str, key: &str) -> Option<u16> {
-    read(path).lines().find(|l| l.starts_with(key)).and_then(|l| l.split('=').nth(1)).and_then(|v| v.trim().parse().ok())
+    port_of_line(&read(path), key)
+}
+
+fn port_of_line(text: &str, key: &str) -> Option<u16> {
+    let l = text.lines().find(|l| l.trim_start().starts_with(key))?;
+    let v = l.split_once('=')?.1;
+    v.split('#').next()?.trim().trim_matches('"').parse().ok()
 }
 
 fn parse_port(v: &Value) -> Result<Option<u16>, String> {
@@ -196,11 +204,13 @@ pub fn set_ports(b: &Value) -> Value {
                 if *name == "hy2" {
                     hy2_changed = true;
                 }
-                crate::fw::allow_if_active(&format!("{}/udp", p));
             }
             Err(e) => fail(&mut status, name, e),
         }
     }
+    // the ports in use now are open, the ones they replaced are closed (unless something else uses them)
+    let now: Vec<String> = [conf_port(WGC, "ListenPort"), conf_port(AWGC, "ListenPort"), conf_port(ENVF, "HY2_PORT")].into_iter().flatten().map(|p| crate::fw::rule(p, true)).collect();
+    crate::fw::sync("vpn", now);
     if hy2_changed {
         // the panel / node reads HY2_PORT at start: restart it a moment after this answer is sent
         std::thread::spawn(|| {
@@ -345,7 +355,7 @@ pub fn setup_tunnel_agent(panel: &str, id: &str, token: &str, insecure: bool) ->
         "[Unit]\nDescription=Kanki (kanki-tunnel)\nAfter=network-online.target wg-quick@wg0.service\n\n[Service]\nExecStart={} tunnel-agent\nRestart=always\nRestartSec=3\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n",
         exe
     );
-    std::fs::write("/etc/systemd/system/kanki-tunnel.service", unit).map_err(|e| e.to_string())?;
+    crate::util::write_private("/etc/systemd/system/kanki-tunnel.service", &unit).map_err(|e| e.to_string())?;
     for args in [&["daemon-reload"][..], &["enable", "-q", "kanki-tunnel"], &["restart", "kanki-tunnel"]] {
         let (ok, out) = crate::sys::run("systemctl", args, 60);
         if !ok {
@@ -522,13 +532,24 @@ async fn service_action(State(app): St, h: HeaderMap, Path((name, action)): Path
     }
 }
 
-/// systemd (Restart=always) brings the process back
+/// systemd (Restart=always) brings the process back. The answer goes out first; the firewall rules of this
+/// process's fake-TCP links go before it ends (no `Drop` runs on exit), off the async workers.
 pub fn restart_self() {
+    #[cfg(test)]
+    RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(test))]
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        if let Err(e) = tokio::task::spawn_blocking(crate::tunnel::faketcp::remove_own_rules).await {
+            eprintln!("restart: the fake-TCP rules were not removed: {}", e);
+        }
         std::process::exit(0)
     });
 }
+
+/// restarts asked for (tests: the process stays)
+#[cfg(test)]
+pub static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 // ---------------------------------------------------------------- live metrics (the dashboard polls this every few seconds)
 fn default_iface() -> String {
@@ -762,6 +783,26 @@ async fn bot_get(State(app): St, h: HeaderMap) -> Response {
     })).into_response()
 }
 
+/// A Telegram bot token as BotFather gives it (`<bot id>:<secret>`): nothing else ever goes into an API path
+pub fn valid_bot_token(t: &str) -> bool {
+    match t.split_once(':') {
+        Some((id, key)) => {
+            !id.is_empty() && id.len() <= 20 && id.bytes().all(|c| c.is_ascii_digit()) && (20..=100).contains(&key.len())
+                && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        }
+        None => false,
+    }
+}
+
+/// Telegram user ids, comma separated (empty = none); the list as it is saved
+pub fn admin_ids(a: &str) -> Result<String, String> {
+    let ids: Vec<&str> = a.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    if ids.len() > 50 || !ids.iter().all(|x| x.parse::<i64>().is_ok_and(|v| v > 0)) {
+        return Err("Admin IDs are numbers, comma separated".into());
+    }
+    Ok(ids.join(","))
+}
+
 async fn bot_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "settings");
     // the bot token and the bot admins can make users: an API token cannot change them
@@ -772,46 +813,126 @@ async fn bot_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
             return r;
         }
     }
-    if let Some(t) = b["token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        match tg_get_me(&app, t).await {
-            Some(me) => {
-                app.db.set("bot_token", t);
-                app.db.set("bot_username", me["username"].as_str().unwrap_or(""));
-                app.db.set("bot_name", me["first_name"].as_str().unwrap_or(""));
-            }
-            None => return err(StatusCode::BAD_REQUEST, "Telegram rejected this token"),
+    // everything is checked before anything is written: a refused field leaves every setting as it was
+    let token = b["token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let mon_token = b["mon_token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
+    for t in token.iter().chain(mon_token.iter()) {
+        if !valid_bot_token(t) {
+            return err(StatusCode::BAD_REQUEST, "This is not a bot token (BotFather gives 123456:ABC...)");
         }
     }
-    if let Some(a) = b["admins"].as_str() {
-        app.db.set("bot_admins", a.trim());
+    let admins = match b["admins"].as_str().map(admin_ids).transpose() {
+        Ok(a) => a,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    let mon_admins = match b["mon_admins"].as_str().map(admin_ids).transpose() {
+        Ok(a) => a,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    if mon_token.is_some_and(|t| t == crate::bot::bot_token(&app) || token == Some(t)) {
+        return err(StatusCode::BAD_REQUEST, "The report bot needs a different bot from the sales bot");
+    }
+    let me = match token {
+        Some(t) if t != crate::bot::bot_token(&app) => match tg_get_me(&app, t).await {
+            Some(me) => Some((t, me)),
+            None => return err(StatusCode::BAD_REQUEST, "Telegram rejected this token"),
+        },
+        _ => None,
+    };
+    let mon_me = match mon_token {
+        Some(t) if t != app.db.get("mon_token") => match tg_get_me(&app, t).await {
+            Some(me) => Some((t, me)),
+            None => return err(StatusCode::BAD_REQUEST, "Telegram rejected this token"),
+        },
+        _ => None,
+    };
+    let mut changed = false;
+    let mut put = |k: &str, v: &str| {
+        if app.db.get(k) != v {
+            app.db.set(k, v);
+            changed = true;
+        }
+    };
+    if let Some((t, me)) = &me {
+        put("bot_token", t);
+        put("bot_username", me["username"].as_str().unwrap_or(""));
+        put("bot_name", me["first_name"].as_str().unwrap_or(""));
+    }
+    if let Some(a) = &admins {
+        put("bot_admins", a);
     }
     // the report bot: a token of its own (never the sales bot's), its admins, or off
-    if let Some(t) = b["mon_token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        if t == crate::bot::bot_token(&app) {
-            return err(StatusCode::BAD_REQUEST, "The report bot needs a different bot from the sales bot");
-        }
-        match tg_get_me(&app, t).await {
-            Some(me) => {
-                app.db.set("mon_token", t);
-                app.db.set("mon_username", me["username"].as_str().unwrap_or(""));
-            }
-            None => return err(StatusCode::BAD_REQUEST, "Telegram rejected this token"),
-        }
+    if let Some((t, me)) = &mon_me {
+        put("mon_token", t);
+        put("mon_username", me["username"].as_str().unwrap_or(""));
     }
-    if let Some(a) = b["mon_admins"].as_str() {
-        let ok = a.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).all(|x| x.parse::<i64>().is_ok());
-        if !ok {
-            return err(StatusCode::BAD_REQUEST, "Admin IDs are numbers, comma separated");
-        }
-        app.db.set("mon_admins", a.trim());
+    if let Some(a) = &mon_admins {
+        put("mon_admins", a);
     }
     if b["mon_clear"].as_bool() == Some(true) {
-        app.db.set("mon_token", "");
-        app.db.set("mon_username", "");
-        app.db.set("mon_alive", "");
+        put("mon_token", "");
+        put("mon_username", "");
+        put("mon_alive", "");
     }
-    restart_self();
-    Json(json!({"ok": true})).into_response()
+    // the bots read these at start: the panel restarts only when one of them changed
+    if changed {
+        restart_self();
+    }
+    Json(json!({"ok": true, "restarted": changed})).into_response()
+}
+
+#[cfg(test)]
+mod bot_put_tests {
+    use super::*;
+
+    fn session(app: &App) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(axum::http::header::AUTHORIZATION, format!("Bearer {}", crate::auth::test_session(app)).parse().unwrap());
+        h.insert("x-forwarded-for", "203.0.113.73".parse().unwrap());
+        h
+    }
+
+    /// bad admin ids are refused with nothing written; the panel restarts only when a setting changed
+    #[tokio::test]
+    async fn the_bot_settings_are_checked_whole_and_restart_only_on_a_change() {
+        let app = crate::test_app();
+        let h = session(&app);
+        for bad in ["12,abc", "-5", "1;2", "0"] {
+            let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "admins": bad, "mon_admins": "7" }))).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", bad);
+            assert_eq!((app.db.get("bot_admins"), app.db.get("mon_admins")), (String::new(), String::new()));
+        }
+        let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "token": "not a token/../x" }))).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let before = RESTARTS.load(std::sync::atomic::Ordering::SeqCst);
+        let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "admins": " 11, 22 " }))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(app.db.get("bot_admins"), "11,22");
+        let after_change = RESTARTS.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(after_change > before);
+        let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "admins": "11,22" }))).await;
+        let v: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(v["restarted"], json!(false));
+        assert!(valid_bot_token("123456:ABCdefGHIjklMNOpqrSTUvwxYZ_-0123"));
+        assert!(!valid_bot_token("123456:short") && !valid_bot_token("abc:ABCdefGHIjklMNOpqrSTUvwxYZ") && !valid_bot_token("1:ABCdefGHIjklMNOpqrSTUvwx/../"));
+    }
+
+    /// removing the bot is a login's action, never an API token's
+    #[tokio::test]
+    async fn an_api_token_cannot_remove_the_bot() {
+        let app = crate::test_app();
+        app.db.set("bot_token", "123456:ABCdefGHIjklMNOpqrSTUvwxYZ_-0123");
+        let t = "bot-del-token-0123456789";
+        app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,last_used,expires) VALUES('t',?1,'test','settings',0,0,?2)", &[&crate::util::sha256_hex(t), &(crate::util::now() + 3600)]).unwrap();
+        let mut h = HeaderMap::new();
+        h.insert(axum::http::header::AUTHORIZATION, format!("Bearer {}", t).parse().unwrap());
+        let r = bot_delete(State(app.clone()), h).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(!crate::bot::bot_token(&app).is_empty());
+        let r = bot_delete(State(app.clone()), session(&app)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(crate::bot::bot_token(&app).is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -821,6 +942,13 @@ pub(crate) async fn bot_put_for_test(app: std::sync::Arc<App>, h: HeaderMap, b: 
 
 async fn bot_delete(State(app): St, h: HeaderMap) -> Response {
     let _ = guard!(app, h, "settings");
+    // removing the sales bot stops every sale: a login, never an API token
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    }
+    if crate::bot::bot_token(&app).is_empty() {
+        return Json(json!({"ok": true, "restarted": false})).into_response();
+    }
     app.db.set("bot_token", "");
     app.db.set("bot_username", "");
     app.db.set("bot_name", "");
@@ -829,8 +957,12 @@ async fn bot_delete(State(app): St, h: HeaderMap) -> Response {
 }
 
 pub async fn tg_get_me(app: &App, token: &str) -> Option<Value> {
-    let r = app.http.get(format!("https://api.telegram.org/bot{}/getMe", token)).send().await.ok()?;
-    let v: Value = r.json().await.ok()?;
+    if !valid_bot_token(token) {
+        return None;
+    }
+    let r = app.http.get(format!("https://api.telegram.org/bot{}/getMe", token)).timeout(std::time::Duration::from_secs(10)).send().await.ok()?;
+    let b = crate::util::body_capped(r, 64 << 10).await.ok()?;
+    let v: Value = serde_json::from_slice(&b).ok()?;
     if v["ok"].as_bool() == Some(true) { Some(v["result"].clone()) } else { None }
 }
 
@@ -1010,6 +1142,17 @@ pub fn drop_legacy_openvpn() {
         eprintln!("OpenVPN: {}: {}", ENVF, e);
     }
     eprintln!("OpenVPN of an old Kanki version removed from this server ({} service(s), {} port(s))", units.len(), ports.len());
+}
+
+#[cfg(test)]
+mod conf_port_tests {
+    #[test]
+    fn a_comment_after_the_port_is_not_part_of_it() {
+        assert_eq!(super::port_of_line("[Interface]\nListenPort = 51820 # moved\n", "ListenPort"), Some(51820));
+        assert_eq!(super::port_of_line("HY2_PORT=\"8443\"\n", "HY2_PORT"), Some(8443));
+        assert_eq!(super::port_of_line("ListenPort = 70000\n", "ListenPort"), None);
+        assert_eq!(super::port_of_line("# ListenPort = 1\n", "ListenPort"), None);
+    }
 }
 
 #[cfg(test)]

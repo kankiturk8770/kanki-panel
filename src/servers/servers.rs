@@ -450,6 +450,33 @@ pub fn join_server(app: &App, token: &str) -> Option<TServer> {
     tp::servers(app).into_iter().find(|s| !s.join.is_empty() && s.join_exp > now() && crate::util::ct_eq(&s.join, token))
 }
 
+/// Takes the join token of the server it belongs to out of the list (one registration at a time may use it):
+/// the server, with the token as it was. `give_join_back` puts it back when that registration fails.
+pub fn claim_join(app: &App, token: &str) -> Option<TServer> {
+    if token.len() < 20 {
+        return None;
+    }
+    let _edit = tp::servers_edit();
+    let mut list = tp::servers(app);
+    let s = list.iter_mut().find(|s| !s.join.is_empty() && s.join_exp > now() && crate::util::ct_eq(&s.join, token))?;
+    let taken = s.clone();
+    s.join.clear();
+    tp::save_servers(app, &list);
+    Some(taken)
+}
+
+/// A claimed join token whose registration failed goes back to its server, unless the server got a new token
+/// or a node meanwhile
+pub fn give_join_back(app: &App, taken: &TServer) {
+    let _edit = tp::servers_edit();
+    let mut list = tp::servers(app);
+    let Some(s) = list.iter_mut().find(|s| s.id == taken.id) else { return };
+    if s.join.is_empty() && s.join_exp == taken.join_exp && s.node == taken.node {
+        s.join = taken.join.clone();
+        tp::save_servers(app, &list);
+    }
+}
+
 /// The server whose VPN part is node `nid`, when one is
 pub fn node_owner(app: &App, nid: &str) -> Option<String> {
     tp::servers(app).into_iter().find(|s| s.node == nid).map(|s| s.id)
@@ -477,7 +504,9 @@ pub fn joined(app: &App, sid: &str, nid: &str) {
     crate::cores::all_off(app, nid);
     let chosen = s.cores.clone();
     for c in chosen.iter().filter(|c| matches!(c.as_str(), "wg" | "awg" | "hy2")) {
-        let _ = crate::cores::set(app, nid, c, false);
+        if let Err(e) = crate::cores::set(app, nid, c, false) {
+            eprintln!("server {}: {} not switched on: {}", sid, c, e);
+        }
     }
     tp::save_servers(app, &list);
 }
@@ -1755,6 +1784,11 @@ mod tests {
         assert!(cmd.contains(&format!("KANKI_PORTS='{}'", before.ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","))));
         assert!(cmd.contains("KANKI_DOMAIN='de.example.com'"));
         assert_eq!(join_server(&app, &s.join).map(|x| x.id), Some(de.id.clone()));
+        // one registration at a time holds the server's token; a failed one gives it back
+        let held = claim_join(&app, &s.join).unwrap();
+        assert!(claim_join(&app, &s.join).is_none() && join_server(&app, &s.join).is_none());
+        give_join_back(&app, &held);
+        assert_eq!(claim_join(&app, &s.join).map(|x| x.id), Some(de.id.clone()));
         // the new machine joins: the same node, nothing switched off, the ports kept
         joined(&app, &de.id, "node-de");
         let after = tp::servers(&app).into_iter().find(|s| s.id == de.id).unwrap();
