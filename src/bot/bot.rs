@@ -87,7 +87,8 @@ pub struct Bot {
     waits: Mutex<HashMap<i64, Wait>>,
     pend: Mutex<HashMap<i64, Pending>>,
     /// callback queries already answered: Telegram takes only the first answer of each
-    answered: Mutex<std::collections::HashSet<String>>,
+    /// (with when, so an id a panicked handler or a late answer left behind is dropped after `ANSWER_KEEP`)
+    answered: Mutex<HashMap<String, i64>>,
     /// a gift for everyone waiting for the admin's "yes": admin -> (days, GB, reason)
     gifts: Mutex<HashMap<i64, (i64, f64, String)>>,
     /// each admin's copy of an order's receipt: order -> (chat, message, is a photo, text), so a decision
@@ -346,6 +347,10 @@ fn deliver_tx(c: &rusqlite::Connection, d: &Deliver, p: &Plan) -> Result<Option<
             txn::upgrade_tier(c, d.target, to, &d.vip_protocols)?
         }
     } else if d.kind == "renew" && d.target > 0 {
+        let u = txn::user(c, d.target).ok_or("the account to renew is gone")?;
+        if !renews_with(&u, &p.service) {
+            return Err("a renewal with another tier's plan (that is an upgrade)".into());
+        }
         txn::renew_plan(c, d.target, p.days, p.gb)?;
         // a plan for more users raises the account to it (a renewal never lowers it)
         c.execute("UPDATE users SET max_conn=?1 WHERE id=?2 AND max_conn>0 AND max_conn<?1", rusqlite::params![p.conns, d.target]).map_err(sqlerr)?;
@@ -444,6 +449,72 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
     ("back", "↩️ بازگشت", "همه‌ی صفحه‌ها"),
     ("home", "🏠 منوی اصلی", "بعد از خرید و زیر آموزش‌ها"),
 ];
+
+/// Does account `u` get configs of kind `code` (amz = the AmneziaVPN backup, w / a = WireGuard / AmneziaWG files,
+/// h / l / v = Hysteria2, every link, the V2Ray subscription; a country after ':' is ignored)? Only a working account
+/// (an admin may fetch a stopped one's), and only what its tier delivers.
+pub(crate) fn delivers(u: &User, code: &str, admin: bool) -> bool {
+    let wg = matches!(code.split(':').next(), Some("amz" | "w" | "a"));
+    (admin || u.active()) && if wg { u.shows_wg() } else { u.shows_v2() }
+}
+
+/// May account `u` be renewed with a plan of `service`? Only within its own tier (a free trial, which a purchase
+/// turns into a full account, takes any); a move to another tier goes through the upgrade (upgrade.rs), priced with
+/// its trade-in credit.
+pub(crate) fn renews_with(u: &User, service: &str) -> bool {
+    u.notes == "trial" || u.tier() == crate::access::Tier::of_service(service)
+}
+
+/// The largest volume and period an admin types in the bot (the panel's plan form takes the same)
+const MAX_PLAN_GB: f64 = 100_000.0;
+const MAX_PLAN_DAYS: f64 = 36_500.0;
+
+/// A number typed by an admin: finite and within [lo, hi], else None (never a default in its place)
+fn bounded(s: &str, lo: f64, hi: f64) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|x| x.is_finite() && (lo..=hi).contains(x))
+}
+
+/// One field of a listed plan as an admin types it: (column, value), checked. «-» clears a text field.
+fn plan_field(f: &str, v: &str) -> Result<(&'static str, rusqlite::types::Value), String> {
+    use rusqlite::types::Value as V;
+    let v = v.trim();
+    let clear = v == "-" || v == "—";
+    let int = |col: &'static str, lo: f64, hi: f64| bounded(v, lo, hi).filter(|x| x.fract() == 0.0).map(|x| (col, V::Integer(x as i64)))
+        .ok_or_else(|| format!("{} عدد صحیح {} تا {}", col, lo, hi));
+    let real = |col: &'static str, hi: f64| bounded(v, 0.0, hi).map(|x| (col, V::Real(x))).ok_or_else(|| format!("{} عدد 0 تا {}", col, hi));
+    let text = |col: &'static str, max: usize, empty_ok: bool| {
+        let t = if clear { "" } else { v };
+        if (!empty_ok && t.is_empty()) || t.chars().count() > max { Err(format!("{}: حداکثر {} حرف{}", col, max, if empty_ok { "" } else { "، خالی نه" })) } else { Ok((col, V::Text(t.to_string()))) }
+    };
+    match f {
+        "name" => text("name", 80, false),
+        "category" => text("category", 40, true),
+        "badge" => text("badge", 24, true),
+        "days" => int("days", 0.0, MAX_PLAN_DAYS),
+        "conns" => int("conns", 1.0, 100.0),
+        "countries" => int("countries", 0.0, 100.0),
+        "toman" => int("toman", 0.0, 1e9),
+        "old_toman" => int("old_toman", 0.0, 1e9),
+        "gb" => real("gb", MAX_PLAN_GB),
+        "usd" => real("usd", 100_000.0).map(|(c, x)| (c, match x { V::Real(r) => V::Real((r * 100.0).round() / 100.0), o => o })),
+        _ => Err("unknown field".into()),
+    }
+}
+
+/// A new discount code as an admin types it: «CODE PERCENT USES», code [A-Za-z0-9_-]{1,24} (kept upper case),
+/// percent 1..=90, uses at least 1
+fn parse_discount(parts: &[&str]) -> Result<(String, i64, i64), String> {
+    let [code, pct, uses, ..] = parts else { return Err("فرمت: CODE PERCENT USES".into()) };
+    if code.is_empty() || code.len() > 24 || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err("کد فقط حروف انگلیسی، عدد، _ و -، حداکثر 24 حرف".into());
+    }
+    let pct = pct.parse::<i64>().ok().filter(|p| (1..=90).contains(p)).ok_or("درصد تخفیف باید بین 1 و 90 باشد")?;
+    let uses = uses.parse::<i64>().ok().filter(|u| (1..=1_000_000).contains(u)).ok_or("تعداد استفاده دست‌کم 1 باشد")?;
+    Ok((code.to_uppercase(), pct, uses))
+}
+
+/// Seconds an answered tap is remembered (Telegram stops taking answers to a tap well before)
+const ANSWER_KEEP: i64 = 600;
 
 /// Buttons whose handler may answer the tap with its own alert (a payment check, a missing config, an admin's
 /// review): only these wait for the handler's answer; every other tap is answered the moment it arrives
@@ -1431,9 +1502,10 @@ impl Bot {
 
     /// Whether a pending purchase may pay plan `p`: an upgrade plan only as the upgrade of its own account, and an
     /// upgrade only with its plan
-    fn plan_fits(p: &Plan, pe: &Pending) -> bool {
+    fn plan_fits(&self, p: &Plan, pe: &Pending) -> bool {
         match crate::upgrade::target(&p.category) {
             Some(t) => pe.kind == "upgrade" && pe.target == t,
+            None if pe.kind == "renew" && pe.target > 0 => self.db().user(pe.target).is_some_and(|u| renews_with(&u, &p.service)),
             None => pe.kind != "upgrade",
         }
     }
@@ -1757,8 +1829,13 @@ impl Bot {
     /// Answers a button tap. Telegram takes only the first answer, so a tap is answered once: the first
     /// call wins and later ones do nothing (`on_callback` gives an empty answer at the end when none was given).
     async fn answer(&self, id: &str, text: &str, alert: bool) {
-        if !id.is_empty() && !self.answered.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
-            return;
+        if !id.is_empty() {
+            let t = now();
+            let mut g = self.answered.lock().unwrap_or_else(|e| e.into_inner());
+            g.retain(|_, at| t - *at < ANSWER_KEEP);
+            if g.insert(id.to_string(), t).is_some() {
+                return;
+            }
         }
         self.call("answerCallbackQuery", json!({"callback_query_id": id, "text": text, "show_alert": alert})).await;
     }
@@ -2362,6 +2439,9 @@ impl Bot {
 
     /// The same, with its "which app and how" text or without it (the connection guide says it itself)
     async fn send_configs_n(&self, chat: i64, qid: &str, u: &User, code: &str, help: bool) -> bool {
+        if !self.may_deliver(chat, qid, u, code).await {
+            return false;
+        }
         // "w:TR": only the servers of one country (the mini app's servers tab)
         // "?" = the servers whose country is not known yet (the mini app shows them by name)
         let (code, cc) = match code.split_once(':') { Some((c, k)) => (c, Some(k.trim().to_uppercase().replace('?', ""))), None => (code, None) };
@@ -2369,7 +2449,6 @@ impl Bot {
             return self.send_links(chat, qid, u).await;
         }
         if code == "v" {
-            // 3.78: every tier has the V2Ray subscription
             return self.send_v2_sub(chat, u).await;
         }
         let (proto, title) = match code { "w" => ("wireguard", "WireGuard"), "a" => ("amneziawg", "AmneziaWG"), _ => ("hysteria2", "Hysteria2") };
@@ -2411,6 +2490,9 @@ impl Bot {
     /// The V2Ray subscription link of an account with how to add it: one link brings every Xray and Hysteria2
     /// config into v2rayNG / V2Box / Hiddify / v2rayN, and keeps them up to date
     pub(crate) async fn send_v2_sub(&self, chat: i64, u: &User) -> bool {
+        if !self.may_deliver(chat, "", u, "v").await {
+            return false;
+        }
         let link = crate::api::v2_sub_link(&self.app, u);
         let t = format!("🚀 <b>لینک اشتراک V2Ray</b> · {}\n\n<code>{}</code>\n☝️ لمس کنید تا کپی شود.\n\n\
             همه‌ی کانفیگ‌های Xray و Hysteria2 با همین یک لینک می‌آیند.\n\
@@ -2433,7 +2515,24 @@ impl Bot {
 
     /// The subscription link and every Hysteria2 and Xray link of an account: a .txt file, and the same text to copy
     /// when it fits in one message. The first line is the subscription, so the app keeps the configs up to date.
+    /// May `code` of account `u` go to `chat`? Refused (with an alert on the tap, or a message) when it may not
+    async fn may_deliver(&self, chat: i64, qid: &str, u: &User, code: &str) -> bool {
+        if delivers(u, code, self.admin(chat)) {
+            return true;
+        }
+        let why = if !u.active() { "⛔ این اشتراک فعال نیست؛ برای دریافت کانفیگ ابتدا آن را تمدید کنید." } else { "این نوع کانفیگ جزو سرویس شما نیست." };
+        if qid.is_empty() {
+            self.send(chat, why, None).await;
+        } else {
+            self.answer(qid, why, true).await;
+        }
+        false
+    }
+
     pub(crate) async fn send_links(&self, chat: i64, qid: &str, u: &User) -> bool {
+        if !self.may_deliver(chat, qid, u, "l").await {
+            return false;
+        }
         let Some(text) = crate::api::links_text(&self.app, u) else {
             self.answer(qid, "برای سرویس شما لینک Xray یا Hysteria2 فعال نیست.", true).await;
             return false;
@@ -2462,6 +2561,9 @@ impl Bot {
     /// The AmneziaVPN backup of an account for one platform (i, a, w), with how to restore it.
     /// True when the customer got the file.
     pub(crate) async fn send_amnezia(&self, chat: i64, qid: &str, u: &User, code: &str) -> bool {
+        if !self.may_deliver(chat, qid, u, "amz").await {
+            return false;
+        }
         let Some(plat) = crate::amnezia::platform(code) else { return false };
         let cfgs = crate::api::amnezia_configs(&self.app, u).await;
         let Some(body) = crate::amnezia::backup(&cfgs, plat) else {
@@ -2804,6 +2906,11 @@ impl Bot {
     async fn on_message(&self, m: &Value) {
         let uid = m["from"]["id"].as_i64().unwrap_or(0);
         let chat = m["chat"]["id"].as_i64().unwrap_or(uid);
+        // only a person in a private chat with the bot: a group, a channel post or a message without a sender
+        // never reaches the shop or the admin tools
+        if uid <= 0 || chat != uid || m["chat"]["type"].as_str().is_some_and(|t| t != "private") {
+            return;
+        }
         let name = m["from"]["first_name"].as_str().unwrap_or("").to_string();
         let text = m["text"].as_str().unwrap_or("").trim().to_string();
         if text.starts_with("/start") {
@@ -2955,8 +3062,13 @@ impl Bot {
                     None => {
                         // the plan again, with the code button: the customer can try once more or pay without it
                         self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::DiscountUse);
-                        let pid = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).map(|p| p.plan).unwrap_or(0);
-                        let back = if pid > 0 { format!("pl:{}", pid) } else { "home".into() };
+                        let pe = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).cloned().unwrap_or_default();
+                        // back to the same plan page, keeping a renewal a renewal
+                        let back = match (pe.plan, pe.kind.as_str()) {
+                            (0, _) => "home".to_string(),
+                            (pid, "renew") if pe.target > 0 => format!("rpl:{}:{}", pid, pe.target),
+                            (pid, _) => format!("pl:{}", pid),
+                        };
                         self.edit_ok(chat, 0, "❌ این کد تخفیف معتبر نیست یا به پایان رسیده است.\n\nلطفاً دوباره ارسال کنید یا بازگردید و بدون کد پرداخت کنید.", Some(ik(vec![vec![b(&self.bt("back"), &back)]]))).await;
                     }
                 }
@@ -3054,7 +3166,7 @@ impl Bot {
             return;
         }
         let Some(p) = self.plan_on_sale(pe.plan) else { return };
-        if !Self::plan_fits(&p, &pe) {
+        if !self.plan_fits(&p, &pe) {
             return;
         }
         let photo = m["photo"].as_array().and_then(|a| a.last()).and_then(|x| x["file_id"].as_str()).map(|s| s.to_string());
@@ -3183,7 +3295,7 @@ impl Bot {
             tokio::join!(self.answer(&qid, "", false), self.on_callback_inner(q));
         }
         // every tap gets exactly one answer (so the button stops loading): the handler's alert, or an empty one
-        let done = self.answered.lock().unwrap_or_else(|e| e.into_inner()).remove(&qid);
+        let done = self.answered.lock().unwrap_or_else(|e| e.into_inner()).remove(&qid).is_some();
         if !done {
             self.call("answerCallbackQuery", json!({"callback_query_id": qid, "text": "", "show_alert": false})).await;
         }
@@ -3197,6 +3309,10 @@ impl Bot {
     async fn on_callback_inner(&self, q: &Value) {
         let uid = q["from"]["id"].as_i64().unwrap_or(0);
         let chat = q["message"]["chat"]["id"].as_i64().unwrap_or(uid);
+        // a tap under a message in a group or a channel (or without a sender) is not a customer's: nothing runs
+        if uid <= 0 || chat != uid || q["message"]["chat"]["type"].as_str().is_some_and(|t| t != "private") {
+            return;
+        }
         let qid = q["id"].as_str().unwrap_or("").to_string();
         let d = q["data"].as_str().unwrap_or("").to_string();
         // a menu button under a message that delivered something (a config, a file, a subscription link) opens the
@@ -3383,14 +3499,25 @@ impl Bot {
                     pe.plan = pid;
                     pe.at = now();
                     if head == "rpl" {
-                        pe.kind = "renew".into();
                         let target: i64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
                         // the account in the button must be the buyer's own (or the buyer is an admin)
                         let mine = self.app.db.user(target).map(|u| u.tg_id == uid || self.admin(uid)).unwrap_or(false);
-                        pe.target = if mine { target } else { 0 };
-                    } else if pe.kind.is_empty() {
-                        pe.kind = "new".into();
+                        let target = if mine { target } else { 0 };
+                        // the win-back code of this same renewal stays; anything else from before is dropped
+                        let same = pe.kind == "renew" && pe.target == target && !pe.app;
+                        let (discount, percent) = if same { (pe.discount.clone(), pe.percent) } else { (String::new(), 0) };
+                        *pe = Pending { plan: pid, at: now(), kind: "renew".into(), target, discount, percent, ..Default::default() };
+                    } else {
+                        // a plan from the shop is a new purchase: a renewal or an upgrade left from before is not
+                        // carried into it
+                        *pe = Pending { plan: pid, at: now(), kind: "new".into(), ..Default::default() };
                     }
+                }
+                let pe = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).cloned().unwrap_or_default();
+                let fits = self.plan_on_sale(pid).is_some_and(|p| self.plan_fits(&p, &pe));
+                if head == "rpl" && !fits {
+                    return self.edit(chat, mid, "⚠️ تمدید فقط با پلن‌های همان سطح اشتراک است؛ برای سطح بالاتر از «ارتقا» استفاده کنید.",
+                        Some(ik(vec![vec![b(&self.bt("back"), "home")]]))).await;
                 }
                 self.show_plan(chat, Some(mid), uid, pid).await;
                 return;
@@ -3520,9 +3647,14 @@ impl Bot {
         let renew: i64 = if pattern == "pl" { 0 } else { pattern.rsplit(':').next().and_then(|x| x.parse().ok()).unwrap_or(0) };
         let on_sale: Vec<&(&str, &str, &str, &str)> = SERVICES.iter().filter(|s| list.iter().any(|p| p.service == s.0)).collect();
         let back_lbl = self.bt("back");
+        // a renewal lists only the plans of its account's tier (a trial, made full by a purchase, any)
+        let own = self.db().user(renew).filter(|u| renew > 0 && u.notes != "trial").map(|u| u.tier().as_str());
         // only one tier on sale: «خرید اشتراک» opens straight on its plans (no tier menu in between)
-        let single = on_sale.len() == 1;
-        let svc = if single { on_sale[0].0 } else { svc };
+        let single = on_sale.len() == 1 || own.is_some();
+        let svc = match own { Some(t) => t, None if single => on_sale[0].0, None => svc };
+        if own.is_some() && !on_sale.iter().any(|s| s.0 == svc) {
+            return self.edit(chat, mid, "⚠️ الان پلنی برای تمدید این سطح فروخته نمی‌شود؛ با پشتیبانی تماس بگیرید.", Some(ik(vec![vec![b(&back_lbl, "home")]]))).await;
+        }
         if svc.is_empty() || !on_sale.iter().any(|s| s.0 == svc) {
             if on_sale.is_empty() {
                 return self.edit(chat, mid, "هنوز پلنی تعریف نشده است.", Some(ik(vec![vec![b(&back_lbl, "home")]]))).await;
@@ -3676,7 +3808,7 @@ impl Bot {
         let pe = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).cloned();
         let Some(pe) = pe else { return };
         let Some(p) = self.plan_on_sale(pe.plan) else { return };
-        if !Self::plan_fits(&p, &pe) {
+        if !self.plan_fits(&p, &pe) {
             return self.edit(chat, mid, "⚠️ این پلن برای این خرید نیست؛ از «خرید اشتراک» دوباره شروع کنید.", Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]))).await;
         }
         if !self.discount_still_ok(uid, &pe) {
@@ -3770,7 +3902,7 @@ impl Bot {
         let pe = self.pend.lock().unwrap_or_else(|e| e.into_inner()).get(&uid).cloned();
         let Some(pe) = pe else { return };
         let Some(p) = self.plan_on_sale(pe.plan) else { return };
-        if !Self::plan_fits(&p, &pe) {
+        if !self.plan_fits(&p, &pe) {
             return self.edit(chat, mid, "⚠️ این پلن برای این خرید نیست؛ از «خرید اشتراک» دوباره شروع کنید.", Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]))).await;
         }
         if !self.discount_still_ok(uid, &pe) {
@@ -5515,38 +5647,25 @@ impl Bot {
             Wait::Plan => {
                 let f: Vec<&str> = text.split('|').map(|x| x.trim()).collect();
                 if f.len() < 6 { self.send(chat, "⚠️ فرمت نادرست است.", kb).await; return; }
-                let cat = f.get(6).map(|c| c.to_string()).unwrap_or_default();
-                let r = db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,category) VALUES(?1,?2,?3,?4,?5,?6,?7)", &[
-                    &f[0], &f[1].parse::<i64>().unwrap_or(30), &f[2].parse::<f64>().unwrap_or(0.0),
-                    &f[3].parse::<i64>().unwrap_or(0), &f[4].parse::<f64>().unwrap_or(0.0), &f[5].parse::<i64>().unwrap_or(1), &cat]);
-                self.send(chat, if r.is_ok() { "✅ پلن اضافه شد" } else { "⚠️ خطا" }, None).await;
+                // the same checks as the panel's plan form (crate::api::new_plan): every number present and in range
+                let body = json!({"name": f[0], "days": f[1], "gb": f[2], "toman": f[3], "usd": f[4], "conns": f[5], "category": f.get(6).copied().unwrap_or("")});
+                let added = crate::api::new_plan(&body).and_then(|np| db.immediate(|c| crate::api::insert_plan(c, &np)));
+                match added {
+                    Ok(_) => self.send(chat, "✅ پلن اضافه شد", None).await,
+                    Err(e) => { self.send(chat, &format!("⚠️ پلن اضافه نشد: {}", esc(&e)), kb).await; return; }
+                };
                 self.admin_view(uid, chat, 0, "a:plans").await;
             }
             Wait::PlanField(id, f) => {
                 let v = text.trim();
                 let again = Some(ik(vec![vec![b("✏️ دوباره", &format!("pe:{}:{}", id, f))], vec![b("⬅️ پلن", &format!("pv:{}", id))]]));
-                let r = match f.as_str() {
-                    "name" if !v.is_empty() => db.exec("UPDATE plans SET name=?1 WHERE id=?2", &[&v, &id]),
-                    "category" => {
-                        let c = if v == "-" || v == "—" { "" } else { v };
-                        db.exec("UPDATE plans SET category=?1 WHERE id=?2", &[&c, &id])
-                    }
-                    "badge" => {
-                        let c: String = if v == "-" || v == "—" { String::new() } else { v.chars().take(24).collect() };
-                        db.exec("UPDATE plans SET badge=?1 WHERE id=?2", &[&c, &id])
-                    }
-                    "days" | "conns" | "toman" | "countries" | "old_toman" => match v.parse::<i64>() {
-                        Ok(n) if n >= 0 => db.exec(&format!("UPDATE plans SET {}=?1 WHERE id=?2", f), &[&n, &id]),
-                        _ => Err("bad".into()),
-                    },
-                    "gb" | "usd" => match v.parse::<f64>() {
-                        Ok(n) if n >= 0.0 => db.exec(&format!("UPDATE plans SET {}=?1 WHERE id=?2", f), &[&n, &id]),
-                        _ => Err("bad".into()),
-                    },
-                    _ => Err("bad".into()),
-                };
-                if r.is_err() {
-                    self.send(chat, "⚠️ مقدار نادرست است (برای عددها فقط عدد بفرستید).", again).await;
+                // a listed plan only (a custom purchase or an upgrade invoice, active 2, keeps what was sold)
+                let r = plan_field(&f, v).and_then(|(col, val)| {
+                    db.exec(&format!("UPDATE plans SET {}=?1 WHERE id=?2 AND COALESCE(active,1)<>2", col), &[&val, &id])
+                        .and_then(|n| if n == 1 { Ok(()) } else { Err("not a listed plan".into()) })
+                });
+                if let Err(e) = r {
+                    self.send(chat, &format!("⚠️ مقدار نادرست است: {}", esc(&e)), again).await;
                     return;
                 }
                 self.send(chat, "✅ ذخیره شد", None).await;
@@ -5616,9 +5735,14 @@ impl Bot {
             }
             Wait::Make => {
                 if parts.len() < 2 { self.send(chat, "⚠️ فرمت نادرست است.", kb).await; return; }
-                let gb: f64 = parts[0].parse().unwrap_or(0.0);
-                let days: i64 = parts[1].parse().unwrap_or(30);
-                let conns: i64 = parts.get(2).and_then(|x| x.parse().ok()).unwrap_or(1);
+                let (gb, days, conns) = match (bounded(parts[0], 0.0, MAX_PLAN_GB), bounded(parts[1], 0.0, MAX_PLAN_DAYS),
+                    parts.get(2).map_or(Some(1.0), |x| bounded(x, 1.0, 100.0))) {
+                    (Some(g), Some(d), Some(c)) => (g, d as i64, c as i64),
+                    _ => {
+                        self.send(chat, "⚠️ حجم 0 تا 100000 گیگ، روز 0 تا 36500 و کاربر 1 تا 100 باشد.", kb).await;
+                        return;
+                    }
+                };
                 let name = parts.get(3).map(|s| s.to_string()).unwrap_or_else(|| "auto".to_string());
                 if name != "auto" && !valid_cfg_name(&name) {
                     self.send(chat, "⚠️ نام فقط حروف انگلیسی و عدد، 3 تا 12 حرف و اولش حرف (مثل mahtab87).", kb).await;
@@ -5634,8 +5758,13 @@ impl Bot {
                 }
             }
             Wait::Extend(id) => {
-                let days: i64 = parts.first().and_then(|x| x.parse().ok()).unwrap_or(0);
-                let gb: f64 = parts.get(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
+                let (days, gb) = match (parts.first().and_then(|x| bounded(x, 0.0, MAX_PLAN_DAYS)), parts.get(1).map_or(Some(0.0), |x| bounded(x, 0.0, MAX_PLAN_GB))) {
+                    (Some(d), Some(g)) if d >= 1.0 || g > 0.0 => (d as i64, g),
+                    _ => {
+                        self.send(chat, "⚠️ روز (0 تا 36500) و حجم (0 تا 100000 گیگ) بفرستید؛ دست‌کم یکی بیشتر از صفر.", kb).await;
+                        return;
+                    }
+                };
                 match db.extend(id, days, gb).map(|_| db.promote_trial(id)) {
                     Ok(_) => {
                         let a = self.app.clone();
@@ -5682,12 +5811,13 @@ impl Bot {
                 self.send(chat, &format!("{}\n\n{}", head, t), Some(self.user_kb(target))).await;
             }
             Wait::DiscountAdd => {
-                if parts.len() < 3 { self.send(chat, "⚠️ فرمت نادرست است.", kb).await; return; }
-                let pct = parts[1].parse::<i64>().unwrap_or(0);
-                if !(1..=100).contains(&pct) { self.send(chat, "⚠️ درصد تخفیف باید بین 1 و 100 باشد.", kb).await; return; }
-                let r = db.exec("INSERT OR REPLACE INTO discounts(code,percent,uses_left) VALUES(?1,?2,?3)",
-                    &[&parts[0].to_uppercase(), &pct, &parts[2].parse::<i64>().unwrap_or(0)]);
-                self.send(chat, if r.is_ok() { "✅ کد تخفیف ساخته شد" } else { "⚠️ خطا" }, kb).await;
+                let (code, pct, uses) = match parse_discount(&parts) {
+                    Ok(x) => x,
+                    Err(e) => { self.send(chat, &format!("⚠️ {}", e), kb).await; return; }
+                };
+                let r = db.exec("INSERT OR REPLACE INTO discounts(code,percent,uses_left) VALUES(?1,?2,?3)", &[&code, &pct, &uses]);
+                let msg = match r { Ok(_) => "✅ کد تخفیف ساخته شد".to_string(), Err(e) => format!("⚠️ کد ساخته نشد: {}", esc(&e)) };
+                self.send(chat, &msg, kb).await;
             }
             Wait::Broadcast => {
                 let (from, msg_id) = (m["chat"]["id"].as_i64().unwrap_or(chat), m["message_id"].as_i64().unwrap_or(0));
@@ -6550,16 +6680,22 @@ mod flow_tests {
         // a second tap on approve: already decided
         tap_id(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid), "qap2").await;
         assert_eq!(answers(&log, "qap2"), vec!["این سفارش قبلاً بررسی شده.".to_string()]);
-        // renewing it with the VIP plan makes it a full (combo) account: the VIP protocols on top of the ones it had
+        // 3.85: a renewal stays in its tier: the VIP plan is refused for this V2Ray account (that is an upgrade), and
+        // its renewal list holds only the V2Ray plans
         let pro: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE name='Pro'", [], |r| r.get(0)).unwrap());
+        let std_id: i64 = db.with(|c| c.query_row("SELECT id FROM plans WHERE name='Std'", [], |r| r.get(0)).unwrap());
+        let before: i64 = db.with(|c| c.query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0)).unwrap());
         bot.start_purchase(buyer, pro, acc[0].id).await;
         tap(&bot, from(buyer, "Nima", "nima"), "pay:card").await;
-        say(&bot, from(buyer, "Nima", "nima"), "رسید").await;
-        let oid: i64 = buttons(&log, ADMIN).iter().find(|b| b.1.starts_with("ap:")).unwrap().1[3..].parse().unwrap();
-        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
+        assert!(last(&log, buyer).contains("این پلن برای این خرید نیست"), "{}", last(&log, buyer));
+        tap(&bot, from(buyer, "Nima", "nima"), &format!("rpl:{}:{}", pro, acc[0].id)).await;
+        assert!(last(&log, buyer).contains("همان سطح"), "{}", last(&log, buyer));
+        assert_eq!(db.with(|c| c.query_row("SELECT COUNT(*) FROM orders", [], |r| r.get::<_, i64>(0)).unwrap()), before);
+        tap(&bot, from(buyer, "Nima", "nima"), &format!("rnw:{}", acc[0].id)).await;
+        let bs = buttons(&log, buyer);
+        assert!(bs.iter().any(|b| b.1 == format!("rpl:{}:{}", std_id, acc[0].id)) && !bs.iter().any(|b| b.1.starts_with(&format!("rpl:{}:", pro))), "{:?}", bs);
         let u = db.user(acc[0].id).unwrap();
-        assert_eq!((u.protocols.as_str(), u.tier(), db.users_of_tg(buyer).len()), ("xray,hy2,awg,wg,dns", crate::access::Tier::Vip, 1));
-        assert!(crate::access::VIP_PROTOS.iter().all(|p| u.has_proto(p)), "{}", u.protocols);
+        assert_eq!((u.tier(), db.users_of_tg(buyer).len()), (crate::access::Tier::Basic, 1));
         // 3.77: with one service on sale, «buy» opens straight on its plans
         db.exec("UPDATE plans SET active=0 WHERE name='Std'", &[]).unwrap();
         tap(&bot, from(buyer, "Nima", "nima"), "buy").await;
@@ -7197,6 +7333,24 @@ mod flow_tests {
         assert_eq!(db.get("ton_address"), MY_TON);
     }
 
+    /// 3.85: only a person in a private chat reaches the bot: a group, a channel post or no sender does nothing
+    #[tokio::test]
+    async fn only_private_chats_reach_the_bot() {
+        let (bot, log) = bot().await;
+        let n = log.lock().unwrap().len();
+        let group = json!({"id": -1001, "type": "supergroup"});
+        bot.on_message(&json!({"from": from(ADMIN, "Admin", "admin"), "chat": group, "text": "/start"})).await;
+        bot.on_message(&json!({"from": from(ADMIN, "Admin", "admin"), "chat": {"id": ADMIN, "type": "channel"}, "text": "/admin"})).await;
+        bot.on_message(&json!({"from": {"id": 0}, "chat": {"id": 0}, "text": "/start"})).await;
+        bot.on_callback_inner(&json!({"id": "g", "from": from(ADMIN, "Admin", "admin"), "data": "adm", "message": {"message_id": 5, "chat": group}})).await;
+        assert_eq!(log.lock().unwrap().len(), n, "{:?}", &log.lock().unwrap()[n..]);
+        let known: i64 = bot.db().with(|c| c.query_row("SELECT COUNT(*) FROM bot_users WHERE tg_id IN (?1, 0)", [ADMIN], |r| r.get(0)).unwrap());
+        assert_eq!(known, 0, "nobody is recorded from a group");
+        // the same in the private chat works
+        say(&bot, from(ADMIN, "Admin", "admin"), "/start").await;
+        assert!(log.lock().unwrap().len() > n);
+    }
+
     /// 3.85: an upgrade invoice whose quote ran out starts no payment (card shown or gateway order): a fresh upgrade
     /// prices it again
     #[tokio::test]
@@ -7229,6 +7383,11 @@ mod flow_tests {
         bot.pend.lock().unwrap().insert(buyer, Pending { plan: inv, kind: "upgrade".into(), target: u.id, ..Default::default() });
         tap(&bot, from(buyer, "Ali", "ali"), "pay:card").await;
         assert!(last(&log, buyer).contains("شماره کارت"), "{}", last(&log, buyer));
+        // an admin's edit never reaches an invoice row (active 2): its price stays what the customer was quoted
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("pe:{}:toman", inv)).await;
+        say(&bot, from(ADMIN, "Admin", "admin"), "1").await;
+        assert!(last(&log, ADMIN).contains("مقدار نادرست"), "{}", last(&log, ADMIN));
+        assert_eq!(db.with(|c| c.query_row("SELECT toman FROM plans WHERE id=?1", [inv], |r| r.get::<_, i64>(0)).unwrap()), 90_000);
     }
 
     #[tokio::test]
@@ -7352,9 +7511,17 @@ mod flow_tests {
         // the account's buttons: the devices first, no rename; the V2Ray link comes as one message with how to add it
         let kb = bot.acct_kb(&u, vec![]).to_string();
         assert!(kb.contains(&format!("hw:{}:a", u.id)) && !kb.contains("ren:"), "{}", kb);
-        tap(&bot, from(tg, "Reza", "reza"), &format!("cfg:{}:v", u.id)).await;
+        // 3.85: the V2Ray link is the Basic tier's (a VIP account is never offered it; a typed button is refused)
+        tap_id(&bot, from(tg, "Reza", "reza"), &format!("cfg:{}:v", u.id), "qv").await;
+        assert!(answers(&log, "qv").iter().any(|a| a.contains("جزو سرویس شما نیست")), "{:?}", answers(&log, "qv"));
+        let basic = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, "basic").unwrap();
+        tap(&bot, from(tg, "Reza", "reza"), &format!("cfg:{}:v", basic.id)).await;
         let t = last(&log, tg);
         assert!(t.contains("لینک اشتراک V2Ray") && t.contains("/v2") && t.contains("Add subscription"), "{}", t);
+        // a stopped account gets nothing; an admin may still fetch it
+        bot.db().exec("UPDATE users SET enabled=0 WHERE id=?1", &[&basic.id]).unwrap();
+        let off = bot.db().user(basic.id).unwrap();
+        assert!(!delivers(&off, "v", false) && delivers(&off, "v", true) && !delivers(&off, "w", true));
     }
 
     /// 3.83: the VIP (Kanki app) delivery and renewal keyboard is four short rows: the code, Android | Windows,
@@ -8596,5 +8763,36 @@ mod alert_tests {
         assert!(alert_text("tu:t1", "تانل IR1-TURKEY", false, "").contains("قطع است"));
         assert_eq!(alert_text("tp:t1", "تانل IR1-TURKEY", false, "950"), "🟠 پینگ <b>تانل IR1-TURKEY</b> بالاست: <b>950 ms</b>");
         assert!(alert_text("tp:t1", "تانل IR1-TURKEY", true, "120").contains("عادی شد"));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    /// 3.85: what an admin types for a plan, an account or a code is a finite number in range, never a default
+    #[test]
+    fn typed_numbers_are_finite_and_in_range() {
+        assert_eq!(bounded(" 30 ", 0.0, MAX_PLAN_DAYS), Some(30.0));
+        for bad in ["NaN", "inf", "-1", "1e9", "abc", ""] {
+            assert_eq!(bounded(bad, 0.0, MAX_PLAN_DAYS), None, "{}", bad);
+        }
+        use rusqlite::types::Value as V;
+        assert_eq!(plan_field("days", "30"), Ok(("days", V::Integer(30))));
+        assert!(plan_field("days", "1.5").is_err() && plan_field("days", "99999").is_err() && plan_field("conns", "0").is_err());
+        assert!(plan_field("gb", "NaN").is_err() && plan_field("gb", "-3").is_err());
+        assert_eq!(plan_field("usd", "1.239"), Ok(("usd", V::Real(1.24))));
+        assert_eq!(plan_field("category", "-"), Ok(("category", V::Text(String::new()))));
+        assert!(plan_field("name", "-").is_err() && plan_field("name", &"x".repeat(81)).is_err());
+        assert!(plan_field("active", "2").is_err(), "only the listed columns");
+    }
+
+    #[test]
+    fn a_discount_code_is_checked() {
+        assert_eq!(parse_discount(&["off20", "20", "5"]), Ok(("OFF20".to_string(), 20, 5)));
+        assert!(parse_discount(&["X", "91", "5"]).is_err() && parse_discount(&["X", "0", "5"]).is_err());
+        assert!(parse_discount(&["X", "20", "0"]).is_err() && parse_discount(&["X", "20", "-1"]).is_err());
+        assert!(parse_discount(&["a b", "20", "1"]).is_err() && parse_discount(&["<b>", "20", "1"]).is_err());
+        assert!(parse_discount(&[&"A".repeat(25), "20", "1"]).is_err() && parse_discount(&["A", "20"]).is_err());
     }
 }

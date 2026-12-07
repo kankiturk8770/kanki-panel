@@ -769,8 +769,8 @@ async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response 
     // or the V2Ray links)
     let kind = what.split_once(':').map(|(k, c)| (k, c.split(':').next().unwrap_or("")));
     let allowed = match kind {
-        Some(("amz", _)) | Some(("cfg", "w")) | Some(("cfg", "a")) => u.active() && u.shows_wg(),
-        Some(("cfg", _)) => u.active() && u.shows_v2(),
+        Some(("amz", _)) => crate::bot::delivers(&u, "amz", false),
+        Some(("cfg", c)) => crate::bot::delivers(&u, c, false),
         _ => true,
     };
     if !allowed {
@@ -895,14 +895,32 @@ async fn buy(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales are off");
     }
+    let renew = int(&b, "renew");
+    // a renewal names one of the buyer's own accounts (anyone else's is refused, never renewed) and stays in its tier
+    let own = if renew > 0 {
+        match account(&app, tg, renew) { Ok(u) => Some(u), Err(r) => return r }
+    } else {
+        None
+    };
     let pid = if int(&b, "pid") > 0 {
-        let on_sale: bool = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE id=?1 AND active=1", [int(&b, "pid")], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0);
-        if !on_sale {
-            return fail(StatusCode::NOT_FOUND, "plan");
+        let svc: Option<String> = match app.db.with(|c| rusqlite::OptionalExtension::optional(
+            c.query_row("SELECT COALESCE(service,'vip') FROM plans WHERE id=?1 AND active=1", [int(&b, "pid")], |r| r.get(0)))) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("miniapp: plan not read: {}", e);
+                return fail(StatusCode::SERVICE_UNAVAILABLE, "try again");
+            }
+        };
+        let Some(svc) = svc else { return fail(StatusCode::NOT_FOUND, "plan") };
+        if own.as_ref().is_some_and(|u| !crate::bot::renews_with(u, &svc)) {
+            return fail(StatusCode::CONFLICT, "a renewal stays in its tier; use the upgrade");
         }
         int(&b, "pid")
     } else {
         let svc = Some(field(&b, "svc")).filter(|s| !s.is_empty()).unwrap_or_else(|| "vip".into());
+        if own.as_ref().is_some_and(|u| !crate::bot::renews_with(u, &svc)) {
+            return fail(StatusCode::CONFLICT, "a renewal stays in its tier; use the upgrade");
+        }
         match crate::shop::custom_plan(&app.db, &svc, int(&b, "gb"), int(&b, "days"), int(&b, "users").max(1)) {
             Ok(id) => id,
             Err(e) => return fail(StatusCode::BAD_REQUEST, &e),
@@ -912,11 +930,6 @@ async fn buy(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
     // the same gates as the bot's buttons: the required channel, and a config name before a new account
     if !bot.mini_gate(tg).await {
         return fail(StatusCode::FORBIDDEN, "join the channel");
-    }
-    let renew = int(&b, "renew");
-    // a renewal names one of the buyer's own accounts (anyone else's is refused, never renewed)
-    if renew > 0 && account(&app, tg, renew).is_err() {
-        return fail(StatusCode::NOT_FOUND, "account");
     }
     if renew == 0 {
         if let Err(r) = name_ok(&bot, tg, &b) {
@@ -1329,6 +1342,12 @@ mod tests {
         assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-upg-bbbbbbbb-1"), Some(json!({"uid": basic.id, "plan": plan("basic")}))).await.0, 409);
         assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-upg-bbbbbbbb-2"), Some(json!({"uid": theirs.id, "plan": plan("vip")}))).await.0, 404);
         assert_eq!(app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE category LIKE 'upgrade:%'", [], |r| r.get::<_, i64>(0)).unwrap()), 0);
+        // 3.85: a renewal stays in its account's tier (a listed or a custom plan of another tier is an upgrade)
+        assert_eq!(basic.tier(), crate::access::Tier::Basic);
+        let plans_before: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get(0)).unwrap());
+        assert_eq!(hit(&app, "POST", "/tg/api/buy", Some(&me), Some("nonce-rnw-aaaaaaaa-1"), Some(json!({"pid": plan("vip"), "renew": basic.id}))).await.0, 409);
+        assert_eq!(hit(&app, "POST", "/tg/api/buy", Some(&me), Some("nonce-rnw-aaaaaaaa-2"), Some(json!({"svc": "vip", "gb": 50, "days": 30, "users": 1, "renew": basic.id}))).await.0, 409);
+        assert_eq!(app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get::<_, i64>(0)).unwrap()), plans_before, "no custom plan is made for a refused renewal");
         // the account's upgrades as the page sees them: the higher plans with the panel's own prices
         let (st, v) = hit(&app, "GET", "/tg/api/me", Some(&me), None, None).await;
         let acc = v["accounts"].as_array().or(v["list"].as_array()).and_then(|l| l.iter().find(|a| a["id"] == basic.id).cloned()).unwrap_or_else(|| panic!("{}", v));

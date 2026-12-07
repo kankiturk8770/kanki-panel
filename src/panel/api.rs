@@ -2237,9 +2237,9 @@ pub(crate) fn remove_plans(c: &rusqlite::Connection, only: Option<i64>) -> Resul
 
 /// A new plan from the admin's body, every field checked: (name, days, gb, toman, usd, conns, countries, category,
 /// style, service)
-type NewPlan = (String, i64, f64, i64, f64, i64, i64, String, String, String);
+pub(crate) type NewPlan = (String, i64, f64, i64, f64, i64, i64, String, String, String);
 
-fn new_plan(b: &Value) -> Result<NewPlan, String> {
+pub(crate) fn new_plan(b: &Value) -> Result<NewPlan, String> {
     let name: String = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("Plan").chars().take(80).collect();
     let cat: String = b["category"].as_str().map(|s| s.trim()).unwrap_or_default().chars().take(40).collect();
     let field = |k: &str, d: f64, max: f64| -> Result<f64, String> {
@@ -2262,7 +2262,7 @@ fn new_plan(b: &Value) -> Result<NewPlan, String> {
     Ok((name, days, gb, toman, usd, conns, countries, cat, plan_style(b["style"].as_str().unwrap_or("")), plan_service(b["service"].as_str().unwrap_or(""))))
 }
 
-fn insert_plan(c: &rusqlite::Connection, p: &NewPlan) -> Result<usize, String> {
+pub(crate) fn insert_plan(c: &rusqlite::Connection, p: &NewPlan) -> Result<usize, String> {
     c.execute(
         "INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,style,service) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10)",
         rusqlite::params![p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7, p.8, p.9],
