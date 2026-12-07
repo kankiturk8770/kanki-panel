@@ -22,16 +22,33 @@ fn key() -> &'static RwLock<Option<String>> {
 
 /// Reads (or makes, once) the panel's credential key. Called at start, after the database is open; the first
 /// call of the process wins (one panel, one database: a restore restarts the program).
-pub fn init(db: &crate::db::Db) {
-    let mut k = db.get("cred_key");
-    if k.len() < 32 {
-        k = crate::util::rand_token(48);
-        db.set("cred_key", &k);
-    }
+///
+/// A key that is stored but cannot be read (sealed under another master key, damaged, too short) is never
+/// replaced: a new one would give every keyed account new credentials and disconnect its clients. The start stops
+/// instead, with the reason.
+pub fn init(db: &crate::db::Db) -> Result<(), String> {
+    let k = match db.stored("cred_key")? {
+        Some(raw) if !raw.is_empty() => {
+            let k = crate::secrets::open("cred_key", &raw)?;
+            if k.len() < 32 {
+                return Err("cred_key is stored but too short: not replaced (restore the panel's own key)".into());
+            }
+            k
+        }
+        _ => {
+            let k = crate::util::rand_token(48);
+            db.set("cred_key", &k);
+            if db.get("cred_key") != k {
+                return Err("cred_key could not be saved".into());
+            }
+            k
+        }
+    };
     let mut g = key().write().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {
         *g = Some(k);
     }
+    Ok(())
 }
 
 fn keyed(kind: &str, u: &User) -> Option<[u8; 32]> {
@@ -99,6 +116,26 @@ pub fn hy2_pass(u: &User) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a key that is stored but cannot be read is never replaced: the start stops and the row stays as it was
+    #[test]
+    fn an_unreadable_key_is_never_replaced() {
+        let dir = std::env::temp_dir().join(format!("kanki-creds-{}", crate::util::rand_token(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
+        // none yet: one is made and kept
+        db.exec("DELETE FROM settings WHERE k='cred_key'", &[]).unwrap();
+        init(&db).unwrap();
+        let made = db.get("cred_key");
+        assert!(made.len() >= 32);
+        init(&db).unwrap();
+        assert_eq!(db.get("cred_key"), made, "a readable key is kept");
+        for bad in [format!("{}not-a-sealed-value", crate::secrets::PREFIX), "short".to_string()] {
+            db.exec("UPDATE settings SET v=?1 WHERE k='cred_key'", &[&bad]).unwrap();
+            assert!(init(&db).is_err(), "{}", bad);
+            assert_eq!(db.stored("cred_key").unwrap().as_deref(), Some(bad.as_str()), "not overwritten");
+        }
+    }
 
     #[test]
     fn old_accounts_keep_their_credentials_and_new_ones_are_keyed() {

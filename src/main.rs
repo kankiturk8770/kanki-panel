@@ -176,7 +176,7 @@ pub(crate) fn test_app_env(extra: &[(&str, &str)]) -> std::sync::Arc<App> {
     let mut env = HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string()), ("BACKUP_PASS_FILE".to_string(), dir.join("backup.pass").to_string_lossy().to_string())]);
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let db = db::Db::open(dir.join("kanki.db").to_str().unwrap());
-    creds::init(&db);
+    creds::init(&db).unwrap();
     std::sync::Arc::new(App {
         db,
         env,
@@ -437,8 +437,11 @@ async fn main() {
     if sealed {
         db.migrate_secrets();
     }
-    // 3.69: the key of the keyed account credentials (made once)
-    creds::init(&db);
+    // 3.69: the key of the keyed account credentials (made once; one stored but unreadable stops the start)
+    if let Err(e) = creds::init(&db) {
+        eprintln!("credential key: {}", e);
+        std::process::exit(1);
+    }
 
     match one_shot {
         Some(OneShot::ResetAdmin(u, p)) => {

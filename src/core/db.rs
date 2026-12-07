@@ -876,6 +876,11 @@ impl Db {
         }
     }
 
+    /// The value stored under `k` exactly as it is in the database (still sealed), None when there is none
+    pub fn stored(&self, k: &str) -> Result<Option<String>, String> {
+        self.with(|c| c.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| r.get::<_, String>(0)).optional()).map_err(|e| e.to_string())
+    }
+
     pub fn get(&self, k: &str) -> String {
         self.with(|c| {
             c.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| r.get::<_, String>(0))

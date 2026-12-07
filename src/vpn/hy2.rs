@@ -79,7 +79,13 @@ pub async fn moving(port: &str, secret: &str, now: i64) -> Option<HashMap<String
     if !r.status().is_success() {
         return None;
     }
-    let body = read_capped(r, MAX_DUMP).await?;
+    let body = match crate::util::body_capped(r, MAX_DUMP).await {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("hysteria2: the stream list was not read: {}", e);
+            return None;
+        }
+    };
     let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
     Some(note_moving(&stream_bytes(&v)?, now))
 }
@@ -89,23 +95,6 @@ pub async fn moving(port: &str, secret: &str, now: i64) -> Option<HashMap<String
 const MAX_DUMP: usize = 16 << 20;
 const MAX_STREAMS: usize = 200_000;
 const MAX_MOVED: usize = 100_000;
-
-/// The body of an answer, at most `max` bytes (None when it is longer or breaks off)
-async fn read_capped(mut r: reqwest::Response, max: usize) -> Option<Vec<u8>> {
-    if r.content_length().is_some_and(|n| n > max as u64) {
-        eprintln!("hysteria2: the stream list is larger than {} bytes: not read", max);
-        return None;
-    }
-    let mut buf = Vec::new();
-    while let Some(c) = r.chunk().await.ok()? {
-        if buf.len() + c.len() > max {
-            eprintln!("hysteria2: the stream list is larger than {} bytes: not read", max);
-            return None;
-        }
-        buf.extend_from_slice(&c);
-    }
-    Some(buf)
-}
 
 /// Bytes each (user, connection) moved, from a stream list (None = not a stream list); at most `MAX_STREAMS`
 /// streams, negative counters read as nothing

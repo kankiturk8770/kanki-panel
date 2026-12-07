@@ -82,7 +82,8 @@ fn exit_host(app: &App, n: &Node) -> String {
 
 /// "https://1.2.3.4:2096/x" -> "1.2.3.4", "http://[::1]:80" -> "::1"
 pub fn host_of_url(url: &str) -> String {
-    let rest = url.trim().split("://").last().unwrap_or("");
+    let url = url.trim();
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let hostport = rest.split('/').next().unwrap_or("");
     let hostport = hostport.rsplit('@').next().unwrap_or("");
     if let Some(v6) = hostport.strip_prefix('[') {
@@ -91,18 +92,29 @@ pub fn host_of_url(url: &str) -> String {
     hostport.split(':').next().unwrap_or("").to_string()
 }
 
-/// IPv4 of a host (an IP is returned as it is)
+/// The public IP of a host, IPv4 first (an IP is returned as it is). A private, loopback or other
+/// non-public address is no exit: it is never sent to the geo service.
 async fn resolve_v4(host: &str) -> Option<String> {
     if host.is_empty() {
         return None;
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return Some(ip.to_string());
+        return crate::util::public_ip(ip).then(|| ip.to_string());
     }
     // a name server that does not answer must not hold the loop (and every server after this one)
-    let it = tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((host, 443))).await.ok()?.ok()?;
-    let all: Vec<std::net::SocketAddr> = it.collect();
-    all.iter().find(|a| a.is_ipv4()).or(all.first()).map(|a| a.ip().to_string())
+    let it = match tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((host, 443))).await {
+        Ok(Ok(it)) => it,
+        Ok(Err(e)) => {
+            eprintln!("exitgeo: {}: {}", host, e);
+            return None;
+        }
+        Err(_) => {
+            eprintln!("exitgeo: {}: no answer in 8s", host);
+            return None;
+        }
+    };
+    let all: Vec<std::net::IpAddr> = it.map(|a| a.ip()).filter(|ip| crate::util::public_ip(*ip)).collect();
+    all.iter().find(|ip| ip.is_ipv4()).or(all.first()).map(|ip| ip.to_string())
 }
 
 /// (country code, city, lat, lon) of an IP, from ipinfo.io over HTTPS (no plain-HTTP fallback: an answer
@@ -172,7 +184,10 @@ pub async fn refresh(app: &App) {
 pub async fn run(app: Arc<App>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
-        refresh(&app).await;
+        // a migration in progress owns the database: the cache is not written meanwhile
+        if !crate::migrate::frozen() {
+            refresh(&app).await;
+        }
         tokio::time::sleep(Duration::from_secs(600)).await;
     }
 }
@@ -180,6 +195,17 @@ pub async fn run(app: Arc<App>) {
 #[cfg(test)]
 mod tests {
     use super::host_of_url;
+
+    /// a private or loopback address is never looked up; a public one is kept as it is
+    #[tokio::test]
+    async fn only_public_addresses_are_looked_up() {
+        assert_eq!(super::resolve_v4("10.0.0.5").await, None);
+        assert_eq!(super::resolve_v4("127.0.0.1").await, None);
+        assert_eq!(super::resolve_v4("192.168.1.1").await, None);
+        assert_eq!(super::resolve_v4("::1").await, None);
+        assert_eq!(super::resolve_v4("").await, None);
+        assert_eq!(super::resolve_v4("8.8.8.8").await.as_deref(), Some("8.8.8.8"));
+    }
     use serde_json::json;
 
     #[test]
@@ -201,5 +227,8 @@ mod tests {
         assert_eq!(host_of_url(""), "");
         // an Xray outbound link of another server
         assert_eq!(host_of_url("vless://0f1e-uuid@se.example.com:443"), "se.example.com");
+        // only the first "://" ends the scheme (a path holding another one does not move the host)
+        assert_eq!(host_of_url("https://de.example.com:2096/r?u=http://evil.example.com"), "de.example.com");
+        assert_eq!(host_of_url("de.example.com:2096"), "de.example.com");
     }
 }

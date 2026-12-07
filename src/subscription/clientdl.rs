@@ -1,13 +1,15 @@
 //! 3.80: one-tap client downloads for the mini app and the subscription page. `GET /dl/<name>` answers `302 Found`
 //! straight to the file of the client's latest official release (GitHub Releases API, one call per client every six
 //! hours at most, 5 s timeout), so a tap starts the download instead of opening a releases page. When GitHub cannot be
-//! reached (or names no matching file) the answer is a fixed official address, kept for ten minutes before asking again.
+//! reached (or names no matching file) the answer is a fixed official address, kept for ten minutes before asking again
+//! (and cached by browsers for no longer than that). One request per client asks GitHub at a time; the others wait
+//! for its answer.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::{extract::Path, http::{header, StatusCode}, response::{IntoResponse, Response}, routing::get, Router};
+use axum::{extract::State, http::{header, StatusCode}, response::{IntoResponse, Response}, routing::get, Router};
 use serde_json::Value;
 
 use crate::App;
@@ -64,77 +66,97 @@ pub fn pick(name: &str, repo: &str, release: &Value) -> Option<String> {
     })
 }
 
-type Cache = Mutex<HashMap<&'static str, (String, Instant)>>;
+/// The address a client's download goes to, and whether it is the fixed one (GitHub not reached)
+#[derive(Clone)]
+struct Found {
+    url: String,
+    fallback: bool,
+}
+
+type Cache = Mutex<HashMap<&'static str, (Found, Instant)>>;
 
 fn cache() -> &'static Cache {
     static C: OnceLock<Cache> = OnceLock::new();
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cached(name: &str) -> Option<String> {
+fn cached(name: &str) -> Option<Found> {
     let c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    c.get(name).filter(|(_, until)| Instant::now() < *until).map(|(u, _)| u.clone())
+    c.get(name).filter(|(_, until)| Instant::now() < *until).map(|(f, _)| f.clone())
 }
 
-fn remember(name: &'static str, url: &str, ttl: Duration) {
+fn remember(name: &'static str, f: &Found, ttl: Duration) {
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    c.insert(name, (url.to_string(), Instant::now() + ttl));
+    c.insert(name, (f.clone(), Instant::now() + ttl));
+}
+
+/// One lock per client: while one request asks GitHub, the others for the same client wait for its answer
+fn flight(name: &'static str) -> Arc<tokio::sync::Mutex<()>> {
+    static F: OnceLock<Mutex<HashMap<&'static str, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut m = F.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(name).or_default().clone()
 }
 
 /// GitHub's latest release of a repository; Err with the reason (logged once by the caller)
-async fn latest(repo: &str) -> Result<Value, String> {
+async fn latest(http: &reqwest::Client, repo: &str) -> Result<Value, String> {
     // tests never touch the network: the fallback path is what they exercise
     if cfg!(test) {
         return Err("offline (test)".into());
     }
-    let http = reqwest::Client::builder().timeout(TIMEOUT).connect_timeout(TIMEOUT).build().map_err(|e| e.to_string())?;
     let r = http.get(format!("https://api.github.com/repos/{}/releases/latest", repo))
         .header(header::USER_AGENT, "kanki-panel").header(header::ACCEPT, "application/vnd.github+json")
-        .send().await.map_err(|e| e.to_string())?;
+        .timeout(TIMEOUT).send().await.map_err(|e| e.to_string())?;
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    let b = r.bytes().await.map_err(|e| e.to_string())?;
-    if b.len() > MAX_BODY {
-        return Err("answer too large".into());
-    }
+    let b = tokio::time::timeout(TIMEOUT, crate::util::body_capped(r, MAX_BODY)).await.map_err(|_| "answer too slow".to_string())??;
     serde_json::from_slice(&b).map_err(|e| e.to_string())
 }
 
 /// Where a client's download goes now: the cached file, else GitHub's latest release, else the fixed address
-pub async fn resolve(c: &'static Client) -> String {
-    if let Some(u) = cached(c.name) {
-        return u;
+async fn resolve(http: &reqwest::Client, c: &'static Client) -> Found {
+    if let Some(f) = cached(c.name) {
+        return f;
     }
-    match latest(c.repo).await.map(|rel| pick(c.name, c.repo, &rel)) {
-        Ok(Some(u)) => {
-            remember(c.name, &u, TTL);
-            u
+    let lock = flight(c.name);
+    let _one = lock.lock().await;
+    // another request may have asked GitHub while this one waited
+    if let Some(f) = cached(c.name) {
+        return f;
+    }
+    let fixed = Found { url: c.fallback.to_string(), fallback: true };
+    let f = match latest(http, c.repo).await.map(|rel| pick(c.name, c.repo, &rel)) {
+        Ok(Some(url)) => {
+            let f = Found { url, fallback: false };
+            remember(c.name, &f, TTL);
+            return f;
         }
         Ok(None) => {
             eprintln!("client download {}: no matching file in the latest release; using the fixed address", c.name);
-            remember(c.name, c.fallback, RETRY);
-            c.fallback.to_string()
+            fixed
         }
         Err(e) => {
             eprintln!("client download {}: GitHub not reached ({}); using the fixed address", c.name, e);
-            remember(c.name, c.fallback, RETRY);
-            c.fallback.to_string()
+            fixed
         }
-    }
+    };
+    remember(c.name, &f, RETRY);
+    f
 }
 
-async fn download(Path(name): Path<String>) -> Response {
-    let Some(c) = client(&name) else { return (StatusCode::NOT_FOUND, "not found").into_response() };
-    let to = resolve(c).await;
+async fn download(app: Arc<App>, name: &str) -> Response {
+    let Some(c) = client(name) else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    let to = resolve(&app.http, c).await;
     let mut r = StatusCode::FOUND.into_response();
-    match header::HeaderValue::from_str(&to) {
+    match header::HeaderValue::from_str(&to.url) {
         Ok(v) => {
             r.headers_mut().insert(header::LOCATION, v);
         }
         Err(_) => return (StatusCode::BAD_GATEWAY, "bad address").into_response(),
     }
-    r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("public, max-age=3600"));
+    // the fixed address stands in only until GitHub answers again: browsers keep it no longer than this panel does
+    let keep = if to.fallback { "public, max-age=600" } else { "public, max-age=3600" };
+    r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static(keep));
     r.headers_mut().insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
     r
 }
@@ -142,7 +164,7 @@ async fn download(Path(name): Path<String>) -> Response {
 pub fn router() -> Router<Arc<App>> {
     let mut r = Router::new();
     for c in CLIENTS {
-        r = r.route(&format!("/dl/{}", c.name), get(move || download(Path(c.name.to_string()))));
+        r = r.route(&format!("/dl/{}", c.name), get(move |State(app): State<Arc<App>>| download(app, c.name)));
     }
     r
 }
@@ -183,6 +205,22 @@ mod tests {
 
     /// `GET /dl/<client>` is a 302 with a Location on the official host of that client (GitHub unreachable in tests →
     /// the fixed address, kept in memory); an unknown client is 404 and never a redirect; the rate limit covers /dl/
+    /// a request that waited for another one asking GitHub takes that answer and does not ask again
+    #[tokio::test]
+    async fn one_request_per_client_asks_github() {
+        static T: Client = Client { name: "flight-test", repo: "example/none", fallback: "https://github.com/example/none/releases/latest" };
+        let lock = flight(T.name);
+        let held = lock.lock().await;
+        let waiter = tokio::spawn(async { resolve(&reqwest::Client::new(), &T).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished(), "the second request waits for the first");
+        let first = Found { url: "https://github.com/example/none/releases/download/v1/app.apk".into(), fallback: false };
+        remember(T.name, &first, TTL);
+        drop(held);
+        let got = waiter.await.unwrap();
+        assert_eq!((got.url.as_str(), got.fallback), (first.url.as_str(), false));
+    }
+
     #[tokio::test]
     async fn the_download_routes_redirect_to_the_official_file() {
         let app = crate::test_app();
@@ -194,6 +232,8 @@ mod tests {
             let loc = r.headers()[header::LOCATION].to_str().unwrap();
             assert!(loc.starts_with(host), "{} -> {}", name, loc);
             assert!(cached(name).is_some(), "{} is remembered", name);
+            // the fixed address is kept by browsers only as long as the panel keeps it
+            assert_eq!(r.headers()[header::CACHE_CONTROL], "public, max-age=600", "{}", name);
         }
         let r = crate::api::master_router(app.clone()).oneshot(Request::get("/dl/evil-app").body(axum::body::Body::empty()).unwrap()).await.unwrap();
         assert!(r.headers().get(header::LOCATION).is_none() && r.status() != StatusCode::FOUND);

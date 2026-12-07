@@ -190,6 +190,11 @@ pub fn table(app: &App) -> Value {
 pub async fn run(app: Arc<App>) {
     tokio::time::sleep(Duration::from_secs(15)).await;
     loop {
+        // a migration in progress owns the database: no new labels are written meanwhile
+        if crate::migrate::frozen() {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            continue;
+        }
         let l = labels(&app);
         let b = base(&app);
         let mut hosts: Vec<String> = vec![];
@@ -205,7 +210,14 @@ pub async fn run(app: Arc<App>) {
         for h in hosts {
             let ips: Vec<String> = match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((h.as_str(), 443))).await {
                 Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
-                _ => vec![],
+                Ok(Err(e)) => {
+                    eprintln!("direct: {}: {}", h, e);
+                    vec![]
+                }
+                Err(_) => {
+                    eprintln!("direct: {}: no answer in 5s", h);
+                    vec![]
+                }
             };
             resolved().lock().unwrap_or_else(|e| e.into_inner()).insert(h, (ips, crate::util::now()));
         }

@@ -30,26 +30,23 @@ const MAX_CODE: usize = 128;
 /// The kinds a hashed or header link may ask for
 pub const KINDS: &[&str] = &["raw", "json", "xray", "xjson", "v2", "v2qr"];
 
-fn key_lock() -> &'static Mutex<()> {
-    static L: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
-    L.get_or_init(|| Mutex::new(()))
-}
-
-/// This panel's link key, made the first time it is needed (one at a time, so two first requests cannot
-/// make two keys)
-fn link_key(app: &App) -> String {
-    let k = app.db.get(KEY_SETTING);
-    if k.len() >= 32 {
-        return k;
-    }
-    let _g = key_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let k = app.db.get(KEY_SETTING);
-    if k.len() >= 32 {
-        return k;
-    }
-    let k = crate::util::rand_token(48);
-    app.db.set(KEY_SETTING, &k);
-    k
+/// This panel's link key, read (or made, the first time) once per process: every link hashed here uses
+/// the same key, and a request reads no setting for it. A restore starts the panel again, so a key from a
+/// backup is read then.
+fn link_key(app: &App) -> &'static str {
+    static K: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let k = app.db.get(KEY_SETTING);
+        if k.len() >= 32 {
+            return k;
+        }
+        let k = crate::util::rand_token(48);
+        app.db.set(KEY_SETTING, &k);
+        if app.db.get(KEY_SETTING) != k {
+            eprintln!("sublink: the new link key was not saved: links change at the next start");
+        }
+        k
+    })
 }
 
 fn hash_with(key: &str, code: &str) -> String {
@@ -61,7 +58,7 @@ fn hash_with(key: &str, code: &str) -> String {
 
 /// The hashed form of an account's code
 pub fn hash_of(app: &App, u: &User) -> String {
-    hash_with(&link_key(app), &u.sub_code())
+    hash_with(link_key(app), &u.sub_code())
 }
 
 /// Whether `h` has the form of a hashed link (anything else is refused before any lookup)
@@ -69,46 +66,69 @@ pub fn valid_hash(h: &str) -> bool {
     h.len() == HASH_LEN && h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
+/// hash -> user id of every account, as of the last rebuild
+#[derive(Default)]
 struct Index {
-    key: String,
-    /// hash -> user id
-    ids: HashMap<String, i64>,
-    built: std::time::Instant,
+    ids: std::sync::Arc<HashMap<String, i64>>,
+    /// the database the ids were read from (a panel has one; tests open many)
+    db: usize,
+    /// the number of the rebuild these ids came from (rebuilds started later replace them, older ones never do)
+    gen: u64,
+    /// the number given to the last rebuild started, and when
+    started: u64,
+    last: Option<std::time::Instant>,
 }
 
-fn index() -> &'static Mutex<Option<Index>> {
-    static I: std::sync::OnceLock<Mutex<Option<Index>>> = std::sync::OnceLock::new();
-    I.get_or_init(|| Mutex::new(None))
+impl Index {
+    /// The ids read by rebuild number `mine` of database `db`, unless a rebuild started later is in already
+    fn install(&mut self, mine: u64, db: usize, ids: HashMap<String, i64>) {
+        if mine > self.gen {
+            self.ids = std::sync::Arc::new(ids);
+            self.db = db;
+            self.gen = mine;
+        }
+    }
 }
+
+fn index() -> &'static Mutex<Index> {
+    static I: std::sync::OnceLock<Mutex<Index>> = std::sync::OnceLock::new();
+    I.get_or_init(|| Mutex::new(Index::default()))
+}
+
+/// The time between two rebuilds a missed hash may start
+const REBUILD_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The account a hashed link names. The hashes of every account are kept in memory; a hash not found
 /// there rebuilds them (a new account, a new code), at most once every few seconds, so guessed hashes
-/// cannot keep the panel busy. A found account is checked again against its code of now.
+/// cannot keep the panel busy. The accounts are read with the index unlocked (a lookup never waits for a
+/// rebuild), and a rebuild started earlier never replaces one started later. A found account is checked
+/// again against its code of now.
 pub fn user_by_hash(app: &App, h: &str) -> Option<User> {
     if !valid_hash(h) {
         return None;
     }
     let key = link_key(app);
+    let db = std::ptr::from_ref(&app.db) as usize;
     let mut g = index().lock().unwrap_or_else(|e| e.into_inner());
-    let fresh = g.as_ref().is_some_and(|i| i.key == key);
-    let hit = g.as_ref().filter(|_| fresh).and_then(|i| i.ids.get(h).copied());
-    let id = match hit {
-        Some(id) => Some(id),
+    let id = match g.ids.get(h).copied().filter(|_| g.db == db) {
+        Some(id) => id,
         None => {
-            let may_rebuild = !fresh || g.as_ref().is_none_or(|i| i.built.elapsed() >= std::time::Duration::from_secs(5));
-            if !may_rebuild {
+            if g.db == db && g.last.is_some_and(|t| t.elapsed() < REBUILD_GAP) {
                 return None;
             }
-            let ids: HashMap<String, i64> = app.db.users().into_iter().map(|u| (hash_with(&key, &u.sub_code()), u.id)).collect();
+            g.started += 1;
+            let mine = g.started;
+            g.last = Some(std::time::Instant::now());
+            drop(g);
+            let ids: HashMap<String, i64> = app.db.users().into_iter().map(|u| (hash_with(key, &u.sub_code()), u.id)).collect();
             let id = ids.get(h).copied();
-            *g = Some(Index { key: key.clone(), ids, built: std::time::Instant::now() });
-            id
+            index().lock().unwrap_or_else(|e| e.into_inner()).install(mine, db, ids);
+            id?
         }
     };
-    drop(g);
-    let u = app.db.user(id?)?;
+    let u = app.db.user(id)?;
     // the code may have changed since the index was made: the link must name the code of now
-    crate::util::ct_eq(&hash_with(&key, &u.sub_code()), h).then_some(u)
+    crate::util::ct_eq(&hash_with(key, &u.sub_code()), h).then_some(u)
 }
 
 /// The code an app sent in a header (`X-Kanki-Sub`, or `Authorization: Bearer`), when it has the form of one
@@ -142,13 +162,26 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         // (a rebuild waits a few seconds after the last one: the hash of an account made just now is
         // found once the index is rebuilt)
-        *index().lock().unwrap() = None;
+        index().lock().unwrap().last = None;
         assert_eq!(user_by_hash(&app, &fresh).map(|u| u.id), Some(a));
         // not a hash at all, or of another panel's key: nothing
         for bad in ["", "zz", &ha.to_uppercase(), &format!("{}0", ha), "../../api/users0000000000000000000000000"] {
             assert!(user_by_hash(&app, bad).is_none(), "{}", bad);
         }
         assert_ne!(hash_with("another panel's key 0123456789abcdef", &ua.sub_code()), ha);
+    }
+
+    /// a rebuild that started earlier but ended later never puts back the older accounts
+    #[test]
+    fn an_older_rebuild_never_replaces_a_newer_one() {
+        let mut i = Index::default();
+        let newer = HashMap::from([("h-new".to_string(), 2)]);
+        let older = HashMap::from([("h-old".to_string(), 1)]);
+        i.install(2, 7, newer);
+        i.install(1, 7, older);
+        assert_eq!((i.gen, i.ids.get("h-new").copied(), i.ids.get("h-old").copied()), (2, Some(2), None));
+        i.install(3, 8, HashMap::new());
+        assert_eq!((i.gen, i.db, i.ids.len()), (3, 8, 0));
     }
 
     #[test]

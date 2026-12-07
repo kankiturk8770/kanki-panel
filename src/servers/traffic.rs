@@ -75,26 +75,32 @@ impl Src {
             return false;
         }
         let gap = (t - self.at).max(0);
-        let (drx, dtx) = if nic != self.nic {
-            // another card: its counters say nothing about the old one
-            (0, 0)
-        } else if boot != self.boot || rx < self.rx || tx < self.tx {
-            // rebooted (or the card came back): the counters started again from 0
-            (rx, tx)
-        } else {
-            (rx - self.rx, tx - self.tx)
-        };
+        let same = nic == self.nic && boot == self.boot;
         // what boot alone would not explain (a bad or foreign sample): a new starting point only
         let room = (gap.max(1) as f64 + 60.0) * MAX_RATE;
-        let (drx, dtx) = if boot == self.boot && (drx as f64 > room || dtx as f64 > room) { (0, 0) } else { (drx, dtx) };
+        // each counter on its own: one that went back started again from 0 (a 32-bit counter wrapped, the
+        // card came back), while the other one still counts on
+        let delta = |now: u64, last: u64| -> u64 {
+            if nic != self.nic {
+                // another card: its counters say nothing about the old one
+                0
+            } else if boot != self.boot || now < last {
+                now
+            } else if (now - last) as f64 > room {
+                0
+            } else {
+                now - last
+            }
+        };
+        let (drx, dtx) = (delta(rx, self.rx), delta(tx, self.tx));
         if drx > 0 || dtx > 0 {
-            self.trx += drx;
-            self.ttx += dtx;
+            self.trx = self.trx.saturating_add(drx);
+            self.ttx = self.ttx.saturating_add(dtx);
             let d = self.days.entry(day_of(t)).or_default();
-            d.0 += drx;
-            d.1 += dtx;
+            d.0 = d.0.saturating_add(drx);
+            d.1 = d.1.saturating_add(dtx);
         }
-        if gap > 0 && boot == self.boot && nic == self.nic {
+        if gap > 0 && same {
             self.rrx = drx as f64 / gap as f64;
             self.rtx = dtx as f64 / gap as f64;
         } else {
@@ -113,7 +119,7 @@ impl Src {
 
     /// (received, sent) of the days from `from` to today (Tehran)
     pub fn sum(&self, from: i64) -> (u64, u64) {
-        self.days.range(from..).fold((0, 0), |a, (_, v)| (a.0 + v.0, a.1 + v.1))
+        self.days.range(from..).fold((0u64, 0u64), |a, (_, v)| (a.0.saturating_add(v.0), a.1.saturating_add(v.1)))
     }
 }
 
@@ -149,10 +155,13 @@ pub async fn run(app: Arc<App>) {
     let mut n = 0u64;
     loop {
         tick.tick().await;
-        let net = tokio::task::spawn_blocking(crate::admin::nic_sample).await.unwrap_or_default();
-        note(&app, "local", &net);
+        match tokio::task::spawn_blocking(crate::admin::nic_sample).await {
+            Ok(net) => note(&app, "local", &net),
+            Err(e) => eprintln!("traffic: the card sample failed: {}", e),
+        }
         n += 1;
-        if n.is_multiple_of(2) {
+        // a migration in progress owns the database: the counts stay in memory until it is over
+        if n.is_multiple_of(2) && !crate::migrate::frozen() {
             save(&app);
         }
     }
@@ -166,8 +175,14 @@ fn save(app: &App) {
     if !g.dirty && g.m.len() == before {
         return;
     }
+    let v = match serde_json::to_string(&g.m) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("traffic: not saved: {}", e);
+            return;
+        }
+    };
     g.dirty = false;
-    let v = serde_json::to_string(&g.m).unwrap_or_default();
     drop(g);
     app.db.set(KEY, &v);
 }
@@ -192,9 +207,13 @@ fn sources_of(s: &Value) -> Vec<String> {
     v
 }
 
-/// Of the sources of one machine, the one counting longest (they read the same card)
-fn pick<'a>(m: &'a HashMap<String, Src>, srcs: &[String]) -> Option<&'a Src> {
-    srcs.iter().filter_map(|k| m.get(k)).min_by_key(|s| s.since)
+/// a source heard from this recently is still reporting
+const FRESH: i64 = 150;
+
+/// Of the sources of one machine (they read the same card), one still reporting first, and of those the
+/// one counting longest: an agent that went quiet must not hide the node that still reports
+fn pick<'a>(m: &'a HashMap<String, Src>, srcs: &[String], t: i64) -> Option<&'a Src> {
+    srcs.iter().filter_map(|k| m.get(k)).min_by_key(|s| (t - s.at >= FRESH, s.since))
 }
 
 fn row(s: &Src, t: i64) -> Value {
@@ -205,7 +224,7 @@ fn row(s: &Src, t: i64) -> Value {
         json!([d, v.0, v.1])
     }).collect();
     // the speed of the last two samples, while they are fresh
-    let fresh = t - s.at < 150;
+    let fresh = t - s.at < FRESH;
     json!({
         "nic": s.nic, "since": s.since, "at": s.at,
         "live": [if fresh { s.rrx } else { 0.0 }, if fresh { s.rtx } else { 0.0 }],
@@ -223,7 +242,7 @@ async fn table(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
         let a = &s["agent"];
         let online = s["local"].as_bool() == Some(true) || a["online"].as_bool() == Some(true) || s["node"]["online"].as_bool() == Some(true);
         let mut r = json!({ "key": s["key"], "name": s["name"], "cc": s["cc"], "loc": s["loc"], "online": online });
-        match pick(&g.m, &sources_of(s)) {
+        match pick(&g.m, &sources_of(s), t) {
             Some(x) => {
                 if let (Some(o), Some(v)) = (r.as_object_mut(), row(x, t).as_object()) {
                     o.extend(v.clone());
@@ -289,6 +308,26 @@ mod tests {
         assert_eq!((s.trx, s.ttx), (G, G));
     }
 
+    /// one counter going back does not reset the other: each one is counted on its own
+    #[test]
+    fn each_counter_is_counted_on_its_own() {
+        let mut s = Src::default();
+        let t = 1_800_000_000;
+        s.note("eth0", "b1", 4 * G, 10 * G, t);
+        // rx wrapped (a 32-bit counter) while tx moved on by 1 GB
+        s.note("eth0", "b1", 1000, 11 * G, t + 30);
+        assert_eq!((s.trx, s.ttx), (1000, G));
+        // an impossible jump of rx alone keeps the tx bytes
+        s.note("eth0", "b1", 1000 + 5000 * G, 12 * G, t + 60);
+        assert_eq!((s.trx, s.ttx), (1000, 2 * G));
+        // totals never wrap
+        s.trx = u64::MAX - 10;
+        s.note("eth0", "b1", 1000 + 5001 * G, 12 * G, t + 90);
+        assert_eq!(s.trx, u64::MAX);
+        s.days.insert(day_of(t) - 1, (u64::MAX, 0));
+        assert_eq!(s.sum(day_of(t) - 1).0, u64::MAX);
+    }
+
     #[test]
     fn days_are_tehran_days_and_old_ones_go() {
         let mut s = Src::default();
@@ -331,8 +370,13 @@ mod tests {
         m.insert("n:7".into(), n);
         let srv = json!({"key": "s1", "node": {"id": "7"}});
         assert_eq!(sources_of(&srv), vec!["a:s1".to_string(), "n:7".to_string()]);
-        let p = pick(&m, &sources_of(&srv)).unwrap();
+        let p = pick(&m, &sources_of(&srv), t + 60).unwrap();
         assert_eq!(p.trx, 5 * G, "the one counting longer");
+        // the agent went quiet, the node still reports: the node is shown
+        m.get_mut("n:7").unwrap().note("eth0", "b1", 6 * G, 6 * G, t + 600);
+        let p = pick(&m, &sources_of(&srv), t + 610).unwrap();
+        assert_eq!(p.trx, 5 * G, "the source still reporting");
+        assert_eq!(p.at, t + 600);
         assert_eq!(sources_of(&json!({"key": "local"})), vec!["local".to_string()]);
         assert_eq!(sources_of(&json!({"key": "node:9"})), vec!["n:9".to_string()]);
     }

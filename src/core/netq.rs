@@ -16,8 +16,6 @@
 //! firewall rule. Each step that fails is skipped and logged; it never stops the program.
 //! `KANKI_NETQ=off` in the environment turns all of it off.
 
-use std::process::{Command, Stdio};
-
 pub const CONF: &str = "/etc/sysctl.d/91-kanki-game.conf";
 
 /// The kernel settings (key, value). BBR is added only when the kernel has it.
@@ -44,12 +42,14 @@ fn proc_path(key: &str) -> String {
     format!("/proc/sys/{}", key.replace('.', "/"))
 }
 
+/// The output of a command that succeeded within 15 seconds; a failure is logged and gives None
 fn quiet(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    if !out.status.success() {
+    let (ok, out) = crate::sys::run(cmd, args, 15);
+    if !ok {
+        eprintln!("netq: {} {}: {}", cmd, args.join(" "), out.lines().last().unwrap_or(""));
         return None;
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    Some(out)
 }
 
 fn bbr_available() -> bool {
@@ -57,7 +57,8 @@ fn bbr_available() -> bool {
     if has() {
         return true;
     }
-    let _ = Command::new("modprobe").arg("tcp_bbr").stdin(Stdio::null()).stderr(Stdio::null()).status();
+    // a kernel without the module says so in the log; the settings go on without BBR
+    quiet("modprobe", &["tcp_bbr"]);
     has()
 }
 
@@ -118,19 +119,21 @@ pub fn apply() {
     let all = SETTINGS.iter().copied().chain(if bbr { Some(("net.ipv4.tcp_congestion_control", "bbr")) } else { None });
     for (k, v) in all {
         let p = proc_path(k);
+        // a setting this kernel does not have is skipped
         let Ok(cur) = std::fs::read_to_string(&p) else { continue };
         if cur.trim() == v {
             continue;
         }
-        if std::fs::write(&p, v).is_ok() {
-            set += 1;
-        } else {
-            eprintln!("netq: could not set {}", k);
+        match std::fs::write(&p, v) {
+            Ok(()) => set += 1,
+            Err(e) => eprintln!("netq: could not set {}: {}", k, e),
         }
     }
     let text = conf_text(bbr);
     if std::fs::read_to_string(CONF).ok().as_deref() != Some(text.as_str()) {
-        if let Err(e) = std::fs::write(CONF, &text) {
+        // a minimal system may have no /etc/sysctl.d yet: the settings would be lost at the next reboot
+        let written = std::path::Path::new(CONF).parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(CONF, &text));
+        if let Err(e) = written {
             eprintln!("netq: could not write {}: {}", CONF, e);
         }
     }
@@ -142,8 +145,6 @@ pub fn apply() {
                 let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                 if quiet("tc", &a).is_some() {
                     fixed += 1;
-                } else {
-                    eprintln!("netq: could not put fq on {}", dev);
                 }
             }
         }
@@ -166,14 +167,15 @@ fn journal_cap() {
     if std::fs::read_to_string(JOURNAL_CONF).ok().as_deref() == Some(JOURNAL_TEXT) {
         return;
     }
-    let _ = std::fs::create_dir_all("/etc/systemd/journald.conf.d");
-    if std::fs::write(JOURNAL_CONF, JOURNAL_TEXT).is_err() {
-        eprintln!("netq: could not write {}", JOURNAL_CONF);
+    if let Err(e) = std::fs::create_dir_all("/etc/systemd/journald.conf.d").and_then(|()| std::fs::write(JOURNAL_CONF, JOURNAL_TEXT)) {
+        eprintln!("netq: could not write {}: {}", JOURNAL_CONF, e);
         return;
     }
-    let _ = quiet("systemctl", &["restart", "systemd-journald"]);
-    // the old log above the new cap goes now, not only when it rotates
-    let _ = quiet("journalctl", &["--vacuum-size=200M"]);
+    // (a failure is logged by `quiet`; the cap applies at journald's next start either way)
+    if quiet("systemctl", &["restart", "systemd-journald"]).is_some() {
+        // the old log above the new cap goes now, not only when it rotates
+        quiet("journalctl", &["--vacuum-size=200M"]);
+    }
 }
 
 /// Runs `apply` in the background (it shells out to `ip`/`tc`, so not on the async threads)

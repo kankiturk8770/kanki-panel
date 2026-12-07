@@ -51,10 +51,12 @@ pub fn forget(node_id: &str) {
 type Conn = (String, String, String, bool);
 type UserServers = HashMap<i64, Vec<Conn>>;
 
-/// user id -> [(protocol, server)], built at most every few seconds
-fn cache() -> &'static Mutex<(i64, UserServers)> {
-    static S: OnceLock<Mutex<(i64, UserServers)>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new((0, HashMap::new())))
+/// user id -> [(protocol, server)], built at most every few seconds (shared, never copied whole)
+type Built = (i64, std::sync::Arc<UserServers>);
+
+fn cache() -> &'static Mutex<Built> {
+    static S: OnceLock<Mutex<Built>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new((0, std::sync::Arc::new(HashMap::new()))))
 }
 
 fn build(app: &App) -> UserServers {
@@ -66,16 +68,16 @@ fn build(app: &App) -> UserServers {
             v.push((p.to_string(), s.to_string(), cc.to_string(), tun));
         }
     };
-    for (nid, (at, name, conns)) in vpn().lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        if t - at <= VPN_FRESH {
-            // the real exit of the server, and whether its configs of a protocol go through an Iran
-            // tunnel (from how the server is set up: the panel does not see which address a phone used)
-            let cc = crate::exitgeo::fields(app, nid)["exit_cc"].as_str().unwrap_or("").to_string();
-            let node = app.db.node(nid);
-            for (uid, p) in conns {
-                let tun = node.as_ref().map(|n| crate::direct::through_tunnel(app, n)).unwrap_or(false);
-                add(*uid, p, name, &cc, tun);
-            }
+    // the fresh reports are copied out first: the database is read with the reports unlocked, so a sync
+    // round reporting meanwhile never waits for this
+    let fresh: Vec<(String, VpnSeen)> = vpn().lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, v)| t - v.0 <= VPN_FRESH).map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (nid, (_, name, conns)) in &fresh {
+        // the real exit of the server, and whether its configs go through an Iran tunnel (from how the
+        // server is set up: the panel does not see which address a phone used), once per server
+        let cc = crate::exitgeo::fields(app, nid)["exit_cc"].as_str().unwrap_or("").to_string();
+        let tun = app.db.node(nid).is_some_and(|n| crate::direct::through_tunnel(app, &n));
+        for (uid, p) in conns {
+            add(*uid, p, name, &cc, tun);
         }
     }
     let names = crate::tunnel::panel::server_names(app);
@@ -109,11 +111,16 @@ fn build(app: &App) -> UserServers {
 /// The connections of one user right now: [{ "p": protocol, "s": server }]
 pub fn of(app: &App, uid: i64) -> Value {
     let t = now();
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if t - c.0 >= 3 {
-        *c = (t, build(app));
+    let (at, mut m) = cache().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if t - at >= 3 {
+        // built with the cache unlocked: a slow build never holds up a caller that finds the list fresh
+        m = std::sync::Arc::new(build(app));
+        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if c.0 <= t {
+            *c = (t, m.clone());
+        }
     }
-    json!(c.1.get(&uid).map(|v| v.iter().map(|(p, s, cc, tun)| json!({ "p": p, "s": s, "cc": cc, "t": tun })).collect::<Vec<_>>()).unwrap_or_default())
+    json!(m.get(&uid).map(|v| v.iter().map(|(p, s, cc, tun)| json!({ "p": p, "s": s, "cc": cc, "t": tun })).collect::<Vec<_>>()).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -128,6 +135,19 @@ mod tests {
         let (_, name, conns) = g.get("live-test-node").unwrap();
         assert_eq!(name, "Germany");
         assert_eq!(conns, &vec![(2, "awg".to_string())]);
+    }
+
+    /// every fresh report of a server lands in the list of each of its users, with the server's name
+    #[test]
+    fn reports_reach_each_user() {
+        let app = crate::test_app();
+        set_vpn("live-test-build", "Sweden", vec![(901, "wg".into()), (902, "hy2".into()), (901, "awg".into())]);
+        let m = build(&app);
+        let of = |u: i64| m.get(&u).map(|v| v.iter().map(|(p, s, _, t)| (p.clone(), s.clone(), *t)).collect::<Vec<_>>());
+        assert_eq!(of(901), Some(vec![("awg".into(), "Sweden".into(), false), ("wg".into(), "Sweden".into(), false)]));
+        assert_eq!(of(902), Some(vec![("hy2".into(), "Sweden".into(), false)]));
+        forget("live-test-build");
+        assert!(!build(&app).contains_key(&902));
     }
 
     #[test]

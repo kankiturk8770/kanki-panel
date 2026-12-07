@@ -1,5 +1,10 @@
 # STATE
 
+## 3.85.0 — Phase 3 hardening (done)
+- Panel core: CLI parsed before side effects; sealed server tokens; fail-closed pins; `creds::init` -> Result (a stored but unreadable `cred_key` stops the start, never replaced); `Db::stored` (raw row); `util::body_capped` (shared capped reader, hy2 + clientdl); `access` switch RMW under `off_edit()`, damaged JSON never overwritten.
+- Servers: edits validated whole before any write (`twin::check`/`check_core`/`valid_host` label rules, `put_opt`); missing node 404; `merge_ports` on a moved machine; own update signature handed out only if it verifies and names a version; direct/exitgeo/traffic loops idle while `migrate::frozen()`; exitgeo never looks up non-public IPs, `split_once("://")`.
+- traffic: rx/tx counted independently, saturating; `pick` prefers a source still reporting. sublink: key in a process `OnceLock`, index rebuilt outside the lock with a generation (`Index::install`). clientdl: `app.http`, per-client single-flight, 600 s Cache-Control on the fallback. live: reports copied out before DB reads, `through_tunnel` once per node, cache built unlocked. netq: commands via `sys::run` (15 s), `/etc/sysctl.d` created; no `recv_tos` exists in the panel (nothing to change).
+
 ## 3.85.0 — Phase 2 tunnel hardening (done)
 - Datagram mask (salamander) is now `salt|masked|HMAC-SHA256[..8]`, checked before unmasking: hq/kcp/dual/game/faketcp need agent ≥ 3.85.0 (`MASK_MAC_FROM`); obfs/faketcp peers KCP never answered are capped (64) and dropped in 10 s.
 - Panel: one port rule `clash_with`/`own_clash` over `tunnel_needs` (now incl. hy2 + plain awg) for save/enable/rotate/probe; `servers_edit()`/`tunnels_edit()` locks for every list RMW; strict `host_field`/`path_field`/`port_list`; `GET /api/tunnels` masks `token`; «gone» reports need the removed token; nothing written while `migrate::frozen()`.

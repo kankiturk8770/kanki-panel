@@ -308,22 +308,42 @@ pub fn server_allows(app: &App, sid: &str, core: &str) -> bool {
 /// The cores of the server agent (Xray, Kanki DNS) that have their own switch on each server
 pub const AGENT_CORES: &[&str] = &["xray", "dns"];
 
+type OffMap = std::collections::HashMap<String, Vec<String>>;
+
+/// One change of the switches at a time: two servers switched at once both stay switched (read, change, write)
+fn off_edit() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// agent server id -> its agent cores switched off (their settings stay; switching back on restores them)
-fn agent_off_map(app: &App) -> std::collections::HashMap<String, Vec<String>> {
-    serde_json::from_str(&app.db.get("agent_core_off")).unwrap_or_default()
+fn agent_off_stored(app: &App) -> Result<OffMap, String> {
+    let v = app.db.get("agent_core_off");
+    if v.trim().is_empty() {
+        return Ok(OffMap::new());
+    }
+    serde_json::from_str(&v).map_err(|e| format!("agent_core_off is damaged: {}", e))
 }
 
 /// The agent cores switched off on agent server `sid`
 pub fn agent_off(app: &App, sid: &str) -> Vec<String> {
-    agent_off_map(app).remove(sid).unwrap_or_default()
+    match agent_off_stored(app) {
+        Ok(mut m) => m.remove(sid).unwrap_or_default(),
+        Err(e) => {
+            eprintln!("access: {}", e);
+            vec![]
+        }
+    }
 }
 
-/// Switches agent core `core` (xray | dns) of agent server `sid` off, or back on
+/// Switches agent core `core` (xray | dns) of agent server `sid` off, or back on. Damaged switches are not
+/// written over (every server's would be lost).
 pub fn set_agent_off(app: &App, sid: &str, core: &str, off: bool) -> Result<(), String> {
     if !AGENT_CORES.contains(&core) {
         return Err("core: xray or dns".into());
     }
-    let mut m = agent_off_map(app);
+    let _g = off_edit();
+    let mut m = agent_off_stored(app)?;
     let l = m.entry(sid.to_string()).or_default();
     l.retain(|c| c != core);
     if off {
@@ -340,10 +360,18 @@ pub fn set_agent_off(app: &App, sid: &str, core: &str, off: bool) -> Result<(), 
 
 /// A removed server's switches go with it
 pub fn forget_agent(app: &App, sid: &str) {
-    let mut m = agent_off_map(app);
+    let _g = off_edit();
+    let mut m = match agent_off_stored(app) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("access: the switches of {} not forgotten: {}", sid, e);
+            return;
+        }
+    };
     if m.remove(sid).is_some() {
-        if let Ok(v) = serde_json::to_string(&m) {
-            app.db.set("agent_core_off", &v);
+        match serde_json::to_string(&m) {
+            Ok(v) => app.db.set("agent_core_off", &v),
+            Err(e) => eprintln!("access: the switches of {} not forgotten: {}", sid, e),
         }
     }
 }
@@ -356,6 +384,27 @@ pub fn server_runs(app: &App, sid: &str, core: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// servers switched at the same time all keep their switch; damaged switches are never written over
+    #[test]
+    fn agent_switches_are_changed_one_at_a_time() {
+        let app = crate::test_app();
+        std::thread::scope(|sc| {
+            for i in 0..16 {
+                let app = &app;
+                sc.spawn(move || set_agent_off(app, &format!("s{}", i), if i % 2 == 0 { "xray" } else { "dns" }, true).unwrap());
+            }
+        });
+        for i in 0..16 {
+            assert_eq!(agent_off(&app, &format!("s{}", i)), vec![if i % 2 == 0 { "xray" } else { "dns" }.to_string()], "s{}", i);
+        }
+        forget_agent(&app, "s3");
+        assert!(agent_off(&app, "s3").is_empty() && agent_off(&app, "s4") == vec!["xray".to_string()]);
+        app.db.set("agent_core_off", "{not json");
+        assert!(set_agent_off(&app, "s1", "dns", false).is_err());
+        forget_agent(&app, "s1");
+        assert_eq!(app.db.get("agent_core_off"), "{not json");
+    }
 
     #[test]
     fn roles_split_the_cores_and_hybrid_keeps_everything() {
