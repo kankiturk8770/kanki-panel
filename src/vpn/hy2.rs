@@ -158,13 +158,18 @@ pub fn moving_known(user: &str, now: i64) -> Option<i64> {
 /// What Hysteria2's users may not reach (3.68): this server's loopback (the panel, the stats API, `/hy2/auth`
 /// and the other local services), private and link-local networks (the provider's other machines, cloud
 /// metadata at 169.254.169.254).
-/// 3.85: also the unspecified IPv6 address, IPv4-mapped IPv6 (a way around every IPv4 rule) and multicast.
-pub const ACL: &str = "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(::/128)\n    - reject(localhost)\n    - reject(0.0.0.0/8)\n    - reject(10.0.0.0/8)\n    - reject(100.64.0.0/10)\n    - reject(169.254.0.0/16)\n    - reject(172.16.0.0/12)\n    - reject(192.168.0.0/16)\n    - reject(::ffff:0:0/96)\n    - reject(fc00::/7)\n    - reject(fe80::/10)\n    - reject(ff00::/8)\n";
+/// 3.85: also the unspecified IPv6 address and multicast.
+/// 3.85.1: never `::ffff:0:0/96`: Go (Hysteria) reads that network as 0.0.0.0/0, so it refused every IPv4
+/// address and no client could connect. A mapped address is checked as the IPv4 address it is, so the IPv4 rules
+/// already cover it.
+pub const ACL: &str = "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(::/128)\n    - reject(localhost)\n    - reject(0.0.0.0/8)\n    - reject(10.0.0.0/8)\n    - reject(100.64.0.0/10)\n    - reject(169.254.0.0/16)\n    - reject(172.16.0.0/12)\n    - reject(192.168.0.0/16)\n    - reject(fc00::/7)\n    - reject(fe80::/10)\n    - reject(ff00::/8)\n";
 
-/// The ACLs Kanki wrote before, oldest first (3.22.2 to 3.67: loopback only; 3.68 to 3.84): replaced by `ACL`
-const OLD_ACLS: [&str; 2] = [
+/// The ACLs Kanki wrote before, oldest first (3.22.2 to 3.67: loopback only; 3.68 to 3.84; 3.85.0, which refused
+/// every IPv4 address): replaced by `ACL`
+const OLD_ACLS: [&str; 3] = [
     "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(localhost)\n",
     "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(localhost)\n    - reject(0.0.0.0/8)\n    - reject(10.0.0.0/8)\n    - reject(100.64.0.0/10)\n    - reject(169.254.0.0/16)\n    - reject(172.16.0.0/12)\n    - reject(192.168.0.0/16)\n    - reject(fc00::/7)\n    - reject(fe80::/10)\n",
+    "acl:\n  inline:\n    - reject(127.0.0.0/8)\n    - reject(::1)\n    - reject(::/128)\n    - reject(localhost)\n    - reject(0.0.0.0/8)\n    - reject(10.0.0.0/8)\n    - reject(100.64.0.0/10)\n    - reject(169.254.0.0/16)\n    - reject(172.16.0.0/12)\n    - reject(192.168.0.0/16)\n    - reject(::ffff:0:0/96)\n    - reject(fc00::/7)\n    - reject(fe80::/10)\n    - reject(ff00::/8)\n",
 ];
 
 /// The config with Kanki's ACL: added when there is none, the old loopback-only one is widened; an ACL the
@@ -418,9 +423,11 @@ mod tests {
             assert_eq!(w, format!("{}{}", base, ACL));
             assert_eq!(with_acl(&w), None);
         }
-        for net in ["::/128", "::ffff:0:0/96", "ff00::/8", "192.168.0.0/16"] {
+        for net in ["::/128", "ff00::/8", "192.168.0.0/16"] {
             assert!(ACL.contains(&format!("reject({})", net)), "{}", net);
         }
+        // Go reads ::ffff:0:0/96 as every IPv4 address: it must never be refused
+        assert!(!ACL.contains("::ffff:0:0"));
         // the admin's own ACL stays
         assert_eq!(with_acl("acl:\n  inline:\n    - direct(all)\n"), None);
     }

@@ -1,5 +1,8 @@
 # STATE
 
+## 3.85.1 — IPv4-mapped block removed (done)
+- `::ffff:0:0/96` out of hy2 `ACL`, xray `PRIVATE_NETS`, hy2t `ACL_PRIVATE`: Go treats it as 0.0.0.0/0 (all IPv4 refused, no client connected). The 3.85.0 ACL is in `OLD_ACLS` and is replaced on sync. ip6tables lists (isolate.rs) keep it (kernel, IPv6 only).
+
 ## 3.85.0 — CI green as non-root (done)
 - `test_app_env` sets DATA_DIR to its temp dir (tests never touch /var/lib/kanki); certbot `Responder::start` makes the webroot, `on(port)` only serves.
 - `fetch_update` (deprecated, clippy -D warnings) replaced by compare_exchange loops (certbot `Busy::take`, monitor test).

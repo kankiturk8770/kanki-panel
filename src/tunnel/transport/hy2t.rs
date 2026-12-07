@@ -174,10 +174,11 @@ fn target_host(s: &Hy2Spec) -> String {
 }
 
 /// Networks a client never reaches through an exit unless they are its forward target: this machine, private and
-/// carrier networks, link-local (the cloud metadata service), multicast
+/// carrier networks, link-local (the cloud metadata service), multicast. Never `::ffff:0:0/96`: Go reads it as
+/// every IPv4 address (3.85.0 refused the whole IPv4 internet on the exit); the IPv4 rules cover mapped addresses.
 const ACL_PRIVATE: &[&str] = &[
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
-    "::/128", "::1/128", "::ffff:0:0/96", "fc00::/7", "fe80::/10", "ff00::/8",
+    "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
 ];
 
 /// 3.85: the exit's ACL. Hysteria connects wherever the client asks: anyone holding the tunnel password reached the

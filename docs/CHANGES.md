@@ -1,3 +1,11 @@
+# v3.85.1 — Xray and Hysteria2 connect again
+
+- 3.85.0 added `::ffff:0:0/96` (IPv4-mapped IPv6) to the blocked networks of Hysteria2's ACL, Xray's routing and the
+  Hysteria tunnel exit. Go reads that network as every IPv4 address, so every IPv4 destination was refused and no
+  client (V2RayNG, V2Box, Hiddify, the app) could open a site. It is gone from all three; a mapped address is
+  checked as the IPv4 address it is, so the private IPv4 rules still cover it.
+- A node with the 3.85.0 Hysteria2 ACL gets the fixed one on its first sync after the update (Hysteria restarts once).
+
 # v3.85.0 — the old gaming core is gone, root and branch
 - **Removed completely:** its Go server (`src/vpn/kmix-server`), the binary in `assets/bin`, the panel module and its page, every API route (`/api/kmix*`, `/api/servers/:id/kmix`, `/agent/kmix/record`), the subscription fields, the tunnel profile and the Game-FEC Pro classifier with its marked lane, the install menu entry, the CI build step and every setting and secret.
 - **Accounts:** a one-shot migration (`mig_385_cores`) takes it (with microtun and KPING) out of every account and every protocol list; an account left with nothing gets its tier's list. A list holding only a retired core no longer lifts a stored tier, and a stored `pro` / `basic` tier is no longer recomputed on every start.

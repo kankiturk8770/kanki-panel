@@ -586,9 +586,10 @@ fn inbound_json(ib: &Inbound, users: &[User]) -> Value {
     v
 }
 
-/// 3.85: also the unspecified IPv6 address, IPv4-mapped IPv6 and NAT64 (each a way to an IPv4 address the IPv4
-/// rules block)
-const PRIVATE_NETS: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10", "::1/128", "::/128", "::ffff:0:0/96", "64:ff9b::/96"];
+/// 3.85: also the unspecified IPv6 address and NAT64 (a way to an IPv4 address the IPv4 rules block).
+/// 3.85.1: never `::ffff:0:0/96`: Xray (Go) reads an IPv4-mapped network as IPv4, so it either refuses the config
+/// or blocks every IPv4 address; a mapped address is matched as the IPv4 address it is, so the IPv4 rules cover it.
+const PRIVATE_NETS: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10", "::1/128", "::/128", "64:ff9b::/96"];
 
 /// The server's routing strategy. 3.85: never AsIs: with it a domain that resolves to a private or loopback
 /// address is never matched against the IP rules, so it gets past them; IPIfNonMatch resolves every domain no
@@ -2603,7 +2604,8 @@ mod tests {
             let c = build_config(&s, "local", &[]);
             assert_eq!(c["routing"]["domainStrategy"], want, "{}", set);
             let blocked: Vec<String> = c["routing"]["rules"].as_array().unwrap().iter().filter(|r| r["outboundTag"] == "block").flat_map(|r| r["ip"].as_array().cloned().unwrap_or_default()).filter_map(|x| x.as_str().map(String::from)).collect();
-            for net in ["127.0.0.0/8", "169.254.0.0/16", "::/128", "::ffff:0:0/96", "64:ff9b::/96", "fe80::/10"] {
+            assert!(!blocked.iter().any(|b| b.starts_with("::ffff:")), "an IPv4-mapped network blocks every IPv4 address in Xray");
+            for net in ["127.0.0.0/8", "169.254.0.0/16", "::/128", "64:ff9b::/96", "fe80::/10"] {
                 assert!(blocked.iter().any(|b| b == net), "{} not blocked", net);
             }
         }
