@@ -248,8 +248,10 @@ fn secret_arg(a: Option<&String>) -> String {
         Some(v) if v != "-" => v.to_string(),
         _ => {
             let mut line = String::new();
+            // a secret that could not be read is never taken as an empty one (it would clear the setting)
             if let Err(e) = std::io::stdin().read_line(&mut line) {
                 eprintln!("could not read stdin: {}", e);
+                std::process::exit(1);
             }
             line.trim_end_matches(['\n', '\r']).to_string()
         }
@@ -401,11 +403,28 @@ async fn main() {
         _ => {}
     }
 
+    // the one-shot commands: their arguments are checked before anything is opened or written, and they change
+    // only the settings they name (no restore is put in place, no file or unit is touched, the floor of signed
+    // requests is left to the running panel)
+    let one_shot = match parse_one_shot(cmd, &args, secret_arg) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{}", e);
+            std::process::exit(1);
+        }
+    };
+
     let env = util::load_env(ENV_PATH);
     let data = env.get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into());
-    let _ = std::fs::create_dir_all(&data);
-    // a restore made in the panel last run is put in place before the database is opened
-    backup::take_pending(&data);
+    if let Err(e) = util::private_dir(&data) {
+        eprintln!("{}: {}", data, e);
+        std::process::exit(1);
+    }
+    // a restore made in the panel last run is put in place before the database is opened (by the service only:
+    // a command run beside it must not swap the database under it)
+    if one_shot.is_none() {
+        backup::take_pending(&data);
+    }
     // 3.68: secrets at rest are sealed with the master key of the env file (made once when missing)
     let sealed = secrets::init(ENV_PATH);
     let db = match db::Db::try_open(&format!("{}/kanki.db", data)) {
@@ -420,64 +439,57 @@ async fn main() {
     }
     // 3.69: the key of the keyed account credentials (made once)
     creds::init(&db);
+
+    match one_shot {
+        Some(OneShot::ResetAdmin(u, p)) => {
+            auth::audit_db(&db, "cli", "CLI", "reset-admin", 0, "local", "");
+            db.set("admin_user", &u);
+            db.set("admin_pass", &util::hash_password(&p));
+            db.set("totp_on", "0");
+            db.set("force_2fa", "0");
+            if let Err(e) = db.exec("DELETE FROM sessions", &[]) {
+                eprintln!("the admin was reset but the open sessions were not ended: {}", e);
+                std::process::exit(1);
+            }
+            println!("Admin reset. Restart the panel: systemctl restart kanki-panel");
+            return;
+        }
+        Some(OneShot::SetBot(token, admins)) => {
+            auth::audit_db(&db, "cli", "CLI", "set-bot", 0, "local", "");
+            db.set("bot_token", &token);
+            db.set("bot_admins", &admins);
+            db.set("bot_paused", "0");
+            println!("{}", if token.is_empty() { "Telegram bot removed." } else { "Telegram bot saved." });
+            return;
+        }
+        Some(OneShot::ResetSecurity) => {
+            auth::audit_db(&db, "cli", "CLI", "reset-security", 0, "local", "");
+            db.set("ip_allow", "");
+            db.set("ip_deny", "");
+            db.set("totp_on", "0");
+            db.set("force_2fa", "0");
+            println!("IP policy cleared and 2FA disabled.");
+            return;
+        }
+        None => {}
+    }
     // 3.68: the data folder (database, its WAL, keys, backups' work files) is root's alone
     secure_files(&data);
     // 3.69: no signed request made before this start is taken (the nonces seen before a restart are gone)
     sign::init_floor(&format!("{}/sig-floor-{}", data, if cmd == "node" { "node" } else { "panel" }));
 
-    if cmd == "reset-admin" {
-        auth::audit_db(&db, "cli", "CLI", "reset-admin", 0, "local", "");
-        let Some(u) = args.get(2) else {
-            eprintln!("usage: kanki-panel reset-admin <user> -   (the password on stdin)");
-            std::process::exit(1);
-        };
-        let p = secret_arg(args.get(3));
-        if p.chars().count() < auth::MIN_PASSWORD {
-            eprintln!("the password must be at least {} characters", auth::MIN_PASSWORD);
-            std::process::exit(1);
-        }
-        let p = &p;
-        if auth::reserved_admin_name(u.trim()) {
-            eprintln!("this username is reserved (api-key, token:…), pick another");
-            std::process::exit(1);
-        }
-        db.set("admin_user", u);
-        db.set("admin_pass", &util::hash_password(p));
-        db.set("totp_on", "0");
-        db.set("force_2fa", "0");
-        let _ = db.exec("DELETE FROM sessions", &[]);
-        println!("Admin reset. Restart the panel: systemctl restart kanki-panel");
-        return;
-    }
-    if cmd == "set-bot" {
-        auth::audit_db(&db, "cli", "CLI", "set-bot", 0, "local", "");
-        let token = secret_arg(args.get(2));
-        let admins = args.get(3).cloned().unwrap_or_default();
-        db.set("bot_token", token.trim());
-        db.set("bot_admins", admins.trim());
-        db.set("bot_paused", "0");
-        println!("{}", if token.trim().is_empty() { "Telegram bot removed." } else { "Telegram bot saved." });
-        return;
-    }
-    if cmd == "reset-security" {
-        auth::audit_db(&db, "cli", "CLI", "reset-security", 0, "local", "");
-        db.set("ip_allow", "");
-        db.set("ip_deny", "");
-        db.set("totp_on", "0");
-        db.set("force_2fa", "0");
-        println!("IP policy cleared and 2FA disabled.");
-        return;
-    }
-
     let mk = |insecure: bool| {
-        reqwest::Client::builder()
+        let c = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
             .connect_timeout(crate::pin::CONNECT_TIMEOUT)
             .pool_idle_timeout(crate::pin::POOL_IDLE)
             .tcp_keepalive(crate::pin::TCP_KEEPALIVE)
             .danger_accept_invalid_certs(insecure)
-            .build()
-            .expect("http")
+            .build();
+        c.unwrap_or_else(|e| {
+            eprintln!("http client: {}", e);
+            std::process::exit(1);
+        })
     };
     let app = Arc::new(App {
         db,
@@ -494,9 +506,13 @@ async fn main() {
     });
 
     // OpenVPN left by a very old version (servers installed before it was dropped)
-    let _ = tokio::task::spawn_blocking(admin::drop_legacy_openvpn).await;
+    if let Err(e) = tokio::task::spawn_blocking(admin::drop_legacy_openvpn).await {
+        eprintln!("old OpenVPN cleanup: {}", e);
+    }
     // and what the retired cores (microtun, KPING, the old gaming core) left
-    let _ = tokio::task::spawn_blocking(sync::forget_retired).await;
+    if let Err(e) = tokio::task::spawn_blocking(sync::forget_retired).await {
+        eprintln!("retired cores cleanup: {}", e);
+    }
     // short, fair network queues (games): panel and VPN node alike
     netq::spawn();
 
@@ -513,17 +529,16 @@ async fn main() {
                 "0.0.0.0".into()
             }
         });
-        let addr = format!("{}:{}", bind, port);
-        eprintln!("kanki node agent {} on {}", VERSION, addr);
-        let l = tokio::net::TcpListener::bind(&addr).await.expect("bind");
-        axum::serve(l, api::node_router(app).into_make_service_with_connect_info::<std::net::SocketAddr>()).await.expect("serve");
+        serve_on("kanki node agent", &bind, &port, api::node_router(app)).await;
         return;
     }
 
     // main server: local node + legacy API key
     if app.db.node("local").is_none() {
         let name = app.env.get("LOCAL_NAME").cloned().unwrap_or_else(|| "Main".into());
-        let _ = app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online) VALUES('local',?1,'','','',1)", &[&name]);
+        if let Err(e) = app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online) VALUES('local',?1,'','','',1)", &[&name]) {
+            eprintln!("the panel server could not be added: {}", e);
+        }
     }
     // the first start on a new server after a move or a restore
     migrate::after_move(&app);
@@ -576,8 +591,114 @@ async fn main() {
 
     let port = app.env.get("PANEL_PORT").cloned().unwrap_or_else(|| "8080".into());
     let bind = app.env.get("PANEL_BIND").cloned().unwrap_or_else(|| "127.0.0.1".into());
-    let addr = format!("{}:{}", bind, port);
-    eprintln!("kanki panel {} on {}", VERSION, addr);
-    let l = tokio::net::TcpListener::bind(&addr).await.expect("bind");
-    axum::serve(l, api::master_router(app).into_make_service_with_connect_info::<std::net::SocketAddr>()).await.expect("serve");
+    serve_on("kanki panel", &bind, &port, api::master_router(app)).await;
+}
+
+/// The one-shot command `cmd` with its arguments checked (`secret` reads a secret argument, "-" = stdin), None for
+/// any other command
+fn parse_one_shot(cmd: &str, args: &[String], secret: impl Fn(Option<&String>) -> String) -> Result<Option<OneShot>, String> {
+    match cmd {
+        "reset-admin" => {
+            let Some(u) = args.get(2).map(|u| u.trim().to_string()).filter(|u| !u.is_empty() && u.chars().count() <= 64 && !u.chars().any(char::is_control)) else {
+                return Err("usage: kanki-panel reset-admin <user> -   (the password on stdin; the user is 1 to 64 characters)".into());
+            };
+            if auth::reserved_admin_name(&u) {
+                return Err("this username is reserved (api-key, token:…), pick another".into());
+            }
+            let p = secret(args.get(3));
+            if p.chars().count() < auth::MIN_PASSWORD {
+                return Err(format!("the password must be at least {} characters", auth::MIN_PASSWORD));
+            }
+            Ok(Some(OneShot::ResetAdmin(u, p)))
+        }
+        "set-bot" => {
+            let token = secret(args.get(2)).trim().to_string();
+            let admins = args.get(3).map(|a| a.trim().to_string()).unwrap_or_default();
+            // a bot token is <digits>:<letters, digits, - and _>; the admins are Telegram ids, comma separated
+            let token_ok = token.is_empty()
+                || token.split_once(':').is_some_and(|(id, k)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()) && (30..=64).contains(&k.len()) && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
+            let admins_ok = admins.split(',').map(|a| a.trim()).filter(|a| !a.is_empty()).all(|a| a.len() <= 20 && a.bytes().all(|c| c.is_ascii_digit()));
+            if !token_ok || !admins_ok {
+                return Err("usage: kanki-panel set-bot <token|-> [admin id,admin id]   (a token from @BotFather, numeric Telegram ids)".into());
+            }
+            Ok(Some(OneShot::SetBot(token, admins)))
+        }
+        "reset-security" => Ok(Some(OneShot::ResetSecurity)),
+        _ => Ok(None),
+    }
+}
+
+/// A command run once from the shell, its arguments already checked
+#[derive(Debug, PartialEq)]
+enum OneShot {
+    ResetAdmin(String, String),
+    SetBot(String, String),
+    ResetSecurity,
+}
+
+/// Serves `router` on `bind`:`port` (an IPv6 address in brackets) until SIGTERM or Ctrl-C: the requests that are
+/// running finish, then the program ends. A port that cannot be bound ends the program with an error.
+async fn serve_on(what: &str, bind: &str, port: &str, router: axum::Router) {
+    let Ok(port) = port.trim().parse::<u16>() else {
+        eprintln!("{}: the port {:?} is not a port", what, port);
+        std::process::exit(1);
+    };
+    let addr = tunnel::engine::host_port(bind.trim().trim_start_matches('[').trim_end_matches(']'), port);
+    eprintln!("{} {} on {}", what, VERSION, addr);
+    let l = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{}: {}: {}", what, addr, e);
+            std::process::exit(1);
+        }
+    };
+    let r = axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(stop_signal()).await;
+    if let Err(e) = r {
+        eprintln!("{}: {}", what, e);
+        std::process::exit(1);
+    }
+    eprintln!("{}: stopped", what);
+}
+
+/// SIGTERM (systemctl stop / restart) or Ctrl-C
+async fn stop_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                r = tokio::signal::ctrl_c() => if let Err(e) = r { eprintln!("Ctrl-C: {}", e) },
+            }
+        }
+        Err(e) => {
+            eprintln!("SIGTERM cannot be caught ({}): only Ctrl-C stops gracefully", e);
+            if let Err(e) = tokio::signal::ctrl_c().await {
+                eprintln!("Ctrl-C: {}", e);
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn one_shot_commands_are_checked_before_anything_is_opened() {
+        let a = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        let pw = |_: Option<&String>| "a-long-enough-password".to_string();
+        // the name is saved trimmed
+        assert_eq!(parse_one_shot("reset-admin", &a(&["k", "reset-admin", "  boss  ", "-"]), pw), Ok(Some(OneShot::ResetAdmin("boss".into(), "a-long-enough-password".into()))));
+        for bad in [&["k", "reset-admin"][..], &["k", "reset-admin", "   "], &["k", "reset-admin", "a\nb"]] {
+            assert!(parse_one_shot("reset-admin", &a(bad), pw).is_err(), "{:?}", bad);
+        }
+        assert!(parse_one_shot("reset-admin", &a(&["k", "reset-admin", "boss", "-"]), |_| "short".into()).is_err());
+        let tok = format!("123456:{}", "A".repeat(35));
+        assert_eq!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-", " 1,2 "]), |_| tok.clone()), Ok(Some(OneShot::SetBot(tok.clone(), "1,2".into()))));
+        assert_eq!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-"]), |_| String::new()), Ok(Some(OneShot::SetBot(String::new(), String::new()))));
+        assert!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-"]), |_| "not a token".into()).is_err());
+        assert!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-", "1;rm"]), |_| tok.clone()).is_err());
+        assert_eq!(parse_one_shot("serve", &a(&["k"]), pw), Ok(None));
+    }
 }

@@ -246,7 +246,7 @@ impl Node {
             name: r.get(1)?,
             address: r.get(2)?,
             endpoint: r.get(3)?,
-            token: r.get(4)?,
+            token: crate::secrets::opened(crate::secrets::NODE_TOKEN, &r.get::<_, Option<String>>(4)?.unwrap_or_default()),
             enabled: r.get::<_, i64>(5)? == 1,
             online: r.get::<_, i64>(6)? == 1,
             last_sync: r.get(7)?,
@@ -882,7 +882,7 @@ impl Db {
                 .optional()
                 .ok()
                 .flatten()
-                .map(|v| if crate::secrets::sealed_setting(k) { crate::secrets::open(k, &v) } else { v })
+                .map(|v| if crate::secrets::sealed_setting(k) { crate::secrets::opened(k, &v) } else { v })
                 .unwrap_or_else(|| default_setting(k).to_string())
         })
     }
@@ -896,35 +896,53 @@ impl Db {
         }
     }
 
-    /// 3.68: seals the secrets written before (plain settings and peer keys), in one transaction. Idempotent.
+    /// 3.68: seals the secrets written before (plain settings, peer keys, 3.85: servers' tokens), in one
+    /// transaction. Idempotent: only a value already sealed with this key is skipped.
     pub fn migrate_secrets(&self) {
+        use crate::secrets::{is_sealed, peer_label, seal, NODE_TOKEN};
         let r: rusqlite::Result<(usize, usize)> = self.with(|c| {
             let tx = c.unchecked_transaction()?;
             let mut n = 0;
             for k in crate::secrets::SEALED_SETTINGS {
                 let v: Option<String> = tx.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| r.get(0)).optional()?;
-                if let Some(v) = v.filter(|v| !v.is_empty() && !v.starts_with(crate::secrets::PREFIX)) {
-                    tx.execute("UPDATE settings SET v=?1 WHERE k=?2", params![crate::secrets::seal(k, &v), k])?;
+                if let Some(v) = v.filter(|v| !v.is_empty() && !is_sealed(k, v)) {
+                    tx.execute("UPDATE settings SET v=?1 WHERE k=?2", params![seal(k, &v), k])?;
                     n += 1;
                 }
             }
             let rows: Vec<(i64, String, String)> = {
-                let mut st = tx.prepare("SELECT rowid, privkey, psk FROM peers WHERE privkey NOT LIKE 'enc1:%' OR psk NOT LIKE 'enc1:%'")?;
-                let it = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get::<_, Option<String>>(2)?.unwrap_or_default())))?;
+                let mut st = tx.prepare("SELECT rowid, COALESCE(privkey,''), COALESCE(psk,'') FROM peers")?;
+                let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 it.collect::<rusqlite::Result<_>>()?
             };
+            let (lp, ls) = (peer_label("privkey"), peer_label("psk"));
+            let mut p = 0;
             for (id, pk, psk) in &rows {
-                tx.execute(
-                    "UPDATE peers SET privkey=?1, psk=?2 WHERE rowid=?3",
-                    params![crate::secrets::seal(&crate::secrets::peer_label("privkey"), pk), crate::secrets::seal(&crate::secrets::peer_label("psk"), psk), id],
-                )?;
+                // each column on its own: one already sealed is never sealed twice
+                let (spk, spsk) = (is_sealed(&lp, pk), is_sealed(&ls, psk));
+                if spk && spsk {
+                    continue;
+                }
+                let pk = if spk || pk.is_empty() { pk.clone() } else { seal(&lp, pk) };
+                let psk = if spsk || psk.is_empty() { psk.clone() } else { seal(&ls, psk) };
+                tx.execute("UPDATE peers SET privkey=?1, psk=?2 WHERE rowid=?3", params![pk, psk, id])?;
+                p += 1;
+            }
+            let nodes: Vec<(String, String)> = {
+                let mut st = tx.prepare("SELECT id, COALESCE(token,'') FROM nodes WHERE COALESCE(token,'')<>''")?;
+                let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                it.collect::<rusqlite::Result<_>>()?
+            };
+            for (id, tok) in nodes.iter().filter(|(_, t)| !is_sealed(NODE_TOKEN, t)) {
+                tx.execute("UPDATE nodes SET token=?1 WHERE id=?2", params![seal(NODE_TOKEN, tok), id])?;
+                n += 1;
             }
             tx.commit()?;
-            Ok((n, rows.len()))
+            Ok((n, p))
         });
         match r {
             Ok((0, 0)) => {}
-            Ok((s, p)) => eprintln!("secrets: {} settings and {} peer keys sealed at rest", s, p),
+            Ok((s, p)) => eprintln!("secrets: {} settings and server tokens and {} peer keys sealed at rest", s, p),
             Err(e) => eprintln!("secrets: sealing the stored secrets failed (nothing changed): {}", e),
         }
     }
@@ -1152,9 +1170,9 @@ impl Db {
                         user_id: r.get(0)?,
                         node_id: r.get(1)?,
                         proto: r.get(2)?,
-                        privkey: crate::secrets::open(&crate::secrets::peer_label("privkey"), &r.get::<_, String>(3)?),
+                        privkey: crate::secrets::opened(&crate::secrets::peer_label("privkey"), &r.get::<_, String>(3)?),
                         pubkey: r.get(4)?,
-                        psk: crate::secrets::open(&crate::secrets::peer_label("psk"), &r.get::<_, String>(5)?),
+                        psk: crate::secrets::opened(&crate::secrets::peer_label("psk"), &r.get::<_, String>(5)?),
                         ip: r.get(6)?,
                         rx: r.get(7)?,
                         tx: r.get(8)?,

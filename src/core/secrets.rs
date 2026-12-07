@@ -24,7 +24,13 @@ static KEY: OnceLock<[u8; 32]> = OnceLock::new();
 pub const SEALED_SETTINGS: &[&str] = &[
     "totp_secret", "totp_pending", "sub_link_key", "bot_token", "mon_token", "tgb_token", "tgb_pass", "ai_key", "np_key",
     "zp_merchant", "toncenter_key", "card_number", "giveaway_secret", "join_token", "tun_servers", "xray_cfg", "dns_cfg", "cred_key", "tun_removed_tok", "node_sig",
+    // 3.85: the tunnels (their tokens and keys), the Iran relay (its tunnel token, the relay key's source) and the
+    // key the app's device ids are hashed with
+    "tun_list", "sub_iran", "app_device_key",
 ];
+
+/// The label `nodes.token` (a VPN server's shared secret) is sealed with
+pub const NODE_TOKEN: &str = "nodes.token";
 
 pub fn sealed_setting(k: &str) -> bool {
     SEALED_SETTINGS.contains(&k)
@@ -38,6 +44,14 @@ fn parse_key(hex_key: &str) -> Option<[u8; 32]> {
 /// The master key of the env file at `env_path`, made and saved (0600, the file's other lines kept) when there is
 /// none. None = the file cannot be read or written, or its key is not 64 hex digits.
 pub fn key_in(env_path: &str) -> Option<[u8; 32]> {
+    // the panel, a CLI command and the installer may start at once: one of them makes the key, the others read it
+    let _lock = match crate::util::ExLock::take(&format!("{}.lock", env_path)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("secrets: {}.lock: {}", env_path, e);
+            return None;
+        }
+    };
     let env = crate::util::load_env(env_path);
     if let Some(k) = env.get(ENV_KEY) {
         let k = parse_key(k);
@@ -79,10 +93,11 @@ fn cipher(k: &[u8; 32]) -> Option<aes_gcm::Aes256Gcm> {
     aes_gcm::Aes256Gcm::new_from_slice(k).ok()
 }
 
-/// `plain` sealed for `name` (an empty value, or no key: as it is)
+/// `plain` sealed for `name` (an empty value, or no key: as it is). A value that happens to start with `enc1:` is
+/// sealed like any other: only `is_sealed` decides that a value is sealed already.
 pub fn seal(name: &str, plain: &str) -> String {
     let Some(k) = KEY.get() else { return plain.to_string() };
-    if plain.is_empty() || plain.starts_with(PREFIX) {
+    if plain.is_empty() {
         return plain.to_string();
     }
     let Some(c) = cipher(k) else { return plain.to_string() };
@@ -102,26 +117,31 @@ pub fn seal(name: &str, plain: &str) -> String {
     }
 }
 
-/// The plain value of a stored one (a value without `enc1:` is plain already). A sealed value that cannot be
-/// opened (another key) gives "" and is logged: it is never handed on as if it were the secret.
-pub fn open(name: &str, stored: &str) -> String {
-    let Some(body) = stored.strip_prefix(PREFIX) else { return stored.to_string() };
-    let Some(k) = KEY.get() else {
-        eprintln!("secrets: {} is sealed but this panel has no {}", name, ENV_KEY);
-        return String::new();
-    };
+/// The plain value of a stored one (a value without `enc1:` is plain already); Err when it is sealed and cannot be
+/// opened here (no key, another key, damaged)
+pub fn open(name: &str, stored: &str) -> Result<String, String> {
+    let Some(body) = stored.strip_prefix(PREFIX) else { return Ok(stored.to_string()) };
+    let Some(k) = KEY.get() else { return Err(format!("{} is sealed but this panel has no {}", name, ENV_KEY)) };
     let opened = crate::tunnel::link::b64decode(body).filter(|raw| raw.len() > 12 + 16).and_then(|raw| {
         let c = cipher(k)?;
         let aad = format!("{}{}", AAD, name);
         c.decrypt(aes_gcm::Nonce::from_slice(&raw[..12]), Payload { msg: &raw[12..], aad: aad.as_bytes() }).ok()
     });
-    match opened.and_then(|p| String::from_utf8(p).ok()) {
-        Some(p) => p,
-        None => {
-            eprintln!("secrets: {} could not be opened (another master key?)", name);
-            String::new()
-        }
-    }
+    opened.and_then(|p| String::from_utf8(p).ok()).ok_or_else(|| format!("{} could not be opened (another master key?)", name))
+}
+
+/// `open` for a reader that needs a value: a sealed value that cannot be opened gives "" and is logged, it is
+/// never handed on as if it were the secret
+pub fn opened(name: &str, stored: &str) -> String {
+    open(name, stored).unwrap_or_else(|e| {
+        eprintln!("secrets: {}", e);
+        String::new()
+    })
+}
+
+/// `v` is a value sealed with this panel's key for `name` (a plain value that only starts like one is not)
+pub fn is_sealed(name: &str, v: &str) -> bool {
+    v.starts_with(PREFIX) && open(name, v).is_ok()
 }
 
 /// The settings name of a peer column (each column of each row is sealed with its own label)
@@ -129,31 +149,41 @@ pub fn peer_label(col: &str) -> String {
     format!("peers.{}", col)
 }
 
-/// Opens every sealed value of the database copy at `path` (a backup or a move): it then works on any server
+/// Opens every sealed value of the database copy at `path` (a backup or a move): it then works on any server. One
+/// value that cannot be opened stops it with nothing changed: a copy is never made with a secret silently emptied.
 pub fn plain_copy(path: &str) -> Result<(), String> {
-    let c = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let e = |e: rusqlite::Error| e.to_string();
+    let c = rusqlite::Connection::open(path).map_err(e)?;
+    let tx = c.unchecked_transaction().map_err(e)?;
     let rows: Vec<(String, String)> = {
-        let mut st = c.prepare("SELECT k, v FROM settings WHERE v LIKE 'enc1:%'").map_err(|e| e.to_string())?;
-        let it = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
-        it.filter_map(|x| x.ok()).collect()
+        let mut st = tx.prepare("SELECT k, v FROM settings WHERE v LIKE 'enc1:%'").map_err(e)?;
+        let it = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(e)?;
+        it.collect::<rusqlite::Result<_>>().map_err(e)?
     };
-    let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
     for (k, v) in rows {
-        tx.execute("UPDATE settings SET v=?1 WHERE k=?2", rusqlite::params![open(&k, &v), k]).map_err(|e| e.to_string())?;
+        // a plain setting that only starts like a sealed one is left as it is
+        if !sealed_setting(&k) {
+            continue;
+        }
+        tx.execute("UPDATE settings SET v=?1 WHERE k=?2", rusqlite::params![open(&k, &v)?, k]).map_err(e)?;
     }
     let peers: Vec<(i64, String, String)> = {
-        let mut st = tx.prepare("SELECT rowid, privkey, psk FROM peers WHERE privkey LIKE 'enc1:%' OR psk LIKE 'enc1:%'").map_err(|e| e.to_string())?;
-        let it = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
-        it.filter_map(|x| x.ok()).collect()
+        let mut st = tx.prepare("SELECT rowid, COALESCE(privkey,''), COALESCE(psk,'') FROM peers WHERE privkey LIKE 'enc1:%' OR psk LIKE 'enc1:%'").map_err(e)?;
+        let it = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(e)?;
+        it.collect::<rusqlite::Result<_>>().map_err(e)?
     };
     for (id, pk, psk) in peers {
-        tx.execute(
-            "UPDATE peers SET privkey=?1, psk=?2 WHERE rowid=?3",
-            rusqlite::params![open(&peer_label("privkey"), &pk), open(&peer_label("psk"), &psk), id],
-        )
-        .map_err(|e| e.to_string())?;
+        tx.execute("UPDATE peers SET privkey=?1, psk=?2 WHERE rowid=?3", rusqlite::params![open(&peer_label("privkey"), &pk)?, open(&peer_label("psk"), &psk)?, id]).map_err(e)?;
     }
-    tx.commit().map_err(|e| e.to_string())
+    let nodes: Vec<(String, String)> = {
+        let mut st = tx.prepare("SELECT id, token FROM nodes WHERE token LIKE 'enc1:%'").map_err(e)?;
+        let it = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(e)?;
+        it.collect::<rusqlite::Result<_>>().map_err(e)?
+    };
+    for (id, tok) in nodes {
+        tx.execute("UPDATE nodes SET token=?1 WHERE id=?2", rusqlite::params![open(NODE_TOKEN, &tok)?, id]).map_err(e)?;
+    }
+    tx.commit().map_err(e)
 }
 
 #[cfg(test)]
@@ -165,15 +195,20 @@ mod tests {
         init_for_tests();
         let s = seal("bot_token", "123456:secret-token-value");
         assert!(s.starts_with(PREFIX) && !s.contains("secret-token"));
-        assert_eq!(open("bot_token", &s), "123456:secret-token-value");
+        assert_eq!(open("bot_token", &s).unwrap(), "123456:secret-token-value");
         // moved to another setting: refused (the name is in the aad)
-        assert_eq!(open("ai_key", &s), "");
-        // a value from before 3.68 is read as it is; empty stays empty; sealing twice does nothing
-        assert_eq!(open("bot_token", "plain-old"), "plain-old");
+        assert!(open("ai_key", &s).is_err());
+        assert_eq!(opened("ai_key", &s), "");
+        // a value from before 3.68 is read as it is; empty stays empty
+        assert_eq!(open("bot_token", "plain-old").unwrap(), "plain-old");
         assert_eq!(seal("bot_token", ""), "");
-        assert_eq!(seal("bot_token", &s), s);
+        assert!(is_sealed("bot_token", &s) && !is_sealed("ai_key", &s));
+        // a plain value that only starts like a sealed one is sealed too, and comes back as it was
+        let odd = seal("bot_token", "enc1:not-really-sealed");
+        assert!(!is_sealed("bot_token", "enc1:not-really-sealed") && is_sealed("bot_token", &odd));
+        assert_eq!(open("bot_token", &odd).unwrap(), "enc1:not-really-sealed");
         // a damaged one never comes back as text
-        assert_eq!(open("bot_token", "enc1:AAAA"), "");
+        assert!(open("bot_token", "enc1:AAAA").is_err());
     }
 
     /// Rows written before 3.68 are sealed in place at start; the panel still reads them as they were (the same
@@ -212,6 +247,54 @@ mod tests {
         let v: String = c.query_row("SELECT v FROM settings WHERE k='bot_token'", [], |r| r.get(0)).unwrap();
         let pk: String = c.query_row("SELECT privkey FROM peers WHERE user_id=7", [], |r| r.get(0)).unwrap();
         assert_eq!((v.as_str(), pk.as_str()), ("111111:plain-bot-token-from-before", "PRIVKEYold="));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn server_tokens_are_sealed_and_a_copy_that_cannot_be_opened_is_refused() {
+        init_for_tests();
+        let app = crate::test_app();
+        let db = &app.db;
+        db.exec("INSERT INTO nodes(id,name,address,endpoint,token) VALUES('n1','DE','https://x','','node-secret-token')", &[]).unwrap();
+        db.set("tun_list", r#"[{"token":"tunnel-secret"}]"#);
+        db.migrate_secrets();
+        let raw = |sql: &str| db.with(|c| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap());
+        let sealed_tok = raw("SELECT token FROM nodes WHERE id='n1'");
+        assert!(is_sealed(NODE_TOKEN, &sealed_tok));
+        assert!(raw("SELECT v FROM settings WHERE k='tun_list'").starts_with(PREFIX));
+        assert_eq!(db.node("n1").unwrap().token, "node-secret-token");
+        assert_eq!(db.get("tun_list"), r#"[{"token":"tunnel-secret"}]"#);
+        // a second start seals nothing twice
+        db.migrate_secrets();
+        assert_eq!(raw("SELECT token FROM nodes WHERE id='n1'"), sealed_tok);
+        // a copy with one value sealed under another key: refused, and the copy is left unchanged
+        let dir = std::env::temp_dir().join(format!("kanki-sec-bad-{}", crate::util::rand_token(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("snap.db");
+        db.with(|c| c.execute(&format!("VACUUM INTO '{}'", copy.display()), [])).unwrap();
+        let c = rusqlite::Connection::open(&copy).unwrap();
+        c.execute("UPDATE settings SET v='enc1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' WHERE k='tun_list'", []).unwrap();
+        assert!(plain_copy(copy.to_str().unwrap()).is_err());
+        let tok: String = c.query_row("SELECT token FROM nodes WHERE id='n1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(tok, sealed_tok, "nothing was opened in a refused copy");
+        c.execute("DELETE FROM settings WHERE k='tun_list'", []).unwrap();
+        plain_copy(copy.to_str().unwrap()).unwrap();
+        let tok: String = c.query_row("SELECT token FROM nodes WHERE id='n1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(tok, "node-secret-token");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_master_key_is_made_once_when_many_start_at_once() {
+        let dir = std::env::temp_dir().join(format!("kanki-sec-race-{}", crate::util::rand_token(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join("kanki.env");
+        std::fs::write(&env, "MODE=panel\n").unwrap();
+        let p = env.to_str().unwrap().to_string();
+        let hs: Vec<_> = (0..8).map(|_| { let p = p.clone(); std::thread::spawn(move || key_in(&p).unwrap()) }).collect();
+        let keys: Vec<[u8; 32]> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(keys.iter().all(|k| *k == keys[0]), "every process got the one key");
+        assert_eq!(std::fs::read_to_string(&env).unwrap().matches(ENV_KEY).count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -166,7 +166,10 @@ pub fn totp_step(secret_b32: &str, code: &str, at: i64) -> Option<u64> {
 /// ignored), and only when it is an address. 3.68: no header (or garbage) is "0.0.0.0", one shared bucket of the
 /// limits, never 127.0.0.1 (which looked like this machine itself).
 pub fn client_ip(h: &HeaderMap) -> String {
-    h.get("x-forwarded-for")
+    // the last header too: a client's own X-Forwarded-For line comes before the one the proxy adds
+    h.get_all("x-forwarded-for")
+        .iter()
+        .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(',').next_back())
         .and_then(|s| s.trim().parse::<IpAddr>().ok())
@@ -181,20 +184,44 @@ pub fn user_agent(h: &HeaderMap) -> String {
     h.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").chars().take(200).collect()
 }
 
+/// An IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) as the IPv4 address it is
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v) => v.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v)),
+        v4 => v4,
+    }
+}
+
+/// `ip` is inside `cidr` (an address alone is one host). A prefix that is not a number or is too long for the
+/// family matches nothing (it never widens to the whole internet); IPv4-mapped addresses count as IPv4.
 pub fn in_cidr(ip: &str, cidr: &str) -> bool {
-    let Ok(ip) = ip.parse::<IpAddr>() else { return false };
+    let Ok(ip) = ip.trim().parse::<IpAddr>() else { return false };
     let c = cidr.trim();
     if c.is_empty() {
         return false;
     }
     let (a, bits) = match c.split_once('/') {
-        Some((a, b)) => (a.trim(), b.trim().parse::<u32>().ok()),
+        Some((a, b)) => match b.trim().parse::<u32>() {
+            Ok(n) => (a.trim(), Some(n)),
+            Err(_) => return false,
+        },
         None => (c, None),
     };
     let Ok(net) = a.parse::<IpAddr>() else { return false };
-    match (ip, net) {
+    // a mapped network keeps its prefix in IPv4 terms (::ffff:10.0.0.0/104 is 10.0.0.0/8)
+    let bits = match (net, bits) {
+        (IpAddr::V6(v), Some(b)) if v.to_ipv4_mapped().is_some() => match b.checked_sub(96) {
+            Some(b) => Some(b),
+            None => return false,
+        },
+        _ => bits,
+    };
+    match (canonical(ip), canonical(net)) {
         (IpAddr::V4(x), IpAddr::V4(n)) => {
-            let b = bits.unwrap_or(32).min(32);
+            let b = bits.unwrap_or(32);
+            if b > 32 {
+                return false;
+            }
             if b == 0 {
                 return true;
             }
@@ -202,7 +229,10 @@ pub fn in_cidr(ip: &str, cidr: &str) -> bool {
             (u32::from(x) & m) == (u32::from(n) & m)
         }
         (IpAddr::V6(x), IpAddr::V6(n)) => {
-            let b = bits.unwrap_or(128).min(128);
+            let b = bits.unwrap_or(128);
+            if b > 128 {
+                return false;
+            }
             if b == 0 {
                 return true;
             }
@@ -252,7 +282,12 @@ pub fn public_ip(ip: IpAddr) -> bool {
                 return public_ip(IpAddr::V4(m));
             }
             let s = v.segments();
-            !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80)
+            // NAT64 (64:ff9b::/96 reaches any IPv4 address, private ones too), IPv4-translated (::ffff:0:0:0/96)
+            // and the old site-local fec0::/10 are not the public internet either
+            let nat64 = s[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
+            let translated = s[..6] == [0, 0, 0, 0, 0xffff, 0];
+            !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0 || nat64 || translated)
         }
     }
 }
@@ -339,6 +374,31 @@ pub fn redact(line: &str, known: &[String]) -> String {
 }
 
 fn redact_word(w: &str) -> String {
+    // a path or URL: each segment on its own, and what follows /sub/, /sub/h/ (a subscription code in any form) and
+    // the token of a /bot<id>:<token>/ API path
+    if w.contains('/') {
+        let segs: Vec<&str> = w.split('/').collect();
+        let mut out: Vec<String> = Vec::with_capacity(segs.len());
+        for (i, seg) in segs.iter().enumerate() {
+            let prev = |n: usize| i.checked_sub(n).map(|j| segs[j]).unwrap_or("");
+            let code_after_sub = (prev(1) == "sub" && *seg != "h") || (prev(1) == "h" && prev(2) == "sub");
+            let bot = seg.strip_prefix("bot").and_then(|r| r.split_once(':')).filter(|(id, _)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()));
+            out.push(if code_after_sub && !seg.is_empty() {
+                // `kanki-<id>-` stays readable, the code goes
+                match seg.rsplit_once('-') {
+                    Some((head, _)) if head.contains('-') => format!("{}-[secret]", head),
+                    _ => "[secret]".to_string(),
+                }
+            } else if let Some((id, k)) = bot {
+                if k.is_empty() { seg.to_string() } else { format!("bot{}:[secret]", id) }
+            } else if seg.is_empty() {
+                String::new()
+            } else {
+                redact_word(seg)
+            });
+        }
+        return out.join("/");
+    }
     // key=value: the value of a secret-looking key, otherwise each side on its own
     if let Some((k, v)) = w.split_once('=').filter(|(k, v)| !k.is_empty() && !v.is_empty()) {
         let kl = k.to_ascii_lowercase();
@@ -369,6 +429,34 @@ fn redact_word(w: &str) -> String {
         return "[secret]".into();
     }
     w.to_string()
+}
+
+/// An exclusive `flock` on a lock file of its own (0600), held until dropped: one read-change-write of a shared file
+/// at a time across processes (the panel, a CLI command, the node, the tunnel agent)
+pub struct ExLock(std::fs::File);
+
+impl ExLock {
+    /// Waits for the lock on `path` (made when missing)
+    pub fn take(path: &str) -> std::io::Result<ExLock> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path)?;
+        // SAFETY: the descriptor belongs to `f`, which the guard keeps open until it unlocks it
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(ExLock(f))
+    }
+}
+
+impl Drop for ExLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: the file is open; closing it right after would drop the lock as well
+        if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) } != 0 {
+            eprintln!("a file lock could not be released: {}", std::io::Error::last_os_error());
+        }
+    }
 }
 
 /// Writes `text` to `path` readable by its owner only (0600): a temp file in the same directory (made 0600 before
@@ -436,14 +524,31 @@ pub fn shred_remove(path: &str) -> std::io::Result<()> {
 /// The id of a system group (None when there is no such group)
 pub fn gid_of(group: &str) -> Option<u32> {
     let c = std::ffi::CString::new(group).ok()?;
-    // SAFETY: `c` is a valid NUL-terminated string that lives across the call; getgrnam returns NULL or a pointer
-    // to a static struct that is read at once (gr_gid) and not kept
-    let g = unsafe { libc::getgrnam(c.as_ptr()) };
-    if g.is_null() {
-        return None;
+    let mut buf = vec![0 as libc::c_char; 4096];
+    loop {
+        // SAFETY: an all-zero `group` is a valid value of this plain C struct; getgrnam_r fills it
+        let mut gr: libc::group = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: `c` is NUL-terminated and outlives the call; `gr`, `buf` (with its true length) and `found` are
+        // ours and live across it. The reentrant call writes only into them (getgrnam's static buffer is shared by
+        // every thread and could be overwritten while it is read).
+        let r = unsafe { libc::getgrnam_r(c.as_ptr(), &mut gr, buf.as_mut_ptr(), buf.len(), &mut found) };
+        if r == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 4, 0);
+            continue;
+        }
+        if r != 0 {
+            eprintln!("group {}: {}", group, std::io::Error::from_raw_os_error(r));
+            return None;
+        }
+        return (!found.is_null()).then_some(gr.gr_gid);
     }
-    // SAFETY: checked non-null above; only the plain integer field is read
-    Some(unsafe { (*g).gr_gid })
+}
+
+/// `path` flushed to disk (before it is renamed into place: after a crash the new name never holds a file whose
+/// data was not written yet)
+pub fn sync_path(path: &str) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
 }
 
 /// A config a service of its own reads (Hysteria runs as `hysteria`): owned by root, group of the service,
@@ -569,14 +674,24 @@ pub fn swap_program(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "kanki-panel".into());
     clean_stale_updates(path, &name);
     let tmp = path.with_file_name(format!(".{}.{}.new", name, std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+    let written = (|| {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o755).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        crate::sys::remove(&tmp);
+        return Err(e.to_string());
+    }
     if let Err(e) = check_program(&tmp, std::time::Duration::from_secs(20)) {
-        let _ = std::fs::remove_file(&tmp);
+        crate::sys::remove(&tmp);
         return Err(format!("the new program does not start on this server, kept the old one: {}", e));
     }
     std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+        crate::sys::remove(&tmp);
         e.to_string()
     })
 }
@@ -584,13 +699,25 @@ pub fn swap_program(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
 /// Runs `<path> version` and expects "kanki-panel <version>" within `limit`
 pub fn check_program(path: &std::path::Path, limit: std::time::Duration) -> Result<(), String> {
     use std::io::Read;
-    let mut child = std::process::Command::new(path)
-        .arg("version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    // a file written just now can be "busy" for a moment: a fork of another thread made while it was open for
+    // writing holds a copy of that descriptor until its exec closes it
+    let mut tries = 0;
+    let mut child = loop {
+        let r = std::process::Command::new(path)
+            .arg("version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match r {
+            Ok(c) => break c,
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
     let end = std::time::Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -628,7 +755,7 @@ fn clean_stale_updates(path: &std::path::Path, name: &str) {
         }
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|a| a.as_secs() > 600).unwrap_or(false);
         if old {
-            let _ = std::fs::remove_file(e.path());
+            crate::sys::remove(&e.path());
         }
     }
 }
@@ -898,6 +1025,52 @@ mod private_tests {
         for a in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "2606:4700:4700::1111"] {
             assert!(public_ip(a.parse().unwrap()), "{}", a);
         }
+        // NAT64 reaches the metadata address, IPv4-translated and site-local are not the internet
+        for a in ["64:ff9b::a9fe:a9fe", "64:ff9b::808:808", "::ffff:0:7f00:1", "fec0::1", "feff::1"] {
+            assert!(!public_ip(a.parse().unwrap()), "{}", a);
+        }
+    }
+
+    #[test]
+    fn urls_in_log_lines_lose_codes_and_bot_tokens() {
+        let l = "GET https://sub.example.com/sub/kanki-7-123456789012345678901234567890123456789/json 200; \
+                 GET /sub/h/4821930012345678901 200; GET /sub/5550000000000/raw; \
+                 POST https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage failed";
+        let r = redact(l, &[]);
+        for leak in ["123456789012345678901234567890123456789", "4821930012345678901", "5550000000000", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"] {
+            assert!(!r.contains(leak), "{} in {}", leak, r);
+        }
+        assert!(r.contains("/sub/kanki-7-[secret]/json") && r.contains("/sub/h/[secret]") && r.contains("/bot123456789:[secret]/sendMessage"), "{}", r);
+        // a path without secrets stays readable
+        assert_eq!(redact("GET /api/users/12 200", &[]), "GET /api/users/12 200");
+    }
+
+    #[test]
+    fn the_client_is_the_last_hop_and_networks_never_widen() {
+        let mut h = HeaderMap::new();
+        h.append("x-forwarded-for", "6.6.6.6".parse().unwrap());
+        h.append("x-forwarded-for", "1.2.3.4, 5.6.7.8".parse().unwrap());
+        assert_eq!(client_ip(&h), "5.6.7.8", "the line the proxy added last counts");
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "::ffff:9.9.9.9".parse().unwrap());
+        assert_eq!(client_ip(&h), "9.9.9.9");
+        assert_eq!(client_ip(&HeaderMap::new()), "0.0.0.0");
+        // a broken or too long prefix matches nothing (it used to become /32 or the whole family)
+        for bad in ["10.0.0.0/x", "10.0.0.0/33", "::/129", "10.0.0.0/", "1.2.3.4/-1"] {
+            assert!(!in_cidr("10.0.0.5", bad) && !in_cidr("::1", bad), "{}", bad);
+        }
+        assert!(in_cidr("10.1.2.3", "10.0.0.0/8") && !in_cidr("11.0.0.1", "10.0.0.0/8"));
+        // a mapped address is the IPv4 address it carries, both as the client and as the network
+        assert!(in_cidr("::ffff:10.1.2.3", "10.0.0.0/8"));
+        assert!(in_cidr("10.1.2.3", "::ffff:10.0.0.0/104") && !in_cidr("11.1.2.3", "::ffff:10.0.0.0/104"));
+        assert!(!in_cidr("10.1.2.3", "::ffff:10.0.0.0/64"));
+        assert!(in_cidr("2001:db8::1", "2001:db8::/32") && !in_cidr("2001:db9::1", "2001:db8::/32"));
+        // the group lookup is thread safe and knows root
+        let hs: Vec<_> = (0..8).map(|_| std::thread::spawn(|| gid_of("root"))).collect();
+        for h in hs {
+            assert_eq!(h.join().unwrap(), Some(0));
+        }
+        assert_eq!(gid_of("no-such-group-kanki"), None);
     }
 
     #[tokio::test]

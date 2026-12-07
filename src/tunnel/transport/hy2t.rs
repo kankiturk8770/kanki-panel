@@ -456,6 +456,7 @@ fn take(tmp: &str) -> bool {
     let ok = pinned
         && std::fs::read(tmp).map(|b| looks_like_binary(&b)).unwrap_or(false)
         && std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o755)).is_ok()
+        && crate::util::sync_path(tmp).map_err(|e| eprintln!("hy2 tunnel: {}: {}", tmp, e)).is_ok()
         && run(tmp, &["version"], 20).1.to_lowercase().contains("version");
     // 3.85: put in place with one rename (the binary never exists half-written under its real name)
     if ok {

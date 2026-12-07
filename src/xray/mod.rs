@@ -281,7 +281,10 @@ fn install_now(version: &str, panel: Option<(&str, &str, &str)>) -> Result<(), S
             continue;
         }
         let tmp = format!("{}/.{}.new", ASSET_DIR, f);
-        std::fs::copy(&from, &tmp).and_then(|_| std::fs::rename(&tmp, format!("{}/{}", ASSET_DIR, f))).map_err(|e| format!("cannot install {}: {}", f, e))?;
+        std::fs::copy(&from, &tmp)
+            .and_then(|_| crate::util::sync_path(&tmp))
+            .and_then(|_| std::fs::rename(&tmp, format!("{}/{}", ASSET_DIR, f)))
+            .map_err(|e| format!("cannot install {}: {}", f, e))?;
     }
     let tmp = format!("{}.new", BIN);
     std::fs::copy(&new_bin, &tmp).map_err(|e| format!("cannot write {}: {}", tmp, e))?;
@@ -289,6 +292,7 @@ fn install_now(version: &str, panel: Option<(&str, &str, &str)>) -> Result<(), S
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {}", tmp, e))?;
     }
+    crate::util::sync_path(&tmp).map_err(|e| format!("{}: {}", tmp, e))?;
     std::fs::rename(&tmp, BIN).map_err(|e| format!("cannot put {} in place: {}", BIN, e))?;
     std::fs::write(BIN_VER_FILE, version).map_err(|e| format!("cannot write {}: {}", BIN_VER_FILE, e))?;
     Ok(())

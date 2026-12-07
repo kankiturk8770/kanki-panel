@@ -236,7 +236,9 @@ fn users_of_tg_tx(c: &rusqlite::Connection, tg: i64) -> Result<Vec<User>, String
 
 fn setting_tx(c: &rusqlite::Connection, k: &str) -> Result<String, String> {
     use rusqlite::OptionalExtension;
-    Ok(c.query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get::<_, String>(0)).optional().map_err(sqlerr)?.unwrap_or_default())
+    let v = c.query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get::<_, String>(0)).optional().map_err(sqlerr)?.unwrap_or_default();
+    // a sealed setting reads like `Db::get` reads it
+    if crate::secrets::sealed_setting(k) { crate::secrets::open(k, &v) } else { Ok(v) }
 }
 
 /// The tier and protocols of an account a plan of `service` was delivered to. A plan of the account's own tier

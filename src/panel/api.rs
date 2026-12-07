@@ -996,7 +996,7 @@ async fn nodes_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
     let mode = if endpoint.is_empty() { "panel" } else { "custom" };
     let r = app.db.exec(
         "INSERT INTO nodes(id,name,address,endpoint,token,info,online,insecure,endpoint_mode,note) VALUES(?1,?2,?3,?4,?5,?6,1,?7,?8,?9)",
-        &[&id, &name, &addr, &endpoint, &token, &info.to_string(), &(insecure as i64), &mode, &b["note"].as_str().unwrap_or("")],
+        &[&id, &name, &addr, &endpoint, &crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &info.to_string(), &(insecure as i64), &mode, &b["note"].as_str().unwrap_or("")],
     );
     if let Err(e) = r {
         return err(StatusCode::BAD_REQUEST, &e);
@@ -1028,7 +1028,7 @@ async fn nodes_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b
     let insecure = b["insecure"].as_bool().unwrap_or(n.insecure) as i64;
     let r = app.db.exec(
         "UPDATE nodes SET name=?1, note=?2, accept_all=?3, endpoint_mode=?4, endpoint=?5, address=?6, token=?7, insecure=?8 WHERE id=?9",
-        &[&name, &note, &accept, &mode, &ep, &addr, &token, &insecure, &id],
+        &[&name, &note, &accept, &mode, &ep, &addr, &crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &insecure, &id],
     );
     if let Err(e) = r {
         return err(StatusCode::BAD_REQUEST, &e);
@@ -1568,17 +1568,20 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
     let enabled = server.as_ref().map(|s| s.vpn).unwrap_or(true) as i64;
     let id = match existing {
         Some(id) => {
-            let _ = app.db.exec(
+            let r = app.db.exec(
                 "UPDATE nodes SET token=?1, endpoint=?2, endpoint_mode=?3, insecure=?4, info=?5, online=1, address=?7 WHERE id=?6",
-                &[&token, &endpoint, &mode, &(insecure as i64), &info.to_string(), &id, &addr],
+                &[&crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &endpoint, &mode, &(insecure as i64), &info.to_string(), &id, &addr],
             );
+            if let Err(e) = r {
+                return err(StatusCode::BAD_REQUEST, &e);
+            }
             id
         }
         None => {
             let id = format!("node-{}", rand_token(10).to_lowercase());
             let r = app.db.exec(
                 "INSERT INTO nodes(id,name,address,endpoint,token,info,online,insecure,endpoint_mode,note,enabled) VALUES(?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10)",
-                &[&id, &name, &addr, &endpoint, &token, &info.to_string(), &(insecure as i64), &mode, &"joined with a one-time token", &enabled],
+                &[&id, &name, &addr, &endpoint, &crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &info.to_string(), &(insecure as i64), &mode, &"joined with a one-time token", &enabled],
             );
             if let Err(e) = r {
                 return err(StatusCode::BAD_REQUEST, &e);

@@ -135,8 +135,15 @@ pub struct Pinned {
     ca: Option<Arc<rustls::client::WebPkiServerVerifier>>,
 }
 
-fn read_pin(pin_file: &Path) -> Option<PinState> {
-    std::fs::read_to_string(pin_file).ok().and_then(|t| parse_pin(&t))
+/// The pin on disk: Ok(None) only when there is no pin file (the first certificate seen becomes the pin). A file
+/// that cannot be read (permissions, I/O) or holds no pin (damaged, emptied) is an error: the connection is refused
+/// rather than the pin silently reset to trust-on-first-use, where a MITM's certificate would become the pin.
+fn read_pin(pin_file: &Path) -> Result<Option<PinState>, String> {
+    match std::fs::read_to_string(pin_file) {
+        Ok(t) => parse_pin(&t).map(Some).ok_or_else(|| format!("the certificate pin file {} holds no pin", pin_file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("the certificate pin file {} cannot be read: {}", pin_file.display(), e)),
+    }
 }
 
 impl Pinned {
@@ -150,7 +157,12 @@ impl Pinned {
     pub fn with_roots(pin_file: PathBuf, roots: rustls::RootCertStore) -> Arc<Self> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let ca = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build().ok();
-        Arc::new(Pinned { state: Mutex::new(read_pin(&pin_file)), pin_file, provider, ca })
+        // a file that cannot be read now is read again (and refused) at every connection
+        let state = read_pin(&pin_file).unwrap_or_else(|e| {
+            eprintln!("pin: {}", e);
+            None
+        });
+        Arc::new(Pinned { state: Mutex::new(state), pin_file, provider, ca })
     }
 
     fn write_pin(&self, st: &PinState) -> bool {
@@ -215,7 +227,7 @@ impl rustls::client::danger::ServerCertVerifier for Pinned {
         let ca_ok = self.ca.as_ref().is_some_and(|ca| ca.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now).is_ok());
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // the pin file may have been changed or deleted by hand since it was read
-        let on_disk = read_pin(&self.pin_file);
+        let on_disk = read_pin(&self.pin_file).map_err(|e| rustls::Error::General(format!("{}: {} — refusing to connect; fix or delete it", MISMATCH, e)))?;
         if on_disk != *st {
             *st = on_disk;
         }
@@ -433,11 +445,11 @@ mod tests {
         let p = Pinned::with_roots(file.clone(), ca.roots());
         let first = self_signed("panel.example.com");
         assert!(check(&p, &first, &[], "panel.example.com").is_ok());
-        assert_eq!(read_pin(&file), Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: false }));
+        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: false })));
         // someone got a CA-valid certificate for the name: refused (before 3.69 it became the pin)
         let e = check(&p, &ca.leaf("panel.example.com"), &[], "panel.example.com").unwrap_err();
         assert!(e.to_string().contains(MISMATCH), "{}", e);
-        assert_eq!(read_pin(&file), Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: false }));
+        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: false })));
         // another self-signed one: refused; the pinned one still passes
         assert!(check(&p, &self_signed("panel.example.com"), &[], "panel.example.com").is_err());
         assert!(check(&p, &first, &[], "panel.example.com").is_ok());
@@ -452,11 +464,11 @@ mod tests {
         let p = Pinned::with_roots(file.clone(), ca.roots());
         let first = ca.leaf("panel.example.com");
         assert!(check(&p, &first, &[], "panel.example.com").is_ok());
-        assert_eq!(read_pin(&file), Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: true }));
+        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: true })));
         // certbot renewed with a new key: taken and pinned
         let renewed = ca.leaf("panel.example.com");
         assert!(check(&p, &renewed, &[], "panel.example.com").is_ok());
-        assert_eq!(read_pin(&file), Some(PinState::Spki { pin: spki_pin(renewed.as_ref()).unwrap(), ca: true }));
+        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(renewed.as_ref()).unwrap(), ca: true })));
         // a self-signed certificate (not CA-valid) with another key: refused
         assert!(check(&p, &self_signed("panel.example.com"), &[], "panel.example.com").is_err());
         // CA-valid but for another name: not CA-valid for this one, so the key must match: refused
@@ -488,7 +500,30 @@ mod tests {
         let p = Pinned::load(file.clone());
         assert!(check(&p, &self_signed("node.example.com"), &[], "node.example.com").is_err());
         assert!(check(&p, &cert, &[], "node.example.com").is_ok());
-        assert_eq!(read_pin(&file), Some(PinState::Spki { pin: spki_pin(cert.as_ref()).unwrap(), ca: false }));
+        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(cert.as_ref()).unwrap(), ca: false })));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pin_file_that_cannot_be_read_or_holds_no_pin_refuses_every_certificate() {
+        let d = dir("closed");
+        let file = d.join("node.pin");
+        let p = Pinned::load(file.clone());
+        let first = self_signed("node.example.com");
+        assert!(check(&p, &first, &[], "node.example.com").is_ok());
+        // damaged or emptied: no new pin is taken from whoever answers next
+        for bad in ["", "garbage\n", "spki:sha256//short\n"] {
+            std::fs::write(&file, bad).unwrap();
+            let other = self_signed("node.example.com");
+            assert!(check(&p, &other, &[], "node.example.com").unwrap_err().to_string().contains(MISMATCH), "{:?}", bad);
+            assert!(check(&p, &first, &[], "node.example.com").is_err(), "{:?}", bad);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bad, "the file is left for the admin");
+        }
+        // a directory where the file should be: it cannot be read, refused the same way
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(read_pin(&file).is_err());
+        assert!(check(&p, &first, &[], "node.example.com").is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -507,7 +542,7 @@ mod tests {
         // deleting the pin file resets it without a restart
         std::fs::remove_file(&file).unwrap();
         assert!(check(&p, &second, &[], "node.example.com").is_ok());
-        assert_eq!(read_pin(&file), Some(PinState::Spki { pin: spki_pin(second.as_ref()).unwrap(), ca: false }));
+        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(second.as_ref()).unwrap(), ca: false })));
         let _ = std::fs::remove_dir_all(&d);
     }
 

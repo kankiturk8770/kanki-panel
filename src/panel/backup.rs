@@ -470,12 +470,13 @@ pub fn restore(app: &App, data: &[u8], pass: &str, full: bool) -> Result<Restore
         let tmp = format!("{}/restore.db", ddir);
         std::fs::write(&tmp, &head).map_err(|e| e.to_string())?;
         // a backup taken by a move was made with the panel frozen: the restored panel must run
-        if let Ok(c) = rusqlite::Connection::open(&tmp) {
-            let _ = c.execute("DELETE FROM settings WHERE k IN ('mig_frozen','mig_token','mig_pass','mig_cmd','mig_exp')", []);
-        }
+        rusqlite::Connection::open(&tmp)
+            .and_then(|c| c.execute("DELETE FROM settings WHERE k IN ('mig_frozen','mig_token','mig_pass','mig_cmd','mig_exp')", []))
+            .map_err(|e| format!("the restored database cannot be unfrozen: {}", e))?;
         // put in place by the next start (`take_pending`), not now: this running panel still has the
         // old database open, and what it writes before it stops (its write-ahead log) must never land
         // on the restored one
+        crate::util::sync_path(&tmp).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, format!("{}/{}", ddir, PENDING)).map_err(|e| e.to_string())?;
         let mut message = if full { "database + server files restored".to_string() } else { "database restored".to_string() };
         if !extra.is_empty() {

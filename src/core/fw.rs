@@ -289,37 +289,16 @@ fn save(s: &State) {
 
 /// An exclusive lock on the state for every Kanki process on this server, held while the guard lives
 /// (load, change, save must not interleave between the panel, node and the tunnel agent).
-struct FileLock(Option<std::fs::File>);
-
-fn file_lock() -> FileLock {
-    use std::os::unix::io::AsRawFd;
+/// The lock of the state file while held; None = it could not be taken (logged)
+fn file_lock() -> Option<crate::util::ExLock> {
     state_dir();
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(format!("{}.lock", STATE));
-    match f {
-        Ok(f) => {
-            // SAFETY: the descriptor belongs to `f`, which the guard keeps open until it unlocks it.
-            // Blocking: the other holder only runs a few ufw commands.
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                eprintln!("firewall: the state lock failed: {}", std::io::Error::last_os_error());
-                return FileLock(None);
-            }
-            FileLock(Some(f))
-        }
+    // Blocking: the other holder only runs a few ufw commands. A lock that cannot be taken is logged and the change
+    // goes on (the firewall must still be kept)
+    match crate::util::ExLock::take(&format!("{}.lock", STATE)) {
+        Ok(l) => Some(l),
         Err(e) => {
-            eprintln!("firewall: the state lock cannot be opened: {}", e);
-            FileLock(None)
-        }
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        use std::os::unix::io::AsRawFd;
-        if let Some(f) = &self.0 {
-            // SAFETY: `f` is open; closing it right after would drop the lock as well
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) } != 0 {
-                eprintln!("firewall: the state lock could not be released: {}", std::io::Error::last_os_error());
-            }
+            eprintln!("firewall: the state lock failed: {}", e);
+            None
         }
     }
 }
