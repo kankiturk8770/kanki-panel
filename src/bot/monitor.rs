@@ -28,7 +28,8 @@ pub fn mon_admins_raw(app: &App) -> String {
 }
 
 fn ids(raw: &str) -> Vec<i64> {
-    raw.split(',').filter_map(|x| x.trim().parse().ok()).collect()
+    // a person's id only (a group or a channel is negative; 0 is nobody)
+    raw.split(',').filter_map(|x| x.trim().parse().ok()).filter(|x: &i64| *x > 0).collect()
 }
 
 /// Is this Telegram user one of the report bot's admins?
@@ -94,7 +95,8 @@ async fn watch(app: Arc<App>) {
     let mut live: HashMap<String, Incident> = HashMap::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        if app.db.get("tg_alerts") == "0" {
+        // while the panel is being moved its servers look away: nothing is reported from here
+        if app.db.get("tg_alerts") == "0" || crate::migrate::frozen() {
             continue;
         }
         let evs = check(&app, &mut st);
@@ -144,6 +146,12 @@ pub(crate) struct Incident {
     edited: i64,
     over: i64,
     shown: String,
+}
+
+/// The Tehran day (days since 1970) whose daily report is due at `t`: None before 09:00 Tehran (UTC+03:30)
+fn daily_day(t: i64) -> Option<i64> {
+    let local = t + 12_600;
+    (local.rem_euclid(86_400) >= 9 * 3600).then_some(local.div_euclid(86_400))
 }
 
 /// "17:20"
@@ -242,7 +250,19 @@ impl Mon {
                     tokio::time::sleep(std::time::Duration::from_millis(700 * (i as u64 + 1))).await;
                     continue;
                 }
-                Ok(r) => v = r.json().await.map_err(|e| e.without_url().to_string())?,
+                Ok(r) => {
+                    let status = r.status();
+                    match r.json::<Value>().await {
+                        Ok(x) => v = x,
+                        // a 5xx page that is not JSON (a proxy, Telegram busy): tried again like a 5xx answer
+                        Err(e) if status.is_server_error() && i + 1 < tries => {
+                            eprintln!("report bot: {} answered {}: {}", m, status, e.without_url());
+                            tokio::time::sleep(std::time::Duration::from_millis(700 * (i as u64 + 1))).await;
+                            continue;
+                        }
+                        Err(e) => return Err(e.without_url().to_string()),
+                    }
+                }
             }
             if v["ok"].as_bool() == Some(true) {
                 return Ok(v["result"].clone());
@@ -284,7 +304,12 @@ impl Mon {
                 format!("{}\n\n⏳ <b>هنوز برقرار</b> · از ساعت {}", ev.text, hm(x.since))
             }
             _ => {
-                if x.msgs.is_empty() || x.over > 0 || t - x.edited < 60 { return; }
+                // the first alert of this problem reached nobody (Telegram was down, the bot was refused): it is
+                // sent now; one that was sent is edited at most once a minute
+                if x.over > 0 || (!x.msgs.is_empty() && t - x.edited < 60) { return; }
+                if x.since == 0 {
+                    x.since = t;
+                }
                 format!("{}\n\n⏳ <b>هنوز برقرار</b> · از ساعت {} ({})", ev.text, hm(x.since), mins(t - x.since))
             }
         };
@@ -293,24 +318,43 @@ impl Mon {
         }
         if x.msgs.is_empty() {
             for a in &self.admins {
-                if let Some(m) = self.send(*a, &text, kb.clone()).await {
-                    x.msgs.push((*a, m["message_id"].as_i64().unwrap_or(0)));
+                // only a message Telegram numbered can be edited later
+                if let Some(mid) = self.send(*a, &text, kb.clone()).await.and_then(|m| m["message_id"].as_i64()).filter(|m| *m > 0) {
+                    x.msgs.push((*a, mid));
                 }
+            }
+            if x.msgs.is_empty() {
+                // tried again on the next round (`Ev::STILL`)
+                return;
             }
         } else {
             for (chat, mid) in x.msgs.clone() {
                 let mut body = json!({"chat_id": chat, "message_id": mid, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
                 if let Some(k) = kb.clone() { body["reply_markup"] = k; }
-                let _ = self.call("editMessageText", body).await;
+                if let Err(e) = self.call("editMessageText", body).await {
+                    if !e.contains("not modified") {
+                        eprintln!("report bot: an alert was not updated: {}", e);
+                    }
+                }
             }
         }
         x.edited = t;
         x.shown = text;
     }
 
-    async fn to_admins(&self, text: &str, kb: Option<Value>) {
+    /// The same message to every owner; true when at least one got it
+    async fn to_admins(&self, text: &str, kb: Option<Value>) -> bool {
+        let mut any = false;
         for a in &self.admins {
-            self.send(*a, text, kb.clone()).await;
+            any |= self.send(*a, text, kb.clone()).await.is_some();
+        }
+        any
+    }
+
+    /// A Bot API call nothing waits on (answering a tap, the menu button): its failure is logged
+    async fn best_effort(&self, m: &str, body: Value) {
+        if let Err(e) = self.call(m, body).await {
+            eprintln!("report bot: {} failed: {}", m, e.chars().take(200).collect::<String>());
         }
     }
 
@@ -365,37 +409,52 @@ impl Mon {
         (t, json!({"inline_keyboard": rows}))
     }
 
-    async fn backup_to(&self, chats: &[i64], caption: &str) -> bool {
-        let pass = crate::backup::backup_pass(&self.app);
-        let app = self.app.clone();
-        let Ok(Ok((bytes, name))) = tokio::task::spawn_blocking(move || crate::backup::make_archive(&app, &pass)).await else { return false };
-        let mut ok = false;
+    /// The sealed backup to `chats`: Ok when at least one got it (why it failed otherwise)
+    async fn backup_to(&self, chats: &[i64], caption: &str) -> Result<(), String> {
+        let (bytes, name) = crate::backup::sealed_archive(self.app.clone()).await?;
+        let (mut any, mut last) = (false, String::from("no chat"));
         for c in chats {
             let part = reqwest::multipart::Part::bytes(bytes.clone()).file_name(name.clone());
             let form = reqwest::multipart::Form::new().text("chat_id", c.to_string()).text("caption", caption.to_string()).part("document", part);
             let r = self.http.post(format!("{}/bot{}/sendDocument", self.api, self.token)).multipart(form).timeout(std::time::Duration::from_secs(600)).send().await;
-            if let Ok(r) = r {
-                ok |= r.json::<Value>().await.map(|v| v["ok"].as_bool() == Some(true)).unwrap_or(false);
+            match r {
+                Ok(r) => match r.json::<Value>().await {
+                    Ok(v) if v["ok"].as_bool() == Some(true) => any = true,
+                    Ok(v) => last = v["description"].as_str().unwrap_or("telegram error").to_string(),
+                    Err(e) => last = e.without_url().to_string(),
+                },
+                Err(e) => last = e.without_url().to_string(),
             }
         }
-        ok
+        if any { Ok(()) } else { Err(last) }
     }
 
-    /// Every morning (09:00 Tehran): the panel's report and the backup to the owners (the sales bot leaves both to this one)
+    /// Every morning (from 09:00 Tehran): the panel's report and the backup to the owners (the sales bot leaves both
+    /// to this one). Each is marked done for the day only once it reached an owner; a failed one is tried again
+    /// (the backup at most every 15 minutes).
     async fn backups(self: Arc<Self>) {
+        let mut tried = 0i64;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let t = now();
-            let day = (t + 12600) / 86400;
-            // 05:30 UTC = 09:00 Tehran, once a day
-            if (t % 86400) < 5 * 3600 + 1800 || self.app.db.get("mon_daily") == day.to_string() {
+            let day = daily_day(t);
+            if day.is_none() || crate::migrate::frozen() {
                 continue;
             }
-            self.app.db.set("mon_daily", &day.to_string());
-            let (text, kb) = self.home();
-            self.to_admins(&format!("☀️ <b>گزارش روزانه</b>\n\n{}", text), Some(kb)).await;
-            if self.app.db.on("backup_on") {
-                self.backup_to(&self.admins.clone(), "💾 بکاپ خودکار روزانه").await;
+            let day = day.map(|d| d.to_string()).unwrap_or_default();
+            if self.app.db.get("mon_daily") != day {
+                let (text, kb) = self.home();
+                if self.to_admins(&format!("☀️ <b>گزارش روزانه</b>\n\n{}", text), Some(kb)).await {
+                    self.app.db.set("mon_daily", &day);
+                }
+            }
+            let backup_due = self.app.db.on("backup_on") && self.app.db.get("mon_daily_bk") != day && t - tried >= 900;
+            if backup_due {
+                tried = t;
+                match self.backup_to(&self.admins.clone(), "💾 بکاپ خودکار روزانه").await {
+                    Ok(()) => self.app.db.set("mon_daily_bk", &day),
+                    Err(e) => eprintln!("report bot: the daily backup: {}", e),
+                }
             }
         }
     }
@@ -420,7 +479,7 @@ impl Mon {
             let mid = q["message"]["message_id"].as_i64().unwrap_or(0);
             let qid = q["id"].clone();
             if !self.admins.contains(&uid) {
-                let _ = self.call("answerCallbackQuery", json!({"callback_query_id": qid})).await;
+                self.best_effort("answerCallbackQuery", json!({"callback_query_id": qid})).await;
                 return;
             }
             let note = match q["data"].as_str().unwrap_or("") {
@@ -435,15 +494,16 @@ impl Mon {
                     if on { "⏸ بکاپ روزانه خاموش شد" } else { "▶️ بکاپ روزانه روشن شد" }
                 }
                 "m:bk" => {
-                    let _ = self.call("answerCallbackQuery", json!({"callback_query_id": qid, "text": "⏳ در حال ساخت بکاپ…"})).await;
-                    if !self.backup_to(&[chat], "💾 بکاپ پنل").await {
-                        self.send(chat, "⚠️ ساخت یا ارسال بکاپ نشد.", None).await;
+                    self.best_effort("answerCallbackQuery", json!({"callback_query_id": qid, "text": "⏳ در حال ساخت بکاپ…"})).await;
+                    // to the owner who asked, in their own chat (never where the button happens to be)
+                    if let Err(e) = self.backup_to(&[uid], "💾 بکاپ پنل").await {
+                        self.send(uid, &format!("⚠️ ساخت یا ارسال بکاپ نشد: {}", esc(&e)), None).await;
                     }
                     return;
                 }
                 _ => "",
             };
-            let _ = self.call("answerCallbackQuery", json!({"callback_query_id": qid, "text": note})).await;
+            self.best_effort("answerCallbackQuery", json!({"callback_query_id": qid, "text": note})).await;
             let (t, kb) = self.home();
             let r = self.call("editMessageText", json!({"chat_id": chat, "message_id": mid, "text": t, "parse_mode": "HTML", "reply_markup": kb})).await;
             if matches!(&r, Err(e) if !e.contains("not modified")) {
@@ -458,7 +518,10 @@ impl Mon {
             return;
         }
         if !self.admins.contains(&uid) {
-            self.send(chat, &format!("⛔️ این ربات فقط برای مدیران پنل است.\nشناسه‌ی شما: <code>{}</code>", uid), None).await;
+            // one answer an hour to a stranger (writing to the bot never makes it send without end)
+            if crate::limit::hit("mon_stranger", &uid.to_string(), 1, 3600) {
+                self.send(chat, &format!("⛔️ این ربات فقط برای مدیران پنل است.\nشناسه‌ی شما: <code>{}</code>", uid), None).await;
+            }
             return;
         }
         let (t, kb) = self.home();
@@ -466,11 +529,11 @@ impl Mon {
     }
 
     async fn run(self: Arc<Self>) {
-        let _ = self.call("deleteWebhook", json!({"drop_pending_updates": false})).await;
+        self.best_effort("deleteWebhook", json!({"drop_pending_updates": false})).await;
         // the chat's menu button opens the report page
         let mini = crate::miniapp::url(&self.app);
         if mini.starts_with("https://") {
-            let _ = self.call("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Report 📊", "web_app": {"url": format!("{}?mon=1", mini)}}})).await;
+            self.best_effort("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Report 📊", "web_app": {"url": format!("{}?mon=1", mini)}}})).await;
         }
         if let Ok(me) = self.call("getMe", json!({})).await {
             self.app.db.set("mon_username", me["username"].as_str().unwrap_or(""));
@@ -510,12 +573,22 @@ mod tests {
     type Log = Arc<Mutex<Vec<(String, Value)>>>;
 
     async fn fake() -> (String, Log) {
+        fake_failing(0).await
+    }
+
+    /// A Telegram that refuses the first `fail` messages sent (as when it is down), then takes everything
+    async fn fake_failing(fail: usize) -> (String, Log) {
         let log: Log = Arc::new(Mutex::new(vec![]));
         let l2 = log.clone();
+        let left = Arc::new(std::sync::atomic::AtomicUsize::new(fail));
         let r = axum::Router::new().route("/:bot/:method", axum::routing::post(move |axum::extract::Path((_b, m)): axum::extract::Path<(String, String)>, axum::Json(v): axum::Json<Value>| {
-            let l = l2.clone();
+            let (l, left) = (l2.clone(), left.clone());
             async move {
+                let refuse = m == "sendMessage" && left.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |x| x.checked_sub(1)).is_ok();
                 l.lock().unwrap().push((m, v));
+                if refuse {
+                    return axum::Json(json!({"ok": false, "error_code": 400, "description": "Bad Request: chat not found"}));
+                }
                 axum::Json(json!({"ok": true, "result": {"message_id": 5}}))
             }
         }));
@@ -554,6 +627,42 @@ mod tests {
         assert_eq!(app.db.get("tg_alerts"), "1");
         m.on_update(&json!({"callback_query": {"id": "q2", "from": {"id": 20}, "message": {"chat": {"id": 20}, "message_id": 1}, "data": "m:al"}})).await;
         assert_eq!(app.db.get("tg_alerts"), "0");
+    }
+
+    /// 3.85: a first alert that reached nobody is sent on the next round; a stranger is answered once an hour;
+    /// only a person's id is an owner; the daily report is due from 09:00 Tehran
+    #[tokio::test]
+    async fn a_lost_first_alert_is_sent_again_and_strangers_are_answered_once() {
+        assert_eq!(ids("20, -100123, 0, x, 21"), vec![20, 21]);
+        // 05:29 UTC is 08:59 in Tehran; 05:30 is 09:00; 20:31 UTC is 00:01 of the next Tehran day (not yet due), whose
+        // report is due at its own 09:00
+        let midnight = 1_800_000_000 - 1_800_000_000 % 86_400;
+        assert_eq!(daily_day(midnight + 5 * 3600 + 29 * 60), None);
+        assert_eq!(daily_day(midnight + 5 * 3600 + 30 * 60), Some(midnight / 86_400));
+        assert_eq!(daily_day(midnight + 20 * 3600 + 29 * 60), Some(midnight / 86_400));
+        assert_eq!(daily_day(midnight + 20 * 3600 + 31 * 60), None);
+        assert_eq!(daily_day(midnight + 86_400 + 5 * 3600 + 30 * 60), Some(midnight / 86_400 + 1));
+        let app = crate::test_app();
+        app.db.set("bot_token", "111:sales");
+        app.db.set("mon_token", "222:report");
+        app.db.set("mon_admins", "20");
+        let (api, log) = fake_failing(1).await;
+        let m = Mon::with_api(app.clone(), &api).unwrap();
+        let mut live = HashMap::new();
+        let ev = |state: u8| Ev { key: "node:x".into(), text: "🔴 نود X آفلاین است".into(), state };
+        let t = 1_800_000_000;
+        m.incident(&mut live, &ev(Ev::DOWN), None, t).await;
+        assert!(live["node:x"].msgs.is_empty());
+        m.incident(&mut live, &ev(Ev::STILL), None, t + 30).await;
+        assert_eq!(live["node:x"].msgs, vec![(20, 5)]);
+        let sends = log.lock().unwrap().iter().filter(|(x, _)| x == "sendMessage").count();
+        assert_eq!(sends, 2, "the refused one and the one sent again");
+        // a stranger: one answer, then nothing for an hour
+        let n = log.lock().unwrap().len();
+        for _ in 0..3 {
+            m.on_update(&json!({"message": {"from": {"id": 4321}, "chat": {"id": 4321, "type": "private"}, "text": "hi"}})).await;
+        }
+        assert_eq!(log.lock().unwrap().len() - n, 1);
     }
 
     /// A problem is one message: sent when it starts, edited while it lasts and when it is over, and the same message

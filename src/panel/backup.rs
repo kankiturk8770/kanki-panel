@@ -265,6 +265,31 @@ fn run(cmd: &str, args: &[&str], pass: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// The sealed full backup for a chat (the sales bot's and the report bot's «backup now» and daily backup), made off
+/// the async threads, one at a time: a second one asked while one is being made is refused, never a second archive
+/// of the whole database in memory
+pub async fn sealed_archive(app: std::sync::Arc<App>) -> Result<(Vec<u8>, String), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    /// frees the slot however the wait ends (done, failed, or the caller dropped)
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return Err("a backup is being made".into());
+    }
+    let _slot = Slot;
+    tokio::task::spawn_blocking(move || {
+        let pass = backup_pass_res(&app)?;
+        make_archive(&app, &pass)
+    })
+    .await
+    .map_err(|e| format!("the backup task stopped: {}", e))?
+}
+
 /// Returns (bytes, file name), sealed with `pass` (3.69: an empty one is refused, never a plain archive)
 pub fn make_archive(app: &App, pass: &str) -> Result<(Vec<u8>, String), String> {
     make_archive_with(app, pass, false)

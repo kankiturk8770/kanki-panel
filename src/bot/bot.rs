@@ -1,6 +1,5 @@
 //! ربات تلگرام داخلی: فروش، پرداخت، سرویس‌ها، مدیریت کامل
 use crate::api::origin;
-use crate::backup::make_archive;
 use crate::db::User;
 use crate::util::{cfg_name_from, ct_eq, esc, now, valid_cfg_name};
 use hmac::{Hmac, Mac};
@@ -375,6 +374,10 @@ fn deliver_tx(c: &rusqlite::Connection, d: &Deliver, p: &Plan) -> Result<Option<
         let note = format!("order #{}", d.oid);
         c.execute("UPDATE users SET expires_at=?1, limit_gb=?2, max_conn=?3, notes=?4, warned=0, enabled=1 WHERE id=?5",
             rusqlite::params![exp, lim, p.conns, note, t.id]).map_err(sqlerr)?;
+        // the servers the purchase is for, as a new account would get them
+        if !d.nodes.is_empty() {
+            c.execute("UPDATE users SET nodes=?1 WHERE id=?2", rusqlite::params![d.nodes, t.id]).map_err(sqlerr)?;
+        }
         txn::promote_trial(c, t.id)?;
         service_tx(c, t.id, &p.service, &d.protocols, false)?;
         txn::user(c, t.id).ok_or("not found")?
@@ -512,6 +515,18 @@ fn parse_discount(parts: &[&str]) -> Result<(String, i64, i64), String> {
     let pct = pct.parse::<i64>().ok().filter(|p| (1..=90).contains(p)).ok_or("درصد تخفیف باید بین 1 و 90 باشد")?;
     let uses = uses.parse::<i64>().ok().filter(|u| (1..=1_000_000).contains(u)).ok_or("تعداد استفاده دست‌کم 1 باشد")?;
     Ok((code.to_uppercase(), pct, uses))
+}
+
+/// A download link an admin set, only when it is a plain https URL with a host (no spaces, quotes or control
+/// characters: it goes into a button)
+fn https_link(s: &str) -> Option<String> {
+    let l = s.trim();
+    let rest = l.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let ok = l.len() <= 512 && !host.is_empty() && !host.contains('@')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+        && l.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`'));
+    ok.then(|| l.to_string())
 }
 
 /// Seconds an answered tap is remembered (Telegram stops taking answers to a tap well before)
@@ -1591,8 +1606,20 @@ impl Bot {
         serde_json::from_str::<Value>(&self.db().get("guides")).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
     }
 
+    #[cfg(test)]
     fn save_guides(&self, g: &[Value]) {
-        self.db().set("guides", &Value::Array(g.to_vec()).to_string());
+        self.edit_guides(|x| *x = g.to_vec());
+    }
+
+    /// Every change of the tutorial list: read, changed by `f` and saved under one lock (two admins editing at once
+    /// never lose each other's change)
+    fn edit_guides<T>(&self, f: impl FnOnce(&mut Vec<Value>) -> T) -> T {
+        static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = L.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.guides();
+        let out = f(&mut g);
+        self.db().set("guides", &Value::Array(g).to_string());
+        out
     }
 
     fn guide(&self, id: i64) -> Option<Value> {
@@ -1601,13 +1628,13 @@ impl Bot {
 
     /// Changes one field of a tutorial.
     fn guide_set(&self, id: i64, field: &str, value: Value) {
-        let mut g = self.guides();
-        for x in g.iter_mut() {
-            if x["id"].as_i64() == Some(id) {
-                x[field] = value.clone();
+        self.edit_guides(|g| {
+            for x in g.iter_mut() {
+                if x["id"].as_i64() == Some(id) {
+                    x[field] = value.clone();
+                }
             }
-        }
-        self.save_guides(&g);
+        });
     }
 
     /// Sends one tutorial (video, gif, file, photo or text) with a button back to the main menu.
@@ -2106,15 +2133,13 @@ impl Bot {
             if let Some(f) = crate::apps::get_file(&self.app, "windows") {
                 return Some(("apk:windows".into(), Some(f.size)));
             }
-            let l = self.db().get("win_link").trim().to_string();
-            return l.starts_with("https://").then(|| (format!("url:{}", l), None));
+            return https_link(&self.db().get("win_link")).map(|l| (format!("url:{}", l), None));
         }
         let phones = crate::apps::phones(&self.app);
         if let Some(f) = phones.iter().find(|f| f.abi == "arm64-v8a").or_else(|| phones.first()) {
             return Some((format!("apk:{}", f.abi), Some(f.size)));
         }
-        let l = self.db().get("app_link").trim().to_string();
-        l.starts_with("https://").then(|| (format!("url:{}", l), None))
+        https_link(&self.db().get("app_link")).map(|l| (format!("url:{}", l), None))
     }
 
     /// The one-tap copy buttons under a delivery or the service details (Bot API `copy_text`), as for the tier
@@ -2245,8 +2270,8 @@ impl Bot {
         let v2 = u.tier() == crate::access::Tier::Basic;
         let links = u.shows_v2() && (v2 || crate::api::links_text(&self.app, u).is_some());
         let kanki = u.shows_code() && match os {
-            "a" => !crate::apps::phones(&self.app).is_empty() || self.db().get("app_link").trim().starts_with("https://"),
-            "w" => crate::apps::get_file(&self.app, "windows").is_some() || self.db().get("win_link").trim().starts_with("https://"),
+            "a" => !crate::apps::phones(&self.app).is_empty() || https_link(&self.db().get("app_link")).is_some(),
+            "w" => crate::apps::get_file(&self.app, "windows").is_some() || https_link(&self.db().get("win_link")).is_some(),
             _ => false,
         };
         // AmneziaVPN holds WireGuard, AmneziaWG and the Xray links (not Hysteria2): one backup file
@@ -2789,7 +2814,8 @@ impl Bot {
             self.best_effort("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": MENU_NEW, "web_app": {"url": mini}}})).await;
         }
         // every chat that got an older menu button text gets the new one, once (a few per second, under Telegram's limit)
-        if self.db().get("menu_text_v") != "2" {
+        // not while the panel is being moved (the new server sends it)
+        if self.db().get("menu_text_v") != "2" && !crate::migrate::frozen() {
             self.db().set("menu_text_v", "2");
             let me = self.clone();
             tokio::spawn(async move {
@@ -2864,15 +2890,24 @@ impl Bot {
         }
     }
 
-    fn touch(&self, uid: i64, from: &Value, ref_by: i64) {
+    /// The customer's row, written or refreshed; true only for the call that made it (a newcomer, decided by the
+    /// insert itself: two messages at once never both count as new)
+    fn touch(&self, uid: i64, from: &Value, ref_by: i64) -> bool {
         let name = from["first_name"].as_str().unwrap_or("");
         let lname = from["last_name"].as_str().unwrap_or("");
         let uname = from["username"].as_str().unwrap_or("");
-        self.note_write("a customer's row not written", 
-            "INSERT INTO bot_users(tg_id,name,joined,ref_by,lname,uname) VALUES(?1,?2,?3,?4,?5,?6) \
-             ON CONFLICT(tg_id) DO UPDATE SET name=excluded.name, lname=excluded.lname, uname=excluded.uname, blocked=0",
-            &[&uid, &name, &now(), &ref_by, &lname, &uname],
-        );
+        match self.db().exec("INSERT OR IGNORE INTO bot_users(tg_id,name,joined,ref_by,lname,uname) VALUES(?1,?2,?3,?4,?5,?6)",
+            &[&uid, &name, &now(), &ref_by, &lname, &uname]) {
+            Ok(1) => true,
+            Ok(_) => {
+                self.note_write("a customer's row not refreshed", "UPDATE bot_users SET name=?1, lname=?2, uname=?3, blocked=0 WHERE tg_id=?4", &[&name, &lname, &uname, &uid]);
+                false
+            }
+            Err(e) => {
+                eprintln!("bot: a customer's row not written: {}", e);
+                false
+            }
+        }
     }
 
     /// The "type a name for your config" message
@@ -2920,8 +2955,7 @@ impl Bot {
             let known = |id: i64| self.db().with(|c| c.query_row("SELECT COUNT(*) FROM bot_users WHERE tg_id=?1", [id], |r| r.get::<_, i64>(0)).unwrap_or(0)) > 0;
             // only someone who really uses the bot can invite; only a newcomer can be invited
             let ref_by = if ref_by > 0 && known(ref_by) { ref_by } else { 0 };
-            let fresh = ref_by > 0 && !known(uid);
-            self.touch(uid, &m["from"], ref_by);
+            let fresh = self.touch(uid, &m["from"], ref_by) && ref_by > 0;
             self.waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&uid);
             // a new customer from a friend's link: a first-purchase discount for a week, and the friend hears of it
             if fresh {
@@ -3263,27 +3297,9 @@ impl Bot {
         }
     }
 
-    /// The encrypted full backup, made off the async threads; one at a time (a second tap waits for nothing: it is
-    /// refused while one is being made)
+    /// The encrypted full backup (`backup::sealed_archive`: off the async threads, one at a time)
     async fn archive(&self) -> Result<(Vec<u8>, String), String> {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static BUSY: AtomicBool = AtomicBool::new(false);
-        /// frees the slot however the wait ends (done, failed, or the caller dropped)
-        struct Slot;
-        impl Drop for Slot {
-            fn drop(&mut self) {
-                BUSY.store(false, Ordering::Release);
-            }
-        }
-        if BUSY.swap(true, Ordering::AcqRel) {
-            return Err("a backup is being made".into());
-        }
-        let _slot = Slot;
-        let app = self.app.clone();
-        tokio::task::spawn_blocking(move || {
-            let pass = crate::backup::backup_pass(&app);
-            make_archive(&app, &pass)
-        }).await.map_err(|e| format!("the backup task stopped: {}", e)).and_then(|x| x)
+        crate::backup::sealed_archive(self.app.clone()).await
     }
 
     /// The gateway reference of a waiting order (an authority, a payment id, a memo); Err when it is not stored (the
@@ -5503,12 +5519,12 @@ impl Bot {
             }
             "gu" => {
                 let id: i64 = rest.parse().unwrap_or(0);
-                let mut g = self.guides();
-                if let Some(pos) = g.iter().position(|x| x["id"].as_i64() == Some(id)) {
-                    let x = g.remove(pos);
-                    g.insert(0, x);
-                    self.save_guides(&g);
-                }
+                self.edit_guides(|g| {
+                    if let Some(pos) = g.iter().position(|x| x["id"].as_i64() == Some(id)) {
+                        let x = g.remove(pos);
+                        g.insert(0, x);
+                    }
+                });
                 self.guide_view(chat, mid, id).await;
             }
             "gx" => {
@@ -5517,9 +5533,7 @@ impl Bot {
             }
             "gxy" => {
                 let id: i64 = rest.parse().unwrap_or(0);
-                let mut g = self.guides();
-                g.retain(|x| x["id"].as_i64() != Some(id));
-                self.save_guides(&g);
+                self.edit_guides(|g| g.retain(|x| x["id"].as_i64() != Some(id)));
                 self.admin_view(uid, chat, mid, "a:guides").await;
             }
             "gf" if rest == "all" => {
@@ -5568,10 +5582,13 @@ impl Bot {
                         tokio::spawn(async move { sync::sync_all(&a).await });
                         return self.edit(chat, mid, "🗑 حذف شد.", back).await;
                     }
+                    // «inf» (and an unknown action) only shows the account: nothing changed, nothing to apply
                     _ => Ok(()),
                 };
-                let a = self.app.clone();
-                tokio::spawn(async move { sync::sync_all(&a).await });
+                if matches!(act, "rst" | "tgl" | "rgn") {
+                    let a = self.app.clone();
+                    tokio::spawn(async move { sync::sync_all(&a).await });
+                }
                 let txt = match (r, db.user(id)) {
                     (Ok(_), Some(u)) => format!("✅\n\n{}", self.account_text(&u)),
                     (Err(e), _) => format!("⚠️ {}", esc(&e)),
@@ -5672,7 +5689,8 @@ impl Bot {
                 let doc = &m["document"];
                 let id = doc["file_id"].as_str().unwrap_or("");
                 let name = doc["file_name"].as_str().unwrap_or("").to_string();
-                let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                // a name without a dot has no ending (never the whole name taken as one)
+                let ext = name.rsplit_once('.').map(|x| x.1).unwrap_or("").to_ascii_lowercase();
                 if id.is_empty() || !ends.contains(&ext.as_str()) {
                     self.waits.lock().unwrap_or_else(|e| e.into_inner()).insert(uid, Wait::AppFile(step));
                     self.edit_ok(chat, 0, &format!("⚠️ این فایل نیست. {}\n\n{}", ends.iter().map(|e| format!(".{}", e)).collect::<Vec<_>>().join(" / "), app_step_text(step)), Some(app_step_kb())).await;
@@ -5756,8 +5774,7 @@ impl Bot {
                 };
                 // the caption under the video (or the text itself, for a text tutorial)
                 let cap = m["caption"].as_str().or_else(|| m["text"].as_str()).unwrap_or("").trim().to_string();
-                let mut g = self.guides();
-                let id = if let Wait::GuideFile(id) = w {
+                let id = self.edit_guides(|g| if let Wait::GuideFile(id) = w {
                     for x in g.iter_mut() {
                         if x["id"].as_i64() == Some(id) {
                             x["kind"] = json!(kind);
@@ -5772,8 +5789,7 @@ impl Bot {
                     let title = if !first.is_empty() { first } else if g.is_empty() { "آموزش اتصال".to_string() } else { format!("آموزش {}", g.len() + 1) };
                     g.push(json!({"id": id, "title": title, "kind": kind, "file": file, "caption": cap}));
                     id
-                };
-                self.save_guides(&g);
+                });
                 self.send(chat, "✅ آموزش ذخیره شد. دکمه‌ی «آموزش اتصال» حالا برای کاربرها فعال است.", None).await;
                 self.guide_view(chat, 0, id).await;
             }
@@ -6252,11 +6268,11 @@ fn cfg_help(code: &str) -> String {
 
 /// The plan's dollar price: its own, or the toman price at the admin's rate (Sales › Toman per dollar)
 fn plan_usd(db: &crate::db::Db, p: &Plan) -> f64 {
-    if p.usd > 0.0 {
+    if p.usd.is_finite() && p.usd > 0.0 {
         return p.usd;
     }
     let rate: f64 = db.get("usd_rate").replace([',', '٬'], "").trim().parse().unwrap_or(0.0);
-    if rate > 0.0 && p.toman > 0 { ((p.toman as f64 / rate) * 100.0).round() / 100.0 } else { 0.0 }
+    if rate.is_finite() && rate > 0.0 && p.toman > 0 { ((p.toman as f64 / rate) * 100.0).round() / 100.0 } else { 0.0 }
 }
 
 /// A wallet address or a payment text the buyer can pay to
@@ -6264,7 +6280,6 @@ fn wallet_has_address(db: &crate::db::Db) -> bool {
     ["ton_address", "usdt_address", "wallet_text"].iter().any(|k| !(*k == "ton_address" && db.on("ton_on")) && !db.get(k).trim().is_empty())
 }
 
-/// Today's TON price in dollars (kept 10 minutes; None when it cannot be read)
 /// A send error that means the customer is gone for the bot (blocked it, deleted the account, chat unknown),
 /// not a busy moment (429) or a cut connection
 fn gone_chat(e: &str) -> bool {
@@ -6272,20 +6287,10 @@ fn gone_chat(e: &str) -> bool {
     e.starts_with("forbidden") || e.contains("bot was blocked") || e.contains("chat not found") || e.contains("user is deactivated")
 }
 
+/// Today's TON price in dollars (None when the markets cannot be read)
 async fn ton_usd(app: &crate::App) -> Option<f64> {
-    let db = &app.db;
-    let at: i64 = db.get("ton_usd_at").parse().unwrap_or(0);
-    let cached: f64 = db.get("ton_usd").parse().unwrap_or(0.0);
-    if cached > 0.0 && crate::util::now() - at < 600 {
-        return Some(cached);
-    }
-    let r = app.http.get("https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd")
-        .timeout(std::time::Duration::from_secs(8)).send().await.ok()?;
-    let v: serde_json::Value = r.json().await.ok()?;
-    let p = v["the-open-network"]["usd"].as_f64().filter(|p| *p > 0.0)?;
-    db.set("ton_usd", &p.to_string());
-    db.set("ton_usd_at", &crate::util::now().to_string());
-    Some(p)
+    // the same agreed market price the TON orders use (pay.rs), never a second source of its own
+    crate::pay::rates(app).await.map(|r| r.ton_usd).filter(|x| x.is_finite() && *x > 0.0)
 }
 
 
@@ -7464,6 +7469,16 @@ mod flow_tests {
         tap(&bot, from(ADMIN, "Admin", "admin"), "set:ton_address").await;
         say(&bot, from(ADMIN, "Admin", "admin"), "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBJ").await;
         assert_eq!(db.get("ton_address"), MY_TON);
+    }
+
+    #[tokio::test]
+    async fn only_the_first_message_makes_a_newcomer() {
+        let (bot, _log) = bot().await;
+        let f = json!({"id": 8801, "first_name": "N"});
+        assert!(bot.touch(8801, &f, 0));
+        assert!(!bot.touch(8801, &json!({"id": 8801, "first_name": "M"}), 0));
+        let name: String = bot.db().with(|c| c.query_row("SELECT name FROM bot_users WHERE tg_id=8801", [], |r| r.get(0)).unwrap());
+        assert_eq!(name, "M");
     }
 
     /// 3.85: only a person in a private chat reaches the bot: a group, a channel post or no sender does nothing
@@ -8942,6 +8957,15 @@ mod input_tests {
         assert!(plan_field("name", "-").is_err() && plan_field("name", &"x".repeat(81)).is_err());
         assert!(plan_field("active", "2").is_err(), "only the listed columns");
     }
+
+    #[test]
+    fn a_download_link_is_a_plain_https_url() {
+        assert_eq!(https_link(" https://example.com/k.apk "), Some("https://example.com/k.apk".into()));
+        for bad in ["http://example.com/k.apk", "https://", "https:///x", "https://a b.com/", "https://x.com/\"\u{3e}", "https://user@evil.com/", "javascript:alert(1)"] {
+            assert_eq!(https_link(bad), None, "{}", bad);
+        }
+    }
+
 
     #[test]
     fn a_discount_code_is_checked() {
