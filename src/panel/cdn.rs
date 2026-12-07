@@ -60,11 +60,37 @@ pub fn came_through(app: &App, h: &HeaderMap) -> bool {
     name == d
 }
 
+/// The top-level site addresses of a Caddyfile with the port each listens on (a site without one: 443), and
+/// whether it is one of Kanki's own blocks. The global options (`{`) and snippets (`(name) {`) are no site.
+fn sites(cf: &str) -> Vec<(String, u16, bool)> {
+    let mut out = vec![];
+    let (mut depth, mut ours) = (0i32, false);
+    for l in cf.lines() {
+        let t = l.trim();
+        if t.starts_with("# kanki-") && t.ends_with(" begin") {
+            ours = true;
+        } else if t.starts_with("# kanki-") && t.ends_with(" end") {
+            ours = false;
+        }
+        if t.starts_with('#') {
+            continue;
+        }
+        if depth == 0 && t.ends_with('{') && t != "{" && !t.starts_with('(') {
+            let addr = t.trim_end_matches('{').trim().to_string();
+            let port = addr.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(443);
+            out.push((addr, port, ours));
+        }
+        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
+        depth = depth.max(0);
+    }
+    out
+}
+
 /// The port of the main site of the Caddyfile and its certificate files: (port, "cert key")
 fn main_site(cf: &str) -> Option<(u16, String)> {
     let mut port = None;
     let mut tls = None;
-    let mut skip = false;
+    let (mut depth, mut skip, mut in_main) = (0i32, false, false);
     for l in cf.lines() {
         let t = l.trim();
         if t.starts_with("# kanki-") && t.ends_with(" begin") {
@@ -75,21 +101,26 @@ fn main_site(cf: &str) -> Option<(u16, String)> {
             skip = false;
             continue;
         }
-        if skip {
+        if skip || t.starts_with('#') {
             continue;
         }
-        // "panel.example.com:2053 {" at the top level
-        if port.is_none() && !l.starts_with(' ') && !l.starts_with('\t') && t.ends_with('{') && t != "{" {
+        // "panel.example.com:2053 {" at the top level (never the global options or a `(snippet) {`)
+        if depth == 0 && port.is_none() && t.ends_with('{') && t != "{" && !t.starts_with('(') {
             let addr = t.trim_end_matches('{').trim();
             port = Some(addr.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(443));
-        }
-        if tls.is_none() && port.is_some() {
+            in_main = true;
+        } else if in_main && tls.is_none() {
             if let Some(rest) = t.strip_prefix("tls ") {
                 let parts: Vec<&str> = rest.split_whitespace().collect();
                 if parts.len() == 2 && parts.iter().all(|p| p.starts_with('/')) {
                     tls = Some(format!("{} {}", parts[0], parts[1]));
                 }
             }
+        }
+        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
+        depth = depth.max(0);
+        if depth == 0 {
+            in_main = false;
         }
     }
     Some((port?, tls?))
@@ -131,11 +162,15 @@ fn build(old: &str, add: Option<&str>) -> String {
     s
 }
 
-/// The port the CDN site listens on: the panel's own HTTPS port when the CDN passes it on, else the first
-/// of the CDN's ports that is free here
-fn pick_port(main: u16) -> Option<u16> {
+/// The port the CDN site listens on: the panel's own HTTPS port when the CDN passes it on, else one of the CDN's
+/// ports Caddy already serves another site on (Caddy tells the sites apart by name), else the first that is free
+fn pick_port(main: u16, cf: &str) -> Option<u16> {
     if CDN_PORTS.contains(&main) {
         return Some(main);
+    }
+    let served: Vec<u16> = sites(cf).into_iter().filter(|(_, _, ours)| !ours).map(|(_, p, _)| p).collect();
+    if let Some(p) = CDN_PORTS.iter().copied().find(|p| served.contains(p)) {
+        return Some(p);
     }
     CDN_PORTS.iter().copied().find(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_ok())
 }
@@ -159,8 +194,13 @@ async fn answers(domain: &str, port: u16) -> bool {
     false
 }
 
-/// Through the CDN from here (the panel server reaches the CDN like anybody else): None = could not tell
+/// Through the CDN from here (the panel server reaches the CDN like anybody else): None = could not tell (the
+/// name does not lead to a public address: nothing is asked)
 async fn through_cdn(u: &str) -> Option<bool> {
+    if let Err(e) = crate::util::public_url(u, false).await {
+        eprintln!("panel CDN domain: {} not checked: {}", u, e);
+        return None;
+    }
     let c = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().ok()?;
     match c.get(format!("{}/tunnel/agent", u)).send().await {
         Ok(r) => Some(r.status() == StatusCode::METHOD_NOT_ALLOWED),
@@ -252,7 +292,7 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let Some((main, tls)) = main_site(&old) else {
         return err(StatusCode::BAD_REQUEST, "The panel's site in the Caddyfile has no certificate files. This needs the standard install of the panel");
     };
-    let Some(port) = pick_port(main) else {
+    let Some(port) = pick_port(main, &old) else {
         return err(StatusCode::BAD_REQUEST, "None of the CDN's HTTPS ports (443, 2053, 2083, 2087, 2096, 8443) is free on this server");
     };
     let new = build(&old, Some(&block(&d, port, &tls, &up)));
@@ -295,8 +335,18 @@ mod tests {
         // taken out: the file as it was
         assert_eq!(build(&new, None), CF);
         // the CDN's ports: the panel's own when it passes, else another
-        assert_eq!(pick_port(2053), Some(2053));
-        assert!(CDN_PORTS.contains(&pick_port(18443).unwrap()));
+        assert_eq!(pick_port(2053, CF), Some(2053));
+        // 443 is Caddy's already (another site): shared by name
+        let shared = "panel.example.com:18443 {\n  tls /a /b\n}\nsite.example.org {\n  respond 200\n}\n";
+        assert_eq!(pick_port(18443, shared), Some(443));
+    }
+
+    /// a snippet or the global options before the panel's site are never taken for it
+    #[test]
+    fn snippets_are_not_the_main_site() {
+        let cf = "{\n  email a@b.c\n}\n(common) {\n  tls /snip/a /snip/b\n  header -Server\n}\npanel.example.com:2053 {\n  import common\n  tls /etc/kanki/tls/f.pem /etc/kanki/tls/k.pem\n}\n";
+        assert_eq!(main_site(cf), Some((2053, "/etc/kanki/tls/f.pem /etc/kanki/tls/k.pem".to_string())));
+        assert_eq!(sites(cf).iter().map(|x| x.1).collect::<Vec<_>>(), vec![2053]);
     }
 
     #[test]
