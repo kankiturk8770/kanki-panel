@@ -56,8 +56,8 @@ pub fn router() -> Router<Arc<App>> {
         .route("/tg/api/admin/whoami", get(admin_whoami))
         // the bot's admins: button texts, premium emoji and colours (3.34, bot/buttons.rs)
         .route("/tg/api/admin/buttons", get(admin_buttons).post(admin_buttons_save))
-        .route("/tg/api/admin/ask", get(admin_ask))
-        .route("/tg/api/admin/preview", get(admin_preview))
+        .route("/tg/api/admin/ask", post(admin_ask))
+        .route("/tg/api/admin/preview", post(admin_preview))
         .route("/tg/api/admin/emoji/:id", get(admin_emoji))
         // the bot's admins: path quality of every tunnel, and the path alerts switch (3.36)
         .route("/tg/api/admin/paths", get(admin_paths).post(admin_paths_set))
@@ -171,11 +171,11 @@ fn bridge_ok(method: &str, path: &str) -> bool {
 /// One call of the admin mini app into the panel's own routes: only the sales bot's admins, only the routes above,
 /// and only the bot's settings
 async fn admin_panel(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = sales_admin(&app, &h) { return r }
+    let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
     let method = b["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
     // a change through the bridge is a one-time request like every other change of the mini app
     if method != "GET" {
-        if let Err(r) = fresh_nonce(&app, &h) { return r }
+        if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
     }
     let path = b["path"].as_str().unwrap_or("").to_string();
     if !bridge_ok(&method, &path) {
@@ -279,12 +279,6 @@ async fn admin_gift(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     if nonce.len() < 8 {
         return fail(StatusCode::BAD_REQUEST, "nonce");
     }
-    // 3.70: the gift's one-time key is kept in SQLite for good (a restart no longer forgets it)
-    match app.db.with(|c| c.execute("INSERT OR IGNORE INTO gift_nonces(nonce, at) VALUES(?1, ?2)", rusqlite::params![nonce, now()])) {
-        Ok(1) => {}
-        Ok(_) => return fail(StatusCode::CONFLICT, "this gift was already given"),
-        Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "the gift could not be recorded"),
-    }
     let to = b["to"].as_str().unwrap_or("");
     let users: Vec<crate::db::User> = match to {
         "active" => bot.gift_targets(days, gb),
@@ -304,11 +298,23 @@ async fn admin_gift(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     if users.is_empty() {
         return fail(StatusCode::BAD_REQUEST, "no account gets this gift");
     }
+    // 3.70: the gift's one-time key is kept in SQLite for good (a restart no longer forgets it); 3.85: spent only once
+    // the gift is known to be valid (a wrong one can be fixed and sent again with the same key)
+    match app.db.with(|c| c.execute("INSERT OR IGNORE INTO gift_nonces(nonce, at) VALUES(?1, ?2)", rusqlite::params![nonce, now()])) {
+        Ok(1) => {}
+        Ok(_) => return fail(StatusCode::CONFLICT, "this gift was already given"),
+        Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "the gift could not be recorded"),
+    }
     let (n, told) = bot.give_gift(&users, days, gb, &why).await;
-    let mut log: Vec<Value> = serde_json::from_str(&app.db.get("gift_log")).unwrap_or_default();
-    log.insert(0, json!({ "at": crate::util::now(), "by": tg, "to": to, "count": n, "told": told, "days": days, "gb": gb, "why": why }));
-    log.truncate(30);
-    app.db.set("gift_log", &Value::Array(log).to_string());
+    {
+        // two gifts at once both stay in the log
+        static LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = LOG.lock().unwrap_or_else(|e| e.into_inner());
+        let mut log: Vec<Value> = serde_json::from_str(&app.db.get("gift_log")).unwrap_or_default();
+        log.insert(0, json!({ "at": crate::util::now(), "by": tg, "to": to, "count": n, "told": told, "days": days, "gb": gb, "why": why }));
+        log.truncate(30);
+        app.db.set("gift_log", &Value::Array(log).to_string());
+    }
     Json(json!({ "ok": true, "count": n, "told": told })).into_response()
 }
 
@@ -342,8 +348,8 @@ async fn admin_buttons(State(app): St, h: HeaderMap) -> Response {
 
 async fn admin_buttons_save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     // the customers' buttons belong to the sales bot: only its admins change them (the report bot only reads)
-    if let Err(r) = sales_admin(&app, &h) { return r }
-    if let Err(r) = fresh_nonce(&app, &h) { return r }
+    let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
+    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
     match crate::buttons::save(&app, &b) {
         Ok(()) => Json(crate::buttons::list(&app)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -359,26 +365,30 @@ async fn admin_paths(State(app): St, h: HeaderMap) -> Response {
 /// The only thing the paths page changes: whether the bot sends path alerts (`{"alerts": bool}`).
 /// Server offline / online alerts are always sent.
 async fn admin_paths_set(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = admin_of(&app, &h) { return r }
-    if let Err(r) = fresh_nonce(&app, &h) { return r }
+    let tg = match admin_of(&app, &h) { Ok(t) => t, Err(r) => return r };
+    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
     let Some(on) = b["alerts"].as_bool() else { return fail(StatusCode::BAD_REQUEST, "alerts: true or false") };
     app.db.set("path_alerts", if on { "1" } else { "0" });
     Json(crate::tunnel::quality::view(&app)).into_response()
 }
 
-/// «Set the emoji»: the bot asks this admin, in the chat, for the premium emoji of button `key`
-async fn admin_ask(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+/// «Set the emoji» (POST {key} with a one-time nonce: it makes the bot write): the bot asks this admin, in the
+/// chat, for the premium emoji of button `key`
+async fn admin_ask(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
     let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
+    let b = match body_of(&raw) { Ok(b) => b, Err(r) => return r };
+    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
     let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
-    match bot.ask_icon(q.get("key").map(|s| s.as_str()).unwrap_or(""), Some(tg)).await {
+    match bot.ask_icon(&field(&b, "key"), Some(tg)).await {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
 }
 
-/// Every button, as customers see them, to this admin's chat
+/// Every button, as customers see them, to this admin's chat (POST with a one-time nonce)
 async fn admin_preview(State(app): St, h: HeaderMap) -> Response {
     let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
+    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
     let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
     match bot.preview_buttons(Some(tg)).await {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
@@ -488,13 +498,12 @@ fn who(app: &App, h: &HeaderMap) -> Result<i64, Response> {
 }
 
 /// A change's one-time `X-Tg-Nonce` (16–64 of A-Z a-z 0-9 _ -): kept in SQLite while the init data could still be
-/// good, so the same request sent again is refused (409)
-fn fresh_nonce(app: &App, h: &HeaderMap) -> Result<(), Response> {
+/// good, so the same request sent again is refused (409). `tg` is the sender the caller already verified.
+fn fresh_nonce(app: &App, h: &HeaderMap, tg: i64) -> Result<(), Response> {
     let n = h.get("x-tg-nonce").and_then(|v| v.to_str().ok()).unwrap_or("");
     if n.len() < 16 || n.len() > 64 || !n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
         return Err(fail(StatusCode::BAD_REQUEST, "nonce"));
     }
-    let tg = signed_by(app, h).map(|x| x.0).unwrap_or(0);
     let r = app.db.with(|c| {
         c.execute("DELETE FROM tg_nonces WHERE at<?1", [now() - INIT_MAX_AGE - 600])?;
         c.execute("INSERT OR IGNORE INTO tg_nonces(nonce, tg_id, at) VALUES(?1, ?2, ?3)", rusqlite::params![n, tg, now()])
@@ -620,7 +629,8 @@ fn account_json(app: &App, u: &User) -> Value {
         "id": u.id, "name": u.username, "status": u.status(),
         "used_gb": (u.used_gb() * 100.0).round() / 100.0, "limit_gb": u.limit_gb,
         "expires_ts": u.expires_at, "days_left": left, "connections": u.max_conn,
-        "link": format!("{}/sub/{}", crate::api::sub_origin(app), u.sub_code()),
+        // the hashed form: the page never shows the account's code inside a link
+        "link": format!("{}/sub/h/{}", crate::api::sub_origin(app), crate::sublink::hash_of(app, u)),
         // the lowest tier its protocols make ('basic' = only the V2Ray link: the page leaves out AmneziaWG / WireGuard)
         "service": u.service(),
         // 3.78: the account's tier and, for basic / pro, the upgrades on offer with their trade-in credit (priced here;
@@ -704,7 +714,8 @@ async fn me(State(app): St, h: HeaderMap) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "accounts": list, "orders": orders(&app, tg), "need_name": need_name, "name_hint": name_hint, "trial": trial, "offer": offer,
         "brand": crate::bot::brand_raw(&app.db),
         "android_app": apps, "app_link": app.db.get("app_link"), "win_link": app.db.get("win_link"), "support": app.db.get("support"),
-        "admin": is_sales_admin(&app, tg) || crate::monitor::is_admin(&app, tg) }))).into_response()
+        // the page is the sales bot's: only its own admins get its admin pages
+        "admin": is_sales_admin(&app, tg) }))).into_response()
 }
 
 /// The config name a first purchase or trial needs (sent as `name`), saved as the bot saves it
@@ -724,7 +735,7 @@ fn name_ok(bot: &crate::bot::Bot, tg: i64, b: &Value) -> Result<(), Response> {
 fn change(app: &App, h: &HeaderMap, raw: &[u8]) -> Result<(i64, Value), Response> {
     let tg = who(app, h)?;
     let b = body_of(raw)?;
-    fresh_nonce(app, h)?;
+    fresh_nonce(app, h, tg)?;
     Ok((tg, b))
 }
 
@@ -752,14 +763,27 @@ async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response
 async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
     let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
     let u = match account(&app, tg, int(&b, "uid")) { Ok(u) => u, Err(r) => return r };
-    let Some(bot) = crate::bot::Bot::new(app.clone()) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
+    let Some(bot) = bot_of(&app) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
     let what = field(&b, "what");
+    // configs only for a working account, and only what its tier delivers (WireGuard files / the AmneziaVPN backup,
+    // or the V2Ray links)
+    let kind = what.split_once(':').map(|(k, c)| (k, c.split(':').next().unwrap_or("")));
+    let allowed = match kind {
+        Some(("amz", _)) | Some(("cfg", "w")) | Some(("cfg", "a")) => u.active() && u.shows_wg(),
+        Some(("cfg", _)) => u.active() && u.shows_v2(),
+        _ => true,
+    };
+    if !allowed {
+        return fail(StatusCode::FORBIDDEN, "not part of this account");
+    }
     match what.split_once(':') {
-        Some(("amz", p)) if crate::amnezia::platform(p).is_some() => {
-            if crate::amnezia::backup(&crate::api::amnezia_configs(&app, &u).await, "iOS").is_none() {
+        Some(("amz", p)) => {
+            let Some(plat) = crate::amnezia::platform(p) else { return fail(StatusCode::BAD_REQUEST, "what") };
+            let cfgs = crate::api::amnezia_configs(&app, &u).await;
+            let Some(file) = crate::amnezia::backup(&cfgs, plat) else {
                 return fail(StatusCode::NOT_FOUND, "no WireGuard or AmneziaWG config");
-            }
-            if !bot.send_amnezia(tg, "", &u, p).await {
+            };
+            if !bot.send_amnezia_file(tg, &u, plat, &cfgs, file).await {
                 return undelivered();
             }
         }
@@ -785,6 +809,9 @@ async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response 
 async fn file_ticket(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
     let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
     let u = match account(&app, tg, int(&b, "uid")) { Ok(u) => u, Err(r) => return r };
+    if !(u.active() && u.shows_wg()) {
+        return fail(StatusCode::FORBIDDEN, "not part of this account");
+    }
     let p = field(&b, "p");
     if crate::amnezia::platform(&p).is_none() {
         return fail(StatusCode::BAD_REQUEST, "p");
@@ -814,6 +841,10 @@ async fn file(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, Stri
     });
     let Some((tg, uid, p, _)) = row.filter(|x| x.3 >= now()) else { return fail(StatusCode::UNAUTHORIZED, "this download link has expired") };
     let u = match account(&app, tg, uid) { Ok(u) => u, Err(r) => return r };
+    // still a working account of a tier with the backup at the time of the download
+    if !(u.active() && u.shows_wg()) {
+        return fail(StatusCode::FORBIDDEN, "not part of this account");
+    }
     let Some(plat) = crate::amnezia::platform(&p) else { return fail(StatusCode::BAD_REQUEST, "p") };
     let Some(body) = crate::amnezia::backup(&crate::api::amnezia_configs(&app, &u).await, plat) else {
         return fail(StatusCode::NOT_FOUND, "no WireGuard or AmneziaWG config");
@@ -1196,6 +1227,55 @@ mod tests {
         let st = res.status().as_u16();
         let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null);
         (st, v)
+    }
+
+    /// 3.85: configs only for a working account and only what its tier delivers; the admin's chat tools are one-time
+    /// POSTs; a page link never carries the code
+    #[tokio::test]
+    async fn configs_follow_the_accounts_state_and_tier() {
+        let app = crate::test_app();
+        let tok = "123456:SALES-test";
+        app.db.set("bot_token", tok);
+        app.db.set("bot_admins", "500");
+        let init = |id: i64| signed(tok, &[("user", &format!(r#"{{"id":{}}}"#, id)), ("auth_date", &now().to_string())]);
+        let (me, adm) = (init(700), init(500));
+        // a V2Ray (basic) account: no WireGuard files, no AmneziaVPN backup
+        let basic = app.db.create_user("basic1", 10.0, 30, 1, "xray", "", "order #1", 700).unwrap();
+        app.db.exec("UPDATE users SET tier='basic', strict=1 WHERE id=?1", &[&basic.id]).unwrap();
+        let n = || crate::util::rand_token(24);
+        for what in ["amz:i", "cfg:w", "cfg:a:TR"] {
+            let (st, v) = hit(&app, "POST", "/tg/api/send", Some(&me), Some(&n()), Some(json!({"uid": basic.id, "what": what}))).await;
+            assert_eq!(st, 403, "{} {}", what, v);
+        }
+        assert_eq!(hit(&app, "POST", "/tg/api/file", Some(&me), Some(&n()), Some(json!({"uid": basic.id, "p": "i"}))).await.0, 403);
+        // a pro account that ran out: nothing either
+        let pro = app.db.create_user("pro1", 10.0, 30, 1, "wg,awg", "", "order #2", 700).unwrap();
+        app.db.exec("UPDATE users SET tier='pro', strict=1, expires_at=?1 WHERE id=?2", &[&(now() - 10), &pro.id]).unwrap();
+        for what in ["amz:i", "cfg:w"] {
+            assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some(&n()), Some(json!({"uid": pro.id, "what": what}))).await.0, 403, "{}", what);
+        }
+        assert_eq!(hit(&app, "POST", "/tg/api/file", Some(&me), Some(&n()), Some(json!({"uid": pro.id, "p": "i"}))).await.0, 403);
+        // the page's links are the hashed form
+        let (_, v) = hit(&app, "GET", "/tg/api/me", Some(&me), None, None).await;
+        for a in v["accounts"].as_array().unwrap() {
+            assert!(a["link"].as_str().unwrap().contains("/sub/h/"), "{}", a);
+        }
+        assert_eq!(v["admin"].as_bool(), Some(false));
+        // the admin's chat tools: GET is no route, a POST needs a one-time nonce
+        assert_eq!(hit(&app, "GET", "/tg/api/admin/preview", Some(&adm), None, None).await.0, 405);
+        assert_eq!(hit(&app, "POST", "/tg/api/admin/preview", Some(&adm), None, Some(json!({}))).await.0, 400);
+        assert_eq!(hit(&app, "POST", "/tg/api/admin/ask", Some(&me), Some(&n()), Some(json!({"key": "buy"}))).await.0, 403);
+        let once = n();
+        let first = hit(&app, "POST", "/tg/api/admin/ask", Some(&adm), Some(&once), Some(json!({"key": "buy"}))).await.0;
+        assert_eq!(first, 503, "no running bot here");
+        assert_eq!(hit(&app, "POST", "/tg/api/admin/ask", Some(&adm), Some(&once), Some(json!({"key": "buy"}))).await.0, 409);
+    }
+
+    #[test]
+    fn every_bot_setting_is_a_panel_setting() {
+        for k in super::BOT_KEYS {
+            assert!(crate::api::SETTING_KEYS.contains(k), "{}", k);
+        }
     }
 
     /// 3.70: changes are POSTs with a one-time nonce, the init data only in the header, the report bot's init data

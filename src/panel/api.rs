@@ -1843,7 +1843,7 @@ pub const SETTING_KEYS: &[&str] = &[
     // 3.21: servers offline for too long are removed (cleanup.rs)
     "autodel_on", "autodel_hours", "autodel_iran",
     // 3.23: custom purchase in the mini app (shop.rs), the chat menu button, button colours of the bot
-    "cp_on", "cp_min_gb", "cp_max_gb", "cp_days", "cp_users", "mini_menu",
+    "cp_on", "cp_min_gb", "cp_max_gb", "cp_days", "cp_users", "mini_menu", "brand_name",
     "bst_buy", "bst_trial", "bst_my", "bst_renew", "bst_guide", "bst_ref", "bst_app", "bst_support", "bst_renew_this", "bst_pay",
     "bst_disc", "bst_shop", "bst_miniapp", "bst_amz", "bst_cfg",
     // 3.29: TON checked on the chain and Telegram Stars, both at today's price (pay.rs)
@@ -2004,7 +2004,7 @@ async fn settings_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
 }
 
 /// The value a setting is saved as, or why it is refused
-fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, String> {
+pub(crate) fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, String> {
     let t = s.trim();
     // a value that ends up in a config file or a header never carries a line break or another control character
     if t.chars().any(|c| c.is_control() && !matches!(k, "welcome" | "wallet_text" | "price_rules" | "pricing")) {
@@ -2037,7 +2037,30 @@ fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, String> {
             }
             ips.join(", ")
         }
-        "sub_base" | "zp_callback" => url(t)?,
+        "sub_base" | "zp_callback" | "app_link" | "win_link" => url(t)?,
+        // the bot's name in invoices and messages
+        "brand_name" => {
+            if t.chars().count() > 32 {
+                return Err("32 characters at most".into());
+            }
+            t.to_string()
+        }
+        // toman per dollar typed by the admin (used when no market answers): a price a market can really have
+        "usd_rate" => {
+            let n = t.replace([',', '٬'], "");
+            if !n.is_empty() && !n.parse::<f64>().is_ok_and(crate::pay::usd_ok) {
+                return Err("toman per dollar: 10,000 to 50,000,000".into());
+            }
+            n
+        }
+        // what Telegram pays for one Star, in dollars
+        "star_usd" => {
+            let n = t.replace(',', ".");
+            if !n.is_empty() && !n.parse::<f64>().is_ok_and(|x| x.is_finite() && x > 0.0005 && x < 1.0) {
+                return Err("dollars per Star: between 0.0005 and 1".into());
+            }
+            n
+        }
         "endpoint" => {
             if !t.is_empty() && !crate::twin::valid_host(t) {
                 return Err("a domain or IP address".into());
@@ -2079,8 +2102,10 @@ async fn mtu_report(State(app): St, h: HeaderMap) -> Response {
 
 async fn apply_endpoint_all(State(app): St, h: HeaderMap) -> Response {
     let _ = guard!(app, h, "settings");
-    let _ = app.db.exec("UPDATE nodes SET endpoint_mode='panel'", &[]);
-    Json(json!({"ok": true})).into_response()
+    match app.db.exec("UPDATE nodes SET endpoint_mode='panel'", &[]) {
+        Ok(_) => Json(json!({"ok": true})).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 // ============================================================ message for the Kanki app (shown by its robot)

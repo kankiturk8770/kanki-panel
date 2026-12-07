@@ -2465,6 +2465,11 @@ impl Bot {
             self.answer(qid, "برای سرویس شما کانفیگی که AmneziaVPN بخونه (WireGuard، AmneziaWG یا VLESS) فعال نیست.", true).await;
             return false;
         };
+        self.send_amnezia_file(chat, u, plat, &cfgs, body).await
+    }
+
+    /// The AmneziaVPN backup `body` (made from `cfgs` for platform `plat`) with its install steps
+    pub(crate) async fn send_amnezia_file(&self, chat: i64, u: &User, plat: &str, cfgs: &[(String, String)], body: String) -> bool {
         // the servers in the file, in its order (straight AmneziaWG, through Iran, WireGuard, Xray), with their flags
         let mut list = String::new();
         for (i, (name, _)) in cfgs.iter().enumerate() {

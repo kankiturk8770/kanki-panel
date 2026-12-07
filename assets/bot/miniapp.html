@@ -1506,7 +1506,7 @@ function drawBtns(){var el=document.getElementById('app');
  h+='<p class="lead" style="margin-top:16px">ایموجی پریمیوم روی دکمه‌ها وقتی دیده می‌شه که حسابی که ربات رو توی BotFather ساخته، تلگرام پریمیوم داشته باشه.</p>';
  el.innerHTML=h;wireAdmNav();
  Array.prototype.slice.call(document.querySelectorAll('[data-bk]')).forEach(function(b){b.onclick=function(){BB.k=b.dataset.bk;BB.f=null;A.view='btn';render();window.scrollTo(0,0)}});
- document.getElementById('bprev').onclick=function(){var b=this;b.disabled=true;api('/tg/api/admin/preview').then(function(){b.disabled=false;buzz('success');toast('همه‌ی دکمه‌ها توی چت فرستاده شد')}).catch(function(e){b.disabled=false;buzz('error');toast('تلگرام قبول نکرد: '+e.message)})}}
+ document.getElementById('bprev').onclick=function(){var b=this;b.disabled=true;post('/tg/api/admin/preview',{}).then(function(){b.disabled=false;buzz('success');toast('همه‌ی دکمه‌ها توی چت فرستاده شد')}).catch(function(e){b.disabled=false;buzz('error');toast('تلگرام قبول نکرد: '+e.message)})}}
 function drawBtn(){var x=bFind(BB.k);if(!x){A.view='btns';return render()}
  var f=BB.f||(BB.f={text:x.text,icon:x.icon,style:x.style,hidden:x.hidden});
  backBtn(function(){bStop();A.view='btns';render()});
@@ -1531,7 +1531,7 @@ function drawBtn(){var x=bFind(BB.k);if(!x){A.view='btns';return render()}
  var rm=$('#brm');if(rm)rm.onclick=function(){f.icon='';drawBtn()};
  var st=$('#bstop');if(st)st.onclick=function(){bStop();drawBtn()};
  var ask=$('#bask');if(ask)ask.onclick=function(){ask.disabled=true;var was=x.icon;
-  api('/tg/api/admin/ask?key='+encodeURIComponent(x.key)).then(function(){buzz('success');var n=0;
+  post('/tg/api/admin/ask',{key:x.key}).then(function(){buzz('success');var n=0;
    BB.poll=setInterval(function(){if(++n>60){bStop();drawBtn();return}
     bLoad().then(function(){var y=bFind(x.key);if(y&&y.icon&&y.icon!=was){bStop();f.icon=y.icon;buzz('success');toast('ایموجی پریمیوم ذخیره شد');drawBtn()}}).catch(function(){})},2000);drawBtn()})
   .catch(function(e){ask.disabled=false;buzz('error');toast(e.message=='the bot is off'?'ربات الان روشن نیست':'ربات نتونست توی چت پیام بده')})};
