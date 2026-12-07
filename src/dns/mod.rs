@@ -90,6 +90,44 @@ fn load_cfg() -> Result<DnsCfg, String> {
     Ok(c)
 }
 
+/// The state directory of DNS (stats, the query log, the certificate's error): readable by root only (it holds the
+/// subscribers' addresses and the names they asked for)
+fn data_dir() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(DATA_DIR) {
+        eprintln!("dns: {}: {}", DATA_DIR, e);
+        return;
+    }
+    // made by an older version with the default mode
+    if let Err(e) = std::fs::set_permissions(DATA_DIR, std::fs::Permissions::from_mode(0o700)) {
+        eprintln!("dns: {}: {}", DATA_DIR, e);
+    }
+}
+
+/// `path` written whole (a temp file of its own, then renamed) and readable by root only; a failure is logged
+fn write_file(path: &str, text: &str) {
+    if let Err(e) = crate::util::write_private(path, text) {
+        eprintln!("dns: cannot write {}: {}", path, e);
+    }
+}
+
+/// What tells that the config file changed: its change time, its size and its inode (a file replaced within the
+/// same second by one of the same size kept its old mtime on coarse file systems)
+fn conf_stamp() -> Option<(std::time::SystemTime, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(CONF_FILE).ok()?;
+    Some((m.modified().ok()?, m.len(), m.ino()))
+}
+
+/// `systemctl args...` for the DNS service; false (and logged) when it failed
+fn systemctl(args: &[&str]) -> bool {
+    crate::sys::logged("dns", "systemctl", args, 90)
+}
+
+fn dns_active() -> bool {
+    crate::sys::run("systemctl", &["is-active", "--quiet", "kanki-dns.service"], 20).0
+}
+
 /// `kanki-panel dns`: run the server from /etc/kanki/dns.json (users and names are re-read live)
 pub async fn run() {
     let cfg = match load_cfg() {
@@ -99,17 +137,17 @@ pub async fn run() {
             std::process::exit(1);
         }
     };
-    let _ = std::fs::create_dir_all(DATA_DIR);
+    data_dir();
     let eng = engine::Engine::new(cfg);
     engine::serve(eng.clone()).await;
-    let _ = std::fs::write(RUNNING_VER, crate::VERSION);
+    write_file(RUNNING_VER, crate::VERSION);
     eprintln!("kanki dns {} running", crate::VERSION);
     let run_id = crate::util::rand_token(8);
-    let mut last = std::fs::metadata(CONF_FILE).and_then(|m| m.modified()).ok();
+    let mut last = conf_stamp();
     let mut qlog_written = 0u64;
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        let m = std::fs::metadata(CONF_FILE).and_then(|m| m.modified()).ok();
+        let m = conf_stamp();
         if m != last {
             last = m;
             match load_cfg() {
@@ -123,21 +161,15 @@ pub async fn run() {
             "run": run_id, "ts": crate::util::now(), "users": users, "allowed": eng.allowed_count(),
             "conns": eng.conns.load(std::sync::atomic::Ordering::Relaxed), "errors": eng.errors.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             "q": { "total": ld(&eng.q_total), "routed": ld(&eng.q_routed), "cache": ld(&eng.q_cache), "refused": ld(&eng.q_refused),
-                   "exit": ld(&eng.q_exit), "direct": ld(&eng.q_direct), "local": ld(&eng.q_local) },
+                   "exit": ld(&eng.q_exit), "direct": ld(&eng.q_direct), "local": ld(&eng.q_local), "unsent": ld(&eng.send_fail) },
             "top": eng.top(15), "ips": eng.ips_snapshot(), "version": crate::VERSION,
         });
-        let tmp = format!("{}.new", STATS_FILE);
-        if std::fs::write(&tmp, st.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, STATS_FILE);
-        }
+        write_file(STATS_FILE, &st.to_string());
         // the query log: every query still kept (the agent sends the ones the panel has not had yet)
         if eng.qlog_last() != qlog_written {
             qlog_written = eng.qlog_last();
             let items: Vec<Value> = eng.qlog_after(0).into_iter().map(|q| json!([q.seq, q.ts, q.uid, q.name, q.qtype, q.routed])).collect();
-            let tmp = format!("{}.new", QLOG_FILE);
-            if std::fs::write(&tmp, json!({ "run": run_id, "items": items }).to_string()).is_ok() {
-                let _ = std::fs::rename(&tmp, QLOG_FILE);
-            }
+            write_file(QLOG_FILE, &json!({ "run": run_id, "items": items }).to_string());
         }
     }
 }
@@ -175,17 +207,6 @@ pub fn qlog_ack(st: &Value) {
 
 // ------------------------------------------------------------------ deploy (run by the agent)
 
-fn sh(cmd: &str) -> (bool, String) {
-    match std::process::Command::new("sh").arg("-c").arg(cmd).stdin(std::process::Stdio::null()).output() {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stdout).to_string();
-            t.push_str(&String::from_utf8_lossy(&o.stderr));
-            (o.status.success(), t.trim().to_string())
-        }
-        Err(e) => (false, e.to_string()),
-    }
-}
-
 pub fn applied_ver() -> String {
     std::fs::read_to_string(VER_FILE).map(|s| s.trim().to_string()).unwrap_or_default()
 }
@@ -193,8 +214,8 @@ pub fn applied_ver() -> String {
 /// Write the config and keep the service in step with it (None = remove the service). Blocking.
 /// The panel asked for a repair: the next deploy writes the service again and restarts it.
 pub fn repair_prep() {
-    let _ = std::fs::create_dir_all(DATA_DIR);
-    let _ = std::fs::write(FORCE_FILE, "1");
+    data_dir();
+    write_file(FORCE_FILE, "1");
 }
 
 pub fn deploy(cfg: Option<(&DnsCfg, &str)>) -> Result<(), String> {
@@ -202,12 +223,12 @@ pub fn deploy(cfg: Option<(&DnsCfg, &str)>) -> Result<(), String> {
         let old = load_cfg().ok();
         if std::path::Path::new(UNIT).exists() {
             eprintln!("dns: stopping");
-            let _ = sh("systemctl disable --now -q kanki-dns.service 2>&1");
-            let _ = std::fs::remove_file(UNIT);
-            let _ = sh("systemctl daemon-reload");
+            systemctl(&["disable", "--now", "-q", "kanki-dns.service"]);
+            crate::sys::remove(std::path::Path::new(UNIT));
+            systemctl(&["daemon-reload"]);
         }
         for f in [CONF_FILE, VER_FILE, RESTART_FILE, STATS_FILE, QLOG_FILE, SSL_ERR_FILE] {
-            let _ = std::fs::remove_file(f);
+            crate::sys::remove(std::path::Path::new(f));
         }
         // removed from this server: its ports are closed and its certificate is no longer renewed
         crate::fw::close("dns");
@@ -222,17 +243,12 @@ pub fn deploy(cfg: Option<(&DnsCfg, &str)>) -> Result<(), String> {
             crate::certbot::forget(&o.host, "kanki-dns.service");
         }
     }
-    let _ = std::fs::create_dir_all("/etc/kanki");
-    let _ = std::fs::create_dir_all(DATA_DIR);
+    std::fs::create_dir_all("/etc/kanki").map_err(|e| format!("/etc/kanki: {}", e))?;
+    data_dir();
     let text = serde_json::to_string(c).map_err(|e| e.to_string())?;
     if std::fs::read_to_string(CONF_FILE).map(|t| t != text).unwrap_or(true) {
-        let tmp = format!("{}.new", CONF_FILE);
-        std::fs::write(&tmp, &text).map_err(|e| format!("cannot write {}: {}", CONF_FILE, e))?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp, CONF_FILE).map_err(|e| e.to_string())?;
+        // the users' tokens and the relay key: never readable by anyone else, not even while it is written
+        crate::util::write_private(CONF_FILE, &text).map_err(|e| format!("cannot write {}: {}", CONF_FILE, e))?;
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().replace(" (deleted)", "");
     let unit = format!(
@@ -243,8 +259,9 @@ pub fn deploy(cfg: Option<(&DnsCfg, &str)>) -> Result<(), String> {
     let unit_changed = std::fs::read_to_string(UNIT).map(|t| t != unit).unwrap_or(true);
     if unit_changed || forced {
         std::fs::write(UNIT, &unit).map_err(|e| format!("cannot write {}: {}", UNIT, e))?;
-        let _ = sh("systemctl daemon-reload");
-        let _ = sh("systemctl enable -q kanki-dns.service");
+        if !systemctl(&["daemon-reload"]) || !systemctl(&["enable", "-q", "kanki-dns.service"]) {
+            return Err("systemctl could not enable kanki-dns".into());
+        }
     }
     // ports, certificate, role and relay path need a restart; users and names are re-read live
     let key_of = |c: &DnsCfg| {
@@ -256,14 +273,14 @@ pub fn deploy(cfg: Option<(&DnsCfg, &str)>) -> Result<(), String> {
     };
     let restart_key = key_of(c);
     let old_key = std::fs::read_to_string(RESTART_FILE).unwrap_or_default();
-    let active = sh("systemctl is-active --quiet kanki-dns.service").0;
+    let active = dns_active();
     if unit_changed || forced || old_key.trim() != restart_key || !active {
-        let (ok, out) = sh("systemctl restart kanki-dns.service 2>&1");
+        let (ok, out) = crate::sys::run("systemctl", &["restart", "kanki-dns.service"], 90);
         if !ok {
-            return Err(format!("systemctl restart kanki-dns: {}", out.lines().last().unwrap_or("")));
+            return Err(format!("systemctl restart kanki-dns: {}", crate::sys::last_line(&out)));
         }
-        let _ = std::fs::write(RESTART_FILE, &restart_key);
-        let _ = std::fs::remove_file(FORCE_FILE);
+        write_file(RESTART_FILE, &restart_key);
+        crate::sys::remove(std::path::Path::new(FORCE_FILE));
         eprintln!("dns: started ({})", c.role);
     }
     crate::fw::sync(
@@ -290,10 +307,10 @@ pub fn deploy(cfg: Option<(&DnsCfg, &str)>) -> Result<(), String> {
         match crate::certbot::ensure(&c.host, &["kanki-dns.service"]) {
             Ok(()) if !had => {
                 // the service was restarted onto the new certificate
-                if !sh("systemctl is-active --quiet kanki-dns.service").0 {
-                    let _ = sh("systemctl restart kanki-dns.service");
+                if !dns_active() {
+                    systemctl(&["restart", "kanki-dns.service"]);
                 }
-                let _ = std::fs::write(RESTART_FILE, key_of(c));
+                write_file(RESTART_FILE, &key_of(c));
             }
             Ok(()) => {}
             Err(e) => {
@@ -302,25 +319,25 @@ pub fn deploy(cfg: Option<(&DnsCfg, &str)>) -> Result<(), String> {
             }
         }
     }
-    let _ = std::fs::write(SSL_ERR_FILE, &ssl_err);
+    write_file(SSL_ERR_FILE, &ssl_err);
     // no certificate yet: the config is sent again next round and certbot tries again (after 10 minutes)
-    let _ = std::fs::write(VER_FILE, if c.acme && !c.host.is_empty() && !crate::certbot::have(&c.host) { format!("{}-nossl", ver) } else { ver.to_string() });
+    write_file(VER_FILE, &if c.acme && !c.host.is_empty() && !crate::certbot::have(&c.host) { format!("{}-nossl", ver) } else { ver.to_string() });
     Ok(())
 }
 
 /// Restart the service (if this server runs it), e.g. after the ports it needs were freed.
 pub fn restart_if_installed() {
     if std::path::Path::new(UNIT).exists() {
-        let _ = sh("systemctl restart kanki-dns.service");
+        systemctl(&["restart", "kanki-dns.service"]);
     }
 }
 
 /// After an update the service still runs the old binary: restart it once onto the new one.
 pub fn restart_if_outdated() {
     let Ok(v) = std::fs::read_to_string(RUNNING_VER) else { return };
-    if v.trim() != crate::VERSION && std::path::Path::new(UNIT).exists() && sh("systemctl is-active --quiet kanki-dns.service").0 {
+    if v.trim() != crate::VERSION && std::path::Path::new(UNIT).exists() && dns_active() {
         eprintln!("dns: restarting onto v{}", crate::VERSION);
-        let _ = sh("systemctl restart kanki-dns.service");
+        systemctl(&["restart", "kanki-dns.service"]);
     }
 }
 
@@ -335,7 +352,7 @@ pub fn status() -> Value {
     if !std::path::Path::new(UNIT).exists() {
         return Value::Null;
     }
-    let active = sh("systemctl is-active --quiet kanki-dns.service").0;
+    let active = dns_active();
     let mut st: Value = std::fs::read_to_string(STATS_FILE).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
     // stale numbers from a stopped service would be counted again
     if !active || st["ts"].as_i64().map(|t| crate::util::now() - t > 60).unwrap_or(true) {
@@ -354,7 +371,8 @@ pub fn status() -> Value {
     // our ports that another program holds (Caddy, nginx … left from an earlier setup)
     st["taken"] = crate::certbot::taken_json(&crate::certbot::taken_cached(&needed_ports(), "kanki-dns.service"));
     if !active {
-        st["error"] = json!(sh("journalctl -u kanki-dns.service -n 5 --no-pager -o cat 2>/dev/null").1.lines().last().unwrap_or("not running").to_string());
+        let (_, out) = crate::sys::run("journalctl", &["-u", "kanki-dns.service", "-n", "5", "--no-pager", "-o", "cat"], 20);
+        st["error"] = json!(out.lines().last().unwrap_or("not running").to_string());
     }
     st
 }

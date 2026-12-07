@@ -34,7 +34,12 @@ where
     b.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(std::time::Duration::from_secs(10));
     b.http2().timer(hyper_util::rt::TokioTimer::new()).keep_alive_interval(Some(std::time::Duration::from_secs(30))).keep_alive_timeout(std::time::Duration::from_secs(20));
     let conn = b.serve_connection(hyper_util::rt::TokioIo::new(stream), svc);
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(1800), conn).await;
+    // the connection's end (closed, broken or at its time limit) is the end of this task either way
+    if let Ok(Err(e)) = tokio::time::timeout(std::time::Duration::from_secs(1800), conn).await {
+        if !e.to_string().contains("connection closed") {
+            eprintln!("DoH: {}", e);
+        }
+    }
 }
 
 /// base64url without padding (the `dns` parameter of a GET)
@@ -60,19 +65,19 @@ fn b64url(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn user_of(eng: &Engine, ip: IpAddr, token: Option<&str>) -> Option<i64> {
+/// Who asks: the token's user (3.85: through the limit of wrong tokens per address, like a registration; it was tried
+/// without one) or the address's. Err = this address sent too many wrong tokens.
+fn user_of(eng: &Engine, ip: IpAddr, token: Option<&str>) -> Result<Option<i64>, Response> {
     match token {
-        Some(t) => {
-            let uid = eng.live().cfg.users.iter().find(|u| !u.token.is_empty() && crate::util::ct_eq(&u.token.to_ascii_lowercase(), &t.to_ascii_lowercase())).map(|u| u.id)?;
-            eng.allow(ip, uid);
-            Some(uid)
-        }
-        None => eng.who(ip),
+        Some(t) => eng.token_login(ip, t).map_err(|()| {
+            (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "600"), (header::CACHE_CONTROL, "no-store")], "too many wrong tokens").into_response()
+        }),
+        None => Ok(eng.who(ip)),
     }
 }
 
 async fn reply(eng: &Engine, msg: &[u8], who: Option<i64>) -> Response {
-    if msg.len() < 12 || msg.len() > 4096 {
+    if msg.len() < 12 || msg.len() > super::wire::MAX_MSG {
         return (StatusCode::BAD_REQUEST, "bad dns message").into_response();
     }
     match eng.answer(msg, who).await {
@@ -85,8 +90,12 @@ async fn reply(eng: &Engine, msg: &[u8], who: Option<i64>) -> Response {
 }
 
 async fn get_common(eng: &Engine, ip: IpAddr, token: Option<&str>, q: &HashMap<String, String>) -> Response {
-    let Some(msg) = q.get("dns").and_then(|d| b64url(d)) else { return (StatusCode::BAD_REQUEST, "missing dns").into_response() };
-    reply(eng, &msg, user_of(eng, ip, token)).await
+    // the size is checked on the text before it is decoded (4096 bytes take at most 5462 characters)
+    let Some(msg) = q.get("dns").filter(|d| d.len() <= 5462).and_then(|d| b64url(d)) else { return (StatusCode::BAD_REQUEST, "missing dns").into_response() };
+    match user_of(eng, ip, token) {
+        Ok(who) => reply(eng, &msg, who).await,
+        Err(r) => r,
+    }
 }
 
 async fn post_common(eng: &Engine, ip: IpAddr, token: Option<&str>, h: &HeaderMap, body: &[u8]) -> Response {
@@ -94,7 +103,10 @@ async fn post_common(eng: &Engine, ip: IpAddr, token: Option<&str>, h: &HeaderMa
     if !ct.starts_with("application/dns-message") {
         return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "application/dns-message only").into_response();
     }
-    reply(eng, body, user_of(eng, ip, token)).await
+    match user_of(eng, ip, token) {
+        Ok(who) => reply(eng, body, who).await,
+        Err(r) => r,
+    }
 }
 
 async fn q_get(State(e): St, Extension(p): Extension<Peer>, Query(q): Query<HashMap<String, String>>) -> Response {

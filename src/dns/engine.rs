@@ -16,6 +16,12 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 const IDLE: Duration = Duration::from_secs(600);
+/// one write to a client or an upstream may take this long (a peer that stops reading is let go)
+const WRITE_WAIT: Duration = Duration::from_secs(15);
+/// TCP keepalive on every connection: a peer that vanished is noticed without a byte being sent
+const KEEPALIVE: Duration = Duration::from_secs(60);
+/// addresses the plain-DNS rate limit remembers at most
+const RATE_MAX: usize = 50_000;
 const HELLO_WAIT: Duration = Duration::from_secs(10);
 const MAX_CONNS: usize = 8192;
 const CACHE_MAX: usize = 50_000;
@@ -26,7 +32,6 @@ const WAY_PAUSE: Duration = Duration::from_secs(20);
 pub struct Live {
     pub cfg: DnsCfg,
     routed: HashSet<String>,
-    by_token: HashMap<String, DnsUser>,
     by_id: HashMap<i64, DnsUser>,
     answer: Vec<Ipv4Addr>,
     upstreams: Vec<SocketAddr>,
@@ -38,7 +43,6 @@ pub struct Live {
 impl Live {
     pub fn new(cfg: DnsCfg) -> Live {
         let routed = cfg.domains.iter().map(|d| d.trim().trim_matches('.').to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
-        let by_token = cfg.users.iter().filter(|u| !u.token.is_empty()).map(|u| (u.token.to_ascii_lowercase(), u.clone())).collect();
         let by_id = cfg.users.iter().map(|u| (u.id, u.clone())).collect();
         let answer: Vec<Ipv4Addr> = cfg.answer_ip.split(',').filter_map(|s| s.trim().parse().ok()).collect();
         let mut upstreams: Vec<SocketAddr> = cfg
@@ -53,7 +57,7 @@ impl Live {
             upstreams = vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()];
         }
         let system = system_resolvers(&upstreams, &answer);
-        Live { cfg, routed, by_token, by_id, answer, upstreams, system }
+        Live { cfg, routed, by_id, answer, upstreams, system }
     }
 
     /// Is this name (or one of its parents) a routed service?
@@ -81,11 +85,18 @@ impl Live {
         !h.is_empty() && (name == h || name.strip_suffix(h).map(|p| p.ends_with('.')).unwrap_or(false))
     }
 
-    /// The user whose token is the first label of `<token>.<host>`.
-    fn user_of_name(&self, name: &str) -> Option<&DnsUser> {
+    /// The first label of `<token>.<host>` (whose token it is, `Engine::token_user` says)
+    fn token_of_name<'a>(&self, name: &'a str) -> Option<&'a str> {
         let h = self.cfg.host.as_str();
-        let token = name.strip_suffix(h)?.strip_suffix('.')?;
-        self.by_token.get(token)
+        if h.is_empty() {
+            return None;
+        }
+        name.strip_suffix(h)?.strip_suffix('.').filter(|t| !t.is_empty() && !t.contains('.'))
+    }
+
+    /// Does user `uid` still have this token? (a connection opened with it stops when it is changed)
+    fn token_still(&self, uid: i64, token: &str) -> bool {
+        self.by_id.get(&uid).is_some_and(|u| !u.token.is_empty() && crate::util::ct_eq(&u.token.to_ascii_lowercase(), &token.to_ascii_lowercase()))
     }
 }
 
@@ -122,6 +133,8 @@ pub struct Engine {
     /// 3.72: failed registrations per address (wrong token): at most `REG_FAILS` in `REG_WINDOW`
     reg_fail: Mutex<HashMap<IpAddr, (u32, Instant)>>,
     pub conns: AtomicUsize,
+    /// replies over UDP that could not be sent (the client's address is unreachable)
+    pub send_fail: AtomicU64,
     pub errors: Mutex<Vec<String>>,
     /// queries answered: all, routed to us, from the cache, refused (not a subscriber)
     pub q_total: AtomicU64,
@@ -167,6 +180,7 @@ impl Engine {
             rate: Mutex::new(HashMap::new()),
             reg_fail: Mutex::new(HashMap::new()),
             conns: AtomicUsize::new(0),
+            send_fail: AtomicU64::new(0),
             errors: Mutex::new(vec![]),
             q_total: AtomicU64::new(0),
             q_routed: AtomicU64::new(0),
@@ -238,20 +252,58 @@ impl Engine {
         found
     }
 
+    /// 3.85: a token in a DoH path or a DoT name opens the server like a registration does: through the same limit of
+    /// wrong tokens per address (they were tried without one, as fast as a client could send them). Ok(None) = a
+    /// wrong token (counted); Err = this address must wait.
+    pub fn token_login(&self, ip: IpAddr, token: &str) -> Result<Option<i64>, ()> {
+        if !self.reg_allowed(ip) {
+            return Err(());
+        }
+        match self.token_user(token) {
+            Some(uid) => {
+                self.allow(ip, uid);
+                Ok(Some(uid))
+            }
+            None => {
+                self.reg_failed(ip);
+                Ok(None)
+            }
+        }
+    }
+
     pub fn live(&self) -> Arc<Live> {
         self.live.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn reload(&self, cfg: DnsCfg) {
         let old = self.live();
-        // a user whose addresses the admin cleared (a new epoch) must register again
-        let kicked: Vec<i64> = cfg.users.iter().filter(|u| old.by_id.get(&u.id).map(|o| o.epoch != u.epoch).unwrap_or(false)).map(|u| u.id).collect();
+        // a user whose addresses the admin cleared (a new epoch), whose token changed (3.85: the old token's
+        // devices kept their addresses until they ran out) or who is gone must register again
+        let kicked: HashSet<i64> = old
+            .by_id
+            .values()
+            .filter(|o| cfg.users.iter().find(|u| u.id == o.id).is_none_or(|u| o.epoch != u.epoch || o.token != u.token))
+            .map(|o| o.id)
+            .collect();
+        // 3.85: a smaller address limit applies at once (the newest addresses stay)
+        let limits: HashMap<i64, usize> = cfg.users.iter().filter(|u| u.max_ips > 0).map(|u| (u.id, u.max_ips as usize)).collect();
         *self.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Live::new(cfg));
+        let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         if !kicked.is_empty() {
-            let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
             g.ips.retain(|_, v| !kicked.contains(&v.0));
-            for id in kicked {
-                g.order.remove(&id);
+            for id in &kicked {
+                g.order.remove(id);
+            }
+        }
+        let Gate { ips, order } = &mut *g;
+        for (uid, q) in order.iter_mut() {
+            let Some(max) = limits.get(uid) else { continue };
+            while q.len() > *max {
+                if let Some(x) = q.pop_front() {
+                    if ips.get(&x).map(|e| e.0) == Some(*uid) {
+                        ips.remove(&x);
+                    }
+                }
             }
         }
     }
@@ -361,10 +413,19 @@ impl Engine {
         c.retain(|_, e| now.duration_since(e.at).as_secs() < e.ttl as u64);
     }
 
-    /// Plain DNS from one address: at most ~100 queries a second (a burst of 300).
+    /// Plain DNS from one address: at most ~100 queries a second (a burst of 300). 3.85: at most `RATE_MAX`
+    /// addresses are remembered (spoofed sources grew the table without end): when it is full the ones whose bucket
+    /// has filled up again go first (forgetting them changes nothing); while every one left is being limited, a new
+    /// address waits
     fn rate_ok(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
         let mut r = self.rate.lock().unwrap_or_else(|e| e.into_inner());
+        if r.len() >= RATE_MAX && !r.contains_key(&ip) {
+            r.retain(|_, v| v.0 + now.duration_since(v.1).as_secs_f64() * 100.0 < 300.0);
+            if r.len() >= RATE_MAX {
+                return false;
+            }
+        }
         let e = r.entry(ip).or_insert((300.0, now));
         let add = now.duration_since(e.1).as_secs_f64() * 100.0;
         e.0 = (e.0 + add).min(300.0);
@@ -530,39 +591,86 @@ fn public_v4(ip: Ipv4Addr) -> bool {
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64 || ip.octets()[0] == 0 || ip.octets()[0] >= 240)
 }
 
-/// One query to the upstream resolvers: the first one, then the next ones after a short wait.
+/// The socket the upstreams are asked from: dual-stack (`[::]`, IPv4 as mapped addresses) so IPv4 and IPv6 upstreams
+/// can follow each other (an IPv6 upstream after an IPv4 one was sent from an IPv4 socket and always failed); IPv4
+/// only where the kernel has no IPv6
+struct UpSock {
+    sock: UdpSocket,
+    dual: bool,
+}
+
+impl UpSock {
+    fn open() -> Option<UpSock> {
+        let dual = (|| {
+            let s = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+            s.set_only_v6(false)?;
+            s.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into())?;
+            s.set_nonblocking(true)?;
+            UdpSocket::from_std(s.into())
+        })();
+        match dual {
+            Ok(sock) => Some(UpSock { sock, dual: true }),
+            Err(_) => {
+                let s = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.set_nonblocking(true).map(|_| s)).ok()?;
+                UdpSocket::from_std(s).ok().map(|sock| UpSock { sock, dual: false })
+            }
+        }
+    }
+
+    async fn send(&self, pkt: &[u8], to: SocketAddr) -> bool {
+        let to = match (self.dual, to) {
+            (true, SocketAddr::V4(a)) => SocketAddr::new(IpAddr::V6(a.ip().to_ipv6_mapped()), a.port()),
+            (false, SocketAddr::V6(_)) => return false,
+            (_, a) => a,
+        };
+        self.sock.send_to(pkt, to).await.is_ok()
+    }
+
+    async fn recv(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        let (n, from) = self.sock.recv_from(buf).await?;
+        Ok((n, SocketAddr::new(canon(from.ip()), from.port())))
+    }
+}
+
+/// One query to the upstream resolvers: the first one, then the next ones after a short wait. A reply counts only
+/// when it answers exactly what was asked (`wire::reply_to`).
 async fn upstream(ups: &[SocketAddr], req: &[u8]) -> Option<Vec<u8>> {
+    if req.len() < 12 || req.len() > wire::MAX_MSG || ups.is_empty() {
+        return None;
+    }
     let id: u16 = rand::random();
     let mut pkt = req.to_vec();
     pkt[0..2].copy_from_slice(&id.to_be_bytes());
-    let sock = UdpSocket::bind(if ups[0].is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await.ok()?;
+    let sock = UpSock::open()?;
     let deadline = Instant::now() + Duration::from_millis(2500);
     let mut next = 0usize;
-    let mut buf = vec![0u8; 4096];
+    let mut buf = vec![0u8; wire::MAX_MSG + 1];
+    let tries = ups.len().min(3);
     loop {
-        if next < ups.len().min(3) {
-            let _ = sock.send_to(&pkt, ups[next]).await;
+        if next < tries {
+            if !sock.send(&pkt, ups[next]).await {
+                eprintln!("DNS: the query could not be sent to {}", ups[next]);
+            }
             next += 1;
         }
-        let wait = if next < ups.len().min(3) { Duration::from_millis(400) } else { deadline.saturating_duration_since(Instant::now()) };
+        let wait = if next < tries { Duration::from_millis(400) } else { deadline.saturating_duration_since(Instant::now()) };
         let until = Instant::now() + wait;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
-            match tokio::time::timeout(left, sock.recv_from(&mut buf)).await {
+            match tokio::time::timeout(left, sock.recv(&mut buf)).await {
                 Ok(Ok((n, from))) => {
                     let r = &buf[..n];
-                    if !ups.contains(&from) || n < 12 || r[0..2] != id.to_be_bytes() || r[2] & 0x80 == 0 {
+                    if !ups.contains(&from) || !wire::reply_to(r, &pkt) {
                         continue;
                     }
                     let mut out = if wire::truncated(r) { tcp_query(from, &pkt).await.unwrap_or_else(|| r.to_vec()) } else { r.to_vec() };
                     out[0..2].copy_from_slice(&req[0..2]);
                     return Some(out);
                 }
-                Ok(Err(_)) => break,
-                Err(_) => break,
+                Ok(Err(_)) | Err(_) => break,
             }
         }
         if Instant::now() >= deadline {
@@ -571,16 +679,24 @@ async fn upstream(ups: &[SocketAddr], req: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// The same query over TCP (a truncated UDP reply): None unless the reply answers it
 async fn tcp_query(to: SocketAddr, pkt: &[u8]) -> Option<Vec<u8>> {
+    if pkt.len() > wire::MAX_MSG {
+        return None;
+    }
     let f = async {
         let mut s = TcpStream::connect(to).await.ok()?;
         let mut m = (pkt.len() as u16).to_be_bytes().to_vec();
         m.extend_from_slice(pkt);
         s.write_all(&m).await.ok()?;
         let len = s.read_u16().await.ok()? as usize;
+        // the length is checked before anything is allocated for it
+        if !(12..=wire::MAX_MSG).contains(&len) {
+            return None;
+        }
         let mut r = vec![0u8; len];
         s.read_exact(&mut r).await.ok()?;
-        Some(r)
+        wire::reply_to(&r, pkt).then_some(r)
     };
     tokio::time::timeout(Duration::from_secs(3), f).await.ok().flatten()
 }
@@ -743,7 +859,12 @@ async fn udp_loop(eng: Arc<Engine>, sock: Arc<UdpSocket>) {
                     r = wire::empty(&pkt, &q, rc);
                     r[2] |= 0x02;
                 }
-                let _ = sock.send_to(&r, from).await;
+                if let Err(e) = sock.send_to(&r, from).await {
+                    // a client that cannot be reached any more: counted, not logged once per packet
+                    if e.kind() != std::io::ErrorKind::WouldBlock {
+                        eng.send_fail.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
             }
             drop(permit);
         });
@@ -778,14 +899,11 @@ async fn accept_loop(eng: Arc<Engine>, l: TcpListener, kind: Kind) {
         eng.conns.fetch_add(1, Ordering::Relaxed);
         let g = ConnGuard(eng.clone());
         let (eng, kind) = (eng.clone(), kind.clone());
-        let _ = s.set_nodelay(true);
+        tune(&s);
         tokio::spawn(async move {
             let ip = canon(peer.ip());
             match kind {
-                Kind::Dns53 => {
-                    let who = eng.who(ip);
-                    dns_stream(&eng, s, who, Duration::from_secs(30)).await
-                }
+                Kind::Dns53 => dns_stream(&eng, s, ip, None, Duration::from_secs(30)).await,
                 Kind::Dot(t) => dot(&eng, s, ip, t).await,
                 Kind::Https(t) => https(&eng, s, ip, t).await,
                 Kind::Http => http(&eng, s, ip).await,
@@ -796,18 +914,45 @@ async fn accept_loop(eng: Arc<Engine>, l: TcpListener, kind: Kind) {
     }
 }
 
-/// DNS over a stream: 2-byte length, message, repeated (TCP 53 and DoT).
-async fn dns_stream<S: AsyncRead + AsyncWrite + Unpin>(eng: &Engine, mut s: S, who: Option<i64>, idle: Duration) {
+/// Nodelay and keepalive on a connection (a peer that vanished is let go without a byte being sent)
+fn tune(s: &TcpStream) {
+    let r = s.set_nodelay(true).and_then(|_| socket2::SockRef::from(s).set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEPALIVE).with_interval(Duration::from_secs(15))));
+    if let Err(e) = r {
+        eprintln!("DNS: socket options: {}", e);
+    }
+}
+
+/// Write all of `b`, within `WRITE_WAIT`
+async fn send_all<W: AsyncWrite + Unpin>(w: &mut W, b: &[u8]) -> bool {
+    matches!(tokio::time::timeout(WRITE_WAIT, w.write_all(b)).await, Ok(Ok(())))
+}
+
+/// One length-prefixed DNS message of a stream: None at the end, when it is too slow, or when its length is not
+/// that of a DNS message (checked before anything is allocated for it)
+async fn read_msg<S: AsyncRead + Unpin>(s: &mut S, idle: Duration) -> Option<Vec<u8>> {
+    let Ok(Ok(len)) = tokio::time::timeout(idle, s.read_u16()).await else { return None };
+    let len = len as usize;
+    if !(12..=wire::MAX_MSG).contains(&len) {
+        return None;
+    }
+    let mut m = vec![0u8; len];
+    matches!(tokio::time::timeout(HELLO_WAIT, s.read_exact(&mut m)).await, Ok(Ok(_))).then_some(m)
+}
+
+/// DNS over a stream: 2-byte length, message, repeated (TCP 53 and DoT). Who asks is worked out again for every
+/// query (3.85: a connection kept the user it started with after the user was removed, kicked or given a new
+/// token): `token` = the DoT name's token, which must still be that user's; else the address must still be allowed.
+async fn dns_stream<S: AsyncRead + AsyncWrite + Unpin>(eng: &Engine, mut s: S, ip: IpAddr, token: Option<(i64, String)>, idle: Duration) {
     loop {
-        let Ok(Ok(len)) = tokio::time::timeout(idle, s.read_u16()).await else { return };
-        let mut m = vec![0u8; len as usize];
-        if !matches!(tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut m)).await, Ok(Ok(_))) {
-            return;
-        }
+        let Some(m) = read_msg(&mut s, idle).await else { return };
+        let who = match &token {
+            Some((uid, t)) => eng.live().token_still(*uid, t).then_some(*uid),
+            None => eng.who(ip),
+        };
         let Some(r) = eng.answer(&m, who).await else { continue };
         let mut out = (r.len() as u16).to_be_bytes().to_vec();
         out.extend_from_slice(&r);
-        if s.write_all(&out).await.is_err() {
+        if !send_all(&mut s, &out).await {
             return;
         }
     }
@@ -817,16 +962,17 @@ async fn dot(eng: &Arc<Engine>, s: TcpStream, ip: IpAddr, t: Arc<rustls::ServerC
     let acc = tokio_rustls::TlsAcceptor::from(t);
     let Ok(Ok(tls)) = tokio::time::timeout(HELLO_WAIT, acc.accept(s)).await else { return };
     let name = tls.get_ref().1.server_name().map(|x| x.to_ascii_lowercase()).unwrap_or_default();
-    let live = eng.live();
-    let who = match live.user_of_name(&name) {
-        Some(u) => {
-            eng.allow(ip, u.id);
-            Some(u.id)
-        }
-        None => eng.who(ip),
+    let label = eng.live().token_of_name(&name).map(|t| t.to_string());
+    // a token in the name: through the limit of wrong tokens per address, like a registration
+    let token = match label {
+        Some(t) => match eng.token_login(ip, &t) {
+            Ok(Some(uid)) => Some((uid, t)),
+            Ok(None) => None,
+            Err(()) => return,
+        },
+        None => None,
     };
-    drop(live);
-    dns_stream(eng, tls, who, Duration::from_secs(60)).await;
+    dns_stream(eng, tls, ip, token, Duration::from_secs(60)).await;
 }
 
 /// Bytes already read in front of the rest of a stream.
@@ -930,19 +1076,19 @@ async fn http(eng: &Arc<Engine>, mut s: TcpStream, ip: IpAddr) {
     // Let's Encrypt checking this server's name for certbot (webroot): DNS keeps running meanwhile
     if let Some(body) = crate::certbot::challenge(&path) {
         let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
-        let _ = s.write_all(resp.as_bytes()).await;
+        send_all(&mut s, resp.as_bytes()).await;
         return;
     }
     let live = eng.live();
     if live.own(&host) || host.parse::<IpAddr>().is_ok() {
         // 3.72: the admin closed plain-HTTP registration (every app registers over HTTPS now)
         if live.cfg.plain_register == Some(false) && path.starts_with("/kdns/r/") {
-            let _ = s.write_all(b"HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nLink: </r/>; rel=\"successor-version\"\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}").await;
+            send_all(&mut s, b"HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nLink: </r/>; rel=\"successor-version\"\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}").await;
             return;
         }
         drop(live);
         if !eng.reg_allowed(ip) {
-            let _ = s.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            send_all(&mut s, b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
             return;
         }
         let body = match path.strip_prefix("/kdns/r/").map(|t| eng.token_user(t)) {
@@ -959,11 +1105,11 @@ async fn http(eng: &Arc<Engine>, mut s: TcpStream, ip: IpAddr) {
         // 3.68: plain-HTTP registration is deprecated (the token crosses the network in clear); it keeps working
         // for the apps that still use it, and points at the HTTPS one (`/r/<token>` on the DoH host)
         let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nDeprecation: true\r\nLink: </r/>; rel=\"successor-version\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
-        let _ = s.write_all(resp.as_bytes()).await;
+        send_all(&mut s, resp.as_bytes()).await;
         return;
     }
     let Some(uid) = eng.who(ip) else {
-        let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        send_all(&mut s, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
         return;
     };
     if !live.routed(&host) {
@@ -1028,36 +1174,87 @@ async fn intake(eng: &Arc<Engine>, mut s: TcpStream) {
 /// address.
 async fn relay_queries(eng: &Arc<Engine>, mut s: TcpStream) {
     loop {
-        let Ok(Ok(len)) = tokio::time::timeout(Duration::from_secs(30), s.read_u16()).await else { return };
-        let mut req = vec![0u8; len as usize];
-        if tokio::time::timeout(HELLO_WAIT, s.read_exact(&mut req)).await.map(|r| r.is_err()).unwrap_or(true) {
-            return;
-        }
+        let Some(req) = read_msg(&mut s, Duration::from_secs(30)).await else { return };
         let Some(q) = wire::parse_query(&req) else { return };
         let live = eng.live();
         let r = eng.forward(&req, &q, &live).await.unwrap_or_else(|| wire::empty(&req, &q, wire::SERVFAIL));
         let mut out = (r.len() as u16).to_be_bytes().to_vec();
         out.extend_from_slice(&r);
-        if s.write_all(&out).await.is_err() {
+        if !send_all(&mut s, &out).await {
             return;
         }
     }
 }
 
-/// One query of a relay to its exit through the tunnel (None when the exit does not answer).
+/// Connections to the exit kept open between queries (the exit answers many on one, idle up to 30 s)
+const EXIT_POOL: usize = 8;
+const EXIT_IDLE: Duration = Duration::from_secs(20);
+
+/// (exit address, relay key) -> open connections already past their "KDNS1" line, with when each was last used
+type ExitPool = HashMap<(String, String), Vec<(TcpStream, Instant)>>;
+
+fn exit_pool() -> &'static Mutex<ExitPool> {
+    static P: std::sync::OnceLock<Mutex<ExitPool>> = std::sync::OnceLock::new();
+    P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// One query and its reply on an open connection to the exit
+async fn ask_exit(s: &mut TcpStream, req: &[u8]) -> Option<Vec<u8>> {
+    let mut m = (req.len() as u16).to_be_bytes().to_vec();
+    m.extend_from_slice(req);
+    if !send_all(s, &m).await {
+        return None;
+    }
+    let r = read_msg(s, Duration::from_millis(2500)).await?;
+    wire::reply_to(&r, req).then_some(r)
+}
+
+/// One query of a relay to its exit through the tunnel (None when the exit does not answer). 3.85: on a pooled
+/// connection (a TCP handshake through the tunnel for every query made each name wait twice as long); a pooled one
+/// that the exit closed meanwhile is replaced by a new one at once.
 async fn via_exit(addr: &str, key: &str, req: &[u8]) -> Option<Vec<u8>> {
+    if req.len() < 12 || req.len() > wire::MAX_MSG {
+        return None;
+    }
+    let pk = (addr.to_string(), key.to_string());
     let f = async {
-        let mut s = TcpStream::connect(addr).await.ok()?;
-        let mut m = format!("KDNS1 {} 53\n", key).into_bytes();
-        m.extend_from_slice(&(req.len() as u16).to_be_bytes());
-        m.extend_from_slice(req);
-        s.write_all(&m).await.ok()?;
-        let len = s.read_u16().await.ok()? as usize;
-        let mut r = vec![0u8; len];
-        s.read_exact(&mut r).await.ok()?;
-        (r.len() >= 12 && r[0..2] == req[0..2]).then_some(r)
+        let pooled = {
+            let mut p = exit_pool().lock().unwrap_or_else(|e| e.into_inner());
+            let v = p.entry(pk.clone()).or_default();
+            v.retain(|(_, at)| at.elapsed() < EXIT_IDLE);
+            v.pop().map(|(s, _)| s)
+        };
+        let (s, r) = match pooled {
+            Some(mut s) => match ask_exit(&mut s, req).await {
+                Some(r) => (s, r),
+                None => {
+                    let mut s = open_exit(addr, key).await?;
+                    let r = ask_exit(&mut s, req).await?;
+                    (s, r)
+                }
+            },
+            None => {
+                let mut s = open_exit(addr, key).await?;
+                let r = ask_exit(&mut s, req).await?;
+                (s, r)
+            }
+        };
+        let mut p = exit_pool().lock().unwrap_or_else(|e| e.into_inner());
+        let v = p.entry(pk).or_default();
+        // past the pool's size the connection is closed here
+        if v.len() < EXIT_POOL {
+            v.push((s, Instant::now()));
+        }
+        Some(r)
     };
     tokio::time::timeout(Duration::from_millis(2500), f).await.ok().flatten()
+}
+
+/// A new connection to the exit, past its "KDNS1 <key> 53" line
+async fn open_exit(addr: &str, key: &str) -> Option<TcpStream> {
+    let mut s = TcpStream::connect(addr).await.ok()?;
+    tune(&s);
+    send_all(&mut s, format!("KDNS1 {} 53\n", key).as_bytes()).await.then_some(s)
 }
 
 /// The data center's resolvers from resolv.conf (systemd-resolved's real ones first), IPv4 only,
@@ -1101,7 +1298,7 @@ async fn carry(eng: &Arc<Engine>, client: TcpStream, pre: Vec<u8>, name: &str, p
         let key = live.cfg.relay_key.clone();
         drop(live);
         let Ok(Ok(mut u)) = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr)).await else { return };
-        if u.write_all(format!("KDNS1 {} {}\n", key, port).as_bytes()).await.is_err() {
+        if !send_all(&mut u, format!("KDNS1 {} {}\n", key, port).as_bytes()).await {
             return;
         }
         u
@@ -1118,9 +1315,9 @@ async fn carry(eng: &Arc<Engine>, client: TcpStream, pre: Vec<u8>, name: &str, p
         let Some(u) = got else { return };
         u
     };
-    let _ = up.set_nodelay(true);
+    tune(&up);
     let mut up = up;
-    if up.write_all(&pre).await.is_err() {
+    if !send_all(&mut up, &pre).await {
         return;
     }
     if let Some(st) = &stat {
@@ -1139,7 +1336,7 @@ async fn pump(a: TcpStream, b: TcpStream, stat: Option<Arc<UserStat>>) {
         loop {
             match tokio::time::timeout(IDLE, ar.read(&mut buf)).await {
                 Ok(Ok(n)) if n > 0 => {
-                    if bw.write_all(&buf[..n]).await.is_err() {
+                    if !send_all(&mut bw, &buf[..n]).await {
                         break;
                     }
                     if let Some(s) = &s1 {
@@ -1149,14 +1346,19 @@ async fn pump(a: TcpStream, b: TcpStream, stat: Option<Arc<UserStat>>) {
                 _ => break,
             }
         }
-        let _ = bw.shutdown().await;
+        // the end of this direction: a peer already gone or too slow to take the FIN needs nothing more
+        if let Ok(Err(e)) = tokio::time::timeout(WRITE_WAIT, bw.shutdown()).await {
+            if e.kind() != std::io::ErrorKind::NotConnected {
+                eprintln!("DNS: closing a carried connection: {}", e);
+            }
+        }
     };
     let down = async move {
         let mut buf = vec![0u8; 32 * 1024];
         loop {
             match tokio::time::timeout(IDLE, br.read(&mut buf)).await {
                 Ok(Ok(n)) if n > 0 => {
-                    if aw.write_all(&buf[..n]).await.is_err() {
+                    if !send_all(&mut aw, &buf[..n]).await {
                         break;
                     }
                     if let Some(s) = &stat {
@@ -1166,7 +1368,12 @@ async fn pump(a: TcpStream, b: TcpStream, stat: Option<Arc<UserStat>>) {
                 _ => break,
             }
         }
-        let _ = aw.shutdown().await;
+        // the end of this direction: a peer already gone or too slow to take the FIN needs nothing more
+        if let Ok(Err(e)) = tokio::time::timeout(WRITE_WAIT, aw.shutdown()).await {
+            if e.kind() != std::io::ErrorKind::NotConnected {
+                eprintln!("DNS: closing a carried connection: {}", e);
+            }
+        }
     };
     tokio::join!(up, down);
 }
@@ -1249,9 +1456,148 @@ mod tests {
         assert!(l.own("de.dns.example.com"));
         assert!(l.own("aaaa1111.de.dns.example.com"));
         assert!(!l.own("xde.dns.example.com"));
-        assert_eq!(l.user_of_name("aaaa1111.de.dns.example.com").map(|u| u.id), Some(1));
-        assert!(l.user_of_name("zzzz.de.dns.example.com").is_none());
-        assert!(l.user_of_name("de.dns.example.com").is_none());
+        assert_eq!(l.token_of_name("aaaa1111.de.dns.example.com"), Some("aaaa1111"));
+        assert!(l.token_of_name("a.b.de.dns.example.com").is_none());
+        assert!(l.token_of_name("de.dns.example.com").is_none());
+        assert!(l.token_of_name("xde.dns.example.com").is_none());
+        assert!(l.token_still(1, "AAAA1111") && !l.token_still(1, "bbbb2222") && !l.token_still(9, "aaaa1111"));
+    }
+
+    /// 3.85: a reply is used only when it answers what was asked
+    #[test]
+    fn only_the_reply_to_the_question_is_taken() {
+        let q = wire::build_query(0x1234, "www.example.com", wire::A);
+        let parsed = wire::parse_query(&q).unwrap();
+        let good = wire::answer_a(&q, &parsed, &[Ipv4Addr::new(192, 0, 2, 1)], 60);
+        assert!(wire::reply_to(&good, &q));
+        // 0x20: the same name in other letters is the same question
+        let mut upper = good.clone();
+        upper[13] = b'W';
+        assert!(wire::reply_to(&upper, &q));
+        // another id, a query instead of a reply, another name, cut short, too long, an empty packet
+        let mut id = good.clone();
+        id[1] ^= 1;
+        let mut qr = good.clone();
+        qr[2] &= 0x7f;
+        let other = {
+            let q2 = wire::build_query(0x1234, "www.example.net", wire::A);
+            let p2 = wire::parse_query(&q2).unwrap();
+            wire::answer_a(&q2, &p2, &[Ipv4Addr::new(192, 0, 2, 66)], 60)
+        };
+        let mut long = good.clone();
+        long.resize(wire::MAX_MSG + 1, 0);
+        for (bad, why) in [(&id, "id"), (&qr, "qr"), (&other, "question"), (&good[..parsed.end - 2].to_vec(), "short"), (&long, "long"), (&vec![], "empty")] {
+            assert!(!wire::reply_to(bad, &q), "{}", why);
+        }
+    }
+
+    /// 3.85: a resolver that answers with a forged id or for another name first is not believed or cached
+    #[tokio::test]
+    async fn forged_upstream_replies_are_dropped() {
+        let up = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = up.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 1500];
+            while let Ok((n, from)) = up.recv_from(&mut b).await {
+                let req = b[..n].to_vec();
+                let q = wire::parse_query(&req).unwrap();
+                // wrong id, then an answer for another name with the right id, then the real one
+                let mut forged = wire::answer_a(&req, &q, &[Ipv4Addr::new(192, 0, 2, 66)], 3000);
+                forged[0] ^= 0xff;
+                let other_q = wire::build_query(u16::from_be_bytes([req[0], req[1]]), "evil.example.net", wire::A);
+                let other_p = wire::parse_query(&other_q).unwrap();
+                let other = wire::answer_a(&other_q, &other_p, &[Ipv4Addr::new(192, 0, 2, 67)], 3000);
+                for r in [forged, other, wire::answer_a(&req, &q, &[Ipv4Addr::new(192, 0, 2, 1)], 120)] {
+                    if up.send_to(&r, from).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let mut c = cfg();
+        c.upstreams = vec![addr.to_string()];
+        let e = Engine::new(c);
+        e.allow("198.51.100.9".parse().unwrap(), 1);
+        for _ in 0..2 {
+            let q = wire::build_query(7, "www.example.com", wire::A);
+            let r = e.answer(&q, Some(1)).await.unwrap();
+            assert_eq!(wire::a_records(&r), vec![Ipv4Addr::new(192, 0, 2, 1)]);
+            assert_eq!(&r[0..2], &q[0..2]);
+        }
+    }
+
+    /// 3.85: tokens in a DoT name or a DoH path count against the same limit as registrations; a changed token or a
+    /// smaller address limit applies at once
+    #[test]
+    fn tokens_are_limited_and_changes_apply_at_once() {
+        let tok = "0123456789abcdef0123";
+        let mut c = cfg();
+        c.users.push(DnsUser { id: 7, name: "t".into(), token: tok.into(), max_ips: 3, ..Default::default() });
+        let e = Engine::new(c.clone());
+        let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(198, 51, 100, n));
+        assert_eq!(e.token_login(ip(1), tok), Ok(Some(7)));
+        assert_eq!(e.who(ip(1)), Some(7));
+        for i in 0..REG_FAILS {
+            assert_eq!(e.token_login(ip(2), &format!("{:020x}", i)), Ok(None));
+        }
+        // guessing: the right token from that address waits too, another address does not
+        assert_eq!(e.token_login(ip(2), tok), Err(()));
+        assert_eq!(e.token_login(ip(3), tok), Ok(Some(7)));
+        e.allow(ip(4), 7);
+        // the limit goes down to 1: only the newest address stays
+        c.users.last_mut().unwrap().max_ips = 1;
+        e.reload(c.clone());
+        assert_eq!((e.who(ip(1)), e.who(ip(3)), e.who(ip(4))), (None, None, Some(7)));
+        // a new token: the old token's addresses must register again
+        c.users.last_mut().unwrap().token = "ffffffffffffffffffff".into();
+        e.reload(c.clone());
+        assert_eq!(e.who(ip(4)), None);
+        assert!(!e.live().token_still(7, tok));
+        // a user taken out: the same
+        e.allow(ip(5), 7);
+        c.users.pop();
+        e.reload(c);
+        assert_eq!(e.who(ip(5)), None);
+    }
+
+    /// 3.85: the rate table of plain DNS does not grow past RATE_MAX
+    #[test]
+    fn the_rate_table_is_bounded() {
+        let e = Engine::new(cfg());
+        for i in 0..RATE_MAX as u32 {
+            assert!(e.rate_ok(IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + i))));
+        }
+        assert_eq!(e.rate.lock().unwrap().len(), RATE_MAX);
+        // all still being limited (they just asked): a new address waits, the table stays as it is
+        {
+            let mut r = e.rate.lock().unwrap();
+            for v in r.values_mut() {
+                v.0 = 0.0;
+            }
+        }
+        assert!(!e.rate_ok("198.51.100.1".parse().unwrap()));
+        assert_eq!(e.rate.lock().unwrap().len(), RATE_MAX);
+        // when their buckets have filled again they are forgotten for the new one
+        {
+            let mut r = e.rate.lock().unwrap();
+            for v in r.values_mut() {
+                v.0 = 300.0;
+            }
+        }
+        assert!(e.rate_ok("198.51.100.1".parse().unwrap()));
+        assert!(e.rate.lock().unwrap().len() < 10);
+    }
+
+    /// 3.85: a stream message of a length no DNS message has closes the connection before anything is allocated
+    #[tokio::test]
+    async fn stream_lengths_are_checked_first() {
+        for len in [0u16, 11, (wire::MAX_MSG + 1) as u16, u16::MAX] {
+            let (mut a, b) = tokio::io::duplex(64);
+            a.write_all(&len.to_be_bytes()).await.unwrap();
+            let e = Engine::new(cfg());
+            let r = tokio::time::timeout(Duration::from_secs(2), dns_stream(&e, b, "198.51.100.1".parse().unwrap(), None, Duration::from_secs(5))).await;
+            assert!(r.is_ok(), "length {} kept the stream open", len);
+        }
     }
 
     #[test]

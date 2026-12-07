@@ -196,7 +196,7 @@ pub(crate) fn agent_knows(ver: &str, tr: &str) -> bool {
 
 /// (TCP, UDP): the protocols the tunnel port of a transport occupies on the listening server.
 /// `dual` listens on both, on the same port number.
-fn port_protos(tr: &str) -> (bool, bool) {
+pub(crate) fn port_protos(tr: &str) -> (bool, bool) {
     match tr {
         "quic" | "kcp" | "hq" | "hy2" | "game" => (false, true),
         "dual" => (true, true),
@@ -2444,7 +2444,7 @@ fn own_clash(t: &Tunnel) -> Option<String> {
 /// 3.85: the one rule for every place a tunnel is turned on or changed (save, enable, a transport rotation): two
 /// enabled tunnels may not need the same port of the same protocol on the same server (`tunnel_needs`), and one
 /// ICMP KANKI-UP per exit (ICMP has no ports). Each place had its own copy of this, and they had drifted apart.
-fn clash_with(list: &[Tunnel], t: &Tunnel) -> Option<String> {
+pub(crate) fn clash_with(list: &[Tunnel], t: &Tunnel) -> Option<String> {
     let mine = tunnel_needs(t);
     let icmp = |x: &Tunnel| x.kind == "kup" && x.kup.as_ref().map(|c| c.raw_mode == "icmp").unwrap_or(false);
     for o in list.iter().filter(|o| o.id != t.id && o.enabled) {

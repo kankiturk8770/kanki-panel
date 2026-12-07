@@ -147,8 +147,12 @@ fn ttl_offsets(b: &[u8]) -> Option<Vec<usize>> {
     let mut i = 12;
     for _ in 0..qd {
         i = skip_name(b, i)? + 4;
+        if i > b.len() {
+            return None;
+        }
     }
-    let mut out = Vec::with_capacity(rr);
+    // the counts are the sender's word: a record takes at least 11 bytes, so a short packet cannot ask for more
+    let mut out = Vec::with_capacity(rr.min(b.len() / 12));
     for _ in 0..rr {
         i = skip_name(b, i)?;
         let t = u16_at(b, i)?;
@@ -162,6 +166,23 @@ fn ttl_offsets(b: &[u8]) -> Option<Vec<usize>> {
         }
     }
     Some(out)
+}
+
+/// the largest DNS message accepted from a client or an upstream (EDNS buffers above 4096 are not used here)
+pub const MAX_MSG: usize = 4096;
+
+/// Is `r` the reply to `q` (a query as it was sent, with its id): a response of the right size, with the id, one
+/// question and the same question (any letter case: 0x20 randomisation). Checked before a reply is cached,
+/// copied into or sliced.
+pub fn reply_to(r: &[u8], q: &[u8]) -> bool {
+    let Some(qq) = parse_query(q) else { return false };
+    r.len() >= 12
+        && r.len() <= MAX_MSG
+        && r[0..2] == q[0..2]
+        && r[2] & 0x80 != 0
+        && u16_at(r, 4) == Some(1)
+        && r.len() >= qq.end
+        && r[12..qq.end].eq_ignore_ascii_case(&q[12..qq.end])
 }
 
 pub fn rcode(b: &[u8]) -> u8 {
@@ -290,6 +311,22 @@ mod tests {
         dot[14] = b'.';
         assert!(parse_query(&dot).is_none());
         assert_eq!(error_for(&q, FORMERR).map(|r| rcode(&r)), Some(FORMERR));
+    }
+
+    #[test]
+    fn record_counts_are_not_believed() {
+        // a 12-byte reply claiming 65535 records of each kind: no answer, and no room made for them
+        let mut b = vec![0u8; 12];
+        b[2] = 0x80;
+        for k in [4, 6, 8, 10] {
+            b[k..k + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+        }
+        assert!(super::ttl_offsets(&b).is_none() && super::min_ttl(&b, 60).is_none());
+        // a question that runs past the end
+        let mut q = vec![0u8; 12];
+        q[5] = 1;
+        q.extend_from_slice(&[3, b'w', b'w']);
+        assert!(super::ttl_offsets(&q).is_none());
     }
 
     #[test]
