@@ -121,8 +121,9 @@ pub fn check_new_pass(p: &str) -> Result<(), String> {
 pub const MAX_ENTRIES: usize = 20_000;
 pub const MAX_BYTES: u64 = 2 << 30;
 
-/// A path inside the archive as plain names only (no root, no `..`, no `.` games)
-fn clean_rel(p: &Path) -> Result<std::path::PathBuf, String> {
+/// A path inside the archive as plain names only (no root, no `..`, no `.` games); None for the archive's own
+/// folder (`./`), which names nothing to make
+fn clean_rel(p: &Path) -> Result<Option<std::path::PathBuf>, String> {
     let mut out = std::path::PathBuf::new();
     for c in p.components() {
         match c {
@@ -131,10 +132,7 @@ fn clean_rel(p: &Path) -> Result<std::path::PathBuf, String> {
             _ => return Err(format!("unsafe path in the archive: {}", p.display())),
         }
     }
-    if out.as_os_str().is_empty() {
-        return Err("empty path in the archive".into());
-    }
-    Ok(out)
+    Ok((!out.as_os_str().is_empty()).then_some(out))
 }
 
 /// No part of `rel` under `root` may be a link that is already on disk (nothing is written through one)
@@ -157,9 +155,13 @@ fn no_link_on_the_way(root: &Path, rel: &Path) -> Result<(), String> {
 /// hard link, device or fifo stops the unpack.
 pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> {
     use std::io::Write;
-    let gz = flate2::read::GzDecoder::new(tgz);
+    use std::os::unix::fs::OpenOptionsExt;
+    // what the gzip stream may unpack to at all: the files' bytes plus a tar header (and padding) per entry, so a
+    // small archive that inflates without end (a gzip bomb) stops here, whatever its headers claim
+    let gz = flate2::read::GzDecoder::new(tgz).take(MAX_BYTES + (MAX_ENTRIES as u64 + 2) * 2048);
     let mut ar = tar::Archive::new(gz);
     let (mut n, mut total) = (0usize, 0u64);
+    let mut buf = vec![0u8; 64 << 10];
     for e in ar.entries().map_err(|e| format!("archive is damaged: {}", e))? {
         let mut e = e.map_err(|e| format!("archive is damaged: {}", e))?;
         n += 1;
@@ -167,10 +169,14 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
             return Err("the archive has too many entries".into());
         }
         let raw = e.path().map_err(|e| format!("archive is damaged: {}", e))?.into_owned();
-        let rel = clean_rel(&raw)?;
+        let kind = e.header().entry_type();
+        let rel = match clean_rel(&raw)? {
+            Some(r) => r,
+            None if kind.is_dir() => continue,
+            None => return Err("empty path in the archive".into()),
+        };
         no_link_on_the_way(dest, &rel)?;
         let out = dest.join(&rel);
-        let kind = e.header().entry_type();
         if kind.is_dir() {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             continue;
@@ -199,9 +205,9 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
             return Err("the archive is too big".into());
         }
         // a new file only (an entry twice, or one over a link made just before, is refused)
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&out).map_err(|e| format!("{}: {}", rel.display(), e))?;
+        // owner only from its first byte (a backup holds every secret of the panel)
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out).map_err(|e| format!("{}: {}", rel.display(), e))?;
         let mut left = size;
-        let mut buf = vec![0u8; 64 << 10];
         while left > 0 {
             let want = buf.len().min(left as usize);
             let got = e.read(&mut buf[..want]).map_err(|e| e.to_string())?;
@@ -211,10 +217,6 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
             f.write_all(&buf[..got]).map_err(|e| e.to_string())?;
             left -= got as u64;
         }
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        }
     }
     Ok(n)
 }
@@ -222,6 +224,31 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the archive's own `./` folder is no error; every file comes out owner-only
+    #[test]
+    fn the_root_folder_entry_is_skipped_and_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_path("./").unwrap();
+        h.set_size(0);
+        h.set_mode(0o755);
+        h.set_cksum();
+        b.append(&h, std::io::empty()).unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_path("./kanki.db").unwrap();
+        h.set_size(3);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append(&h, &b"abc"[..]).unwrap();
+        let tgz = b.into_inner().unwrap().finish().unwrap();
+        let d = tmp("root");
+        assert_eq!(unpack(&tgz, &d, false).unwrap(), 2);
+        let m = std::fs::metadata(d.join("kanki.db")).unwrap();
+        assert_eq!((m.len(), m.permissions().mode() & 0o777), (3, 0o600));
+    }
 
     fn tmp(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("kanki-bkc-{}-{}", tag, crate::util::rand_token(8)));

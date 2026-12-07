@@ -318,8 +318,8 @@ function pBackup(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Backup')+'<
  $('#rs_f').onchange=function(){$('#rs_n').textContent=this.files[0]?this.files[0].name:t('No file chosen')};
  $('#rs_go').onclick=function(){var f=$('#rs_f').files[0],me=this,st=$('#rs_st');if(!f)return toast(t('No file chosen'),1);
   if(!confirm(t('Restore this backup? Everything in the panel is replaced by what is in the file.')+'\n'+f.name))return;
-  me.disabled=true;st.textContent=t('Restoring…');
-  api('POST','/api/restore',f,{headers:{'X-Passphrase':$('#rs_p').value,'X-Full':$('#rs_full').checked?'1':'0','Content-Type':'application/octet-stream'}}).then(function(){st.textContent=t('Restore done, panel is restarting…');toast(t('Restore done, panel is restarting…'));setTimeout(function(){location.reload()},4000)}).catch(function(e){me.disabled=false;st.textContent=t('Failed')+': '+(e.message||'');fail(e)})};
+  askPass(function(pw){closeModal();me.disabled=true;st.textContent=t('Restoring…');
+  api('POST','/api/restore',f,{headers:{'X-Passphrase':$('#rs_p').value,'X-Full':$('#rs_full').checked?'1':'0','X-Current-Password':btoa(unescape(encodeURIComponent(pw))),'Content-Type':'application/octet-stream'}}).then(function(){st.textContent=t('Restore done, panel is restarting…');toast(t('Restore done, panel is restarting…'));setTimeout(function(){location.reload()},4000)}).catch(function(e){me.disabled=false;st.textContent=t('Failed')+': '+(e.message||'');fail(e)})})};
  var tg={},showPw=false,tgPw='',kb=function(n){return n>1048576?N((n/1048576).toFixed(1))+' MB':N(Math.round(n/1024))+' KB'};
  function tgDraw(){if(!$('#tg_on'))return;$('#tg_on').checked=!!tg.on;$('#tg_chat').value=tg.chat||'';$('#tg_h').value=tg.hours||24;$('#tg_at').value=tg.at||'03:00';$('#tg_m').value=tg.mode||'nightly';
   var hrs=tg.mode=='hours';$('#tg_at').style.display=hrs?'none':'';$('#tg_h').style.display=hrs?'':'none';
@@ -328,15 +328,16 @@ function pBackup(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Backup')+'<
   $('#tg_st').innerHTML='<span><span class="dot '+(tg.status=='ok'?'g':tg.status?'r':'')+'"></span> '+(tg.on?t('On'):t('Off'))+'</span><small class="ltr">'+(tg.last?t('Last')+': '+fmtDate(tg.last,1)+' · '+esc(tg.status):'')+'</small>';
   $('#db_inf').textContent=t('Database size')+': '+kb(tg.db_size||0)+(tg.cleaned?' · '+t('Last cleaned')+': '+ago(tg.cleaned):'')}
  function tgLoad(){api('GET','/api/tgbackup').then(function(r){tg=r;tgDraw()}).catch(fail)}
+ function tgPut(cb){api('PUT','/api/tgbackup',tgBody()).then(cb).catch(function(e){if(!(e.data&&e.data.need_password))return fail(e);askPass(function(pw){var b=tgBody();b.current=pw;api('PUT','/api/tgbackup',b).then(function(r){closeModal();cb(r)}).catch(fail)})})}
  function tgBody(){return{token:$('#tg_tok').value,chat:$('#tg_chat').value,hours:+$('#tg_h').value||24,at:$('#tg_at').value||'03:00',mode:$('#tg_m').value,on:$('#tg_on').checked}}
  $('#tg_m').onchange=function(){tg.mode=this.value;tgDraw()};
- $('#tg_on').onchange=function(){api('PUT','/api/tgbackup',tgBody()).then(function(){toast(t('Saved'));tgLoad()}).catch(fail)};
+ $('#tg_on').onchange=function(){tgPut(function(){toast(t('Saved'));tgLoad()})};
  // 3.69: the passphrase never comes with the page: shown only after the password again (step-up)
  function tgReveal(cb){if(tgPw)return cb(tgPw);askPass(function(pw){api('POST','/api/tgbackup/reveal',{current:pw}).then(function(r){closeModal();tgPw=r.pass||'';cb(tgPw)}).catch(fail)})}
  $('#tg_eye').onclick=function(){if(showPw){showPw=false;tgDraw();return}tgReveal(function(){showPw=true;tgDraw()})};$('#tg_cp').onclick=function(){tgReveal(function(p){copy(p)})};
  $('#tg_pch').onclick=function(){var p=prompt(t('New backup passphrase (min 12). Old backups still need the old one.'));if(!p)return;if(p.length<12)return toast(t('New backup passphrase (min 12). Old backups still need the old one.'),1);askPass(function(pw){api('PUT','/api/tgbackup',{pass:p,current:pw}).then(function(){closeModal();tgPw='';showPw=false;toast(t('Saved'));tgLoad()}).catch(fail)})};
- $('#tg_save').onclick=function(){api('PUT','/api/tgbackup',tgBody()).then(function(){toast(t('Saved'));tgLoad()}).catch(fail)};
- $('#tg_test').onclick=function(){api('PUT','/api/tgbackup',tgBody()).then(function(){return api('POST','/api/tgbackup/test')}).then(function(r){toast(r.ok?'✓ @'+r.bot+' → '+r.chat:'failed',!r.ok);tgLoad()}).catch(fail)};
+ $('#tg_save').onclick=function(){tgPut(function(){toast(t('Saved'));tgLoad()})};
+ $('#tg_test').onclick=function(){new Promise(function(ok){tgPut(ok)}).then(function(){return api('POST','/api/tgbackup/test')}).then(function(r){toast(r.ok?'✓ @'+r.bot+' → '+r.chat:'failed',!r.ok);tgLoad()}).catch(fail)};
  $('#tg_send').onclick=function(){toast(t('Checking…'));api('POST','/api/tgbackup/send').then(function(){toast(t('Done'));tgLoad()}).catch(function(e){fail(e);tgLoad()})};
  $('#db_cl').onclick=function(){var me=this;me.disabled=true;api('POST','/api/db/clean').then(function(r){me.disabled=false;var x=r.result||{};toast(t('Done')+' · '+kb(x.before||0)+' → '+kb(x.after||0));tgLoad()}).catch(function(e){me.disabled=false;fail(e)})};
  tgLoad();restoreBox();

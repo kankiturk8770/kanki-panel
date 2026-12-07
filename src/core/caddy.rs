@@ -70,8 +70,8 @@ pub fn reload() -> Result<(), String> {
 }
 
 /// The new Caddyfile, validated by Caddy in a file of its own first: the live file only ever holds a config Caddy
-/// accepted. Then Caddy reloads. Hold `lock()`.
-pub fn write_and_reload(content: &str) -> Result<(), String> {
+/// accepted. Not reloaded (the caller restarts Caddy). Hold `lock()`.
+pub fn write_validated(content: &str) -> Result<(), String> {
     let path = Path::new(CADDYFILE);
     let tmp = stage(path, content).map_err(|e| format!("cannot write next to {}: {}", CADDYFILE, e))?;
     let t = tmp.to_string_lossy().to_string();
@@ -80,7 +80,12 @@ pub fn write_and_reload(content: &str) -> Result<(), String> {
         crate::sys::remove(&tmp);
         return Err(format!("Caddy rejected the new config: {}", tail(&out, 5)));
     }
-    commit(&tmp, path).map_err(|e| format!("cannot write {}: {}", CADDYFILE, e))?;
+    commit(&tmp, path).map_err(|e| format!("cannot write {}: {}", CADDYFILE, e))
+}
+
+/// `write_validated`, then Caddy reloads. Hold `lock()`.
+pub fn write_and_reload(content: &str) -> Result<(), String> {
+    write_validated(content)?;
     reload()
 }
 

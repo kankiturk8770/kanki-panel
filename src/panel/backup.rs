@@ -2,7 +2,7 @@
 //! files are still read) with the database, server keys/configs and certificates; scheduled Telegram backups.
 use crate::api::err;
 use crate::guard;
-use crate::util::{now, rand_token, stamp};
+use crate::util::{now, rand_token, stamp, write_private_bytes};
 use crate::App;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -35,9 +35,13 @@ fn private_dir(path: &str) -> Result<(), String> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
 }
 
+/// The data folder of kanki.env, for the installer's commands that run without the panel's `App`
+fn env_data_dir() -> String {
+    crate::util::load_env(crate::ENV_PATH).get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into())
+}
+
 /// 3.68: backup and restore work inside `<data>/tmp` (0700), never the shared /tmp
-fn work_dir() -> String {
-    let data = crate::util::load_env("/etc/kanki/kanki.env").get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into());
+fn work_dir(data: &str) -> String {
     let d = format!("{}/tmp", data);
     if let Err(e) = crate::util::private_dir(&d) {
         eprintln!("backup: {} could not be made ({}); using the system temp folder", d, e);
@@ -53,13 +57,29 @@ const PENDING: &str = "restore.db.pending";
 /// place of the old one (and the old one's write-ahead log goes with it).
 pub fn take_pending(data: &str) {
     let p = format!("{}/{}", data, PENDING);
-    let ok = std::fs::read(&p).map(|b| b.len() > 100 && &b[..15] == b"SQLite format 3").unwrap_or(false);
-    if !ok {
-        let _ = std::fs::remove_file(&p);
-        return;
+    // its header only (the file may be large): "SQLite format 3\0"
+    let ok = (|| -> std::io::Result<bool> {
+        use std::io::Read;
+        let mut head = [0u8; 16];
+        std::fs::File::open(&p)?.read_exact(&mut head)?;
+        Ok(&head == b"SQLite format 3\0")
+    })();
+    match ok {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("the waiting restore is not a database: dropped");
+            crate::sys::remove(std::path::Path::new(&p));
+            return;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            eprintln!("the waiting restore cannot be read ({}): dropped", e);
+            crate::sys::remove(std::path::Path::new(&p));
+            return;
+        }
     }
-    let _ = std::fs::remove_file(format!("{}/kanki.db-wal", data));
-    let _ = std::fs::remove_file(format!("{}/kanki.db-shm", data));
+    crate::sys::remove(std::path::Path::new(&format!("{}/kanki.db-wal", data)));
+    crate::sys::remove(std::path::Path::new(&format!("{}/kanki.db-shm", data)));
     match std::fs::rename(&p, format!("{}/kanki.db", data)) {
         Ok(()) => eprintln!("the restored database is in place"),
         Err(e) => eprintln!("the restored database could not be put in place: {}", e),
@@ -136,7 +156,7 @@ fn copy_tree(src: &std::path::Path, dst: &std::path::Path, depth: usize) -> std:
 /// its renewal file and its live links again (made here, each `../../archive/<domain>/<file>`), and the
 /// account comes along when this machine has none. The number of domains put back.
 fn le_restore(tgz: &str, le_dir: &str) -> Result<usize, String> {
-    let tmp = format!("{}/kanki-le-{}", work_dir(), rand_token(12));
+    let tmp = format!("{}/kanki-le-{}", work_dir(&env_data_dir()), rand_token(12));
     private_dir(&tmp)?;
     let res = (|| -> Result<usize, String> {
         let data = std::fs::read(tgz).map_err(|e| e.to_string())?;
@@ -289,19 +309,20 @@ pub fn make_archive_with(app: &App, pass: &str, with_apps: bool) -> Result<(Vec<
     if pass.is_empty() {
         return Err("no backup passphrase: a backup is never made unencrypted".into());
     }
-    let dir = format!("{}/kanki-bk-{}", work_dir(), rand_token(12));
+    let dir = format!("{}/kanki-bk-{}", work_dir(&app.data_dir()), rand_token(12));
     private_dir(&dir)?;
     std::fs::create_dir_all(format!("{}/files", dir)).map_err(|e| e.to_string())?;
     let res = (|| -> Result<(Vec<u8>, String), String> {
         let db = db_snapshot(app).ok_or("database snapshot failed")?;
-        std::fs::write(format!("{}/kanki.db", dir), db).map_err(|e| e.to_string())?;
+        write_private_bytes(&format!("{}/kanki.db", dir), &db).map_err(|e| e.to_string())?;
         for f in FILES {
             if std::path::Path::new(f).exists() {
                 let dst = format!("{}/files{}", dir, f);
+                let body = std::fs::read(f).map_err(|e| format!("{}: {}", f, e))?;
                 if let Some(parent) = std::path::Path::new(&dst).parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
                 }
-                let _ = std::fs::copy(f, &dst);
+                write_private_bytes(&dst, &body).map_err(|e| format!("{}: {}", dst, e))?;
             }
         }
         let data = app.data_dir();
@@ -332,7 +353,8 @@ pub fn make_archive_with(app: &App, pass: &str, with_apps: bool) -> Result<(Vec<
         }
         Ok((crate::bkcrypt::seal(&plain, pass)?, format!("{}.kbk", name_base)))
     })();
-    let _ = std::fs::remove_dir_all(&dir);
+    // the plain database and the keys copied for the archive are wiped, not only unlinked
+    shred_dir(&dir);
     res
 }
 
@@ -347,7 +369,7 @@ pub fn unpack_file(file: &str, dir: &str, pass: &str) -> Result<usize, String> {
     let tgz = if crate::bkcrypt::is_sealed(&data) {
         crate::bkcrypt::open(&data, pass)?
     } else if data.len() > 8 && &data[..8] == b"Salted__" {
-        let w = format!("{}/kanki-un-{}", work_dir(), rand_token(12));
+        let w = format!("{}/kanki-un-{}", work_dir(&env_data_dir()), rand_token(12));
         private_dir(&w)?;
         let (enc, out) = (format!("{}/in.kbk", w), format!("{}/in.tgz", w));
         let r = std::fs::write(&enc, &data).map_err(|e| e.to_string()).and_then(|_| {
@@ -374,16 +396,20 @@ pub struct Restored {
 
 /// Accepts .kbk (encrypted), .tar.gz, or a raw SQLite file from older versions
 pub fn restore(app: &App, data: &[u8], pass: &str, full: bool) -> Result<Restored, String> {
-    let dir = format!("{}/kanki-rs-{}", work_dir(), rand_token(12));
+    let dir = format!("{}/kanki-rs-{}", work_dir(&app.data_dir()), rand_token(12));
     private_dir(&dir)?;
     std::fs::create_dir_all(format!("{}/x", dir)).map_err(|e| e.to_string())?;
+    let ddir = app.data_dir();
+    let tmp = format!("{}/restore.db", ddir);
     let res = (|| -> Result<Restored, String> {
         let dbfile: String;
         let mut meta = Value::Null;
-        let mut extra: Vec<String> = vec![];
+        let x = format!("{}/x", dir);
+        let unpacked;
         if data.len() > 16 && &data[..15] == b"SQLite format 3" {
             dbfile = format!("{}/kanki.db", dir);
-            std::fs::write(&dbfile, data).map_err(|e| e.to_string())?;
+            write_private_bytes(&dbfile, data).map_err(|e| e.to_string())?;
+            unpacked = false;
         } else {
             let tgz = format!("{}/in.tar.gz", dir);
             if crate::bkcrypt::is_sealed(data) {
@@ -391,114 +417,180 @@ pub fn restore(app: &App, data: &[u8], pass: &str, full: bool) -> Result<Restore
                     return Err("this backup is encrypted, enter the passphrase".to_string());
                 }
                 let plain = crate::bkcrypt::open(data, pass)?;
-                std::fs::write(&tgz, plain).map_err(|e| e.to_string())?;
+                write_private_bytes(&tgz, &plain).map_err(|e| e.to_string())?;
             } else if data.len() > 8 && &data[..8] == b"Salted__" {
                 // a backup from before 3.69 (openssl AES-256-CBC, no MAC): still read
                 if pass.is_empty() {
                     return Err("this backup is encrypted, enter the passphrase".to_string());
                 }
                 let enc = format!("{}/in.kbk", dir);
-                std::fs::write(&enc, data).map_err(|e| e.to_string())?;
+                write_private_bytes(&enc, data).map_err(|e| e.to_string())?;
                 run("openssl", &["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-in", &enc, "-out", &tgz, "-pass", "env:KANKI_BK_PASS"], Some(pass))
                     .map_err(|_| "wrong passphrase or damaged file".to_string())?;
             } else if data.len() > 2 && data[0] == 0x1f && data[1] == 0x8b {
-                std::fs::write(&tgz, data).map_err(|e| e.to_string())?;
+                write_private_bytes(&tgz, data).map_err(|e| e.to_string())?;
             } else {
                 return Err("not a Kanki backup file".to_string());
             }
-            let x = format!("{}/x", dir);
             // 3.69: unpacked in Rust, entry by entry: no link, no path out of the folder (Zip-Slip)
             let packed = std::fs::read(&tgz).map_err(|e| e.to_string())?;
             crate::bkcrypt::unpack(&packed, std::path::Path::new(&x), false)?;
             dbfile = format!("{}/kanki.db", x);
             meta = std::fs::read_to_string(format!("{}/meta.json", x)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-            if full {
-                // only the known server files, and only as plain files: a backup (or a file that was
-                // passed off as one) must not be able to write anywhere else on this machine
-                for f in FILES {
-                    let src = format!("{}/files{}", x, f);
-                    let is_plain = std::fs::symlink_metadata(&src).map(|m| m.is_file()).unwrap_or(false);
-                    if !is_plain {
-                        continue;
-                    }
-                    if let Some(parent) = std::path::Path::new(f).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    // 3.68: secrets come back 0600 with the owner the file had (Hysteria's config stays the
-                    // `hysteria` user's); the TLS files keep the mode they had (Caddy's group reads them)
-                    let data = std::fs::read(&src).map_err(|e| format!("{}: {}", f, e))?;
-                    let keep = {
-                        use std::os::unix::fs::PermissionsExt;
-                        std::fs::metadata(f).ok().map(|m| m.permissions().mode() & 0o7777)
-                    };
-                    crate::util::write_private_bytes(f, &data).map_err(|e| format!("{}: {}", f, e))?;
-                    if *f == "/etc/hysteria/config.yaml" {
-                        crate::util::service_readable(f, "hysteria").map_err(|e| format!("{}: {}", f, e))?;
-                    } else if f.starts_with("/etc/kanki/tls/") || *f == "/etc/kanki/repo" {
-                        let mode = keep.unwrap_or(if *f == "/etc/kanki/repo" { 0o644 } else { 0o640 });
-                        crate::util::chmod_if_present(f, mode).map_err(|e| format!("{}: {}", f, e))?;
-                    }
-                }
-                let ddir = app.data_dir();
-                let pins = copy_flat(&format!("{}/nodepins", x), &format!("{}/nodepins", ddir));
-                if pins > 0 {
-                    extra.push(format!("{} node certificate pins", pins));
-                }
-                if std::path::Path::new(&format!("{}/apps", x)).is_dir() {
-                    let n = copy_flat(&format!("{}/apps", x), &format!("{}/apps", ddir));
-                    if n > 0 {
-                        extra.push(format!("{} app files", n));
-                    }
-                }
-                extra.extend(restore_extra(&x));
-            }
+            unpacked = true;
         }
-        let head = std::fs::read(&dbfile).map_err(|_| "database missing in backup".to_string())?;
-        if head.len() < 100 || &head[..15] != b"SQLite format 3" {
-            return Err("database in backup is invalid".to_string());
+        // the database is checked whole and made ready BEFORE anything of this server is touched: a damaged
+        // backup leaves every server file as it was
+        prepare_db(&dbfile, &tmp)?;
+        let mut extra: Vec<String> = vec![];
+        if full && unpacked {
+            put_server_files(&x, &ddir, &mut extra)?;
         }
-        // the database must open and have the panel's tables (a damaged file must not replace a good one)
-        {
-            let c = rusqlite::Connection::open_with_flags(&dbfile, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| "database in backup is invalid".to_string())?;
-            let ok: Result<i64, _> = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0));
-            let ok2: Result<i64, _> = c.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0));
-            if ok.is_err() || ok2.is_err() {
-                return Err("database in backup is damaged (no users / settings table)".to_string());
-            }
-        }
-        let ddir = app.data_dir();
-        let tmp = format!("{}/restore.db", ddir);
-        std::fs::write(&tmp, &head).map_err(|e| e.to_string())?;
-        // a backup taken by a move was made with the panel frozen: the restored panel must run
-        rusqlite::Connection::open(&tmp)
-            .and_then(|c| c.execute("DELETE FROM settings WHERE k IN ('mig_frozen','mig_token','mig_pass','mig_cmd','mig_exp')", []))
-            .map_err(|e| format!("the restored database cannot be unfrozen: {}", e))?;
         // put in place by the next start (`take_pending`), not now: this running panel still has the
         // old database open, and what it writes before it stops (its write-ahead log) must never land
         // on the restored one
-        crate::util::sync_path(&tmp).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, format!("{}/{}", ddir, PENDING)).map_err(|e| e.to_string())?;
+        crate::util::sync_path(&ddir).map_err(|e| e.to_string())?;
         let mut message = if full { "database + server files restored".to_string() } else { "database restored".to_string() };
         if !extra.is_empty() {
             message.push_str(&format!(" ({})", extra.join(", ")));
         }
         Ok(Restored { message, meta })
     })();
-    let _ = std::fs::remove_dir_all(&dir);
+    if res.is_err() {
+        for f in [tmp.clone(), format!("{}-wal", tmp), format!("{}-shm", tmp)] {
+            if let Err(e) = crate::util::shred_remove(&f) {
+                eprintln!("restore: {}: {}", f, e);
+            }
+        }
+    }
+    shred_dir(&dir);
     res
+}
+
+/// The backup's database `dbfile`, checked whole (an SQLite file that opens, passes its integrity check and has
+/// the panel's tables), copied to `tmp` (0600), unfrozen and with its write-ahead log folded in and gone
+fn prepare_db(dbfile: &str, tmp: &str) -> Result<(), String> {
+    let head = std::fs::read(dbfile).map_err(|_| "database missing in backup".to_string())?;
+    if head.len() < 100 || &head[..15] != b"SQLite format 3" {
+        return Err("database in backup is invalid".to_string());
+    }
+    {
+        let c = rusqlite::Connection::open_with_flags(dbfile, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| "database in backup is invalid".to_string())?;
+        let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(|_| "database in backup is damaged".to_string())?;
+        if check != "ok" {
+            return Err(format!("database in backup is damaged ({})", check.chars().take(80).collect::<String>()));
+        }
+        let ok: Result<i64, _> = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0));
+        let ok2: Result<i64, _> = c.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0));
+        if ok.is_err() || ok2.is_err() {
+            return Err("database in backup is damaged (no users / settings table)".to_string());
+        }
+    }
+    write_private_bytes(tmp, &head).map_err(|e| e.to_string())?;
+    // a backup taken by a move was made with the panel frozen: the restored panel must run
+    {
+        let c = rusqlite::Connection::open(tmp).map_err(|e| format!("the restored database cannot be opened: {}", e))?;
+        c.execute("DELETE FROM settings WHERE k IN ('mig_frozen','mig_token','mig_pass','mig_cmd','mig_exp','mig_fetched')", [])
+            .map_err(|e| format!("the restored database cannot be unfrozen: {}", e))?;
+        // one file, no log beside it: what the next start opens is all there is
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).map_err(|e| format!("the restored database: {}", e))?;
+        c.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(())).map_err(|e| format!("the restored database: {}", e))?;
+    }
+    for f in [format!("{}-wal", tmp), format!("{}-shm", tmp)] {
+        crate::sys::remove(std::path::Path::new(&f));
+    }
+    crate::util::sync_path(tmp).map_err(|e| e.to_string())
+}
+
+/// The server files, node pins, app files and certificates of an unpacked backup `x` put in place (only the
+/// known server files, and only as plain files: a backup must not be able to write anywhere else)
+fn put_server_files(x: &str, ddir: &str, extra: &mut Vec<String>) -> Result<(), String> {
+    for f in FILES {
+        let src = format!("{}/files{}", x, f);
+        let is_plain = std::fs::symlink_metadata(&src).map(|m| m.is_file()).unwrap_or(false);
+        if !is_plain {
+            continue;
+        }
+        if let Some(parent) = std::path::Path::new(f).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
+        }
+        // 3.68: secrets come back 0600 with the owner the file had (Hysteria's config stays the
+        // `hysteria` user's); the TLS files keep the mode they had (Caddy's group reads them)
+        let data = std::fs::read(&src).map_err(|e| format!("{}: {}", f, e))?;
+        let keep = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(f).ok().map(|m| m.permissions().mode() & 0o7777)
+        };
+        write_private_bytes(f, &data).map_err(|e| format!("{}: {}", f, e))?;
+        if *f == "/etc/hysteria/config.yaml" {
+            crate::util::service_readable(f, "hysteria").map_err(|e| format!("{}: {}", f, e))?;
+        } else if f.starts_with("/etc/kanki/tls/") || *f == "/etc/kanki/repo" {
+            let mode = keep.unwrap_or(if *f == "/etc/kanki/repo" { 0o644 } else { 0o640 });
+            crate::util::chmod_if_present(f, mode).map_err(|e| format!("{}: {}", f, e))?;
+        }
+    }
+    let pins = copy_flat(&format!("{}/nodepins", x), &format!("{}/nodepins", ddir));
+    if pins > 0 {
+        extra.push(format!("{} node certificate pins", pins));
+    }
+    if std::path::Path::new(&format!("{}/apps", x)).is_dir() {
+        let n = copy_flat(&format!("{}/apps", x), &format!("{}/apps", ddir));
+        if n > 0 {
+            extra.push(format!("{} app files", n));
+        }
+    }
+    extra.extend(restore_extra(x));
+    Ok(())
+}
+
+/// A work folder that held a plain database and keys: every file in it overwritten with zeros, then the folder
+/// removed (a snapshot never stays readable in free blocks)
+fn shred_dir(dir: &str) {
+    fn walk(p: &std::path::Path) {
+        let Ok(rd) = std::fs::read_dir(p) else { return };
+        for e in rd.flatten() {
+            let path = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(&path),
+                Ok(t) if t.is_file() => {
+                    if let Err(err) = crate::util::shred_remove(&path.to_string_lossy()) {
+                        eprintln!("backup: {} not wiped: {}", path.display(), err);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(std::path::Path::new(dir));
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("backup: {}: {}", dir, e);
+        }
+    }
 }
 
 /// Marks in the restored settings file that this start follows a restore: from another server (its
 /// IP is replaced in the panel's addresses, see `migrate::after_move`) or this one.
-fn mark_restored(old_ip: &str) {
-    let path = crate::ENV_PATH;
-    let t = std::fs::read_to_string(path).unwrap_or_default();
+/// `old_ip` comes from the backup's own meta: only an IP address goes into kanki.env (never a line of its own).
+fn mark_restored(old_ip: &str) -> Result<(), String> {
+    mark_restored_in(crate::ENV_PATH, old_ip)
+}
+
+fn mark_restored_in(path: &str, old_ip: &str) -> Result<(), String> {
+    let t = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {}", path, e)),
+    };
     let mut lines: Vec<String> = t.lines().filter(|l| !l.starts_with("MOVED_FROM=") && !l.starts_with("RESTORED_AT=")).map(|l| l.to_string()).collect();
-    if !old_ip.is_empty() {
-        lines.push(format!("MOVED_FROM={}", old_ip));
+    match old_ip.parse::<std::net::IpAddr>() {
+        Ok(ip) => lines.push(format!("MOVED_FROM={}", ip)),
+        Err(_) if old_ip.is_empty() => {}
+        Err(_) => eprintln!("restore: the backup names no IP address as its server ({:?}): not taken", old_ip.chars().take(60).collect::<String>()),
     }
     lines.push(format!("RESTORED_AT={}", now()));
-    let _ = std::fs::write(path, lines.join("\n") + "\n");
+    crate::util::write_private(path, &(lines.join("\n") + "\n")).map_err(|e| format!("{}: {}", path, e))
 }
 
 const CADDYFILE: &str = "/etc/caddy/Caddyfile";
@@ -553,13 +645,18 @@ fn default_iface() -> String {
 /// After a full restore the server files are the old server's: Caddy still sends the panel's
 /// requests to the port of the install made here (the panel page answered 502), and the VPN
 /// configs name the old server's network card. Both are set to this server.
+/// Blocking (the Caddyfile lock is taken the blocking way): call it from `spawn_blocking`.
 fn after_full_restore() {
     let env = crate::util::load_env(crate::ENV_PATH);
     if let Some(port) = env.get("PANEL_PORT").filter(|p| p.parse::<u16>().is_ok()) {
+        // the Caddyfile is shared with the subscription and CDN blocks: their lock, and only a file Caddy accepts
+        let _caddy = crate::caddy::lock().blocking_lock();
         if let Ok(cf) = std::fs::read_to_string(CADDYFILE) {
             let n = set_proxy_port(&cf, port);
             if n != cf {
-                let _ = std::fs::write(CADDYFILE, n);
+                if let Err(e) = crate::caddy::write_validated(&n) {
+                    eprintln!("restore: the Caddyfile keeps its old panel port: {}", e);
+                }
             }
         }
     }
@@ -569,7 +666,10 @@ fn after_full_restore() {
             if let Ok(t) = std::fs::read_to_string(c) {
                 let n = set_masq_iface(&t, &eth);
                 if n != t {
-                    let _ = std::fs::write(c, n);
+                    // the VPN configs hold private keys: owner only, written whole
+                    if let Err(e) = crate::util::write_private(c, &n) {
+                        eprintln!("restore: {}: {}", c, e);
+                    }
                 }
             }
         }
@@ -579,7 +679,9 @@ fn after_full_restore() {
 /// The VPN services and Caddy restarted with the restored files (Hysteria2 stopped when the
 /// restored settings have it off). Blocking.
 fn restart_services() {
-    let sc = |args: &[&str]| { let _ = Command::new("systemctl").args(args).output(); };
+    let sc = |args: &[&str]| {
+        crate::sys::logged("restore", "systemctl", args, 90);
+    };
     if std::path::Path::new(VPN_CONFS[0]).exists() {
         sc(&["restart", "wg-quick@wg0"]);
     }
@@ -616,11 +718,18 @@ pub fn clean_db(app: &App) -> Value {
     let t = now();
     let month = t - 30 * 86400;
     let week = t - 7 * 86400;
-    let n = |sql: &str, p: i64| app.db.exec(sql, &[&p]).unwrap_or(0) as i64;
+    let n = |sql: &str, p: i64| match app.db.exec(sql, &[&p]) {
+        Ok(x) => x as i64,
+        Err(e) => {
+            eprintln!("cleanup: {}: {}", sql, e);
+            0
+        }
+    };
     let logins = n("DELETE FROM login_log WHERE ts<?1", month);
     let audit = n("DELETE FROM audit WHERE ts<?1", month);
     let sessions = n("DELETE FROM sessions WHERE expires<?1", t);
-    let orders = n("DELETE FROM orders WHERE status IN ('pending','waiting','rejected','error','expired') AND created<?1", week);
+    // only orders that are over: a pending receipt still waits for the admin, an error for a look
+    let orders = n("DELETE FROM orders WHERE status IN ('waiting','rejected','expired','failed') AND created<?1", week);
     // free trials that are over (the bot removes them within a minute; this also covers a paused bot)
     let trials = app.db.finished_trials();
     for u in &trials {
@@ -629,24 +738,34 @@ pub fn clean_db(app: &App) -> Value {
         }
     }
     // peers of users that no longer exist
-    let peers = app.db.exec("DELETE FROM peers WHERE user_id NOT IN (SELECT id FROM users)", &[]).unwrap_or(0) as i64;
+    let peers = match app.db.exec("DELETE FROM peers WHERE user_id NOT IN (SELECT id FROM users)", &[]) {
+        Ok(x) => x as i64,
+        Err(e) => {
+            eprintln!("cleanup: peers of removed users: {}", e);
+            0
+        }
+    };
     let before = std::fs::metadata(db_path(app)).map(|m| m.len()).unwrap_or(0);
-    let _ = app.db.with(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;"));
+    if let Err(e) = app.db.with(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;")) {
+        eprintln!("cleanup: the database was not compacted: {}", e);
+    }
     let after = std::fs::metadata(db_path(app)).map(|m| m.len()).unwrap_or(0);
     app.db.set("db_cleaned", &t.to_string());
     json!({"trials": trials.len(), "logins": logins, "audit": audit, "sessions": sessions, "orders": orders, "peers": peers, "before": before, "after": after})
 }
 
 fn db_path(app: &App) -> String {
-    format!("{}/kanki.db", app.env.get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into()))
+    format!("{}/kanki.db", app.data_dir())
 }
 
 async fn db_clean(State(app): St, h: HeaderMap) -> Response {
     if let Err(r) = crate::auth::check_session(&app, &h) { return r; } // 3.68: a login session only, never an API token
     // VACUUM can take seconds on a big database: not on an async worker
     let a = app.clone();
-    let r = tokio::task::spawn_blocking(move || clean_db(&a)).await.unwrap_or_else(|_| json!({}));
-    Json(json!({"ok": true, "result": r})).into_response()
+    match tokio::task::spawn_blocking(move || clean_db(&a)).await {
+        Ok(r) => Json(json!({"ok": true, "result": r})).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the cleanup stopped: {}", e)),
+    }
 }
 
 /// The panel's own backup passphrase; made once (random) so a backup is never plain. 3.69: kept outside the
@@ -730,10 +849,29 @@ async fn backup_download(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> 
     }
 }
 
+/// One restore at a time (two would race on `restore.db` and the server files)
+static RESTORING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The admin's password for a step-up sent with a binary body: base64 of its UTF-8 in `X-Current-Password`
+fn header_password(h: &HeaderMap) -> String {
+    h.get("x-current-password")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| crate::tunnel::link::b64decode(v.trim()))
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default()
+}
+
 async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) -> Response {
     if let Err(r) = crate::auth::check_session(&app, &h) {
         return r;
     }
+    // a restore replaces every account, key and server file: the password again, as for the security settings
+    if let Err(r) = crate::auth::step_up(&app, &h, &json!({ "current": header_password(&h) })).await {
+        return r;
+    }
+    let Ok(_one) = RESTORING.try_lock() else {
+        return err(StatusCode::CONFLICT, "a restore is already running");
+    };
     let mut pass = h.get("x-passphrase").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     if pass.is_empty() {
         pass = backup_pass(&app);
@@ -751,11 +889,21 @@ async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) -> Response {
                 // backup's IP is taken as the old server's; on the same server that only empties
                 // addresses that are found again by themselves)
                 let moved = if !old.is_empty() && old != here { old } else { String::new() };
-                mark_restored(&moved);
-                after_full_restore();
+                let fixed = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = mark_restored(&moved) {
+                        eprintln!("restore: {}", e);
+                    }
+                    after_full_restore();
+                })
+                .await;
+                if let Err(e) = fixed {
+                    eprintln!("restore: the server files were not set to this server: {}", e);
+                }
                 tokio::spawn(async {
                     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-                    let _ = tokio::task::spawn_blocking(restart_services).await;
+                    if let Err(e) = tokio::task::spawn_blocking(restart_services).await {
+                        eprintln!("restore: the services were not restarted: {}", e);
+                    }
                     std::process::exit(0)
                 });
             } else {
@@ -764,7 +912,10 @@ async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) -> Response {
             Json(json!({"ok": true, "message": r.message, "meta": r.meta})).into_response()
         }
         Ok(Err(e)) => err(StatusCode::BAD_REQUEST, &e),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "restore failed"),
+        Err(e) => {
+            eprintln!("restore: stopped: {}", e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "restore failed")
+        }
     }
 }
 
@@ -804,11 +955,12 @@ fn tgb_token(app: &App) -> String {
 async fn tgb_get(State(app): St, h: HeaderMap) -> Response {
     let _ = guard!(app, h, "backup");
     let t = app.db.get("tgb_token");
+    let pass = backup_pass(&app);
     Json(json!({
         "on": app.db.on("tgb_on"), "token_set": !t.is_empty(), "uses_bot_token": t.is_empty() && !crate::bot::bot_token(&app).is_empty(),
         // 3.69: the passphrase itself never comes with a GET (`POST /api/tgbackup/reveal` with the password)
-        "chat": app.db.get("tgb_chat"), "hours": app.db.get("tgb_hours"), "pass_set": !backup_pass(&app).is_empty(),
-        "pass_weak": backup_pass(&app).chars().count() < crate::bkcrypt::PASS_MIN, "pass_min": crate::bkcrypt::PASS_MIN,
+        "chat": app.db.get("tgb_chat"), "hours": app.db.get("tgb_hours"), "pass_set": !pass.is_empty(),
+        "pass_weak": pass.chars().count() < crate::bkcrypt::PASS_MIN, "pass_min": crate::bkcrypt::PASS_MIN,
         "mode": if app.db.get("tgb_mode") == "hours" { "hours" } else { "nightly" }, "at": tgb_at(&app),
         "cleaned": app.db.get("db_cleaned").parse::<i64>().unwrap_or(0),
         "db_size": std::fs::metadata(db_path(&app)).map(|m| m.len()).unwrap_or(0),
@@ -818,26 +970,51 @@ async fn tgb_get(State(app): St, h: HeaderMap) -> Response {
 
 async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "backup");
-    if let Some(t) = b["token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        app.db.set("tgb_token", t);
+    // everything is checked before anything is written
+    let token = b["token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
+    if token.is_some_and(|t| !crate::admin::valid_bot_token(t)) {
+        return err(StatusCode::BAD_REQUEST, "This is not a bot token (BotFather gives 123456:ABC...)");
     }
-    if let Some(c) = b["chat"].as_str() {
-        app.db.set("tgb_chat", c.trim());
+    let chat = b["chat"].as_str().map(|s| s.trim());
+    if chat.is_some_and(|c| !c.is_empty() && !valid_chat(c)) {
+        return err(StatusCode::BAD_REQUEST, "Chat ID: a number (or @channel)");
     }
-    if let Some(hh) = b["hours"].as_i64().or_else(|| b["hours"].as_str().and_then(|s| s.parse().ok())) {
-        app.db.set("tgb_hours", &hh.clamp(1, 24 * 30).to_string());
+    let hours = b["hours"].as_i64().or_else(|| b["hours"].as_str().and_then(|s| s.parse().ok()));
+    let pass = b["pass"].as_str().filter(|s| !s.is_empty());
+    if pass.is_some_and(|p| p.chars().count() < crate::bkcrypt::PASS_MIN) {
+        return err(StatusCode::BAD_REQUEST, &format!("the backup passphrase needs at least {} characters", crate::bkcrypt::PASS_MIN));
     }
-    if let Some(p) = b["pass"].as_str().filter(|s| !s.is_empty()) {
-        // the key of every later backup: a login session and the password again
+    let at = match b["at"].as_str() {
+        Some(at) => match at.split_once(':').and_then(|(h, m)| Some((h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?))).filter(|(h, m)| *h < 24 && *m < 60) {
+            Some((h, m)) => Some(format!("{:02}:{:02}", h, m)),
+            None => return err(StatusCode::BAD_REQUEST, "time must look like 03:00"),
+        },
+        None => None,
+    };
+    // where every backup goes (another bot, another chat) and the key of every later backup: a login session
+    // and the password again
+    let redirects = token.is_some_and(|t| t != app.db.get("tgb_token")) || chat.is_some_and(|c| c != app.db.get("tgb_chat"));
+    if redirects || pass.is_some() {
         if let Err(r) = crate::auth::check_session(&app, &h) {
             return r;
         }
         if let Err(r) = crate::auth::step_up(&app, &h, &b).await {
             return r;
         }
+    }
+    if let Some(p) = pass {
         if let Err(e) = set_backup_pass(&app, p) {
             return err(StatusCode::BAD_REQUEST, &e);
         }
+    }
+    if let Some(t) = token {
+        app.db.set("tgb_token", t);
+    }
+    if let Some(c) = chat {
+        app.db.set("tgb_chat", c);
+    }
+    if let Some(hh) = hours {
+        app.db.set("tgb_hours", &hh.clamp(1, 24 * 30).to_string());
     }
     if let Some(on) = b["on"].as_bool() {
         app.db.set("tgb_on", if on { "1" } else { "0" });
@@ -845,14 +1022,16 @@ async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     if let Some(m) = b["mode"].as_str() {
         app.db.set("tgb_mode", if m == "hours" { "hours" } else { "nightly" });
     }
-    if let Some(at) = b["at"].as_str() {
-        let ok = at.split_once(':').and_then(|(h, m)| Some((h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?))).filter(|(h, m)| *h < 24 && *m < 60);
-        match ok {
-            Some((h, m)) => app.db.set("tgb_at", &format!("{:02}:{:02}", h, m)),
-            None => return err(StatusCode::BAD_REQUEST, "time must look like 03:00"),
-        }
+    if let Some(at) = at {
+        app.db.set("tgb_at", &at);
     }
     Json(json!({"ok": true})).into_response()
+}
+
+/// A Telegram chat id (a number, negative for groups) or a public @channel name
+fn valid_chat(c: &str) -> bool {
+    c.parse::<i64>().is_ok_and(|x| x != 0)
+        || c.strip_prefix('@').is_some_and(|n| (5..=32).contains(&n.len()) && n.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'_'))
 }
 
 /// The backup passphrase, shown once on purpose: a login session and the admin's password again (step-up)
@@ -870,8 +1049,9 @@ async fn tgb_reveal(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
 }
 
 async fn tg_call(app: &App, token: &str, method: &str, body: Value) -> Option<Value> {
-    let r = app.http.post(format!("https://api.telegram.org/bot{}/{}", token, method)).json(&body).send().await.ok()?;
-    let v: Value = r.json().await.ok()?;
+    let r = app.http.post(format!("https://api.telegram.org/bot{}/{}", token, method)).json(&body).timeout(std::time::Duration::from_secs(20)).send().await.ok()?;
+    let b = crate::util::body_capped(r, 4 << 20).await.ok()?;
+    let v: Value = serde_json::from_slice(&b).ok()?;
     if v["ok"].as_bool() == Some(true) { Some(v["result"].clone()) } else { None }
 }
 
@@ -926,12 +1106,12 @@ pub async fn tell_admin(app: &App, text: &str) {
     }
     let token = tgb_token(app);
     let chat = app.db.get("tgb_chat");
-    if !token.is_empty() && !chat.is_empty() {
-        let _ = tg_call(app, &token, "sendMessage", json!({"chat_id": chat, "text": text})).await;
+    if !token.is_empty() && !chat.is_empty() && tg_call(app, &token, "sendMessage", json!({"chat_id": chat, "text": text})).await.is_none() {
+        eprintln!("backup: the admin was not told (Telegram did not take the message)");
     }
 }
 
-pub async fn send_backup(app: &App) -> Result<(), String> {
+pub async fn send_backup(app: &Arc<App>) -> Result<(), String> {
     let token = tgb_token(app);
     let chat = app.db.get("tgb_chat");
     if token.is_empty() || chat.is_empty() {
@@ -939,8 +1119,9 @@ pub async fn send_backup(app: &App) -> Result<(), String> {
     }
     // tidy first so every nightly backup is a clean database
     let pass = backup_pass(app);
-    // VACUUM, tar and openssl take seconds: the worker thread steps aside so other requests go on meanwhile
-    let (c, archive) = tokio::task::block_in_place(|| (clean_db(app), make_archive(app, &pass)));
+    // VACUUM, tar and the sealing take seconds: on a blocking thread, never an async worker
+    let a = app.clone();
+    let (c, archive) = tokio::task::spawn_blocking(move || (clean_db(&a), make_archive(&a, &pass))).await.map_err(|e| format!("the backup stopped: {}", e))?;
     let (bytes, name) = archive?;
     let users = app.db.count("SELECT COUNT(*) FROM users");
     let caption = format!(
@@ -1006,10 +1187,18 @@ pub async fn telegram_loop(app: Arc<App>) {
             if done == day || minute < h * 60 + m {
                 continue;
             }
-            app.db.set("tgb_day", &day.to_string());
+            // a failed try waits an hour before the next one (no message to the admin every minute)
+            let last: i64 = app.db.get("tgb_last").parse().unwrap_or(0);
+            if app.db.get("tgb_status").starts_with("error") && t - last < 3600 {
+                continue;
+            }
         }
         let r = send_backup(&app).await;
         record(&app, &r);
+        // the day counts as done once its backup went out (a failed one is tried again an hour later)
+        if r.is_ok() && app.db.get("tgb_mode") != "hours" {
+            app.db.set("tgb_day", &((now() + TZ_OFFSET) / 86400).to_string());
+        }
         if let Err(e) = &r {
             // a failed nightly backup was only written on the Backup page; tell the admin too
             tell_admin(&app, &format!("⚠️ {} · بکاپ پنل ساخته نشد\n{}", app.db.get("panel_name"), e)).await;
@@ -1225,5 +1414,97 @@ mod pass_tests {
         assert_eq!(call(&app, &t, Method::GET, "/api/backup", Value::Null).await.0, StatusCode::GONE);
         // a download with a passphrase of its own needs 12 characters too
         assert_eq!(call(&app, &t, Method::POST, "/api/backup", json!({"passphrase": "short"})).await.0, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[cfg(test)]
+mod restore_safety_tests {
+    use super::*;
+
+    fn tmpdir() -> String {
+        let d = std::env::temp_dir().join(format!("kanki-rsafe-{}", rand_token(8)));
+        std::fs::create_dir_all(&d).unwrap();
+        d.to_string_lossy().to_string()
+    }
+
+    /// a damaged database is refused before anything is written; a good one comes out 0600, unfrozen, one file
+    #[test]
+    fn the_database_is_checked_whole_and_made_ready_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir();
+        let bad = format!("{}/bad.db", d);
+        std::fs::write(&bad, b"SQLite format 3\0this is not a database at all, only its header and junk ......................................").unwrap();
+        let tmp = format!("{}/restore.db", d);
+        assert!(prepare_db(&bad, &tmp).is_err());
+        assert!(!std::path::Path::new(&tmp).exists(), "nothing written for a damaged backup");
+        let good = format!("{}/good.db", d);
+        {
+            let db = crate::db::Db::open(&good);
+            db.set("mig_frozen", "1");
+            db.set("mig_pass", "x");
+            db.set("panel_name", "Kept");
+        }
+        prepare_db(&good, &tmp).unwrap();
+        assert_eq!(std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!std::path::Path::new(&format!("{}-wal", tmp)).exists());
+        let c = rusqlite::Connection::open(&tmp).unwrap();
+        let frozen: i64 = c.query_row("SELECT COUNT(*) FROM settings WHERE k IN ('mig_frozen','mig_pass')", [], |r| r.get(0)).unwrap();
+        let name: String = c.query_row("SELECT v FROM settings WHERE k='panel_name'", [], |r| r.get(0)).unwrap();
+        assert_eq!((frozen, name.as_str()), (0, "Kept"));
+        let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "delete");
+    }
+
+    /// only an IP address from the backup's meta goes into kanki.env
+    #[test]
+    fn the_old_server_is_an_ip_or_nothing() {
+        let d = tmpdir();
+        let env = format!("{}/kanki.env", d);
+        std::fs::write(&env, "DOMAIN=a.example.com\nMOVED_FROM=9.9.9.9\n").unwrap();
+        mark_restored_in(&env, "1.2.3.4\nPANEL_BIND=0.0.0.0").unwrap();
+        let t = std::fs::read_to_string(&env).unwrap();
+        assert!(!t.contains("MOVED_FROM") && !t.contains("PANEL_BIND") && t.contains("RESTORED_AT=") && t.contains("DOMAIN=a.example.com"));
+        mark_restored_in(&env, "5.6.7.8").unwrap();
+        assert!(std::fs::read_to_string(&env).unwrap().contains("MOVED_FROM=5.6.7.8\n"));
+    }
+
+    /// a waiting file that is not a database is dropped; the live database stays
+    #[test]
+    fn a_waiting_restore_must_be_a_database() {
+        let d = tmpdir();
+        std::fs::write(format!("{}/kanki.db", d), b"live").unwrap();
+        std::fs::write(format!("{}/{}", d, PENDING), b"SQLite format 2\0 not ours").unwrap();
+        take_pending(&d);
+        assert!(!std::path::Path::new(&format!("{}/{}", d, PENDING)).exists());
+        assert_eq!(std::fs::read(format!("{}/kanki.db", d)).unwrap(), b"live");
+        std::fs::write(format!("{}/{}", d, PENDING), b"SQLite format 3\0rest").unwrap();
+        take_pending(&d);
+        assert_eq!(std::fs::read(format!("{}/kanki.db", d)).unwrap(), b"SQLite format 3\0rest");
+    }
+
+    /// where the backups go is checked first and needs the password again; a bad field changes nothing
+    #[tokio::test]
+    async fn the_backup_target_is_checked_and_needs_the_password() {
+        use tower::ServiceExt;
+        let app = crate::test_app();
+        app.db.set("admin_pass", &crate::util::hash_password("the-right-password"));
+        let t = crate::auth::test_session(&app);
+        let put = |b: Value| {
+            let r = axum::http::Request::builder().method("PUT").uri("/api/tgbackup").header("authorization", format!("Bearer {}", t))
+                .header("content-type", "application/json").header("x-forwarded-for", "203.0.113.74").body(axum::body::Body::from(b.to_string())).unwrap();
+            crate::api::master_router(app.clone()).oneshot(r)
+        };
+        let hours = app.db.get("tgb_hours");
+        assert_eq!(put(json!({ "chat": "12; rm", "hours": 5 })).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(put(json!({ "token": "nope", "hours": 5 })).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(put(json!({ "at": "25:00", "hours": 5 })).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(app.db.get("tgb_hours"), hours);
+        assert_eq!(put(json!({ "chat": "123456" })).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(app.db.get("tgb_chat"), "");
+        assert_eq!(put(json!({ "chat": "123456", "current": "the-right-password" })).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.db.get("tgb_chat"), "123456");
+        // the same chat again (the page sends every field): no password needed
+        assert_eq!(put(json!({ "chat": "123456", "hours": 6 })).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.db.get("tgb_hours"), "6");
     }
 }
