@@ -20,7 +20,7 @@ function drawNodesCard(list){var el=$('#nc');if(!el)return;
  el.onclick=function(e){var b=e.target.closest('[data-nd]');if(!b)return;goNodes(b.dataset.nd=='add')}}
 
 // ---- dashboard: live log with All / Errors / Debug
-var LG={src:localStorage.getItem('kk_lsrc')||'all',lv:'all',paused:false,lines:[],err:''};
+var LG={src:lsGet('kk_lsrc')||'all',lv:'all',paused:false,lines:[],err:''};
 var LSRC=[['all','All services'],['panel','Kanki Panel'],['wireguard','WireGuard'],['amneziawg','AmneziaWG'],['hysteria2','Hysteria2'],['web','Web (Caddy)']];
 function lgLevel(x){var m=x.m||'';
  // (3.77.1) Caddy waiting for the panel while it restarts (an update): information, never an error
@@ -37,7 +37,7 @@ function logCard(){return '<section class="card klog" id="lgc"><div class="kc-h"
  '<div class="lgt" id="lg_tabs" role="group" aria-label="'+esc(t('Level'))+'"></div><div class="klog-wrap"><div class="lgb" id="lg_box" role="log" aria-live="off" tabindex="0"><span class="muted">'+t('Loading…')+'</span></div>'+
  '<button type="button" class="b2 sm klog-latest" id="lg_latest" hidden>'+t('Return to latest')+' ↓</button></div></section>'}
 function logWire(){if(!$('#lgc'))return;
- $('#lg_src').onchange=function(){LG.src=this.value;localStorage.setItem('kk_lsrc',LG.src);logLoad()};
+ $('#lg_src').onchange=function(){LG.src=this.value;lsSet('kk_lsrc',LG.src);logLoad()};
  // another server: the warnings and errors its agent sends once a minute
  LG.srv=LG.srv||'';api('GET','/api/servers').then(function(r){var sel=$('#lg_srv');if(!sel)return;
   (r||[]).filter(function(x){return !x.local}).forEach(function(x){var o=document.createElement('option');o.value=x.key;o.textContent=x.name;if(x.key==LG.srv)o.selected=true;sel.appendChild(o)})}).catch(function(){});
@@ -279,8 +279,11 @@ function ptDraw(){var el=$('#pt');if(!el)return;var ns=ptList();if(!ns.some(func
   '<section class="card"><div class="kc-h"><h3>'+t('All servers')+'</h3></div><div class="ktbl-w"><table class="ktbl"><thead><tr><th>'+t('Server')+'</th><th>WireGuard</th><th>AmneziaWG</th><th>Hysteria2</th><th>'+t('Panel / API')+'</th></tr></thead><tbody>'+
    ns.map(function(x){var rr=ptRowsOf(x),g=function(k,l){var r=rr.filter(function(y){return y.k==k})[0];return '<td data-l="'+esc(l)+'">'+(r?'<span class="kpp"><i class="dot '+(r.st=='run'?'g':r.st=='stop'?'r':'n')+'"></i><b class="ltr">'+esc(r.port)+'</b></span>':'<span class="muted">—</span>')+'</td>'};
     return '<tr><td class="ktbl-h"><b>'+esc(x.name)+'</b>'+(x.node?'':'<small class="muted">'+N(rr.length)+' '+t('ports listening')+'</small>')+'</td>'+g('wg','WireGuard')+g('awg','AmneziaWG')+g('hy2','Hysteria2')+(x.id=='local'?g('web',t('Panel / API')):g('api',t('Panel / API')))+'</tr>'}).join('')+'</tbody></table></div></section>';
- var e2=e;el.onclick=function(e){var b=e.target.closest('[data-ps]');if(b){PSEL=b.dataset.ps;ptDraw();return}var c=e.target.closest('[data-cp]');if(c){copy(c.dataset.cp);c.classList.add('done');setTimeout(function(){c.classList.remove('done')},1200);return}
-  if(e.target.closest('#pt_fwc'))copy(fwCmd(rows));if(e.target.closest('#pt_chk')){if(e2.node)ptCheck(n);else ptLoad()}}}
+ el.onclick=function(ev){var b=ev.target.closest('[data-ps]');if(b){PSEL=b.dataset.ps;ptDraw();return}var c=ev.target.closest('[data-cp]');if(c){copy(c.dataset.cp);c.classList.add('done');setTimeout(function(){c.classList.remove('done')},1200);return}
+  if(ev.target.closest('#pt_fwc'))copy(fwCmd(rows));if(ev.target.closest('#pt_chk')){if(e.node)ptCheck(n);else ptLoad()}}}
 function ptCheck(n){toast(t('Checking…'));if(n.id=='local'){api('GET','/api/system').then(function(s){S.psys=s;ptDraw();toast(t('Done'))}).catch(fail);return}
- api('POST','/api/nodes/'+encodeURIComponent(n.id)+'/health').then(function(r){if(r.services){n.info=n.info||{};n.info.services=r.services}toast(r.ok?t('Done'):t('Offline'),!r.ok);ptDraw()}).catch(fail)}
+ // (3.85) the answer goes into the lists the page is drawn from (n is a copy made for one drawing)
+ api('POST','/api/nodes/'+encodeURIComponent(n.id)+'/health').then(function(r){if(r.services){
+  (S.nodes||[]).concat(((S.psrv&&S.psrv.servers)||[]).map(function(x){return x.node})).forEach(function(o){if(o&&o.id==n.id){o.info=o.info||{};o.info.services=r.services}})}
+  toast(r.ok?t('Done'):t('Offline'),!r.ok);ptDraw()}).catch(fail)}
 

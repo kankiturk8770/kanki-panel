@@ -34,7 +34,7 @@ function srvHealth(kind,id){var d=srvData(kind),x=d&&(d.servers||[]).filter(func
   (errs.length?'<div class="warnbox ltr" style="margin-top:10px">'+errs.map(esc).join('<br>')+'</div>':'')+
   (!fresh?'<p class="muted" style="margin-top:10px">'+t('The server is not reporting: check that it is on and that its agent runs, then press Repair')+'</p>':'')+
   '<div id="hl_fw"></div>'+
-  '<div class="g2" style="margin-top:12px"><button class="btn" onclick="closeModal();srvRepair(\''+kind+'\',\''+esc(id)+'\')">↻ '+t('Repair')+'</button>'+
+  '<div class="g2" style="margin-top:12px"><button class="btn" onclick="closeModal();srvRepair(\''+jsa(kind)+'\',\''+jsa(id)+'\')">↻ '+t('Repair')+'</button>'+
   '<button class="b2" id="hl_ssl">'+t('Try SSL again')+'</button></div>');
  $('#hl_ssl').onclick=function(){var b=this;b.disabled=true;api('POST','/api/tunnels/servers/'+encodeURIComponent(id)+'/ssl-retry').then(function(){toast(t('Sent: the server tries SSL again within a minute'))}).catch(function(e){b.disabled=false;fail(e)})};
  srvFirewall(id,$('#hl_fw'));

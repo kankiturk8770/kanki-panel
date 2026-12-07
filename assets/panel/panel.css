@@ -837,7 +837,7 @@ body.kg .seg button.on,body.kg .segl button.on{color:var(--on)}
 .kxp-ports span{border:1px solid var(--ln);border-radius:8px;padding:2px 8px;font-size:12px;direction:ltr}
 .kxseg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 
-#toast{z-index:70}
+#toast{z-index:var(--z-toast,90)}
 .kxbox{border:1px solid var(--ln);border-radius:18px;background:color-mix(in srgb,var(--c1) 55%,transparent);padding:10px;margin:0 0 12px;max-width:980px}
 .kxbox-h{display:flex;align-items:center;gap:8px;padding:2px 4px 8px}
 .kxbox-h b{font-size:14px}
@@ -990,7 +990,7 @@ body.ks #pg .ph .row{flex-wrap:wrap;gap:8px}
 
 
 #kdrm{position:fixed;z-index:9998;inset-inline-start:50%;bottom:16px;transform:translate(50%,140%);width:min(380px,calc(100vw - 32px));max-height:min(60vh,420px);overflow:auto;
- background:#0b0b0b;color:var(--t,#fff);border:1px solid color-mix(in srgb,var(--a,#f5b301) 45%,transparent);border-radius:16px;padding:10px 12px 12px;
+ background:var(--bg2,#0b0b0b);color:var(--t,#fff);border:1px solid color-mix(in srgb,var(--a,#f5b301) 45%,transparent);border-radius:16px;padding:10px 12px 12px;
  box-shadow:0 0 0 1px #000,0 10px 40px #000c,0 0 24px color-mix(in srgb,var(--a,#f5b301) 18%,transparent);font-size:12.5px;transition:transform .35s cubic-bezier(.2,.8,.2,1),opacity .35s;opacity:0}
 [dir=ltr] #kdrm{transform:translate(-50%,140%)}
 #kdrm.on{transform:translate(50%,0);opacity:1}
@@ -1001,8 +1001,8 @@ body.ks #pg .ph .row{flex-wrap:wrap;gap:8px}
 .kdrm-sp,.kdrm-r i{width:14px;height:14px;flex:none;border-radius:50%;border:2px solid color-mix(in srgb,var(--a,#f5b301) 30%,transparent);border-top-color:var(--a,#f5b301);animation:kdrmspin .8s linear infinite}
 #kdrm.all .kdrm-sp{animation:none;border-color:var(--ok,#22c55e);background:var(--ok,#22c55e)}
 .kdrm-x{background:none;border:0;color:var(--s,#aaa);font-size:13px;cursor:pointer;min-width:28px;min-height:28px;border-radius:8px}
-.kdrm-x:hover{color:var(--t,#fff);background:#ffffff12}
-.kdrm-g{padding:6px 0;border-top:1px solid #ffffff12}
+.kdrm-x:hover{color:var(--t,#fff);background:var(--ln2)}
+.kdrm-g{padding:6px 0;border-top:1px solid var(--ln2)}
 .kdrm-n{color:var(--s,#aaa);font-size:12px;margin-bottom:4px}
 .kdrm-n b{color:var(--a,#f5b301)}
 .kdrm-r{display:flex;align-items:flex-start;gap:8px;padding:3px 0;line-height:1.5}
@@ -2024,7 +2024,7 @@ body.kg .ksn-it:hover,body.kg .kst-it:hover,body.kg .kcb-t:hover,body.kg .kcb-ov
 .kg-gl span{min-width:0;overflow-wrap:anywhere}
 /* windows: always a floating glass card in the middle of the screen (phone, tablet, desktop); the head with its
    close button stays in sight while the body scrolls; dvh keeps it above an open phone keyboard */
-.modal{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(3,5,9,.62)}
+.modal{position:fixed;inset:0;z-index:var(--z-modal,80);display:none;align-items:center;justify-content:center;padding:16px;background:rgba(3,5,9,.62)}
 body.light .modal{background:rgba(15,21,36,.35)}
 .modal.on{display:flex}
 .mbox{width:min(460px,100%);max-height:82vh;max-height:82dvh;margin:auto;overflow-y:auto;overscroll-behavior:contain;padding:0 16px 16px;border-radius:20px;
@@ -2349,7 +2349,7 @@ body.light .kcb-t.on{background:linear-gradient(180deg,rgba(245,196,81,.32),rgba
 .uf-srv .fl{flex:none;font-size:16px}.uf-srv .nm{min-width:0;display:flex;flex-direction:column}
 .uf-srv .nm b{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.uf-srv .nm small{font-size:9.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .uf textarea{width:100%;min-height:52px;resize:vertical;box-sizing:border-box}
-.uf-save{position:sticky;bottom:0;margin:10px -16px 0;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));background:var(--card,var(--bg));border-top:1px solid var(--ln);z-index:2}
+.uf-save{position:sticky;bottom:0;margin:10px -16px 0;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));background:var(--bg2,#11151d);border-top:1px solid var(--ln);z-index:2}
 .uf-save .btn{width:100%}
 @media(max-width:360px){.uf-tier button small{display:none}}
 /* servers: the tier tags of a server */
@@ -2437,4 +2437,8 @@ html[dir=rtl] .uc-h .nm,html[dir=rtl] .us-h1 .nm{text-align:right}
 .tb-basic{color:#CBD5E1;border-color:rgba(203,213,225,.45);background:rgba(203,213,225,.10)}
 .tb-pro{color:#FB923C;border-color:rgba(249,115,22,.5);background:rgba(249,115,22,.12)}
 .tb-vip{color:#F5B73B;border-color:rgba(245,183,59,.55);background:rgba(245,183,59,.12)}
+/* (3.85) on the light theme the pale tier colours were unreadable */
+body.light .tb-basic{color:#334155;border-color:rgba(51,65,85,.4);background:rgba(51,65,85,.08)}
+body.light .tb-vip{color:#8a5a00;border-color:rgba(138,90,0,.45);background:rgba(245,183,59,.16)}
+body.light .uf-tier button.tier-vip.on,body.light .uf-tier button.on[data-tier="vip"],body.light .uf-tier button.tier-vip.on b,body.light .uf-tier button.tier-vip.on small{color:#8a5a00}
 b .kc{vertical-align:-3px}

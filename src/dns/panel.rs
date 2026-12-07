@@ -550,18 +550,25 @@ struct LogQuery {
 }
 
 /// The query log, newest first, and the same queries grouped by name (most asked first).
+/// The words of a log search: `a|b|c` finds a name holding any of them (3.85: the PUBG view asks for its 13 words
+/// in one request). None for a search too long to be one.
+fn log_terms(q: &str) -> Option<Vec<String>> {
+    let v: Vec<String> = q.split('|').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
+    (v.len() <= 32 && v.iter().all(|t| t.len() <= 64)).then_some(v)
+}
+
 async fn get_log(State(app): St, h: HeaderMap, axum::extract::Query(f): axum::extract::Query<LogQuery>) -> Response {
     guard!(app, h, "nodes");
     let names = crate::tunnel::panel::server_names(&app);
     let users: HashMap<i64, String> = app.db.users().into_iter().map(|u| (u.id, u.username)).collect();
     let labels = service_labels();
-    let q = f.q.trim().to_ascii_lowercase();
+    let Some(terms) = log_terms(&f.q) else { return err(StatusCode::BAD_REQUEST, "q: at most 32 words of up to 64 characters, split by |") };
     let limit = if f.limit == 0 { 500 } else { f.limit.min(5000) };
     let st = qstore().lock().unwrap_or_else(|e| e.into_inner());
     let total = st.items.len();
     let keep = |e: &&QEntry| {
         (f.user == 0 || e.uid == f.user)
-            && (q.is_empty() || e.name.contains(&q))
+            && (terms.is_empty() || terms.iter().any(|t| e.name.contains(t.as_str())))
             && match f.kind.as_str() {
                 "routed" => !e.routed.is_empty(),
                 "direct" => e.routed.is_empty(),
@@ -1243,6 +1250,14 @@ mod qlog_tests {
         let mine: Vec<&QEntry> = st.items.iter().filter(|e| e.sid == "test-srv").collect();
         assert_eq!(mine.len(), 2);
         assert_eq!(mine[1].routed, "igamecj.com");
+    }
+    /// 3.85: one search carries many words, any of which matches; an oversized one is refused
+    #[test]
+    fn a_log_search_holds_many_words() {
+        assert_eq!(log_terms(" PUBG | igamecj ||"), Some(vec!["pubg".to_string(), "igamecj".to_string()]));
+        assert_eq!(log_terms(""), Some(vec![]));
+        assert_eq!(log_terms(&"a|".repeat(33)), None);
+        assert_eq!(log_terms(&"x".repeat(65)), None);
     }
 }
 

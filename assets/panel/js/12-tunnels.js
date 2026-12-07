@@ -21,12 +21,12 @@ function tunGreScript(g){var n=g.n,hosts=!g.is_ip,
  ex='ip link del kgre0 2>/dev/null; ip tunnel add kgre0 mode gre remote '+g.panel_ip+' ttl 255 && ip addr add 10.77.'+n+'.2/30 dev kgre0 && ip link set kgre0 mtu 1400 up'+(hosts?'; grep -q "# kanki-gre" /etc/hosts || echo "10.77.'+n+'.1 '+g.domain+' # kanki-gre" >> /etc/hosts':''),
  xs='ip link del kgre0 2>/dev/null'+(hosts?'; sed -i "/# kanki-gre/d" /etc/hosts':'');
  return ['# GRE link to the panel',"cat >/etc/systemd/system/kanki-gre.service <<'EOF'",'[Unit]','Description=Kanki GRE link to the panel','After=network-online.target','Wants=network-online.target',
-  '[Service]','Type=oneshot','RemainAfterExit=yes',"ExecStart=/bin/sh -c '"+ex+"'","ExecStop=/bin/sh -c '"+xs+"'",'[Install]','WantedBy=multi-user.target','EOF',
+  '[Service]','Type=oneshot','RemainAfterExit=yes',"ExecStart=/bin/sh -c '"+jsa(ex)+"'","ExecStop=/bin/sh -c '"+jsa(xs)+"'",'[Install]','WantedBy=multi-user.target','EOF',
   '(ufw allow from '+g.panel_ip+' proto gre >/dev/null 2>&1 || true)','systemctl daemon-reload && systemctl enable --now kanki-gre'].join('\n')}
 function tunCmd(s,d){var repo=(d&&d.repo)||'',panel=(d&&d.panel)||location.origin,g=d&&d.gre,pre='';
  if(g&&g.panel_ip){pre=tunGreScript(g)+'\n';if(g.is_ip)panel='https://10.77.'+g.n+'.1'+(g.port?':'+g.port:'')}
  // 3.69: the panel's certificate key, so the new server trusts exactly this panel from its first contact
- var pin=(d&&d.pin&&/^(ca|self):sha256\/\/[A-Za-z0-9+\/=]{44}$/.test(d.pin))?"KANKI_PANEL_PIN='"+d.pin+"' ":'';
+ var pin=(d&&d.pin&&/^(ca|self):sha256\/\/[A-Za-z0-9+\/=]{44}$/.test(d.pin))?"KANKI_PANEL_PIN='"+jsa(d.pin)+"' ":'';
  return pre+(repo?'KANKI_REPO='+repo+' ':'')+pin+'KANKI_TUNNEL='+s.id+':'+s.token+' KANKI_PANEL='+panel+' bash <(curl -fsSL https://raw.githubusercontent.com/'+(repo||'kankiturk8770/kanki-panel')+'/main/install.sh)'}
 
 // ---- the live map (canvas): entries on one side, exits on the other.
@@ -80,16 +80,16 @@ function pTunnels(){KAcc.open.tn='';KAcc.draw.tn=function(){var l=$('#tn_list');
  tunRefresh();clearInterval(S.timer);S.timer=setInterval(function(){if(!$('#modal').classList.contains('on')&&document.visibilityState=='visible')tunRefresh(true)},refreshMs())}
 function tunRefresh(quiet){return tunLoad().then(tunDraw).catch(function(e){if(!quiet)fail(e)})}
 // the map shows every Iran server, or one of them (its tunnels side by side); remembered on this browser
-var TNV={v:(function(){try{return localStorage.getItem('kk_tmview')||'all'}catch(e){return 'all'}})()};
+var TNV={v:(function(){return lsGet('kk_tmview')||'all'})()};
 // (3.71) the map's Iran tab and the list's server filter are one choice: picking one sets the other
-function tunView(v){TNV.v=v;TNF.f=v=='all'?'':v;KAcc.open.tn='';try{localStorage.setItem('kk_tmview',v);localStorage.setItem('kk_tnf',TNF.f)}catch(e){}var m=$('#tn_map');if(m)m.dataset.sig='';if(TN.d)tunDraw(TN.d)}
+function tunView(v){TNV.v=v;TNF.f=v=='all'?'':v;KAcc.open.tn='';lsSet('kk_tmview',v);lsSet('kk_tnf',TNF.f);var m=$('#tn_map');if(m)m.dataset.sig='';if(TN.d)tunDraw(TN.d)}
 function tunDraw(d){var m=$('#tn_map'),sl=$('#tn_srv');if(!m&&!sl)return;var sv=d.servers||[],tl=d.tunnels||[];
  var irs=tmIran(sv),col=tmIrCol(sv);if(TNV.v!='all'&&!col[TNV.v])TNV.v='all';
  var vt=TNV.v=='all'?tl:tl.filter(function(x){return x.entry==TNV.v||x.exit==TNV.v});
  var up=vt.filter(function(x){return x.state=='up'}).length,on=sv.filter(function(s){return s.online}).length,rx=0,tx=0;
  vt.forEach(function(x){var s=x.entry_status;if(s){rx+=s.rx_bytes||0;tx+=s.tx_bytes||0}});
  if(m){var mt=$('#tn_mt');if(mt)mt.innerHTML=irs.length?[['all',t('All')]].concat(irs.map(function(s){return [s.id,esc(s.name)]})).map(function(x){
-    return '<button type="button" role="tab" aria-selected="'+(TNV.v==x[0])+'" class="'+(TNV.v==x[0]?'on':'')+'" onclick="tunView(\''+esc(x[0])+'\')">'+(col[x[0]]?'<i style="background:'+col[x[0]]+'"></i>':'')+x[1]+'</button>'}).join(''):'';
+    return '<button type="button" role="tab" aria-selected="'+(TNV.v==x[0])+'" class="'+(TNV.v==x[0]?'on':'')+'" onclick="tunView(\''+jsa(x[0])+'\')">'+(col[x[0]]?'<i style="background:'+col[x[0]]+'"></i>':'')+x[1]+'</button>'}).join(''):'';
   var sig=TNV.v+JSON.stringify([sv.map(function(s){return [s.id,s.name,s.online,s.local,s.loc]}),tl.map(function(x){return [x.id,x.entry,x.exit,x.state,x.transport,Math.round(((x.entry_status||{}).rtt_ms||0)/10)]})]);
   var mh=tunMap(d,TNV.v);if(m.dataset.sig!==sig||!m.querySelector('canvas')){m.dataset.sig=sig;m.innerHTML=mh}
   $('#tn_kpi').innerHTML='<div><small>'+t('Tunnels connected')+'</small><b style="color:'+(up==vt.length&&vt.length?'var(--ok)':'inherit')+'">'+N(up)+' / '+N(vt.length)+'</b></div><div><small>'+t('Servers online')+'</small><b>'+N(on)+' / '+N(sv.length)+'</b></div><div><small>'+t('Through the tunnels')+'</small><b class="ltr">↑ '+bytes(tx)+' · ↓ '+bytes(rx)+'</b></div>';
@@ -103,14 +103,14 @@ function pServers(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Tunnel ser
 function tnFlag(s){return s&&s.cc?flagOf(s.cc)+' ':''}
 function tunMore(){kuMenu(t('Tunnels'),'',[['? '+t('Tunnel guide'),'tunGuide()'],['⚡ '+t('Smart tunnel'),'tunSmart()'],['⛓ '+t('Multi-location tunnel'),'routeEdit()'],['⇪ '+t('Update all'),'updateAll()']])}
 // the list under the map: only the tunnels of one server when one is picked ("" = all)
-var TNF={f:(function(){try{return localStorage.getItem('kk_tnf')||''}catch(e){return ''}})()};
-function tunFilter(v){TNF.f=v;try{localStorage.setItem('kk_tnf',v)}catch(e){}KAcc.open.tn='';
+var TNF={f:(function(){return lsGet('kk_tnf')||''})()};
+function tunFilter(v){TNF.f=v;lsSet('kk_tnf',v);KAcc.open.tn='';
  // an Iran server picked in the list also turns the map to it (another server: the whole map)
- var sv=TN.d?(TN.d.servers||[]).filter(function(s){return s.id==v})[0]:null;TNV.v=sv&&srvLoc(sv)=='iran'?v:'all';try{localStorage.setItem('kk_tmview',TNV.v)}catch(e){}
+ var sv=TN.d?(TN.d.servers||[]).filter(function(s){return s.id==v})[0]:null;TNV.v=sv&&srvLoc(sv)=='iran'?v:'all';lsSet('kk_tmview',TNV.v);
  var m=$('#tn_map');if(m)m.dataset.sig='';if(TN.d){tunDraw(TN.d);if($('#tn_list')){tunFilterBar(TN.d);$('#tn_list').innerHTML=tunList(TN.d)}}}
 function tunFilterBar(d){var el=$('#tn_f');if(!el)return;var tl=d.tunnels||[],sv=(d.servers||[]).filter(function(s){return tl.some(function(x){return x.entry==s.id||x.exit==s.id})});
  if(TNF.f&&!sv.some(function(s){return s.id==TNF.f}))TNF.f='';
- var b=function(id,label,n){return '<button type="button" class="'+(TNF.f==id?'on':'')+'" onclick="tunFilter(\''+esc(id)+'\')">'+label+(n!=null?'<em>'+N(n)+'</em>':'')+'</button>'};
+ var b=function(id,label,n){return '<button type="button" class="'+(TNF.f==id?'on':'')+'" onclick="tunFilter(\''+jsa(id)+'\')">'+label+(n!=null?'<em>'+N(n)+'</em>':'')+'</button>'};
  var cnt=function(id){return tl.filter(function(x){return x.entry==id||x.exit==id}).length};
  var ir=sv.filter(function(s){return srvLoc(s)=='iran'}),ab=sv.filter(function(s){return srvLoc(s)!='iran'});
  el.innerHTML=sv.length<2?'':'<div class="tnf-l">'+b('',t('All servers'),tl.length)+ab.concat(ir).map(function(s){return b(s.id,tnFlag(s)+esc(s.name),cnt(s.id))}).join('')+'</div>'}
@@ -155,15 +155,15 @@ function tunBody(x){var e=tunSrv(x.entry),xs=tunSrv(x.exit),es=x.entry_status||{
  return '<div class="tn-info">'+info.map(function(r){return '<div><small>'+r[0]+'</small><b>'+r[1]+'</b></div>'}).join('')+'</div>'+
   (ap?'<div class="tn-allp"><small>'+t('Ports it carries')+'</small>'+ap+'</div>':'')+
   (err&&x.state!='up'?'<div class="warnbox ltr" style="margin:8px 0 0">'+esc(err)+'</div>':'')+
-  kuSwitch(t('Tunnel on'),x.enabled,"tunAct('"+x.id+"','"+(x.enabled?'disable':'enable')+"')")+
-  '<div class="kxacts"><button class="btn sm" onclick="tunEdit(\''+x.id+'\')">'+ic('edit',13)+' '+t('Edit')+'</button><button class="b2 sm" onclick="tunAct(\''+x.id+'\',\'restart\')">'+ic('refresh',13)+' '+t('Reconnect')+'</button></div>'+
-  '<div class="ku-danger"><button class="b2 sm bd" onclick="tunDel(\''+x.id+'\')">'+ic('trash',13)+' '+t('Delete')+'</button></div>'}
+  kuSwitch(t('Tunnel on'),x.enabled,"tunAct('"+jsa(x.id)+"','"+jsa((x.enabled?'disable':'enable'))+"')")+
+  '<div class="kxacts"><button class="btn sm" onclick="tunEdit(\''+jsa(x.id)+'\')">'+ic('edit',13)+' '+t('Edit')+'</button><button class="b2 sm" onclick="tunAct(\''+jsa(x.id)+'\',\'restart\')">'+ic('refresh',13)+' '+t('Reconnect')+'</button></div>'+
+  '<div class="ku-danger"><button class="b2 sm bd" onclick="tunDel(\''+jsa(x.id)+'\')">'+ic('trash',13)+' '+t('Delete')+'</button></div>'}
 function tunSrvCard(s){var nt=((TN.d&&TN.d.tunnels)||[]).filter(function(x){return x.entry==s.id||x.exit==s.id}).length,col=s.online?'var(--ok)':'var(--bad)';
  return '<div class="card" style="margin:0;border-inline-start:3px solid '+col+'"><div class="row" style="justify-content:space-between;align-items:flex-start"><div class="row"><div class="logo" style="width:34px;height:34px;font-size:14px">'+esc(s.local?'★':s.name.charAt(0).toUpperCase())+'</div><div><b>'+flagOf(s.cc)+' '+esc(s.name)+'</b><div class="muted ltr">'+esc(s.host||t('address unknown yet'))+'</div></div></div>'+
   '<span class="badge '+(s.online?'g':'r')+'">'+(s.local?t('Panel server'):s.online?t('Connected'):t('Disconnected'))+'</span></div>'+
   '<p class="muted" style="margin:8px 0">'+(s.local?t('Runs inside the panel'):(s.last_seen?t('Last contact')+': '+ago(s.last_seen):t('Not connected yet: run its command on the server')))+(s.version?' · v'+esc(s.version):'')+' · '+t('Tunnels')+' '+N(nt)+'</p>'+
   (s.local?'':!s.loc?'<p class="hint">'+t('Location not set: choose it in Edit')+'</p>':s.loc_guess?'<p class="hint">'+t('Location guessed: confirm it in Edit')+'</p>':'')+
-  '<div class="g'+(s.local?'1':'3')+'"><button class="b2" onclick="tunSrvEdit(\''+s.id+'\')">'+ic('edit',15)+' '+t('Edit')+'</button>'+(s.local?'':'<button class="b2" onclick="tunSrvCmd(\''+s.id+'\')">'+ic('link',15)+' '+t('Command')+'</button><button class="b2 bd" onclick="tunSrvDel(\''+s.id+'\')">'+ic('trash',15)+' '+t('Delete')+'</button>')+'</div></div>'}
+  '<div class="g'+(s.local?'1':'3')+'"><button class="b2" onclick="tunSrvEdit(\''+jsa(s.id)+'\')">'+ic('edit',15)+' '+t('Edit')+'</button>'+(s.local?'':'<button class="b2" onclick="tunSrvCmd(\''+jsa(s.id)+'\')">'+ic('link',15)+' '+t('Command')+'</button><button class="b2 bd" onclick="tunSrvDel(\''+jsa(s.id)+'\')">'+ic('trash',15)+' '+t('Delete')+'</button>')+'</div></div>'}
 function tunAct(id,a){api('POST','/api/tunnels/'+id+'/'+a).then(function(){toast(a=='restart'?t('The tunnel reconnects in a few seconds'):t('Done'));tunRefresh()}).catch(fail)}
 function tunDel(id){if(!confirm(t('Delete this tunnel? It stops on both servers and its ports are closed in their firewalls.')))return;api('DELETE','/api/tunnels/'+id).then(function(){toast(t('Done'));tunRefresh()}).catch(fail)}
 function tunSrvDel(id){if(!confirm(t('Remove this server from the panel? Within a few seconds it removes everything Kanki installed there (tunnels, Kanki DNS, Xray, subscription link), closes the ports Kanki opened and uninstalls its agent.')))return;api('DELETE','/api/tunnels/servers/'+id).then(function(){toast(t('Done'));tunRefresh()}).catch(fail)}
@@ -203,14 +203,20 @@ function tunUdpTr(tr){return tr=='quic'||tr=='kcp'||tr=='hq'||tr=='hy2'||tr=='ga
 // dual listens on UDP and TCP of the same port number
 function tunBoth(tr){return tr=='dual'}
 // entry-side ports written in a list: "443", "8443:443", "1000-1010", comma separated
-function tunEntryPorts(list){var out=[];(Array.isArray(list)?list:String(list||'').split(/[\s,]+/)).forEach(function(it){String(it).split(',').forEach(function(q){q=q.trim();if(!q)return;var m;
- if((m=q.match(/^(\d+)\s*:\s*\d+$/)))out.push(+m[1]);else if((m=q.match(/^(\d+)\s*-\s*(\d+)$/))){for(var i=+m[1];i<=+m[2]&&i-m[1]<512;i++)out.push(i)}else if(/^\d+$/.test(q))out.push(+q)})});return out}
+// (3.85) at most PORTS_MAX ports in all, each 1-65535: a typed range like 1-999999 never freezes the page
+var PORTS_MAX=4096;
+function tunEntryPorts(list){var out=[],add=function(p){if(p>=1&&p<=65535&&out.length<PORTS_MAX)out.push(p)};
+ (Array.isArray(list)?list:String(list||'').split(/[\s,]+/)).forEach(function(it){String(it).split(',').forEach(function(q){q=q.trim();if(!q||out.length>=PORTS_MAX)return;var m;
+ if((m=q.match(/^(\d+)\s*:\s*\d+$/)))add(+m[1]);else if((m=q.match(/^(\d+)\s*-\s*(\d+)$/))){var a=Math.max(1,+m[1]),b=Math.min(65535,+m[2],a+511);for(var i=a;i<=b&&out.length<PORTS_MAX;i++)add(i)}else if(/^\d+$/.test(q))add(+q)})});return out}
 // ports already taken on a server by the other enabled tunnels (tunnel port + ports opened on the entry)
-function tunPortUse(sid,skip){var u={tcp:{},udp:{}};((TN.d&&TN.d.tunnels)||[]).forEach(function(x){if(x.id==skip||x.enabled===false)return;var l=x.mode=='direct'?x.exit:x.entry;
+function tunPortUse(sid,skip){var u={tcp:{},udp:{}};((TN.d&&TN.d.tunnels)||[]).forEach(function(x){if(x.id==skip||x.enabled===false)return;tunPortsOf(x,sid,u)});return u}
+// the ports tunnel x takes on server sid, added to u {tcp:{}, udp:{}} (every kind: kup, awg, the others)
+function tunPortsOf(x,sid,u){var l=x.mode=='direct'?x.exit:x.entry;
  if(x.kind=='kup'){var kk=x.kup||{},kc=tunEntryPorts(x.udp).length;if(x.exit==sid&&kk.raw_mode!='icmp')for(var ki=0;ki<kc;ki++)(kk.raw_mode=='udp'?u.udp:u.tcp)[x.port+ki]=1}
  else if(l==sid){if(tunBoth(x.transport)){u.udp[x.port]=1;u.tcp[x.port]=1}else(tunUdpTr(x.transport)?u.udp:u.tcp)[x.port]=1}
  if(x.entry==sid){tunEntryPorts(x.tcp).forEach(function(p){u.tcp[p]=1});tunEntryPorts(x.udp).forEach(function(p){u.udp[p]=1})}
- if(x.kind=='awg'&&x.awg){if(x.entry==sid||x.exit==sid)u.udp[x.awg.port]=1;if(x.awg.wrap&&x.entry==sid)u.udp[x.awg.wrap_port]=1}});return u}
+ if(x.kind=='awg'&&x.awg){if(x.entry==sid||x.exit==sid)u.udp[x.awg.port]=1;if(x.awg.wrap&&x.entry==sid)u.udp[x.awg.wrap_port]=1}
+ return u}
 function tunFreePort(listener,skip,udp,both){var U=tunPortUse(listener,skip),u=U[udp?'udp':'tcp'];
  for(var p=3080;p<3500;p++)if(!u[p]&&(!both||!(U.udp[p]||U.tcp[p])))return p;return 3080}
 // the node (from Nodes) that lives on a tunnel server: same address / IP, or the same name
@@ -510,15 +516,14 @@ function tunEdit(id,pre){if(!TN.d)return tunLoad().then(function(){tunEdit(id,pr
 var PC={};
 function portsOf(sid){var c=PC[sid];if(c&&Date.now()-c.at<8000)return Promise.resolve(c.v);
  return api('GET','/api/tunnels/servers/'+encodeURIComponent(sid)+'/ports').then(function(v){PC[sid]={at:Date.now(),v:v};return v}).catch(function(){return {known:false,used:[]}})}
-function portNums(v){var o=[];String(v||'').split(/[\s,]+/).forEach(function(x){var a=x.split(':')[0];var r=a.split('-');if(r.length==2){for(var i=+r[0];i<=+r[1]&&i-+r[0]<2000;i++)o.push(i)}else if(+a>0)o.push(+a)});return o}
 function liveCheck(id){var en=$('#tw_en'),ex=$('#tw_ex');if(!en||!ex)return;var box=$('#v37pc');if(!box){box=document.createElement('div');box.id='v37pc';var ph=$('#tw_ph');if(!ph)return;ph.parentNode.insertBefore(box,ph.nextSibling)}
  var mode=($('#tw_md button.on')||{dataset:{v:'reverse'}}).dataset.v,trb=$('#tw_tr button.on'),tr=trb?trb.dataset.v:'tcpmux',listener=mode=='direct'?ex.value:en.value;
  var udp=['quic','kcp','hq','game'].indexOf(tr)>=0,both=tr=='dual',port=+(($('#tw_pt')||{}).value||0);
  var old=id?((TN.d&&TN.d.tunnels)||[]).filter(function(x){return x.id==id})[0]:null;
- var mine=function(sid,p,u){if(!old||!old.enabled)return false;var ol=old.mode=='direct'?old.exit:old.entry;var ou=['quic','kcp','hq','game','dual'].indexOf(old.transport)>=0,ot=['quic','kcp','hq','game'].indexOf(old.transport)<0;
-  return (sid==ol&&p==old.port&&(u?ou:ot))||(sid==old.entry&&portNums((u?old.udp:old.tcp)||[]).indexOf(p)>=0)};
+ // a port this tunnel itself holds now (any kind: kup's raw ports, AmneziaWG's port and wrap) is not «taken»
+ var mine=function(sid,p,u){if(!old||old.enabled===false)return false;return !!tunPortsOf(old,sid,{tcp:{},udp:{}})[u?'udp':'tcp'][p]};
  var need=[];if(port){if(!udp||both)need.push([listener,port,false]);if(udp||both)need.push([listener,port,true])}
- portNums(($('#tw_tcp')||{}).value).forEach(function(p){need.push([en.value,p,false])});portNums(($('#tw_udp')||{}).value).forEach(function(p){need.push([en.value,p,true])});
+ tunEntryPorts(($('#tw_tcp')||{}).value).forEach(function(p){need.push([en.value,p,false])});tunEntryPorts(($('#tw_udp')||{}).value).forEach(function(p){need.push([en.value,p,true])});
  var sids=need.map(function(x){return x[0]}).filter(function(v,i,a){return v&&a.indexOf(v)==i});
  Promise.all(sids.map(function(sid){return portsOf(sid).then(function(v){return [sid,v]})})).then(function(rs){var msg=[],unknown=[];
   rs.forEach(function(r){var sid=r[0],v=r[1];if(!v.known){unknown.push(sid);return}

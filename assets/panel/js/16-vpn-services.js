@@ -67,7 +67,7 @@ function drawPv(p,force){var g='pv_'+p,el=$('#pv'),tab=PVT[p]||'status';if(!el||
   viaT=list.filter(function(s){return routeVia(agentOf(s),pvState(p,s)[2])||((s.tunnel||{}).ports||[]).some(function(z){return z.core==p})}).length,ov=PD.ov||{},users=((ov.protocols||{})[p]);
  var stats=kuStats([[t('Running servers'),N(run)+' / '+N(list.length),run<list.length?'y':''],[t('Users with it'),users==null?'—':N(users)],[t('Through a tunnel'),N(viaT)],[t('Servers'),N(list.length)]]);
  if(tab=='status'){if(!force&&$('#pv_st')){$('#pv_st').innerHTML=stats;return}
-  el.innerHTML='<div id="pv_st">'+stats+'</div>'+kuGroup(PV[p].name,null,'',kuLine(t('Every user'),'<button class="b2 sm" onclick="srvProtoAll(\''+p+'\',0)">'+t('Off for all users')+'</button><button class="b2 sm" onclick="srvProtoAll(\''+p+'\',1)">'+t('On for all users')+'</button>'))+
+  el.innerHTML='<div id="pv_st">'+stats+'</div>'+kuGroup(PV[p].name,null,'',kuLine(t('Every user'),'<button class="b2 sm" onclick="srvProtoAll(\''+jsa(p)+'\',0)">'+t('Off for all users')+'</button><button class="b2 sm" onclick="srvProtoAll(\''+jsa(p)+'\',1)">'+t('On for all users')+'</button>'))+
    '<details class="ku-help"><summary>'+t('How it works')+'</summary><p>'+t(PV[p].desc)+' '+t('This protocol has no settings of its own: the port of each server is in the Servers tab, the second config in the Tunnel tab.')+'</p></details>';return}
  if(tab=='tunnel'){if(!force&&accBusy('tn_'+p))return;
   el.innerHTML=(p=='wg'?'<div class="warnbox">'+t('WireGuard reaches users only through a tunnel: choose its Iran server below.')+'</div>':'')+
@@ -86,8 +86,8 @@ function pvRow(p,s){var st=pvState(p,s),port=st[2];
 // the row's tunnel badge: its configs point at an Iran entry, or it also has a copy through its tunnel domain
 function tunTag(p,s){var tn=s.tunnel||{},has=(tn.ports||[]).some(function(z){return z.core==p});
  return tn.main_via=='tunnel'?'<span class="kxr-st g">'+t('tunnel')+'</span>':has?'<span class="kxr-st g">+ '+t('tunnel')+'</span>':''}
-function pvBody(p,s){var n=s.node,i=n.info||{},st=pvState(p,s),port=st[2],k=esc(s.key),ni=esc(n.id),r=routeVia(agentOf(s),port);
- var h=kuSwitch(PV[p].name+' '+t('on this server'),!pvOff(p,s),"pvCore('"+p+"','"+k+"',this.checked)",t('Off: stopped on this server, its port closed, no links for it'))+
+function pvBody(p,s){var n=s.node,i=n.info||{},st=pvState(p,s),port=st[2],k=s.key,ni=n.id,r=routeVia(agentOf(s),port);
+ var h=kuSwitch(PV[p].name+' '+t('on this server'),!pvOff(p,s),"pvCore('"+jsa(p)+"','"+jsa(k)+"',this.checked)",t('Off: stopped on this server, its port closed, no links for it'))+
   '<div class="kxr-line"><span><b>'+esc(st[1])+'</b></span>'+(n.enabled?'<span>·</span><span>'+N(n.users||0)+' '+t('users')+'</span>':'')+
   '<span>·</span><span>'+t('Users connect to')+': <b class="ltr">'+esc(n.effective_endpoint||'—')+'</b> <a href="#nodes" style="font-size:12px">'+t('change in Servers')+'</a></span></div>'+
   '<div class="kxr-line">'+(r?viaLine(r,s.name):'<span>'+t('No tunnel carries this port: users connect to the server directly')+'</span>')+'</div>';
@@ -98,8 +98,8 @@ function pvBody(p,s){var n=s.node,i=n.info||{},st=pvState(p,s),port=st[2],k=esc(
   if(d)h+='<div class="kxr-sec">'+t('Direct name')+'</div><div class="kxr-line"><b class="ltr">'+esc(d.host||'—')+'</b><span>·</span><span>'+t('Point it at')+' <b class="ltr">'+esc(d.ip||'—')+'</b></span><span>·</span><span>'+dirSt(d)+'</span></div>'}
  if(p=='hy2')h+='<div class="kxr-sec">'+t('Obfuscation')+'</div><div class="kxr-line"><span>'+t('Obfuscation password')+': <b class="ltr" id="pv_ob" data-v="'+esc(i.hy2_obfs||'')+'">'+(i.hy2_obfs?'••••••••':'—')+'</b>'+(i.hy2_obfs?' <a href="javascript:void 0" onclick="var e=$(\'#pv_ob\');e.textContent=e.dataset.v">👁</a>':'')+'</span>'+
   '<span>·</span><span>'+t('Certificate')+': <b class="ltr">'+(i.hy2_insecure?t('self-signed'):esc(i.hy2_sni||t('domain')))+'</b></span></div>';
- h+='<div class="kxacts"><button class="b2 sm" onclick="nAct(\''+ni+'\',\'repair\')">↻ '+t('Restart VPN services')+'</button><button class="b2 sm" onclick="nAct(\''+ni+'\',\'sync\')">⇄ '+t('Sync')+'</button><button class="b2 sm" onclick="nHealth(\''+ni+'\')">♡ '+t('Health')+'</button>'+
-  '<button class="b2 sm okb" onclick="nAssign(\''+ni+'\',1)">'+t('Add this server to all users')+'</button>'+(s.local?'':'<button class="b2 sm" onclick="nAssign(\''+ni+'\',0)">'+t('Remove this server from all users')+'</button>')+'</div>';
+ h+='<div class="kxacts"><button class="b2 sm" onclick="nAct(\''+jsa(ni)+'\',\'repair\')">↻ '+t('Restart VPN services')+'</button><button class="b2 sm" onclick="nAct(\''+jsa(ni)+'\',\'sync\')">⇄ '+t('Sync')+'</button><button class="b2 sm" onclick="nHealth(\''+jsa(ni)+'\')">♡ '+t('Health')+'</button>'+
+  '<button class="b2 sm okb" onclick="nAssign(\''+jsa(ni)+'\',1)">'+t('Add this server to all users')+'</button>'+(s.local?'':'<button class="b2 sm" onclick="nAssign(\''+jsa(ni)+'\',0)">'+t('Remove this server from all users')+'</button>')+'</div>';
  setTimeout(function(){var el=$('#pv_p'),w=$('#pv_pw'),b=$('#pv_ps');if(!el)return;var f=function(){var m=srvPortClash(s.key,p,el.value);w.textContent=m;b.disabled=!!m};el.oninput=f;f();
   b.onclick=function(){srvSavePort(s.key,p,el.value,function(){accClose('pv_'+p)})}},0);
  return h}
@@ -121,14 +121,14 @@ window.p_wg=function(){protoPage('wg')};window.p_awg=function(){protoPage('awg')
   var head='<span class="dot '+(on?'g':'r')+'"></span>'+fl(r.cc)+'<b>'+esc(r.name)+'</b>'+(x.server=='local'?'<span class="kxc-tag main">'+t('Panel server')+'</span>':'')+'<span class="sp"></span>'+
    '<span class="kxr-st '+(on?'g':'r')+'">'+(x.status_at?(on?t('Running'):t('Not running')):t('Waiting for the server…'))+'</span><small>'+N(n)+' '+t('inbounds')+'</small>';
   return accRow('xr',x.server,head,function(){return xrBody(d,r)})}
- function xrBody(d,r){var x=r.x,st=x.status||{},sid=esc(x.server),errs=[st.deploy_error,st.error].filter(Boolean),ibs=d.inbounds.filter(function(i){return i.server==x.server});
+ function xrBody(d,r){var x=r.x,st=x.status||{},sid=x.server,errs=[st.deploy_error,st.error].filter(Boolean),ibs=d.inbounds.filter(function(i){return i.server==x.server});
   return '<div class="kxr-line"><span class="ltr">'+esc(x.effective||'?')+'</span>'+(st.core?'<span>·</span><span>Xray '+esc(st.core)+'</span>':'')+'<span>'+xrCertChip(x)+'</span>'+(x.cdn?'<span class="chipx g ltr">☁️ '+esc(x.cdn)+'</span>':'')+'</div>'+
    (errs.length?'<div class="warnbox ltr" style="margin:6px 0 0">'+errs.map(esc).join('<br>')+'</div>':'')+
    (xrCertErr(x)?'<div class="warnbox ltr" style="margin:6px 0 0">'+esc(xrCertErr(x))+'</div>':'')+
-   '<div class="kxr-sec">'+t('Inbounds')+'</div>'+(ibs.length?ibs.map(function(ib){return '<div style="cursor:pointer" onclick="xrInbound(\''+esc(ib.id)+'\')">'+xrMiniRow(ib)+'</div>'}).join(''):'<p class="muted" style="margin:4px">'+t('No inbound on this server yet')+'</p>')+
-   '<div class="kxacts"><button class="b2 sm" onclick="xrSrvEdit(\''+sid+'\')">'+ic('edit',13)+' '+t('Domain, SSL and CDN')+'</button>'+
-   '<button class="b2 sm" onclick="xrPreview(\''+sid+'\')">{ } '+t('Config')+'</button><button class="b2 sm" onclick="srvRepair(\'xray\',\''+sid+'\')">↻ '+t('Repair')+'</button><button class="b2 sm" onclick="srvHealth(\'xray\',\''+sid+'\')">♡ '+t('Health')+'</button>'+
-   '</div><div class="ku-danger"><button class="b2 sm bd" onclick="xrSrvDel(\''+sid+'\')">'+ic('trash',13)+' '+t('Remove Xray from this server')+'</button></div>'}
+   '<div class="kxr-sec">'+t('Inbounds')+'</div>'+(ibs.length?ibs.map(function(ib){return '<div style="cursor:pointer" onclick="xrInbound(\''+jsa(ib.id)+'\')">'+xrMiniRow(ib)+'</div>'}).join(''):'<p class="muted" style="margin:4px">'+t('No inbound on this server yet')+'</p>')+
+   '<div class="kxacts"><button class="b2 sm" onclick="xrSrvEdit(\''+jsa(sid)+'\')">'+ic('edit',13)+' '+t('Domain, SSL and CDN')+'</button>'+
+   '<button class="b2 sm" onclick="xrPreview(\''+jsa(sid)+'\')">{ } '+t('Config')+'</button><button class="b2 sm" onclick="srvRepair(\'xray\',\''+jsa(sid)+'\')">↻ '+t('Repair')+'</button><button class="b2 sm" onclick="srvHealth(\'xray\',\''+jsa(sid)+'\')">♡ '+t('Health')+'</button>'+
+   '</div><div class="ku-danger"><button class="b2 sm bd" onclick="xrSrvDel(\''+jsa(sid)+'\')">'+ic('trash',13)+' '+t('Remove Xray from this server')+'</button></div>'}
  ACC.draw.xr=function(){var c=$('#xr_srv');if(c&&XR.d)c.innerHTML=xrServers(XR.d)};
  })();
 

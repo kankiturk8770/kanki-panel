@@ -1,5 +1,10 @@
 # STATE
 
+## 3.85.0 — Phase 5 web UI / installer hardening (done)
+- Panel JS: every id in an inline handler goes through `jsa()` (now also escapes \r, U+2028/9); pre-escaped `esc()` ids removed; `lsGet`/`lsSet` wrap storage; `endSession()` (timers, SWR, S.me) on logout/login; calm redraw syncs live values of unfocused controls, keeps `<details open>`; probe wait on `S.timer5`; look layer observes `#pg`/`#mbox` only.
+- Forms: Xray/DNS add keep a server made in the form (`srvPickMade`, no orphan); DNS toggles kept in `DN.pend`; PUBG log = one `/api/dns/log?q=a|b|…` (`dns::panel::log_terms`); settings numbers checked in UI and `api::setting_value`; tunnel port lists capped (`PORTS_MAX`, `tunPortsOf` for kup/awg).
+- Mini app: reload via `data-reload`, channel post sends the previewed `{text,kind}`, renewal locked to the account's tier (`trial` flag in account JSON). Sub pages: tiers basic/pro/vip, unlimited connections, fetch errors shown. install.sh: signature required when `KANKI_UPDATE_PUBKEY` is set, pinned menu download, certbot hooks on restore.
+
 ## 3.85.0 — Phase 4 hardening (done)
 - Bot: private chats only; deliveries gated by `bot::delivers`/`may_deliver`; renewals stay in the account's tier (`renews_with`, miniapp `buy` 409); TON taken into `pay_tx` only at approval (`decide`, one txn), canonical hex `pay::tx_key`; failed gateway starts `'failed'`; admin inputs bounded (`plan_field`, `parse_discount`, `https_link`); upgrade invoices expire (`upgrade::still_good`/`prune`).
 - Monitor/backup: `backup::sealed_archive` (single-flight), daily backup marked only after a send; lost first alerts re-sent; strangers rate-limited. `limit::trim(cap, locked, …)` never frees a locked IP nor wipes the table; counters saturate.

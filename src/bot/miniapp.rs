@@ -636,6 +636,8 @@ fn account_json(app: &App, u: &User) -> Value {
         // 3.78: the account's tier and, for basic / pro, the upgrades on offer with their trade-in credit (priced here;
         // the page only shows them and sends back the plan's id)
         "tier": u.tier().as_str(), "tier_name": u.tier().label(),
+        // 3.85: a free trial renews with any tier's plan; any other account only with its own (`bot::renews_with`)
+        "trial": u.notes == "trial",
         "upgrade": upgrade_json(app, u),
         // 3.82: only what the account's tier delivers (an account from before keeps what it had): the V2Ray link
         // (basic), the AmneziaVPN backup and the WireGuard files (pro), the app's code (vip)

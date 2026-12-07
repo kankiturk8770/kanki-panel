@@ -124,7 +124,12 @@ need_repo(){
 keep_sig(){ # $1=folder with kanki-panel $2=url of its .minisig ($3 $4 = server id and token, with DL_HDR)
   local o=(); if [ -n "${PIN_SIG:-}" ]; then o=("${PIN_OPTS[@]}"); fi
   if [ -n "${DL_HDR:-}" ]; then o+=(-H "X-Kanki-Id: $3" -H "X-Kanki-Token: $4"); fi
-  curl -fsL "${o[@]}" --max-time 30 -o "$1/kanki-panel.minisig" "$2" 2>/dev/null || { rm -f "$1/kanki-panel.minisig"; return 0; }
+  # a release without its signature is only acceptable when this machine was not asked to check one
+  if ! curl -fsL "${o[@]}" --max-time 30 -o "$1/kanki-panel.minisig" "$2" 2>/dev/null; then
+    rm -f "$1/kanki-panel.minisig"
+    if [ -n "${KANKI_UPDATE_PUBKEY:-}" ]; then return 1; fi
+    return 0
+  fi
   if [ -n "${KANKI_UPDATE_PUBKEY:-}" ] && command -v minisign >/dev/null; then
     minisign -Vq -P "$KANKI_UPDATE_PUBKEY" -m "$1/kanki-panel" -x "$1/kanki-panel.minisig" || return 1
   fi
@@ -156,7 +161,7 @@ install_menu(){
   local tmp; tmp=$(mktemp /usr/local/bin/.kanki.XXXXXX) || return 0
   # write to a temp file and rename: the running script keeps reading its old copy
   # (writing over it in place made bash read the new text mid-run: "syntax error near ')'")
-  if { [ -n "${KANKI_PANEL:-}" ] && curl -fsSL "${KANKI_PANEL%/}/dl/install.sh" -o "$tmp" 2>/dev/null && bash -n "$tmp" 2>/dev/null; } \
+  if { [ -n "${KANKI_PANEL:-}" ] && curl -fsSL "${PIN_OPTS[@]}" "${KANKI_PANEL%/}/dl/install.sh" -o "$tmp" 2>/dev/null && bash -n "$tmp" 2>/dev/null; } \
      || { curl -fsSL "https://raw.githubusercontent.com/$REPO/main/install.sh" -o "$tmp" 2>/dev/null && bash -n "$tmp" 2>/dev/null; } \
      || { [ -f "$0" ] && [ -r "$0" ] && cp "$0" "$tmp" && bash -n "$tmp" 2>/dev/null; }; then
     chmod +x "$tmp" && mv -f "$tmp" /usr/local/bin/kanki
@@ -926,7 +931,9 @@ restore_bundle(){
   # a fresh certificate when the domain already points here; else the one from the old server
   apt-get install -y -qq certbot >/dev/null 2>&1 || true
   mkdir -p "$TLS"
-  if certbot certonly --standalone -n --agree-tos --register-unsafely-without-email -d "$DOMAIN" >/dev/null 2>&1; then
+  # Caddy holds port 80: it steps aside while certbot answers (and for every renewal, which keeps these hooks)
+  if certbot certonly --standalone -n --agree-tos --register-unsafely-without-email -d "$DOMAIN" \
+       --pre-hook "systemctl stop caddy 2>/dev/null || true" --post-hook "systemctl start caddy 2>/dev/null || true" >/dev/null 2>&1; then
     mkdir -p /etc/letsencrypt/renewal-hooks/deploy
     printf '#!/bin/sh\ncp -L /etc/letsencrypt/live/%s/fullchain.pem %s/fullchain.pem\ncp -L /etc/letsencrypt/live/%s/privkey.pem %s/privkey.pem\nchgrp kankitls %s/*.pem; chmod 640 %s/*.pem\nsystemctl reload caddy 2>/dev/null || true\nsystemctl restart hysteria-server 2>/dev/null || true\n' \
       "$DOMAIN" "$TLS" "$DOMAIN" "$TLS" "$TLS" "$TLS" > /etc/letsencrypt/renewal-hooks/deploy/kanki.sh

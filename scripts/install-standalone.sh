@@ -42,7 +42,11 @@ die(){ echo -e "${R}[x] $*${N}" >&2; exit 1; }
 if [ "$(id -u)" != "0" ]; then
   command -v sudo >/dev/null || die "Please run as root (this server has no sudo)"
   [ -f "$0" ] || die "Please run as root: sudo bash install-standalone.sh ..."
-  exec sudo env ${KANKI_REPO:+KANKI_REPO="$KANKI_REPO"} ${KANKI_BIN:+KANKI_BIN="$KANKI_BIN"} bash "$0" "$@"
+  # the settings this run was given go along, each one whole (a value with spaces stays one word)
+  keep=()
+  if [ -n "${KANKI_REPO:-}" ]; then keep+=("KANKI_REPO=$KANKI_REPO"); fi
+  if [ -n "${KANKI_BIN:-}" ]; then keep+=("KANKI_BIN=$KANKI_BIN"); fi
+  exec sudo env ${keep[@]+"${keep[@]}"} bash "$0" "$@"
 fi
 command -v systemctl >/dev/null || die "systemd is required"
 

@@ -1250,7 +1250,9 @@ function tierStrip(T,k){var lo=((A.shop&&A.shop.locs)||{})[k]||[];
 
 function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){return x.id==A.renew})[0],h='';
  if(A.list.length&&A.renew)backBtn(function(){A.view='acc';A.renew=0;render();window.scrollTo(0,0)});
- var ts=tiersOn();if(ts.indexOf(A.svc)<0)A.svc=mine&&ts.indexOf(tk(mine.tier))>=0?tk(mine.tier):(ts.indexOf('vip')>=0?'vip':ts[0]||'vip');
+ // (3.85) a renewal stays in the account's tier (the panel refuses another; the upgrade moves tiers): only that tier
+ // is offered. A free trial takes any.
+ var ts=mine&&!mine.trial?[tk(mine.tier)]:tiersOn();if(ts.indexOf(A.svc)<0)A.svc=mine&&ts.indexOf(tk(mine.tier))>=0?tk(mine.tier):(ts.indexOf('vip')>=0?'vip':ts[0]||'vip');
  var T=tierOf(A.svc),ks=kindsOf(A.svc);if(ks.indexOf(A.cat)<0)A.cat=ks[0]||'';
  h+=nameCard();
  if(A.offer>0&&!mine)h+='<div class="k-card k-offer glow2"><span class="ob">'+L(fd(A.offer)+'%')+'</span><div><b>تخفیف خرید اول شما</b><small>هنگام پرداخت در چت، به‌صورت خودکار اعمال می‌شود.</small></div></div>';
@@ -1587,7 +1589,7 @@ function adForm(fields,v){return '<div class="afg">'+fields.map(function(f){var 
   // numbers two a row (a hint makes it full width so it is read)
   return '<div class="af'+(f[2]=='num'&&!f[3]?'':' af-w')+'"><span class="lbl">'+esc(f[1])+'</span><input class="in'+(f[2]=='text'?' ad-rtl':'')+'" data-ak="'+k+'"'+(f[2]=='num'?' inputmode="decimal"':'')+' value="'+esc(val)+'">'+(f[3]?'<small class="ad-h">'+esc(f[3])+'</small>':'')+'</div>'}).join('')+'</div>'}
 function adVals(root){var o={};Array.prototype.slice.call(root.querySelectorAll('[data-ak]')).forEach(function(e){o[e.dataset.ak]=e.type=='checkbox'?(e.checked?'1':'0'):e.value.trim()});return o}
-function adSaveBar(id){return '<div class="bsave"><button class="b" onclick="AD.d={};drawAdm()">بازخوانی</button><button class="b main" id="'+id+'">ذخیره</button></div>'}
+function adSaveBar(id){return '<div class="bsave"><button class="b" data-reload="1">بازخوانی</button><button class="b main" id="'+id+'">ذخیره</button></div>'}
 function adCard(title,body,sub){return '<div class="card ad-card"><h3>'+esc(title)+'</h3>'+(sub?'<p class="lead">'+esc(sub)+'</p>':'')+body+'</div>'}
 function adSettingsSave(btn,root){btn.disabled=true;pa('PUT','/api/settings',adVals(root)).then(function(){buzz('success');toast('ذخیره شد');AD.d.set=null;drawAdm()}).catch(function(e){buzz('error');toast(e.message||'ذخیره نشد');btn.disabled=false})}
 function adLoad(){var need=[];
@@ -1646,7 +1648,7 @@ var _drawAdm=drawAdm;drawAdm=function(){if(AD.busy)return;var need=adNeed();if(n
   h+=adCard('کد تازه','<div class="ad-g2"><div><span class="lbl">کد</span><input class="in" id="dc_c" placeholder="OFF20"></div><div><span class="lbl">% تخفیف</span><input class="in" id="dc_p" inputmode="numeric" value="10"></div><div><span class="lbl">تعداد استفاده</span><input class="in" id="dc_u" inputmode="numeric" value="100"></div><div><span class="lbl">اعتبار (ساعت، 0 = همیشه)</span><input class="in" id="dc_h" inputmode="numeric" value="0"></div></div><div class="acts one"><button class="b main" id="dc_add">ساختن کد</button></div>');
   h+=ds.length?'<div class="card">'+ds.map(function(d){return '<div class="row"><div class="nm"><b class="ltr">'+esc(d.code)+'</b><small>'+fa(d.percent)+'% · '+fa(d.uses)+' استفاده مانده'+(d.expires?' · تا '+dateFa(d.expires):'')+'</small></div><button class="b" data-dd="'+esc(d.code)+'">حذف</button></div>'}).join('')+'</div>':'<p class="lead">کدی نیست.</p>';
  }else if(AD.tab=='chan'){var c=AD.d.chan||{};
-  h+=adCard('📢 کانال هوشمند',adForm([['on','پست خودکار در کانال','sw'],['id','آیدی کانال (مثل @mychannel)','ltr'],['times','ساعت‌های پست (با ویرگول، مثل 10,18,22)','ltr'],['sign','امضای آخر پست','text'],['ai_on','نویسنده‌ی هوش مصنوعی','sw'],['ai_provider','سرویس هوش مصنوعی (gemini / groq / grok)','ltr'],['ai_model','مدل (خالی = پیش‌فرض)','ltr'],['ai_brief','لحن و موضوع پست‌ها','area']],c),c.ai_has_key?'کلید هوش مصنوعی گذاشته شده'+(c.ai_key_hint?' ('+c.ai_key_hint+')':'')+'.':'')+
+  h+=adCard('📢 کانال هوشمند',adForm([['on','پست خودکار در کانال','sw'],['id','آیدی کانال (مثل @mychannel)','ltr'],['times','ساعت‌های پست (با ویرگول، مثل 10:00, 18:00, 22:00)','ltr'],['sign','امضای آخر پست','text'],['ai_on','نویسنده‌ی هوش مصنوعی','sw'],['ai_provider','سرویس هوش مصنوعی (gemini / groq / xai)','ltr'],['ai_model','مدل (خالی = پیش‌فرض)','ltr'],['ai_brief','لحن و موضوع پست‌ها','area']],c),c.ai_has_key?'کلید هوش مصنوعی گذاشته شده'+(c.ai_key_hint?' ('+c.ai_key_hint+')':'')+'.':'')+
    '<div class="card ad-card"><span class="lbl">کلید هوش مصنوعی تازه (خالی = همان قبلی)</span><input class="in" id="ch_key" autocomplete="off"></div>'+
    '<div class="acts"><button class="b" id="ch_prev">نمونه‌ی پست</button><button class="b" id="ch_post">پست الان در کانال</button></div>'+adSaveBar('ch_save');
  }else if(AD.tab=='gift'){h+=giftView();
@@ -1657,6 +1659,7 @@ var _drawAdm=drawAdm;drawAdm=function(){if(AD.busy)return;var need=adNeed();if(n
  el.innerHTML=h;wireAdmTabs();wireAdm();if(AD.tab=='gift')giftWire()};
 function adNeed(){var s=AD.d;return !s.set||(AD.tab=='gift'&&!s.gift)||(AD.tab=='ov'&&!s.ov)||(AD.tab=='plans'&&!s.plans)||(AD.tab=='disc'&&!s.disc)||(AD.tab=='chan'&&!s.chan)||(AD.tab=='msg'&&!s.msg)}
 function wireAdm(){var $=function(q){return document.querySelector(q)},all=function(q){return Array.prototype.slice.call(document.querySelectorAll(q))},app=document.getElementById('app');
+ all('[data-reload]').forEach(function(b){b.onclick=function(){AD.d={};drawAdm()}});
  all('[data-go]').forEach(function(b){b.onclick=function(){AD.tab=b.dataset.go;drawAdm()}});
  var bt=$('#ad_btns');if(bt)bt.onclick=function(){A.view='btns';render();window.scrollTo(0,0)};
  var sv=$('#ad_save');if(sv)sv.onclick=function(){adSettingsSave(sv,app)};
@@ -1675,8 +1678,10 @@ function wireAdm(){var $=function(q){return document.querySelector(q)},all=funct
  // channel
  var cs=$('#ch_save');if(cs)cs.onclick=function(){var v=adVals(app),k=$('#ch_key').value.trim(),b={on:v.on=='1',id:v.id,times:v.times,sign:v.sign,ai_on:v.ai_on=='1',ai_provider:v.ai_provider,ai_model:v.ai_model,ai_brief:v.ai_brief};if(k)b.ai_key=k;cs.disabled=true;
   pa('PUT','/api/channel',b).then(function(){buzz('success');toast('ذخیره شد');AD.d.chan=null;drawAdm()}).catch(function(e){toast(e.message);cs.disabled=false})};
- var cp=$('#ch_prev');if(cp)cp.onclick=function(){cp.disabled=true;pa('POST','/api/channel/preview',{}).then(function(r){cp.disabled=false;var b=document.getElementById('ch_pv');if(!b){b=document.createElement('div');b.id='ch_pv';b.className='card ad-card';cp.parentNode.after(b)}b.innerHTML='<h3>نمونه‌ی پست</h3><p class="lead" style="white-space:pre-wrap">'+esc(String(r.text||'').replace(/<[^>]+>/g,''))+'</p>'}).catch(function(e){cp.disabled=false;toast(e.message)})};
- var cpo=$('#ch_post');if(cpo)cpo.onclick=function(){if(!confirm('همین الان در کانال پست شود؟'))return;cpo.disabled=true;pa('POST','/api/channel/post',{}).then(function(){cpo.disabled=false;toast('پست شد')}).catch(function(e){cpo.disabled=false;toast(e.message)})};
+ var cp=$('#ch_prev');if(cp)cp.onclick=function(){cp.disabled=true;pa('POST','/api/channel/preview',{}).then(function(r){cp.disabled=false;AD.chpv={text:r.text||'',kind:r.kind||''};var b=document.getElementById('ch_pv');if(!b){b=document.createElement('div');b.id='ch_pv';b.className='card ad-card';cp.parentNode.after(b)}b.innerHTML='<h3>نمونه‌ی پست</h3><p class="lead" style="white-space:pre-wrap">'+esc(String(r.text||'').replace(/<[^>]+>/g,''))+'</p>'}).catch(function(e){cp.disabled=false;toast(e.message)})};
+ var cpo=$('#ch_post');if(cpo)cpo.onclick=function(){if(!confirm('همین الان در کانال پست شود؟'))return;cpo.disabled=true;
+  // the post shown as the sample is the one sent (else a new one is written first): the panel needs its text
+  (AD.chpv&&AD.chpv.text?Promise.resolve(AD.chpv):pa('POST','/api/channel/preview',{})).then(function(r){return pa('POST','/api/channel/post',{text:r.text||'',kind:r.kind||''})}).then(function(){cpo.disabled=false;AD.chpv=null;toast('پست شد')}).catch(function(e){cpo.disabled=false;toast(e.message)})};
  // the app message
  var as=$('#am_save');if(as)as.onclick=function(){var h=+toEn($('#am_h').value)||0;as.disabled=true;pa('PUT','/api/app-msg',{text:$('#am_t').value,minutes:h*60}).then(function(){buzz('success');toast('ذخیره شد');AD.d.msg=null;drawAdm()}).catch(function(e){toast(e.message);as.disabled=false})};
  var ad=$('#am_del');if(ad)ad.onclick=function(){pa('DELETE','/api/app-msg').then(function(){toast('برداشته شد');AD.d.msg=null;drawAdm()}).catch(function(e){toast(e.message)})}}
@@ -1739,7 +1744,7 @@ function priceEdit(){var el=document.getElementById('app'),P=(A.shop&&A.shop.cus
   ['basic','pro','vip'].forEach(function(k){o.services[k]={base:v(k+'.base'),factor:v(k+'.factor'),user:v(k+'.user'),month:v(k+'.month'),mult:+((sv[k]||{}).mult)||1}});
   o.tiers=toEn(el.querySelector('[data-pr="tiers"]').value).split(/[,،]/).map(function(x){var y=x.split(':');return [+y[0],+y[1]]}).filter(function(x){return x.length==2&&!isNaN(x[0])&&!isNaN(x[1])});
   me.disabled=true;pa('PUT','/api/settings',{pricing:JSON.stringify(o)}).then(function(){return api('/tg/api/shop')}).then(function(r){A.shop=r;buzz('success');toast('ذخیره شد');priceEdit()}).catch(function(e){buzz('error');toast(e.message||'ذخیره نشد');me.disabled=false})};
- document.getElementById('pr_gen').onclick=function(){if(!confirm('پلن‌های فعلی خاموش و 27 پلن تازه از روی جدول ساخته شوند؟'))return;var me=this;me.disabled=true;
+ document.getElementById('pr_gen').onclick=function(){if(!confirm('پلن‌های فعلی خاموش و 12 پلن تازه از روی جدول ساخته شوند؟'))return;var me=this;me.disabled=true;
   pa('POST','/api/plans/standard',{}).then(function(r){buzz('success');toast(fa(r.added||0)+' پلن ساخته شد');AD.d.plans=null;return api('/tg/api/shop')}).then(function(r){A.shop=r;me.disabled=false}).catch(function(e){toast(e.message);me.disabled=false})}}
 // a plan: new or edited, in a sheet over the list
 function planEdit(p){var n=!p;p=p||{name:'',gb:30,days:30,conns:1,toman:0,old_toman:0,badge:'',category:'',service:'vip',active:true};
@@ -1783,7 +1788,7 @@ function mProblems(){var d=M.d,p=[],b=d.bots||{};
  return p.sort(function(a,b){return (a[0]=='r'?0:1)-(b[0]=='r'?0:1)})}
 function drawMon(){var el=document.getElementById('app');backBtn(null);
  if(!M.d){el.innerHTML='<div class="skel"></div>';mLoad().then(drawMon).catch(function(e){empty('!','باز نشد',e.message=='admins only'?'این صفحه فقط برای مدیران پنل است.':'کمی بعد دوباره باز کنید.')});return}
- if(!M.t)M.t=setInterval(function(){if(!A.mon||A.view!='mon')return;mLoad().then(function(){if(A.view=='mon')drawMon()}).catch(function(){})},15000);
+ if(!M.t)M.t=setInterval(function(){if(!A.mon||A.view!='mon'||document.hidden)return;mLoad().then(function(){if(A.view=='mon')drawMon()}).catch(function(){})},15000);
  if(M.tab=='paths'){PQ.d=M.d.paths;A.view='paths';return drawPaths()}
  var d=M.d,h='<div class="bh"><h1>📊 گزارش پنل</h1><button class="b" id="m_re">تازه کن</button></div><nav class="ptabs ad-tabs" role="tablist">'+MTABS.map(function(x){return '<button role="tab" data-mt="'+x[0]+'" class="'+(M.tab==x[0]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</nav>';
  if(M.tab=='sum')h+=mSum();else if(M.tab=='srv')h+=mSrv();else if(M.tab=='tun')h+=mTun();else h+=mErr();

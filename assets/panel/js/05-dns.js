@@ -71,41 +71,45 @@ function dnsTunWarn(x){var u=x.tunnel;if(!u||u.up!==false)return '';
  return '<div class="warnbox u-mt2">'+t('The tunnel from this relay to its exit is not connected.')+(u.hidden_from_apps?' '+t('The apps use the exit directly until it is back.'):'')+(u.auto?' '+t('The panel tries the next transport by itself.'):'')+(u.error?'<br><span class="ltr">'+esc(u.error)+'</span>':'')+(u.switch_note?'<br><span class="muted ltr">'+esc(u.switch_note)+'</span>':'')+'</div>'}
 function dnsServers(d){if(!d.servers.length)return '<p class="muted ku-empty">'+t('Add an exit DNS server first')+'</p>';
  return d.servers.map(function(x){var st=x.status||{},on=st.active,q=st.q||{},errs=(st.errors||[]).concat(st.deploy_error?[st.deploy_error]:[]).concat(st.error?[st.error]:[]),relay=x.role=='relay';
-  var hit=q.total?Math.round(100*(q.cache||0)/q.total):0,c=on?'g':x.status_at?'r':'y',id=esc(x.server);
+  var hit=q.total?Math.round(100*(q.cache||0)/q.total):0,c=on?'g':x.status_at?'r':'y',id=x.server;
   var tags=kuTag(relay?t('Relay (inside Iran)')+' → '+esc(dnsName(x.exit)):t('Exit (abroad)'),relay?'b':'a')+kuTag(x.status_at?(on?t('Running'):t('Not running')):t('Waiting for the server…'),c)+
    kuTag('<span class="ltr">'+esc(x.host||t('no name'))+'</span>')+kuTag('<span class="ltr">IP '+esc(x.answer_ip||'?')+'</span>')+(relay?dnsTun(x)+kuTag('<span class="ltr">:'+(x.tunnel_port||8446)+'</span>'):'')+(x.register=='none'?kuTag(t('Phones cannot register'),'r'):'')+
    (x.hidden?kuTag(t('Hidden from subscribers'),'y'):'')+(st.version?kuTag('v'+esc(st.version)):'')+dnsCertChip(x);
-  return kuItem({dot:c,name:esc(x.name||x.server),tags:tags,act:'<button type="button" class="b2 sm" onclick="dnsEdit(\''+id+'\')">'+ic('edit',14)+'<span>'+t('Edit')+'</span></button>',menu:'dnsSrvMenu(\''+id+'\')',
+  return kuItem({dot:c,name:esc(x.name||x.server),tags:tags,act:'<button type="button" class="b2 sm" onclick="dnsEdit(\''+jsa(id)+'\')">'+ic('edit',14)+'<span>'+t('Edit')+'</span></button>',menu:'dnsSrvMenu(\''+jsa(id)+'\')',
    extra:(x.note?'<p class="muted u-mt2 u-mb2">'+esc(x.note)+'</p>':'')+
     '<div class="kmini"><div><small>'+t('Queries')+'</small><b>'+N(q.total||0)+'</b></div><div><small>'+t('routed')+'</small><b>'+N(q.routed||0)+'</b></div><div><small>'+t('From cache')+'</small><b>'+N(hit)+'%</b></div><div><small>'+t('Allowed addresses')+'</small><b>'+N(st.allowed||0)+'</b></div></div>'+
     (q.refused?'<p class="muted u-m0">'+t('Refused (not a subscriber)')+': '+N(q.refused)+' · '+t('Connections')+': '+N(st.conns||0)+'</p>':'')+
     dnsTunWarn(x)+(x.register=='none'?'<div class="warnbox u-mt2">'+t('Phones cannot register on this server: it has no SSL yet and plain-HTTP registration is closed (Security). Point its domain to it for SSL, or allow plain HTTP.')+'</div>':'')+
     (errs.length?'<div class="warnbox ltr u-mt2">'+errs.map(esc).join('<br>')+'</div>':'')+(st.ssl_error&&!st.ssl?'<div class="warnbox ltr u-mt2">'+esc(st.ssl_error)+'</div>':'')})}).join('')}
-window.dnsSrvMenu=function(id){var x=DN.d.servers.filter(function(s){return s.server==id})[0];if(!x)return;var q="'"+id.replace(/'/g,'')+"'";
+window.dnsSrvMenu=function(id){var x=DN.d.servers.filter(function(s){return s.server==id})[0];if(!x)return;var q="'"+jsa(id)+"'";
  kuMenu(x.name||x.server,'',[[ic('refresh',15)+' '+t('Repair'),"srvRepair('dns',"+q+")"],['♡ '+t('Health'),"srvHealth('dns',"+q+")"],[ic('plus',15)+' '+t('Add to all users'),"protoAll('dns',1)"],
   [ic('trash',15)+' '+t('Remove from all users'),"protoAll('dns',0)",'danger'],[ic('trash',15)+' '+t('Remove from DNS'),"dnsDel("+q+")",'danger']])};
 
 // ---- services tab
 function dnsGroupOn(d,id,g){if(g.locked)return false;if(g.opt_in)return d.opt.indexOf(id)>=0;return d.off.indexOf(id)<0}
-function dnsServicesTab(d,el){var cat=d.catalog||{},secs=cat.sections||[],svcs=cat.services||[];
+// (3.85) the switches changed but not saved yet, {id: {on, opt}}: a search (or a refresh) draws the list again from
+// these, and «Save» sends them all, also the ones the search hides now
+function dnsGroupNow(d,id,g){var p=(DN.pend||{})[id];return p&&!g.locked?p.on:dnsGroupOn(d,id,g)}
+function dnsServicesTab(d,el){var cat=d.catalog||{},secs=cat.sections||[],svcs=cat.services||[];DN.pend=DN.pend||{};
+ var mark=function(c){DN.pend[c.dataset.id]={on:c.checked,opt:c.dataset.opt=='1'}};
  // a group can sit in another section than its service (downloads of a game)
  var items={};secs.forEach(function(s){items[s.key]=[]});
  svcs.forEach(function(s){s.groups.forEach(function(g){var sec=g.section||s.section;if(!items[sec])items[sec]=[];var e=items[sec].filter(function(x){return x.s.key==s.key})[0];if(!e){e={s:s,gs:[]};items[sec].push(e)}e.gs.push(g)})});
  var draw=function(icons){var q=(DN.q||'').toLowerCase();
   el.innerHTML='<div class="card"><div class="inl"><input id="dn_sq" placeholder="'+t('Search services or domains')+'…" value="'+esc(DN.q)+'"><button class="btn u-fnone" id="dn_svs">'+t('Save services')+'</button></div><p class="hint">'+t('Groups marked "only on request" stay off until you turn them on. Some names cannot be routed (they check the address).')+'</p></div>'+
    secs.map(function(sec){var list=(items[sec.key]||[]).filter(function(e){return !q||e.s.label.toLowerCase().indexOf(q)>=0||e.gs.some(function(g){return g.label.toLowerCase().indexOf(q)>=0||g.domains.some(function(x){return x.indexOf(q)>=0})})});if(!list.length)return '';
-    var all=0,on=0;list.forEach(function(e){e.gs.forEach(function(g){if(g.locked)return;all++;if(dnsGroupOn(d,e.s.key+'/'+g.key,g))on++})});
+    var all=0,on=0;list.forEach(function(e){e.gs.forEach(function(g){if(g.locked)return;all++;if(dnsGroupNow(d,e.s.key+'/'+g.key,g))on++})});
     return '<details class="secc" data-sec="'+esc(sec.key)+'"'+(q?' open':'')+'><summary>'+esc(sec.label)+'<span class="cnt" data-cnt>'+N(on)+' / '+N(all)+' '+t('on')+'</span><span class="chev">'+ic('chev',14)+'</span></summary><div class="bd2">'+
      '<div class="row u-g2 u-mb2"><button type="button" class="b2" data-all="1">'+t('All on')+'</button><button type="button" class="b2" data-all="0">'+t('All off')+'</button></div><div class="svcg">'+
      list.map(function(e){var s=e.s,icn=icons[s.key];return '<div class="svi"><div class="t">'+(icn?'<svg viewBox="0 0 24 24" width="20" height="20"><path fill="#'+esc(icn.hex=='000000'?'888888':icn.hex)+'" d="'+esc(icn.path)+'"/></svg>':ic('globe',18))+esc(s.label)+'</div>'+
-      e.gs.map(function(g){var id=s.key+'/'+g.key;return '<label title="'+esc(g.domains.slice(0,12).join('\n'))+'"><input type="checkbox" class="dn_g" data-id="'+esc(id)+'" data-opt="'+(g.opt_in?1:0)+'" '+(dnsGroupOn(d,id,g)?'checked':'')+(g.locked?' disabled':'')+'><span>'+esc(g.label)+' <small>('+N(g.domains.length)+')'+(g.locked?' · '+t('cannot be routed'):g.opt_in?' · '+t('only on request'):'')+'</small>'+(g.note?'<br><small>'+esc(g.note)+'</small>':'')+'</span></label>'}).join('')+'</div>'}).join('')+'</div></div></details>'}).join('')+
+      e.gs.map(function(g){var id=s.key+'/'+g.key;return '<label title="'+esc(g.domains.slice(0,12).join('\n'))+'"><input type="checkbox" class="dn_g" data-id="'+esc(id)+'" data-opt="'+(g.opt_in?1:0)+'" '+(dnsGroupNow(d,id,g)?'checked':'')+(g.locked?' disabled':'')+'><span>'+esc(g.label)+' <small>('+N(g.domains.length)+')'+(g.locked?' · '+t('cannot be routed'):g.opt_in?' · '+t('only on request'):'')+'</small>'+(g.note?'<br><small>'+esc(g.note)+'</small>':'')+'</span></label>'}).join('')+'</div>'}).join('')+'</div></div></details>'}).join('')+
    '<div class="card"><h3>'+t('Extra domains')+'</h3><p class="sub">'+t('One per line; their subdomains are routed too')+'</p><textarea id="dn_cu" rows="5" class="ltr" placeholder="example.com">'+esc((d.custom||[]).join('\n'))+'</textarea>'+
    '<div class="sbar"><span class="muted">'+N(d.domains)+' '+t('routed names now')+'</span><button class="btn" id="dn_svs2">'+t('Save services')+'</button></div></div>';
   $('#dn_sq').oninput=function(){DN.q=this.value;var p=this.selectionStart;draw(icons);var i=$('#dn_sq');i.focus();try{i.setSelectionRange(p,p)}catch(e){}};
-  $$('.secc [data-all]').forEach(function(b){b.onclick=function(){var v=b.dataset.all=='1';$$('.dn_g',b.closest('.secc')).forEach(function(c){if(!c.disabled)c.checked=v});cnt(b.closest('.secc'))}});
-  $$('.dn_g').forEach(function(c){c.onchange=function(){cnt(c.closest('.secc'))}});
-  var save=function(){var off=d.off.slice(),opt=d.opt.slice();$$('.dn_g').forEach(function(c){if(c.disabled)return;var id=c.dataset.id;off=off.filter(function(x){return x!=id});opt=opt.filter(function(x){return x!=id});if(c.dataset.opt=='1'){if(c.checked)opt.push(id)}else if(!c.checked)off.push(id)});
-   api('PUT','/api/dns',{off:off,opt:opt,custom:$('#dn_cu').value.split('\n').map(function(x){return x.trim()}).filter(Boolean)}).then(function(){toast(t('Saved'));dnsLoad()}).catch(fail)};
+  $$('.secc [data-all]').forEach(function(b){b.onclick=function(){var v=b.dataset.all=='1';$$('.dn_g',b.closest('.secc')).forEach(function(c){if(!c.disabled){c.checked=v;mark(c)}});cnt(b.closest('.secc'))}});
+  $$('.dn_g').forEach(function(c){c.onchange=function(){mark(c);cnt(c.closest('.secc'))}});
+  var save=function(){var off=d.off.slice(),opt=d.opt.slice();Object.keys(DN.pend).forEach(function(id){var p=DN.pend[id];off=off.filter(function(x){return x!=id});opt=opt.filter(function(x){return x!=id});if(p.opt){if(p.on)opt.push(id)}else if(!p.on)off.push(id)});
+   api('PUT','/api/dns',{off:off,opt:opt,custom:$('#dn_cu').value.split('\n').map(function(x){return x.trim()}).filter(Boolean)}).then(function(){DN.pend={};toast(t('Saved'));dnsLoad()}).catch(fail)};
   $('#dn_svs').onclick=save;$('#dn_svs2').onclick=save};
  var cnt=function(sec){var all=0,on=0;$$('.dn_g',sec).forEach(function(c){if(c.disabled)return;all++;if(c.checked)on++});$('[data-cnt]',sec).textContent=N(on)+' / '+N(all)+' '+t('on')};
  // (3.71) the list replaces the old tab at once; the icons fill in when they come, only if this tab is still open
@@ -119,7 +123,7 @@ function dnsUsersLoad(){api('GET','/api/dns/users').then(function(r){DN.users=r.
 function dnsUsersDraw(){var el=$('#dn_ul');if(!el)return;var q=($('#dn_uq')&&$('#dn_uq').value||'').toLowerCase(),l=(DN.users||[]).filter(function(u){return !q||u.name.toLowerCase().indexOf(q)>=0});
  if(!(DN.users||[]).length){el.innerHTML='<p class="muted">'+t('No user has DNS yet: tick DNS in a user\'s form')+'</p>';return}
  var host=((DN.d&&DN.d.servers)||[]).filter(function(x){return x.host&&!x.hidden})[0];
- el.innerHTML=l.map(function(u){var dot=host&&DN.d.cert&&DN.d.cert.present?u.token+'.'+host.host:'';
+ el.innerHTML=l.map(function(u){var dot=host&&((DN.d.cert&&DN.d.cert.present)||(host.status&&host.status.ssl))?u.token+'.'+host.host:'';
   return '<div class="vrow u-wrap"><span class="dot '+(u.ips.length?'g':u.active?'':'r')+'"></span><div class="nm"><b><bdi>'+esc(u.name)+'</bdi></b><small>'+N(u.queries)+' '+t('queries')+' · '+N(bytes(u.bytes))+' · '+N(u.ips.length)+(u.max>0?' / '+N(u.max):'')+' '+t('addresses')+(u.active?'':' · '+t('Inactive'))+'</small></div>'+
    (dot?'<button class="ib" title="'+t('Copy the Private DNS address')+'" data-dot="'+esc(dot)+'">'+ic('copy',15)+'</button>':'')+
    '<button class="b2" data-kick="'+u.id+'"'+(u.ips.length?'':' disabled')+'>'+t('Forget addresses')+'</button>'+
@@ -186,9 +190,11 @@ function dnsBody(role,sid){var b={server:sid,role:role,domain:$('#dx_dm').value.
  if(role=='relay'){b.exit=$('#dx_ex').value;b.transport=$('#dx_tr').value;b.tunnel_port=+$('#dx_tp').value||8446}return b}
 function dnsAdd(role){var go=function(){var h=dnsForm(null,role);if(h===null)return;modal(mhead(t(role=='relay'?'Add relay':'Add DNS server'),t(role=='relay'?'Relay (inside Iran)':'Exit (abroad)'))+h);
   var sv=function(){$('#dx_nw').style.display=$('#dx_sv').value=='__new'?'':'none'};$('#dx_sv').onchange=sv;sv();$('#dx_lb').oninput=dnsLbHint;dnsLbHint();
-  $('#dx_go').onclick=function(){var me=this;me.disabled=true;var nw=$('#dx_sv').value=='__new';
-   (nw?api('POST','/api/tunnels/servers',{name:$('#dx_nm').value||((role=='relay'?'DNS-relay-':'DNS-')+($('#dx_lb').value||'')),loc:role=='relay'?'iran':'abroad'}):Promise.resolve({id:$('#dx_sv').value})).then(function(r){
-    return api('POST','/api/dns/servers',dnsBody(role,r.id)).then(function(q){toast(t('Saved'));if(nw){$('#dx_go').style.display='none';$('#dx_out').innerHTML=tunCmdBox(r,r);$('#tn_cp').onclick=function(){copy($('#tn_cmd').textContent)}}else closeModal();dnsLoad()})}).catch(function(e){me.disabled=false;fail(e)})}};
+  // as in Xray: a server made here stays the choice when the DNS part is refused (no orphan, no second server)
+  var made=null;
+  $('#dx_go').onclick=function(){var me=this;me.disabled=true;var sel=$('#dx_sv').value,nw=sel=='__new',nm=$('#dx_nm').value||((role=='relay'?'DNS-relay-':'DNS-')+($('#dx_lb').value||''));
+   (made&&sel==made.id?Promise.resolve(made):nw?api('POST','/api/tunnels/servers',{name:nm,loc:role=='relay'?'iran':'abroad'}).then(function(r){made=r;srvPickMade('#dx_sv',r,nm);sv();return r}):Promise.resolve({id:sel})).then(function(r){
+    return api('POST','/api/dns/servers',dnsBody(role,r.id)).then(function(q){toast(t('Saved'));if(r===made){$('#dx_go').style.display='none';$('#dx_out').innerHTML=tunCmdBox(r,r);$('#tn_cp').onclick=function(){copy($('#tn_cmd').textContent)}}else closeModal();dnsLoad()})}).catch(function(e){me.disabled=false;fail(e)})}};
  if(DN.d)go();else dnsLoad().then(go)}
 function dnsEdit(id){var x=DN.d.servers.filter(function(s){return s.server==id})[0];if(!x)return;var h=dnsForm(x,x.role);if(h===null)return;
  modal(mhead(t('Edit'),x.name)+h);$('#dx_lb').oninput=dnsLbHint;dnsLbHint();$('#dx_go').onclick=function(){api('POST','/api/dns/servers',dnsBody(x.role,id)).then(function(q){toast(t('Saved'));closeModal();dnsLoad()}).catch(fail)}}
@@ -227,8 +233,9 @@ function dnsPubgTab(d,el){var sv=dnsPubgSvc(d),mode=dnsPubgMode(d),fa=S.lang!='e
  $('#pg_re').onclick=function(){dnsPubgLog(d)};dnsPubgLog(d)}
 // PUBG names in the query log (a few searches merged)
 function dnsPubgLog(d){var el=$('#pg_log');if(!el)return;var keys=['pubg','igamecj','intlgame','gcloud','proximabeta','tencent','anticheat','midas','levelinfinite','tdatamaster','amsoveasea','cloudpvp','igamebuy'],seen={},rows=[];
- Promise.all(keys.map(function(k){return api('GET','/api/dns/log?kind=&q='+encodeURIComponent(k)+'&limit=300').catch(function(){return {names:[]}})})).then(function(rs){
-  rs.forEach(function(r){(r.names||[]).forEach(function(x){if(seen[x.name])return;seen[x.name]=1;rows.push(x)})});
+ // (3.85) one request for every keyword (the panel matches any of them), not one each
+ api('GET','/api/dns/log?kind=&q='+encodeURIComponent(keys.join('|'))+'&limit=300').catch(function(){return {names:[]}}).then(function(r){
+  (r.names||[]).forEach(function(x){if(seen[x.name])return;seen[x.name]=1;rows.push(x)});
   rows.sort(function(a,b){return (a.routed-b.routed)||(b.count-a.count)});
   var el2=$('#pg_log');if(!el2)return;
   if(!rows.length){el2.innerHTML='<p class="muted">'+t('No PUBG query in the log yet: open the game on a phone that uses your DNS, then press Refresh.')+'</p>';return}

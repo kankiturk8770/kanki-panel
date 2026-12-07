@@ -5,7 +5,7 @@
 (function(){
 'use strict';
 
-var SV={d:null,wait:null,tab:{},reg:(function(){try{return localStorage.getItem('kk_reg')||'all'}catch(e){return 'all'}})(),fwOpen:false};
+var SV={d:null,wait:null,tab:{},reg:(function(){return lsGet('kk_reg')||'all'})(),fwOpen:false};
 window.SV=SV;
 
 // ---------------------------------------------------------------- look
@@ -22,7 +22,7 @@ var ACC={open:{},draw:{},anim:''};
 window.KAcc=ACC;
 window.accRow=function(g,key,head,body,cls){var op=ACC.open[g]==key,an=op&&ACC.anim==g+'|'+key;
  return '<div class="kxr'+(op?' open':'')+(cls?' '+cls:'')+'" data-acc="'+esc(g)+'" data-key="'+esc(key)+'">'+
-  '<button type="button" class="kxr-h" onclick="accToggle(\''+esc(g)+'\',\''+esc(key)+'\')" aria-expanded="'+op+'"><span class="kxr-arr">'+ic('chev',16)+'</span>'+head+'</button>'+
+  '<button type="button" class="kxr-h" onclick="accToggle(\''+jsa(g)+'\',\''+jsa(key)+'\')" aria-expanded="'+op+'"><span class="kxr-arr">'+ic('chev',16)+'</span>'+head+'</button>'+
   (op?'<div class="kxr-b'+(an?' anim':'')+'"><div class="kxr-in">'+body()+'</div></div>':'')+'</div>'};
 function accEl(g){return document.querySelector('.kxr.open[data-acc="'+g+'"] .kxr-b')}
 window.accToggle=function(g,key){var cur=ACC.open[g]||'',next=cur==key?'':key,old=accEl(g);
@@ -72,7 +72,7 @@ function fwIds(){return Object.keys(FWD||{}).sort(function(a,b){return (a=='loca
 function fwDraw(){var el=$('#svp_fw');if(!el||!FWD)return;var ids=fwIds();
  var on=ids.filter(function(k){return FWD[k].want}).length;
  var tiles=ids.map(function(k){var x=FWD[k],st=fwState(x),s=fwSrv(k)||{},np=(x.ports||[]).length;
-  return '<button type="button" class="svt" onclick="fwOpen(\''+esc(k)+'\')"><span class="dot svt-d '+st[0]+'"></span><span class="svt-f">'+fl(s.cc||(k=='local'?'':''))+'</span><b class="svt-n" dir="auto">'+esc(x.name||k)+'</b>'+
+  return '<button type="button" class="svt" onclick="fwOpen(\''+jsa(k)+'\')"><span class="dot svt-d '+st[0]+'"></span><span class="svt-f">'+fl(s.cc||(k=='local'?'':''))+'</span><b class="svt-n" dir="auto">'+esc(x.name||k)+'</b>'+
    '<span class="svt-s '+st[2]+'">'+(x.want&&x.guard&&x.guard.on&&x.guard.confirmed?'🛡 '+t('On'):x.want?t('Checking…'):x.knows?t('Off'):t('Update the agent'))+'</span>'+
    (np?'<small class="svt-m">'+N(np)+' '+t('open ports')+'</small>':'')+'</button>'}).join('');
  el.innerHTML=kuGroup('🛡 '+t('Firewall'),on+' / '+ids.length,'<button class="b2 sm" onclick="fwAll('+(on<ids.length)+')">'+t(on<ids.length?'On for every server':'Off for every server')+'</button>',
@@ -85,7 +85,7 @@ function fwTable(k){var x=FWD&&FWD[k];if(!x)return '<p class="muted">'+t('Loadin
  return '<div class="fwt-w"><table class="fwt"><thead><tr><th>'+t('Port')+'</th><th>'+t('Protocol')+'</th><th>'+t('For')+'</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
   '<p class="muted ku-note">'+t(x.want?'These ports are open; every other one is closed.':'The firewall is off: every port is reachable. With it on, only these stay open.')+'</p>'}
 function fwHead(k){var x=FWD[k],st=fwState(x);
- return kuSwitch(t('Firewall'),x.want,"fwSet('"+esc(k)+"',this.checked,this,1)",'<span class="c-'+(st[2]||'')+'">'+esc(st[1])+'</span>')}
+ return kuSwitch(t('Firewall'),x.want,"fwSet('"+jsa(k)+"',this.checked,this,1)",'<span class="c-'+(st[2]||'')+'">'+esc(st[1])+'</span>')}
 window.fwOpen=function(k){var go=function(){var x=FWD&&FWD[k];if(!x)return;var s=fwSrv(k)||{};
   modal(srvHead(s,x.name||k,'🛡 '+t('Firewall'))+(x.knows?fwHead(k):'<div class="warnbox">'+t('Update the agent of this server first')+'</div>')+fwTable(k),'wide')};
  if(FWD)go();else api('GET','/api/firewall/guard').then(function(d){FWD=d;go()}).catch(fail)};
@@ -134,7 +134,7 @@ window.agHealth=function(id){toast(t('Checking…'));api('GET','/api/tunnels/ser
  modal(mhead(t('Health'),s.name||id)+h)}).catch(fail)};
 window.agAct=function(id,a){api('POST','/api/tunnels/servers/'+q(id)+'/agent/'+a).then(function(){toast(t(a=='restart'?'Sent: its tunnels start again in a few seconds':'Sent: the server applies everything again in a few seconds'));setTimeout(function(){load(true)},6000)}).catch(fail)};
 function srvBox(kind,title,icon,rows){
- return kuGroup(icon+' '+t(title),rows.length,'<button class="b2 sm" onclick="srvAdd(\''+kind+'\')">'+ic('plus',14)+' '+t('Add')+'</button>',
+ return kuGroup(icon+' '+t(title),rows.length,'<button class="b2 sm" onclick="srvAdd(\''+jsa(kind)+'\')">'+ic('plus',14)+' '+t('Add')+'</button>',
   rows.length?'<div class="svgrid">'+rows.map(tile).join('')+'</div>':'<p class="muted ku-empty">'+t('No server yet')+'</p>')}
 
 function protoName(p){return ({wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2'})[p]||p}
@@ -150,7 +150,7 @@ function tile(s){var st=stOf(s),cores=coresOf(s),a=s.agent,n=s.node,stt=(n&&n.in
  var tag=s.local?'<span class="svt-t main">'+t('Panel')+'</span>':a&&a.can_update?'<span class="svt-t upd">'+t('Update')+'</span>':n&&!n.enabled?'<span class="svt-t">'+t('relay')+'</span>':'';
  // the busiest of CPU, RAM and disk, with its name
  var hot=0,hn='';if(stt&&online(s))[['CPU',+stt.cpu||0],['RAM',pc(stt.mem_used,stt.mem_total)],[t('Disk'),pc(stt.disk_used,stt.disk_total)]].forEach(function(z){if(z[1]>=hot){hot=z[1];hn=z[0]}});
- return '<button type="button" class="svt'+(online(s)?'':' off')+'" onclick="srvOpen(\''+esc(s.key)+'\')" title="'+esc(s.name)+' · '+esc(st.txt)+'">'+
+ return '<button type="button" class="svt'+(online(s)?'':' off')+'" onclick="srvOpen(\''+jsa(s.key)+'\')" title="'+esc(s.name)+' · '+esc(st.txt)+'">'+
   '<span class="dot svt-d '+st.col+'"></span>'+tag+'<span class="svt-f">'+(s.cc?fl(s.cc):isIr(s)?fl('IR'):'🌐')+'</span><b class="svt-n" dir="auto">'+esc(s.name)+'</b>'+
   '<span class="svt-c">'+(cores.length?cores.map(function(c){return '<i class="'+c[2]+'" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'">'+CORE_SHORT[c[0]]+'</i>'}).join(''):'<i>'+t(isIr(s)?'Tunnels':'Agent')+'</i>')+'</span>'+
   '<small class="svt-m">'+(online(s)?(n&&n.enabled&&n.users!=null?ic('users',12)+N(n.users)+' · ':'')+(hn?'<span class="'+(hot>=90?'c-r':hot>=75?'c-y':'')+'">'+hn+' '+N(Math.round(hot))+'%</span>':esc(st.txt)):esc(st.txt))+'</small></button>'}
@@ -215,7 +215,7 @@ document.addEventListener('change',function(e){var x=e.target;if(!x||!x.dataset|
 // a core switch was flipped: the panel switches it, the server follows on its next sync
 document.addEventListener('change',function(e){var x=e.target;if(!x||!x.dataset||!x.dataset.csw)return;var b={};b[x.dataset.csw]=x.checked;x.disabled=true;
  api('POST','/api/servers/'+encodeURIComponent(x.dataset.key)+'/cores',b).then(function(){toast(t('Saved'));load(true)}).catch(function(err){x.checked=!x.checked;x.disabled=false;fail(err)})});
-function srvBody(s){var k=esc(s.key),a=s.agent,n=s.node,ni=n?esc(n.id):'';
+function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
  var st=[];
  if(!s.local)st.push(t('agent')+': <b>'+(a?(a.online?t('Connected'):t('Not connected')):'—')+'</b>');
  if(n)st.push('VPN: <b>'+(n.enabled?(s.local||n.online?t('On'):t('Not connected')):t('Off'))+'</b>');
@@ -225,15 +225,15 @@ function srvBody(s){var k=esc(s.key),a=s.agent,n=s.node,ni=n?esc(n.id):'';
  if(!s.local&&a&&a.last_seen&&!a.online)st.push(t('Last contact')+' '+ago(a.last_seen));
  var miss='';
  if(!n&&a){var su=s.setup||null;
-  if(s.pending&&!a.last_seen)miss='<div class="kxc-miss"><span>'+t('Waiting for this server: run its command')+'</span><button class="b2 sm" onclick="srvCmd(\''+k+'\')">'+t('Show command')+'</button></div>';
+  if(s.pending&&!a.last_seen)miss='<div class="kxc-miss"><span>'+t('Waiting for this server: run its command')+'</span><button class="b2 sm" onclick="srvCmd(\''+jsa(k)+'\')">'+t('Show command')+'</button></div>';
   // inside Iran or abroad, the same (3.65): no VPN part yet = a relay; switching a VPN core on (Cores) installs it
-  else if(su&&su.state=='running'||(s.switches&&s.switches.installing&&!(su&&su.state=='failed')))miss='<div class="kxc-miss"><span class="spin"></span><span>'+t('Installing the VPN part…')+'</span>'+(su.tail?'<pre>'+esc(su.tail)+'</pre>':'')+'</div>';
-  else miss='<div class="kxc-miss"><span>'+(su&&su.state=='failed'?'<b class="bad2">'+t('VPN install failed')+'</b>':t('VPN is not installed on this server'))+'</span><button class="b2 sm" onclick="srvComplete(\''+k+'\',1)">'+t(su&&su.state=='failed'?'Try again':'Install VPN')+'</button>'+(su&&su.state=='failed'&&su.tail?'<pre>'+esc(su.tail)+'</pre>':'')+'</div>'}
- if(n&&!a&&!s.local)miss='<div class="kxc-miss"><span>'+t('Tunnels, Xray and DNS are not installed on this server')+'</span><button class="b2 sm" onclick="srvComplete(\''+k+'\',1)">'+t('Install')+'</button></div>';
+  else if(su&&su.state=='running'||(s.switches&&s.switches.installing&&!(su&&su.state=='failed')))miss='<div class="kxc-miss"><span class="spin"></span><span>'+t('Installing the VPN part…')+'</span>'+(su&&su.tail?'<pre>'+esc(su.tail)+'</pre>':'')+'</div>';
+  else miss='<div class="kxc-miss"><span>'+(su&&su.state=='failed'?'<b class="bad2">'+t('VPN install failed')+'</b>':t('VPN is not installed on this server'))+'</span><button class="b2 sm" onclick="srvComplete(\''+jsa(k)+'\',1)">'+t(su&&su.state=='failed'?'Try again':'Install VPN')+'</button>'+(su&&su.state=='failed'&&su.tail?'<pre>'+esc(su.tail)+'</pre>':'')+'</div>'}
+ if(n&&!a&&!s.local)miss='<div class="kxc-miss"><span>'+t('Tunnels, Xray and DNS are not installed on this server')+'</span><button class="b2 sm" onclick="srvComplete(\''+jsa(k)+'\',1)">'+t('Install')+'</button></div>';
  // the server in three parts (one shown at a time): settings, cores and network, control and agent
  var tab=SV.tab[s.key]||'base',part=function(k){return '<div class="sxp" data-p="'+k+'"'+(k==tab?'':' hidden')+'>'};
  var h='<div class="kxr-line">'+st.join('<span>·</span>')+'</div>'+miss+
-  '<div class="seg sxt" role="tablist">'+[['base','Settings'],['net','Cores'],['ctl','Control']].concat(s.local||a?[['fw','Firewall']]:[]).map(function(z){return '<button type="button" role="tab" data-t="'+z[0]+'" aria-selected="'+(z[0]==tab)+'" class="'+(z[0]==tab?'on':'')+'" onclick="srvTab(\''+k+'\',\''+z[0]+'\')">'+t(z[1])+'</button>'}).join('')+'</div>'+
+  '<div class="seg sxt" role="tablist">'+[['base','Settings'],['net','Cores'],['ctl','Control']].concat(s.local||a?[['fw','Firewall']]:[]).map(function(z){return '<button type="button" role="tab" data-t="'+z[0]+'" aria-selected="'+(z[0]==tab)+'" class="'+(z[0]==tab?'on':'')+'" onclick="srvTab(\''+jsa(k)+'\',\''+jsa(z[0])+'\')">'+t(z[1])+'</button>'}).join('')+'</div>'+
   part('base')+'<div class="kxr-sec">'+t('Server settings')+'</div><div class="kxf">'+
   '<div><label class="f">'+t('Name')+'</label><input id="sx_nm" value="'+esc(s.name)+'" maxlength="40"></div>'+
   '<div><label class="f">'+t('Location')+'</label><div class="seg kxseg" id="sx_loc"><button type="button" data-l="abroad" class="'+(isIr(s)?'':'on')+'">'+t('Abroad')+'</button><button type="button" data-l="iran" class="'+(isIr(s)?'on':'')+'">'+t('Iran')+'</button></div></div>'+
@@ -244,7 +244,7 @@ function srvBody(s){var k=esc(s.key),a=s.agent,n=s.node,ni=n?esc(n.id):'';
  // its VPN: who is sent there and where they connect
  if(n){var own=!n.endpoint||n.endpoint_mode=='panel',ents=entriesOf(s);
   netH+='<div class="kxr-sec">VPN</div>'+
-   '<div class="kxsw"><span>'+t('VPN for users')+'<small>'+t(n.enabled?'VPN serves users':'VPN is installed but serves nobody (a relay)')+'</small></span>'+sw('',n.enabled,"srvVpn('"+k+"',this.checked)")+'</div>'+
+   '<div class="kxsw"><span>'+t('VPN for users')+'<small>'+t(n.enabled?'VPN serves users':'VPN is installed but serves nobody (a relay)')+'</small></span>'+sw('',n.enabled,"srvVpn('"+jsa(k)+"',this.checked)")+'</div>'+
    '<label class="kxsw" style="cursor:pointer"><span>'+t('Users without their own server list get this server')+'</span><input type="checkbox" id="sx_acc" style="width:auto"'+(n.accept_all?' checked':'')+'></label>'+
    '<div class="kxf" style="margin-top:4px"><div class="wide"><label class="f">'+t('Users connect to')+'</label><input id="sx_ep" class="ltr" value="'+esc(s.local&&own?'':n.endpoint||'')+'" placeholder="'+esc(n.effective_endpoint||'')+'">'+
    (ents.length?'<div class="kxchips">'+ents.map(function(e){return '<button type="button" class="'+(n.endpoint==e.host?'on':'')+'" onclick="$(\'#sx_ep\').value=\''+jsa(e.host)+'\';$(\'#sx_ep\').dispatchEvent(new Event(\'input\',{bubbles:true}))">'+t('Through')+' '+esc(e.name)+' · <span class="ltr">'+esc(e.host)+'</span></button>'}).join('')+
@@ -256,7 +256,7 @@ function srvBody(s){var k=esc(s.key),a=s.agent,n=s.node,ni=n?esc(n.id):'';
  // its tunnel: a second copy of every config through the Iran address
  if(!isIr(s)&&(n||(s.jobs&&s.jobs.xray))&&s.tunnel)netH+=tunBox(s);
  // the save button is under both parts that hold fields
- var save='<div class="kxsave"><button class="b2 sm" onclick="srvClose()">'+t('Cancel')+'</button><button class="btn sm" onclick="srvSave(\''+k+'\')">'+t('Save')+'</button></div>';
+ var save='<div class="kxsave"><button class="b2 sm" onclick="srvClose()">'+t('Cancel')+'</button><button class="btn sm" onclick="srvSave(\''+jsa(k)+'\')">'+t('Save')+'</button></div>';
  h+=save+'</div>'+part('net')+srvCores(s);
  // health and what can be done
  var stt=(n&&n.info&&n.info.stats)||(a&&a.stats);
@@ -268,20 +268,20 @@ function srvBody(s){var k=esc(s.key),a=s.agent,n=s.node,ni=n?esc(n.id):'';
  var grp=function(title,sub,btns){return btns.length?'<div class="svc-g"><div class="kxr-sec">'+title+(sub?'<small>'+sub+'</small>':'')+'</div><div class="svbtns">'+btns.join('')+'</div></div>':''};
  var bt=function(cls,js,icon,label){return '<button class="b2 sm'+(cls?' '+cls:'')+'" onclick="'+js+'">'+icon+'<span>'+t(label)+'</span></button>'};
  var vpnB=[],agB=[],srvB=[];
- if(n){vpnB.push(bt('',"nHealth('"+ni+"')",'♡','Health'),bt('',"nAct('"+ni+"','sync')",'⇄','Sync'),bt('',"nAct('"+ni+"','repair')",'↻','Restart VPN services'));
-  if(!s.local)vpnB.push(bt('',"nAct('"+ni+"','update')",'⇪','Update VPN part'));
-  vpnB.push(bt('okb',"nAssign('"+ni+"',1)",ic('plus',13),'Add to all users'));
-  if(!s.local)vpnB.push(bt('',"nAssign('"+ni+"',0)",'−','Remove from all users'))}
+ if(n){vpnB.push(bt('',"nHealth('"+jsa(ni)+"')",'♡','Health'),bt('',"nAct('"+jsa(ni)+"','sync')",'⇄','Sync'),bt('',"nAct('"+jsa(ni)+"','repair')",'↻','Restart VPN services'));
+  if(!s.local)vpnB.push(bt('',"nAct('"+jsa(ni)+"','update')",'⇪','Update VPN part'));
+  vpnB.push(bt('okb',"nAssign('"+jsa(ni)+"',1)",ic('plus',13),'Add to all users'));
+  if(!s.local)vpnB.push(bt('',"nAssign('"+jsa(ni)+"',0)",'−','Remove from all users'))}
  // every server with an agent (Iran and abroad alike): the same controls on its agent
- if(a&&!s.local){var ai=esc(a.id);
-  agB.push(bt('',"agHealth('"+ai+"')",'♡','Health'),bt('',"agAct('"+ai+"','sync')",'⇄','Sync'),bt('',"agAct('"+ai+"','restart')",'↻','Restart services'),
-   bt(a.can_update?'okb':'',"srvUpdate('"+k+"')",'⇪',a.can_update?'Update this server':'Update agent'),bt('',"tunSrvEdit('"+ai+"')",ic('tunnel',13),'Tunnel agent settings'))}
- if(!s.local)srvB.push(bt('',"srvCmd('"+k+"')",ic('link',13),'Show command'));
- if(a&&!s.local)srvB.push(bt('',"srvReplace('"+esc(a.id)+"')",ic('move',13),'Replace the machine'));
+ if(a&&!s.local){var ai=a.id;
+  agB.push(bt('',"agHealth('"+jsa(ai)+"')",'♡','Health'),bt('',"agAct('"+jsa(ai)+"','sync')",'⇄','Sync'),bt('',"agAct('"+jsa(ai)+"','restart')",'↻','Restart services'),
+   bt(a.can_update?'okb':'',"srvUpdate('"+jsa(k)+"')",'⇪',a.can_update?'Update this server':'Update agent'),bt('',"tunSrvEdit('"+jsa(ai)+"')",ic('tunnel',13),'Tunnel agent settings'))}
+ if(!s.local)srvB.push(bt('',"srvCmd('"+jsa(k)+"')",ic('link',13),'Show command'));
+ if(a&&!s.local)srvB.push(bt('',"srvReplace('"+jsa(a.id)+"')",ic('move',13),'Replace the machine'));
  // the panel server itself moves with everything it holds (Backup › Move)
  if(s.local)srvB.push(bt('',"srvMovePanel()",ic('move',13),'Move the panel to a new server or IP'));
  h+=grp(t('VPN part'),n?(n.online||s.local?t('Connected'):t('Not connected')):'',vpnB)+grp(t('Agent'),a&&!s.local?(a.online?t('Connected'):t('Not connected'))+(a.version?' · v'+esc(a.version):''):'',agB)+grp(t('Server'),'',srvB);
- if(!s.local)h+='<div class="ku-danger">'+(n&&a?'<button class="b2 sm bd" onclick="srvDropVpn(\''+k+'\')">'+t('Remove the VPN from this server')+'</button> ':'')+'<button class="b2 sm bd" onclick="srvDel(\''+k+'\')">'+ic('trash',13)+' '+t('Delete server')+'</button></div>';
+ if(!s.local)h+='<div class="ku-danger">'+(n&&a?'<button class="b2 sm bd" onclick="srvDropVpn(\''+jsa(k)+'\')">'+t('Remove the VPN from this server')+'</button> ':'')+'<button class="b2 sm bd" onclick="srvDel(\''+jsa(k)+'\')">'+ic('trash',13)+' '+t('Delete server')+'</button></div>';
  h+='</div>';
  // its firewall: the switch and every open port with what it is for
  if(s.local||a){var fk=s.local?'local':a.id;h+=part('fw')+(FWD&&FWD[fk]?(FWD[fk].knows?fwHead(fk):'')+fwTable(fk):'<p class="muted">'+t('Loading…')+'</p>')+'</div>'}
@@ -433,3 +433,6 @@ window.loadNodes=function(){if(S.page=='nodes'&&$('#svp_g'))return load(true);
 
 })();
 
+
+// a server just made inside an add form becomes the form's choice (an option of its own, chosen)
+function srvPickMade(sel,r,name){var el=$(sel);if(!el)return;var o=document.createElement('option');o.value=r.id;o.textContent=name;el.insertBefore(o,el.firstChild.nextSibling);el.value=r.id}

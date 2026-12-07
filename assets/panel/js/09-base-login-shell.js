@@ -1,4 +1,8 @@
-var S={lang:localStorage.getItem('kk_lang')||'fa',theme:localStorage.getItem('kk_theme')||'dark',color:localStorage.getItem('kk_color')||'gold',token:'',me:null,page:'dash',users:[],nodes:[],ov:null,sel:{},q:'',filter:'all',pf:'all',sort:'new',size:12,pg:1,timer:null,timer2:null};
+// (3.85) the browser's storage may refuse (private mode, a full quota, storage switched off): the panel then works
+// without remembering the choices, it never stops on it
+function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
+function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){console.warn('storage: '+k+' not kept')}}
+var S={lang:lsGet('kk_lang')||'fa',theme:lsGet('kk_theme')||'dark',color:lsGet('kk_color')||'gold',token:'',me:null,page:'dash',users:[],nodes:[],ov:null,sel:{},q:'',filter:'all',pf:'all',sort:'new',size:12,pg:1,timer:null,timer2:null};
 // a server is one word everywhere: nodes and tunnel servers are the same servers
 var WFA=[
  // the panel's answers with a port or a name in them (tunnels, the smart test)
@@ -26,10 +30,15 @@ function deco(n){return n.nodeType==1&&DECO.test(n.getAttribute('class')||'')}
 function key(n){return n.nodeType==1?(n.id||'')+'|'+(n.getAttribute('data-key')||'')+'|'+(n.getAttribute('data-acc')||''):''}
 function same(a,b){return a.nodeType==b.nodeType&&a.nodeName==b.nodeName&&key(a)==key(b)}
 function attrs(o,n){var i,a;
- for(i=o.attributes.length-1;i>=0;i--){a=o.attributes[i].name;if(!n.hasAttribute(a)&&!(o.nodeName=='CANVAS'&&(a=='width'||a=='height')))o.removeAttribute(a)}
+ // a <details> the admin opened stays open (its «open» is theirs, not the page's)
+ for(i=o.attributes.length-1;i>=0;i--){a=o.attributes[i].name;if(!n.hasAttribute(a)&&!(o.nodeName=='CANVAS'&&(a=='width'||a=='height'))&&!(o.nodeName=='DETAILS'&&a=='open'))o.removeAttribute(a)}
  for(i=0;i<n.attributes.length;i++){a=n.attributes[i];if(o.getAttribute(a.name)!==a.value)o.setAttribute(a.name,a.value)}}
+// a control keeps its live value apart from its attribute: one the admin is not in now shows what the page drew
+function live(o,n){if(o===document.activeElement)return;
+ if(o.nodeName=='INPUT'&&(o.type=='checkbox'||o.type=='radio')){if(o.checked!==n.checked)o.checked=n.checked}
+ else if(o.nodeName=='INPUT'||o.nodeName=='TEXTAREA'){if(o.value!==n.value)o.value=n.value}}
 function node(o,n){if(o.nodeType!=1){if(o.nodeValue!==n.nodeValue)o.nodeValue=n.nodeValue;return}
- attrs(o,n);if(o.nodeName=='CANVAS'||o.nodeName=='TEXTAREA'&&o===document.activeElement)return;kids(o,n)}
+ attrs(o,n);live(o,n);if(o.nodeName=='CANVAS'||o.nodeName=='TEXTAREA'&&o===document.activeElement)return;kids(o,n)}
 function kids(o,n){var nk=Array.prototype.slice.call(n.childNodes),i=0;
  nk.forEach(function(c){while(o.childNodes[i]&&deco(o.childNodes[i]))i++;var cur=o.childNodes[i],m=null;
   if(cur&&same(cur,c))m=cur;
@@ -46,7 +55,7 @@ function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAl
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 // (3.50) a value inside a JS string inside an HTML attribute (onclick="f('…')"): the browser turns &#39; back into ',
 // so the quote and the backslash are escaped for JS first, then the whole for HTML
-function jsa(s){return esc(String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n'))}
+function jsa(s){return esc(String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'))}
 function toast(m,e){var x=$('#toast');x.textContent=m;x.className=e?'e':'';x.style.display='block';clearTimeout(x._t);x._t=setTimeout(function(){x.style.display='none'},2600)}
 // a delete that leaves work on servers shows its progress (kdFollowRemoval)
 var DELRX=/^\/api\/(tunnels\/servers\/[^/?]+|tunnels\/(?!servers|probe|cdntest)[^/?]+|servers\/[^/?]+|nodes\/[^/?]+|xray\/servers\/[^/?]+|dns\/servers\/[^/?]+)(\?.*)?$/;
@@ -81,7 +90,7 @@ function api(m,p,b,raw){var u=p;
  if(b!==undefined&&!(b instanceof Blob)&&!(b instanceof ArrayBuffer)){o.headers['Content-Type']='application/json';o.body=JSON.stringify(b)}else if(b!==undefined)o.body=b;
  if(raw&&raw.headers)for(var k in raw.headers)o.headers[k]=raw.headers[k];
  var pr=fetch(p,o).then(function(r){if(r.status==401&&p!='/api/login'){logout(true);throw new Error('unauthorized')}
-  if(raw&&raw.blob)return r.ok?r.blob().then(function(bl){return{blob:bl,name:((r.headers.get('content-disposition')||'').match(/filename="([^"]+)"/)||[])[1]}}):r.json().then(function(j){throw new Error(j.error||r.status)});
+  if(raw&&raw.blob)return r.ok?r.blob().then(function(bl){return{blob:bl,name:((r.headers.get('content-disposition')||'').match(/filename="([^"]+)"/)||[])[1]}}):r.text().then(function(x){var j={};try{j=x?JSON.parse(x):{}}catch(e){j={error:x.slice(0,200)}}throw new Error(j.error||('HTTP '+r.status))});
   return r.text().then(function(x){var j;try{j=x?JSON.parse(x):{}}catch(e){j={error:x}}if(!r.ok){var er=new Error(j.error||('HTTP '+r.status));er.data=j;throw er}if(m=='GET'&&!raw&&x)SWR[p]={at:Date.now(),j:x};return j})});
  if(m=='DELETE'&&DELRX.test(u||''))pr.then(function(r){if(r&&r.removal)kdFollowRemoval(r.removal)},function(){});
  pr.then(function(){netNote(false)},function(e){if(isNetErr(e))netNote(true)});
@@ -218,7 +227,7 @@ var ICO={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 function ic(n,sz){sz=sz||18;return '<svg viewBox="0 0 24 24" width="'+sz+'" height="'+sz+'" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICO[n]+'</svg>'}
 // logo: the uploaded image (Settings > Logo) or the first letter; cached so the login page can show it too
 function logoOk(s){return /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+\/=]+$/.test(s||'')}
-function curLogo(){var l=(S.me&&S.me.logo)||(S.me?'':localStorage.getItem('kk_logo'))||'';return logoOk(l)?l:''}
+function curLogo(){var l=(S.me&&S.me.logo)||(S.me?'':lsGet('kk_logo'))||'';return logoOk(l)?l:''}
 function logoCls(){return 'logo'+(curLogo()?' has-img':' svgl')}
 function logoInner(letter){var l=curLogo();return l?'<img src="'+l+'" alt="">':kLogo()}
 
@@ -270,7 +279,9 @@ function kAsk(text,title,ok,danger){return new Promise(function(res){var done=fa
 function dl(blobRes){var a=document.createElement('a');a.href=URL.createObjectURL(blobRes.blob);a.download=blobRes.name||'download';document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},2000)}
 
 // ---------------------------------------------------------------- login
-function loginView(otp){$('#app').innerHTML='';document.body.className='';applyLook();clearInterval(S.timer);clearInterval(S.timer2);clearInterval(S.timer3);
+// nothing of a signed-in session outlives it: its timers, the copies of its pages' data, who was signed in
+function endSession(){clearPageTimers();SWR={};S.me=null}
+function loginView(otp){endSession();$('#app').innerHTML='';document.body.className='';applyLook();
  var sun=function(){return ic(document.body.classList.contains('light')?'moon':'k310sun',17)};
  $('#app').innerHTML='<div class="login k310login"><i class="k310orb a"></i><i class="k310orb b"></i><div class="'+logoCls()+'">'+logoInner('K')+'</div><div class="k310brand">'+t('VPN management panel')+'</div>'+
  '<div class="card"><h3>'+esc(document.title)+'</h3><p class="k310sub">'+t('Sign in to continue')+'</p>'+
@@ -281,10 +292,10 @@ function loginView(otp){$('#app').innerHTML='';document.body.className='';applyL
  '<div class="row" style="justify-content:center;margin-top:10px"><button class="ib" id="ll" title="'+t('Language')+'" aria-label="'+t('Language')+'">'+(S.lang=='fa'?'EN':'FA')+'</button><button class="ib" id="lt" title="'+t('Light / dark')+'" aria-label="'+t('Light / dark')+'">'+sun()+'</button></div></div></div>';
  function go(){api('POST','/api/login',{username:$('#lu').value,password:$('#lp').value,otp:$('#lo').value}).then(function(){S.token='cookie';boot()}).catch(function(e){if(e.data&&e.data.need_otp){$('#otpw').classList.remove('hide');$('#lo').focus()}fail(e)})}
  $('#lb').onclick=go;$$('#lu,#lp,#lo').forEach(function(i){i.onkeydown=function(e){if(e.key=='Enter')go()}});
- $('#ll').onclick=function(){S.lang=S.lang=='fa'?'en':'fa';localStorage.setItem('kk_lang',S.lang);loginView(!$('#otpw').classList.contains('hide'))};
- $('#lt').onclick=function(){S.theme=S.theme=='light'?'dark':'light';localStorage.setItem('kk_theme',S.theme);applyLook();this.innerHTML=sun()};
+ $('#ll').onclick=function(){S.lang=S.lang=='fa'?'en':'fa';lsSet('kk_lang',S.lang);loginView(!$('#otpw').classList.contains('hide'))};
+ $('#lt').onclick=function(){S.theme=S.theme=='light'?'dark':'light';lsSet('kk_theme',S.theme);applyLook();this.innerHTML=sun()};
 }
-function logout(silent){if(!silent&&S.token)api('POST','/api/logout').catch(function(){});S.token='';loginView()}
+function logout(silent){if(!silent&&S.token)api('POST','/api/logout').catch(function(){});S.token='';endSession();loginView()}
 
 // ---------------------------------------------------------------- shell
 var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['plans','Plans','bot'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['dns','Kanki DNS','dns'],['servers','Tunnel servers','srv'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['ports','Port management','ports'],['bot','Sales bot','bot'],['logs','Logs','logs'],['audit','Audit','shield2'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
@@ -296,11 +307,11 @@ window.addEventListener('hashchange',function(){if(!S.token||!S.me)return;var h=
  // moving between the tabs of the page already open: only the tab changes
  if(h[0]==S.page&&window['tab_'+S.page]&&$('#pg .ptabs')){S.sub=h[1]||'';navMark(S.page,S.sub);window['tab_'+S.page](S.sub);return}route()});
 // every refresh timer of a page; route() stops them all when another page opens
-function clearPageTimers(){clearInterval(S.timer);clearInterval(S.timer2);clearInterval(S.timer3);clearInterval(S.timer4);if(window.TS&&TS.timer){clearInterval(TS.timer);TS.timer=0}}
+function clearPageTimers(){clearInterval(S.timer);clearInterval(S.timer2);clearInterval(S.timer3);clearInterval(S.timer4);clearInterval(S.timer5);if(window.TS&&TS.timer){clearInterval(TS.timer);TS.timer=0}}
 // (3.71) how often a page reads its data again: the admin's choice, 15 s by default (the panel often runs on 1 GB of RAM)
 function refreshMs(){return Math.max(5,(S.me&&+S.me.refresh)||15)*1000}
 function autoRefresh(fn){clearInterval(S.timer);var sec=refreshMs()/1000;S.timer=setInterval(function(){if(!$('#modal').classList.contains('on')&&document.visibilityState=='visible')fn()},sec*1000)}
-function boot(){api('GET','/api/me').then(function(me){S.token='cookie';S.me=me;try{localStorage.setItem('kk_logo',me.logo||'')}catch(e){}if(me.panel_name)document.title=me.panel_name;
-  if(!localStorage.getItem('kk_color')&&me.color)S.color=me.color;if(!localStorage.getItem('kk_lang')&&me.lang)S.lang=me.lang;if(!localStorage.getItem('kk_theme')&&me.theme)S.theme=me.theme;
+function boot(){api('GET','/api/me').then(function(me){S.token='cookie';S.me=me;lsSet('kk_logo',me.logo||'');if(me.panel_name)document.title=me.panel_name;
+  if(!lsGet('kk_color')&&me.color)S.color=me.color;if(!lsGet('kk_lang')&&me.lang)S.lang=me.lang;if(!lsGet('kk_theme')&&me.theme)S.theme=me.theme;
   applyLook();shell();route()}).catch(function(e){if(e.message!='unauthorized')loginView()})}
 

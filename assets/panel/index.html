@@ -44,7 +44,7 @@ probe(){ ip=$1; sni=$2
   c=$(curl -sk --http1.1 -m 6 --resolve "$sni:$PORT:$ip" -H "Host: $HOST" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -o /dev/null -w "%{http_code}" "https://$sni:$PORT$URLPATH" 2>/dev/null)
   case "$c" in 101) echo "OK-WS   $ip  sni=$sni";; 000|"") ;; *) echo "REACH   $ip  sni=$sni  http=$c";; esac; }
 export -f probe; export HOST PORT URLPATH
-for s in $SNIS; do expand | xargs -P 40 -I{} bash -c 'probe {} '"$s"; done
+for s in $SNIS; do expand | xargs -P 40 -I{} bash -c 'probe "$1" "$2"' _ {} "$s"; done
 echo "done"
 </script>
 <script src="/assets/kanki-panel.js"></script>

@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------- dashboard (live)
-var DB={h:{},last:null,iv:+localStorage.getItem('kk_div')||2,paused:false,cpu:0,max:60,peak:{rx:0,tx:0},sys:null,ov:null};
+var DB={h:{},last:null,iv:+lsGet('kk_div')||2,paused:false,cpu:0,max:60,peak:{rx:0,tx:0},sys:null,ov:null};
 var SVN={wireguard:'WireGuard',amneziawg:'AmneziaWG',hysteria2:'Hysteria2',web:'Web (Caddy)',panel:'Kanki Panel',node:'Node agent'};
 function dbReset(){DB.h={cpu:[],ram:[],swap:[],disk:[],rx:[],tx:[],tcp:[],udp:[]};DB.last=null;DB.cpu=0;DB.peak={rx:0,tx:0};DB.sys=null;DB.paused=false;DB.dp=null}
 function pushH(k,v){var a=DB.h[k];a.push(v);if(a.length>DB.max)a.shift()}
@@ -72,7 +72,7 @@ function ustate(u){if(!u.enabled)return 'disabled';if(u.status!='Active')return 
 function usage(u){var lim=u.traffic_limit_gb;return lim>0?Math.min(100,Math.round(100*u.traffic_used_gb/lim)):-1}
 function findU(id){for(var i=0;i<S.users.length;i++)if(S.users[i].id==id)return S.users[i]}
 function pUsers(){var pg=$('#pg');
- S.size=+localStorage.getItem('kk_size2')||48;S.sort=localStorage.getItem('kk_sort')||'new';S.pf=S.pf||'all';S.filter=['online','all','finished'].indexOf(S.goF)>=0?S.goF:'online';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
+ S.size=+lsGet('kk_size2')||48;S.sort=lsGet('kk_sort')||'new';S.pf=S.pf||'all';S.filter=['online','all','finished'].indexOf(S.goF)>=0?S.goF:'online';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
  var so=[['new','Newest'],['old','Oldest'],['name','Name'],['usage','Most used'],['expiry','Nearest expiry'],['seen','Last seen']],
   po=[['all','All protocols']].concat(PROTOS);
  var opt=function(a,cur,tr){return a.map(function(x){return '<option value="'+x[0]+'"'+(x[0]==cur?' selected':'')+'>'+(tr===false?esc(x[1]):t(x[1]))+'</option>'}).join('')};
@@ -89,7 +89,7 @@ function pUsers(){var pg=$('#pg');
  $('#qx').onclick=function(){$('#q').value='';S.q='';this.classList.add('hide');S.pg=1;pruneSel();drawUsers()};
  
  $('#pf').onchange=function(){S.pf=this.value;S.pg=1;pruneSel();drawUsers()};
- $('#srt').onchange=function(){S.sort=this.value;localStorage.setItem('kk_sort',S.sort);S.pg=1;drawUsers()};
+ $('#srt').onchange=function(){S.sort=this.value;lsSet('kk_sort',S.sort);S.pg=1;drawUsers()};
  $('#rf').onclick=function(){loadUsers()};
  $('#selm').onclick=function(){S.selMode=!S.selMode;if(!S.selMode)S.sel={};this.classList.toggle('on',S.selMode);this.setAttribute('aria-pressed',S.selMode);drawUsers()};
  $('#sall').onchange=function(){var all=this.checked;filtered().forEach(function(u){if(all)S.sel[u.id]=1;else delete S.sel[u.id]});drawUsers()};
@@ -101,7 +101,7 @@ function pUsers(){var pg=$('#pg');
    if(S.selMode){if(S.sel[id])delete S.sel[id];else S.sel[id]=1;b.classList.toggle('sel',!!S.sel[id]);drawSelBar(filtered());drawBulk()}else editUser(id);return}
   if(e.target.closest('[data-a=new]'))newUser()};
  $('#pager').onclick=function(e){var b=e.target.closest('[data-pg]');if(b&&!b.disabled){S.pg=+b.dataset.pg;drawUsers();window.scrollTo(0,0)}};
- $('#pager').onchange=function(e){if(e.target.id=='psz'){S.size=+e.target.value;localStorage.setItem('kk_size2',S.size);S.pg=1;drawUsers()}};
+ $('#pager').onchange=function(e){if(e.target.id=='psz'){S.size=+e.target.value;lsSet('kk_size2',S.size);S.pg=1;drawUsers()}};
  $('#bulk').onclick=function(e){var b=e.target.closest('[data-b]');if(b)bulkDo(b.dataset.b)};
  loadUsers();api('GET','/api/nodes').then(function(n){S.nodes=n}).catch(function(){});autoRefresh(loadUsers)}
 function loadUsers(){return Promise.all([api('GET','/api/users'),api('GET','/api/overview')]).then(function(r){S.users=r[0];S.ov=r[1];
@@ -197,8 +197,10 @@ function prevExp(){var el=$('#f_prev');if(!el)return;var ts=readExp();
  if(isNaN(ts)){el.innerHTML='<span class="bad2">'+t('Invalid date')+'</span>';return}
  if(!ts){el.textContent='∞ '+t('Unlimited');return}
  var d=new Date(ts*1000);el.innerHTML=leftTxt(ts)+' · <span class="ltr muted">'+d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+' '+p2(d.getHours())+':'+p2(d.getMinutes())+'</span>'}
-function qDays(n){var cur=readExp(),now=Math.floor(Date.now()/1000);if(isNaN(cur)||!cur||cur<now)cur=now;setExp(cur+n*86400)}
-function qGB(n,u){var cur=+$('#f_gb').value||0,used=u?u.traffic_used_gb:0,base=cur>0?(used>=cur?used:cur):0;$('#f_gb').value=Math.round((base+n)*100)/100}
+// the quick buttons change the fields as typing would: the form's «unsaved» state and previews follow (input event)
+function qDays(n){var cur=readExp(),now=Math.floor(Date.now()/1000);if(isNaN(cur)||!cur||cur<now)cur=now;setExp(cur+n*86400);
+ ['#f_date','#f_time'].forEach(function(q){var el=$(q);if(el)el.dispatchEvent(new Event('input',{bubbles:true}))})}
+function qGB(n,u){var cur=+$('#f_gb').value||0,used=u?u.traffic_used_gb:0,base=cur>0?(used>=cur?used:cur):0,el=$('#f_gb');el.value=Math.round((base+n)*100)/100;el.dispatchEvent(new Event('input',{bubbles:true}))}
 // user / config names: English letters and digits, 3-12, starting with a letter (WireGuard apps refuse other names)
 var NAME_ERR='name: English letters and digits only, 3-12 characters, starting with a letter (like mahtab87)';
 function nameOk(v){return /^[A-Za-z][A-Za-z0-9]{2,11}$/.test(v)}
@@ -400,7 +402,7 @@ function loadSec(){api('GET','/api/security').then(function(s){S.sec=s;var el=$(
   '<label class="chk" style="margin-top:12px"><input type="checkbox" id="ip_f" '+(s.force_2fa?'checked':'')+'>'+t('Enforce 2FA for admin')+'</label>'+
   '<label class="f" for="ip_h">'+t('Session lifetime (hours)')+'</label><input type="number" id="ip_h" min="1" value="'+esc(s.session_hours)+'">'+pol+'</section></div></div>'+
  '<div data-sp="sess"><section class="card"><div class="kc-h"><div><h3>'+t('Active sessions')+'</h3><small class="muted">'+t('Devices and IPs logged in to the panel')+'</small></div><button class="b2 bd" onclick="revokeOthers()">'+t('Log out others')+'</button></div><div class="list">'+
-  s.sessions.map(function(x){var cur=x.id==s.current_session;return '<div class="li"><span><b class="ltr">'+esc(x.ip)+'</b> '+(cur?'<span class="badge g">'+t('current')+'</span>':'')+'<small class="ltr">'+esc(x.ua.slice(0,60))+' · '+ago(x.last_seen)+'</small></span>'+(cur?'':'<button class="b2 bd sm" onclick="sessDel(\''+x.id+'\')" aria-label="'+esc(t('Log out'))+'">✕</button>')+'</div>'}).join('')+'</div></section>'+
+  s.sessions.map(function(x){var cur=x.id==s.current_session;return '<div class="li"><span><b class="ltr">'+esc(x.ip)+'</b> '+(cur?'<span class="badge g">'+t('current')+'</span>':'')+'<small class="ltr">'+esc(x.ua.slice(0,60))+' · '+ago(x.last_seen)+'</small></span>'+(cur?'':'<button class="b2 bd sm" onclick="sessDel(\''+jsa(x.id)+'\')" aria-label="'+esc(t('Log out'))+'">✕</button>')+'</div>'}).join('')+'</div></section>'+
   // API tokens: a key for a script or a helper with only some rights (shown once when made)
   '<section class="card"><div class="kc-h"><div><h3>'+t('API tokens')+'</h3><small class="muted">'+t('A key with only some rights, for a script or for someone helping you. Delete it when the work is done.')+'</small></div><button class="b2" onclick="tokNew()">'+ic('plus',15)+'<span>'+t('Create API token')+'</span></button></div><div class="list">'+
   ((s.tokens||[]).map(function(k){return '<div class="li"><span><b>'+esc(k.name)+'</b> <span class="ltr muted">'+esc(k.prefix)+'…</span><small class="ltr">'+esc(k.scopes)+' · '+(k.last_used?ago(k.last_used):t('never used'))+'</small></span><button class="b2 bd sm" onclick="tokDel('+(+k.id)+')" aria-label="'+esc(t('Delete'))+'">✕</button></div>'}).join('')||'<span class="muted">—</span>')+'</div></section></div>'+
@@ -432,7 +434,7 @@ function chPass(){api('POST','/api/security/password',{current:$('#cp_cur').valu
 function savePolicy(){var b={ip_allow:$('#ip_a').value,ip_deny:$('#ip_d').value,session_hours:+$('#ip_h').value||24,force_2fa:$('#ip_f').checked};askPass(function(pw){b.current=pw;api('POST','/api/security/policy',b).then(function(){toast(t('Saved'));loadSec()}).catch(fail)})}
 
 // ---------------------------------------------------------------- settings
-function setLogo(data){return api('PUT','/api/settings',{logo:data}).then(function(){S.me.logo=data;try{localStorage.setItem('kk_logo',data)}catch(e){}toast(t('Saved'));shell();route()})}
+function setLogo(data){return api('PUT','/api/settings',{logo:data}).then(function(){S.me.logo=data;lsSet('kk_logo',data);toast(t('Saved'));shell();route()})}
 function wireLogo(){var f=$('#lg_file');if(!f)return;
  f.onchange=function(){var file=f.files&&f.files[0];if(!file)return;var rd=new FileReader();
   rd.onload=function(){var im=new Image();im.onload=function(){var best='',sz=[256,192,128],iw=im.width||256,ih=im.height||256;
@@ -549,13 +551,19 @@ function stSave(sec,btn){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEa
   if(bad)return toast(t('Custom plan multiplier')+': 0.5-5',1);
   body={upgrade_credit_pct:String(Math.round(cp)),pricing:JSON.stringify(pr),mult_basic:body.mult_basic,mult_pro:body.mult_pro,mult_vip:body.mult_vip}}
  if(id=='upd'&&body.update_repo&&!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.update_repo))return toast(t('Write it as owner/repo'),1);
- if(id=='vpn'&&body.mtu&&!(+body.mtu>=1200&&+body.mtu<=1500))return toast(t('MTU must be between 1200 and 1500'),1);
- if(id=='vpn'&&body.mtu_budget&&!(+body.mtu_budget>=1300&&+body.mtu_budget<=1500))return toast(t('The largest packet must be between 1300 and 1500'),1);
+ // (3.85) a number field is empty (the default) or a whole number in its range: text never turns into 0
+ var bad=function(k,lo,hi,whole){var v=String(body[k]==null?'':body[k]).trim();body[k]=v;if(v==='')return false;var n=+v;return !Number.isFinite(n)||(whole&&n!==Math.floor(n))||n<lo||n>hi};
+ if(id=='vpn'&&bad('mtu',1200,1500,1))return toast(t('MTU must be between 1200 and 1500'),1);
+ if(id=='vpn'&&bad('mtu_budget',1300,1500,1))return toast(t('The largest packet must be between 1300 and 1500'),1);
+ if(id=='newu'&&bad('def_gb',0,100000))return toast(t('Volume (GB)')+': 0-100000',1);
+ if(id=='newu'&&bad('def_days',1,36500,1))return toast(t('Days')+': 1-36500',1);
+ if(id=='newu'&&bad('def_conns',0,1000,1))return toast(t('Connections')+': 0-1000',1);
+ if(id=='srv'&&bad('autodel_hours',1,720,1))return toast(t('After how many hours')+': 1-720',1);
  var all=id=='net'&&$('#st_all')&&$('#st_all').checked;btn.disabled=true;stState(sec,'saving');
  api('PUT','/api/settings',body).then(function(){return all?api('POST','/api/settings/apply-endpoint'):null}).then(function(){
   Object.assign(S.st,body);$$('[data-k]',sec).forEach(function(el){el._orig=stVal(el)});stDirty(sec);stState(sec,'saved');toast(t('Saved'));
   if(id=='newu'&&S.me){S.me.default_tier=body.default_tier;S.me.def_gb=body.def_gb;S.me.def_days=body.def_days;S.me.def_conns=body.def_conns}
-  if(id=='look'){S.lang=body.lang;S.theme=body.theme;S.color=body.color;localStorage.setItem('kk_lang',S.lang);localStorage.setItem('kk_theme',S.theme);localStorage.setItem('kk_color',S.color);S.stsec='look';boot()}
+  if(id=='look'){S.lang=body.lang;S.theme=body.theme;S.color=body.color;lsSet('kk_lang',S.lang);lsSet('kk_theme',S.theme);lsSet('kk_color',S.color);S.stsec='look';boot()}
   if(id=='upd')stUpdate(true);if(id=='vpn')stMtu()}).catch(function(e){stState(sec,'fail');btn.disabled=false;fail(e)})}
 // a page change or a closed tab with unsaved settings: the browser asks first
 window.addEventListener('beforeunload',function(e){if(S.page=='settings'&&$$('#st .sts').some(stIsDirty)){e.preventDefault();e.returnValue=''}});

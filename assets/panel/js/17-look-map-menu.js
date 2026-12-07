@@ -288,7 +288,7 @@ window.tmDraw=function(cv,T){var st=TM.reg[cv.dataset.tm];if(!st||!st.m)return;v
   c.save();c.shadowColor=tmA(col,.7);c.shadowBlur=12;c.fillStyle=th.disc;c.beginPath();c.arc(P.x,P.y,24,0,TAU);c.fill();c.restore();
   c.strokeStyle=tmA(col,.95);c.lineWidth=2;c.beginPath();c.arc(P.x,P.y,24,0,TAU);c.stroke();
   var cg=c.createRadialGradient(P.x-5,P.y-6,2,P.x,P.y,18);cg.addColorStop(0,'#fff7d6');cg.addColorStop(.45,tmA(th.al,1));cg.addColorStop(1,tmA(th.ad,1));c.fillStyle=s.online?cg:'rgba(140,140,150,.55)';c.beginPath();c.arc(P.x,P.y,17,0,TAU);c.fill();
-  c.fillStyle='#2a1d06';c.font='900 14px Vazirmatn,sans-serif';c.textAlign='center';c.fillText((s.local?'★':s.name.charAt(0)).toUpperCase(),P.x,P.y+5);
+  c.fillStyle='#2a1d06';c.font='900 14px Vazirmatn,sans-serif';c.textAlign='center';c.fillText((s.local?'★':String(s.name||'').charAt(0)).toUpperCase(),P.x,P.y+5);
   c.fillStyle=tmA(col,1);c.strokeStyle=th.disc;c.lineWidth=2;c.beginPath();c.arc(P.x+18,P.y-18,5,0,TAU);c.fill();c.stroke();c.restore();
   var mx=m.mx||(m.n>9?10:14),nm0=(m.ab&&m.ab[s.id])||s.name,nm=nm0.length>mx?nm0.slice(0,mx-1)+'…':nm0;c.font='700 12.5px Vazirmatn,sans-serif';var nw=c.measureText(nm).width+12,ny=s.id!=m.hub&&P.y<m.cy-20?P.y-24*Z-14:P.y+24*Z+19; // the name on the outer side, away from the lines
   c.fillStyle=tmA(tmRgb(th.disc),.72);tmRound(c,P.x-nw/2,ny-13,nw,18,9);c.fill();c.fillStyle=th.t;c.textAlign='center';c.direction=/[\u0600-\u06FF]/.test(nm)?'rtl':'ltr';c.fillText(nm,P.x,ny)})};
@@ -303,7 +303,7 @@ window.tmDraw=function(cv,T){var st=TM.reg[cv.dataset.tm];if(!st||!st.m)return;v
 'use strict';
 var V=V37;
 var CHEV='<svg class="kd-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
-function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){}return null}
+function store(k,v){if(v===undefined)return lsGet(k);lsSet(k,v);return null}
 
 // ---------------------------------------------------------------- the shell (3.41)
 // One sidebar (or, if chosen, one menu across the top: never both), a 64px header in three parts
@@ -353,12 +353,13 @@ window.shell=function(){var me=S.me||{},nm=me.panel_name||'Kanki Panel',L=nm.cha
   '<div class="kacc"><button type="button" class="kacct" id="kacct" aria-haspopup="menu" aria-expanded="false" aria-controls="kmenu" onclick="kAcct()"><i>'+esc((me.user||'A').charAt(0).toUpperCase())+'</i><span class="ltr">'+esc(me.user||'')+'</span><span class="dot" id="updot"></span></button>'+acctMenu(me)+'</div></div></header>'+
  topNav()+navBar()+'<main id="pg" tabindex="-1"></main>';
  $('#msheet').onclick=function(e){if(e.target.closest('a'))k38More(0)};
- $$('[data-l]').forEach(function(b){b.onclick=function(){S.lang=b.dataset.l;localStorage.setItem('kk_lang',S.lang);applyLook();shell();route()}});
- $('#thm').onclick=function(){S.theme=S.theme=='light'?'dark':'light';localStorage.setItem('kk_theme',S.theme);applyLook()};
+ $$('[data-l]').forEach(function(b){b.onclick=function(){S.lang=b.dataset.l;lsSet('kk_lang',S.lang);applyLook();shell();route()}});
+ $('#thm').onclick=function(){S.theme=S.theme=='light'?'dark':'light';lsSet('kk_theme',S.theme);applyLook()};
  $('#lo').onclick=function(){logout()};
  $('#upd').onclick=updateModal;$('#upd2').onclick=function(){kAcct(0);updateModal()};
  // page headers get the page icon, whenever a page draws (or redraws) its header
- new MutationObserver(decoratePh).observe($('#pg'),{childList:true,subtree:true});
+ // page headers get the page icon, numbers their icons, tabs their marks: whenever the page (only #pg) draws
+ new MutationObserver(function(){decoratePh();dress()}).observe($('#pg'),{childList:true,subtree:true});
  api('GET','/api/update/check').then(function(r){var c='dot '+(r.available?'y':(r.error?'':'g'));
   ['#updot2'].forEach(function(x){var d=$(x);if(d)d.className=c});var d1=$('#updot');if(d1)d1.className=r.available?'dot y':'dot hide';
   var ub=$('#upd');if(ub)ub.hidden=!r.available;
@@ -407,7 +408,9 @@ function reality(){var sel=$('#xi_dp');if(!sel||$('#kd_rt'))return;
 function tabsShow(){$$('#pg .ku-tabs,#st .stn').forEach(function(r){var a=r.querySelector('.on');if(!a||r._on===a||r.scrollWidth<=r.clientWidth+1)return;r._on=a;
  var rr=r.getBoundingClientRect(),ar=a.getBoundingClientRect();if(ar.left<rr.left+16||ar.right>rr.right-16)r.scrollLeft+=(ar.left+ar.width/2)-(rr.left+rr.width/2)})}
 window.tabsShow=tabsShow;
-new MutationObserver(function(){if($('#kpis'))V.kpiIcons();if($('#sectabs'))V.markTabs();reality();tabsShow()}).observe(document.body,{childList:true,subtree:true});
+// (3.85) watched where it is drawn (the page and the dialog), not every change of the whole document
+function dress(){if($('#kpis'))V.kpiIcons();if($('#sectabs'))V.markTabs();tabsShow()}
+new MutationObserver(reality).observe($('#mbox'),{childList:true,subtree:true});
 
 // ---------------------------------------------------------------- users: one card each (3.50)
  // Two cards a row on a phone, more on wider screens; everything an admin checks is on the card itself:
@@ -466,7 +469,7 @@ function draw(){
   if(!r.steps.length)h+='<div class="kdrm-r done"><i></i><span>'+L('از پنل حذف شد','removed from the panel')+'</span></div>';
   r.steps.forEach(function(s){if(s.state!='done')all=false;var d=WHAT[s.what]||WHAT.server;
    var tail=s.state=='done'?L('پاک شد','removed'):s.state=='off'?L('خاموش است؛ وقتی برگردد پاک می‌شود','off — removed when it is back'):L('در حال حذف…','removing…');
-   h+='<div class="kdrm-r '+s.state+'"><i></i><span><b>'+esc2(s.name)+'</b> · '+esc2(L(d[0],d[1]))+'<em>'+tail+'</em></span></div>'});
+   h+='<div class="kdrm-r '+esc2(s.state)+'"><i></i><span><b>'+esc2(s.name)+'</b> · '+esc2(L(d[0],d[1]))+'<em>'+tail+'</em></span></div>'});
   h+='</div>'});
  var late=Date.now()-started>180000;
  var title=all?L('همه‌چیز پاک شد ✓','everything removed ✓'):late?L('بقیه در پس‌زمینه انجام می‌شود','the rest goes on in the background'):L('در حال حذف از سرورها…','removing from the servers…');

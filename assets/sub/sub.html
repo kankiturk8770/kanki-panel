@@ -319,7 +319,7 @@ else{var s=ex-Date.now()/1000;
  $('days').textContent=s<=0?'منقضی شده':s<86400?Math.ceil(s/3600)+' ساعت':Math.ceil(s/86400)+' روز';if(s<=0||!on)$('tday').classList.add('bad');
  var dt='';try{dt=new Date(ex*1000).toLocaleDateString('fa-IR-u-nu-latn',{year:'numeric',month:'long',day:'numeric'})}catch(e){dt=new Date(ex*1000).toISOString().slice(0,10)}
  $('date').textContent=(s<=0?'پایان: ':'تا ')+dt.replace(/[‎‏]/g,'')}
-$('mx').textContent=String(+D.max_conn||1)+' کاربر';
+$('mx').textContent=+D.max_conn===0?'نامحدود':String(+D.max_conn||1)+' کاربر';
 $('cpl').onclick=function(){done(copyText(D.link||location.href),'لینک اشتراک کپی شد')};
 $('qrl').onclick=function(){qr('لینک اشتراک','/sub/'+SUB+'/qr')};
 

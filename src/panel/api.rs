@@ -1596,14 +1596,20 @@ mod node_route_tests {
             json!({ "panel_name": "X", "zp_callback": "https://a.example.com/\r\nX: y" }),
             json!({ "panel_name": "X", "endpoint": "a.example.com:443" }),
             json!({ "panel_name": "X", "update_repo": "../evil" }),
+            json!({ "panel_name": "X", "def_days": "abc" }),
+            json!({ "panel_name": "X", "def_gb": "-1" }),
+            json!({ "panel_name": "X", "def_conns": "1.5" }),
+            json!({ "panel_name": "X", "autodel_hours": "0" }),
+            json!({ "panel_name": "X", "mtu_budget": "9000" }),
         ] {
             let (st, _) = call(&app, &t, "PUT", "/api/settings", bad.clone()).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "{}", bad);
             assert_ne!(app.db.get("panel_name"), "X", "{}", bad);
         }
-        let (st, v) = call(&app, &t, "PUT", "/api/settings", json!({ "panel_name": "X", "dns": "1.1.1.1,2606:4700::1111", "sub_base": "https://sub.example.com/" })).await;
+        let (st, v) = call(&app, &t, "PUT", "/api/settings", json!({ "panel_name": "X", "dns": "1.1.1.1,2606:4700::1111", "sub_base": "https://sub.example.com/", "def_days": "45", "def_gb": "", "autodel_hours": "48" })).await;
         assert_eq!(st, StatusCode::OK, "{}", v);
         assert_eq!((app.db.get("panel_name"), app.db.get("dns"), app.db.get("sub_base")), ("X".into(), "1.1.1.1, 2606:4700::1111".into(), "https://sub.example.com".into()));
+        assert_eq!((app.db.get("def_days"), app.db.get("autodel_hours")), ("45".into(), "48".into()));
         assert!(!super::valid_repo("a/..") && !super::valid_repo("./b") && super::valid_repo("kanki/kanki-panel"));
     }
 
@@ -2177,6 +2183,25 @@ pub(crate) fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, Str
         "mtu" => {
             if !t.is_empty() && !t.parse::<u16>().is_ok_and(|m| (576..=9000).contains(&m)) {
                 return Err("576 to 9000".into());
+            }
+            t.to_string()
+        }
+        // 3.85: the numbers of the settings page: empty (the default) or a number in range, never text read as 0
+        "mtu_budget" | "def_days" | "def_conns" | "autodel_hours" => {
+            let (lo, hi) = match k {
+                "mtu_budget" => (1300, 1500),
+                "def_days" => (1, 36_500),
+                "def_conns" => (0, 1000),
+                _ => (1, 720),
+            };
+            if !t.is_empty() && !t.parse::<i64>().is_ok_and(|n| (lo..=hi).contains(&n)) {
+                return Err(format!("{} to {}", lo, hi));
+            }
+            t.to_string()
+        }
+        "def_gb" => {
+            if !t.is_empty() && !t.parse::<f64>().is_ok_and(|n| n.is_finite() && (0.0..=100_000.0).contains(&n)) {
+                return Err("0 to 100000".into());
             }
             t.to_string()
         }

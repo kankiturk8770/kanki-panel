@@ -62,7 +62,7 @@ function trOpts(sel){return TRS.map(function(g){return '<optgroup label="'+esc(t
 window.routeCardOf=function(x){var hs=hopsOf(x.chain);if(hs.length&&hs[0].id!=x.id)return '';return routeCard(hs)};
 function routeCard(hs){var first=hs[0],name=first.chain_name||first.name,states=hs.map(function(x){return x.state}),
  all=states.every(function(s){return s=='up'}),any=states.some(function(s){return s=='up'}),st=all?'up':!hs.some(function(x){return x.enabled})?'off':any?'partial':'down',col=tunCol(st),
- ping=hs.reduce(function(a,x){var r=(x.entry_status||{}).rtt_ms;return a==null||!r?null:a+r},0),ch=esc(first.chain);
+ ping=hs.reduce(function(a,x){var r=(x.entry_status||{}).rtt_ms;return a==null||!r?null:a+r},0),ch=first.chain;
  var line='<span class="rt-n">'+fl(first.entry)+esc(sname(first.entry))+'</span>';
  hs.forEach(function(x){var r=(x.entry_status||{}).rtt_ms;line+='<span class="rt-l" style="--c:'+tunCol(x.state)+'"><span>'+esc(tunTr(x.transport))+'</span><i></i><span class="ltr">'+(r?N(r)+' ms':tunStateTxt(x.state))+'</span></span><span class="rt-n">'+fl(x.exit)+esc(sname(x.exit))+'</span>'});
  var ports=[];if(first.tcp&&first.tcp.length)ports.push('TCP '+first.tcp.join(', '));if(first.udp&&first.udp.length)ports.push('UDP '+first.udp.join(', '));
@@ -74,13 +74,13 @@ function routeCard(hs){var first=hs[0],name=first.chain_name||first.name,states=
   '<div><small>'+t('Traffic')+'</small><b class="ltr">↑'+bytes((first.entry_status||{}).tx_bytes||0)+' ↓'+bytes((first.entry_status||{}).rx_bytes||0)+'</b></div></div>'+
   '<p class="muted ltr tmeta">'+esc(ports.join(' · '))+'</p>'+
   '<div class="rt-hops">'+hs.map(function(x){return '<div class="rt-h"><span class="dot" style="background:'+tunCol(x.state)+'"></span><b>'+esc(sname(x.entry))+' → '+esc(sname(x.exit))+'</b><small class="muted ltr">'+esc(tunTr(x.transport))+' · '+t('port')+' '+N(x.port)+'</small>'+
-   '<button class="ib" title="'+esc(t('Edit hop'))+'" onclick="tunEdit(\''+esc(x.id)+'\')">'+ic('edit',14)+'</button></div>'}).join('')+'</div>'+
+   '<button class="ib" title="'+esc(t('Edit hop'))+'" onclick="tunEdit(\''+jsa(x.id)+'\')">'+ic('edit',14)+'</button></div>'}).join('')+'</div>'+
   (err.length?'<div class="warnbox ltr" style="margin:6px 0 0">'+err.map(esc).join('<br>')+'</div>':'')+
   '<div class="g4" style="margin-top:10px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">'+
-  '<button class="b2" onclick="routeEdit(\''+ch+'\')">'+ic('edit',15)+' '+t('Edit')+'</button>'+
-  '<button class="b2" onclick="routeAct(\''+ch+'\',\'restart\')">'+ic('refresh',15)+' '+t('Reconnect all')+'</button>'+
-  '<button class="b2" onclick="routeAct(\''+ch+'\',\''+(hs.some(function(x){return x.enabled})?'disable':'enable')+'\')">'+t(hs.some(function(x){return x.enabled})?'Pause':'Resume')+'</button>'+
-  '<button class="b2 bd" onclick="routeDel(\''+ch+'\')">'+ic('trash',15)+' '+t('Delete')+'</button></div></div>'}
+  '<button class="b2" onclick="routeEdit(\''+jsa(ch)+'\')">'+ic('edit',15)+' '+t('Edit')+'</button>'+
+  '<button class="b2" onclick="routeAct(\''+jsa(ch)+'\',\'restart\')">'+ic('refresh',15)+' '+t('Reconnect all')+'</button>'+
+  '<button class="b2" onclick="routeAct(\''+jsa(ch)+'\',\''+jsa((hs.some(function(x){return x.enabled})?'disable':'enable'))+'\')">'+t(hs.some(function(x){return x.enabled})?'Pause':'Resume')+'</button>'+
+  '<button class="b2 bd" onclick="routeDel(\''+jsa(ch)+'\')">'+ic('trash',15)+' '+t('Delete')+'</button></div></div>'}
 function fl(sid){var s=tunSrv(sid);return s&&s.cc?flagOf(s.cc):''}
 window.routeAct=function(ch,a){var hs=hopsOf(ch);Promise.all(hs.map(function(x){return api('POST','/api/tunnels/'+x.id+'/'+a)})).then(function(){toast(a=='restart'?t('The tunnel reconnects in a few seconds'):t('Done'));tunRefresh()}).catch(fail)};
 window.routeDel=function(ch){if(!confirm(t('Delete the whole route? Every hop stops and its ports are closed.')))return;var hs=hopsOf(ch);
@@ -166,7 +166,11 @@ function fillPorts(manual){readForm();var last=R.stops[R.stops.length-1];if(!las
   $('#rt_tcp').value=tcp.join(', ');$('#rt_udp').value=udp.join(', ');readForm();if(R.cc)R.cc.paint()})}
 
 // ---------------------------------------------------------------- smart test, hop by hop
-function probeWait(){return new Promise(function(res){var iv=setInterval(function(){api('GET','/api/tunnels/probe').then(function(r){var j=r.job;if(!j||j.finished){clearInterval(iv);res(j)}else{var p=Math.min(99,Math.round(j.elapsed*100/60));R.onp&&R.onp(p)}}).catch(function(){})},2000)})}
+// (3.85) the wait ends with its window: closed, or the route form gone (another page), its timer stops (S.timer5, which
+// clearPageTimers also stops) and the test counts as not finished
+function probeWait(){return new Promise(function(res){clearInterval(S.timer5);var iv=S.timer5=setInterval(function(){
+ if(!$('#rt_path')||!$('#modal').classList.contains('on')){clearInterval(iv);res(null);return}
+ api('GET','/api/tunnels/probe').then(function(r){var j=r.job;if(!j||j.finished){clearInterval(iv);res(j)}else{var p=Math.min(99,Math.round(j.elapsed*100/60));R.onp&&R.onp(p)}}).catch(function(e){if(!isNetErr(e)){clearInterval(iv);res(null);fail(e)}})},2000)})}
 function bestOf(j,prof){var L=(j&&j.results)||[],ok=L.filter(function(r){return !r.baseline&&r.done&&!r.failed&&r.down_mbps>0});
  ok.sort(function(a,b){return ((b.scores||{})[prof]||0)-((a.scores||{})[prof]||0)||(b.down_mbps||0)-(a.down_mbps||0)});
  var b=ok[0];if(!b)return null;return {transport:b.transport,mode:b.mode,score:(b.scores||{})[prof]||0,ping:b.ping_ms}}

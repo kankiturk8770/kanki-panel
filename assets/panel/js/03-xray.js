@@ -62,14 +62,14 @@ function xrPublic(d,ib){var s=d.servers.filter(function(x){return x.server==ib.s
 function xrInbounds(d){var q=(XR.q||'').toLowerCase(),list=d.inbounds.filter(function(ib){return (!XR.srv||ib.server==XR.srv)&&(!q||[ib.remark,ib.protocol,ib.network,ib.security,String(ib.port),ib.server_name].join(' ').toLowerCase().indexOf(q)>=0)});
  if(!d.inbounds.length)return '<p class="muted ku-empty">'+t('No inbound yet.')+'</p>';
  if(!list.length)return '<p class="muted ku-empty">'+t('Nothing found')+'</p>';
- return list.map(function(ib){var st=xrState(ib),lim=+ib.total_gb||0,used=+ib.traffic||0,id=esc(ib.id);
+ return list.map(function(ib){var st=xrState(ib),lim=+ib.total_gb||0,used=+ib.traffic||0,id=ib.id;
   var tags=kuTag(esc(ib.protocol.toUpperCase()),'a')+kuTag(esc(ib.network.toUpperCase()))+(ib.security!='none'?kuTag(esc(ib.security.toUpperCase()),'g'):'')+(ib.flow?kuTag('Vision'):'')+(ib.cdn_live?kuTag('☁️ CDN','g'):ib.cdn?kuTag('☁️ CDN ✕','y'):ib.link_tls||ib.link_host?kuTag('CDN'):'')+
    ((ib.only||[]).length?kuTag(N(ib.only.length)+' '+t('users only'),'y'):'')+kuTag(esc(ib.server_name||ib.server))+kuTag(t(st[1]),st[0]);
   return kuItem({dot:st[0],off:!ib.enabled,name:esc(ib.remark||ib.protocol),tags:tags,addr:esc(xrPublic(d,ib)),
-   act:'<button class="b2 sm" onclick="xrClients(\''+id+'\')">'+ic('link',14)+' '+t('Links')+'</button>',menu:'xrIbMenu(\''+id+'\')',
+   act:'<button class="b2 sm" onclick="xrClients(\''+jsa(id)+'\')">'+ic('link',14)+' '+t('Links')+'</button>',menu:'xrIbMenu(\''+jsa(id)+'\')',
    extra:'<div class="ku-i4"><span>'+t('Traffic')+': <b class="ltr">'+N(bytes(used))+(lim>0?' / '+N(lim)+' GB':'')+'</b></span><span>'+t('Clients')+': <b>'+N(ib.clients)+'</b></span>'+(ib.expire?'<span>'+t('Expires')+': '+xrDate(ib.expire)+'</span>':'')+
-    '<span class="sp"></span>'+kuSwitch(t('On'),ib.enabled,'xrToggle(\''+id+'\')')+'</div>'})}).join('')}
-function xrIbMenu(id){var ib=XR.d.inbounds.filter(function(x){return x.id==id})[0];if(!ib)return;var q="'"+id+"'";
+    '<span class="sp"></span>'+kuSwitch(t('On'),ib.enabled,'xrToggle(\''+jsa(id)+'\')')+'</div>'})}).join('')}
+function xrIbMenu(id){var ib=XR.d.inbounds.filter(function(x){return x.id==id})[0];if(!ib)return;var q="'"+jsa(id)+"'";
  kuMenu(ib.remark||ib.protocol,ib.server_name,[[ic('edit',15)+' '+t('Edit'),'xrInbound('+q+')'],[ic('copy',15)+' '+t('Make a copy'),'xrClone('+q+')'],['{ } JSON','xrIbJson('+q+')'],
   [ic('reset',15)+' '+t('Reset traffic'),'xrReset('+q+')'],[ic('trash',15)+' '+t('Delete inbound'),'xrIbDel('+q+')','danger']])}
 function xrDate(ts){var d=new Date(ts*1000),left=Math.ceil((ts*1000-Date.now())/86400000);return '<span class="ltr">'+N(d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate()))+'</span> ('+(left>0?N(left)+' '+t('days'):t('Expired'))+')'}
@@ -129,7 +129,7 @@ function xrOutEdit(i){var o=i>=0?Object.assign({},XR.outs[i]):{tag:'',kind:'link
  $('#xo_go').onclick=function(){var b=read();if(!/^[A-Za-z0-9_-]+$/.test(b.tag))return toast(t('an outbound tag is English letters, digits, - and _'),1);
   if(['direct','block','api','proxy','fragment','dns-out'].indexOf(b.tag.toLowerCase())>=0||/^in-/.test(b.tag)||XR.outs.some(function(x,j){return j!=i&&x.tag==b.tag}))return toast(t('This tag is already used'),1);
   api('POST','/api/xray/outs/check',b).then(function(){var old=i>=0?XR.outs[i].tag:'';if(i>=0)XR.outs[i]=b;else XR.outs.push(b);
-   if(old&&old!=b.tag)XR.rules.forEach(function(r){if(r.outbound==old)r.outbound=b.tag});closeModal();xrRoutingDraw();toast(t('Press Save routing to apply'))}).catch(fail)}}
+   if(old&&old!=b.tag)XR.rules.forEach(function(r){if(r.outbound==old)r.outbound=b.tag});closeModal();xrRoutingDraw();toast(t(XR.tab=='outbounds'?'Press Save outbounds to apply':'Press Save routing to apply'))}).catch(fail)}}
 var RULE_PRESETS={domain:['geosite:openai','geosite:google','geosite:youtube','geosite:netflix','geosite:spotify','geosite:telegram','geosite:category-ir','geosite:category-ads-all','domain:ir','regexp:\\.ir$'],ip:['geoip:ir','geoip:private','geoip:us','geoip:de','geoip:cn']};
 function xrRuleEdit(i){var d=XR.d,r=i>=0?Object.assign({},XR.rules[i]):{name:'',domain:'',ip:'',port:'',network:'',protocol:'',inbound:[],users:[],outbound:'direct'};
  var chips=function(k){return '<div class="chipset">'+RULE_PRESETS[k].map(function(x){return '<button type="button" data-add="'+k+'" data-v="'+esc(x)+'">+ '+esc(x)+'</button>'}).join('')+'</div>'};
@@ -174,9 +174,12 @@ function xrAddNode(){var go=function(){var d=XR.d,used=d.servers.map(function(x)
    '<div id="xa_nw"><label class="f">'+t('Server name')+'</label><input id="xa_nm" placeholder="Xray-DE"></div>'+xrDomainFields({address:'',ssl:true})+
    '<button class="btn u-wfull u-mt3" id="xa_go">'+t('Save')+'</button><div id="xa_out"></div>');
   var sv=function(){$('#xa_nw').style.display=$('#xa_sv').value=='__new'?'':'none'};$('#xa_sv').onchange=sv;sv();xrDomainWire();
-  $('#xa_go').onclick=function(){var me=this,nw=$('#xa_sv').value=='__new';me.disabled=true;
-   (nw?api('POST','/api/tunnels/servers',{name:$('#xa_nm').value||'Xray'}):Promise.resolve({id:$('#xa_sv').value})).then(function(r){
-    return api('POST','/api/xray/servers',{server:r.id,address:$('#xa_ad').value,ssl:$('#xa_ssl').checked,cdn:$('#xa_cdn').value.trim()}).then(function(){toast(t($('#xa_ssl').checked&&xrIsDomain($('#xa_ad').value)?'Saved: getting SSL (about a minute)':'Saved'));if(nw){me.style.display='none';$('#xa_out').innerHTML=tunCmdBox(r,r);$('#tn_cp').onclick=function(){copy($('#tn_cmd').textContent)}}else closeModal();xrLoad()})}).catch(function(e){me.disabled=false;fail(e)})}};
+  // a new server made here is kept as the choice: when the Xray part is refused, «Save» again uses it (no second
+  // server), and its install command still shows once Xray is saved
+  var made=null;
+  $('#xa_go').onclick=function(){var me=this,sel=$('#xa_sv').value,nw=sel=='__new';me.disabled=true;
+   (made&&sel==made.id?Promise.resolve(made):nw?api('POST','/api/tunnels/servers',{name:$('#xa_nm').value||'Xray'}).then(function(r){made=r;srvPickMade('#xa_sv',r,$('#xa_nm').value||'Xray');sv();return r}):Promise.resolve({id:sel})).then(function(r){
+    return api('POST','/api/xray/servers',{server:r.id,address:$('#xa_ad').value,ssl:$('#xa_ssl').checked,cdn:$('#xa_cdn').value.trim()}).then(function(){toast(t($('#xa_ssl').checked&&xrIsDomain($('#xa_ad').value)?'Saved: getting SSL (about a minute)':'Saved'));if(r===made){me.style.display='none';$('#xa_out').innerHTML=tunCmdBox(r,r);$('#tn_cp').onclick=function(){copy($('#tn_cmd').textContent)}}else closeModal();xrLoad()})}).catch(function(e){me.disabled=false;fail(e)})}};
  if(XR.d)go();else xrLoad().then(go)}
 /** why an inbound cannot go through a CDN ('' = it can); the same rules as `cdn_unfit` on the panel */
 function xrCdnWhy(ib,cdn){var tls=ib.security=='tls',h=(ib.host||'').trim().toLowerCase();
@@ -319,7 +322,7 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
  var ui=function(){var pr=$('#xi_pr').value,nw=$('#xi_nw').value,ss=pr=='shadowsocks';if(ss){$('#xi_nw').value='tcp';nw='tcp'}
   if($('#xi_sc').value=='reality'&&(['vless','trojan'].indexOf(pr)<0||['tcp','grpc','xhttp'].indexOf(nw)<0))$('#xi_sc').value='tls';
   var sc=ss?'none':$('#xi_sc').value;
-  show('#xi_secw',!ss);show('#xi_ssn',ss);show('#xi_ss',ss);show('#xi_tp',['ws','httpupgrade','xhttp'].indexOf(nw)>=0||nw=='tcp'&&$('#xi_hh').checked);show('#xi_wsx',nw=='ws');show('#xi_xm',nw=='xhttp');show('#xi_gr',nw=='grpc');show('#xi_th',nw=='tcp'&&sc=='none'&&!ss);show('#xi_kc',nw=='kcp');show('#xi_ppw',nw!='kcp');
+  show('#xi_secw',!ss);show('#xi_ssn',ss);show('#xi_ss',ss);show('#xi_tp',['ws','httpupgrade','xhttp'].indexOf(nw)>=0||nw=='tcp'&&sc=='none'&&!ss&&$('#xi_hh').checked);show('#xi_wsx',nw=='ws');show('#xi_xm',nw=='xhttp');show('#xi_gr',nw=='grpc');show('#xi_th',nw=='tcp'&&sc=='none'&&!ss);show('#xi_kc',nw=='kcp');show('#xi_ppw',nw!='kcp');
   show('#xi_fl',pr=='vless'&&nw=='tcp'&&sc!='none');show('#xi_tls',sc=='tls');show('#xi_rl',sc=='reality');show('#xi_fpw',sc!='none'||$('#xi_lt').checked);$('#xi_nw').disabled=ss;
   show('#xi_cpem',cm=='pem');show('#xi_cfile',cm=='file');show('#xi_cauto',cm=='auto');sniPh();
   var fbOk=(pr=='vless'||pr=='trojan')&&nw=='tcp'&&sc!='reality';$('#xi_tabs [data-ft="fb"]').style.display=fbOk?'':'none';
@@ -371,6 +374,8 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
    sniffing:$('#xi_sn').checked,sniff_dest:$$('.xi_sd').filter(function(c){return c.checked}).map(function(c){return c.value}),sniff_override:$('#xi_so').checked,sniff_meta:$('#xi_sm2').checked,
    cdn:$('#xi_cdn').checked,cdn_address:$('#xi_cda')&&!$('#xi_cda').disabled?$('#xi_cda').value.trim():'',cdn_only:!!($('#xi_cdo')&&$('#xi_cdo').checked&&$('#xi_cda')&&!$('#xi_cda').disabled&&$('#xi_cda').value.trim()),link_host:v('#xi_lh'),link_port:+v('#xi_lp')||0,link_tls:$('#xi_lt').checked,link_sni:v('#xi_ls'),total_gb:+v('#xi_tg')||0,expire:expire,
    only:$$('.xi_u').filter(function(c){return c.checked}).map(function(c){return +c.value}),fallbacks:FB.filter(function(f){return String(f.dest).trim()})};
+  // the HTTP camouflage exists only on plain TCP (no TLS, REALITY or Shadowsocks): hidden there, never sent
+  if(b.network!='tcp'||b.security!='none'||b.protocol=='shadowsocks')b.header='';
   if(b.private&&b.private!='set'&&!b.public)return toast(t('Public key'),1);
   if(!b.port)return toast(t('the port is required'),1);
   if(b.acme&&b.security=='tls'&&!b.sni&&!srvDom())return toast(t('Write the domain in SNI'),1);
