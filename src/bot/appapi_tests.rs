@@ -156,7 +156,7 @@ async fn the_catalog_lists_only_the_four_vip_plans() {
     // a BASIC or PRO plan cannot be ordered from the app by its id either
     let basic: i64 = app.db.with(|c| c.query_row("SELECT id FROM plans WHERE active=1 AND service='basic' ORDER BY toman LIMIT 1", [], |r| r.get(0)).unwrap());
     ton_on(&app);
-    let (st, _, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.51", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, basic)), None).await;
+    let (st, _, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.51", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"new_account":true}}"#, basic)), None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(v["custom"]["margin"].as_f64(), Some(20.0));
     assert_eq!(v["apk_url"], "https://t.me/kanki_test_bot?start=app");
@@ -215,7 +215,7 @@ fn tx(hash: &str, nano: u128, comment: &str, at: i64, account: &str) -> TonIn {
 }
 
 fn order(id: i64, created: i64) -> AppOrder {
-    AppOrder { id, plan_id: 0, target: 0, discount: String::new(), ton_nano: 1_250_000_000, memo: format!("KANKI-APP-MEMO{}", id), wallet: WALLET.into(), created }
+    AppOrder { id, plan_id: 0, target: 0, discount: String::new(), offer_dev: String::new(), ton_nano: 1_250_000_000, memo: format!("KANKI-APP-MEMO{}", id), wallet: WALLET.into(), created }
 }
 
 #[test]
@@ -269,8 +269,8 @@ async fn an_order_is_paid_once_by_one_transaction_and_the_status_is_read_only() 
     for bad in [format!(r#"{{"plan_id":{}}}"#, pid), format!(r#"{{"plan_id":{},"new_account":true,"activation_code":"kanki-1-2"}}"#, pid), format!(r#"{{"plan_id":{},"new_account":true,"ton_nano":1}}"#, pid)] {
         assert_eq!(call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&bad), None).await.0, StatusCode::BAD_REQUEST, "{}", bad);
     }
-    assert_eq!(call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"activation_code":"kanki-77-123456789012345"}}"#, pid)), None).await.0, StatusCode::NOT_FOUND);
-    let (st, a, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, pid)), None).await;
+    assert_eq!(call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"activation_code":"kanki-77-123456789012345"}}"#, pid)), None).await.0, StatusCode::NOT_FOUND);
+    let (st, a, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"new_account":true}}"#, pid)), None).await;
     assert_eq!(st, StatusCode::OK, "{}", a);
     // 190,000 toman (the cheapest VIP plan) at 100,000 a dollar and 2 dollars a TON: 0.95 TON, rounded up for the owner
     assert_eq!((a["ton_nano"].as_str(), a["ton_amount"].as_str(), a["wallet_address"].as_str()), (Some("950000000"), Some("0.95"), Some(WALLET)));
@@ -279,15 +279,15 @@ async fn an_order_is_paid_once_by_one_transaction_and_the_status_is_read_only() 
     let memo = a["memo"].as_str().unwrap().to_string();
     assert!(memo.starts_with("KANKI-APP-") && a["tonkeeper_uri"].as_str().unwrap().ends_with(&format!("amount=950000000&text={}", memo)));
     let oid = a["order_id"].as_str().unwrap().to_string();
-    let (_, b, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, pid)), None).await;
+    let (_, b, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"new_account":true}}"#, pid)), None).await;
     assert_ne!(b["memo"], a["memo"]);
     // uneven cached rates: the fields are rounded for showing, and agree with the nanoTON priced at the exact ones
     app.db.set("rate_usd_toman", "98765.4");
     app.db.set("rate_ton_usd", "3.45678");
     app.db.set("rate_at", &now().to_string());
-    let (st, r, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true,"usd_toman_rate":1,"ton_usd_rate":1}}"#, pid)), None).await;
+    let (st, r, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"new_account":true,"usd_toman_rate":1,"ton_usd_rate":1}}"#, pid)), None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "a client rate is refused: {}", r);
-    let (st, r, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"plan_id":{},"new_account":true}}"#, pid)), None).await;
+    let (st, r, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.70", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"new_account":true}}"#, pid)), None).await;
     assert_eq!(st, StatusCode::OK, "{}", r);
     assert_eq!((r["amount_toman"].as_i64(), r["toman"].as_i64(), r["usd_amount"].as_f64(), r["usd_toman_rate"].as_i64(), r["ton_usd_rate"].as_f64()), (Some(190_000), Some(190_000), Some(1.92), Some(98_765), Some(3.457)));
     let nano: u64 = r["ton_nano"].as_str().unwrap().parse().unwrap();
@@ -297,12 +297,19 @@ async fn an_order_is_paid_once_by_one_transaction_and_the_status_is_read_only() 
     assert!((nano as f64 / 1e9 - shown).abs() < 0.002, "{} TON vs {} shown", nano as f64 / 1e9, shown);
     let saved: (i64, String) = app.db.with(|c| c.query_row("SELECT toman, ton_nano FROM app_orders WHERE public_id=?1", [r["order_id"].as_str().unwrap()], |x| Ok((x.get(0)?, x.get(1)?))).unwrap());
     assert_eq!(saved, (190_000, nano.to_string()));
-    // the status is only read: a POST does nothing, a GET says pending
-    assert_eq!(call(&app, Method::POST, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", Some(r#"{"status":"paid"}"#), None).await.0, StatusCode::METHOD_NOT_ALLOWED);
-    let (_, s, _) = call(&app, Method::GET, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", None, None).await;
+    // the status is only read, and only by the device that made the order: a client field is refused, a GET is not
+    // a route, another device (or none) gets 404 as if there were no order
+    let mine = r#"{"device_id":"order-device-000001"}"#;
+    let status_of = |id: String, body: &'static str| { let app = app.clone(); async move { call(&app, Method::POST, &format!("/api/app/orders/{}/status", id), "198.51.100.71", Some(body), None).await } };
+    assert_eq!(status_of(oid.clone(), r#"{"device_id":"order-device-000001","status":"paid"}"#).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, Method::GET, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", None, None).await.0, StatusCode::METHOD_NOT_ALLOWED);
+    for other in [r#"{"device_id":"order-device-000002"}"#, r#"{"device_id":"short"}"#] {
+        assert_eq!(status_of(oid.clone(), other).await.0, StatusCode::NOT_FOUND, "{}", other);
+    }
+    let (_, s, _) = status_of(oid.clone(), mine).await;
     assert_eq!((s["status"].as_str(), s.get("activation_code")), (Some("pending"), None));
     assert!(["amount_toman", "usd_amount", "usd_toman_rate", "ton_usd_rate"].iter().all(|k| s.get(k).is_none()), "the status reads no rates: {}", s);
-    assert_eq!(call(&app, Method::GET, "/api/app/orders/AAAAAAAAAAAAAAAAAAAAAAAA/status", "198.51.100.71", None, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(status_of("AAAAAAAAAAAAAAAAAAAAAAAA".into(), mine).await.0, StatusCode::NOT_FOUND);
     let list = pending_orders(&app);
     let (oa, ob) = (list.iter().find(|o| o.memo == memo).unwrap().clone(), list.iter().find(|o| o.memo != memo).unwrap().clone());
     // the payment of order A: settles A once; the very same transaction never settles B (even with B's memo forged
@@ -320,8 +327,18 @@ async fn an_order_is_paid_once_by_one_transaction_and_the_status_is_read_only() 
     app.db.with(|c| crate::db::txn::use_payment(c, "Ym90LWhhc2g=", "ton", 99)).unwrap();
     assert!(settle(&app, &ob, &tx("Ym90LWhhc2g=", 950_000_000, &ob.memo, now(), WALLET)).unwrap().is_none());
     // the status now carries the account; the account is a customer's (not a trial)
-    let (_, s, _) = call(&app, Method::GET, &format!("/api/app/orders/{}/status", oid), "198.51.100.71", None, None).await;
+    let (_, s, _) = status_of(oid.clone(), mine).await;
     assert_eq!((s["status"].as_str(), s["activation_code"].as_str()), (Some("paid"), Some(u.sub_code().as_str())));
+    // for a day only, and never after the code was made again or the account removed
+    app.db.exec("UPDATE app_orders SET reveal_until=?1 WHERE id=?2", &[&(now() - 1), &oa.id]).unwrap();
+    let (_, s, _) = status_of(oid.clone(), mine).await;
+    assert_eq!((s["status"].as_str(), s.get("activation_code")), (Some("paid"), None));
+    app.db.exec("UPDATE app_orders SET reveal_until=?1 WHERE id=?2", &[&(now() + 600), &oa.id]).unwrap();
+    crate::api::user_action(&app, u.id, "regen", &Value::Null).unwrap();
+    assert_eq!(status_of(oid.clone(), mine).await.1.get("activation_code"), None, "a code made again is not shown");
+    app.db.exec("UPDATE app_orders SET reveal_until=?1 WHERE id=?2", &[&(now() + 600), &oa.id]).unwrap();
+    crate::api::delete_user(&app, u.id).unwrap();
+    assert_eq!(status_of(oid.clone(), mine).await.1.get("activation_code"), None, "a removed account is not shown");
     // the UNIQUE constraint holds by itself too
     assert!(app.db.exec("UPDATE app_orders SET tx_hash='dHgtaGFzaC1h' WHERE id=?1", &[&ob.id]).is_err());
 }
@@ -334,7 +351,7 @@ async fn a_renewal_order_extends_the_code_s_own_account_and_a_trial_becomes_a_cu
     let hash = device_hash(&"k".repeat(40), "renew-device-0000000").unwrap();
     let Ok(Claim::Made(t)) = claim_trial(&app, &hash, "x") else { panic!("no trial") };
     let pid = listed_plans(&app)[3].id;
-    let (st, a, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.80", Some(&format!(r#"{{"plan_id":{},"activation_code":"{}"}}"#, pid, t.sub_code())), None).await;
+    let (st, a, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.80", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"activation_code":"{}"}}"#, pid, t.sub_code())), None).await;
     assert_eq!(st, StatusCode::OK, "{}", a);
     let o = pending_orders(&app).into_iter().next().unwrap();
     assert_eq!(o.target, t.id);
@@ -363,7 +380,7 @@ async fn the_app_reads_its_toman_purchase_by_its_token_on_its_own_device_only() 
     // the device id is never kept as sent: only its keyed hash, not the trial's hash of the same device
     let dev: String = app.db.with(|c| c.query_row("SELECT dev FROM app_intents WHERE token=?1", [&tok], |r| r.get(0)).unwrap());
     assert_eq!(dev.len(), 64);
-    assert!(!dev.contains("mine") && Some(dev.clone()) != device_hash(&device_key(&app), mine));
+    assert!(!dev.contains("mine") && Some(dev.clone()) != device_hash(&device_key(&app).unwrap(), mine));
     let ask = |t: &str, d: &str| format!(r#"{{"token":"{}","device_id":"{}"}}"#, t, d);
     let st_of = |v: &Value| v["status"].as_str().map(|s| s.to_string());
     let (st, v, h) = call(&app, Method::POST, "/api/app/toman-intent/status", "198.51.100.93", Some(&ask(&tok, mine)), None).await;
@@ -455,7 +472,7 @@ async fn a_quote_prices_like_an_order_and_changes_nothing() {
     assert_eq!((orders(), uses()), (0, 1), "a quote is read-only");
     // the same numbers as the order made right after
     let (_, quote, _) = q(format!(r#"{{"plan_id":{},"discount_code":"OFF10"}}"#, pid)).await;
-    let (st, order, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.91", Some(&format!(r#"{{"plan_id":{},"new_account":true,"discount_code":"OFF10"}}"#, pid)), None).await;
+    let (st, order, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.91", Some(&format!(r#"{{"device_id":"order-device-000001","plan_id":{},"new_account":true,"discount_code":"OFF10"}}"#, pid)), None).await;
     assert_eq!(st, StatusCode::OK, "{}", order);
     for k in ["amount_toman", "usd_amount", "usd_toman_rate", "ton_usd_rate"] {
         assert_eq!(quote[k], order[k], "{}", k);
@@ -536,4 +553,104 @@ async fn the_trial_offer_is_the_devices_own_and_priced_here() {
     assert_eq!(offer(dev).await.1["pct"].as_i64(), Some(0));
     app.db.exec("UPDATE app_trials SET expires=?1", &[&(now() - 23 * 3600)]).unwrap();
     assert_eq!(offer(dev).await.1["pct"].as_i64(), Some(15), "still inside the 24 h after the trial");
+}
+
+/// 3.85: a TON order holds its discount code's use from the moment it is made: two orders cannot both take the last
+/// use, and an order dropped unpaid gives it back. A paid order does not spend it a second time.
+#[tokio::test]
+async fn an_order_holds_the_last_discount_use_and_gives_it_back_unpaid() {
+    let app = crate::test_app();
+    shop(&app);
+    ton_on(&app);
+    let pid = listed_plans(&app)[0].id;
+    app.db.exec("INSERT INTO discounts(code,percent,uses_left) VALUES('LAST1',30,1)", &[]).unwrap();
+    let uses = || app.db.with(|c| c.query_row("SELECT uses_left FROM discounts WHERE code='LAST1'", [], |r| r.get::<_, i64>(0)).unwrap());
+    let body = format!(r#"{{"device_id":"order-device-000001","plan_id":{},"new_account":true,"discount_code":"LAST1"}}"#, pid);
+    let (a, b) = tokio::join!(
+        call(&app, Method::POST, "/api/app/orders", "198.51.100.110", Some(&body), None),
+        call(&app, Method::POST, "/api/app/orders", "198.51.100.111", Some(&body), None)
+    );
+    let mut codes = [a.0, b.0];
+    codes.sort();
+    assert_eq!(codes, [StatusCode::OK, StatusCode::BAD_REQUEST], "{} {}", a.1, b.1);
+    assert_eq!(uses(), 0);
+    // paid: the use stays spent once (not twice)
+    let o = pending_orders(&app).into_iter().next().unwrap();
+    assert_eq!(o.discount, "LAST1");
+    settle(&app, &o, &tx("bGFzdDE=", o.ton_nano, &o.memo, now(), WALLET)).unwrap().unwrap();
+    assert_eq!(uses(), 0);
+    // another order with a fresh use, left unpaid past its time: the sweep gives the use back
+    app.db.exec("UPDATE discounts SET uses_left=1 WHERE code='LAST1'", &[]).unwrap();
+    assert_eq!(call(&app, Method::POST, "/api/app/orders", "198.51.100.112", Some(&body), None).await.0, StatusCode::OK);
+    assert_eq!(uses(), 0);
+    app.db.exec("UPDATE app_orders SET created=?1 WHERE status='pending'", &[&(now() - UNPAID_TTL - 60)]).unwrap();
+    assert_eq!(sweep(&app, now()), 1);
+    assert_eq!(uses(), 1);
+}
+
+/// 3.85: the trial's first-purchase offer is one purchase: spent when the order that used it is paid
+#[tokio::test]
+async fn the_trial_offer_is_spent_by_the_purchase_that_used_it() {
+    let app = crate::test_app();
+    shop(&app);
+    ton_on(&app);
+    let dev = "spend-offer-device-01";
+    assert_eq!(call(&app, Method::POST, "/api/app/trial", "198.51.100.120", Some(&format!(r#"{{"device_id":"{}"}}"#, dev)), None).await.0, StatusCode::OK);
+    let pid = listed_plans(&app)[0].id;
+    let order = format!(r#"{{"device_id":"{}","plan_id":{},"new_account":true}}"#, dev, pid);
+    let (st, a, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.121", Some(&order), None).await;
+    assert_eq!(st, StatusCode::OK, "{}", a);
+    assert_eq!(a["amount_toman"].as_i64(), Some(discounted(listed_plans(&app)[0].toman, 15)));
+    // not spent while unpaid
+    assert_eq!(device_offer(&app, Some(dev)).map(|x| x.0), Some(15));
+    let o = pending_orders(&app).into_iter().next().unwrap();
+    assert!(!o.offer_dev.is_empty());
+    settle(&app, &o, &tx("b2ZmZXI=", o.ton_nano, &o.memo, now(), WALLET)).unwrap().unwrap();
+    assert_eq!(device_offer(&app, Some(dev)), None);
+    let (_, b, _) = call(&app, Method::POST, "/api/app/orders", "198.51.100.121", Some(&order), None).await;
+    assert_eq!(b["amount_toman"].as_i64(), Some(listed_plans(&app)[0].toman));
+}
+
+/// 3.85: a finished trial is kept while an app order or handover may still renew it; a custom quote writes nothing
+#[tokio::test]
+async fn a_trial_with_an_open_app_purchase_stays_and_a_custom_quote_writes_nothing() {
+    let app = crate::test_app();
+    shop(&app);
+    ton_on(&app);
+    let hash = device_hash(&"k".repeat(40), "open-order-device-01").unwrap();
+    let Ok(Claim::Made(t)) = claim_trial(&app, &hash, "x") else { panic!("no trial") };
+    app.db.exec("UPDATE users SET expires_at=?1 WHERE id=?2", &[&(now() - 10), &t.id]).unwrap();
+    assert_eq!(app.db.finished_trials().len(), 1);
+    app.db.exec("INSERT INTO app_orders(public_id,plan_id,target,toman,ton_nano,memo,wallet,status,created) VALUES('O1',1,?1,1,'1','M9','0:A','pending',?2)", &[&t.id, &now()]).unwrap();
+    assert!(app.db.finished_trials().is_empty(), "a TON order renewing it is still waiting");
+    app.db.exec("UPDATE app_orders SET status='paid'", &[]).unwrap();
+    app.db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES('TTTTTTTTTTTTTTTTTTTTTT',1,?1,?2,?3)", &[&t.id, &now(), &(now() + 600)]).unwrap();
+    assert!(app.db.finished_trials().is_empty(), "a toman handover renewing it is still open");
+    app.db.exec("UPDATE app_intents SET exp=?1", &[&(now() - 1)]).unwrap();
+    assert_eq!(app.db.finished_trials().len(), 1);
+    // a custom size is priced in memory: no plan row
+    if crate::shop::custom_on(&app.db) {
+        let plans = || app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get::<_, i64>(0)).unwrap());
+        let before = plans();
+        let p = crate::shop::pricing(&app.db);
+        let b = format!(r#"{{"gb":{},"days":{}}}"#, p.min_gb, p.min_days);
+        let (st, v, _) = call(&app, Method::POST, "/api/app/quote", "198.51.100.130", Some(&b), None).await;
+        assert_eq!(st, StatusCode::OK, "{}", v);
+        assert_eq!(plans(), before);
+    }
+}
+
+/// 3.85: an unpaid bot order is dropped only after its own way of paying expired (NOWPayments 48 h, others a day,
+/// TON six hours)
+#[test]
+fn unpaid_bot_orders_go_after_their_own_payment_time() {
+    let app = crate::test_app();
+    let t = now();
+    for (m, age) in [("np", 30 * 3600), ("np", 49 * 3600), ("zp", 12 * 3600), ("stars", 25 * 3600), ("ton", 7 * 3600), ("ton", 3600)] {
+        app.db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(1,1,'new',0,?1,'1','waiting','','',?2)", &[&m, &(t - age)]).unwrap();
+    }
+    assert_eq!(sweep(&app, t), 3);
+    let left: Vec<String> = app.db.with(|c| { let mut s = c.prepare("SELECT method FROM orders ORDER BY id").unwrap();
+        let v = s.query_map([], |r| r.get(0)).unwrap().flatten().collect(); v });
+    assert_eq!(left, vec!["np", "zp", "ton"]);
 }

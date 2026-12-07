@@ -65,13 +65,27 @@ pub fn cfg(app: &App) -> AiCfg {
     let m = app.db.get("ai_model");
     let m = m.trim();
     // a model of the other provider (left from before) is not sent to this one
-    let foreign = match provider.name {
-        "xai" => !m.starts_with("grok"),
-        "gemini" => !m.starts_with("gemini") && !m.starts_with("gemma"),
-        _ => m.starts_with("grok") || m.starts_with("gemini"),
-    };
+    // (Gemini puts the model in the URL's path: no "/" there)
+    let foreign = !valid_model(m)
+        || match provider.name {
+            "xai" => !m.starts_with("grok"),
+            "gemini" => (!m.starts_with("gemini") && !m.starts_with("gemma")) || m.contains('/'),
+            _ => m.starts_with("grok") || m.starts_with("gemini"),
+        };
     let model = if m.is_empty() || foreign { provider.model.to_string() } else { m.to_string() };
     AiCfg { on: app.db.on("ai_on"), key, model, brief: app.db.get("ai_brief"), provider }
+}
+
+/// A model name: letters, digits, - _ . :, at most one "/" between two names (like openai/gpt-oss-120b),
+/// never ".." (the name goes into a URL)
+pub fn valid_model(m: &str) -> bool {
+    !m.is_empty()
+        && m.len() <= 100
+        && !m.contains("..")
+        && m.matches('/').count() <= 1
+        && !m.starts_with('/')
+        && !m.ends_with('/')
+        && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c))
 }
 
 /// what each post kind is about, told to the model
@@ -135,8 +149,9 @@ pub fn tg_html(raw: &str) -> String {
         t = t.trim_end_matches('`').to_string();
     }
     let t = t.trim().trim_matches('"').trim();
-    // cut to length first: cutting after the tags are balanced could leave one open
-    let t: String = t.chars().take(3500).collect();
+    // cut to length first: cutting after the tags are balanced could leave one open (room is left for the
+    // closing tags the balancing may add: at most MAX_DEPTH of them)
+    let t: String = t.chars().take(3500 - MAX_DEPTH * 7).collect();
     let mut s = t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     for tag in ["b", "i", "u", "s", "code"] {
         s = s.replace(&format!("&lt;{}&gt;", tag), &format!("<{}>", tag)).replace(&format!("&lt;/{}&gt;", tag), &format!("</{}>", tag));
@@ -155,29 +170,81 @@ pub fn tg_html(raw: &str) -> String {
     if open {
         out.push_str("</b>");
     }
-    // tags must be balanced or Telegram refuses the whole message
-    for tag in ["b", "i", "u", "s", "code"] {
-        let (o, c) = (out.matches(&format!("<{}>", tag)).count(), out.matches(&format!("</{}>", tag)).count());
-        if o != c {
-            out = out.replace(&format!("<{}>", tag), "").replace(&format!("</{}>", tag), "");
+    // tags must nest properly or Telegram refuses the whole message
+    balance_tags(&out).trim().to_string()
+}
+
+const TAGS: [&str; 5] = ["b", "i", "u", "s", "code"];
+/// Tags open at once at most (deeper ones are dropped)
+const MAX_DEPTH: usize = 8;
+
+/// The allowed tag at the start of `s` ("<b>", "</code>" …): (name, closing, its length)
+fn tag_at(s: &str) -> Option<(&'static str, bool, usize)> {
+    let (close, rest) = match s.strip_prefix("</") {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('<')?),
+    };
+    TAGS.iter().find(|t| rest.starts_with(&format!("{}>", t))).map(|t| (*t, close, t.len() + if close { 3 } else { 2 }))
+}
+
+/// Tags kept only where they nest: a closing tag that does not close the innermost open one is dropped,
+/// and the tags still open at the end are closed (innermost first)
+fn balance_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut open: Vec<&str> = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if rest.starts_with('<') {
+            if let Some((t, close, n)) = tag_at(rest) {
+                if !close {
+                    if open.len() < MAX_DEPTH {
+                        open.push(t);
+                        out.push_str(&rest[..n]);
+                    }
+                } else if open.last() == Some(&t) {
+                    open.pop();
+                    out.push_str(&rest[..n]);
+                }
+                i += n;
+                continue;
+            }
         }
+        let c = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        out.push_str(&rest[..c]);
+        i += c;
     }
-    out.trim().to_string()
+    while let Some(t) = open.pop() {
+        out.push_str(&format!("</{}>", t));
+    }
+    // an empty pair left by the cuts ("<b></b>") says nothing
+    for t in TAGS {
+        out = out.replace(&format!("<{}></{}>", t, t), "");
+    }
+    out
 }
 
 /// Every tag taken out (the plain-text fallback when Telegram refuses the HTML)
+/// A "<" opens a tag only when a tag name follows and a ">" ends it on the same line ("a < b", "<3" stay text).
 pub fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut inside = false;
-    for c in s.chars() {
-        match c {
-            '<' => inside = true,
-            '>' if inside => inside = false,
-            _ if !inside => out.push(c),
-            _ => {}
+    let mut rest = s;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let name = after.strip_prefix('/').unwrap_or(after);
+        let end = after.find(|c| c == '>' || c == '<' || c == '\n');
+        match end {
+            Some(e) if after[e..].starts_with('>') && name.starts_with(|c: char| c.is_ascii_alphabetic()) => rest = &after[e + 1..],
+            _ => {
+                out.push('<');
+                rest = after;
+            }
         }
     }
-    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    out.push_str(rest);
+    // entities last, "&amp;" after the others ("&amp;lt;" is the text "&lt;")
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
 }
 
 enum Fail {
@@ -429,8 +496,24 @@ mod tests {
         assert_eq!(tg_html("**سلام** <b>دنیا</b> <script>x</script> & <a href=x>y</a>"), "<b>سلام</b> <b>دنیا</b> &lt;script&gt;x&lt;/script&gt; &amp; &lt;a href=x&gt;y&lt;/a&gt;");
         assert_eq!(tg_html("```html\n<i>متن</i>\n```"), "<i>متن</i>");
         // an unclosed tag would make Telegram refuse the message
-        assert_eq!(tg_html("<b>باز <i>کج</i>"), "باز <i>کج</i>");
+        assert_eq!(tg_html("<b>باز <i>کج</i>"), "<b>باز <i>کج</i></b>");
+        // crossed tags (the counts match, the nesting does not)
+        assert_eq!(tg_html("<b>a<i>b</b>c</i>"), "<b>a<i>bc</i></b>");
+        assert_eq!(tg_html("</b>x<b>"), "x");
         assert_eq!(strip_tags("<b>a</b> &lt;3 &amp; <i>b</i>"), "a <3 & b");
+        // a raw "<" is text, not the start of a tag that eats the rest
+        assert_eq!(strip_tags("a <3 b <b>c</b> 1<2\nd>"), "a <3 b c 1<2\nd>");
+        assert_eq!(strip_tags("&amp;lt;"), "&lt;");
+    }
+
+    #[test]
+    fn a_model_name_cannot_walk_the_url() {
+        for ok in ["openai/gpt-oss-120b", "gemini-flash-latest", "grok-4", "models:x_1.5"] {
+            assert!(valid_model(ok), "{}", ok);
+        }
+        for bad in ["../keys", "a/../b", "a/b/c", "/abs", "x/", "", "a b", "a?b"] {
+            assert!(!valid_model(bad), "{}", bad);
+        }
     }
 
     #[test]

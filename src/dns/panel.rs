@@ -1199,10 +1199,15 @@ async fn get_users(State(app): St, h: HeaderMap) -> Response {
 
 async fn kick_user(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
     let _ = guard!(app, h, "nodes");
-    update(&app, |s| {
+    kick(&app, id);
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// The DNS servers drop account `id`'s sessions (a new code, a disabled account): its old token stops at once
+pub fn kick(app: &App, id: i64) {
+    update(app, |s| {
         *s.kicks.entry(id.to_string()).or_insert(0) += 1;
     });
-    Json(json!({ "ok": true })).into_response()
 }
 
 /// Would this name be routed, and by which service?

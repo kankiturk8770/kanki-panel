@@ -378,15 +378,7 @@ fn pick<'a>(r: &mut impl Rng, v: &'a [&'a str]) -> &'a str {
 }
 
 fn toman(n: i64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    format!("{} تومان", out)
+    format!("{} تومان", crate::pay::grouped(n))
 }
 
 // ------------------------------------------------------------------ Jalali calendar
@@ -478,15 +470,16 @@ struct Facts {
 
 fn facts(app: &App) -> Facts {
     let db = &app.db;
-    let plans = db.with(|c| {
-        let mut s = c.prepare("SELECT name,days,gb,toman,conns,COALESCE(countries,0) FROM plans WHERE active=1 ORDER BY toman").unwrap();
-        let v: Vec<(String, i64, f64, i64, i64, i64)> = s
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
-            .unwrap()
-            .filter_map(|x| x.ok())
-            .collect();
-        v
-    });
+    let plans = db
+        .with(|c| -> rusqlite::Result<Vec<(String, i64, f64, i64, i64, i64)>> {
+            let mut s = c.prepare("SELECT name,days,gb,toman,conns,COALESCE(countries,0) FROM plans WHERE active=1 ORDER BY toman")?;
+            let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect();
+            v
+        })
+        .unwrap_or_else(|e| {
+            eprintln!("channel: plans not read: {}", e);
+            vec![]
+        });
     let discount = public_discount(db, now());
     let nodes: Vec<crate::db::Node> = db.nodes().into_iter().filter(|n| n.enabled).collect();
     let ccs = crate::exitgeo::all_cc(app);
@@ -495,7 +488,8 @@ fn facts(app: &App) -> Facts {
     cc.dedup();
     Facts {
         plans,
-        users: db.count("SELECT COUNT(*) FROM users WHERE enabled=1"),
+        // paying users only: a trial is not a customer
+        users: db.count("SELECT COUNT(*) FROM users WHERE enabled=1 AND COALESCE(notes,'')<>'trial'"),
         servers: nodes.len() as i64,
         countries: cc.len() as i64,
         discount,
@@ -622,11 +616,11 @@ pub fn make_post(app: &App, kind: &str) -> (String, String) {
             pick(&mut r, EMO), pick(&mut r, DAY_M), pick(&mut r, DAY_N), pick(&mut r, DAY_E), pick(&mut r, PUNCH), pick(&mut r, CTA)
         ),
         "poll" => {
-            let (q, opts) = *POLLS.choose(&mut r).unwrap();
+            let (q, opts) = POLLS.choose(&mut r).copied().unwrap_or(POLLS[0]);
             format!("{} <b>{}</b>\n\n{}\n\n👆 جوابت رو با ریاکشن بگو؛ می‌خوایم بهتر بشیم!\n\n{}", pick(&mut r, EMO), q, opts.join("\n"), pick(&mut r, CTA))
         }
         "faq" => {
-            let (q, a) = *FAQS.choose(&mut r).unwrap();
+            let (q, a) = FAQS.choose(&mut r).copied().unwrap_or(FAQS[0]);
             format!("{} <b>سؤال پرتکرار</b>\n\n❓ {}\n\n💬 {}\n\n{}", pick(&mut r, EMO), q, a, pick(&mut r, CTA))
         }
         "mood" => format!(
@@ -684,7 +678,8 @@ fn facts_text(app: &App, f: &Facts, kind: &str) -> String {
 
 /// One post: written by Grok when the AI writer is on (the built-in writer when it fails or is off).
 /// Returns (kind, text, who wrote it: "ai:<model>" or "builtin").
-pub async fn make_post_any(app: &App, kind: &str) -> (String, String, String) {
+/// `keep`: the post is sent (the AI's last posts are kept so the next one differs); a preview is not.
+pub async fn make_post_any(app: &App, kind: &str, keep: bool) -> (String, String, String) {
     let ai = super::ai::cfg(app);
     if !(ai.on && !ai.key.trim().is_empty()) {
         let (k, t) = make_post(app, kind);
@@ -704,10 +699,15 @@ pub async fn make_post_any(app: &App, kind: &str) -> (String, String, String) {
     let (system, user) = super::ai::prompt(app, &kind, &facts_text(app, &f, &kind), &recent);
     match super::ai::write(app, &system, &user).await {
         Ok((model, body)) => {
-            let mut rc = recent;
-            rc.insert(0, body.clone());
-            rc.truncate(3);
-            app.db.set("ai_recent", &serde_json::to_string(&rc).unwrap_or_default());
+            if keep {
+                let mut rc = recent;
+                rc.insert(0, body.clone());
+                rc.truncate(3);
+                match serde_json::to_string(&rc) {
+                    Ok(v) => app.db.set("ai_recent", &v),
+                    Err(e) => eprintln!("channel: recent posts not kept: {}", e),
+                }
+            }
             app.db.set("ai_status", &format!("ok:{}", model));
             let mut r = rand::thread_rng();
             let s = sign(app);
@@ -882,6 +882,15 @@ fn remember(app: &App, kind: &str) {
     app.db.set("ch_recent", &v.join(","));
 }
 
+/// When a code made now for `hours` expires (0 = never); at most a year
+fn expiry(hours: i64) -> i64 {
+    if hours > 0 {
+        now().saturating_add(hours.min(24 * 365).saturating_mul(3600))
+    } else {
+        0
+    }
+}
+
 /// Makes a fresh discount code (e.g. KANKI20-7Q4M) that expires after `hours`.
 pub fn new_campaign(app: &App, pct: i64, hours: i64, uses: i64) -> Result<String, String> {
     campaign_code(&app.db, pct, hours, uses)
@@ -893,7 +902,7 @@ fn campaign_code(db: &crate::db::Db, pct: i64, hours: i64, uses: i64) -> Result<
     let base = db.get("ch_code").trim().to_uppercase();
     let base = if base.is_empty() { "KANKI".to_string() } else { base };
     let code = format!("{}{}-{}", base, pct, tag);
-    let exp = if hours > 0 { now() + hours * 3600 } else { 0 };
+    let exp = expiry(hours);
     db.exec(
         "INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires) VALUES(?1,?2,?3,?4)",
         &[&code, &pct, &uses.max(1), &exp],
@@ -945,7 +954,7 @@ pub async fn channel_loop(app: Arc<App>) {
                 }
             }
         }
-        let (kind, text, _) = make_post_any(&app, "auto").await;
+        let (kind, text, _) = make_post_any(&app, "auto", true).await;
         match send_to_channel(&app, &text).await {
             Ok(_) => {
                 remember(&app, &kind);
@@ -999,77 +1008,120 @@ async fn ch_get(State(app): St, h: HeaderMap) -> Response {
     .into_response()
 }
 
-async fn ch_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let _ = guard!(app, h, "settings");
-    let db = &app.db;
-    if let Some(v) = b["on"].as_bool() {
-        db.set("ch_on", if v { "1" } else { "0" });
-    }
-    if let Some(v) = b["auto_offer"].as_bool() {
-        db.set("ch_auto_offer", if v { "1" } else { "0" });
+/// A channel: "@name" (5-32 letters, digits, _) or its numeric id; empty = none
+fn valid_channel(v: &str) -> bool {
+    v.is_empty()
+        || v.parse::<i64>().is_ok_and(|n| n != 0)
+        || v.strip_prefix('@').is_some_and(|n| (5..=32).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// The settings of a `PUT /api/channel` body, every field checked before any is saved
+fn channel_settings(b: &Value) -> Result<Vec<(&'static str, String)>, String> {
+    let flag = |v: bool| if v { "1" } else { "0" }.to_string();
+    let mut out: Vec<(&'static str, String)> = vec![];
+    for (field, key) in [("on", "ch_on"), ("auto_offer", "ch_auto_offer"), ("ai_on", "ai_on")] {
+        match &b[field] {
+            Value::Null => {}
+            Value::Bool(v) => out.push((key, flag(*v))),
+            _ => return Err(format!("{}: true or false", field)),
+        }
     }
     if let Some(v) = b["id"].as_str() {
-        db.set("ch_id", v.trim());
+        let v = v.trim();
+        if !valid_channel(v) {
+            return Err("channel: @name or its numeric id".into());
+        }
+        out.push(("ch_id", v.to_string()));
     }
-    if let Some(v) = b["hours"].as_i64().or_else(|| b["hours"].as_str().and_then(|s| s.parse().ok())) {
-        db.set("ch_hours", &v.clamp(1, 72).to_string());
+    if !b["hours"].is_null() {
+        let h = b["hours"].as_i64().or_else(|| b["hours"].as_str().and_then(|s| s.trim().parse().ok()));
+        match h {
+            Some(h) if (1..=72).contains(&h) => out.push(("ch_hours", h.to_string())),
+            _ => return Err("hours: 1 to 72".into()),
+        }
     }
     if let Some(v) = b["kinds"].as_str() {
-        let ok: Vec<&str> = v.split(',').filter(|k| KINDS.iter().any(|x| x.0 == *k)).collect();
-        db.set("ch_kinds", &ok.join(","));
+        let list: Vec<&str> = v.split(',').map(|k| k.trim()).filter(|k| !k.is_empty()).collect();
+        if let Some(bad) = list.iter().find(|k| !KINDS.iter().any(|x| x.0 == **k)) {
+            return Err(format!("unknown post kind: {}", bad));
+        }
+        out.push(("ch_kinds", list.join(",")));
     }
     if let Some(v) = b["sign"].as_str() {
-        db.set("ch_sign", v.trim());
+        let v = v.trim();
+        if v.chars().count() > 200 || v.chars().any(|c| c.is_control() && c != '\n') {
+            return Err("signature: one short line (200 characters at most)".into());
+        }
+        out.push(("ch_sign", v.to_string()));
     }
     if let Some(v) = b["code"].as_str() {
-        let c: String = v.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect();
-        db.set("ch_code", &c);
+        let v = v.trim().to_uppercase();
+        if v.len() > 10 || !v.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("code prefix: up to 10 letters and digits".into());
+        }
+        out.push(("ch_code", v));
     }
     if let Some(v) = b["times"].as_str() {
-        // checked before it is saved: a wrong value must not replace the working times
+        // a wrong value must not replace the working times
         if !v.trim().is_empty() && parse_slots(v).is_empty() {
-            return err(StatusCode::BAD_REQUEST, "write the posting times like 10:00, 16:00, 21:30");
+            return Err("write the posting times like 10:00, 16:00, 21:30".into());
         }
-        db.set("ch_times", v.trim());
-    }
-    if let Some(v) = b["ai_on"].as_bool() {
-        db.set("ai_on", if v { "1" } else { "0" });
+        out.push(("ch_times", v.trim().to_string()));
     }
     // an empty key in the form keeps the saved one; "-" removes it
     if let Some(v) = b["ai_key"].as_str() {
         let v = v.trim();
         if v == "-" {
-            db.set("ai_key", "");
+            out.push(("ai_key", String::new()));
         } else if !v.is_empty() {
-            if v.len() > 300 || v.chars().any(|c| c.is_whitespace()) {
-                return err(StatusCode::BAD_REQUEST, "this does not look like an API key");
+            if v.len() > 300 || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err("this does not look like an API key".into());
             }
-            // the browser filled in the panel's own password instead of the key
-            if crate::util::check_password(&crate::auth::admin_pass_hash(&app), v) {
-                return err(StatusCode::BAD_REQUEST, "this is your panel password, not the AI key: paste the key from aistudio.google.com/apikey (it starts with AQ. or AIza)");
-            }
-            db.set("ai_key", v);
+            out.push(("ai_key", v.to_string()));
         }
     }
     if let Some(v) = b["ai_model"].as_str() {
         let v = v.trim();
-        if !v.is_empty() && (v.len() > 100 || !v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c))) {
-            return err(StatusCode::BAD_REQUEST, "model name: letters, digits, - _ . / (like openai/gpt-oss-120b)");
+        if !v.is_empty() && !super::ai::valid_model(v) {
+            return Err("model name: letters, digits, - _ . : and one / (like openai/gpt-oss-120b)".into());
         }
-        db.set("ai_model", v);
+        out.push(("ai_model", v.to_string()));
     }
     if let Some(v) = b["ai_provider"].as_str() {
-        db.set("ai_provider", if ["groq", "xai", "gemini"].contains(&v) { v } else { "" });
+        if !v.is_empty() && !["groq", "xai", "gemini"].contains(&v) {
+            return Err("provider: groq, xai or gemini".into());
+        }
+        out.push(("ai_provider", v.to_string()));
     }
     if let Some(v) = b["ai_brief"].as_str() {
-        db.set("ai_brief", &v.trim().chars().take(3000).collect::<String>());
+        let v = v.trim();
+        if v.chars().count() > 3000 {
+            return Err("brief: 3000 characters at most".into());
+        }
+        out.push(("ai_brief", v.to_string()));
+    }
+    Ok(out)
+}
+
+async fn ch_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
+    let _ = guard!(app, h, "settings");
+    let set = match channel_settings(&b) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    for (k, v) in set {
+        app.db.set(k, &v);
     }
     Json(json!({"ok": true})).into_response()
 }
 
 async fn ch_preview(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "settings");
-    let (kind, text, by) = make_post_any(&app, b["kind"].as_str().unwrap_or("auto")).await;
+    let kind = b["kind"].as_str().unwrap_or("auto");
+    if kind != "auto" && !KINDS.iter().any(|k| k.0 == kind) {
+        return err(StatusCode::BAD_REQUEST, "unknown post kind");
+    }
+    let (kind, text, by) = make_post_any(&app, kind, false).await;
     Json(json!({"kind": kind, "text": text, "by": by, "ai_status": app.db.get("ai_status")})).into_response()
 }
 
@@ -1096,9 +1148,13 @@ async fn ch_post(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     if text.trim().is_empty() {
         return err(StatusCode::BAD_REQUEST, "text is empty");
     }
+    let kind = b["kind"].as_str().filter(|k| !k.is_empty());
+    if kind.is_some_and(|k| !KINDS.iter().any(|x| x.0 == k)) {
+        return err(StatusCode::BAD_REQUEST, "unknown post kind");
+    }
     match send_to_channel(&app, &text).await {
         Ok(_) => {
-            if let Some(k) = b["kind"].as_str() {
+            if let Some(k) = kind {
                 remember(&app, k);
             }
             Json(json!({"ok": true})).into_response()
@@ -1135,17 +1191,18 @@ async fn disc_list(State(app): St, h: HeaderMap) -> Response {
     let _ = guard!(app, h, "settings");
     let t = now();
     // expired or used-up codes are removed so the list stays clean
-    let _ = app.db.exec("DELETE FROM discounts WHERE uses_left<=0 OR (COALESCE(expires,0)>0 AND expires<?1)", &[&t]);
-    let v: Vec<Value> = app.db.with(|c| {
-        let mut s = c.prepare("SELECT code,percent,uses_left,COALESCE(expires,0) FROM discounts ORDER BY percent DESC").unwrap();
-        let v: Vec<Value> = s
-            .query_map([], |r| Ok(json!({"code": r.get::<_, String>(0)?, "percent": r.get::<_, i64>(1)?, "uses": r.get::<_, i64>(2)?, "expires": r.get::<_, i64>(3)?})))
-            .unwrap()
-            .filter_map(|x| x.ok())
-            .collect();
+    if let Err(e) = app.db.exec("DELETE FROM discounts WHERE uses_left<=0 OR (COALESCE(expires,0)>0 AND expires<?1)", &[&t]) {
+        eprintln!("channel: old discount codes not removed: {}", e);
+    }
+    let v = app.db.with(|c| -> rusqlite::Result<Vec<Value>> {
+        let mut s = c.prepare("SELECT code,percent,uses_left,COALESCE(expires,0) FROM discounts ORDER BY percent DESC")?;
+        let v = s.query_map([], |r| Ok(json!({"code": r.get::<_, String>(0)?, "percent": r.get::<_, i64>(1)?, "uses": r.get::<_, i64>(2)?, "expires": r.get::<_, i64>(3)?})))?.collect();
         v
     });
-    Json(json!(v)).into_response()
+    match v {
+        Ok(v) => Json(json!(v)).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
 }
 
 async fn disc_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
@@ -1156,8 +1213,7 @@ async fn disc_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
     }
     let pct = b["percent"].as_i64().unwrap_or(10).clamp(1, 90);
     let uses = b["uses"].as_i64().unwrap_or(100).max(1);
-    let hours = b["hours"].as_i64().unwrap_or(0).max(0);
-    let exp = if hours > 0 { now() + hours * 3600 } else { 0 };
+    let exp = expiry(b["hours"].as_i64().unwrap_or(0));
     match app.db.exec("INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires) VALUES(?1,?2,?3,?4)", &[&code, &pct, &uses, &exp]) {
         Ok(_) => Json(json!({"ok": true, "code": code})).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, &e),
@@ -1166,8 +1222,11 @@ async fn disc_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
 
 async fn disc_del(State(app): St, h: HeaderMap, Path(code): Path<String>) -> Response {
     let _ = guard!(app, h, "settings");
-    let _ = app.db.exec("DELETE FROM discounts WHERE code=?1", &[&code]);
-    Json(json!({"ok": true})).into_response()
+    match app.db.exec("DELETE FROM discounts WHERE code=?1", &[&code]) {
+        Ok(0) => err(StatusCode::NOT_FOUND, "no such code"),
+        Ok(_) => Json(json!({"ok": true})).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 #[cfg(test)]
@@ -1250,5 +1309,29 @@ mod sign_tests {
         app.db.set("ch_sign", "");
         app.db.set("bot_username", "a<b");
         assert!(!super::sign(&app).contains("a<b"));
+    }
+}
+
+#[cfg(test)]
+mod put_tests {
+    use serde_json::json;
+
+    /// one wrong field saves nothing (not even the fields before it); the panel password check is gone
+    #[test]
+    fn channel_settings_are_checked_before_any_is_saved() {
+        let ok = super::channel_settings(&json!({"on": true, "id": "@kanki_vpn", "hours": "8", "kinds": "tip,offer", "ai_model": "openai/gpt-oss-120b"})).unwrap();
+        assert!(ok.contains(&("ch_on", "1".to_string())) && ok.contains(&("ch_hours", "8".to_string())));
+        for bad in [json!({"on": true, "hours": 0}), json!({"hours": 500}), json!({"id": "kanki"}), json!({"kinds": "tip,nope"}), json!({"ai_model": "../x"}),
+                    json!({"ai_provider": "evil"}), json!({"code": "AB-CD"}), json!({"times": "25:99"}), json!({"on": "yes"}), json!({"ai_key": "a b"})] {
+            assert!(super::channel_settings(&bad).is_err(), "{}", bad);
+        }
+        assert!(super::valid_channel("-1001234567890") && super::valid_channel("") && !super::valid_channel("@ab"));
+    }
+
+    #[test]
+    fn a_campaign_never_overflows_its_expiry() {
+        let e = super::expiry(i64::MAX);
+        assert!(e > crate::util::now() && e <= crate::util::now() + 24 * 365 * 3600);
+        assert_eq!(super::expiry(-5), 0);
     }
 }

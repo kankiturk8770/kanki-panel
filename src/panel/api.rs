@@ -762,36 +762,32 @@ async fn users_create(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
     if !base.is_empty() && (0..count).any(|i| app.db.name_taken(&name_of(i), 0)) {
         return err(StatusCode::BAD_REQUEST, "this name is already used by another user");
     }
-    let mut out = vec![];
-    for i in 0..count {
-        let name = name_of(i);
-        match app.db.create_user(&name, gb, days, conns, &protos, &nodes, notes, tg) {
-            Ok(u) => {
-                if let Some(ts) = expires_ts {
-                    let _ = app.db.exec("UPDATE users SET expires_at=?1 WHERE id=?2", &[&ts, &u.id]);
-                }
-                if let Some(t) = tier {
-                    if app.db.exec("UPDATE users SET tier=?1 WHERE id=?2", &[&t.as_str(), &u.id]).is_err() {
-                        spawn_sync(&app);
-                        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("user {} was made, its tier was not saved", u.username));
-                    }
-                }
-                // 3.78: the form's Active / Disabled switch (made disabled = it waits for the admin)
-                if b["enabled"].as_bool() == Some(false) && app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&u.id]).is_err() {
-                    spawn_sync(&app);
-                    return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("user {} was made, it was not disabled", u.username));
-                }
-                out.push(user_json(&app, &app.db.user(u.id).unwrap_or(u)))
+    // 3.85: every account of the batch, its end date, tier and switch in ONE transaction: all are made or none
+    let disabled = b["enabled"].as_bool() == Some(false);
+    let made = app.db.create_users(|c| {
+        let mut ids = vec![];
+        for i in 0..count {
+            let u = crate::db::txn::create_user(c, &name_of(i), gb, days, conns, &protos, &nodes, notes, tg)?;
+            let e = |x: rusqlite::Error| format!("user {}: {}", u.username, x);
+            if let Some(ts) = expires_ts {
+                c.execute("UPDATE users SET expires_at=?1 WHERE id=?2", rusqlite::params![ts, u.id]).map_err(e)?;
             }
-            Err(e) => {
-                // the users made before the error stay: they still go to the servers
-                if !out.is_empty() {
-                    spawn_sync(&app);
-                }
-                return err(StatusCode::BAD_REQUEST, &e);
+            if let Some(t) = tier {
+                c.execute("UPDATE users SET tier=?1 WHERE id=?2", rusqlite::params![t.as_str(), u.id]).map_err(e)?;
             }
+            // 3.78: the form's Active / Disabled switch (made disabled = it waits for the admin)
+            if disabled {
+                c.execute("UPDATE users SET enabled=0 WHERE id=?1", [u.id]).map_err(e)?;
+            }
+            ids.push(u.id);
         }
-    }
+        Ok(ids)
+    });
+    let ids = match made {
+        Ok(ids) => ids,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    let out: Vec<Value> = ids.iter().filter_map(|id| app.db.user(*id)).map(|u| user_json(&app, &u)).collect();
     spawn_sync(&app);
     Json(json!(out)).into_response()
 }
@@ -856,21 +852,29 @@ async fn users_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b)
     }
     // a trial that gets more time or data from the admin is not a trial any more (it must not be deleted when it ends)
     let changed_credit = exp != u.expires_at || (gb - u.limit_gb).abs() > f64::EPSILON;
-    let r = app.db.exec(
-        "UPDATE users SET username=?1, limit_gb=?2, expires_at=?3, max_conn=?4, protocols=?5, nodes=?6, notes=?7, enabled=?8, warned=0, tier=?10, strict=?11 WHERE id=?9",
-        &[&username, &gb, &exp, &conns, &protos, &nodes, &notes, &enabled, &id, &tier.as_str(), &(strict as i64)],
-    );
-    if let Err(e) = r {
-        return err(StatusCode::BAD_REQUEST, &e);
-    }
     // quick add (days / GB) on top of the saved values
     let add_days = days_of(num(&b["add_days"]).unwrap_or(0.0));
     let add_gb = gb_of(num(&b["add_gb"]).unwrap_or(0.0));
-    if add_days > 0 || add_gb > 0.0 {
-        let _ = app.db.extend(id, add_days, add_gb);
+    // 3.85: the edit, the quick add and the trial's promotion in ONE transaction (the strict flag as decided above)
+    let r = app.db.immediate(|c| {
+        c.execute(
+            "UPDATE users SET username=?1, limit_gb=?2, expires_at=?3, max_conn=?4, protocols=?5, nodes=?6, notes=?7, enabled=?8, warned=0, tier=?10, strict=?11 WHERE id=?9",
+            rusqlite::params![username, gb, exp, conns, protos, nodes, notes, enabled, id, tier.as_str(), strict as i64],
+        ).map_err(|e| e.to_string())?;
+        if add_days > 0 || add_gb > 0.0 {
+            crate::db::txn::extend(c, id, add_days, add_gb)?;
+        }
+        if add_days > 0 || add_gb > 0.0 || changed_credit {
+            crate::db::txn::promote_trial(c, id)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = r {
+        return err(StatusCode::BAD_REQUEST, &e);
     }
-    if add_days > 0 || add_gb > 0.0 || changed_credit {
-        app.db.promote_trial(id);
+    // switched off: its DNS sessions end now (not at the next sync)
+    if u.enabled && enabled == 0 {
+        crate::dns::panel::kick(&app, id);
     }
     spawn_sync(&app);
     Json(user_json(&app, &app.db.user(id).unwrap_or(u))).into_response()
@@ -900,13 +904,9 @@ pub fn user_action(app: &App, id: i64, action: &str, b: &Value) -> Result<(), St
         "toggle" | "freeze" => app.db.exec("UPDATE users SET enabled=1-enabled WHERE id=?1", &[&id]).map(|_| ()),
         "enable" => app.db.exec("UPDATE users SET enabled=1 WHERE id=?1", &[&id]).map(|_| ()),
         "disable" => app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&id]).map(|_| ()),
-        "regen" => {
-            app.db.exec("DELETE FROM peers WHERE user_id=?1", &[&id])?;
-            // a new link: the device list starts again
-            crate::devices::clear(app, id);
-            // 3.69: a new code of 39 digits, and keyed credentials from now on (`creds`)
-            app.db.exec("UPDATE users SET code=?1, cred=?2 WHERE id=?3", &[&util::rand_digits(crate::db::CODE_DIGITS), &crate::creds::KEYED, &id]).map(|_| ())
-        }
+        // 3.69: a new code of 39 digits, keyed credentials from now on (`creds`), new keys and device list, in one
+        // transaction; the DNS servers drop the old code's sessions
+        "regen" => app.db.immediate(|c| crate::db::txn::regen(c, id)).map(|_| crate::dns::panel::kick(app, id)),
         "delete" => delete_user(app, id),
         // 3.70: v2ray / gaming -> vip on the same account (same id, code, volume and end date)
         "upgrade" => {
@@ -2738,9 +2738,7 @@ pub(crate) fn kanki_win(app: &App, u: &User) -> String {
     if crate::apps::list(app).into_iter().any(|f| f.abi == "windows" && !f.tg_only) {
         return format!("/sub/{}/app/windows", u.sub_code());
     }
-    let l = app.db.get("win_link");
-    let l = l.trim();
-    if l.starts_with("https://") && l.len() <= 300 && !l.chars().any(|c| c.is_whitespace() || c == '"' || c == '<') { l.to_string() } else { String::new() }
+    safe_link(&app.db.get("win_link"))
 }
 
 /// The Kanki app's Android download for a subscriber: the uploaded 64-bit (else universal) build through their code,
@@ -2750,9 +2748,18 @@ fn kanki_apk(app: &App, u: &User) -> String {
     if let Some(abi) = ["arm64-v8a", "universal"].iter().find(|abi| files.iter().any(|f| f.abi == **abi)) {
         return format!("/sub/{}/app/{}", u.sub_code(), abi);
     }
-    let l = app.db.get("app_link");
+    app_link(app)
+}
+
+/// The admin's own Android download link (`app_link`) when it is a plain `https://` URL; "" otherwise
+pub(crate) fn app_link(app: &App) -> String {
+    safe_link(&app.db.get("app_link"))
+}
+
+/// A link shown to customers: `https://`, short, nothing that breaks out of an attribute or a message
+fn safe_link(l: &str) -> String {
     let l = l.trim();
-    if l.starts_with("https://") && l.len() <= 300 && !l.chars().any(|c| c.is_whitespace() || c == '"' || c == '<') { l.to_string() } else { String::new() }
+    if l.starts_with("https://") && l.len() <= 300 && !l.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>' || c == '\'') { l.to_string() } else { String::new() }
 }
 
 /// 3.82: the exit countries of the servers that serve a tier (enabled, taking users, tagged for the tier in

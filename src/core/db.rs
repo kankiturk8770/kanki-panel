@@ -4,7 +4,11 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use std::sync::Mutex;
 
-pub struct Db(pub Mutex<Connection>, pub Memo);
+pub struct Db(pub Mutex<Connection>, pub Memo, pub Kept);
+
+/// Values that never change once made (a key made on first use): read from the database once, then kept
+#[derive(Default)]
+pub struct Kept(Mutex<std::collections::HashMap<&'static str, String>>);
 
 /// Values computed from the database, kept while nothing in it changed (3.74): each is stamped with the
 /// connection's count of changed rows and SQLite's `data_version` (another connection's commit), and is used
@@ -519,6 +523,15 @@ fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
     add_column(c, "app_intents", "uid", "INTEGER NOT NULL DEFAULT 0")?;
     // 3.84.1: the keyed hash of the device that made the handover (only it reads the status)
     add_column(c, "app_intents", "dev", "TEXT NOT NULL DEFAULT ''")?;
+    // 3.85: an app order is read only by the device that made it; the account's code is shown for a day after the
+    // delivery (and never after the code was made again or the account deleted); the trial's first-purchase offer
+    // is spent by the purchase that used it; a TON order holds its discount code's use until it is paid or dropped
+    add_column(c, "app_orders", "dev", "TEXT NOT NULL DEFAULT ''")?;
+    add_column(c, "app_orders", "offer_dev", "TEXT NOT NULL DEFAULT ''")?;
+    add_column(c, "app_orders", "reveal_until", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(c, "app_intents", "offer_dev", "TEXT NOT NULL DEFAULT ''")?;
+    add_column(c, "app_intents", "reveal_until", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(c, "app_trials", "offer_used", "INTEGER NOT NULL DEFAULT 0")?;
     c.execute_batch("DROP TABLE IF EXISTS app_returns;")
 }
 
@@ -643,7 +656,7 @@ impl Db {
         step("indexes (3.85)", migrate_indexes(&c))?;
         // keep logs bounded
         trim_logs(&c);
-        let db = Db(Mutex::new(c), Memo::default());
+        let db = Db(Mutex::new(c), Memo::default(), Kept::default());
         db.fix_services_once();
         db.retire_cores_once();
         Ok(db)
@@ -806,6 +819,18 @@ impl Db {
         // stored copy is not used again
         self.1 .0.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (std::time::Instant::now(), st, std::sync::Arc::new(v.clone())));
         v
+    }
+
+    /// The value kept under `key`, made by `f` the first time (`f` returns None when it cannot be made yet: nothing
+    /// is kept then). `f` runs under the lock, so two callers never make two different values.
+    pub fn kept(&self, key: &'static str, f: impl FnOnce() -> Option<String>) -> Option<String> {
+        let mut g = self.2 .0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = g.get(key) {
+            return Some(v.clone());
+        }
+        let v = f()?;
+        g.insert(key, v.clone());
+        Some(v)
     }
 
     /// Forgets every kept value (an admin's save; any write already does this through the stamp)
@@ -1026,11 +1051,15 @@ impl Db {
     /// Free trials whose time or data is over: they are deleted so their number is given to the next new user.
     /// A trial whose owner has an order that is not settled yet (a receipt waiting for approval, a payment
     /// being checked) is kept: the order may renew exactly this account.
+    /// The same for the app: a TON order still waiting for its payment, or a toman handover not settled, that renews it.
     pub fn finished_trials(&self) -> Vec<User> {
         self.users().into_iter().filter(|u| u.notes == "trial" && (u.expired() || u.over_quota())).filter(|u| {
             let open: i64 = self.with(|c| c.query_row(
-                "SELECT COUNT(*) FROM orders WHERE status IN ('pending','waiting','error') AND (target=?1 OR (?2<>0 AND tg_id=?2))",
-                params![u.id, u.tg_id], |r| r.get(0)).unwrap_or(1));
+                "SELECT (SELECT COUNT(*) FROM orders WHERE status IN ('pending','waiting','error') AND (target=?1 OR (?2<>0 AND tg_id=?2)))
+                      + (SELECT COUNT(*) FROM app_orders WHERE status='pending' AND target=?1)
+                      + (SELECT COUNT(*) FROM app_intents i WHERE i.target=?1 AND (i.oid=0 AND i.exp>?3
+                            OR EXISTS(SELECT 1 FROM orders o WHERE o.id=i.oid AND o.status IN ('pending','waiting','error'))))",
+                params![u.id, u.tg_id, now()], |r| r.get(0)).unwrap_or(1));
             open == 0
         }).collect()
     }
@@ -1042,6 +1071,13 @@ impl Db {
     pub fn create_user(&self, username: &str, limit_gb: f64, days: i64, max_conn: i64, protocols: &str, nodes: &str, notes: &str, tg_id: i64) -> Result<User, String> {
         let _g = SLOT.lock().unwrap_or_else(|e| e.into_inner());
         self.with(|c| txn::create_user(c, username, limit_gb, days, max_conn, protocols, nodes, notes, tg_id))
+    }
+
+    /// Accounts made in ONE transaction while no other account takes a number: `f` makes them (`txn::create_user`
+    /// and whatever else each needs); an error in any of them makes none.
+    pub fn create_users<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        let _g = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        self.immediate(f)
     }
 
     /// A trial that is bought / renewed / extended becomes a normal account (never deleted as a finished trial);
@@ -1304,6 +1340,26 @@ pub mod txn {
         Ok(())
     }
 
+    /// A new link for the account: a new code (keyed credentials from now on), its WireGuard keys and its device
+    /// list start again, and the app shows the old code to nobody any more
+    pub fn regen(c: &Connection, id: i64) -> Result<(), String> {
+        let n = c.execute("UPDATE users SET code=?1, cred=?2 WHERE id=?3", params![crate::util::rand_digits(CODE_DIGITS), crate::creds::KEYED, id])
+            .map_err(|e| e.to_string())?;
+        if n != 1 {
+            return Err("user not found".into());
+        }
+        for sql in [
+            "DELETE FROM peers WHERE user_id=?1",
+            "DELETE FROM devices WHERE user_id=?1",
+            "DELETE FROM tg_tickets WHERE uid=?1",
+            "UPDATE app_intents SET reveal_until=0 WHERE uid=?1 OR target=?1",
+            "UPDATE app_orders SET reveal_until=0 WHERE user_id=?1 OR target=?1",
+        ] {
+            c.execute(sql, [id]).map_err(|e| format!("{}: {}", sql, e))?;
+        }
+        Ok(())
+    }
+
     /// See `Db::delete_user`
     pub fn delete_user(c: &Connection, id: i64) -> Result<(), String> {
         for sql in [
@@ -1316,7 +1372,9 @@ pub mod txn {
             "DELETE FROM tg_tickets WHERE uid=?1",
             "DELETE FROM claims WHERE user_id=?1",
             // the app's payments and handovers stay (the ledger, a TON order still being paid gives a new account)
-            // but no longer name the number; a device keeps its used trial
+            // but no longer name the number, nor show its code; a device keeps its used trial
+            "UPDATE app_intents SET reveal_until=0 WHERE uid=?1 OR target=?1",
+            "UPDATE app_orders SET reveal_until=0 WHERE user_id=?1 OR target=?1",
             "UPDATE app_intents SET uid=0 WHERE uid=?1",
             "UPDATE app_intents SET target=0 WHERE target=?1",
             "UPDATE app_orders SET user_id=0 WHERE user_id=?1",

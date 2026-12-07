@@ -176,13 +176,11 @@ pub fn of(app: &App, uid: i64) -> Vec<Value> {
 }
 
 /// Forgets every device of a user (a new subscription link)
-pub fn clear(app: &App, uid: i64) {
-    let _ = app.db.exec("DELETE FROM devices WHERE user_id=?1", &[&uid]);
-}
-
 /// Devices and apps not seen for 60 days leave the list
 pub fn prune(app: &App) {
-    let _ = app.db.exec("DELETE FROM devices WHERE last_seen<?1", &[&(now() - 60 * 86400)]);
+    if let Err(e) = app.db.exec("DELETE FROM devices WHERE last_seen<?1", &[&(now() - 60 * 86400)]) {
+        eprintln!("devices: old ones not removed: {}", e);
+    }
 }
 
 #[cfg(test)]

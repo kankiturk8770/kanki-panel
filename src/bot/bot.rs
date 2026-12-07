@@ -769,15 +769,7 @@ fn ik(rows: Kb) -> Value {
 }
 
 fn toman(n: i64) -> String {
-    let s = n.to_string();
-    let mut o = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            o.push(',');
-        }
-        o.push(c);
-    }
-    format!("{} تومان", o)
+    format!("{} تومان", crate::pay::grouped(n))
 }
 
 /// A plan in the admin's list, short: "🟢 🚀 30GB | یک‌ماهه | 85,000 ت"
@@ -3522,7 +3514,9 @@ impl Bot {
         if ton_on || stars_on {
             if let Some(r) = crate::pay::rates(&self.app).await {
                 // each on its own line, the amount isolated left to right (never «0.458 TON 33»)
-                if ton_on { crypto.push_str(&format!("\n💎 معادل: {}", ltr(&format!("{} TON", crate::pay::ton_text(crate::pay::ton_nano(t, &r)))))); }
+                if let Some(nano) = crate::pay::ton_nano(t, &r).filter(|_| ton_on) {
+                    crypto.push_str(&format!("\n💎 معادل: {}", ltr(&format!("{} TON", crate::pay::ton_text(nano)))));
+                }
                 if stars_on { crypto.push_str(&format!("\n⭐️ معادل: {}", ltr(&format!("{} Stars", crate::pay::stars_for(t, &r, crate::pay::star_usd(self.db())))))); }
             }
         }
@@ -3717,7 +3711,9 @@ impl Bot {
             return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای TON الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
         };
         let addr = self.db().get("ton_address").trim().to_string();
-        let nano = crate::pay::ton_nano(t, &r);
+        let Some(nano) = crate::pay::ton_nano(t, &r) else {
+            return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای TON الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
+        };
         let oid = self.new_order(uid, p, pe, "ton", &t.to_string(), "waiting", "");
         let memo = format!("KANKI-{}-{}", oid, crate::util::rand_digits(4));
         let _ = self.db().exec("UPDATE orders SET ref=?1 WHERE id=?2", &[&format!("{} {}", memo, nano), &oid]);

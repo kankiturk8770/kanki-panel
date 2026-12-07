@@ -31,10 +31,23 @@ pub fn star_usd(db: &crate::db::Db) -> f64 {
 }
 
 /// The amount in nanoTON for a toman price: rounded up to 0.001 TON, so the owner never gets less than the price
-pub fn ton_nano(toman: i64, r: &Rates) -> u64 {
-    let ton = toman as f64 / r.ton_toman();
-    ((ton * 1000.0).ceil() as u64) * 1_000_000
+/// (at least 0.001 TON). None when the price or the rates give no sane amount (zero, negative, not a number, too big).
+pub fn ton_nano(toman: i64, r: &Rates) -> Option<u64> {
+    let rate = r.ton_toman();
+    if toman <= 0 || !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let milli = (toman as f64 / rate * 1000.0).ceil();
+    // the whole TON supply is far below u64 nanoTON: anything near it is a broken rate
+    if !milli.is_finite() || milli < 0.0 || milli > 1e12 {
+        return None;
+    }
+    let nano = (milli as u128).checked_mul(1_000_000)?.max(MIN_NANO);
+    u64::try_from(nano).ok()
 }
+
+/// The smallest TON amount an order asks for: 0.001 TON
+const MIN_NANO: u128 = 1_000_000;
 
 /// The number of Stars for a toman price (rounded up, at least 1)
 pub fn stars_for(toman: i64, r: &Rates, star_usd: f64) -> i64 {
@@ -51,10 +64,18 @@ pub fn ton_text(nano: u64) -> String {
 
 /// "317,655"
 pub fn group(n: f64) -> String {
-    let s = (n.round() as i64).to_string();
-    let mut o = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
+    grouped(if n.is_finite() { n.round() as i64 } else { 0 })
+}
+
+/// "317,655", "-1,200": digits in threes (the sign before them)
+pub fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut o = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if n < 0 {
+        o.push('-');
+    }
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             o.push(',');
         }
         o.push(c);
@@ -124,25 +145,46 @@ fn agree(list: &[(&'static str, f64)]) -> Option<(f64, Vec<&'static str>)> {
     Some((first.1, good.iter().map(|x| x.0).collect()))
 }
 
+/// The admin's own toman per dollar (Sales), when it is a sane one
+pub fn manual_usd(db: &crate::db::Db) -> Option<f64> {
+    db.get("usd_rate").replace([',', '٬'], "").trim().parse::<f64>().ok().filter(|x| usd_ok(*x))
+}
+
+/// A dollar in toman a market (or the admin) can really have
+pub fn usd_ok(x: f64) -> bool {
+    x.is_finite() && (10_000.0..50_000_000.0).contains(&x)
+}
+
+/// Markets are read by one caller at a time; after a round where none answered, not again for `MARKET_BACKOFF`
+static MARKETS: tokio::sync::Mutex<i64> = tokio::sync::Mutex::const_new(0);
+const MARKET_BACKOFF: i64 = 60;
+
 /// Today's prices: read again after 5 minutes; when no market answers, the last prices for up to 2 hours,
 /// and for the dollar the admin's own rate (Sales › Toman per dollar). None = no price to sell with.
 pub async fn rates(app: &crate::App) -> Option<Rates> {
     let db = &app.db;
-    let now = crate::util::now();
     let cached = || -> Option<Rates> {
         let usd: f64 = db.get("rate_usd_toman").parse().ok()?;
         let ton: f64 = db.get("rate_ton_usd").parse().ok()?;
         let at: i64 = db.get("rate_at").parse().ok()?;
-        (usd > 0.0 && ton > 0.0).then(|| Rates { usd_toman: usd, ton_usd: ton, src: db.get("rate_src"), at })
+        (usd_ok(usd) && ton.is_finite() && ton > 0.0).then(|| Rates { usd_toman: usd, ton_usd: ton, src: db.get("rate_src"), at })
     };
     // the stored prices, kept in memory for `MEMO_TTL` (a write of new prices drops them at once)
-    if let Some(c) = db.memo("pay_rates", crate::db::MEMO_TTL, cached) {
-        if now - c.at < 300 {
-            return Some(c);
-        }
+    let fresh = || db.memo("pay_rates", crate::db::MEMO_TTL, cached).filter(|c| crate::util::now() - c.at < 300);
+    if let Some(c) = fresh() {
+        return Some(c);
     }
-    let (usd, ton) = read_markets(&app.http).await;
-    let manual: f64 = db.get("usd_rate").replace([',', '٬'], "").trim().parse().unwrap_or(0.0);
+    let mut failed_at = MARKETS.lock().await;
+    // another caller may have read them while this one waited
+    if let Some(c) = fresh() {
+        return Some(c);
+    }
+    let now = crate::util::now();
+    let (usd, ton) = if now - *failed_at < MARKET_BACKOFF { (vec![], vec![]) } else { read_markets(&app.http).await };
+    if usd.is_empty() && ton.is_empty() && now - *failed_at >= MARKET_BACKOFF {
+        *failed_at = now;
+    }
+    let manual = manual_usd(db).unwrap_or(0.0);
     let old = cached().filter(|c| now - c.at < 7200);
     let (u, mut src) = match agree(&usd) {
         Some((v, s)) => (v, s),
@@ -159,6 +201,9 @@ pub async fn rates(app: &crate::App) -> Option<Rates> {
         }
         None => old.as_ref().map(|c| c.ton_usd)?,
     };
+    if !usd_ok(u) || !t.is_finite() || t <= 0.0 {
+        return None;
+    }
     let r = Rates { usd_toman: u, ton_usd: t, src: src.join("، "), at: now };
     db.set("rate_usd_toman", &r.usd_toman.to_string());
     db.set("rate_ton_usd", &r.ton_usd.to_string());
@@ -189,7 +234,7 @@ pub fn raw_address(a: &str) -> Option<String> {
     let a = a.trim();
     if let Some((wc, h)) = a.split_once(':') {
         let wc: i32 = wc.parse().ok()?;
-        if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        if (wc == 0 || wc == -1) && h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(format!("{}:{}", wc, h.to_uppercase()));
         }
         return None;
@@ -202,7 +247,13 @@ pub fn raw_address(a: &str) -> Option<String> {
     if b.len() != 36 || crc16(&b[..34]) != u16::from_be_bytes([b[34], b[35]]) {
         return None;
     }
-    Some(format!("{}:{}", b[1] as i8, hex::encode_upper(&b[2..34])))
+    // the tag: bounceable (0x11) or not (0x51) on the main network (a testnet address is not a wallet to be paid into),
+    // and the basic or the master chain
+    let wc = b[1] as i8;
+    if !(b[0] == 0x11 || b[0] == 0x51) || !(wc == 0 || wc == -1) {
+        return None;
+    }
+    Some(format!("{}:{}", wc, hex::encode_upper(&b[2..34])))
 }
 
 /// CRC-16/XMODEM, the checksum of a user-friendly TON address
@@ -231,11 +282,10 @@ pub fn incoming(v: &Value) -> Vec<TonIn> {
         if t["finality"].as_str() != Some("finalized") {
             return None;
         }
-        // the message must be addressed to the wallet the transaction belongs to
-        if let (Some(dst), Some(acc)) = (m["destination"].as_str(), t["account"].as_str()) {
-            if raw_address(dst).as_deref().map(|d| d.eq_ignore_ascii_case(acc)) != Some(true) && !dst.eq_ignore_ascii_case(acc) {
-                return None;
-            }
+        // the message must be addressed to the wallet the transaction belongs to (an answer that does not say: not taken)
+        let (dst, acc) = (m["destination"].as_str()?, t["account"].as_str()?);
+        if raw_address(dst).as_deref().map(|d| d.eq_ignore_ascii_case(acc)) != Some(true) && !dst.eq_ignore_ascii_case(acc) {
+            return None;
         }
         // a bounce phase that sent the money back: it did not stay
         if d_bad(&t["description"]) {
@@ -246,12 +296,9 @@ pub fn incoming(v: &Value) -> Vec<TonIn> {
             return None;
         }
         let d = &t["description"];
-        if d["aborted"].as_bool().unwrap_or(false) && d["bounce"]["type"].as_str() == Some("ok") {
-            return None;
-        }
         let value: u128 = m["value"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
-        // what the credit phase put on the account; never more than the message carried
-        let credit: u128 = d["credit_ph"]["credit"].as_str().and_then(|s| s.parse().ok()).unwrap_or(value);
+        // what the credit phase put on the account (an answer without it: not taken); never more than the message carried
+        let credit: u128 = d["credit_ph"]["credit"].as_str().and_then(|s| s.parse().ok())?;
         let nano = credit.min(value);
         if nano == 0 {
             return None;
@@ -259,7 +306,7 @@ pub fn incoming(v: &Value) -> Vec<TonIn> {
         let dec = &m["message_content"]["decoded"];
         let comment = if dec["type"].as_str() == Some("text_comment") { dec["comment"].as_str().unwrap_or("").to_string() } else { String::new() };
         Some(TonIn {
-            hash: t["hash"].as_str().unwrap_or("").to_string(),
+            hash: t["hash"].as_str().unwrap_or("").to_lowercase(),
             nano,
             comment,
             at: t["now"].as_i64().unwrap_or(0),
@@ -317,7 +364,8 @@ async fn tc_get(app: &crate::App, path: &str) -> Result<Value, String> {
     }
     let r = rq.send().await.map_err(|e| e.to_string())?;
     let st = r.status();
-    let v: Value = r.json().await.map_err(|e| e.to_string())?;
+    let b = crate::util::body_capped(r, 4 << 20).await?;
+    let v: Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
     if !st.is_success() {
         return Err(format!("toncenter {}: {}", st.as_u16(), v["error"].as_str().unwrap_or("")));
     }
@@ -328,7 +376,7 @@ async fn tc_get(app: &crate::App, path: &str) -> Result<Value, String> {
 /// cannot push an order's payment out of the list within its hours)
 pub async fn recent(app: &crate::App, address: &str, since: i64) -> Result<Vec<TonIn>, String> {
     let me = raw_address(address).ok_or("bad address")?;
-    let v = tc_get(app, &format!("/transactions?account={}&start_utime={}&limit=256&sort=desc", address.trim(), since.max(0))).await?;
+    let v = tc_get(app, &format!("/transactions?account={}&start_utime={}&limit=256&sort=desc", crate::util::pct(address.trim()), since.max(0))).await?;
     // only payments into exactly this wallet
     Ok(incoming(&v).into_iter().filter(|t| t.account == me).collect())
 }
@@ -337,11 +385,13 @@ pub async fn recent(app: &crate::App, address: &str, since: i64) -> Result<Vec<T
 /// made it (what some wallets and explorers show)
 pub async fn by_hash(app: &crate::App, address: &str, hash_hex: &str) -> Result<Option<TonIn>, String> {
     let me = raw_address(address).ok_or("bad address")?;
+    if hash_hex.len() != 64 || !hash_hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("bad hash".into());
+    }
     for path in [format!("/transactions?hash={}", hash_hex), format!("/transactionsByMessage?msg_hash={}&direction=in", hash_hex)] {
-        if let Ok(v) = tc_get(app, &path).await {
-            if let Some(t) = incoming(&v).into_iter().find(|t| t.account == me) {
-                return Ok(Some(t));
-            }
+        let v = tc_get(app, &path).await?;
+        if let Some(t) = incoming(&v).into_iter().find(|t| t.account == me) {
+            return Ok(Some(t));
         }
     }
     Ok(None)
@@ -376,7 +426,17 @@ mod tests {
     fn prices_round_up_for_the_owner() {
         let r = Rates { usd_toman: 271_500.0, ton_usd: 1.17, src: String::new(), at: 0 };
         // 80,000 toman / 317,655 = 0.25185 TON → 0.252
-        assert_eq!(ton_nano(80_000, &r), 252_000_000);
+        assert_eq!(ton_nano(80_000, &r), Some(252_000_000));
+        // never under 0.001 TON, never from a broken rate or price
+        assert_eq!(ton_nano(1, &r), Some(1_000_000));
+        assert_eq!(ton_nano(0, &r), None);
+        assert_eq!(ton_nano(-5, &r), None);
+        assert_eq!(ton_nano(80_000, &Rates { usd_toman: f64::NAN, ton_usd: 1.0, src: String::new(), at: 0 }), None);
+        assert_eq!(ton_nano(i64::MAX, &Rates { usd_toman: 1e-300, ton_usd: 1e-300, src: String::new(), at: 0 }), None);
+        assert_eq!(grouped(-1_200), "-1,200");
+        assert_eq!(grouped(-120), "-120");
+        assert_eq!(group(f64::NAN), "0");
+        assert!(usd_ok(271_500.0) && !usd_ok(f64::INFINITY) && !usd_ok(5_000.0) && !usd_ok(60_000_000.0));
         assert_eq!(ton_text(252_000_000), "0.252");
         assert_eq!(ton_text(2_000_000_000), "2");
         // a Star is 0.013 $ = 3,529.5 toman → 80,000 toman = 22.67 → 23 Stars
@@ -411,13 +471,22 @@ mod tests {
         // one letter changed: the checksum fails
         assert!(raw_address("UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBJ").is_none());
         assert!(raw_address("hello").is_none());
+        // another workchain, or a testnet tag
+        assert!(raw_address("5:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8").is_none());
+        assert_eq!(raw_address("-1:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8").as_deref(), Some("-1:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8"));
+        let mut b = vec![0x91u8, 0x00];
+        b.extend(hex::decode("83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8").unwrap());
+        let c = crc16(&b);
+        b.extend(c.to_be_bytes());
+        let testnet = crate::util::b64(&b).replace('+', "-").replace('/', "_");
+        assert!(raw_address(&testnet).is_none(), "{}", testnet);
     }
 
     fn tx(hash: &str, value: &str, comment: &str, out: Value, extra: Value) -> Value {
         let mut t = json!({
             "account": "0:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8", "hash": hash, "now": 1_800_000_000,
             "description": {"aborted": false, "credit_ph": {"credit": value}},
-            "in_msg": {"source": "0:ADDC", "value": value, "bounced": false,
+            "in_msg": {"source": "0:ADDC", "destination": "0:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8", "value": value, "bounced": false,
                 "message_content": {"decoded": {"type": "text_comment", "comment": comment}}},
             "out_msgs": out, "finality": "finalized"
         });
@@ -445,10 +514,13 @@ mod tests {
             tx("G", "252000000", "KANKI-9-X1", json!([]), json!({"description": {"aborted": false, "bounce": {"type": "ok"}, "credit_ph": {"credit": "252000000"}}})),
             // a message addressed to another wallet
             tx("I", "252000000", "KANKI-9-X1", json!([]), json!({"in_msg": {"source": "0:ADDC", "destination": "0:1111111111111111111111111111111111111111111111111111111111111111", "value": "252000000", "bounced": false}})),
+            // no destination, or no credit phase: the answer does not say the money stayed
+            tx("J", "252000000", "KANKI-9-X1", json!([]), json!({"in_msg": {"source": "0:ADDC", "value": "252000000", "bounced": false}})),
+            tx("K", "252000000", "KANKI-9-X1", json!([]), json!({"description": {"aborted": false}})),
         ]});
         let got = incoming(&v);
         assert_eq!(got.len(), 1, "{:?}", got);
-        assert_eq!(got[0].hash, "A");
+        assert_eq!(got[0].hash, "a");
         assert_eq!(got[0].nano, 252_000_000);
         assert_eq!(got[0].comment, "KANKI-7-X1");
         assert!(same_memo(" KANKI-7-X1 ", "KANKI-7-X1"));

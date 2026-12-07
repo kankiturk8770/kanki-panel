@@ -13,6 +13,7 @@
 //! A custom purchase becomes a plan row with active = 2: never listed in the bot or the panel, payable once
 //! like any plan, kept for the orders that point at it.
 
+use rusqlite::OptionalExtension;
 use crate::db::Db;
 use serde_json::{json, Value};
 
@@ -307,25 +308,34 @@ pub fn service_name(s: &str) -> &'static str {
 
 /// The plan row of one custom purchase of tier `requested` (an identical earlier one is reused); Err says what is
 /// not allowed. An unknown tier name (an old mini app) is the whole service (`vip`), as before 3.78.
-pub fn custom_plan(db: &Db, requested: &str, gb: i64, days: i64, users: i64) -> Result<i64, String> {
+/// A custom purchase priced, nothing written: (name, service, toman)
+pub fn custom_quote(db: &Db, requested: &str, gb: i64, days: i64, users: i64) -> Result<(String, String, i64), String> {
     let p = pricing(db);
     if !custom_on(db) {
         return Err("custom purchase is off".into());
     }
     let svc = crate::access::Tier::of_service(requested).as_str().to_string();
-    if gb < p.min_gb || gb > p.max_gb || days < p.min_days || days > p.max_days || (days - p.min_days) % p.step_days != 0 || users < 1 || users > p.max_users {
+    if gb < p.min_gb || gb > p.max_gb || days < p.min_days || days > p.max_days || p.step_days <= 0 || (days - p.min_days) % p.step_days != 0 || users < 1 || users > p.max_users {
         return Err("that volume, duration or number of users is not offered".into());
     }
     let toman = p.price(&svc, gb as f64, days, users, true);
     let name = format!("دلخواه {} گیگ · {} روزه{}", gb, days, if users > 1 { format!(" · {} کاربره", users) } else { String::new() });
-    let old: Option<i64> = db.with(|c| {
-        c.query_row("SELECT id FROM plans WHERE active=2 AND name=?1 AND toman=?2 AND gb=?3 AND days=?4 AND conns=?5 AND service=?6",
-            rusqlite::params![name, toman, gb as f64, days, users, svc], |r| r.get(0)).ok()
-    });
-    if let Some(id) = old {
-        return Ok(id);
-    }
-    db.with(|c| {
+    Ok((name, svc, toman))
+}
+
+/// The plan row of a custom purchase (active 2): the same one again for the same size and price, made in one
+/// transaction (two purchases at once never make two rows)
+pub fn custom_plan(db: &Db, requested: &str, gb: i64, days: i64, users: i64) -> Result<i64, String> {
+    let (name, svc, toman) = custom_quote(db, requested, gb, days, users)?;
+    db.immediate(|c| {
+        let old: Option<i64> = c
+            .query_row("SELECT id FROM plans WHERE active=2 AND name=?1 AND toman=?2 AND gb=?3 AND days=?4 AND conns=?5 AND service=?6",
+                rusqlite::params![name, toman, gb as f64, days, users, svc], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = old {
+            return Ok(id);
+        }
         c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,service) VALUES(?1,?2,?3,?4,0,?5,0,2,'',?6)",
             rusqlite::params![name, days, gb as f64, toman, users, svc]).map_err(|e| e.to_string())?;
         Ok(c.last_insert_rowid())
