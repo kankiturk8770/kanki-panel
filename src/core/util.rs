@@ -243,6 +243,25 @@ pub fn in_cidr(ip: &str, cidr: &str) -> bool {
     }
 }
 
+/// An address list as the IP policy keeps it (addresses or CIDR networks, by commas or lines): each entry must
+/// be one, or the list is refused with the first that is not
+pub fn valid_cidr_list(list: &str) -> Result<(), String> {
+    for c in list.lines().flat_map(|l| l.split(',')).map(|c| c.trim()).filter(|c| !c.is_empty()) {
+        let (a, bits) = match c.split_once('/') {
+            Some((a, b)) => (a.trim(), Some(b.trim().parse::<u32>().map_err(|_| format!("{}: not a network", c))?)),
+            None => (c, None),
+        };
+        let max = match a.parse::<IpAddr>().map_err(|_| format!("{}: not an address", c))? {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if bits.is_some_and(|b| b > max) {
+            return Err(format!("{}: the prefix is longer than the address", c));
+        }
+    }
+    Ok(())
+}
+
 pub fn in_any(ip: &str, list: &str) -> bool {
     list.lines().flat_map(|l| l.split(',')).any(|c| in_cidr(ip, c))
 }

@@ -178,15 +178,32 @@ fn check_gate(app: &App, h: &HeaderMap, scope: &str, gate: bool) -> Result<Strin
 
 /// The actor is an admin's login session (not an API token or one of the bots' in-process keys)
 fn is_login_session(actor: &str) -> bool {
-    actor != "api-key" && !actor.starts_with("token:") && actor != "bot-admin" && actor != "report-bot"
+    !reserved_admin_name(actor)
 }
 
-/// Session-only guard (security-sensitive actions can't be done with API tokens)
+/// Session-only guard (security-sensitive actions can't be done with API tokens). «2FA required» holds here too:
+/// a login session without 2FA does nothing session-only but turn it on (`check_session_open`).
 #[allow(clippy::result_large_err)] // the error is the ready axum answer (401/403)
 pub fn check_session(app: &App, h: &HeaderMap) -> Result<String, Response> {
+    session_gate(app, h, true)
+}
+
+/// `check_session` without the «2FA required» gate: only setting 2FA up and turning it on
+#[allow(clippy::result_large_err)]
+fn check_session_open(app: &App, h: &HeaderMap) -> Result<String, Response> {
+    session_gate(app, h, false)
+}
+
+#[allow(clippy::result_large_err)]
+fn session_gate(app: &App, h: &HeaderMap, gate: bool) -> Result<String, Response> {
     match identify(app, h) {
         // the in-process keys of the bots are not a login either: they may only do what their own bridge allows
-        Some((actor, _)) if actor != "api-key" && !actor.starts_with("token:") && actor != "bot-admin" && actor != "report-bot" => Ok(actor),
+        Some((actor, _)) if is_login_session(&actor) => {
+            if gate && app.db.on("force_2fa") && !app.db.on("totp_on") {
+                return Err((StatusCode::FORBIDDEN, Json(json!({"error": "2FA is required by policy: turn it on first (Security › 2FA)", "need_2fa": true}))).into_response());
+            }
+            Ok(actor)
+        }
         Some(_) => Err((StatusCode::FORBIDDEN, Json(json!({"error": "login session required"}))).into_response()),
         None => Err(deny()),
     }
@@ -220,6 +237,11 @@ fn trust_proxy_only(req: &mut Request) {
 fn is_admin_surface(path: &str) -> bool {
     // 3.77: the Kanki app's own API is for every customer's phone, never behind the admin's address list
     (path.starts_with("/api/") && !path.starts_with("/api/config/") && !path.starts_with("/api/app/")) || path == "/admin" || path.starts_with("/admin/")
+}
+
+/// A path the Iran relay may carry a client's signed address to: one it forwards, never the login or the admin surface
+fn relay_path(path: &str, target: &str) -> bool {
+    crate::subiran::allowed_path(target) && path != "/api/login" && !is_admin_surface(path)
 }
 
 pub fn ip_allowed(app: &App, ip: &str) -> bool {
@@ -256,8 +278,14 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     // 3.69: the trusted Iran subscription relay signs each client's address (`subiran::relay_header`): that address
     // counts for the limits (one abusive client no longer locks out every Iranian user behind the relay). A header
     // that does not check out is dropped and the request is taken like any other.
+    // Only the paths the relay forwards take it: the login and the admin surface never do (the relay never carries
+    // them), so a relay header there is refused outright.
     let target = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
-    let relayed = crate::subiran::verified_client(&app, req.headers(), req.method().as_str(), &target, util::now());
+    let has_relay = req.headers().contains_key(crate::subiran::RELAY_HEADER);
+    if has_relay && !relay_path(req.uri().path(), &target) {
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+    let relayed = if has_relay { crate::subiran::verified_client(&app, req.headers(), req.method().as_str(), &target, util::now()) } else { None };
     req.headers_mut().remove(crate::subiran::RELAY_HEADER);
     match relayed.and_then(|ip| header::HeaderValue::from_str(&ip).ok()) {
         Some(v) => {
@@ -281,6 +309,12 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     let upload = path == "/api/restore" || (path == "/api/apps" && req.method() == Method::POST) || (big && path.starts_with("/api/") && path != "/api/login");
     if upload && identify_with(&app, req.headers(), false).is_none() {
         return deny();
+    }
+    // the app upload (200 MiB) is read only for a caller with the settings scope its handler asks for
+    if path == "/api/apps" && req.method() == Method::POST {
+        if let Err(r) = check(&app, req.headers(), "settings") {
+            return r;
+        }
     }
     // 3.69: a restore replaces the whole panel: only a login session gets its 128 MiB read (an API token is
     // refused here, before the body, not after it was buffered)
@@ -381,15 +415,14 @@ fn audit_link(prev: &str, ts: i64, actor: &str, method: &str, path: &str, status
 
 /// The id of the first audit row whose chain does not follow from the row before it (None = intact). Rows
 /// written before 3.68 (no chain) and the oldest kept row (its parent was trimmed) start the check.
-pub fn audit_broken(app: &App) -> Option<i64> {
+/// A log that cannot be read is not called intact: the error is the answer.
+pub fn audit_broken(app: &App) -> Result<Option<i64>, String> {
     type Row = (i64, i64, String, String, String, i64, String, String, String);
-    let rows: Vec<Row> = app.db.with(|c| {
-        let mut st = c.prepare("SELECT id,ts,actor,method,path,status,ip,detail,chain FROM audit ORDER BY id").ok()?;
-        let it = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))
-            .ok()?;
-        Some(it.filter_map(|x| x.ok()).collect())
-    })?;
+    let rows: Vec<Row> = app.db.with(|c| -> rusqlite::Result<Vec<Row>> {
+        let mut st = c.prepare("SELECT id,ts,actor,method,path,status,ip,detail,chain FROM audit ORDER BY id")?;
+        let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?;
+        it.collect()
+    }).map_err(|e| format!("the audit log cannot be read: {}", e))?;
     let mut prev: Option<String> = None;
     for (id, ts, actor, method, path, status, ip, detail, chain) in rows {
         if chain.is_empty() {
@@ -398,12 +431,12 @@ pub fn audit_broken(app: &App) -> Option<i64> {
         }
         if let Some(p) = &prev {
             if audit_link(p, ts, &actor, &method, &path, status, &ip, &detail) != chain {
-                return Some(id);
+                return Ok(Some(id));
             }
         }
         prev = Some(chain);
     }
-    None
+    Ok(None)
 }
 
 // ================================================================ routes
@@ -524,7 +557,7 @@ fn step_is_new(step: u64, last: u64) -> bool {
 /// Names the panel itself uses for API keys and tokens: an admin called like this could not do
 /// session-only actions (security, 2FA, password)
 pub fn reserved_admin_name(u: &str) -> bool {
-    u == "api-key" || u.starts_with("token:")
+    matches!(u, "api-key" | "bot-admin" | "report-bot") || u.starts_with("token:")
 }
 
 async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
@@ -556,6 +589,8 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
             fail(&app, &ip);
             totp_failed();
             log_login(&app, &u, &ip, "totp", false);
+            // the same wait as a wrong password: the answer time tells nothing
+            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
             return (StatusCode::UNAUTHORIZED, Json(json!({"error": "wrong 2FA code", "need_otp": true}))).into_response();
         }
     }
@@ -571,11 +606,17 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let t = rand_token(48);
     let hours: i64 = app.db.get("session_hours").parse::<i64>().unwrap_or(24).clamp(1, 24 * 90);
     let id = rand_token(8).to_lowercase();
-    let _ = app.db.exec(
+    // a session that was not saved is no login: the token would be refused at once
+    if let Err(e) = app.db.exec(
         "INSERT INTO sessions(id,hash,username,ip,ua,created,last_seen,expires) VALUES(?1,?2,?3,?4,?5,?6,?6,?7)",
         &[&id, &sha256_hex(&t), &u, &ip, &user_agent(&h), &now(), &(now() + hours * 3600)],
-    );
-    let _ = app.db.exec("DELETE FROM sessions WHERE expires<?1 OR last_seen<?2", &[&now(), &(now() - idle_limit(&app))]);
+    ) {
+        eprintln!("login: the session was not saved: {}", e);
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "the session could not be saved"}))).into_response();
+    }
+    if let Err(e) = app.db.exec("DELETE FROM sessions WHERE expires<?1 OR last_seen<?2", &[&now(), &(now() - idle_limit(&app))]) {
+        eprintln!("login: old sessions not removed: {}", e);
+    }
     log_login(&app, &u, &ip, if app.db.on("totp_on") { "password+2fa" } else { "password" }, true);
     // 3.68: the admin page gets the session as an HttpOnly cookie only; a script that logs in on purpose
     // (`X-Kanki-Token-Login: 1`) still gets it in the answer
@@ -587,7 +628,10 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
 async fn logout(State(app): St, h: HeaderMap) -> Response {
     let t = bearer(&h);
     if !t.is_empty() {
-        let _ = app.db.exec("DELETE FROM sessions WHERE hash=?1", &[&sha256_hex(&t)]);
+        if let Err(e) = app.db.exec("DELETE FROM sessions WHERE hash=?1", &[&sha256_hex(&t)]) {
+            eprintln!("logout: the session was not removed: {}", e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "the session could not be ended"}))).into_response();
+        }
     }
     ([(header::SET_COOKIE, session_cookie("", 0))], Json(json!({"ok": true}))).into_response()
 }
@@ -622,29 +666,33 @@ fn current_session_id(app: &App, h: &HeaderMap) -> String {
 async fn security_get(State(app): St, h: HeaderMap) -> Response {
     if let Err(r) = check_open(&app, &h, "admin") { return r; }
     let cur = current_session_id(&app, &h);
-    let (sessions, tokens, logins, audit) = app.db.with(|c| {
-        let mut s = c.prepare("SELECT id,username,ip,ua,created,last_seen,expires FROM sessions WHERE expires>?1 ORDER BY last_seen DESC").unwrap();
-        let sessions: Vec<Value> = s.query_map([now()], |r| Ok(json!({
+    let read = app.db.with(|c| -> rusqlite::Result<(Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>)> {
+        let mut s = c.prepare("SELECT id,username,ip,ua,created,last_seen,expires FROM sessions WHERE expires>?1 ORDER BY last_seen DESC")?;
+        let sessions = s.query_map([now()], |r| Ok(json!({
             "id": r.get::<_, String>(0)?, "username": r.get::<_, String>(1)?, "ip": r.get::<_, String>(2)?,
             "ua": r.get::<_, String>(3)?, "created": r.get::<_, i64>(4)?, "last_seen": r.get::<_, i64>(5)?, "expires": r.get::<_, i64>(6)?,
-        }))).unwrap().filter_map(|x| x.ok()).collect();
-        let mut s = c.prepare("SELECT id,name,prefix,scopes,created,last_used FROM api_tokens ORDER BY id DESC").unwrap();
-        let tokens: Vec<Value> = s.query_map([], |r| Ok(json!({
+        })))?.collect::<rusqlite::Result<Vec<Value>>>()?;
+        let mut s = c.prepare("SELECT id,name,prefix,scopes,created,last_used,expires FROM api_tokens ORDER BY id DESC")?;
+        let tokens = s.query_map([], |r| Ok(json!({
             "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "prefix": r.get::<_, String>(2)?,
-            "scopes": r.get::<_, String>(3)?, "created": r.get::<_, i64>(4)?, "last_used": r.get::<_, i64>(5)?,
-        }))).unwrap().filter_map(|x| x.ok()).collect();
-        let mut s = c.prepare("SELECT ts,username,ip,method,ok FROM login_log ORDER BY id DESC LIMIT 50").unwrap();
-        let logins: Vec<Value> = s.query_map([], |r| Ok(json!({
+            "scopes": r.get::<_, String>(3)?, "created": r.get::<_, i64>(4)?, "last_used": r.get::<_, i64>(5)?, "expires": r.get::<_, i64>(6)?,
+        })))?.collect::<rusqlite::Result<Vec<Value>>>()?;
+        let mut s = c.prepare("SELECT ts,username,ip,method,ok FROM login_log ORDER BY id DESC LIMIT 50")?;
+        let logins = s.query_map([], |r| Ok(json!({
             "ts": r.get::<_, i64>(0)?, "username": r.get::<_, String>(1)?, "ip": r.get::<_, String>(2)?,
             "method": r.get::<_, String>(3)?, "ok": r.get::<_, i64>(4)? == 1,
-        }))).unwrap().filter_map(|x| x.ok()).collect();
-        let mut s = c.prepare("SELECT ts,actor,method,path,status,ip FROM audit ORDER BY id DESC LIMIT 100").unwrap();
-        let audit: Vec<Value> = s.query_map([], |r| Ok(json!({
+        })))?.collect::<rusqlite::Result<Vec<Value>>>()?;
+        let mut s = c.prepare("SELECT ts,actor,method,path,status,ip FROM audit ORDER BY id DESC LIMIT 100")?;
+        let audit = s.query_map([], |r| Ok(json!({
             "ts": r.get::<_, i64>(0)?, "actor": r.get::<_, String>(1)?, "method": r.get::<_, String>(2)?,
             "path": r.get::<_, String>(3)?, "status": r.get::<_, i64>(4)?, "ip": r.get::<_, String>(5)?,
-        }))).unwrap().filter_map(|x| x.ok()).collect();
-        (sessions, tokens, logins, audit)
+        })))?.collect::<rusqlite::Result<Vec<Value>>>()?;
+        Ok((sessions, tokens, logins, audit))
     });
+    let (sessions, tokens, logins, audit) = match read {
+        Ok(x) => x,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("the security data cannot be read: {}", e)}))).into_response(),
+    };
     let key = app.db.get("api_key");
     let masked = if key.is_empty() { String::new() } else if key.starts_with("h:") { app.db.get("api_key_hint") } else if key.len() > 8 { format!("{}…{}", &key[..4], &key[key.len() - 4..]) } else { String::new() };
     Json(json!({
@@ -652,7 +700,7 @@ async fn security_get(State(app): St, h: HeaderMap) -> Response {
         "ip_allow": app.db.get("ip_allow"), "ip_deny": app.db.get("ip_deny"), "session_hours": app.db.get("session_hours"),
         "my_ip": client_ip(&h), "current_session": cur,
         // 3.68: the audit's hash chain is unbroken (no row was changed or removed in the middle)
-        "audit_intact": audit_broken(&app).is_none(),
+        "audit_intact": matches!(audit_broken(&app), Ok(None)),
         // 3.72: Kanki DNS registration over plain HTTP (old apps) is still open
         "allow_plain_http_kdns": app.db.get("allow_plain_http_kdns") != "0",
         "sessions": sessions, "tokens": tokens, "logins": logins, "audit": audit,
@@ -709,21 +757,35 @@ async fn change_password(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> 
         app.db.set("admin_user", user);
     }
     let pw = pass.to_string();
-    let hash = tokio::task::spawn_blocking(move || util::hash_password(&pw)).await.unwrap_or_default();
-    if hash.is_empty() {
-        return bad("could not save the password, try again");
-    }
+    let hash = match tokio::task::spawn_blocking(move || util::hash_password(&pw)).await {
+        Ok(h) if !h.is_empty() => h,
+        Ok(_) => return bad("could not save the password, try again"),
+        Err(e) => {
+            eprintln!("password: not hashed: {}", e);
+            return bad("could not save the password, try again");
+        }
+    };
     app.db.set("admin_pass", &hash);
+    // every other session ends with the old password
     let cur_id = current_session_id(&app, &h);
-    let _ = app.db.exec("DELETE FROM sessions WHERE id<>?1", &[&cur_id]);
+    if let Err(e) = app.db.exec("DELETE FROM sessions WHERE id<>?1", &[&cur_id]) {
+        eprintln!("password: the other sessions were not ended: {}", e);
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "the password changed but the other sessions could not be ended: sign them out in Security"}))).into_response();
+    }
     Json(json!({"ok": true})).into_response()
 }
 
 async fn policy(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if let Err(r) = check_session(&app, &h) { return r; }
     if let Err(r) = step_up(&app, &h, &b).await { return r; }
-    let allow = b["ip_allow"].as_str().unwrap_or("").trim().to_string();
-    let deny_l = b["ip_deny"].as_str().unwrap_or("").trim().to_string();
+    // a field left out keeps its value; a list is addresses or networks, every entry
+    let allow = b["ip_allow"].as_str().map(|s| s.trim().to_string()).unwrap_or_else(|| app.db.get("ip_allow"));
+    let deny_l = b["ip_deny"].as_str().map(|s| s.trim().to_string()).unwrap_or_else(|| app.db.get("ip_deny"));
+    for (name, l) in [("allow list", &allow), ("deny list", &deny_l)] {
+        if let Err(e) = util::valid_cidr_list(l) {
+            return bad(&format!("{}: {}", name, e));
+        }
+    }
     let ip = client_ip(&h);
     // never lock yourself out
     if !allow.is_empty() && !util::in_any(&ip, &allow) {
@@ -732,8 +794,9 @@ async fn policy(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response 
     if !deny_l.is_empty() && util::in_any(&ip, &deny_l) {
         return bad(&format!("your current IP {} is in the deny list", ip));
     }
-    let hours = b["session_hours"].as_i64().or_else(|| b["session_hours"].as_str().and_then(|s| s.parse().ok())).unwrap_or(24).clamp(1, 24 * 90);
-    let force = b["force_2fa"].as_bool().unwrap_or(false);
+    let hours = b["session_hours"].as_i64().or_else(|| b["session_hours"].as_str().and_then(|s| s.parse().ok()))
+        .or_else(|| app.db.get("session_hours").parse().ok()).unwrap_or(24).clamp(1, 24 * 90);
+    let force = b["force_2fa"].as_bool().unwrap_or_else(|| app.db.on("force_2fa"));
     if force && !app.db.on("totp_on") {
         return bad("enable 2FA first, then you can enforce it");
     }
@@ -795,7 +858,7 @@ pub fn legacy_key_start(db: &crate::db::Db) {
 }
 
 async fn totp_setup(State(app): St, h: HeaderMap, b: Option<Json<Value>>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session_open(&app, &h) { return r; }
     let b = b.map(|x| x.0).unwrap_or(Value::Null);
     if let Err(r) = step_up(&app, &h, &b).await { return r; }
     // a new secret only after the current one is turned off with its own code
@@ -811,7 +874,7 @@ async fn totp_setup(State(app): St, h: HeaderMap, b: Option<Json<Value>>) -> Res
 }
 
 async fn totp_enable(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session_open(&app, &h) { return r; }
     if app.db.on("totp_on") {
         return bad("2FA is already on; turn it off with its code first");
     }
@@ -936,10 +999,10 @@ mod tests {
         for i in 0..5 {
             audit(&app, "admin", "POST", &format!("/api/users/{}", i), 200, "203.0.113.1", "");
         }
-        assert_eq!(audit_broken(&app), None);
+        assert_eq!(audit_broken(&app), Ok(None));
         let mid: i64 = app.db.with(|c| c.query_row("SELECT id FROM audit ORDER BY id LIMIT 1 OFFSET 2", [], |r| r.get(0)).unwrap());
         app.db.exec("UPDATE audit SET actor='someone-else' WHERE id=?1", &[&mid]).unwrap();
-        assert_eq!(audit_broken(&app), Some(mid));
+        assert_eq!(audit_broken(&app), Ok(Some(mid)));
     }
 
     /// Refused calls of strangers are not written (a flood cannot evict the real audit rows); a signed-in change is
@@ -966,6 +1029,12 @@ mod tests {
         let tok = "kk-restore-token-0123456789abcdef";
         app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES('t',?1,'kk',?2,?3,?4)", &[&sha256_hex(tok), &"admin", &now(), &(now() + 3600)]).unwrap();
         let r = Request::post("/api/restore").header("content-length", "134217728").header("authorization", format!("Bearer {}", tok))
+            .header("x-forwarded-for", "198.51.100.7").body(axum::body::Body::empty()).unwrap();
+        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::FORBIDDEN);
+        // a token without the settings scope gets no app upload read either
+        let utok = "kk-users-token-0123456789abcdef";
+        app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES('u',?1,'kk',?2,?3,?4)", &[&sha256_hex(utok), &"users", &now(), &(now() + 3600)]).unwrap();
+        let r = Request::post("/api/apps").header("content-length", "209715200").header("authorization", format!("Bearer {}", utok))
             .header("x-forwarded-for", "198.51.100.7").body(axum::body::Body::empty()).unwrap();
         assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::FORBIDDEN);
         let r = Request::get("/api/users").header("x-forwarded-proto", "http").header("x-forwarded-for", "198.51.100.7")
@@ -1007,9 +1076,27 @@ mod tests {
         app.db.set("totp_pending_at", &(now() - TOTP_PENDING_SECS - 1).to_string());
         assert_eq!(call(Method::POST, "/api/security/2fa/enable", json!({"code": "000000"})).await, StatusCode::BAD_REQUEST);
         assert_eq!(app.db.get("totp_pending"), "");
-        // a too short password is refused
+        // session-only actions wait for 2FA too (only its setup is open)
         let short = json!({"current": "the-right-password", "password": "short-pass1"});
+        assert_eq!(call(Method::POST, "/api/security/password", short.clone()).await, StatusCode::FORBIDDEN);
+        assert_eq!(call(Method::DELETE, "/api/bot", Value::Null).await, StatusCode::FORBIDDEN);
+        app.db.set("force_2fa", "0");
+        // a too short password is refused
         assert_eq!(call(Method::POST, "/api/security/password", short).await, StatusCode::BAD_REQUEST);
+        // the IP lists are addresses or networks; a field left out keeps its value
+        app.db.set("session_hours", "48");
+        assert_eq!(call(Method::POST, "/api/security/policy", json!({"current": "the-right-password", "ip_deny": "10.0.0.0/33"})).await, StatusCode::BAD_REQUEST);
+        assert_eq!(call(Method::POST, "/api/security/policy", json!({"current": "the-right-password", "ip_deny": "nonsense"})).await, StatusCode::BAD_REQUEST);
+        assert_eq!(call(Method::POST, "/api/security/policy", json!({"current": "the-right-password", "ip_deny": "10.0.0.0/8, 2001:db8::/32"})).await, StatusCode::OK);
+        assert_eq!((app.db.get("ip_deny"), app.db.get("session_hours")), ("10.0.0.0/8, 2001:db8::/32".into(), "48".into()));
+        // a relay header on the login or the admin surface is refused; on a relayed path it is allowed
+        assert!(!relay_path("/api/login", "/api/login") && !relay_path("/api/users", "/api/users"));
+        assert!(relay_path("/sub/h/abc", "/sub/h/abc") || !crate::subiran::allowed_path("/sub/h/abc"));
+        let r = Request::builder().method(Method::POST).uri("/api/login").header("x-kanki-relay", "1.2.3.4;0;x").header("content-type", "application/json")
+            .header("x-forwarded-for", "203.0.113.51").body(axum::body::Body::from("{}")).unwrap();
+        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::FORBIDDEN);
+        // the bots' in-process names cannot be an admin's
+        assert!(reserved_admin_name("bot-admin") && reserved_admin_name("report-bot") && reserved_admin_name("token:x") && !reserved_admin_name("admin"));
     }
 
     /// The admin page's session: an HttpOnly cookie that counts only with the page's own header, and ends after
