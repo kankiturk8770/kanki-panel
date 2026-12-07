@@ -760,10 +760,12 @@ pub fn set_legacy_key(db: &crate::db::Db, k: &str) {
 #[cfg(test)]
 pub fn test_session(app: &App) -> String {
     let t = rand_token(32);
-    let _ = app.db.exec(
-        "INSERT INTO sessions(id,hash,username,ip,ua,created,last_seen,expires) VALUES(?1,?2,'admin','203.0.113.1','test',?3,?3,?4)",
-        &[&rand_token(8), &sha256_hex(&t), &now(), &(now() + 3600)],
-    );
+    app.db
+        .exec(
+            "INSERT INTO sessions(id,hash,username,ip,ua,created,last_seen,expires) VALUES(?1,?2,'admin','203.0.113.1','test',?3,?3,?4)",
+            &[&rand_token(8), &sha256_hex(&t), &now(), &(now() + 3600)],
+        )
+        .expect("test session");
     t
 }
 

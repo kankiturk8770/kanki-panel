@@ -551,9 +551,17 @@ pub async fn auto_link(app: &App) {
         if host.is_empty() {
             continue;
         }
-        let ips: Vec<String> = match tokio::net::lookup_host((host.as_str(), 443u16)).await {
-            Ok(it) => it.map(|a| a.ip().to_string()).collect(),
-            Err(_) => vec![],
+        // a resolver that does not answer must not hold the loop (each name gets 5 s)
+        let ips: Vec<String> = match tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), 443u16))).await {
+            Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
+            Ok(Err(e)) => {
+                eprintln!("servers: {} does not resolve: {}", host, e);
+                vec![]
+            }
+            Err(_) => {
+                eprintln!("servers: {} did not resolve in time", host);
+                vec![]
+            }
         };
         let hit = list.iter_mut().find(|s| {
             if !s.node.is_empty() || !s.join.is_empty() {
@@ -588,7 +596,10 @@ pub async fn auto_link(app: &App) {
 pub async fn link_loop(app: Arc<App>) {
     tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     loop {
-        auto_link(&app).await;
+        // while the panel moves to another server its lists are frozen: nothing is linked meanwhile
+        if !crate::migrate::frozen() {
+            auto_link(&app).await;
+        }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
@@ -699,7 +710,8 @@ pub fn list_json(app: &App) -> Value {
                        "stats": tp::agent_stats(&s.id),
                        // 3.71: what listens on it now (Ports page; an Iran server without a VPN part too)
                        "listen": listen_json(&s.id),
-                       "can_update": at > 0 && t - at < 20 && !ver.is_empty() && ver != crate::VERSION },
+                       // only an older agent is offered the panel's version (a newer one is never moved back)
+                       "can_update": at > 0 && t - at < 20 && !ver.is_empty() && ver_lt(&ver, crate::VERSION) },
             "node": node, "ports": if s.node.is_empty() { json!({}) } else { ports_json(&uses, &s.node) },
             // the ports a joined server really uses, not the ones planned when it joined (3.58.1)
             "planned": if !s.node.is_empty() && app.db.node(&s.node).is_some() { node_ports(app, &s.node) } else { s.ports.clone() }, "pending": pending, "vpn_wanted": s.vpn, "domain": s.domain, "ssl": !s.no_ssl,
@@ -854,19 +866,13 @@ async fn replace_machine(State(app): St, h: HeaderMap, Path(id): Path<String>, J
     } else {
         s.replace = false;
     }
-    // 3.58.1: always the ports the node really uses now (the ones planned at join time could have moved since)
-    let need_ports = node_alive && node_ports(&app, &s.node).iter().all(|p| *p > 0);
+    // 3.58.1: the ports the node really uses now (the ones planned at join time could have moved since), each
+    // protocol on its own: one the node reports replaces the planned one, one it does not report keeps it
+    if node_alive {
+        s.ports = merge_ports(&s.ports, &node_ports(&app, &s.node));
+    }
     let mut c = s.clone();
     tp::save_servers(&app, &list);
-    if need_ports {
-        // the ports the node uses now, so users' files keep their ports
-        c.ports = node_ports(&app, &c.node);
-        let mut list = tp::servers(&app);
-        if let Some(x) = list.iter_mut().find(|x| x.id == id) {
-            x.ports = c.ports.clone();
-        }
-        tp::save_servers(&app, &list);
-    }
     drop(edit);
     if !node_alive {
         c.join.clear();
@@ -877,8 +883,14 @@ async fn replace_machine(State(app): St, h: HeaderMap, Path(id): Path<String>, J
 /// [WireGuard, AmneziaWG, Hysteria2] ports node `nid` uses now (0 = none known)
 fn node_ports(app: &App, nid: &str) -> Vec<u16> {
     let info = app.db.node(nid).map(|n| crate::api::node_info(&n)).unwrap_or(Value::Null);
-    let p = |k: &str| info[k].as_str().and_then(|x| x.trim().parse().ok()).or_else(|| info[k].as_u64().map(|x| x as u16)).unwrap_or(0);
+    // a number out of the port range is no port (it was cut to 16 bits: 65537 read as 1)
+    let p = |k: &str| info[k].as_str().and_then(|x| x.trim().parse().ok()).or_else(|| info[k].as_u64().and_then(|x| u16::try_from(x).ok())).unwrap_or(0);
     vec![p("wg_port"), p("awg_port"), p("hy2_port")]
+}
+
+/// The planned ports with each one the node reports now (non-zero) in its place
+fn merge_ports(planned: &[u16], now: &[u16]) -> Vec<u16> {
+    (0..PROTOS.len()).map(|i| now.get(i).copied().filter(|p| *p > 0).or_else(|| planned.get(i).copied()).unwrap_or(0)).collect()
 }
 
 /// The command of a server again (a new join token when the old one ran out)
@@ -928,66 +940,70 @@ const BAD_ADDR: &str = "server address: a domain or IP only, without port, space
 /// { name?, loc?, addr?, tunnel?, tunnel_core? }
 async fn edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "nodes");
-    // { tunnel: { on, host, name } }: the copy of every config through this server's tunnel
-    if let Some(t) = b.get("tunnel").filter(|t| t.is_object()) {
-        let known = id == "local" || id.starts_with("node:") || tp::servers(&app).iter().any(|s| s.id == id);
-        if !known {
-            return err(StatusCode::NOT_FOUND, "unknown server");
-        }
-        if let Err(e) = crate::twin::save(&app, &id, t) {
-            return err(StatusCode::BAD_REQUEST, &e);
-        }
+    // everything is checked first: a refused field leaves every other one as it was
+    let known = match id.strip_prefix("node:") {
+        Some(nid) => app.db.node(nid).is_some(),
+        None => id == "local" || tp::servers(&app).iter().any(|s| s.id == id),
+    };
+    if !known {
+        return err(StatusCode::NOT_FOUND, "unknown server");
     }
-    // { tunnel_core: { core, host } }: one core's own Iran address for its second config (VPN services)
-    if let Some(t) = b.get("tunnel_core").filter(|t| t.is_object()) {
-        let known = id == "local" || id.starts_with("node:") || tp::servers(&app).iter().any(|s| s.id == id);
-        if !known {
-            return err(StatusCode::NOT_FOUND, "unknown server");
-        }
-        if let Err(e) = crate::twin::save_core(&app, &id, t) {
-            return err(StatusCode::BAD_REQUEST, &e);
-        }
+    // { tunnel: { name } }: the name of this server's tunnel configs in the app
+    let twin = match b.get("tunnel").filter(|t| t.is_object()).map(crate::twin::check) {
+        Some(Ok(o)) => Some(o),
+        Some(Err(e)) => return err(StatusCode::BAD_REQUEST, &e),
+        None => None,
+    };
+    // { tunnel_core: { core, host } }: from an older page; only checked (a core has no address of its own since 3.61)
+    if let Some(Err(e)) = b.get("tunnel_core").filter(|t| t.is_object()).map(crate::twin::check_core) {
+        return err(StatusCode::BAD_REQUEST, &e);
     }
+    let addr = b["addr"].as_str().map(|a| a.trim().to_string());
+    if addr.as_deref().is_some_and(|a| !a.is_empty() && !crate::twin::valid_host(a)) {
+        return err(StatusCode::BAD_REQUEST, BAD_ADDR);
+    }
+    let name = b["name"].as_str().map(|s| s.trim().chars().take(40).collect::<String>()).filter(|s| !s.is_empty());
+    if let Some(o) = twin {
+        crate::twin::put_opt(&app, &id, o);
+    }
+    let rename = |nid: &str, n: &str| match app.db.exec("UPDATE nodes SET name=?1 WHERE id=?2", &[&n, &nid]) {
+        Ok(_) => None,
+        Err(e) => Some(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the name was not saved: {}", e))),
+    };
     if id == "local" {
-        if let Some(n) = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            let _ = app.db.exec("UPDATE nodes SET name=?1 WHERE id='local'", &[&n]);
+        if let Some(r) = name.as_deref().and_then(|n| rename("local", n)) {
+            return r;
         }
         if let Some(l) = b["loc"].as_str() {
             app.db.set("tun_local_loc", &clean_loc(l));
         }
-        if let Some(a) = b["addr"].as_str() {
-            let a = a.trim();
-            if !a.is_empty() && !crate::twin::valid_host(a) {
-                return err(StatusCode::BAD_REQUEST, BAD_ADDR);
-            }
+        if let Some(a) = &addr {
             app.db.set("tun_local_addr", a);
         }
         return Json(json!({ "ok": true })).into_response();
     }
     if let Some(nid) = id.strip_prefix("node:") {
-        if let Some(n) = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            let _ = app.db.exec("UPDATE nodes SET name=?1 WHERE id=?2", &[&n, &nid]);
+        if let Some(r) = name.as_deref().and_then(|n| rename(nid, n)) {
+            return r;
         }
         return Json(json!({ "ok": true })).into_response();
     }
     let _edit = tp::servers_edit();
     let mut list = tp::servers(&app);
     let Some(s) = list.iter_mut().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "unknown server") };
-    if let Some(n) = b["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        s.name = n.chars().take(40).collect();
+    if let Some(n) = name {
+        s.name = n;
         if !s.node.is_empty() {
-            let _ = app.db.exec("UPDATE nodes SET name=?1 WHERE id=?2", &[&s.name, &s.node]);
+            if let Some(r) = rename(&s.node, &s.name) {
+                return r;
+            }
         }
     }
     if let Some(l) = b["loc"].as_str() {
         s.loc = clean_loc(l);
     }
-    if let Some(a) = b["addr"].as_str() {
-        let a = a.trim();
-        if !a.is_empty() && !crate::twin::valid_host(a) {
-            return err(StatusCode::BAD_REQUEST, BAD_ADDR);
-        }
-        s.addr = a.to_string();
+    if let Some(a) = addr {
+        s.addr = a;
     }
     if let Some(v) = b["ssl"].as_bool() {
         s.no_ssl = !v;
@@ -1474,19 +1490,6 @@ async fn drop_vpn(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respo
 /// use it go too (without it, a server with tunnels answers 409 with their names, to ask first).
 async fn remove(State(app): St, h: HeaderMap, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
     let _ = guard!(app, h, "nodes");
-    if id == "local" {
-        return err(StatusCode::BAD_REQUEST, "the panel server cannot be removed");
-    }
-    if let Some(nid) = id.strip_prefix("node:") {
-        let n = crate::api::delete_node(&app, nid);
-        crate::twin::forget(&app, &id);
-        let name = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
-        let rid = tp::track("node", &name, n.iter().map(|n| tp::node_step(&n.id, &n.name)).collect());
-        if let Some(n) = n {
-            crate::api::spawn_node_removal(&app, n);
-        }
-        return Json(json!({ "ok": true, "removal": rid })).into_response();
-    }
     let with_tunnels = q.get("tunnels").map(|v| v == "1").unwrap_or(false);
     let used: Vec<Value> = tp::tunnels(&app)
         .into_iter()
@@ -1512,6 +1515,10 @@ pub fn purge_server(app: &Arc<App>, id: &str, with_tunnels: bool) -> Result<Stri
         return Err((StatusCode::BAD_REQUEST, "the panel server cannot be removed".into()));
     }
     if let Some(nid) = id.strip_prefix("node:") {
+        // a server that is not there (removed already, a mistyped id): nothing is tracked or forgotten
+        if app.db.node(nid).is_none() {
+            return Err((StatusCode::NOT_FOUND, "unknown server".into()));
+        }
         let n = crate::api::delete_node(app, nid);
         crate::twin::forget(app, id);
         let name = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
@@ -1669,9 +1676,11 @@ async fn dl_sig(State(app): St, h: HeaderMap) -> Response {
     if let Err(r) = dl_ok(&app, &h) {
         return r;
     }
-    match crate::release::own_signature() {
-        Some(s) => ([(header::CONTENT_TYPE, "text/plain")], s).into_response(),
-        None => (StatusCode::NOT_FOUND, "no signature").into_response(),
+    // only a signature of the very program served at /dl (the file is read and checked off the async workers)
+    match tokio::task::spawn_blocking(crate::release::own_signature).await {
+        Ok(Some(s)) => ([(header::CONTENT_TYPE, "text/plain")], s).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no signature").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
@@ -1942,5 +1951,53 @@ mod tests {
     fn the_installer_is_built_in() {
         assert!(INSTALL_SH.starts_with("#!/usr/bin/env bash"));
         assert!(INSTALL_SH.contains("KANKI_PORTS"));
+    }
+
+    /// a moved server keeps every planned port the new machine does not report, and takes each it does
+    #[test]
+    fn ports_merge_slot_by_slot() {
+        assert_eq!(merge_ports(&[51820, 51821, 8443], &[0, 0, 0]), vec![51820, 51821, 8443]);
+        assert_eq!(merge_ports(&[51820, 51821, 8443], &[0, 40000, 0]), vec![51820, 40000, 8443]);
+        assert_eq!(merge_ports(&[51820], &[1, 2, 3]), vec![1, 2, 3]);
+        assert_eq!(merge_ports(&[], &[]), vec![0; PROTOS.len()]);
+    }
+
+    /// an edit with one refused field changes nothing: the tunnel name is not saved before a bad address is refused
+    #[tokio::test]
+    async fn a_refused_edit_changes_nothing() {
+        use tower::ServiceExt;
+        let app = crate::test_app();
+        let t = crate::auth::test_session(&app);
+        let put = |id: &str, body: Value| {
+            let r = axum::http::Request::builder().method("PUT").uri(format!("/api/servers/{}", id)).header("authorization", format!("Bearer {}", t))
+                .header("content-type", "application/json").header("x-forwarded-for", "203.0.113.71").body(axum::body::Body::from(body.to_string())).unwrap();
+            crate::api::master_router(app.clone()).oneshot(r)
+        };
+        let res = put("local", json!({ "tunnel": { "name": "Finland" }, "addr": "ir.example.com:8443", "name": "New" })).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(!crate::twin::all(&app).contains_key("local"));
+        assert_eq!(app.db.get("tun_local_addr"), "");
+        let res = put("local", json!({ "tunnel": { "name": "<b>" }, "addr": "ir.example.com" })).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(app.db.get("tun_local_addr"), "");
+        let res = put("node:n-missing", json!({ "name": "x" })).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        // the same edit with a good address is kept whole
+        let res = put("local", json!({ "tunnel": { "name": "Finland" }, "addr": "ir.example.com" })).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(crate::twin::all(&app).get("local").map(|o| o.name.clone()), Some("Finland".into()));
+        assert_eq!(app.db.get("tun_local_addr"), "ir.example.com");
+    }
+
+    /// removing a server that is not there answers 404 and tracks nothing
+    #[test]
+    fn removing_a_missing_node_is_not_found() {
+        let app = test_app();
+        let before = tp::servers(&app).len();
+        match purge_server(&app, "node:n-missing", false) {
+            Err((code, _)) => assert_eq!(code, StatusCode::NOT_FOUND),
+            Ok(r) => panic!("a missing node was removed: {}", r),
+        }
+        assert_eq!(tp::servers(&app).len(), before);
     }
 }

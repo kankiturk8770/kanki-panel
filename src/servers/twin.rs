@@ -42,6 +42,7 @@ pub fn all(app: &App) -> HashMap<String, Opt> {
 
 /// 3.61: the typed Iran addresses (server, every core) go once: the tunnels give them now
 pub fn drop_retired(app: &App) {
+    let _g = edit();
     if app.db.get("twin_auto_v1") == "1" {
         return;
     }
@@ -56,24 +57,28 @@ pub fn drop_retired(app: &App) {
     app.db.set("twin_auto_v1", "1");
 }
 
+/// Held across every read-change-write of `srv_tunnel`
+fn edit() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn store(app: &App, m: &HashMap<String, Opt>) {
     app.db.set(KEY, &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()));
 }
 
-/// { name } from the Servers page: the name of the tunnel configs in the app (the address comes from the tunnels)
-pub fn save(app: &App, key: &str, b: &Value) -> Result<(), String> {
+/// { name } from the Servers page, checked: the name of the tunnel configs in the app (the address comes from
+/// the tunnels)
+pub fn check(b: &Value) -> Result<Opt, String> {
     let name = b["name"].as_str().unwrap_or("").trim().to_string();
     if name.chars().count() > 40 || name.chars().any(|c| c.is_control() || "<>\"".contains(c)) {
         return Err("tunnel name: up to 40 letters, no < > \"".into());
     }
-    let m = all(app);
-    let o = Opt { name, ..Default::default() };
-    put(app, m, key, o);
-    Ok(())
+    Ok(Opt { name, ..Default::default() })
 }
 
 /// { core, host } from an older page: a core no longer has an address of its own (3.61), so nothing is kept
-pub fn save_core(_app: &App, _key: &str, b: &Value) -> Result<(), String> {
+pub fn check_core(b: &Value) -> Result<(), String> {
     let core = b["core"].as_str().unwrap_or("");
     if !CORES.contains(&core) {
         return Err("unknown core".into());
@@ -81,7 +86,10 @@ pub fn save_core(_app: &App, _key: &str, b: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn put(app: &App, mut m: HashMap<String, Opt>, key: &str, o: Opt) {
+/// Keeps `o` (checked by `check`) for server `key`
+pub fn put_opt(app: &App, key: &str, o: Opt) {
+    let _g = edit();
+    let mut m = all(app);
     if o == Opt::default() {
         m.remove(key);
     } else {
@@ -92,6 +100,7 @@ fn put(app: &App, mut m: HashMap<String, Opt>, key: &str, o: Opt) {
 
 /// A removed server takes its tunnel setting with it
 pub fn forget(app: &App, key: &str) {
+    let _g = edit();
     let mut m = all(app);
     if m.remove(key).is_some() {
         store(app, &m);
@@ -104,7 +113,16 @@ pub fn valid_host(h: &str) -> bool {
         let ip = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(h);
         return ip.parse::<std::net::Ipv6Addr>().is_ok();
     }
-    !h.is_empty() && h.len() <= 253 && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    if h.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    // a name: labels of 1 to 63 letters, digits and '-', never starting or ending with '-' (no empty label, so
+    // no leading, trailing or double dot), and not all digits at the end (a mistyped IPv4 address like 1.2.3)
+    let labels: Vec<&str> = h.split('.').collect();
+    !h.is_empty()
+        && h.len() <= 253
+        && labels.iter().all(|l| (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        && !labels.last().is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit()))
 }
 
 /// The tunnel server id of a VPN node ("local" for the panel server; "" = it has no agent)
@@ -231,7 +249,7 @@ pub fn core_port(n: &Node, core: &str) -> Option<u16> {
         _ => return None,
     };
     let i = crate::api::node_info(n);
-    i[k].as_str().and_then(|s| s.trim().parse::<u16>().ok()).or_else(|| i[k].as_u64().map(|p| p as u16)).filter(|p| *p > 0)
+    i[k].as_str().and_then(|s| s.trim().parse::<u16>().ok()).or_else(|| i[k].as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0)
 }
 
 /// The tunnel of an Xray inbound by its server's tunnel server id: the Iran server that carries its port
@@ -268,17 +286,17 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
         if crate::direct::through_tunnel(app, &n) {
             main_via = "tunnel";
         }
-        let i = crate::api::node_info(&n);
-        let num = |k: &str| i[k].as_str().and_then(|s| s.parse::<u16>().ok()).or_else(|| i[k].as_u64().map(|p| p as u16)).filter(|p| *p > 0);
-        for (k, p, c) in [("wg_port", "WireGuard", "wg"), ("awg_port", "AmneziaWG", "awg"), ("hy2_port", "Hysteria2", "hy2")] {
-            if let Some(port) = num(k) {
+        for c in ["wg", "awg", "hy2"] {
+            if let Some(port) = core_port(&n, c) {
+                let p = match c { "wg" => "WireGuard", "awg" => "AmneziaWG", _ => "Hysteria2" };
                 ports.extend(row(p.to_string(), c, port, false));
             }
         }
     }
     if !sid.is_empty() {
         let x = crate::xray::panel::settings(app);
-        for ib in x.inbounds.iter().filter(|ib| ib.enabled && ib.server == sid && ib.link_host.trim().is_empty() && ib.link_port == 0) {
+        // an inbound linked through a CDN gets no tunnel copy (`link_tunnel` gives none: its links use the CDN)
+        for ib in x.inbounds.iter().filter(|ib| ib.enabled && ib.server == sid && ib.link_host.trim().is_empty() && ib.link_port == 0 && ib.cdn_address.trim().is_empty()) {
             let name = if ib.remark.is_empty() { format!("Xray {}", ib.protocol) } else { format!("Xray {}", ib.remark) };
             ports.extend(row(name, "xray", ib.port, ib.network != "kcp"));
         }
@@ -309,6 +327,20 @@ mod tests {
         assert!(!valid_host("ir.example.com:8443"));
         assert!(!valid_host("5.5.5.5:443"));
         assert!(!valid_host("[ir.example.com]"));
+        // names are checked label by label
+        assert!(!valid_host("-ir.example.com"));
+        assert!(!valid_host("ir-.example.com"));
+        assert!(!valid_host("ir..example.com"));
+        assert!(!valid_host(".ir.example.com"));
+        assert!(!valid_host("ir.example.com."));
+        assert!(!valid_host(&format!("{}.example.com", "a".repeat(64))));
+        assert!(valid_host(&format!("{}.example.com", "a".repeat(63))));
+        assert!(!valid_host("ir_x.example.com"));
+        assert!(!valid_host(""));
+        // a mistyped IPv4 address is no name
+        assert!(!valid_host("1.2.3"));
+        assert!(!valid_host("1.2.3.256"));
+        assert!(valid_host("1.example.com"));
     }
 
     /// 3.61: every core's second config takes the Iran server of the tunnel that carries its own port (Kanki,

@@ -3739,7 +3739,7 @@ async fn agent_binary(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     let sum = crate::release::sha256_hex(&bytes);
     // 3.69: the release signature goes along (the agent checks it with its own built-in key); the panel checks
     // first that it is the signature of this very file, so a stale one is not handed out
-    let sig = crate::release::own_signature().filter(|s| crate::release::verify_update(&bytes, s).is_ok());
+    let sig = crate::release::own_signature_for(&bytes);
     let Some(sig) = sig else {
         return err(StatusCode::CONFLICT, "this panel's program has no release signature (installed by hand): update the panel first, then the servers");
     };

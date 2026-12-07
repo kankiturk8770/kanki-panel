@@ -151,10 +151,35 @@ pub fn verify_update(data: &[u8], sig_text: &str) -> Result<Verified, String> {
 /// Where the signature of the program that runs here is kept (served to the agents with the program)
 pub const SELF_SIG: &str = "/etc/kanki/kanki-panel.minisig";
 
-/// The signature of the program on disk, when there is one and it is of this file
+/// The kept signature, when it is a valid release signature of `bytes` (this program's file) naming a version:
+/// a stale one (left by a program updated by hand) or a forged one is never handed to the agents
+pub fn own_signature_for(bytes: &[u8]) -> Option<String> {
+    let t = match std::fs::read_to_string(SELF_SIG) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("release: {}: {}", SELF_SIG, e);
+            return None;
+        }
+    };
+    match verify_update(bytes, &t) {
+        Ok(v) if v.version().is_some() => Some(t),
+        Ok(_) => {
+            eprintln!("release: {} names no version: not handed out", SELF_SIG);
+            None
+        }
+        Err(e) => {
+            eprintln!("release: {} is not the signature of this program: {}", SELF_SIG, e);
+            None
+        }
+    }
+}
+
+/// `own_signature_for` the program file that runs here (read from disk: call it off the async workers)
 pub fn own_signature() -> Option<String> {
-    let t = std::fs::read_to_string(SELF_SIG).ok()?;
-    (t.len() <= 4096).then_some(t)
+    let path = crate::util::exe_path().map_err(|e| eprintln!("release: {}", e)).ok()?;
+    let bytes = std::fs::read(&path).map_err(|e| eprintln!("release: {}: {}", path.display(), e)).ok()?;
+    own_signature_for(&bytes)
 }
 
 pub fn save_own_signature(sig: &str) -> Result<(), String> {

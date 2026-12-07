@@ -2926,7 +2926,7 @@ mod tests {
         let t2 = crate::tunnel::panel::Tunnel { id: "b".into(), entry: "ir2".into(), exit: "de".into(), tcp: vec!["9443:2083".into()], enabled: true, ..Default::default() };
         app.db.set("tun_list", &serde_json::to_string(&vec![t2.clone()]).unwrap());
         // an address typed before 3.61 (server or Xray's own) changes nothing
-        crate::twin::save_core(&app, "de", &json!({ "core": "xray", "host": "old.example.com" })).unwrap();
+        crate::twin::check_core(&json!({ "core": "xray", "host": "old.example.com" })).unwrap();
         app.db.set("srv_tunnel", &json!({ "de": { "on": true, "host": "old.example.com", "cores": { "xray": "old.example.com" } } }).to_string());
         let l = user_links_at(&app, &u);
         assert_eq!(l.len(), 4, "{:?}", l);

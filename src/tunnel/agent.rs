@@ -489,7 +489,9 @@ async fn update_from_panel(http: &reqwest::Client, panel: &str, id: &str, token:
     }
     let sig = sig.ok_or("the panel sent no release signature: update aborted (update the panel first, or this server by hand)")?;
     let v = crate::release::verify_update(&bytes, &sig).map_err(|e| format!("signature check failed, update aborted: {}", e))?;
-    if v.version().is_some_and(|sv| crate::admin::newer(crate::VERSION, &sv)) {
+    // never back to an older program: the version is the signed one (a signature naming none is refused)
+    let signed_ver = v.version().ok_or("the signature names no version: update aborted")?;
+    if crate::admin::newer(crate::VERSION, &signed_ver) {
         return Err("the panel's program is older than this one: not installed".into());
     }
     let path = crate::util::exe_path().map_err(|e| e.to_string())?;
