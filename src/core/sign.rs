@@ -130,7 +130,7 @@ pub fn verify_reply(secret: &str, nonce: &str, h: &reqwest::header::HeaderMap, s
     if sig.len() != 32 {
         return Err(Refusal::Malformed);
     }
-    if (now - ts).abs() > MAX_SKEW {
+    if !in_window(ts, now) {
         return Err(Refusal::Expired);
     }
     let m = reply_mac(secret, ts, nonce, status, body).ok_or(Refusal::BadSignature)?;
@@ -206,7 +206,7 @@ pub fn verify(secret: &str, h: &axum::http::HeaderMap, method: &str, path: &str,
     if sig.len() != 32 {
         return Err(Refusal::Malformed);
     }
-    if (now - ts).abs() > MAX_SKEW {
+    if !in_window(ts, now) {
         return Err(Refusal::Expired);
     }
     let m = mac(secret, ts, &nonce, method, path, body).ok_or(Refusal::BadSignature)?;
@@ -216,43 +216,68 @@ pub fn verify(secret: &str, h: &axum::http::HeaderMap, method: &str, path: &str,
     if ts < floor() {
         return Err(Refusal::BeforeStart);
     }
-    if !remember(&nonce.to_ascii_lowercase(), ts, now) {
+    if !seen().lock().unwrap_or_else(|e| e.into_inner()).remember(&nonce.to_ascii_lowercase(), ts, now) {
         return Err(Refusal::Replayed);
     }
-    note_taken(ts);
+    // a time ahead of our clock (inside the skew) is kept as now: a sender's fast clock must not raise the floor
+    // of the next start above requests that are still good
+    note_taken(ts.min(now));
     Ok(())
 }
 
+/// `ts` is within `MAX_SKEW` of `now` (any two times, without overflow)
+pub fn in_window(ts: i64, now: i64) -> bool {
+    now.abs_diff(ts) <= MAX_SKEW as u64
+}
+
 struct Seen {
-    at: HashMap<String, i64>,
+    /// made at the first use (a `HashMap` cannot be made in a `static` initializer)
+    at: Option<HashMap<String, i64>>,
     order: VecDeque<(String, i64)>,
 }
 
-fn seen() -> &'static Mutex<Seen> {
-    static S: std::sync::OnceLock<Mutex<Seen>> = std::sync::OnceLock::new();
-    S.get_or_init(|| Mutex::new(Seen { at: HashMap::new(), order: VecDeque::new() }))
+impl Seen {
+    const fn new() -> Seen {
+        Seen { at: None, order: VecDeque::new() }
+    }
+
+    /// false when `nonce` was already used inside the window
+    fn remember(&mut self, nonce: &str, ts: i64, now: i64) -> bool {
+        // what is older than the window can never be accepted again: forget it
+        while let Some((n, t)) = self.order.front().cloned() {
+            if !in_window(t, now) || self.order.len() >= MAX_SEEN {
+                self.order.pop_front();
+                if let Some(at) = self.at.as_mut() {
+                    if at.get(&n) == Some(&t) {
+                        at.remove(&n);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        let at = self.at.get_or_insert_with(HashMap::new);
+        if at.contains_key(nonce) {
+            return false;
+        }
+        at.insert(nonce.to_string(), ts);
+        self.order.push_back((nonce.to_string(), ts));
+        true
+    }
 }
 
-/// false when `nonce` was already used inside the window (also the Iran relay's signed requests, `relay`)
-pub(crate) fn remember(nonce: &str, ts: i64, now: i64) -> bool {
-    let mut g = seen().lock().unwrap_or_else(|e| e.into_inner());
-    // what is older than the window can never be accepted again: forget it
-    while let Some((n, t)) = g.order.front().cloned() {
-        if now - t > MAX_SKEW || g.order.len() >= MAX_SEEN {
-            g.order.pop_front();
-            if g.at.get(&n) == Some(&t) {
-                g.at.remove(&n);
-            }
-        } else {
-            break;
-        }
-    }
-    if g.at.contains_key(nonce) {
-        return false;
-    }
-    g.at.insert(nonce.to_string(), ts);
-    g.order.push_back((nonce.to_string(), ts));
-    true
+/// The nonces of signed requests between the panel and its servers (`verify`)
+fn seen() -> &'static Mutex<Seen> {
+    static S: Mutex<Seen> = Mutex::new(Seen::new());
+    &S
+}
+
+/// false when `nonce` of a request of the Iran subscription relay was already used inside the window. A table of
+/// its own: the public relay's flood of requests can never push a server's nonce out of `seen()` early (and so
+/// open a replay of it), nor can the two kinds of nonce be played against each other.
+pub(crate) fn remember_relay(nonce: &str, ts: i64, now: i64) -> bool {
+    static S: Mutex<Seen> = Mutex::new(Seen::new());
+    S.lock().unwrap_or_else(|e| e.into_inner()).remember(nonce, ts, now)
 }
 
 #[cfg(test)]
@@ -341,6 +366,29 @@ mod tests {
         assert_eq!(floor_from(now, ""), now);
         assert_eq!(floor_from(now, "junk"), now);
         assert_eq!(floor_from(now, &i64::MAX.to_string()), now);
+    }
+
+    #[test]
+    fn relay_nonces_are_kept_apart_and_times_never_overflow() {
+        let now = crate::util::now();
+        let n = hex::encode(rand::random::<[u8; 16]>());
+        // the same nonce in the relay's table does not use up (or block) a server's request, and the other way round
+        assert!(remember_relay(&n, now, now));
+        assert!(!remember_relay(&n, now, now));
+        let h = hm(&[(TS, now.to_string()), (NONCE, n.clone()), (SIG, mac("s", now, &n, "GET", "/x", b"").map(|m| hex::encode(m.finalize().into_bytes())).unwrap())]);
+        assert_eq!(verify("s", &h, "GET", "/x", b"", now), Ok(()));
+        assert_eq!(verify("s", &h, "GET", "/x", b"", now), Err(Refusal::Replayed));
+        // a flood of relay nonces does not push a server's nonce out of its table
+        for _ in 0..2000 {
+            assert!(remember_relay(&hex::encode(rand::random::<[u8; 16]>()), now, now));
+        }
+        assert_eq!(verify("s", &h, "GET", "/x", b"", now), Err(Refusal::Replayed));
+        // the window holds at its edges and never overflows on extreme times
+        assert!(in_window(now - MAX_SKEW, now) && in_window(now + MAX_SKEW, now));
+        assert!(!in_window(now - MAX_SKEW - 1, now) && !in_window(now + MAX_SKEW + 1, now));
+        assert!(!in_window(i64::MIN, i64::MAX) && !in_window(i64::MAX, i64::MIN) && !in_window(i64::MIN, now));
+        let far = hm(&[(TS, i64::MIN.to_string()), (NONCE, n.clone()), (SIG, "00".repeat(32))]);
+        assert_eq!(verify("s", &far, "GET", "/x", b"", now), Err(Refusal::Expired));
     }
 
     #[test]

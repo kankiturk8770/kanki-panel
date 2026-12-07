@@ -633,7 +633,9 @@ async fn trials_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Res
     let _ = guard!(app, h, "users:write");
     match app.db.user(id) {
         Some(u) if is_trial(&u) => {
-            delete_user(&app, id);
+            if let Err(e) = delete_user(&app, id) {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the trial was not removed: {}", e));
+            }
             let a = app.clone();
             tokio::spawn(async move { crate::sync::sync_all(&a).await });
             Json(json!({ "ok": true })).into_response()
@@ -876,14 +878,17 @@ async fn users_update(State(app): St, h: HeaderMap, Path(id): Path<i64>, Json(b)
 
 /// Removes a user everywhere: the database rows and the Xray inbounds limited to it (its number is
 /// given to the next new user)
-pub fn delete_user(app: &App, id: i64) {
-    app.db.delete_user(id);
+pub fn delete_user(app: &App, id: i64) -> Result<(), String> {
+    app.db.delete_user(id)?;
     crate::xray::panel::forget_user(app, id);
+    Ok(())
 }
 
 async fn users_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
     let _ = guard!(app, h, "users:write");
-    delete_user(&app, id);
+    if let Err(e) = delete_user(&app, id) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the user was not removed: {}", e));
+    }
     spawn_sync(&app);
     Json(json!({ "ok": true })).into_response()
 }
@@ -896,16 +901,13 @@ pub fn user_action(app: &App, id: i64, action: &str, b: &Value) -> Result<(), St
         "enable" => app.db.exec("UPDATE users SET enabled=1 WHERE id=?1", &[&id]).map(|_| ()),
         "disable" => app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&id]).map(|_| ()),
         "regen" => {
-            let _ = app.db.exec("DELETE FROM peers WHERE user_id=?1", &[&id]);
+            app.db.exec("DELETE FROM peers WHERE user_id=?1", &[&id])?;
             // a new link: the device list starts again
             crate::devices::clear(app, id);
             // 3.69: a new code of 39 digits, and keyed credentials from now on (`creds`)
             app.db.exec("UPDATE users SET code=?1, cred=?2 WHERE id=?3", &[&util::rand_digits(crate::db::CODE_DIGITS), &crate::creds::KEYED, &id]).map(|_| ())
         }
-        "delete" => {
-            delete_user(app, id);
-            Ok(())
-        }
+        "delete" => delete_user(app, id),
         // 3.70: v2ray / gaming -> vip on the same account (same id, code, volume and end date)
         "upgrade" => {
             let to = b["tier"].as_str().and_then(crate::access::Tier::parse).unwrap_or(crate::access::Tier::Vip);
@@ -1152,15 +1154,19 @@ pub async fn leftover_loop(app: Arc<App>) {
 /// gives it back, so its server can be told to remove itself (`spawn_node_removal`).
 pub(crate) fn delete_node(app: &Arc<App>, id: &str) -> Option<Node> {
     let n = app.db.node(id);
-    let _ = app.db.exec("DELETE FROM nodes WHERE id=?1", &[&id]);
-    let _ = app.db.exec("DELETE FROM peers WHERE node_id=?1", &[&id]);
+    if let Err(e) = app.db.delete_node(id) {
+        eprintln!("{}: not removed from the database: {}", id, e);
+        return None;
+    }
     // nothing of it stays in the panel: users' server lists, its direct name,
     // where its traffic left to
     for u in app.db.users().into_iter().filter(|u| u.nodes.split(',').any(|x| x.trim() == id)) {
         let left: Vec<&str> = u.nodes.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && *x != id).collect();
         // a user who had only this server moves to the panel server (an empty list would mean "every server")
         let list = if left.is_empty() { "local".to_string() } else { left.join(",") };
-        let _ = app.db.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&list, &u.id]);
+        if let Err(e) = app.db.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&list, &u.id]) {
+            eprintln!("{}: the server list of user {} still names it: {}", id, u.id, e);
+        }
     }
     crate::twin::forget(app, &format!("node:{}", id));
     crate::cores::forget(app, id);

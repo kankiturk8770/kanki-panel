@@ -1884,7 +1884,14 @@ impl Bot {
             return;
         };
         let _ = self.call("sendChatAction", json!({"chat_id": chat, "action": "upload_document"})).await;
-        let part = reqwest::multipart::Part::bytes(bytes).file_name(f.file_name()).mime_str("application/vnd.android.package-archive").unwrap();
+        let part = match reqwest::multipart::Part::bytes(bytes).file_name(f.file_name()).mime_str(crate::apps::mime(abi)) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("bot: app file {}: {}", abi, e);
+                self.send(chat, "⚠️ ارسال فایل ناموفق بود؛ لطفاً چند دقیقه‌ی دیگر دوباره امتحان کنید یا با پشتیبانی در تماس باشید.", None).await;
+                return;
+            }
+        };
         let form = reqwest::multipart::Form::new().text("chat_id", chat.to_string()).text("caption", cap).text("parse_mode", "HTML").part("document", part);
         let r = self.http.post(format!("{}/bot{}/sendDocument", self.api, self.token)).multipart(form).timeout(std::time::Duration::from_secs(600)).send().await;
         let v: Value = match r {
@@ -4357,8 +4364,13 @@ impl Bot {
                     return true;
                 }
                 // the customer never got it (the bot cannot message them): the account goes and the trial stays theirs
-                crate::api::delete_user(&self.app, u.id);
-                let _ = self.db().exec("UPDATE bot_users SET trial_used=0 WHERE tg_id=?1", &[&uid]);
+                if let Err(e) = crate::api::delete_user(&self.app, u.id) {
+                    eprintln!("bot: the undelivered trial {} was not removed: {}", u.id, e);
+                    return false;
+                }
+                if let Err(e) = self.db().exec("UPDATE bot_users SET trial_used=0 WHERE tg_id=?1", &[&uid]) {
+                    eprintln!("bot: the trial of {} is still marked used: {}", uid, e);
+                }
                 let a = self.app.clone();
                 tokio::spawn(async move { sync::sync_all(&a).await });
                 false
@@ -5168,7 +5180,15 @@ impl Bot {
                     // the same as the panel's «new link»: new keys too, so the old configs stop working
                     "rgn" => crate::api::user_action(&self.app, id, "regen", &serde_json::Value::Null),
                     "del" => return self.edit(chat, mid, "⚠️ کاربر کامل حذف شود؟", Some(ik(vec![vec![b("🗑 بله", &format!("u:dly:{}", id))], vec![b("⬅️ پنل مدیریت", "adm")]]))).await,
-                    "dly" => { crate::api::delete_user(&self.app, id); let a = self.app.clone(); tokio::spawn(async move { sync::sync_all(&a).await }); return self.edit(chat, mid, "🗑 حذف شد.", back).await; }
+                    "dly" => {
+                        if let Err(e) = crate::api::delete_user(&self.app, id) {
+                            eprintln!("bot: user {} not removed: {}", id, e);
+                            return self.edit(chat, mid, "⚠️ حذف نشد؛ دوباره امتحان کنید.", back).await;
+                        }
+                        let a = self.app.clone();
+                        tokio::spawn(async move { sync::sync_all(&a).await });
+                        return self.edit(chat, mid, "🗑 حذف شد.", back).await;
+                    }
                     _ => Ok(()),
                 };
                 let a = self.app.clone();
@@ -5555,7 +5575,10 @@ impl Bot {
     async fn clean_trials(&self) {
         let done = self.db().finished_trials();
         for u in &done {
-            crate::api::delete_user(&self.app, u.id);
+            if let Err(e) = crate::api::delete_user(&self.app, u.id) {
+                eprintln!("bot: finished trial {} not removed: {}", u.id, e);
+                continue;
+            }
             if u.tg_id != 0 && u.warned & 16 == 0 {
                 self.trial_offer_msg(u.tg_id, true).await;
             }

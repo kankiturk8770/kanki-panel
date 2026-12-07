@@ -566,7 +566,9 @@ pub async fn run(app: Arc<App>) {
         sweep(&app, now());
         let gone = app.db.finished_trials();
         for u in &gone {
-            crate::api::delete_user(&app, u.id);
+            if let Err(e) = crate::api::delete_user(&app, u.id) {
+                eprintln!("app: finished trial {} not removed: {}", u.id, e);
+            }
         }
         let orders = pending_orders(&app);
         let mut by_wallet: HashMap<String, Vec<AppOrder>> = HashMap::new();

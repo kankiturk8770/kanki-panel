@@ -2856,7 +2856,7 @@ mod tests {
             ],
             ..Default::default()
         });
-        crate::api::delete_user(&app, a.id);
+        crate::api::delete_user(&app, a.id).unwrap();
         // the next new user gets the same number, and must not get A's inbound
         let c = app.db.create_user("CCC", 0.0, 30, 1, "xray", "", "", 0).unwrap();
         assert_eq!(c.id, a.id);

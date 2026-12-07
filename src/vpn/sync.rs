@@ -1624,7 +1624,7 @@ mod drain_tests {
         let names: Vec<&String> = req.hy2.values().collect();
         assert!(names.contains(&&old.username) && names.contains(&&named.username) && !names.contains(&&new.username));
         // its number goes to the next new user: no place on the drained server comes with it
-        app.db.delete_user(old.id);
+        app.db.delete_user(old.id).unwrap();
         let again = app.db.create_user("again", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
         assert_eq!(again.id, old.id);
         assert!(crate::api::user_nodes(&app, &again).iter().all(|x| x.id != "n1"));

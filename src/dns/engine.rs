@@ -1008,7 +1008,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 }
 
 /// Read until the TLS ClientHello is complete; (bytes read, server name).
-async fn read_hello(s: &mut TcpStream) -> Option<(Vec<u8>, String)> {
+pub(crate) async fn read_hello(s: &mut TcpStream) -> Option<(Vec<u8>, String)> {
     let mut buf = Vec::with_capacity(2048);
     let f = async {
         let mut tmp = [0u8; 4096];

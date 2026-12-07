@@ -595,7 +595,7 @@ pub async fn run(version: &str) {
     let xray_err: Arc<Mutex<Option<String>>> = Arc::default();
     let (dns_job, xray_job, update_job) = (OneAtATime::default(), OneAtATime::default(), OneAtATime::default());
     // the subscription's HTTPS listener (when this Iran server serves it)
-    let mut subsrv = crate::subiran::Runner::from_disk();
+    let mut subsrv = crate::subiran::Runner::from_disk().await;
     // the panel took a signed report (it never gets the bare token again) / it is older (since when). 3.69: kept
     // on disk, so a restart does not send the token again
     let mut signed_ok = sig_state().signed_ok;
@@ -716,7 +716,7 @@ pub async fn run(version: &str) {
                     if let Some(Err(e)) = off_thread("Xray removal", || crate::xray::deploy(None, None)).await {
                         eprintln!("Xray removal: {}", e);
                     }
-                    subsrv.apply(None);
+                    subsrv.apply(None).await;
                     remove_logged(CACHE);
                     last.clear();
                     // the Hysteria2 / AmneziaWG tunnel workers stop their units and routes by themselves
@@ -855,7 +855,7 @@ pub async fn run(version: &str) {
                 }
             }
             // the subscription listener: its config, or Null (none here)
-            subsrv.apply(serde_json::from_value(v["subsrv"].clone()).ok());
+            subsrv.apply(serde_json::from_value(v["subsrv"].clone()).ok()).await;
             if v["update"].as_bool() == Some(true) && update_tried.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true) {
                 if let Some(flight) = update_job.try_start() {
                     update_tried = Some(std::time::Instant::now());

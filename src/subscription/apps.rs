@@ -49,11 +49,14 @@ pub struct AppFile {
 impl AppFile {
     /// "KankiVPN-1.15.1-arm64.apk"
     pub fn file_name(&self) -> String {
-        if !self.name.is_empty() {
-            return self.name.clone();
+        // cleaned again: a name saved before 3.85 may still carry a quote (it would end the header's filename)
+        let own = clean_name(&self.name);
+        if !own.is_empty() {
+            return own;
         }
         let v = if self.version.is_empty() { String::new() } else { format!("-{}", self.version) };
-        format!("KankiVPN{}-{}.apk", v, short(&self.abi))
+        let ext = if self.abi == "windows" { "exe" } else { "apk" };
+        format!("KankiVPN{}-{}.{}", v, short(&self.abi), ext)
     }
 
     /// "Kanki VPN 1.15.1 · arm64"
@@ -124,6 +127,42 @@ pub fn version_of(name: &str) -> String {
     String::new()
 }
 
+/// A file name fit for a Content-Disposition header and a Telegram caption: no control characters, no path, no
+/// quote, at most 80 characters
+fn clean_name(n: &str) -> String {
+    n.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '"')).take(80).collect::<String>().trim().to_string()
+}
+
+/// The extension of the Windows file, lower case, when it is one it may have: an installer (.exe) or a zip
+fn windows_ext(name: &str) -> Option<&'static str> {
+    match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
+        Some("exe") => Some("exe"),
+        Some("zip") => Some("zip"),
+        _ => None,
+    }
+}
+
+/// The Windows file is what its name says: a PE program (`MZ`) for .exe, a zip (`PK\x03\x04`) for .zip
+fn looks_like_windows(b: &[u8], ext: &str) -> bool {
+    b.len() > 64 * 1024
+        && match ext {
+            "exe" => b.starts_with(b"MZ"),
+            "zip" => b.starts_with(b"PK\x03\x04"),
+            _ => false,
+        }
+}
+
+/// The type a file of `abi` is sent as: an Android app, or (Windows) plain bytes a browser never opens itself
+pub fn mime(abi: &str) -> &'static str {
+    if abi == "windows" { "application/octet-stream" } else { "application/vnd.android.package-archive" }
+}
+
+/// Held across every read-change-write of the list (an upload, the bot's file, an edit, a removal)
+fn files_edit() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn clean_version(v: &str) -> String {
     v.trim().trim_start_matches(['v', 'V']).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').take(24).collect()
 }
@@ -159,6 +198,7 @@ pub fn get_file(app: &App, abi: &str) -> Option<AppFile> {
 
 /// The bot sent this file once: Telegram's id is kept to send it again without uploading.
 pub fn set_tg(app: &App, abi: &str, file_id: &str) {
+    let _g = files_edit();
     let mut v = list(app);
     if let Some(f) = v.iter_mut().find(|f| f.abi == abi) {
         f.tg = file_id.to_string();
@@ -177,9 +217,13 @@ pub fn put_tg(app: &App, abi: &str, file_id: &str, name: &str, size: u64) -> Res
     if !ABIS.contains(&abi) || file_id.is_empty() {
         return Err("unknown file type".into());
     }
-    let _ = std::fs::remove_file(path(app, abi));
+    if abi == "windows" && windows_ext(name).is_none() {
+        return Err("the Windows file is an .exe or a .zip".into());
+    }
+    let _g = files_edit();
+    crate::sys::remove(std::path::Path::new(&path(app, abi)));
     let f = AppFile { abi: abi.to_string(), version: clean_version(&version_of(name)), size, sha256: String::new(), at: crate::util::now(),
-        tg: file_id.to_string(), tg_only: true, name: name.chars().filter(|c| !c.is_control() && *c != '/' && *c != '\\').take(80).collect() };
+        tg: file_id.to_string(), tg_only: true, name: clean_name(name) };
     let mut v: Vec<AppFile> = serde_json::from_str(&app.db.get(KEY)).unwrap_or_default();
     v.retain(|x| x.abi != abi);
     v.push(f.clone());
@@ -189,7 +233,8 @@ pub fn put_tg(app: &App, abi: &str, file_id: &str, name: &str, size: u64) -> Res
 
 /// Removes the app file of one type (from the list, and its server copy)
 pub fn drop_type(app: &App, abi: &str) {
-    let _ = std::fs::remove_file(path(app, abi));
+    let _g = files_edit();
+    crate::sys::remove(std::path::Path::new(&path(app, abi)));
     let mut v: Vec<AppFile> = serde_json::from_str(&app.db.get(KEY)).unwrap_or_default();
     v.retain(|x| x.abi != abi);
     save(app, &v);
@@ -240,31 +285,56 @@ async fn upload(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, St
             None => return err(StatusCode::BAD_REQUEST, "choose the phone type of this file (arm64, armv7 or universal)"),
         },
     };
-    if !looks_like_apk(&body) {
-        return err(StatusCode::BAD_REQUEST, "this is not an Android app (.apk)");
-    }
+    // the Windows file keeps its own name (an installer or a zip, as uploaded); an Android one is named by its type
+    let own_name = if abi == "windows" {
+        let Some(ext) = windows_ext(&name) else { return err(StatusCode::BAD_REQUEST, "the Windows file is an .exe or a .zip") };
+        if !looks_like_windows(&body, ext) {
+            return err(StatusCode::BAD_REQUEST, &format!("this is not a Windows .{} file", ext));
+        }
+        clean_name(&name)
+    } else {
+        if !looks_like_apk(&body) {
+            return err(StatusCode::BAD_REQUEST, "this is not an Android app (.apk)");
+        }
+        String::new()
+    };
     let version = clean_version(q.get("version").map(|s| s.as_str()).filter(|s| !s.trim().is_empty()).unwrap_or(&version_of(&name)));
     // hashing up to 200 MB takes a moment: not on an async worker
-    let sum = {
-        let b = body.clone();
-        tokio::task::spawn_blocking(move || {
-            use sha2::{Digest, Sha256};
-            hex::encode(Sha256::digest(&b))
-        })
-        .await
-        .unwrap_or_default()
+    let b = body.clone();
+    let sum = match tokio::task::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(&b))
+    })
+    .await
+    {
+        Ok(h) => h,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot read the file: {}", e)),
     };
-    let _ = tokio::fs::create_dir_all(dir(&app)).await;
+    if let Err(e) = tokio::fs::create_dir_all(dir(&app)).await {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot save the file: {}", e));
+    }
     let dst = path(&app, abi);
     // a name of its own, so two uploads of one phone type at once do not write into one file
     let tmp = format!("{}.{}.part", dst, crate::util::rand_token(8).to_lowercase());
-    if let Err(e) = tokio::fs::write(&tmp, &body).await {
+    let written = async {
+        use tokio::io::AsyncWriteExt;
+        let mut f = tokio::fs::File::create(&tmp).await?;
+        f.write_all(&body).await?;
+        f.sync_all().await
+    }
+    .await;
+    if let Err(e) = written {
+        crate::sys::remove(std::path::Path::new(&tmp));
         return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot save the file: {}", e));
     }
-    if let Err(e) = tokio::fs::rename(&tmp, &dst).await {
+    let f = AppFile { abi: abi.into(), version, size: body.len() as u64, sha256: sum, at: crate::util::now(), tg: String::new(), name: own_name, ..Default::default() };
+    // the file and its line in the list change together: two uploads of one type never leave the list naming the
+    // other's file
+    let _g = files_edit();
+    if let Err(e) = std::fs::rename(&tmp, &dst) {
+        crate::sys::remove(std::path::Path::new(&tmp));
         return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("cannot save the file: {}", e));
     }
-    let f = AppFile { abi: abi.into(), version, size: body.len() as u64, sha256: sum, at: crate::util::now(), tg: String::new(), ..Default::default() };
     let mut v = list(&app);
     v.retain(|x| x.abi != abi);
     v.push(f.clone());
@@ -275,6 +345,7 @@ async fn upload(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, St
 /// PUT /api/apps/:abi { version }
 async fn edit(State(app): St, h: HeaderMap, Path(abi): Path<String>, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "settings");
+    let _g = files_edit();
     let mut v = list(&app);
     let Some(f) = v.iter_mut().find(|f| f.abi == abi) else { return err(StatusCode::NOT_FOUND, "no such file") };
     if let Some(ver) = b["version"].as_str() {
@@ -289,7 +360,8 @@ async fn remove(State(app): St, h: HeaderMap, Path(abi): Path<String>) -> Respon
     if !ABIS.contains(&abi.as_str()) {
         return err(StatusCode::NOT_FOUND, "no such file");
     }
-    let _ = tokio::fs::remove_file(path(&app, &abi)).await;
+    let _g = files_edit();
+    crate::sys::remove(std::path::Path::new(&path(&app, &abi)));
     let mut v = list(&app);
     v.retain(|f| f.abi != abi);
     save(&app, &v);
@@ -315,7 +387,8 @@ async fn download(State(app): St, Path((code, abi)): Path<(String, String)>) -> 
     let Ok(size) = file.metadata().await.map(|m| m.len()) else { return (StatusCode::NOT_FOUND, "not found").into_response() };
     (
         [
-            (header::CONTENT_TYPE, "application/vnd.android.package-archive".to_string()),
+            (header::CONTENT_TYPE, mime(&abi).to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CONTENT_LENGTH, size.to_string()),
             (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", f.file_name())),
             (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
@@ -407,6 +480,64 @@ mod tests {
         let s = sub_info(&app, &u.sub_code());
         assert_eq!(s[0]["name"], "KankiVPN-1.15.1-arm64.apk");
         assert_eq!(s[0]["url"], format!("/sub/{}/app/arm64-v8a", u.sub_code()));
+    }
+
+    #[test]
+    fn the_windows_file_is_what_its_name_says_and_its_name_cannot_break_the_header() {
+        let mut exe = b"MZ".to_vec();
+        exe.extend(vec![0u8; 70 * 1024]);
+        let mut zip = b"PK\x03\x04".to_vec();
+        zip.extend(vec![0u8; 70 * 1024]);
+        assert_eq!(windows_ext("KankiVPN-Setup-1.2.EXE"), Some("exe"));
+        assert_eq!(windows_ext("kanki.zip"), Some("zip"));
+        assert_eq!(windows_ext("kanki.apk"), None);
+        assert_eq!(windows_ext("exe"), None);
+        assert!(looks_like_windows(&exe, "exe") && looks_like_windows(&zip, "zip"));
+        // a zip named .exe, a program named .zip, an APK or a tiny file are refused
+        assert!(!looks_like_windows(&zip, "exe") && !looks_like_windows(&exe, "zip"));
+        assert!(!looks_like_windows(b"MZ tiny", "exe"));
+        assert_eq!(mime("windows"), "application/octet-stream");
+        assert_eq!(mime("arm64-v8a"), "application/vnd.android.package-archive");
+        // a quote, a path or a line break never reaches the Content-Disposition header
+        let f = AppFile { abi: "windows".into(), name: "a\"; filename=\"x.html\r\n/../b.exe".into(), ..Default::default() };
+        assert!(!f.file_name().contains('"') && !f.file_name().contains('/') && !f.file_name().contains('\r'));
+        assert_eq!(AppFile { abi: "windows".into(), version: "1.2".into(), ..Default::default() }.file_name(), "KankiVPN-1.2-Windows.exe");
+    }
+
+    #[tokio::test]
+    async fn uploads_are_checked_and_one_at_a_time_leaves_a_whole_list() {
+        use tower::ServiceExt;
+        let app = crate::test_app();
+        let tok = crate::auth::test_session(&app);
+        let up = |name: &str, abi: &str, body: Vec<u8>| {
+            axum::http::Request::builder().method("POST").uri(format!("/api/apps?name={}&abi={}", name, abi)).header(header::AUTHORIZATION, format!("Bearer {}", tok)).body(Body::from(body)).unwrap()
+        };
+        let mut exe = b"MZ".to_vec();
+        exe.extend(vec![7u8; 70 * 1024]);
+        let mut zip = b"PK\x03\x04".to_vec();
+        zip.extend(vec![7u8; 70 * 1024]);
+        // no login: refused
+        let r = router().with_state(app.clone()).oneshot(axum::http::Request::builder().method("POST").uri("/api/apps?name=a.exe&abi=windows").body(Body::from(exe.clone())).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        // a zip sent as an .exe, or an .msi: refused, nothing saved and no part file left
+        for (n, b) in [("setup.exe", zip.clone()), ("setup.msi", exe.clone())] {
+            let r = router().with_state(app.clone()).oneshot(up(n, "windows", b)).await.unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", n);
+        }
+        assert!(list(&app).is_empty());
+        // two uploads of the Windows file at once: the list names the file that is on disk
+        let a = router().with_state(app.clone()).oneshot(up("KankiSetup-1.0.exe", "windows", exe.clone()));
+        let b = router().with_state(app.clone()).oneshot(up("Kanki-1.1.zip", "windows", zip.clone()));
+        let (a, b) = tokio::join!(a, b);
+        assert_eq!((a.unwrap().status(), b.unwrap().status()), (StatusCode::OK, StatusCode::OK));
+        let v = list(&app);
+        assert_eq!(v.len(), 1);
+        let on_disk = std::fs::read(path(&app, "windows")).unwrap();
+        use sha2::{Digest, Sha256};
+        assert_eq!(v[0].sha256, hex::encode(Sha256::digest(&on_disk)));
+        assert_eq!(v[0].file_name(), if on_disk.starts_with(b"MZ") { "KankiSetup-1.0.exe" } else { "Kanki-1.1.zip" });
+        let parts = std::fs::read_dir(dir(&app)).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".part")).count();
+        assert_eq!(parts, 0, "a part file was left");
     }
 
     #[test]

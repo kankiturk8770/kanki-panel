@@ -15,8 +15,10 @@ pub struct Memo(Mutex<std::collections::HashMap<&'static str, MemoEntry>>);
 
 type MemoEntry = (std::time::Instant, (i64, i64), std::sync::Arc<dyn std::any::Any + Send + Sync>);
 
-/// Serialises picking a free user number + inserting it.
+/// Serialises picking a free user number + inserting it (and freeing one).
 static SLOT: Mutex<()> = Mutex::new(());
+/// Serialises the read-change-write of the drained servers' lists (`drain_keep:<node>`). Taken after `SLOT`.
+static DRAIN: Mutex<()> = Mutex::new(());
 
 /// The longest time one create / renew may add (100 years): bigger numbers would overflow `days * 86400`.
 pub const MAX_DAYS: i64 = 36500;
@@ -408,6 +410,10 @@ fn migrate_access(c: &Connection) -> rusqlite::Result<()> {
     add_column(c, "nodes", "role", "TEXT NOT NULL DEFAULT 'hybrid'")?;
     add_column(c, "users", "tier", "TEXT NOT NULL DEFAULT ''")?;
     c.execute("UPDATE nodes SET role='hybrid' WHERE role IS NULL OR role NOT IN ('gaming','antifilter','hybrid','panel','iran')", [])?;
+    // once: a tier set later (by an admin, a sale, an upgrade) is never recomputed from the protocols again
+    if c.query_row("SELECT 1 FROM settings WHERE k='mig_364_access'", [], |_| Ok(())).optional()?.is_some() {
+        return Ok(());
+    }
     let tx = c.unchecked_transaction()?;
     let rows: Vec<(i64, String)> = {
         let mut st = tx.prepare("SELECT id, protocols FROM users WHERE tier IS NULL OR tier NOT IN ('v2ray','gaming','game','combo','basic','pro','vip')")?;
@@ -420,7 +426,84 @@ fn migrate_access(c: &Connection) -> rusqlite::Result<()> {
     // 3.65: the emergency chat is gone; its settings (the message signing key, the admin password hash,
     // its certificate and key) are not kept
     tx.execute(r"DELETE FROM settings WHERE k LIKE 'emer\_%' ESCAPE '\'", [])?;
+    tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('mig_364_access','1')", [])?;
     tx.commit()
+}
+
+/// The columns added over time (before 3.64) and the cleanups of their old values, each once or idempotent
+fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
+    for (table, col, decl) in [
+        ("nodes", "note", "TEXT DEFAULT ''"),
+        ("nodes", "insecure", "INTEGER DEFAULT 0"),
+        ("nodes", "drain", "INTEGER DEFAULT 0"),
+        ("nodes", "maint", "INTEGER DEFAULT 0"),
+        ("nodes", "accept_all", "INTEGER DEFAULT 1"),
+        ("nodes", "endpoint_mode", "TEXT DEFAULT 'custom'"),
+        ("nodes", "sync_state", "TEXT DEFAULT ''"),
+        // v2.5: plans carry how many countries (servers) they give; discount codes can expire
+        ("plans", "countries", "INTEGER DEFAULT 0"),
+        ("plans", "category", "TEXT DEFAULT ''"),
+        // 3.23: the colour of a plan's button in the bot (success / primary / danger, '' = by users)
+        ("plans", "style", "TEXT DEFAULT ''"),
+        // 3.26: what a plan sells ('vip', or 'v2ray': only the subscription link). Plans made before stay 'vip'.
+        ("plans", "service", "TEXT DEFAULT 'vip'"),
+        // 3.28: a plan's label in the shop («🔥 پیشنهاد ویژه») and a higher price shown struck through
+        ("plans", "badge", "TEXT DEFAULT ''"),
+        ("plans", "old_toman", "INTEGER DEFAULT 0"),
+        ("discounts", "expires", "INTEGER DEFAULT 0"),
+        // v2.9.4: the config name a customer chose, and the Telegram @username / last name (to suggest one)
+        ("bot_users", "cfg_name", "TEXT DEFAULT ''"),
+        ("bot_users", "uname", "TEXT DEFAULT ''"),
+        ("bot_users", "lname", "TEXT DEFAULT ''"),
+        // 3.47: referrals pay on every purchase of a friend; a reward for someone without an account waits in the
+        // bank; what they earned; a first-purchase offer (an invited friend, a finished trial)
+        ("bot_users", "ref_bank_gb", "REAL DEFAULT 0"),
+        ("bot_users", "ref_bank_days", "INTEGER DEFAULT 0"),
+        ("bot_users", "ref_earned_gb", "REAL DEFAULT 0"),
+        ("bot_users", "offer_pct", "INTEGER DEFAULT 0"),
+        ("bot_users", "offer_until", "INTEGER DEFAULT 0"),
+    ] {
+        add_column(c, table, col, decl)?;
+    }
+    c.execute_batch(
+        "UPDATE nodes SET note='' WHERE note IS NULL;
+         UPDATE nodes SET endpoint_mode='custom' WHERE endpoint_mode IS NULL;
+         UPDATE nodes SET sync_state='' WHERE sync_state IS NULL;
+         UPDATE nodes SET insecure=0 WHERE insecure IS NULL;
+         UPDATE nodes SET drain=0 WHERE drain IS NULL;
+         UPDATE nodes SET maint=0 WHERE maint IS NULL;
+         UPDATE nodes SET accept_all=1 WHERE accept_all IS NULL;
+         UPDATE settings SET v='Kanki Panel' WHERE k='panel_name' AND v IN ('KANKI VPN','KANKI-VPN','Kanki VPN');
+         UPDATE settings SET v=trim(replace(','||v||',', ',ovpn,', ','), ',') WHERE k='default_protocols' AND ','||v||',' LIKE '%,ovpn,%';
+         UPDATE users SET protocols=trim(replace(','||protocols||',', ',ovpn,', ','), ',') WHERE ','||protocols||',' LIKE '%,ovpn,%';
+         DELETE FROM settings WHERE k IN ('kgame_cfg','khq_cfg','kftcp_cfg','kc_door','kc_secret');",
+    )?;
+    // 3.19: MIX+ (and the Game-FEC / HQ-QUIC / FakeTCP names it came from) is gone from the protocol lists
+    for p in ["kgame", "khq", "kftcp"] {
+        let pat = format!(",{},", p);
+        c.execute("UPDATE settings SET v=trim(replace(','||v||',', ?1, ','), ',') WHERE k='default_protocols' AND instr(','||v||',', ?1) > 0", [&pat])?;
+        c.execute("UPDATE users SET protocols=trim(replace(','||protocols||',', ?1, ','), ',') WHERE instr(','||protocols||',', ?1) > 0", [&pat])?;
+    }
+    // v2.9.4: a trial is a user whose note is "trial"; an old trial that was extended / renewed kept that note:
+    // cleared once on those accounts (they are customers now and must never be removed)
+    if c.query_row("SELECT 1 FROM settings WHERE k='mig_trial_notes'", [], |_| Ok(())).optional()?.is_none() {
+        let tx = c.unchecked_transaction()?;
+        tx.execute("UPDATE users SET notes='' WHERE notes='trial' AND UPPER(username) NOT LIKE '%-TEST'", [])?;
+        tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('mig_trial_notes','1')", [])?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// The lookups made on every request (a subscription code, a Telegram user's accounts, their orders) and while
+/// an order is decided: indexed, so they do not scan the tables
+fn migrate_indexes(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS users_code ON users(code);
+         CREATE INDEX IF NOT EXISTS users_tg ON users(tg_id);
+         CREATE INDEX IF NOT EXISTS orders_tg_target_status ON orders(tg_id, target, status);
+         CREATE INDEX IF NOT EXISTS orders_target_status ON orders(target, status);",
+    )
 }
 
 /// 3.77: the Kanki app's own tables. `app_trials`: one row per device (its keyed hash, UNIQUE) that ever took a free
@@ -513,9 +596,14 @@ fn migrate_tiers(c: &Connection) -> rusqlite::Result<()> {
 }
 
 impl Db {
-    pub fn open(path: &str) -> Db {
-        let c = Connection::open(path).expect("open db");
-        c.execute_batch(
+    /// Opens (or makes) the database and brings its schema up to date. An error (a file that cannot be opened, a
+    /// migration that failed) is given back: the program must not run on half a schema.
+    pub fn try_open(path: &str) -> Result<Db, String> {
+        let c = Connection::open(path).map_err(|e| format!("database {}: {}", path, e))?;
+        // before anything else: another process (a CLI command, the backup) may hold the write lock right now
+        c.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| format!("database {}: busy timeout: {}", path, e))?;
+        let step = |what: &str, r: rusqlite::Result<()>| r.map_err(|e| format!("database {}: {}: {}", path, what, e));
+        let tables = c.execute_batch(
             "PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, code TEXT,
                 limit_gb REAL DEFAULT 0, used_bytes INTEGER DEFAULT 0, expires_at INTEGER DEFAULT 0, max_conn INTEGER DEFAULT 1,
@@ -543,84 +631,28 @@ impl Db {
             CREATE TABLE IF NOT EXISTS devices(user_id INTEGER, id TEXT, bound INTEGER DEFAULT 0, kind TEXT DEFAULT '', app TEXT DEFAULT '',
                 ip TEXT DEFAULT '', first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(user_id, id));",
         )
-        .expect("schema");
-        // forward-only migrations (errors = column already exists)
-        for m in [
-            "ALTER TABLE nodes ADD COLUMN note TEXT DEFAULT ''",
-            "ALTER TABLE nodes ADD COLUMN insecure INTEGER DEFAULT 0",
-            "ALTER TABLE nodes ADD COLUMN drain INTEGER DEFAULT 0",
-            "ALTER TABLE nodes ADD COLUMN maint INTEGER DEFAULT 0",
-            "ALTER TABLE nodes ADD COLUMN accept_all INTEGER DEFAULT 1",
-            "ALTER TABLE nodes ADD COLUMN endpoint_mode TEXT DEFAULT 'custom'",
-            "ALTER TABLE nodes ADD COLUMN sync_state TEXT DEFAULT ''",
-            // v2.5: plans carry how many countries (servers) they give; discount codes can expire
-            "ALTER TABLE plans ADD COLUMN countries INTEGER DEFAULT 0",
-            "ALTER TABLE plans ADD COLUMN category TEXT DEFAULT ''",
-            // 3.23: the colour of a plan's button in the bot (success / primary / danger, '' = by users)
-            "ALTER TABLE plans ADD COLUMN style TEXT DEFAULT ''",
-            // 3.26: what a plan sells: 'vip' (every protocol, the Kanki app, AmneziaWG / WireGuard) or 'v2ray'
-            // (only the subscription link for v2rayNG / Streisand / V2Box). Plans made before stay 'vip'.
-            "ALTER TABLE plans ADD COLUMN service TEXT DEFAULT 'vip'",
-            // 3.28: a plan's label in the shop («🔥 پیشنهاد ویژه») and a higher price shown struck through
-            "ALTER TABLE plans ADD COLUMN badge TEXT DEFAULT ''",
-            "ALTER TABLE plans ADD COLUMN old_toman INTEGER DEFAULT 0",
-            "ALTER TABLE discounts ADD COLUMN expires INTEGER DEFAULT 0",
-            // v2.9.4: the config name a customer chose, and the Telegram @username / last name (to suggest one)
-            "ALTER TABLE bot_users ADD COLUMN cfg_name TEXT DEFAULT ''",
-            "ALTER TABLE bot_users ADD COLUMN uname TEXT DEFAULT ''",
-            "ALTER TABLE bot_users ADD COLUMN lname TEXT DEFAULT ''",
-            // 3.47: referrals pay on every purchase of a friend; a reward for someone without an account waits
-            // in the bank; what they earned; a first-purchase offer (an invited friend, a finished trial)
-            "ALTER TABLE bot_users ADD COLUMN ref_bank_gb REAL DEFAULT 0",
-            "ALTER TABLE bot_users ADD COLUMN ref_bank_days INTEGER DEFAULT 0",
-            "ALTER TABLE bot_users ADD COLUMN ref_earned_gb REAL DEFAULT 0",
-            "ALTER TABLE bot_users ADD COLUMN offer_pct INTEGER DEFAULT 0",
-            "ALTER TABLE bot_users ADD COLUMN offer_until INTEGER DEFAULT 0",
-        ] {
-            let _ = c.execute(m, []);
-        }
-        let _ = c.execute("UPDATE nodes SET note='' WHERE note IS NULL", []);
-        let _ = c.execute("UPDATE nodes SET endpoint_mode='custom' WHERE endpoint_mode IS NULL", []);
-        let _ = c.execute("UPDATE nodes SET sync_state='' WHERE sync_state IS NULL", []);
-        let _ = c.execute("UPDATE nodes SET insecure=0 WHERE insecure IS NULL", []);
-        let _ = c.execute("UPDATE nodes SET drain=0 WHERE drain IS NULL", []);
-        let _ = c.execute("UPDATE nodes SET maint=0 WHERE maint IS NULL", []);
-        let _ = c.execute("UPDATE nodes SET accept_all=1 WHERE accept_all IS NULL", []);
-        // cleanup: drop a retired protocol name from old data
-        let _ = c.execute("UPDATE settings SET v='Kanki Panel' WHERE k='panel_name' AND v IN ('KANKI VPN','KANKI-VPN','Kanki VPN')", []);
-        let _ = c.execute("UPDATE settings SET v=trim(replace(','||v||',', ',ovpn,', ','), ',') WHERE k='default_protocols' AND ','||v||',' LIKE '%,ovpn,%'", []);
-        let _ = c.execute("UPDATE users SET protocols=trim(replace(','||protocols||',', ',ovpn,', ','), ',') WHERE ','||protocols||',' LIKE '%,ovpn,%'", []);
-        // 3.19: MIX+ (and the Game-FEC / HQ-QUIC / FakeTCP names it came from) is gone: its user protocols
-        // and its settings and secrets
-        for p in ["kgame", "khq", "kftcp"] {
-            let pat = format!(",{},", p);
-            let _ = c.execute("UPDATE settings SET v=trim(replace(','||v||',', ?1, ','), ',') WHERE k='default_protocols' AND instr(','||v||',', ?1) > 0", [&pat]);
-            let _ = c.execute("UPDATE users SET protocols=trim(replace(','||protocols||',', ?1, ','), ',') WHERE instr(','||protocols||',', ?1) > 0", [&pat]);
-        }
-        let _ = c.execute("DELETE FROM settings WHERE k IN ('kgame_cfg','khq_cfg','kftcp_cfg','kc_door','kc_secret')", []);
-        // v2.9.4: a trial is a user whose note is "trial"; finished trials are deleted. Before, a trial that was
-        // extended / renewed kept that note (only USER<n>-TEST was renamed to USER<n>), so clear it once on those
-        // accounts: they are customers now and must never be removed.
-        let migrated: bool = c.query_row("SELECT 1 FROM settings WHERE k='mig_trial_notes'", [], |_| Ok(())).is_ok();
-        if !migrated {
-            let _ = c.execute("UPDATE users SET notes='' WHERE notes='trial' AND UPPER(username) NOT LIKE '%-TEST'", []);
-            let _ = c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('mig_trial_notes','1')", []);
-        }
-        migrate_access(&c).expect("schema: server roles and user tiers");
-        migrate_hardening(&c).expect("schema: token expiry and audit chain (3.68)");
-        migrate_phase3(&c).expect("schema: payment ledger, mini app nonces, vip tier (3.70)");
-        migrate_app(&c).expect("schema: app trials, app orders, toman handover (3.77)");
-        migrate_tiers(&c).expect("schema: basic / pro / vip tiers and server tier tags (3.78)");
-        migrate_strict(&c).expect("schema: strict tiers and clean plan names (3.82)");
+        ;
+        step("tables", tables)?;
+        step("columns before 3.64", migrate_columns(&c))?;
+        step("server roles and user tiers", migrate_access(&c))?;
+        step("token expiry and audit chain (3.68)", migrate_hardening(&c))?;
+        step("payment ledger, mini app nonces, vip tier (3.70)", migrate_phase3(&c))?;
+        step("app trials, app orders, toman handover (3.77)", migrate_app(&c))?;
+        step("basic / pro / vip tiers and server tier tags (3.78)", migrate_tiers(&c))?;
+        step("strict tiers and clean plan names (3.82)", migrate_strict(&c))?;
+        step("indexes (3.85)", migrate_indexes(&c))?;
         // keep logs bounded
         trim_logs(&c);
-        if let Err(e) = c.busy_timeout(std::time::Duration::from_secs(5)) {
-            eprintln!("db: busy timeout not set: {}", e);
-        }
         let db = Db(Mutex::new(c), Memo::default());
         db.fix_services_once();
         db.retire_cores_once();
-        db
+        Ok(db)
+    }
+
+    /// `try_open` for tests: a temp file that cannot be opened is the test's failure
+    #[cfg(test)]
+    pub fn open(path: &str) -> Db {
+        Db::try_open(path).unwrap_or_else(|e| panic!("{}", e))
     }
 
     /// Once (3.85): the retired cores go from every account and every protocol list — microtun and KPING (3.60) and
@@ -706,7 +738,10 @@ impl Db {
                 continue;
             }
             let list: Vec<String> = v2.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-            let _ = self.exec("UPDATE users SET protocols=?1 WHERE id=?2", &[&list.join(","), &u.id]);
+            if let Err(e) = self.exec("UPDATE users SET protocols=?1 WHERE id=?2", &[&list.join(","), &u.id]) {
+                eprintln!("db: services of user {} not fixed (retried on the next start): {}", u.id, e);
+                return;
+            }
         }
         // a user's own server list without the servers that serve nobody (VPN off); none left = all servers
         let serving: Vec<String> = self.nodes().into_iter().filter(|n| n.enabled).map(|n| n.id).collect();
@@ -717,7 +752,10 @@ impl Db {
             let kept: Vec<&str> = u.nodes.split(',').map(|x| x.trim()).filter(|x| serving.iter().any(|s| s == x)).collect();
             let now = kept.join(",");
             if now != u.nodes {
-                let _ = self.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&now, &u.id]);
+                if let Err(e) = self.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&now, &u.id]) {
+                    eprintln!("db: servers of user {} not fixed (retried on the next start): {}", u.id, e);
+                    return;
+                }
             }
         }
         self.set("mig_3581_services", "1");
@@ -779,9 +817,25 @@ impl Db {
     /// the same file waits instead of reading half a change): committed when `f` returns Ok, rolled back on Err.
     /// `f` must use only the connection it is given (calling `self.with` inside would wait on itself).
     pub fn immediate<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        /// Rolls the transaction back when `f` panics: the connection (its lock is taken back after a panic) is
+        /// never left inside a transaction that a later `BEGIN` would fail on or a later write would join
+        struct Open<'a>(&'a Connection, bool);
+        impl Drop for Open<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    if let Err(e) = self.0.execute_batch("ROLLBACK") {
+                        eprintln!("db: rollback after a failed change: {}", e);
+                    }
+                }
+            }
+        }
         let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
         c.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
-        match f(&c) {
+        let mut open = Open(&c, false);
+        let r = f(&c);
+        // from here the result decides (commit or roll back) below
+        open.1 = true;
+        match r {
             Ok(v) => match c.execute_batch("COMMIT") {
                 Ok(()) => Ok(v),
                 Err(e) => {
@@ -836,12 +890,10 @@ impl Db {
     pub fn set(&self, k: &str, v: &str) {
         // 3.68: secrets are stored sealed (secrets.rs); everything else as it is
         let stored = if crate::secrets::sealed_setting(k) { crate::secrets::seal(k, v) } else { v.to_string() };
-        self.with(|c| {
-            let _ = c.execute(
-                "INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-                params![k, stored],
-            );
-        });
+        let r = self.with(|c| c.execute("INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, stored]));
+        if let Err(e) = r {
+            eprintln!("db: setting {} not saved: {}", k, e);
+        }
     }
 
     /// 3.68: seals the secrets written before (plain settings and peer keys), in one transaction. Idempotent.
@@ -883,10 +935,20 @@ impl Db {
 
     // ---------------- کاربران
     pub fn users(&self) -> Vec<User> {
-        self.with(|c| {
-            let mut s = c.prepare(&format!("SELECT {} FROM users ORDER BY id DESC", USER_COLS)).unwrap();
-            let v: Vec<User> = s.query_map([], User::from_row).unwrap().filter_map(|x| x.ok()).collect();
+        self.users_where("1", &[])
+    }
+
+    /// The accounts matching `cond` (a fixed SQL condition with `?` parameters), newest first; an error is logged
+    /// and reads as none
+    fn users_where(&self, cond: &str, p: &[&dyn rusqlite::ToSql]) -> Vec<User> {
+        let r = self.with(|c| -> rusqlite::Result<Vec<User>> {
+            let mut s = c.prepare(&format!("SELECT {} FROM users WHERE {} ORDER BY id DESC", USER_COLS, cond))?;
+            let v = s.query_map(p, User::from_row)?.collect();
             v
+        });
+        r.unwrap_or_else(|e| {
+            eprintln!("db: reading users: {}", e);
+            vec![]
         })
     }
 
@@ -919,7 +981,7 @@ impl Db {
     }
 
     pub fn users_of_tg(&self, tg: i64) -> Vec<User> {
-        self.users().into_iter().filter(|u| u.tg_id == tg).collect()
+        self.users_where("tg_id=?1", &[&tg])
     }
 
     /// Lowest free user number: id n is unused and no user is called USERn / USERn-TEST.
@@ -973,12 +1035,8 @@ impl Db {
 
     /// تمدید: روز به انقضا (یا از الان اگر گذشته) و حجم به سقف اضافه می‌شود
     pub fn extend(&self, id: i64, days: i64, add_gb: f64) -> Result<(), String> {
-        let u = self.user(id).ok_or("user not found")?;
-        let (days, add_gb) = (clamp_days(days), clamp_gb(add_gb));
-        let base = if u.expires_at > now() { u.expires_at } else { now() };
-        let exp = if days > 0 { base.saturating_add(days * 86400) } else { u.expires_at };
-        let lim = if add_gb > 0.0 { added_limit(&u, add_gb) } else { u.limit_gb };
-        self.exec("UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3", &[&exp, &lim, &id]).map(|_| ())
+        // read and written in one transaction: two extensions at once both count
+        self.immediate(|c| txn::extend(c, id, days, add_gb))
     }
 
     /// Renewal with a plan: like `extend`, but 0 means what it means in a plan (and in create_user):
@@ -1002,39 +1060,44 @@ impl Db {
     /// no longer points at the (now free) user number: a paid one keeps its amount for the sales total,
     /// and one still open (a receipt waiting for approval, a payment being checked, a failed delivery)
     /// gives the buyer a new account when it is approved.
-    pub fn delete_user(&self, id: i64) {
-        let _ = self.exec("DELETE FROM users WHERE id=?1", &[&id]);
-        let _ = self.exec("DELETE FROM peers WHERE user_id=?1", &[&id]);
-        let _ = self.exec("DELETE FROM devices WHERE user_id=?1", &[&id]);
-        let _ = self.exec("DELETE FROM orders WHERE target=?1 AND status NOT IN ('done','approved','pending','waiting','error')", &[&id]);
-        let _ = self.exec("UPDATE orders SET target=0 WHERE target=?1", &[&id]);
-        // its number goes to the next new user: that one must not inherit a place on a drained server
-        let keys: Vec<(String, String)> = self.with(|c| {
-            let mut s = c.prepare("SELECT k,v FROM settings WHERE k LIKE 'drain_keep:%'").unwrap();
-            let v: Vec<(String, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(|x| x.ok()).collect();
-            v
-        });
-        for (k, v) in keys {
-            if let Ok(mut ids) = serde_json::from_str::<Vec<i64>>(&v) {
-                if ids.contains(&id) {
-                    ids.retain(|x| *x != id);
-                    self.set(&k, &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()));
-                }
+    /// Every row goes in one transaction, or none: a failure half way can never leave peers or tickets of a number
+    /// the next new user takes. SLOT is held, so no new account takes the number while it is being freed.
+    pub fn delete_user(&self, id: i64) -> Result<(), String> {
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let _drain = DRAIN.lock().unwrap_or_else(|e| e.into_inner());
+        self.immediate(|c| txn::delete_user(c, id))
+    }
+
+    /// A server removed from the panel: its row, its keys and its drained-server list
+    pub fn delete_node(&self, id: &str) -> Result<(), String> {
+        let _drain = DRAIN.lock().unwrap_or_else(|e| e.into_inner());
+        self.immediate(|c| {
+            for sql in ["DELETE FROM nodes WHERE id=?1", "DELETE FROM peers WHERE node_id=?1", "DELETE FROM settings WHERE k='drain_keep:'||?1"] {
+                c.execute(sql, [id]).map_err(|e| format!("{}: {}", sql, e))?;
             }
-        }
+            Ok(())
+        })
     }
 
     // ---------------- نودها
     pub fn nodes(&self) -> Vec<Node> {
-        self.with(|c| {
-            let mut s = c.prepare(&format!("SELECT {} FROM nodes ORDER BY id='local' DESC, name", NODE_COLS)).unwrap();
-            let v: Vec<Node> = s.query_map([], Node::from_row).unwrap().filter_map(|x| x.ok()).collect();
+        let r = self.with(|c| -> rusqlite::Result<Vec<Node>> {
+            let mut s = c.prepare(&format!("SELECT {} FROM nodes ORDER BY id='local' DESC, name", NODE_COLS))?;
+            let v = s.query_map([], Node::from_row)?.collect();
             v
+        });
+        r.unwrap_or_else(|e| {
+            eprintln!("db: reading servers: {}", e);
+            vec![]
         })
     }
 
     pub fn node(&self, id: &str) -> Option<Node> {
-        self.nodes().into_iter().find(|n| n.id == id)
+        let r = self.with(|c| c.query_row(&format!("SELECT {} FROM nodes WHERE id=?1", NODE_COLS), params![id], Node::from_row).optional());
+        r.unwrap_or_else(|e| {
+            eprintln!("db: reading server {}: {}", id, e);
+            None
+        })
     }
 
     /// A drained node (no new users) keeps the users that were on it when it was drained: their ids,
@@ -1045,6 +1108,7 @@ impl Db {
             return None;
         }
         let key = format!("drain_keep:{}", n.id);
+        let _drain = DRAIN.lock().unwrap_or_else(|e| e.into_inner());
         let saved = self.get(&key);
         if let Ok(v) = serde_json::from_str::<Vec<i64>>(&saved) {
             return Some(v.into_iter().collect());
@@ -1057,8 +1121,17 @@ impl Db {
     /// Drain switched on (the users on the node now stay) or off (the list is forgotten)
     pub fn drain_changed(&self, n: &Node) {
         let key = format!("drain_keep:{}", n.id);
-        self.set(&key, "");
-        let _ = self.drain_keep(n);
+        {
+            let _drain = DRAIN.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = self.exec("DELETE FROM settings WHERE k=?1", &[&key]) {
+                eprintln!("db: the drained list of {} was not reset: {}", n.id, e);
+                return;
+            }
+        }
+        // drained now: the users on it are taken at once (off: nothing is kept)
+        if let Some(keep) = self.drain_keep(n) {
+            eprintln!("{}: drained, {} users stay on it", n.id, keep.len());
+        }
     }
 
     /// Does this node serve this user? Assigned to it (`User::on`), and on a drained node only users
@@ -1106,10 +1179,13 @@ impl Db {
             eprintln!("{}: user {} has no free address left in {}.0.0/16 (user numbers up to 64023 fit)", proto, user_id, base);
             return None;
         };
-        let _ = self.exec(
+        if let Err(e) = self.exec(
             "INSERT OR IGNORE INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,?2,?3,?4,?5,?6,?7)",
             &[&user_id, &node, &proto, &crate::secrets::seal(&crate::secrets::peer_label("privkey"), &privk), &pubk, &crate::secrets::seal(&crate::secrets::peer_label("psk"), &psk), &ip],
-        );
+        ) {
+            eprintln!("{}: the keys of user {} on {} were not saved: {}", proto, user_id, node, e);
+            return None;
+        }
         self.peer(user_id, node, proto)
     }
 }
@@ -1170,7 +1246,7 @@ pub mod txn {
     pub fn create_user(c: &Connection, username: &str, limit_gb: f64, days: i64, max_conn: i64, protocols: &str, nodes: &str, notes: &str, tg_id: i64) -> Result<User, String> {
         // 3.69: 39 digits = more than 128 bits (19 gave 63)
         let code = crate::util::rand_digits(CODE_DIGITS);
-        let days = clamp_days(days);
+        let (days, limit_gb, max_conn) = (clamp_days(days), clamp_gb(limit_gb), max_conn.max(0));
         let exp = if days > 0 { now() + days * 86400 } else { 0 };
         let n = next_slot(c);
         let name = match username.trim() {
@@ -1192,6 +1268,56 @@ pub mod txn {
         .map_err(|e| if e.to_string().contains("UNIQUE") { "this username already exists".to_string() } else { e.to_string() })?;
         let id = c.last_insert_rowid();
         user(c, id).ok_or_else(|| "not found".into())
+    }
+
+    /// See `Db::extend`
+    pub fn extend(c: &Connection, id: i64, days: i64, add_gb: f64) -> Result<(), String> {
+        let u = user(c, id).ok_or("user not found")?;
+        let (days, add_gb) = (clamp_days(days), clamp_gb(add_gb));
+        let base = if u.expires_at > now() { u.expires_at } else { now() };
+        let exp = if days > 0 { base.saturating_add(days * 86400) } else { u.expires_at };
+        let lim = if add_gb > 0.0 { added_limit(&u, add_gb) } else { u.limit_gb };
+        c.execute("UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3", params![exp, lim, id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// See `Db::delete_user`
+    pub fn delete_user(c: &Connection, id: i64) -> Result<(), String> {
+        for sql in [
+            "DELETE FROM users WHERE id=?1",
+            "DELETE FROM peers WHERE user_id=?1",
+            "DELETE FROM devices WHERE user_id=?1",
+            "DELETE FROM orders WHERE target=?1 AND status NOT IN ('done','approved','pending','waiting','error')",
+            "UPDATE orders SET target=0 WHERE target=?1",
+            // its one-time file tickets and its account claims would hand the next holder of the number its files
+            "DELETE FROM tg_tickets WHERE uid=?1",
+            "DELETE FROM claims WHERE user_id=?1",
+            // the app's payments and handovers stay (the ledger, a TON order still being paid gives a new account)
+            // but no longer name the number; a device keeps its used trial
+            "UPDATE app_intents SET uid=0 WHERE uid=?1",
+            "UPDATE app_intents SET target=0 WHERE target=?1",
+            "UPDATE app_orders SET user_id=0 WHERE user_id=?1",
+            "UPDATE app_orders SET target=0 WHERE target=?1",
+            "UPDATE app_trials SET user_id=0 WHERE user_id=?1",
+        ] {
+            c.execute(sql, [id]).map_err(|e| format!("{}: {}", sql, e))?;
+        }
+        // its number goes to the next new user: that one must not inherit a place on a drained server
+        let keys: Vec<(String, String)> = {
+            let mut s = c.prepare("SELECT k,v FROM settings WHERE k LIKE 'drain\\_keep:%' ESCAPE '\\'").map_err(|e| e.to_string())?;
+            let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<_>>>();
+            v.map_err(|e| e.to_string())?
+        };
+        for (k, v) in keys {
+            if let Ok(mut ids) = serde_json::from_str::<Vec<i64>>(&v) {
+                if ids.contains(&id) {
+                    ids.retain(|x| *x != id);
+                    let v = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
+                    c.execute("UPDATE settings SET v=?1 WHERE k=?2", params![v, k]).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// See `Db::promote_trial`
@@ -1275,8 +1401,14 @@ pub mod txn {
 }
 
 fn trim_logs(c: &Connection) {
-    let _ = c.execute("DELETE FROM audit WHERE id <= (SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?1)", [AUDIT_KEEP]);
-    let _ = c.execute("DELETE FROM login_log WHERE id <= (SELECT id FROM login_log ORDER BY id DESC LIMIT 1 OFFSET ?1)", [LOGIN_LOG_KEEP]);
+    for (sql, keep) in [
+        ("DELETE FROM audit WHERE id <= (SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?1)", AUDIT_KEEP),
+        ("DELETE FROM login_log WHERE id <= (SELECT id FROM login_log ORDER BY id DESC LIMIT 1 OFFSET ?1)", LOGIN_LOG_KEEP),
+    ] {
+        if let Err(e) = c.execute(sql, [keep]) {
+            eprintln!("db: trimming the logs: {}", e);
+        }
+    }
 }
 
 
@@ -1503,7 +1635,7 @@ mod tests {
         for st in ["pending", "waiting", "error", "done", "rejected"] {
             db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,status,created) VALUES(1,1,'renew',?1,?2,0)", &[&u.id, &st]).unwrap();
         }
-        db.delete_user(u.id);
+        db.delete_user(u.id).unwrap();
         let left: Vec<(String, i64)> = db.with(|c| {
             let mut s = c.prepare("SELECT status, target FROM orders ORDER BY id").unwrap();
             let v: Vec<(String, i64)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect();
@@ -1511,6 +1643,105 @@ mod tests {
         });
         let want: Vec<(String, i64)> = ["pending", "waiting", "error", "done"].iter().map(|s| (s.to_string(), 0)).collect();
         assert_eq!(left, want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_user_leaves_nothing_the_next_holder_of_its_number_could_use() {
+        let (dir, db) = temp_db();
+        let u = db.create_user("a", 1.0, 30, 1, "wg", "", "", 7).unwrap();
+        let t = now() + 600;
+        for sql in [
+            "INSERT INTO tg_tickets(token,tg_id,uid,p,exp) VALUES('t1',7,?1,'a',0)",
+            "INSERT INTO claims(id,tg_id,user_id,created) VALUES('c1',7,?1,0)",
+            "INSERT INTO app_intents(token,plan_id,target,created,exp,uid) VALUES('i1',1,?1,0,0,?1)",
+            "INSERT INTO app_orders(public_id,plan_id,target,toman,ton_nano,memo,wallet,created,user_id) VALUES('p1',1,?1,1,'1','m1','w',0,?1)",
+            "INSERT INTO app_trials(device_hash,user_id,created,expires) VALUES('d1',?1,0,0)",
+            "INSERT INTO devices(user_id,id,first_seen,last_seen) VALUES(?1,'dev',0,0)",
+        ] {
+            db.exec(sql, &[&u.id]).unwrap();
+        }
+        db.set("drain_keep:n1", &format!("[{},99]", u.id));
+        // a failure half way (the last table refuses the change): nothing at all is changed
+        db.exec("CREATE TRIGGER no_trials BEFORE UPDATE ON app_trials BEGIN SELECT RAISE(ABORT, 'refused'); END", &[]).unwrap();
+        assert!(db.delete_user(u.id).is_err());
+        assert!(db.user(u.id).is_some());
+        assert_eq!(db.count("SELECT COUNT(*) FROM tg_tickets") + db.count("SELECT COUNT(*) FROM claims") + db.count("SELECT COUNT(*) FROM devices"), 3);
+        assert_eq!(db.get("drain_keep:n1"), format!("[{},99]", u.id));
+        db.exec("DROP TRIGGER no_trials", &[]).unwrap();
+        // then all of it at once
+        db.delete_user(u.id).unwrap();
+        assert!(db.user(u.id).is_none());
+        assert_eq!(db.count("SELECT COUNT(*) FROM tg_tickets") + db.count("SELECT COUNT(*) FROM claims") + db.count("SELECT COUNT(*) FROM devices"), 0);
+        assert_eq!(db.count("SELECT COUNT(*) FROM app_intents WHERE uid<>0 OR target<>0"), 0);
+        assert_eq!(db.count("SELECT COUNT(*) FROM app_orders WHERE user_id<>0 OR target<>0"), 0);
+        // the device keeps its used trial, the payment row stays
+        assert_eq!(db.count("SELECT COUNT(*) FROM app_trials WHERE device_hash='d1' AND user_id=0"), 1);
+        assert_eq!(db.count("SELECT COUNT(*) FROM app_orders"), 1);
+        assert_eq!(db.get("drain_keep:n1"), "[99]");
+        let again = db.create_user("b", 1.0, 30, 1, "wg", "", "", 0).unwrap();
+        assert_eq!(again.id, u.id);
+        assert!(t > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_panic_inside_a_transaction_rolls_it_back() {
+        let (dir, db) = temp_db();
+        let u = db.create_user("a", 1.0, 30, 1, "wg", "", "", 0).unwrap();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            db.immediate(|c| -> Result<(), String> {
+                c.execute("UPDATE users SET limit_gb=99 WHERE id=?1", [u.id]).map_err(|e| e.to_string())?;
+                panic!("in the middle of a change");
+            })
+        }));
+        assert!(r.is_err());
+        // the half change is gone and the next transaction opens normally
+        assert_eq!(db.user(u.id).unwrap().limit_gb, 1.0);
+        db.immediate(|c| c.execute("UPDATE users SET limit_gb=2 WHERE id=?1", [u.id]).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(db.user(u.id).unwrap().limit_gb, 2.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extensions_at_once_all_count_and_bad_numbers_are_clamped() {
+        let (dir, db) = temp_db();
+        let db = std::sync::Arc::new(db);
+        let u = db.create_user("a", 10.0, 0, 1, "wg", "", "", 0).unwrap();
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                let db = db.clone();
+                std::thread::spawn(move || db.extend(u.id, 0, 1.0).unwrap())
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(db.user(u.id).unwrap().limit_gb, 26.0);
+        assert!(db.extend(9999, 1, 1.0).is_err());
+        let w = db.create_user("w", f64::NAN, 30, -5, "wg", "", "", 0).unwrap();
+        assert_eq!((w.limit_gb, w.max_conn), (0.0, 0));
+        let h = db.create_user("h", 1e12, 30, 1, "wg", "", "", 0).unwrap();
+        assert_eq!(h.limit_gb, 1_000_000.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tier_migration_is_marked_done_and_lookups_are_indexed() {
+        let (dir, db) = temp_db();
+        let u = db.create_user("a", 1.0, 30, 1, "xray", "", "", 5).unwrap();
+        // the first open sets the tiers and marks it done; an account the admin made vip stays vip on a restart
+        assert_eq!(db.get("mig_364_access"), "1");
+        db.exec("UPDATE users SET tier='vip' WHERE id=?1", &[&u.id]).unwrap();
+        drop(db);
+        let db = Db::open(dir.join("kanki.db").to_str().unwrap());
+        assert_eq!(db.user(u.id).unwrap().tier_raw, "vip");
+        assert_eq!(db.users_of_tg(5).len(), 1);
+        assert!(db.users_of_tg(6).is_empty());
+        for ix in ["users_code", "users_tg", "orders_tg_target_status", "orders_target_status"] {
+            assert_eq!(db.count(&format!("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='{}'", ix)), 1, "{}", ix);
+        }
+        assert!(Db::try_open(dir.join("no/such/dir/kanki.db").to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

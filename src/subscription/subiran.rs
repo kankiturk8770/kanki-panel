@@ -35,8 +35,13 @@ const DEFAULT_PORT: u16 = 2053;
 const TUNNEL_PORT: u16 = 8447;
 /// paths that are served (the same as on the separate subscription domain)
 /// 3.77.1: the Kanki app's own API (catalog, trial, TON orders, toman handover) and its return link too
-/// 3.80: the one-tap client downloads (`clientdl`): their four exact paths, never the agents' /dl/ files
-const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/", "/dl/v2rayn-win", "/dl/v2rayng-apk", "/dl/amnezia-win", "/dl/amnezia-apk"];
+/// 3.80: the one-tap client downloads (`clientdl`): their four exact paths (`subdomain::PUBLIC_DL`), never the
+/// agents' /dl/ files
+const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/"];
+/// Under the public prefixes but never public: the bot admins' mini app API and the panel's own script
+const PRIVATE: &[&str] = &["/tg/api/admin/", "/assets/panel/"];
+/// The only paths a POST may go to: the app API and the mini app's own (not its admins') API
+const POST_TO: &[&str] = &["/api/app/", "/tg/api/"];
 /// The largest request body the relay passes on (only the app API's POSTs have one; the panel takes 4 KB there)
 pub const APP_BODY_MAX: usize = 4096;
 
@@ -118,7 +123,7 @@ pub fn verified_client(app: &App, h: &axum::http::HeaderMap, method: &str, targe
         return None;
     }
     let ts: i64 = ts.parse().ok()?;
-    if (now - ts).abs() > RELAY_SKEW || ts < crate::sign::floor() {
+    if now.abs_diff(ts) > RELAY_SKEW as u64 || ts < crate::sign::floor() {
         return None;
     }
     // the address the relay named (the rightmost one: the relay adds exactly one)
@@ -126,7 +131,7 @@ pub fn verified_client(app: &App, h: &axum::http::HeaderMap, method: &str, targe
     client.parse::<std::net::IpAddr>().ok()?;
     let sig = hex::decode(sig).ok()?;
     relay_mac(&key, ts, nonce, &client, method, target)?.verify_slice(&sig).ok()?;
-    crate::sign::remember(&format!("relay-{}", nonce.to_ascii_lowercase()), ts, now).then_some(client)
+    crate::sign::remember_relay(&nonce.to_ascii_lowercase(), ts, now).then_some(client)
 }
 
 pub fn settings(app: &App) -> SubIran {
@@ -139,6 +144,7 @@ fn save(app: &App, s: &SubIran) {
 
 /// The server was removed from the panel: the subscription is no longer served from it.
 pub(crate) fn forget_server(app: &App, id: &str) {
+    let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let s = settings(app);
     if s.server == id {
         save(app, &SubIran { token: s.token, tunnel_port: s.tunnel_port, ..Default::default() });
@@ -162,7 +168,8 @@ pub fn origin(app: &App) -> Option<String> {
 
 /// Where the panel's web listener is, from the panel server itself.
 fn panel_target(app: &App) -> (String, u16) {
-    let bind = app.env.get("PANEL_BIND").map(|s| s.trim().to_string()).unwrap_or_default();
+    // an IPv6 address bare ("::1", not "[::1]"): it is bound as it is and put in brackets by `host_port`
+    let bind = app.env.get("PANEL_BIND").map(|s| s.trim().trim_start_matches('[').trim_end_matches(']').to_string()).unwrap_or_default();
     let host = if bind.is_empty() || bind == "0.0.0.0" || bind == "::" || bind == "[::]" { "127.0.0.1".to_string() } else { bind };
     let port = app.env.get("PANEL_PORT").and_then(|p| p.trim().parse().ok()).unwrap_or(8080);
     (host, port)
@@ -265,8 +272,14 @@ pub fn ingest(app: &Arc<App>, sid: &str, st: &Value) {
             tokio::spawn(async move { crate::backup::tell_admin(&a, &text).await });
         }
     }
-    if on(&s) && !s.ready && s.server == sid && st["active"].as_bool() == Some(true) && st["domain"].as_str() == Some(s.domain.as_str()) && st["port"].as_u64() == Some(s.port as u64) {
-        save(app, &SubIran { ready: true, ..s });
+    let served = |s: &SubIran| on(s) && !s.ready && s.server == sid && st["active"].as_bool() == Some(true) && st["domain"].as_str() == Some(s.domain.as_str()) && st["port"].as_u64() == Some(s.port as u64);
+    if served(&s) {
+        // again under the lock: the admin may have changed the link since it was read above
+        let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
+        let s = settings(app);
+        if served(&s) {
+            save(app, &SubIran { ready: true, ..s });
+        }
     }
 }
 
@@ -310,9 +323,15 @@ mod cert_tests {
     }
 }
 
-/// TCP ports the other tunnels and Kanki DNS use on server `sid`.
+/// TCP ports already used on server `sid`: port 80 (the SSL check), this link's own local ports, every tunnel's
+/// ports there (its listener, its forwards, Hysteria2 / AmneziaWG included), the enabled Xray inbounds there and
+/// Kanki DNS's ports.
 fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
-    let mut v = vec![80];
+    let mut v = vec![80, LOCAL_PORT, LOCAL_TLS_PORT];
+    for t in crate::tunnel::panel::tunnels(app).iter().filter(|t| t.enabled) {
+        v.extend(crate::tunnel::panel::tunnel_needs(t).into_iter().filter(|(s, _, udp)| s == sid && !udp).map(|(_, p, _)| p));
+    }
+    v.extend(crate::xray::panel::settings(app).inbounds.iter().filter(|i| i.enabled && i.server == sid).map(|i| i.port));
     for s in crate::tunnel::panel::specs_of(app, sid).iter().filter(|s| s.id != TUNNEL_ID) {
         if s.listens() && s.port > 0 {
             v.push(s.port);
@@ -324,7 +343,17 @@ fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
     if let Some((c, _)) = crate::dns::panel::cfg_for(app, sid) {
         v.extend([c.dns_port, c.dot_port, c.https_port, c.http_port]);
     }
+    v.retain(|p| *p > 0);
+    v.sort_unstable();
+    v.dedup();
     v
+}
+
+/// Held across every read-change-write of `sub_iran` (the admin's change, a server removed, the listener
+/// reported ready): none of them writes back a copy another one changed meanwhile
+fn edit() -> &'static Mutex<()> {
+    static L: Mutex<()> = Mutex::new(());
+    &L
 }
 
 // ------------------------------------------------------------------ admin API
@@ -375,6 +404,7 @@ async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
 
 async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let _ = guard!(app, h, "settings");
+    let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let mut s = settings(&app);
     let server = b["server"].as_str().unwrap_or("").trim().to_string();
     let raw = b["domain"].as_str().unwrap_or("").trim().to_ascii_lowercase();
@@ -443,44 +473,63 @@ pub struct Runner {
 
 impl Runner {
     /// The last config the panel sent (kept on disk, so the link works after a reboot without the panel).
-    pub fn from_disk() -> Runner {
+    pub async fn from_disk() -> Runner {
         let mut r = Runner::default();
-        if let Some(c) = std::fs::read_to_string(CACHE).ok().and_then(|t| serde_json::from_str::<SubCfg>(&t).ok()) {
-            r.apply(Some(c));
+        match std::fs::read_to_string(CACHE) {
+            Ok(t) => match serde_json::from_str::<SubCfg>(&t) {
+                Ok(c) => r.apply(Some(c)).await,
+                Err(e) => eprintln!("subscription: {} is not readable: {}", CACHE, e),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!("subscription: {}: {}", CACHE, e),
         }
         r
     }
 
-    pub fn apply(&mut self, want: Option<SubCfg>) {
+    /// Stops a listener task and waits until it is gone (its port is free for the next one)
+    async fn stop(t: Option<tokio::task::JoinHandle<()>>) {
+        if let Some(t) = t {
+            t.abort();
+            if let Err(e) = t.await {
+                if !e.is_cancelled() {
+                    eprintln!("subscription: the listener ended with {}", e);
+                }
+            }
+        }
+    }
+
+    pub async fn apply(&mut self, want: Option<SubCfg>) {
         if want == self.cfg {
             return;
         }
-        if let Some(t) = self.task.take() {
-            t.abort();
-        }
-        if let Some(t) = self.acme.take() {
-            t.abort();
-        }
+        Self::stop(self.task.take()).await;
+        Self::stop(self.acme.take()).await;
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Value::Null;
         match &want {
             Some(c) => {
                 eprintln!("subscription: https://{}:{}", c.domain, c.port);
-                let _ = std::fs::write(CACHE, serde_json::to_string(c).unwrap_or_default());
+                // the relay key is in it: only root reads it
+                match serde_json::to_string(c) {
+                    Ok(t) => {
+                        if let Err(e) = crate::util::write_private(CACHE, &t) {
+                            eprintln!("subscription: {} could not be written: {}", CACHE, e);
+                        }
+                    }
+                    Err(e) => eprintln!("subscription: {}", e),
+                }
                 self.task = Some(if c.passthrough.is_empty() { tokio::spawn(serve(c.clone(), self.status.clone())) } else { tokio::spawn(serve_pass(c.clone(), self.status.clone())) });
                 if c.acme {
                     self.acme = Some(tokio::spawn(acme_serve(c.domain.clone(), c.upstream.clone(), self.status.clone())));
                 }
             }
-            None => {
-                let _ = std::fs::remove_file(CACHE);
-            }
+            None => crate::sys::remove(std::path::Path::new(CACHE)),
         }
         // the old listener's port is closed and its certificate is no longer renewed here
         if let Some(old) = &self.cfg {
             let same_domain = want.as_ref().map(|w| w.domain == old.domain).unwrap_or(false);
             let (d, keep) = (old.domain.clone(), want.as_ref().map(|w| w.port));
             let acme_off = !want.as_ref().map(|w| w.acme).unwrap_or(false);
-            tokio::task::spawn_blocking(move || {
+            let done = tokio::task::spawn_blocking(move || {
                 if acme_off {
                     crate::fw::close("subsrv-acme");
                 }
@@ -491,7 +540,11 @@ impl Runner {
                 if !same_domain {
                     crate::certbot::forget(&d, SSL_USER);
                 }
-            });
+            })
+            .await;
+            if let Err(e) = done {
+                eprintln!("subscription: closing the old listener: {}", e);
+            }
         }
         self.cfg = want;
     }
@@ -555,7 +608,9 @@ async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
             }
         };
         let port = c.port;
-        let _ = tokio::task::spawn_blocking(move || crate::fw::sync("subsrv", vec![crate::fw::rule(port, false)])).await;
+        if let Err(e) = tokio::task::spawn_blocking(move || crate::fw::sync("subsrv", vec![crate::fw::rule(port, false)])).await {
+            eprintln!("subscription: firewall: {}", e);
+        }
         set(true, true, "");
         let mut acc = acc;
         let mut stamp = cert_stamp(&c.domain);
@@ -565,11 +620,19 @@ async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
         loop {
             tokio::select! {
                 a = l.accept() => {
-                    let Ok((tcp, peer)) = a else { continue };
+                    let (tcp, peer) = match a {
+                        Ok(x) => x,
+                        Err(e) => {
+                            accept_failed("subscription", &e).await;
+                            continue;
+                        }
+                    };
                     let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
                     let (acc, up, key) = (acc.clone(), c.upstream.clone(), c.relay_key.clone());
                     tokio::spawn(async move {
-                        let _ = handle(tcp, peer.ip().to_string(), acc, &up, &key).await;
+                        if let Err(e) = handle(tcp, peer.ip().to_string(), acc, &up, &key).await {
+                            eprintln!("subscription: {}: {}", peer.ip(), e);
+                        }
                         drop(permit);
                     });
                 }
@@ -579,7 +642,9 @@ async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
                         // close to its end: renew now (certbot's own timer cannot answer Let's Encrypt
                         // while nothing listens on port 80), then show the new date or the reason
                         let d = c.domain.clone();
-                        let _ = tokio::task::spawn_blocking(move || crate::certbot::renew_if_due(&d)).await;
+                        if let Err(e) = tokio::task::spawn_blocking(move || crate::certbot::renew_if_due(&d)).await {
+                            eprintln!("subscription: renewal: {}", e);
+                        }
                         let d = c.domain.clone();
                         let h = tokio::task::spawn_blocking(move || crate::certbot::health(&d)).await.unwrap_or(Value::Null);
                         if let (Value::Object(o), Value::Object(h)) = (&mut *status.lock().unwrap_or_else(|e| e.into_inner()), h) {
@@ -607,22 +672,30 @@ async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
 /// true for the paths served on the Iran server
 pub fn allowed_path(target: &str) -> bool {
     let path = target.split('?').next().unwrap_or("");
-    PUBLIC.iter().any(|p| path.starts_with(p)) && !path.contains("..") && !path.contains("//") && !path.contains('%') && !path.contains('\\')
+    if path.contains("..") || path.contains("//") || path.contains('%') || path.contains('\\') {
+        return false;
+    }
+    if crate::subdomain::PUBLIC_DL.contains(&path) {
+        return true;
+    }
+    // the admin API's own root too (`/tg/api/admin` without the slash)
+    let private = PRIVATE.iter().any(|p| path.starts_with(p) || path == p.trim_end_matches('/'));
+    !private && PUBLIC.iter().any(|p| path.starts_with(p))
 }
 
 /// The request head sent on to the panel and the length of the body that follows it (0 = none), or None when it
-/// is not a subscription request. GET / HEAD on every public path; POST only on the app API (`/api/app/`) with a
-/// `Content-Length` of at most `APP_BODY_MAX` (no chunked body). One request per connection: the panel closes it
+/// is not a subscription request. GET / HEAD on every public path; POST only on the app API (`/api/app/`) and the
+/// mini app's API (`/tg/api/`, never its admins') with a `Content-Length` of at most `APP_BODY_MAX` (no chunked body). One request per connection: the panel closes it
 /// after the answer, so a second request cannot slip through.
 pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<(String, usize)> {
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, target, ver) = (first.next()?, first.next()?, first.next()?);
-    let post = method == "POST" && target.starts_with("/api/app/");
+    let post = method == "POST" && POST_TO.iter().any(|p| target.starts_with(p));
     if first.next().is_some() || !(method == "GET" || method == "HEAD" || post) || !ver.starts_with("HTTP/1.") || !allowed_path(target) {
         return None;
     }
-    let mut body = 0usize;
+    let (mut body, mut seen_cl) = (0usize, false);
     let mut out = format!("{} {} {}\r\n", method, target, ver);
     for l in lines.filter(|l| !l.is_empty()) {
         // a bare CR or LF inside a line is a line break to the panel's HTTP parser: it would carry a header
@@ -635,9 +708,11 @@ pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<(String, usize)
             return None;
         }
         if post && name == "content-length" {
-            if body != 0 {
+            // a second length (even after a first of 0) is a request smuggled behind this one
+            if seen_cl {
                 return None;
             }
+            seen_cl = true;
             let n: usize = l.split_once(':').map(|x| x.1.trim()).unwrap_or("").parse().ok()?;
             if n > APP_BODY_MAX {
                 return None;
@@ -672,6 +747,33 @@ async fn handle(tcp: tokio::net::TcpStream, client: String, acc: tokio_rustls::T
 /// hold a slot of the relay)
 const ANSWER_MAX: Duration = Duration::from_secs(600);
 const IDLE_MAX: Duration = Duration::from_secs(60);
+/// Longest one write may wait for the other side to read
+const WRITE_MAX: Duration = Duration::from_secs(15);
+
+/// An error of `accept()` (out of file handles, a connection reset before it was taken): logged, and the loop
+/// waits a moment instead of spinning on it
+async fn accept_failed(what: &str, e: &std::io::Error) {
+    eprintln!("{}: accept: {}", what, e);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// `b` written to `w`, which must read it within `WRITE_MAX`
+async fn write_in_time<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, b: &[u8]) -> Result<(), String> {
+    match tokio::time::timeout(WRITE_MAX, w.write_all(b)).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("the other side stopped reading".into()),
+    }
+}
+
+/// The relay's own short answer (`code`), then the end of the connection
+async fn refuse<S: tokio::io::AsyncWrite + Unpin>(c: &mut S, code: &str) -> Result<(), String> {
+    let r = format!("HTTP/1.1 {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", code, code.len(), code);
+    write_in_time(c, r.as_bytes()).await?;
+    match tokio::time::timeout(WRITE_MAX, c.shutdown()).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("the client did not take the end".into()),
+    }
+}
 
 /// One request of an app or browser, already past TLS: its head (paths and headers checked by `proxy_head`,
 /// every app header kept: X-Kanki-Sub, X-Kanki-Device, X-Kanki-Seal, Authorization) goes to the panel, the
@@ -697,11 +799,8 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
     })
     .await
     .map_err(|_| "read timeout")??;
-    let reply = |code: &str| format!("HTTP/1.1 {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", code, code.len(), code);
     let Some((head, body_len)) = std::str::from_utf8(&buf[..end]).ok().and_then(|h| proxy_head(h, &client, key)) else {
-        let _ = tls.write_all(reply("404 Not Found").as_bytes()).await;
-        let _ = tls.shutdown().await;
-        return Ok(());
+        return refuse(&mut tls, "404 Not Found").await;
     };
     // 3.77.1: the app API's small POST body (what came with the head, then the rest, never more than declared)
     let mut body: Vec<u8> = buf[end..].iter().copied().take(body_len).collect();
@@ -718,22 +817,19 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
         })
         .await;
         if !matches!(more, Ok(Ok(()))) {
-            let _ = tls.write_all(reply("400 Bad Request").as_bytes()).await;
-            let _ = tls.shutdown().await;
-            return Ok(());
+            return refuse(&mut tls, "400 Bad Request").await;
         }
     }
     let mut up = match tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(upstream)).await {
         Ok(Ok(s)) => s,
         _ => {
-            let _ = tls.write_all(reply("502 Bad Gateway").as_bytes()).await;
-            let _ = tls.shutdown().await;
+            refuse(&mut tls, "502 Bad Gateway").await?;
             return Err("the tunnel to the panel is down".into());
         }
     };
-    up.write_all(head.as_bytes()).await.map_err(|e| e.to_string())?;
+    write_in_time(&mut up, head.as_bytes()).await?;
     if !body.is_empty() {
-        up.write_all(&body).await.map_err(|e| e.to_string())?;
+        write_in_time(&mut up, &body).await?;
     }
     // the answer goes back as it comes; nothing more is sent to the panel
     let (mut ur, _uw) = up.into_split();
@@ -746,11 +842,7 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
                 Ok(Err(e)) => return Err(e.to_string()),
                 Err(_) => return Err("the panel went silent".to_string()),
             };
-            match tokio::time::timeout(IDLE_MAX, tls.write_all(&buf[..n])).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => return Err(e.to_string()),
-                Err(_) => return Err("the client stopped reading".to_string()),
-            }
+            write_in_time(&mut tls, &buf[..n]).await?;
         }
     })
     .await
@@ -867,81 +959,62 @@ pub async fn read_proxy_v2<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result
     }
 }
 
-/// The server name of a TLS ClientHello in `b` (the first record), None when `b` is not one or has none
-pub fn sni_of(b: &[u8]) -> Option<String> {
-    // record: type 22 (handshake), version, length
-    if b.len() < 5 || b[0] != 22 {
-        return None;
-    }
-    let rl = u16::from_be_bytes([b[3], b[4]]) as usize;
-    let rec = b.get(5..5 + rl)?;
-    // handshake: type 1 (ClientHello), 3-byte length
-    if rec.len() < 4 || rec[0] != 1 {
-        return None;
-    }
-    let mut i = 4 + 2 + 32;
-    let sid = *rec.get(i)? as usize;
-    i += 1 + sid;
-    let cs = u16::from_be_bytes([*rec.get(i)?, *rec.get(i + 1)?]) as usize;
-    i += 2 + cs;
-    let cm = *rec.get(i)? as usize;
-    i += 1 + cm;
-    let el = u16::from_be_bytes([*rec.get(i)?, *rec.get(i + 1)?]) as usize;
-    i += 2;
-    let ext = rec.get(i..i + el)?;
-    let mut j = 0;
-    while j + 4 <= ext.len() {
-        let t = u16::from_be_bytes([ext[j], ext[j + 1]]);
-        let l = u16::from_be_bytes([ext[j + 2], ext[j + 3]]) as usize;
-        let d = ext.get(j + 4..j + 4 + l)?;
-        if t == 0 {
-            // server_name_list: length, then (type 0 = host_name, length, name)
-            if d.len() < 5 || d[2] != 0 {
-                return None;
-            }
-            let nl = u16::from_be_bytes([d[3], d[4]]) as usize;
-            let name = std::str::from_utf8(d.get(5..5 + nl)?).ok()?;
-            return Some(name.to_ascii_lowercase());
-        }
-        j += 4 + l;
-    }
-    None
-}
-
-/// Reads the first TLS record (the ClientHello) from a client: (bytes read, its server name)
-async fn read_hello<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result<(Vec<u8>, Option<String>), String> {
-    let mut b = vec![0u8; 5];
-    r.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-    if b[0] != 22 {
-        return Err("not TLS".into());
-    }
-    let rl = u16::from_be_bytes([b[3], b[4]]) as usize;
-    if rl > 16 * 1024 + 256 {
-        return Err("record too long".into());
-    }
-    b.resize(5 + rl, 0);
-    r.read_exact(&mut b[5..]).await.map_err(|e| e.to_string())?;
-    let name = sni_of(&b);
-    Ok((b, name))
-}
-
 /// One client on the Iran server in passthrough mode: its ClientHello must name the subscription domain; then the
 /// PROXY header and every byte go to the panel's TLS listener, and back, untouched (never decrypted here).
 pub(crate) async fn pass_one(mut tcp: tokio::net::TcpStream, domain: &str, upstream: &str) -> Result<(), String> {
     let peer = tcp.peer_addr().map_err(|e| e.to_string())?;
     let local = tcp.local_addr().map_err(|e| e.to_string())?;
-    let (hello, name) = tokio::time::timeout(Duration::from_secs(10), read_hello(&mut tcp)).await.map_err(|_| "hello timeout")??;
-    if name.as_deref() != Some(domain.trim().to_ascii_lowercase().as_str()) {
+    // the same reader as Kanki DNS's SNI routing (a hello over several records, at most one full record, 10 s)
+    let Some((hello, name)) = crate::dns::engine::read_hello(&mut tcp).await else { return Err("no TLS hello".into()) };
+    if name != domain.trim().to_ascii_lowercase() {
         return Err("another server name".into());
     }
     let mut up = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(upstream)).await.map_err(|_| "panel timeout")?.map_err(|e| e.to_string())?;
     let mut first = proxy_v2(peer, local);
     first.extend_from_slice(&hello);
-    up.write_all(&first).await.map_err(|e| e.to_string())?;
-    match tokio::time::timeout(ANSWER_MAX, tokio::io::copy_bidirectional(&mut tcp, &mut up)).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(e)) => Err(e.to_string()),
+    write_in_time(&mut up, &first).await?;
+    match tokio::time::timeout(ANSWER_MAX, splice(&mut tcp, &mut up)).await {
+        Ok(r) => r,
         Err(_) => Err("connection took too long".into()),
+    }
+}
+
+/// Both directions of two connections, until both ended; nothing moving either way for `IDLE_MAX` ends it (a
+/// client that opens and goes silent cannot hold a slot), and each write must be taken within `WRITE_MAX`
+async fn splice(a: &mut tokio::net::TcpStream, b: &mut tokio::net::TcpStream) -> Result<(), String> {
+    let (mut ar, mut aw) = a.split();
+    let (mut br, mut bw) = b.split();
+    let (mut x, mut y) = (vec![0u8; 16 << 10], vec![0u8; 16 << 10]);
+    let (mut a_open, mut b_open) = (true, true);
+    while a_open || b_open {
+        tokio::select! {
+            r = ar.read(&mut x), if a_open => match r.map_err(|e| e.to_string())? {
+                0 => {
+                    a_open = false;
+                    end_write(&mut bw).await?;
+                }
+                n => write_in_time(&mut bw, &x[..n]).await?,
+            },
+            r = br.read(&mut y), if b_open => match r.map_err(|e| e.to_string())? {
+                0 => {
+                    b_open = false;
+                    end_write(&mut aw).await?;
+                }
+                n => write_in_time(&mut aw, &y[..n]).await?,
+            },
+            _ = tokio::time::sleep(IDLE_MAX) => return Err("the connection went silent".into()),
+        }
+    }
+    Ok(())
+}
+
+/// Ends the sending side (the other end already closed it is not an error)
+async fn end_write<W: tokio::io::AsyncWrite + Unpin>(w: &mut W) -> Result<(), String> {
+    match tokio::time::timeout(WRITE_MAX, w.shutdown()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotConnected => Ok(()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("the other side did not take the end".into()),
     }
 }
 
@@ -974,26 +1047,28 @@ pub(crate) async fn acme_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + U
         _ => None,
     };
     let Some(tok) = token else {
-        let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-        return Ok(());
+        return refuse(&mut c, "404 Not Found").await;
     };
     let mut up = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(upstream)).await.map_err(|_| "panel timeout")?.map_err(|e| e.to_string())?;
-    up.write_all(format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", tok, domain).as_bytes()).await.map_err(|e| e.to_string())?;
+    write_in_time(&mut up, format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", tok, domain).as_bytes()).await?;
     let mut ans = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), (&mut up).take(65536).read_to_end(&mut ans)).await.map_err(|_| "panel silent")?.map_err(|e| e.to_string())?;
-    c.write_all(&ans).await.map_err(|e| e.to_string())?;
-    c.shutdown().await.map_err(|e| e.to_string())
+    write_in_time(&mut c, &ans).await?;
+    end_write(&mut c).await
 }
 
 /// The relay's port 80 for Let's Encrypt (agent): runs while the panel wants it; an error (port 80 taken) is reported
 async fn acme_serve(domain: String, upstream: String, status: Arc<Mutex<Value>>) {
-    let l = match tokio::net::TcpListener::bind(("0.0.0.0", 80)).await {
-        Ok(l) => l,
-        Err(e) => {
-            if let Value::Object(o) = &mut *status.lock().unwrap_or_else(|e| e.into_inner()) {
-                o.insert("acme".into(), json!(format!("port 80: {}", e)));
+    // port 80 may be held for a while (certbot's own check, a web server being stopped): tried again each 30 s
+    let l = loop {
+        match tokio::net::TcpListener::bind(("0.0.0.0", 80)).await {
+            Ok(l) => break l,
+            Err(e) => {
+                if let Value::Object(o) = &mut *status.lock().unwrap_or_else(|e| e.into_inner()) {
+                    o.insert("acme".into(), json!(format!("port 80: {}", e)));
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
             }
-            return;
         }
     };
     if let Err(e) = tokio::task::spawn_blocking(|| crate::fw::sync("subsrv-acme", vec![crate::fw::rule(80, false)])).await {
@@ -1004,7 +1079,13 @@ async fn acme_serve(domain: String, upstream: String, status: Arc<Mutex<Value>>)
     }
     let busy = Arc::new(tokio::sync::Semaphore::new(64));
     loop {
-        let Ok((c, _)) = l.accept().await else { continue };
+        let c = match l.accept().await {
+            Ok((c, _)) => c,
+            Err(e) => {
+                accept_failed("subscription: port 80", &e).await;
+                continue;
+            }
+        };
         let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
         let (d, u) = (domain.clone(), upstream.clone());
         tokio::spawn(async move {
@@ -1039,7 +1120,13 @@ async fn serve_pass(c: SubCfg, status: Arc<Mutex<Value>>) {
         *status.lock().unwrap_or_else(|e| e.into_inner()) = json!({ "active": true, "ssl": true, "mode": "passthrough", "domain": c.domain, "port": c.port, "error": "" });
         let busy = Arc::new(tokio::sync::Semaphore::new(1024));
         loop {
-            let Ok((tcp, _)) = l.accept().await else { continue };
+            let tcp = match l.accept().await {
+                Ok((t, _)) => t,
+                Err(e) => {
+                    accept_failed("subscription", &e).await;
+                    continue;
+                }
+            };
             let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
             let (d, up) = (c.domain.clone(), c.passthrough.clone());
             tokio::spawn(async move {
@@ -1070,7 +1157,7 @@ async fn panel_tls_one(app: Arc<App>, tcp: tokio::net::TcpStream, acc: tokio_rus
     let client = tokio::time::timeout(Duration::from_secs(5), read_proxy_v2(&mut tcp)).await.map_err(|_| "PROXY header timeout")??;
     let tls = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp)).await.map_err(|_| "tls timeout")?.map_err(|e| e.to_string())?;
     let key = relay_key(&settings(&app));
-    relay(tls, client.to_string(), &format!("{}:{}", host, port), &key).await
+    relay(tls, client.to_string(), &crate::tunnel::engine::host_port(&host, port), &key).await
 }
 
 /// Runs on the panel: takes the certificate of the subscription domain through the relay's port 80, and listens for
@@ -1084,6 +1171,10 @@ pub async fn panel_loop(app: Arc<App>) {
         tick.tick().await;
         let s = settings(&app);
         let m = mode(&app, &s);
+        // the panel is moving to another server: no certificate is taken here meanwhile
+        if crate::migrate::frozen() {
+            continue;
+        }
         if m == "terminate" {
             if let Some(t) = listening.take() {
                 t.abort();
@@ -1128,7 +1219,13 @@ pub async fn panel_loop(app: Arc<App>) {
             listening = Some(tokio::spawn(async move {
                 let busy = Arc::new(tokio::sync::Semaphore::new(1024));
                 loop {
-                    let Ok((tcp, _)) = l.accept().await else { continue };
+                    let tcp = match l.accept().await {
+                        Ok((t, _)) => t,
+                        Err(e) => {
+                            accept_failed("subscription relay", &e).await;
+                            continue;
+                        }
+                    };
                     let Some(a) = acc2.read().unwrap_or_else(|e| e.into_inner()).clone() else { continue };
                     let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
                     let app = a2.clone();
@@ -1406,8 +1503,10 @@ mod pass_tests {
         let mut c = rustls::ClientConnection::new(Arc::new(cfg), rustls::pki_types::ServerName::try_from(NAME).unwrap()).unwrap();
         let mut hello = Vec::new();
         c.write_tls(&mut hello).unwrap();
-        assert_eq!(sni_of(&hello).as_deref(), Some(NAME));
-        assert!(sni_of(&hello[..20]).is_none() && sni_of(b"GET / HTTP/1.1\r\n").is_none() && sni_of(&[]).is_none());
+        use crate::dns::sni::{client_hello_sni, Hello};
+        assert!(matches!(client_hello_sni(&hello), Hello::Name(n) if n == NAME));
+        assert!(matches!(client_hello_sni(&hello[..20]), Hello::More));
+        assert!(matches!(client_hello_sni(b"GET / HTTP/1.1\r\n"), Hello::Bad));
     }
 }
 
@@ -1447,6 +1546,37 @@ mod tests {
         for p in ["/", "/admin", "/api/users", "/sub", "/assets/../api/users", "/sub/%2e%2e/api/users", "//sub/x", "http://x/sub/a", "/sub/a\\..\\b"] {
             assert!(!allowed_path(p), "{}", p);
         }
+        // the bot admins' API and the panel's own script never pass; the mini app's own API does
+        for p in ["/tg/api/admin/whoami", "/tg/api/admin/panel?x=1", "/tg/api/admin", "/assets/panel/js/01.js", "/assets/panel"] {
+            assert!(!allowed_path(p), "{}", p);
+        }
+        for p in ["/tg/", "/tg/api/me", "/tg/api/buy", "/assets/app.css", "/api/app/catalog"] {
+            assert!(allowed_path(p), "{}", p);
+        }
+        // only the four public downloads, exactly: never an agent's files or a longer name
+        for p in crate::subdomain::PUBLIC_DL {
+            assert!(allowed_path(p), "{}", p);
+            assert!(allowed_path(&format!("{}?v=1", p)), "{}", p);
+            assert!(!allowed_path(&format!("{}/x", p)) && !allowed_path(&format!("{}x", p)), "{}", p);
+        }
+        for p in ["/dl/kanki-agent", "/dl/", "/dl/v2rayn-win.exe"] {
+            assert!(!allowed_path(p), "{}", p);
+        }
+    }
+
+    #[test]
+    fn posts_reach_only_the_app_and_mini_app_apis_with_one_small_body() {
+        let post = |path: &str, extra: &str| proxy_head(&format!("POST {} HTTP/1.1\r\nHost: x\r\n{}\r\n", path, extra), "5.6.7.8", "");
+        assert_eq!(post("/tg/api/buy", "Content-Length: 20\r\n").map(|x| x.1), Some(20));
+        assert_eq!(post("/api/app/trial", "Content-Length: 0\r\n").map(|x| x.1), Some(0));
+        // never the admins' API, a public path that takes no body, or a body over the bound
+        assert!(post("/tg/api/admin/panel", "Content-Length: 2\r\n").is_none());
+        assert!(post("/sub/abc", "Content-Length: 2\r\n").is_none());
+        assert!(post("/tg/api/buy", &format!("Content-Length: {}\r\n", APP_BODY_MAX + 1)).is_none());
+        assert!(post("/tg/api/buy", "Transfer-Encoding: chunked\r\n").is_none());
+        // a second length, also after a first of 0, would smuggle a request behind this one
+        assert!(post("/tg/api/buy", "Content-Length: 0\r\nContent-Length: 40\r\n").is_none());
+        assert!(post("/api/app/trial", "Content-Length: 5\r\nContent-Length: 5\r\n").is_none());
     }
 
     #[test]

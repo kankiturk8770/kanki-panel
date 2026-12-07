@@ -408,7 +408,13 @@ async fn main() {
     backup::take_pending(&data);
     // 3.68: secrets at rest are sealed with the master key of the env file (made once when missing)
     let sealed = secrets::init(ENV_PATH);
-    let db = db::Db::open(&format!("{}/kanki.db", data));
+    let db = match db::Db::try_open(&format!("{}/kanki.db", data)) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{}", e);
+            std::process::exit(1);
+        }
+    };
     if sealed {
         db.migrate_secrets();
     }
