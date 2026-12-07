@@ -576,7 +576,7 @@ async fn node_signed(State(app): St, req: axum::extract::Request, next: axum::mi
         return err(StatusCode::UNAUTHORIZED, r.text());
     }
     let nonce = crate::sign::nonce_of(&parts.headers);
-    // 3.85.1: a body sealed by the panel (a node reached over plain http) is opened here, after its signature
+    // 3.85.2: a body sealed by the panel (a node reached over plain http) is opened here, after its signature
     // checked out; its answer is then sealed the same way
     let mut parts = parts;
     let sealed = match parts.headers.get(crate::sign::ENC).map(|v| v.to_str().unwrap_or("")) {
@@ -1024,7 +1024,7 @@ async fn users_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(i6
 // ============================================================ nodes
 
 pub fn node_info(n: &Node) -> Value {
-    // 3.85.1: an info stored before it was cleaned on arrival is cleaned here too (`sync::clean_info`)
+    // 3.85.2: an info stored before it was cleaned on arrival is cleaned here too (`sync::clean_info`)
     serde_json::from_str(&n.info).map(|v| sync::clean_info(v, 0)).unwrap_or(json!({}))
 }
 

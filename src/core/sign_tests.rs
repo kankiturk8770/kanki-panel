@@ -361,7 +361,7 @@ fn sealed_req(path: &str, plain: &[u8], key: &str, nonce_for_seal: Option<&str>,
     (r.body(Body::from(sealed)).unwrap(), nonce)
 }
 
-/// 3.85.1: over plain http the panel seals what it sends a node; the node opens it only after the signature
+/// 3.85.2: over plain http the panel seals what it sends a node; the node opens it only after the signature
 /// checked out, answers sealed (bound to the request), and refuses a sealed body that was changed, bound to
 /// another request, sealed another way or sent twice
 #[tokio::test]
@@ -431,7 +431,7 @@ fn a_sealed_body_needs_its_key_way_and_nonce() {
     assert_ne!(s, crate::sign::seal_body("k1", crate::sign::Way::Request, &n, b"secret users").unwrap());
 }
 
-/// 3.85.1: the panel's own client seals what it sends a node over plain http (one that said it opens sealed bodies)
+/// 3.85.2: the panel's own client seals what it sends a node over plain http (one that said it opens sealed bodies)
 /// and opens the sealed answer: on the wire there is neither the request nor the answer in the clear
 #[tokio::test]
 async fn the_panel_seals_a_call_to_a_plain_http_node() {

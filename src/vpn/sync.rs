@@ -73,9 +73,9 @@ pub fn local_info(app: &App) -> Value {
         "awg": wg::awg_params(),
         "hy2_port": g("HY2_PORT"), "hy2_obfs": g("HY2_OBFS"), "hy2_sni": g("DOMAIN"),
         "hy2_insecure": g("HY2_INSECURE"),
-        // 3.85.1: this agent opens sealed bodies (`sign::seal_body`): the panel seals what it sends over plain http
+        // 3.85.2: this agent opens sealed bodies (`sign::seal_body`): the panel seals what it sends over plain http
         "seal": true,
-        // 3.85.1: Hysteria2 runs without Kanki's ACL here (it did not start with it): shown as a problem in the panel
+        // 3.85.2: Hysteria2 runs without Kanki's ACL here (it did not start with it): shown as a problem in the panel
         "hy2_acl_off": crate::hy2::acl_off(),
         "services": crate::admin::service_states(), "version": crate::VERSION, "load": loadavg(),
         "stats": crate::admin::node_stats(),
@@ -663,7 +663,7 @@ fn desired_for(app: &App, users: &[User], n: &Node) -> (SyncReq, Vec<(i64, Strin
         }
         if u.has_proto("hy2") && !is_off("hy2") && !shut(u, "hy2") {
             // the links carry the derived password; a link made before 3.51 carries the code, which the node only
-            // gets as a one-way digest (3.85.1: the code itself never leaves the panel)
+            // gets as a one-way digest (3.85.2: the code itself never leaves the panel)
             req.hy2.insert(crate::creds::hy2_pass(u), u.username.clone());
             req.hy2.insert(crate::hy2::code_key(&u.code), u.username.clone());
             if let Some(a) = lim.allowed(u.id, &n.id, "hy2") {
@@ -1219,7 +1219,7 @@ impl NodeAnswer {
 async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool, method: reqwest::Method, path: &str, body: Option<Vec<u8>>, timeout: std::time::Duration, legacy: bool) -> Result<NodeAnswer, String> {
     let c = app.node_client(key, insecure);
     let url = format!("{}{}", addr.trim_end_matches('/'), path);
-    // 3.85.1: over plain http a body is sealed (only for a node that said it opens sealed bodies), and so is its answer
+    // 3.85.2: over plain http a body is sealed (only for a node that said it opens sealed bodies), and so is its answer
     let seal = body.is_some() && plain_http(addr) && node_seals(app, key);
     let build = |bare: bool| -> Result<(reqwest::RequestBuilder, String), String> {
         let raw = body.clone().unwrap_or_default();
@@ -1289,7 +1289,7 @@ fn plain_http(addr: &str) -> bool {
     addr.trim().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
 }
 
-/// Whether the node known under `key` said it opens sealed bodies (`seal` in its info, agents from 3.85.1 on)
+/// Whether the node known under `key` said it opens sealed bodies (`seal` in its info, agents from 3.85.2 on)
 fn node_seals(app: &App, key: &str) -> bool {
     app.db.node(key).is_some_and(|n| crate::api::node_info(&n)["seal"].as_bool() == Some(true))
 }
@@ -1361,7 +1361,7 @@ pub async fn probe_info(app: &App, key: &str, addr: &str, token: &str, insecure:
 const INFO_DEPTH: usize = 8;
 const INFO_TEXT_MAX: usize = 4096;
 
-/// 3.85.1: a node's info is the node's word, and the admin page shows parts of it (its version, its services).
+/// 3.85.2: a node's info is the node's word, and the admin page shows parts of it (its version, its services).
 /// A node that was taken over must not be able to put markup into the admin's page: every text loses the
 /// characters that open a tag or an attribute (`<`, `>`, quotes, backtick) and control characters, and is cut
 /// to a sane length; nesting deeper than any real info is dropped.
@@ -1805,7 +1805,7 @@ mod after_limit_tests {
 
 #[cfg(test)]
 mod hy2_code_tests {
-    /// 3.85.1: a node gets every Hysteria2 user's derived password and only a digest of the account code; a login with
+    /// 3.85.2: a node gets every Hysteria2 user's derived password and only a digest of the account code; a login with
     /// the code of a link from before 3.51 still names its user, the digest itself or a wrong code names nobody
     #[test]
     fn a_node_never_gets_the_account_code() {
@@ -1831,7 +1831,7 @@ mod hy2_code_tests {
 mod clean_info_tests {
     use serde_json::json;
 
-    /// 3.85.1: what a node says about itself reaches the admin page without markup, control characters or depth
+    /// 3.85.2: what a node says about itself reaches the admin page without markup, control characters or depth
     #[test]
     fn a_node_cannot_put_markup_into_its_info() {
         let bad = json!({

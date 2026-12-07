@@ -206,7 +206,7 @@ pub fn ensure_acl() -> Result<(), String> {
         ACL_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
         return Ok(());
     };
-    // 3.85.1: after a refused ACL the next try waits (each try restarts Hysteria twice)
+    // 3.85.2: after a refused ACL the next try waits (each try restarts Hysteria twice)
     let since = crate::util::now() - ACL_REFUSED_AT.load(std::sync::atomic::Ordering::Relaxed);
     if since < ACL_RETRY_AFTER {
         return Err(String::new());
@@ -216,7 +216,7 @@ pub fn ensure_acl() -> Result<(), String> {
     restart_hy2("try-restart")?;
     std::thread::sleep(std::time::Duration::from_secs(3));
     if was_active && !hy2_active() {
-        // Hysteria does not start with this ACL: the users come first, the old config goes back. 3.85.1: this is
+        // Hysteria does not start with this ACL: the users come first, the old config goes back. 3.85.2: this is
         // not taken as done: the panel shows the server as unsafe (`acl_off`) and the ACL is tried again later
         write_conf(HY2_CONF, &t).map_err(|e| format!("the previous config could not be put back: {}", e))?;
         restart_hy2("restart")?;
@@ -232,7 +232,7 @@ pub fn ensure_acl() -> Result<(), String> {
 /// Hysteria's config file
 const HY2_CONF: &str = "/etc/hysteria/config.yaml";
 
-/// 3.85.1: Hysteria runs without Kanki's ACL because it did not start with it (shown in the panel)
+/// 3.85.2: Hysteria runs without Kanki's ACL because it did not start with it (shown in the panel)
 static ACL_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// When it last refused the ACL (unix seconds), and how long the next try waits
 static ACL_REFUSED_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -416,7 +416,7 @@ fn apply_auth_key(p: &KeyPaths, fresh: &str, active: &dyn Fn() -> bool, restart:
 
 /// The Hysteria2 password of an account: made from its subscription code but not the code itself, so a shared
 /// hysteria2:// link does not open the subscription (and every other config) of its owner
-/// 3.85.1: what a node gets instead of an account's code, for Hysteria2 links from before 3.51 that carry the code as
+/// 3.85.2: what a node gets instead of an account's code, for Hysteria2 links from before 3.51 that carry the code as
 /// their password. The code opens the whole account (subscription, app, every config), so it never leaves the panel:
 /// the node keeps this one-way digest and checks a login's password against it (`allowed_name`).
 pub fn code_key(code: &str) -> String {

@@ -290,7 +290,7 @@ pub(crate) fn remember_relay(nonce: &str, ts: i64, now: i64) -> bool {
     S.lock().unwrap_or_else(|e| e.into_inner()).remember(nonce, ts, now)
 }
 
-/// 3.85.1: the header that says a body is sealed (`seal_body`)
+/// 3.85.2: the header that says a body is sealed (`seal_body`)
 pub const ENC: &str = "x-kanki-enc";
 /// The only sealing there is so far
 pub const ENC_V1: &str = "1";
@@ -310,7 +310,7 @@ fn body_key(secret: &str, way: Way) -> Option<chacha20poly1305::Key> {
     Some(k.into())
 }
 
-/// 3.85.1: a body to or from a node reached over plain http is sealed with a key made from the node's token
+/// 3.85.2: a body to or from a node reached over plain http is sealed with a key made from the node's token
 /// (ChaCha20-Poly1305): signing keeps a body from being changed, this keeps it from being read (a sync carries
 /// every user's keys and passwords). `nonce` is the request's signature nonce, bound in, so a body cannot be moved
 /// to another request. The result is 12 random bytes, then the ciphertext. Empty secret: None.

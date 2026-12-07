@@ -181,7 +181,7 @@ mod tests {
 
 #[cfg(test)]
 mod v6_tests {
-    /// 3.85.1: one IPv6 customer holds a whole /64: every address in it shares one count, another /64 has its own,
+    /// 3.85.2: one IPv6 customer holds a whole /64: every address in it shares one count, another /64 has its own,
     /// IPv4 and IPv4-mapped IPv6 count as the same IPv4 address
     #[test]
     fn a_v6_prefix_is_one_address_for_the_limits() {
