@@ -358,6 +358,17 @@ pub fn set_agent_off(app: &App, sid: &str, core: &str, off: bool) -> Result<(), 
     Ok(())
 }
 
+/// The agent servers that have switches stored (damaged switches: none, they are not written over)
+pub fn agent_off_ids(app: &App) -> Vec<String> {
+    match agent_off_stored(app) {
+        Ok(m) => m.into_keys().collect(),
+        Err(e) => {
+            eprintln!("access: {}", e);
+            vec![]
+        }
+    }
+}
+
 /// A removed server's switches go with it
 pub fn forget_agent(app: &App, sid: &str) {
     let _g = off_edit();

@@ -74,10 +74,11 @@ pub fn refused_while_moving(method: &axum::http::Method, path: &str) -> bool {
     }
     let change = method != Method::GET && method != Method::HEAD && method != Method::OPTIONS;
     (path.starts_with("/api/") && change && !path.starts_with("/api/config/"))
+        // every change through the mini app (purchases, trials, upgrades, sends, the admin's tools)
+        || (path.starts_with("/tg/api/") && change)
         || path == "/tg/api/buy"
         || path == "/tg/api/trial"
         || path == "/tg/api/upgrade"
-        || (path.starts_with("/tg/api/admin/") && change)
         || path == "/join/register"
 }
 
@@ -131,12 +132,12 @@ fn token_ok(app: &App, t: &str) -> bool {
 /// to the new address the same way as after a move (seen twice a minute apart first).
 pub async fn ip_loop(app: Arc<App>) {
     loop {
-        let ip = public_ip(&app).await;
+        let ip = agreed_ip(&app).await;
         if !ip.is_empty() && !frozen() {
             let old = app.db.get("my_ip");
             if !old.is_empty() && old != ip {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                if public_ip(&app).await == ip {
+                if agreed_ip(&app).await == ip {
                     eprintln!("this server's IP changed from {} to {}: the addresses that named the old one are set again", old, ip);
                     forget_ip(&app, &old, &ip);
                     app.db.set("my_ip", &ip);
@@ -150,16 +151,34 @@ pub async fn ip_loop(app: Arc<App>) {
     }
 }
 
+const IP_SERVICES: [&str; 3] = ["https://api.ipify.org", "https://ipv4.icanhazip.com", "https://ifconfig.me/ip"];
+
+async fn ask_ip(app: &App, u: &str) -> Option<std::net::Ipv4Addr> {
+    let r = app.http.get(u).timeout(std::time::Duration::from_secs(6)).send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let b = crate::util::body_capped(r, 256).await.ok()?;
+    String::from_utf8_lossy(&b).trim().parse().ok()
+}
+
+/// The address at least two of the three services agree on (one service answering wrong, or a proxy in
+/// the way of one, cannot rewrite the panel's addresses); empty when there is no majority
+async fn agreed_ip(app: &App) -> String {
+    let (a, b, c) = tokio::join!(ask_ip(app, IP_SERVICES[0]), ask_ip(app, IP_SERVICES[1]), ask_ip(app, IP_SERVICES[2]));
+    majority(&[a, b, c]).map(|ip| ip.to_string()).unwrap_or_default()
+}
+
+fn majority(seen: &[Option<std::net::Ipv4Addr>]) -> Option<std::net::Ipv4Addr> {
+    let got: Vec<_> = seen.iter().flatten().collect();
+    got.iter().find(|ip| got.iter().filter(|x| x == ip).count() >= 2).map(|ip| **ip)
+}
+
 /// This server's public IPv4 (from outside: the panel server is not behind the filter)
 pub async fn public_ip(app: &App) -> String {
-    for u in ["https://api.ipify.org", "https://ipv4.icanhazip.com", "https://ifconfig.me/ip"] {
-        if let Ok(r) = app.http.get(u).timeout(std::time::Duration::from_secs(6)).send().await {
-            if let Ok(t) = r.text().await {
-                let t = t.trim().to_string();
-                if t.parse::<std::net::Ipv4Addr>().is_ok() {
-                    return t;
-                }
-            }
+    for u in IP_SERVICES {
+        if let Some(ip) = ask_ip(app, u).await {
+            return ip.to_string();
         }
     }
     String::new()
@@ -193,6 +212,8 @@ async fn status(State(app): St, h: HeaderMap) -> Response {
 /// { ip?: this server's IP (empty = found by itself) } → the command for the new server
 async fn start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if let Err(r) = crate::auth::check_session(&app, &h) { return r; } // 3.68: a login session only, never an API token
+    // the command hands out the whole panel: the admin's password again
+    if let Err(r) = crate::auth::step_up(&app, &h, &b).await { return r; }
     if app.env.get("DOMAIN").map(|d| d.trim().is_empty()).unwrap_or(true) {
         return err(StatusCode::BAD_REQUEST, "the panel has no domain: a move needs the panel on a domain (the nodes and tunnel servers follow the domain)");
     }
@@ -237,30 +258,40 @@ fn move_token(h: &HeaderMap) -> String {
 
 async fn bundle(State(app): St, h: HeaderMap) -> Response {
     let t = move_token(&h);
-    if !token_ok(&app, &t) {
-        return (StatusCode::FORBIDDEN, "this move command is not valid (made again, cancelled, used, or older than 30 minutes)").into_response();
-    }
-    // used once: a second download (someone who saw the command) is refused
-    {
+    // used once: the token is checked, the download marked and the passphrase read in one step, so a
+    // second download (someone who saw the command), a cancel or a new command in between cannot slip by
+    let pass = {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if !token_ok(&app, &t) {
+            return (StatusCode::FORBIDDEN, "this move command is not valid (made again, cancelled, used, or older than 30 minutes)").into_response();
+        }
         if app.db.get("mig_fetched").parse::<i64>().unwrap_or(0) > 0 {
             return (StatusCode::FORBIDDEN, "this move command was used already: make a new one").into_response();
         }
+        let pass = app.db.get("mig_pass");
+        if pass.is_empty() {
+            return (StatusCode::FORBIDDEN, "this move command is not valid").into_response();
+        }
         app.db.set("mig_fetched", &now().to_string());
-    }
-    let pass = app.db.get("mig_pass");
+        pass
+    };
     // nothing changes here from now on: the backup is everything the new panel gets
     freeze(&app).await;
     let a = app.clone();
-    match tokio::task::spawn_blocking(move || crate::backup::make_archive_with(&a, &pass, true)).await {
+    let failed = match tokio::task::spawn_blocking(move || crate::backup::make_archive_with(&a, &pass, true)).await {
         Ok(Ok((bytes, _))) => {
             app.db.set("mig_new_ip", &crate::util::client_ip(&h));
-            ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")], bytes).into_response()
+            return ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")], bytes).into_response();
         }
-        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "backup failed"),
-    }
+        Ok(Err(e)) => e,
+        Err(e) => format!("backup failed: {}", e),
+    };
+    // no backup left this server: the panel runs on, and the same command may be tried again
+    set_frozen(&app, false);
+    app.db.set("mig_fetched", "0");
+    eprintln!("the move backup failed ({}): the panel runs on here", failed);
+    err(StatusCode::INTERNAL_SERVER_ERROR, &failed)
 }
 
 /// The new server runs the panel: this one stops for good (its token is used up).
@@ -268,6 +299,10 @@ async fn done(State(app): St, h: HeaderMap) -> Response {
     let t = move_token(&h);
     if !token_ok(&app, &t) {
         return (StatusCode::FORBIDDEN, "not valid").into_response();
+    }
+    // only after the new server took the backup: before it, stopping here would lose the panel
+    if app.db.get("mig_fetched").parse::<i64>().unwrap_or(0) <= 0 {
+        return (StatusCode::CONFLICT, "the backup was not downloaded with this command").into_response();
     }
     app.db.set("mig_done", &now().to_string());
     for k in ["mig_token", "mig_pass", "mig_cmd", "mig_exp"] {
@@ -287,7 +322,7 @@ async fn done(State(app): St, h: HeaderMap) -> Response {
 /// server) the old server's IP in them would send users and servers to the old machine.
 const ADDR_KEYS: &[&str] = &["tun_local_addr", "endpoint", "sub_base"];
 /// JSON settings where the old IP is replaced by "" (= the automatic address of this server)
-const ADDR_JSON_KEYS: &[&str] = &["xray_cfg"];
+const ADDR_JSON_KEYS: &[&str] = &["xray_cfg", "dns_cfg", "tun_servers", "sub_iran"];
 
 /// `v` with every exact JSON string `"old"` emptied, and `old` as the host of a URL replaced by `new`
 /// (left as it is when there is no `new`: "https://:2053" would be no address at all)
@@ -373,7 +408,9 @@ pub fn forget_ip(app: &App, old: &str, new: &str) {
         }
     }
     // the panel server's own node row
-    let _ = app.db.exec("UPDATE nodes SET endpoint='', endpoint_mode='panel' WHERE id='local' AND endpoint=?1", &[&old]);
+    if let Err(e) = app.db.exec("UPDATE nodes SET endpoint='', endpoint_mode='panel' WHERE id='local' AND endpoint=?1", &[&old]) {
+        eprintln!("move: the panel server's own address was not cleared: {}", e);
+    }
 }
 
 #[cfg(test)]
@@ -385,6 +422,7 @@ mod tests {
         let r = super::refused_while_moving;
         for (m, p) in [(Method::POST, "/api/users"), (Method::PUT, "/api/settings"), (Method::DELETE, "/api/users/3"), (Method::POST, "/api/sync"),
                        (Method::POST, "/tg/api/buy"), (Method::POST, "/tg/api/trial"), (Method::POST, "/tg/api/admin/panel"), (Method::POST, "/join/register"),
+                       (Method::POST, "/tg/api/send"), (Method::POST, "/tg/api/file_ticket"), (Method::DELETE, "/tg/api/anything"),
                        (Method::POST, "/api/restore"), (Method::PUT, "/api/bot")] {
             assert!(r(&m, p), "{} {}", m, p);
         }
@@ -392,6 +430,60 @@ mod tests {
                        (Method::POST, "/api/logout"), (Method::DELETE, "/api/migrate"), (Method::GET, "/api/migrate"), (Method::GET, "/tg/api/me"),
                        (Method::GET, "/tg/api/admin/monitor"), (Method::POST, "/tunnel/agent"), (Method::GET, "/api/config/3/wg")] {
             assert!(!r(&m, p), "{} {}", m, p);
+        }
+    }
+
+    #[test]
+    fn the_ip_needs_two_services_to_agree() {
+        let ip = |s: &str| Some(s.parse::<std::net::Ipv4Addr>().unwrap());
+        assert_eq!(super::majority(&[ip("1.1.1.1"), ip("2.2.2.2"), ip("1.1.1.1")]), ip("1.1.1.1"));
+        assert_eq!(super::majority(&[ip("1.1.1.1"), None, ip("2.2.2.2")]), None);
+        assert_eq!(super::majority(&[ip("1.1.1.1"), None, None]), None);
+    }
+
+    async fn call(app: &std::sync::Arc<crate::App>, h: (&str, &str), m: Method, uri: &str, body: serde_json::Value) -> axum::http::StatusCode {
+        use tower::ServiceExt;
+        let r = axum::http::Request::builder().method(m).uri(uri).header("content-type", "application/json").header("x-forwarded-for", "203.0.113.74").header(h.0, h.1);
+        crate::api::master_router(app.clone()).oneshot(r.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap().status()
+    }
+
+    /// the command hands out the whole panel: the password again; the new server may say "done" only
+    /// after it took the backup; a stale or cancelled token does nothing
+    #[tokio::test]
+    async fn a_move_needs_the_password_and_a_downloaded_backup() {
+        use axum::http::StatusCode;
+        let app = crate::test_app();
+        app.db.set("admin_pass", &crate::util::hash_password("the-right-password"));
+        let t = crate::auth::test_session(&app);
+        let bearer = format!("Bearer {}", t);
+        let body = serde_json::json!({ "ip": "198.51.100.7" });
+        let st = call(&app, ("authorization", &bearer), Method::POST, "/api/migrate/start", body.clone()).await;
+        assert!(st == StatusCode::FORBIDDEN || st == StatusCode::BAD_REQUEST, "{}", st);
+        assert!(app.db.get("mig_token").is_empty());
+        // a token made by hand (the start needs a domain): done before the download is refused
+        let token = "a-move-token-for-the-test";
+        app.db.set("mig_token", &crate::util::sha256_hex(token));
+        app.db.set("mig_pass", "a-move-passphrase");
+        app.db.set("mig_exp", &(crate::util::now() + 600).to_string());
+        app.db.set("mig_fetched", "0");
+        assert_eq!(call(&app, ("x-kanki-move", token), Method::POST, "/move/done", serde_json::json!({})).await, StatusCode::CONFLICT);
+        assert_eq!(app.db.get("mig_done"), "");
+        assert_eq!(call(&app, ("x-kanki-move", "wrong"), Method::GET, "/move/bundle", serde_json::json!({})).await, StatusCode::FORBIDDEN);
+        assert_eq!(app.db.get("mig_fetched"), "0");
+        // used once
+        app.db.set("mig_fetched", "5");
+        assert_eq!(call(&app, ("x-kanki-move", token), Method::GET, "/move/bundle", serde_json::json!({})).await, StatusCode::FORBIDDEN);
+        assert!(!super::frozen());
+        // an expired token is refused even after the download
+        app.db.set("mig_exp", &(crate::util::now() - 1).to_string());
+        assert_eq!(call(&app, ("x-kanki-move", token), Method::POST, "/move/done", serde_json::json!({})).await, StatusCode::FORBIDDEN);
+        assert_eq!(app.db.get("mig_done"), "");
+    }
+
+    #[test]
+    fn the_move_passphrase_and_command_are_sealed() {
+        for k in ["mig_pass", "mig_cmd", "nodes_leftover"] {
+            assert!(crate::secrets::sealed_setting(k), "{}", k);
         }
     }
 

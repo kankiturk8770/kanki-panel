@@ -27,6 +27,8 @@ pub const SEALED_SETTINGS: &[&str] = &[
     // 3.85: the tunnels (their tokens and keys), the Iran relay (its tunnel token, the relay key's source) and the
     // key the app's device ids are hashed with
     "tun_list", "sub_iran", "app_device_key",
+    // the move command (its passphrase decrypts the full backup) and the tokens of deleted servers kept for cleanup
+    "mig_pass", "mig_cmd", "nodes_leftover",
 ];
 
 /// The label `nodes.token` (a VPN server's shared secret) is sealed with

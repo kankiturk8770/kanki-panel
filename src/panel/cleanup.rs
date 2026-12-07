@@ -57,10 +57,33 @@ pub fn sweep(app: &App) -> Vec<String> {
         let keep: Vec<&str> = list.iter().copied().filter(|x| *x == "local" || nodes.contains(*x)).collect();
         if keep.len() != list.len() {
             let v = if keep.is_empty() { "local".to_string() } else { keep.join(",") };
-            let _ = app.db.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&v, &u.id]);
-            gone.push(format!("{}: {} gone server(s)", u.username, list.len() - keep.len()));
+            match app.db.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&v, &u.id]) {
+                Ok(_) => gone.push(format!("{}: {} gone server(s)", u.username, list.len() - keep.len())),
+                Err(e) => eprintln!("cleanup: the servers of {} not updated: {}", u.username, e),
+            }
         }
     }
+    // the agent cores switched off on servers that are gone
+    for sid in crate::access::agent_off_ids(app).into_iter().filter(|id| !agents.contains(id)) {
+        crate::access::forget_agent(app, &sid);
+        gone.push(format!("agent switches {}", sid));
+    }
+    // the offline clocks of servers that are gone ("node:<id>" or an agent server id)
+    let dead: Vec<String> = edit_since(app, |m| {
+        let dead: Vec<String> = m
+            .keys()
+            .filter(|k| match k.strip_prefix("node:") {
+                Some(nid) => !nodes.contains(nid),
+                None => !agents.contains(*k),
+            })
+            .cloned()
+            .collect();
+        for k in &dead {
+            m.remove(k);
+        }
+        dead
+    });
+    gone.extend(dead.into_iter().map(|k| format!("offline clock {}", k)));
     for g in &gone {
         eprintln!("cleanup: removed {}", g);
     }
@@ -143,36 +166,73 @@ pub async fn offline_loop(app: Arc<App>) {
     }
 }
 
-async fn offline_round(app: &Arc<App>) {
-    let (on, hours, iran) = auto_settings(app);
-    let mut since: HashMap<String, (i64, bool)> = serde_json::from_str(&app.db.get("offline_since")).unwrap_or_default();
-    let now = crate::util::now();
-    let list = candidates(app);
+type Since = HashMap<String, (i64, bool)>;
+
+/// One read-change-write of the offline clocks at a time (the round and the sweep)
+fn edit_since<T>(app: &App, f: impl FnOnce(&mut Since) -> T) -> T {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = L.lock().unwrap_or_else(|e| e.into_inner());
+    let raw = app.db.get("offline_since");
+    let mut m: Since = if raw.trim().is_empty() {
+        Since::new()
+    } else {
+        serde_json::from_str(&raw).unwrap_or_else(|e| {
+            eprintln!("auto-remove: the offline clocks were damaged ({}): counted again", e);
+            Since::new()
+        })
+    };
+    let out = f(&mut m);
+    app.db.set("offline_since", &json!(m).to_string());
+    out
+}
+
+/// What one round decides: the warnings to send now and the servers to remove now
+#[derive(Debug, Default, PartialEq)]
+struct Round {
+    warn: Vec<(String, i64)>,
+    remove: Vec<(String, String)>,
+}
+
+/// One round over the servers. Only a server the auto-remove counts has a clock: while it is off (or the
+/// server is in Iran and Iran is left out) no clock runs, so switching it on later never removes a
+/// server at once for an absence nobody was counting. A server is warned first and removed only on a
+/// later round, never both at once.
+fn decide(since: &mut Since, list: &[(String, String, bool, bool)], now: i64, on: bool, hours: i64, iran: bool) -> Round {
+    let mut r = Round::default();
     // every server away at once is the panel's own network, not the servers: nothing is counted
     if !list.is_empty() && list.iter().all(|c| !c.3) {
-        return;
+        return r;
     }
-    since.retain(|k, _| list.iter().any(|c| &c.0 == k && !c.3));
-    let mut remove = vec![];
-    for (key, name, ir, online) in &list {
-        if *online {
-            continue;
-        }
-        let e = since.entry(key.clone()).or_insert((now, false));
-        if !on || (*ir && !iran) {
-            continue;
-        }
+    let counted = |c: &(String, String, bool, bool)| on && !c.3 && !(c.2 && !iran);
+    since.retain(|k, _| list.iter().any(|c| &c.0 == k && counted(c)));
+    for c in list.iter().filter(|c| counted(c)) {
+        let e = since.entry(c.0.clone()).or_insert((now, false));
         let away = now - e.0;
-        if !e.1 && away >= hours * 1800 {
-            e.1 = true;
-            crate::backup::tell_admin(app, &warn_text(&app.db.get("panel_name"), name, away, hours * 3600 - away)).await;
+        if !e.1 {
+            if away >= hours * 1800 {
+                e.1 = true;
+                r.warn.push((c.1.clone(), away));
+            }
+            continue;
         }
         if away >= hours * 3600 {
-            remove.push((key.clone(), name.clone()));
+            r.remove.push((c.0.clone(), c.1.clone()));
         }
     }
-    app.db.set("offline_since", &json!(since).to_string());
-    if remove.is_empty() {
+    r
+}
+
+async fn offline_round(app: &Arc<App>) {
+    let (on, hours, iran) = auto_settings(app);
+    let now = crate::util::now();
+    let list = candidates(app);
+    let round = edit_since(app, |m| decide(m, &list, now, on, hours, iran));
+    for (name, away) in &round.warn {
+        // the warning says the time left to the removal (at least one more round)
+        let left = (hours * 3600 - away).max(600);
+        crate::backup::tell_admin(app, &warn_text(&app.db.get("panel_name"), name, *away, left)).await;
+    }
+    if round.remove.is_empty() {
         return;
     }
     // a backup right before, so a removal can be undone
@@ -182,12 +242,23 @@ async fn offline_round(app: &Arc<App>) {
         match tokio::task::block_in_place(|| crate::backup::make_archive(app, &pass)) {
             Ok((bytes, name)) => {
                 let ext = if name.ends_with(".kbk") { "kbk" } else { "tar.gz" };
-                let _ = std::fs::write(format!("{}/before-autoremove.{}", app.data_dir(), ext), bytes);
+                let path = format!("{}/before-autoremove.{}", app.data_dir(), ext);
+                if let Err(e3) = crate::util::write_private_bytes(&path, &bytes) {
+                    eprintln!("auto-remove: the backup before it was not kept ({}; {}), removing anyway", e, e3);
+                }
             }
             Err(e2) => eprintln!("auto-remove: no backup before it ({}; {}), removing anyway", e, e2),
         }
     }
-    for (key, name) in remove {
+    // the backup took a while: a server that came back (or a setting switched off) in the meantime stays
+    let (on, hours, iran) = auto_settings(app);
+    let fresh = candidates(app);
+    for (key, name) in round.remove {
+        let still = on && fresh.iter().any(|c| c.0 == key && !c.3 && !(c.2 && !iran));
+        if !still || crate::migrate::frozen() {
+            eprintln!("auto-remove: {} is back (or auto-remove is off now): kept", name);
+            continue;
+        }
         match crate::servers::purge_server(app, &key, true) {
             Ok(_) => {
                 eprintln!("auto-remove: {} was offline for {} hours: removed", name, hours);
@@ -195,9 +266,7 @@ async fn offline_round(app: &Arc<App>) {
             }
             Err((_, e)) => eprintln!("auto-remove: {}: {}", name, e),
         }
-        let mut s: HashMap<String, (i64, bool)> = serde_json::from_str(&app.db.get("offline_since")).unwrap_or_default();
-        s.remove(&key);
-        app.db.set("offline_since", &json!(s).to_string());
+        edit_since(app, |m| m.remove(&key));
     }
 }
 
@@ -229,6 +298,40 @@ mod tests {
             http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
         });
         (app, dir)
+    }
+
+    fn c(id: &str, ir: bool, online: bool) -> (String, String, bool, bool) {
+        (id.to_string(), id.to_uppercase(), ir, online)
+    }
+
+    #[test]
+    fn an_offline_server_is_warned_then_removed_and_only_while_counted() {
+        let h = 24;
+        let list = vec![c("a", false, false), c("b", false, true), c("ir", true, false)];
+        // auto-remove off: no clock runs, an old one is dropped
+        let mut m: super::Since = HashMap::from([("a".to_string(), (0, false))]);
+        assert_eq!(super::decide(&mut m, &list, 100 * 3600, false, h, false), super::Round::default());
+        assert!(m.is_empty());
+        // on: the clock starts now (not at some old time)
+        let t0 = 100 * 3600;
+        let r = super::decide(&mut m, &list, t0, true, h, false);
+        assert!(r.warn.is_empty() && r.remove.is_empty());
+        assert_eq!(m.get("a"), Some(&(t0, false)));
+        assert!(!m.contains_key("ir") && !m.contains_key("b"));
+        // long after with no warning yet: warned now, removed only on a later round
+        let r = super::decide(&mut m, &list, t0 + 30 * 3600, true, h, false);
+        assert_eq!(r.warn.len(), 1);
+        assert!(r.remove.is_empty());
+        let r = super::decide(&mut m, &list, t0 + 30 * 3600 + 600, true, h, false);
+        assert_eq!(r.remove, vec![("a".to_string(), "A".to_string())]);
+        // a server back online loses its clock
+        let back = vec![c("a", false, true), c("b", false, true)];
+        super::decide(&mut m, &back, t0 + 31 * 3600, true, h, false);
+        assert!(m.is_empty());
+        // all away at once: nothing counted
+        let all = vec![c("a", false, false), c("b", false, false)];
+        assert_eq!(super::decide(&mut m, &all, t0, true, h, false), super::Round::default());
+        assert!(m.is_empty());
     }
 
     #[test]
@@ -272,6 +375,13 @@ mod tests {
         assert_eq!(users.iter().find(|u| u.username == "u2").unwrap().nodes, "local");
         // a second sweep finds nothing
         assert!(super::sweep(&app).is_empty());
+        // the offline clock and agent switches of gone servers go
+        app.db.set("offline_since", r#"{"node:node-dead":[1,false],"node:live":[1,false],"gone-agent":[1,true]}"#);
+        crate::access::set_agent_off(&app, "gone-agent", "xray", true).unwrap();
+        assert!(!super::sweep(&app).is_empty());
+        let s = app.db.get("offline_since");
+        assert!(s.contains("node:live") && !s.contains("node-dead") && !s.contains("gone-agent"));
+        assert!(crate::access::agent_off(&app, "gone-agent").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

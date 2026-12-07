@@ -705,6 +705,8 @@ pub fn known_secrets(app: &App) -> Vec<String> {
             v.push(x.trim().to_string());
         }
     }
+    // the VPN servers' shared tokens
+    v.extend(app.db.nodes().into_iter().map(|n| n.token).filter(|t| t.trim().len() >= 8));
     v
 }
 
@@ -712,6 +714,7 @@ pub fn known_secrets(app: &App) -> Vec<String> {
 pub const SECRET_SETTINGS: &[&str] = &[
     "totp_secret", "totp_pending", "sub_link_key", "bot_token", "mon_token", "tgb_token", "tgb_pass", "ai_key", "np_key",
     "zp_merchant", "toncenter_key", "card_number", "giveaway_secret", "join_token", "api_key", "cred_key",
+    "tun_removed_tok", "node_sig", "app_device_key", "mig_pass", "mig_cmd",
 ];
 
 fn redact_lines(app: &App, lines: &mut [Value]) {
