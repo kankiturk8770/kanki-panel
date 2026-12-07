@@ -584,7 +584,17 @@ mod tests {
         let r = axum::Router::new().route("/:bot/:method", axum::routing::post(move |axum::extract::Path((_b, m)): axum::extract::Path<(String, String)>, axum::Json(v): axum::Json<Value>| {
             let (l, left) = (l2.clone(), left.clone());
             async move {
-                let refuse = m == "sendMessage" && left.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |x| x.checked_sub(1)).is_ok();
+                let refuse = m == "sendMessage" && {
+                    use std::sync::atomic::Ordering::SeqCst;
+                    let mut x = left.load(SeqCst);
+                    loop {
+                        let Some(next) = x.checked_sub(1) else { break false };
+                        match left.compare_exchange(x, next, SeqCst, SeqCst) {
+                            Ok(_) => break true,
+                            Err(now) => x = now,
+                        }
+                    }
+                };
                 l.lock().unwrap().push((m, v));
                 if refuse {
                     return axum::Json(json!({"ok": false, "error_code": 400, "description": "Bad Request: chat not found"}));

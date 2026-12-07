@@ -1,5 +1,10 @@
 # STATE
 
+## 3.85.0 — CI green as non-root (done)
+- `test_app_env` sets DATA_DIR to its temp dir (tests never touch /var/lib/kanki); certbot `Responder::start` makes the webroot, `on(port)` only serves.
+- `fetch_update` (deprecated, clippy -D warnings) replaced by compare_exchange loops (certbot `Busy::take`, monitor test).
+- faketcp raw-socket test is `#[ignore]` and run by release.yml under `sudo -E` (cargo runner).
+
 ## 3.85.0 — Phase 5 web UI / installer hardening (done)
 - Panel JS: every id in an inline handler goes through `jsa()` (now also escapes \r, U+2028/9); pre-escaped `esc()` ids removed; `lsGet`/`lsSet` wrap storage; `endSession()` (timers, SWR, S.me) on logout/login; calm redraw syncs live values of unfocused controls, keeps `<details open>`; probe wait on `S.timer5`; look layer observes `#pg`/`#mbox` only.
 - Forms: Xray/DNS add keep a server made in the form (`srvPickMade`, no orphan); DNS toggles kept in `DN.pend`; PUBG log = one `/api/dns/log?q=a|b|…` (`dns::panel::log_terms`); settings numbers checked in UI and `api::setting_value`; tunnel port lists capped (`PORTS_MAX`, `tunPortsOf` for kup/awg).

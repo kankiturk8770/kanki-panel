@@ -35,6 +35,12 @@ jobs:
       - name: Tests (a real entry and exit on this machine, TCP and UDP)
         run: cargo test -- --nocapture --test-threads=4 || cargo test -- --nocapture --test-threads=1
 
+      # the runner is not root: the tests that need raw sockets are built as this user and run under sudo
+      - name: Tests that need root (raw sockets)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test the_raw_socket_sees_only_its_port -- --ignored --nocapture
+
       # 3.69: the release signing public key goes into the program: it checks every update with it before running
       # it. 3.72: it is the public half of the secret MINISIGN_SECRET_KEY itself (so the two can never disagree);
       # the variable KANKI_UPDATE_PUBKEY is used only when the secret is not there

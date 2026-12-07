@@ -1020,8 +1020,9 @@ mod tests {
     }
 
     /// 3.85: the raw socket of a link gets only the segments to its own port (it got every TCP packet of the
-    /// machine). Needs raw sockets (root): the agent runs as root
+    /// machine). Needs raw sockets (root): the agent runs as root; CI runs it as root on its own
     #[tokio::test]
+    #[ignore = "needs raw sockets (root): CI runs it with sudo"]
     async fn the_raw_socket_sees_only_its_port() {
         let ours = 40000 + (rand::random::<u16>() % 1000);
         let other = ours + 1000;

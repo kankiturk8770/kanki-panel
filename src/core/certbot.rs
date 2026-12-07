@@ -607,7 +607,16 @@ struct Busy;
 impl Busy {
     fn take() -> Option<Busy> {
         use std::sync::atomic::Ordering;
-        BUSY.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < RESPONDER_MAX).then_some(n + 1)).ok().map(|_| Busy)
+        let mut n = BUSY.load(Ordering::Acquire);
+        loop {
+            if n >= RESPONDER_MAX {
+                return None;
+            }
+            match BUSY.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Busy),
+                Err(now) => n = now,
+            }
+        }
     }
 }
 
@@ -651,13 +660,15 @@ fn bind80(port: u16) -> Result<Vec<std::net::TcpListener>, String> {
 }
 
 impl Responder {
+    /// port 80, with the webroot certbot writes the challenges into
     fn start() -> Result<Responder, String> {
-        Self::on(80)
+        let r = Self::on(80)?;
+        std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT)).map_err(|e| format!("{}: {}", WEBROOT, e))?;
+        Ok(r)
     }
 
     fn on(port: u16) -> Result<Responder, String> {
         let ls = bind80(port)?;
-        std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT)).map_err(|e| format!("{}: {}", WEBROOT, e))?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let st = stop.clone();
         let th = std::thread::spawn(move || {

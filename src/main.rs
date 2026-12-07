@@ -173,7 +173,12 @@ pub(crate) fn test_app() -> std::sync::Arc<App> {
 pub(crate) fn test_app_env(extra: &[(&str, &str)]) -> std::sync::Arc<App> {
     let dir = std::env::temp_dir().join(format!("kanki-test-{}", util::rand_token(8)));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut env = HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string()), ("BACKUP_PASS_FILE".to_string(), dir.join("backup.pass").to_string_lossy().to_string())]);
+    // DATA_DIR in the test's own directory: a test never writes to the real /var/lib/kanki (nor needs root for it)
+    let mut env = HashMap::from([
+        ("DOMAIN".to_string(), "fi.example.com".to_string()),
+        ("BACKUP_PASS_FILE".to_string(), dir.join("backup.pass").to_string_lossy().to_string()),
+        ("DATA_DIR".to_string(), dir.to_string_lossy().to_string()),
+    ]);
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let db = db::Db::open(dir.join("kanki.db").to_str().unwrap());
     creds::init(&db).unwrap();
