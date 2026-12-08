@@ -748,6 +748,11 @@ pub async fn run(version: &str) {
                 None
             }
         };
+        if v.is_none() {
+            // no answer from the panel: the guard's deadline still runs (a server that lost the panel with ufw
+            // just turned on rolls back by itself, it does not wait for the panel to say so)
+            off_thread("firewall guard", || crate::fw::guard_tick(None, false)).await;
+        }
         if let Some(v) = v {
             // the panel's addresses as it names them now (an older panel names none: kept as they were)
             if v.get("panel_alt").is_some() {

@@ -30,6 +30,65 @@ struct State {
     /// rule -> when Kanki stopped trying. They are reported, not retried every minute (the log spam of
     /// "closed unused 51820/udp" every ~64 s on a panel-only server)
     gave_up: BTreeMap<String, i64>,
+    /// ufw's default policies before the guard changed them: what a roll back or turning it off restores
+    prior: Option<Policies>,
+}
+
+/// ufw's default policies ("allow", "deny" or "reject") as `ufw default` takes them
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+struct Policies {
+    incoming: String,
+    outgoing: String,
+    routed: String,
+}
+
+const UFW_DEFAULTS: &str = "/etc/default/ufw";
+
+/// The default policies written in /etc/default/ufw (ufw keeps them there, on or off)
+fn policies_of(text: &str) -> Result<Policies, String> {
+    let get = |key: &str| -> Result<String, String> {
+        let v = text
+            .lines()
+            .filter_map(|l| l.split('#').next()?.trim().strip_prefix(key)?.trim_start().strip_prefix('='))
+            .next_back()
+            .map(|v| v.trim().trim_matches('"').trim().to_ascii_uppercase())
+            .ok_or_else(|| format!("{} is not set in {}", key, UFW_DEFAULTS))?;
+        match v.as_str() {
+            "ACCEPT" => Ok("allow".into()),
+            "DROP" => Ok("deny".into()),
+            "REJECT" => Ok("reject".into()),
+            _ => Err(format!("{}={} in {} is not a policy", key, v, UFW_DEFAULTS)),
+        }
+    };
+    Ok(Policies { incoming: get("DEFAULT_INPUT_POLICY")?, outgoing: get("DEFAULT_OUTPUT_POLICY")?, routed: get("DEFAULT_FORWARD_POLICY")? })
+}
+
+fn read_policies() -> Result<Policies, String> {
+    let text = std::fs::read_to_string(UFW_DEFAULTS).map_err(|e| format!("{} cannot be read: {}", UFW_DEFAULTS, e))?;
+    policies_of(&text)
+}
+
+/// Undo the guard: ufw off again when Kanki turned it on, and the default policies as they were before
+/// (incoming first: what was reachable before is reachable again before anything else is touched)
+fn undo(by_kanki: bool, prior: Option<&Policies>) -> Result<(), String> {
+    if by_kanki {
+        let (ok, out) = ufw(&["--force", "disable"]);
+        if !ok {
+            return Err(format!("ufw could not be turned off: {}", crate::sys::last_line(&out)));
+        }
+    }
+    let Some(p) = prior else {
+        // a guard turned on before 3.85.3 did not keep them: ufw is off when Kanki turned it on, otherwise the
+        // admin's own ufw stays as it is
+        return Ok(());
+    };
+    for (dir, policy) in [("incoming", &p.incoming), ("outgoing", &p.outgoing), ("routed", &p.routed)] {
+        let (ok, out) = ufw(&["default", policy, dir]);
+        if !ok {
+            return Err(format!("\"ufw default {} {}\" failed: {}", policy, dir, crate::sys::last_line(&out)));
+        }
+    }
+    Ok(())
 }
 
 /// how long an unused rule that could not be closed is left alone before one more try
@@ -142,6 +201,10 @@ pub fn delete_rule(r: &str) -> bool {
     if !ufw_here() {
         return true;
     }
+    if protected(r, &ssh_ports()) {
+        eprintln!("firewall: {} is SSH: it stays open", r);
+        return false;
+    }
     let gone = ufw_delete(r);
     if !gone {
         eprintln!("firewall: {} could not be deleted from ufw", r);
@@ -181,20 +244,74 @@ pub fn rule(port: u16, udp: bool) -> String {
     format!("{}/{}", port, if udp { "udp" } else { "tcp" })
 }
 
-/// The port of one sshd_config line: `Port 2222`, `port=2222`, `  PORT  2222  # moved` (sshd reads keywords in
-/// any case, with whitespace or `=` between keyword and value)
+/// The port of an address with one: `1.2.3.4:2222`, `[::]:2222` (`::`, `fe80::1` or `0.0.0.0` name none)
+fn addr_port(a: &str) -> Option<u16> {
+    let p = match a.strip_prefix('[') {
+        Some(rest) => rest.split_once("]:")?.1,
+        None => {
+            let (host, p) = a.rsplit_once(':')?;
+            if host.contains(':') {
+                return None;
+            }
+            p
+        }
+    };
+    p.parse().ok().filter(|p| *p > 0)
+}
+
+/// The SSH port of one sshd_config line, or of a line of `sshd -T`: `Port 2222`, `port=2222`,
+/// `  PORT  2222  # moved`, `ListenAddress 1.2.3.4:2222` (sshd reads keywords in any case, with whitespace or
+/// `=` between keyword and value; a port in a ListenAddress is used instead of Port for that address)
 fn sshd_port(line: &str) -> Option<u16> {
     let l = line.split('#').next()?.trim();
     let (k, v) = l.split_once(|c: char| c.is_whitespace() || c == '=')?;
-    if !k.eq_ignore_ascii_case("port") {
-        return None;
+    let v = v.trim_start_matches(|c: char| c.is_whitespace() || c == '=').split_whitespace().next()?;
+    if k.eq_ignore_ascii_case("port") {
+        v.parse().ok().filter(|p| *p > 0)
+    } else if k.eq_ignore_ascii_case("listenaddress") {
+        addr_port(v)
+    } else {
+        None
     }
-    v.trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim().parse().ok().filter(|p| *p > 0)
 }
 
-/// SSH ports: never closed by Kanki, whatever asked for them. The configured ones and, 3.85, the ones sshd
-/// really listens on now (a `-p` on its command line, a config changed but not reloaded)
+/// The port of one `Listen=` value of a systemd socket unit: `[::]:2222 (Stream)`, `0.0.0.0:22 (Stream)`,
+/// `2222 (Stream)`
+fn socket_port(line: &str) -> Option<u16> {
+    let a = line.split_whitespace().next()?;
+    a.parse().ok().filter(|p: &u16| *p > 0).or_else(|| addr_port(a))
+}
+
+/// SSH ports: never closed by Kanki, whatever asked for them. What sshd really uses (`sshd -T`: every
+/// Include and Match of its config), the config files when sshd cannot be asked, the socket unit of a socket
+/// activated sshd (Ubuntu 22.10 and later: the port is the one of ssh.socket, sshd itself does not listen)
+/// and the ports sshd listens on now (a `-p` on its command line, a config changed but not reloaded)
 fn ssh_ports() -> BTreeSet<u16> {
+    let mut c = ssh_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = c.as_ref() {
+        if at.elapsed().as_secs() < SSH_CACHE_SECS {
+            return v.clone();
+        }
+    }
+    let v = ssh_ports_now();
+    *c = Some((Instant::now(), v.clone()));
+    v
+}
+
+/// `ssh_ports` asks sshd and systemd: at most this often (`sync` runs every few seconds)
+const SSH_CACHE_SECS: u64 = 30;
+
+fn ssh_cache() -> &'static Mutex<Option<(Instant, BTreeSet<u16>)>> {
+    static C: OnceLock<Mutex<Option<(Instant, BTreeSet<u16>)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+
+/// the next `ssh_ports` asks again (right before ufw is turned on)
+fn forget_ssh_ports() {
+    *ssh_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn ssh_ports_now() -> BTreeSet<u16> {
     let mut v: BTreeSet<u16> = [22].into_iter().collect();
     for f in ["/etc/ssh/sshd_config"].into_iter().map(String::from).chain(
         std::fs::read_dir("/etc/ssh/sshd_config.d").into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().to_string()),
@@ -205,8 +322,24 @@ fn ssh_ports() -> BTreeSet<u16> {
             Err(e) => eprintln!("firewall: {} cannot be read: {}", f, e),
         }
     }
+    if crate::sys::have("sshd") {
+        let (ok, out) = crate::sys::run("sshd", &["-T"], 15);
+        if ok {
+            v.extend(out.lines().filter_map(sshd_port));
+        } else {
+            eprintln!("firewall: sshd -T failed: {}", crate::sys::last_line(&out));
+        }
+    }
+    if crate::sys::have("systemctl") {
+        let (ok, out) = crate::sys::run("systemctl", &["show", "--property=Listen", "--value", "ssh.socket", "sshd.socket"], 15);
+        if ok {
+            v.extend(out.lines().filter_map(socket_port));
+        } else {
+            eprintln!("firewall: the SSH socket units cannot be read: {}", crate::sys::last_line(&out));
+        }
+    }
     for (port, udp, prog, unit) in crate::certbot::public_listeners() {
-        if !udp && (prog == "sshd" || matches!(unit.as_str(), "ssh.service" | "sshd.service")) {
+        if !udp && (prog == "sshd" || matches!(unit.as_str(), "ssh.service" | "sshd.service" | "ssh.socket" | "sshd.socket")) {
             v.insert(port);
         }
     }
@@ -391,8 +524,12 @@ pub fn close(owner: &str) {
     sync(owner, Vec::<String>::new());
 }
 
-/// Close the ports of every owner (this server was removed from the panel). Blocking.
+/// Close the ports of every owner and undo the guard (this server was removed from the panel). Blocking.
 pub fn close_all() {
+    let g = guard_tick(Some(false), false);
+    if g.on {
+        eprintln!("firewall: the guard could not be undone; ufw is left on (SSH is open)");
+    }
     let owners: Vec<String> = load().owners.keys().cloned().collect();
     for o in owners {
         close(&o);
@@ -585,11 +722,14 @@ fn install_ufw() -> bool {
     ufw_here()
 }
 
-/// Turn ufw on with only `want` (and SSH) open. SSH must be in ufw before it is turned on. Blocking.
-fn enable(want: &BTreeSet<String>) -> Result<bool, String> {
+/// Turn ufw on with only `want` (and SSH) open. SSH must be in ufw before it is turned on. Returns whether
+/// Kanki turned ufw on and the default policies from before; a failure half way is undone. Blocking.
+fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies), String> {
     if !install_ufw() {
         return Err("ufw is not installed and could not be installed".into());
     }
+    // what a roll back restores: without it the guard is not turned on
+    let prior = read_policies()?;
     let was = ufw_active();
     let have = added_rules();
     for r in want.iter().filter(|r| !have.contains(*r)) {
@@ -600,25 +740,35 @@ fn enable(want: &BTreeSet<String>) -> Result<bool, String> {
     if let Some(r) = ssh.iter().find(|r| !have.contains(*r)) {
         return Err(format!("SSH ({}) could not be allowed in ufw: not turned on", r));
     }
-    // forwarding stays open: VPN users and tunnels pass through this server as before
-    for (policy, dir) in [("allow", "outgoing"), ("allow", "routed"), ("deny", "incoming")] {
-        let (ok, out) = ufw(&["default", policy, dir]);
-        if !ok {
-            return Err(format!("\"ufw default {} {}\" failed: {}", policy, dir, crate::sys::last_line(&out)));
+    let turn_on = || -> Result<(), String> {
+        // forwarding stays open: VPN users and tunnels pass through this server as before
+        for (policy, dir) in [("allow", "outgoing"), ("allow", "routed"), ("deny", "incoming")] {
+            let (ok, out) = ufw(&["default", policy, dir]);
+            if !ok {
+                return Err(format!("\"ufw default {} {}\" failed: {}", policy, dir, crate::sys::last_line(&out)));
+            }
         }
-    }
-    if !was {
-        let (ok, out) = ufw(&["--force", "enable"]);
-        if !ok {
-            return Err(format!("ufw could not be turned on: {}", crate::sys::last_line(&out)));
+        if !was {
+            let (ok, out) = ufw(&["--force", "enable"]);
+            if !ok {
+                return Err(format!("ufw could not be turned on: {}", crate::sys::last_line(&out)));
+            }
+            // ufw keeps its rules in its own chains; ours (VPN NAT and forwarding) stay as they were
+            crate::sys::logged("firewall", "ufw", &["reload"], UFW_SECS);
         }
-        // ufw keeps its rules in its own chains; ours (VPN NAT and forwarding) stay as they were
-        crate::sys::logged("firewall", "ufw", &["reload"], UFW_SECS);
+        if !ufw_active() {
+            return Err("ufw did not turn on".into());
+        }
+        Ok(())
+    };
+    if let Err(e) = turn_on() {
+        // a policy already changed (or ufw half on) must not stay: the server is left as it was
+        return Err(match undo(!was, Some(&prior)) {
+            Ok(()) => e,
+            Err(u) => format!("{}; undoing it failed too: {}", e, u),
+        });
     }
-    if !ufw_active() {
-        return Err("ufw did not turn on".into());
-    }
-    Ok(!was)
+    Ok((!was, prior))
 }
 
 /// One round of the guard (every report of the agent, and the panel's own loop): `want` is what the
@@ -642,15 +792,17 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
     let Some(mut st) = load_checked() else { return Guard { note: "the firewall state is broken".into(), ..Default::default() } };
     let now = crate::util::now();
     let before = st.guard.clone();
+    let prior_before = st.prior.clone();
     match want {
-        None => {}
         Some(true) if !st.guard.on => {
             // asked again after it was rolled back or turned off by hand: only when the panel asks anew
             if st.guard.note.is_empty() {
+                forget_ssh_ports();
                 let need = needed(&st);
                 match enable(&need) {
-                    Ok(by) => {
+                    Ok((by, prior)) => {
                         st.guard = Guard { on: true, by_kanki: by, since: now, confirmed: false, note: String::new() };
+                        st.prior = Some(prior);
                         // every owner's rules are in ufw now: no early return in `sync` keeps one out
                         seen.clear();
                         eprintln!("firewall: on, {} rule(s) open, the rest closed; waiting for the panel to confirm", need.len());
@@ -662,20 +814,31 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
                 }
             }
         }
-        Some(true) => {
+        // on, and asked for still or not asked at all: the agent ticks with `None` while it cannot reach the
+        // panel, so the deadline below runs on this server's own clock whether the panel answers or not
+        Some(true) | None if st.guard.on => {
             if !ufw_active() {
-                // turned off by hand on the server: not turned on again behind the admin's back
+                // turned off by hand on the server: not turned on again behind the admin's back; the default
+                // policies are put back as they were before the guard (ufw keeps them for its next start)
+                if let Err(e) = undo(false, st.prior.as_ref()) {
+                    eprintln!("firewall: ufw was turned off by hand; its default policies could not be put back: {}", e);
+                }
                 st.guard = Guard { note: "ufw was turned off on the server".into(), ..Default::default() };
+                st.prior = None;
             } else if !st.guard.confirmed && confirm {
                 st.guard.confirmed = true;
                 eprintln!("firewall: confirmed by the panel");
             } else if !st.guard.confirmed && now - st.guard.since > GUARD_CONFIRM_SECS {
-                if st.guard.by_kanki {
-                    crate::sys::logged("firewall", "ufw", &["--force", "disable"], UFW_SECS);
+                match undo(st.guard.by_kanki, st.prior.as_ref()) {
+                    Ok(()) => {
+                        eprintln!("firewall: the panel did not confirm within {} s: rolled back", GUARD_CONFIRM_SECS);
+                        st.guard = Guard { note: "rolled back: the panel did not see this server working with the firewall on".into(), ..Default::default() };
+                        st.prior = None;
+                    }
+                    // still on and unconfirmed: the next round tries again
+                    Err(e) => eprintln!("firewall: the roll back failed, tried again on the next round: {}", e),
                 }
-                eprintln!("firewall: the panel did not confirm within {} s: turned off again", GUARD_CONFIRM_SECS);
-                st.guard = Guard { note: "rolled back: the panel did not see this server working with the firewall on".into(), ..Default::default() };
-            } else {
+            } else if want == Some(true) {
                 // something new listens or was added since: open it too
                 let have = added_rules();
                 for r in needed(&st).iter().filter(|r| !have.contains(*r)) {
@@ -683,14 +846,24 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
                 }
             }
         }
+        Some(true) | None => {}
         Some(false) => {
-            if st.guard.on && st.guard.by_kanki && crate::sys::logged("firewall", "ufw", &["--force", "disable"], UFW_SECS) {
-                eprintln!("firewall: off (as before Kanki turned it on)");
+            if st.guard.on {
+                match undo(st.guard.by_kanki, st.prior.as_ref()) {
+                    Ok(()) => {
+                        eprintln!("firewall: off (as before the guard)");
+                        st.guard = Guard::default();
+                        st.prior = None;
+                    }
+                    // stays on: the panel asks again on its next answer
+                    Err(e) => eprintln!("firewall: the guard could not be turned off, tried again on the next round: {}", e),
+                }
+            } else {
+                st.guard = Guard::default();
             }
-            st.guard = Guard::default();
         }
     }
-    if st.guard != before {
+    if st.guard != before || st.prior != prior_before {
         save(&st);
         *report_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -901,9 +1074,18 @@ mod tests {
             ("Port 0", None),
             ("Port 70000", None),
             ("PortForwarding yes", None),
-            ("ListenAddress 1.2.3.4:2203", None),
+            ("ListenAddress 1.2.3.4:2203", Some(2203)),
+            ("listenaddress [::]:2204", Some(2204)),
+            ("ListenAddress 0.0.0.0", None),
+            ("ListenAddress fe80::1", None),
+            ("ListenAddress ::", None),
+            ("port 2205", Some(2205)),
         ] {
             assert_eq!(sshd_port(l), want, "{:?}", l);
+        }
+        // a socket activated sshd (ssh.socket): `systemctl show --property=Listen --value`
+        for (l, want) in [("[::]:2222 (Stream)", Some(2222)), ("0.0.0.0:22 (Stream)", Some(22)), ("2223 (Stream)", Some(2223)), ("", None), ("/run/x.sock (Stream)", None)] {
+            assert_eq!(socket_port(l), want, "{:?}", l);
         }
         assert_eq!(conf_listen_port("[Interface]\nListenPort = 51820 # moved\n"), Some(51820));
         assert_eq!(conf_listen_port("# ListenPort = 1\nListenPort=51821\n"), Some(51821));
@@ -923,6 +1105,21 @@ mod tests {
         let ssh: BTreeSet<u16> = [22, 2222].into_iter().collect();
         assert!(protected("22/tcp", &ssh) && protected("2222/tcp", &ssh));
         assert!(!protected("22/udp", &ssh) && !protected("443/tcp", &ssh) && !protected("2000:3000/tcp", &ssh));
+    }
+
+    #[test]
+    fn the_policies_before_the_guard_are_read_for_the_roll_back() {
+        let f = "# comment\nIPV6=yes\nDEFAULT_INPUT_POLICY=\"ACCEPT\"\nDEFAULT_OUTPUT_POLICY=\"ACCEPT\"\nDEFAULT_FORWARD_POLICY=\"DROP\"\nDEFAULT_APPLICATION_POLICY=\"SKIP\"\n";
+        let p = policies_of(f).unwrap();
+        assert_eq!((p.incoming.as_str(), p.outgoing.as_str(), p.routed.as_str()), ("allow", "allow", "deny"));
+        // the last line wins (as the shell that reads the file does), REJECT is kept
+        assert_eq!(policies_of(&format!("{}DEFAULT_INPUT_POLICY=REJECT\n", f)).unwrap().incoming, "reject");
+        // not known: the guard is not turned on (it could not be undone)
+        assert!(policies_of("DEFAULT_INPUT_POLICY=\"DROP\"\n").is_err());
+        assert!(policies_of(&f.replace("\"DROP\"", "\"QUEUE\"")).is_err());
+        // an old fw.json without them still reads
+        let old: State = serde_json::from_str(r#"{"guard":{"on":true,"by_kanki":true}}"#).unwrap();
+        assert!(old.prior.is_none() && old.guard.on);
     }
 
     #[test]
@@ -989,7 +1186,8 @@ fn guard_live() {
         st.guard.since -= GUARD_CONFIRM_SECS + 5;
         save(&st);
     }
-    let g = guard_tick(Some(true), false);
+    // the panel is not reachable (the agent ticks with None): rolled back all the same
+    let g = guard_tick(None, false);
     assert!(!g.on && g.note.starts_with("rolled back"), "{:?}", g);
     assert!(!ufw_active(), "still on after the roll back");
     // asked again without a new press: stays off; a new press turns it on, the panel confirms
@@ -1011,5 +1209,16 @@ fn guard_live() {
     assert!(!g.on && !ufw_active());
     let (_, fwd) = run("iptables", &["-S", "FORWARD"]);
     assert!(fwd.contains("-i kt0 -j ACCEPT"), "{}", fwd);
+    // ufw already on and open to all (the admin's): the guard closes it, turning it off opens it again
+    must("ufw", &["default", "allow", "incoming"]);
+    must("ufw", &["--force", "enable"]);
+    guard_reset_note();
+    let g = guard_tick(Some(true), false);
+    assert!(g.on && !g.by_kanki, "{:?}", g);
+    assert_eq!(read_policies().map(|p| p.incoming), Ok("deny".to_string()));
+    let g = guard_tick(Some(false), false);
+    assert!(!g.on && ufw_active(), "{:?}", g);
+    assert_eq!(read_policies().map(|p| p.incoming), Ok("allow".to_string()), "the admin's open ufw was left closed");
+    must("ufw", &["--force", "disable"]);
     println!("GUARD LIVE OK");
 }

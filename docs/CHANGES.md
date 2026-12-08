@@ -1,3 +1,15 @@
+# v3.85.3 — the firewall guard can no longer lock a server out
+
+- The guard's 180 s roll back runs on the server's own clock: the agent ticks it also when the panel does not answer
+  (before, a server that lost the panel right after ufw went on never rolled back and stayed closed).
+- The roll back and turning the guard off put ufw's default policies back as they were (kept in fw.json from
+  /etc/default/ufw); a ufw that was already on is no longer left on `deny incoming`. A failed roll back stays
+  pending and is tried again each round instead of being forgotten. A turn on that fails half way is undone.
+- SSH ports come from `sshd -T`, `ListenAddress host:port`, and the socket unit of a socket activated sshd
+  (`ssh.socket`, Ubuntu 22.10+): a moved SSH port there was not allowed before ufw went on. `fw::delete_rule` never
+  deletes an SSH rule.
+- A server removed from the panel undoes the guard (`fw::close_all`).
+
 # v3.85.2 — every connection path reviewed
 
 - A node can no longer put markup into the admin page: its info is cleaned when it arrives and when it is read

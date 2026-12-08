@@ -1,5 +1,10 @@
 # STATE
 
+## 3.85.3 — firewall guard lockout fixed (done)
+- `fw::guard_tick(None, …)` also expires an unconfirmed guard; agent calls it on every round without a panel answer.
+- `State.prior` (`Policies` from /etc/default/ufw) restored by `fw::undo` on roll back / off / ufw-off-by-hand; failed undo keeps guard on and retries; `enable` undoes a half turn-on.
+- `ssh_ports` (30 s cache, fresh before enable): `sshd -T`, ListenAddress ports, `ssh.socket`/`sshd.socket` Listen; `delete_rule` refuses SSH. `close_all` turns the guard off. Live test `scripts/fw_guard_live.sh` covers both.
+
 ## 3.85.2 — connection-path security review (done)
 - Node info cleaned (`sync::clean_info`, also in `api::node_info`); `14-servers.js` health list escaped. Nodes get `hy2::code_key(code)`, never the code (`hy2::allowed_name` on `/hy2/auth`).
 - `http://` nodes: `node_call` seals body (`sign::seal_body`, header `x-kanki-enc: 1`, signed over the sealed bytes) when info has `seal`; `node_signed` opens it after `sign::verify` and seals the reply.
