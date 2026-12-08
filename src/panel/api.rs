@@ -4061,29 +4061,19 @@ pub fn node_protos(app: &App, u: &User, n: &Node) -> Vec<&'static str> {
     v
 }
 
-/// Direct WireGuard (3.57.0): this server's own WireGuard, straight to it with junk packets before the
-/// handshake (AmneziaWG's Jc/Jmin/Jmax, which a plain WireGuard server ignores), so it passes Iran's DPI
-/// without an Iran relay. Only for the Kanki app (sealed subscription and config); never on the page, in
-/// the links for other apps, the Amnezia backup or the bot (`node_protos` keeps WireGuard tunnel-only there).
-pub fn wg_direct_for_app(app: &App, u: &User, n: &Node) -> bool {
-    let info = node_info(n);
-    u.has_proto("wg")
-        && info["wg_pub"].as_str().is_some_and(|s| !s.is_empty())
-        && !crate::cores::is_off(app, &n.id, "wg")
-        && !crate::direct::through_tunnel(app, n)
-}
-
-/// The junk packets of direct WireGuard: a few random datagrams of 40-70 bytes before each handshake
-pub const WG_DIRECT_JUNK: &str = "Jc = 4\nJmin = 40\nJmax = 70\n";
-
 /// What a server's second entry (its configs through the tunnel) offers this user: each protocol whose
 /// core has an Iran address (its own, or the server's tunnel on the Servers page).
 /// WireGuard is here even when the main entry has none: through the tunnel it passes.
 pub fn twin_protos(app: &App, u: &User, n: &Node) -> Vec<&'static str> {
     let info = node_info(n);
     let has = |k: &str| info[k].as_str().map(|s| !s.is_empty()).unwrap_or(false);
-    // each core through its own Iran address, else the server's
-    let tun = |c: &str| crate::twin::of_node_core(app, n, c).is_some();
+    // each core through its own Iran address, else the server's; none when the main entry already points at
+    // that same address (its configs would be listed twice)
+    let main = crate::direct::through_tunnel(app, n).then(|| host_of_endpoint(&endpoint(app, n)));
+    let tun = |c: &str| {
+        crate::twin::of_node_core(app, n, c)
+            .is_some_and(|t| main.as_deref() != Some(host_of_endpoint(&t.host).as_str()))
+    };
     let mut v = vec![];
     let on = |c: &str| !crate::cores::is_off(app, &n.id, c);
     // plain WireGuard through the Iran tunnel can be switched off for everyone (3.58.1): from abroad its handshake
@@ -4099,6 +4089,19 @@ pub fn twin_protos(app: &App, u: &User, n: &Node) -> Vec<&'static str> {
         v.push("hysteria2");
     }
     v
+}
+
+/// The host of an endpoint («host», «host:port», «[v6]:port»), lowercased, for telling two addresses apart
+pub fn host_of_endpoint(ep: &str) -> String {
+    let ep = ep.trim();
+    let h = if let Some(r) = ep.strip_prefix('[') {
+        r.split(']').next().unwrap_or("")
+    } else if ep.matches(':').count() == 1 {
+        ep.split(':').next().unwrap_or("")
+    } else {
+        ep
+    };
+    h.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// { protocol: "tunnel" | "direct" } of one subscription entry (`twin`: the copies through the tunnel)
@@ -4123,14 +4126,10 @@ pub fn twin_name(app: &App, n: &Node) -> String {
 /// id of the second (through the tunnel) entry of a server in the subscription data
 pub const TUNNEL_SUFFIX: &str = "@tunnel";
 
-fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
+fn sub_data(app: &App, u: &User) -> Value {
     let mut nodes: Vec<Value> = vec![];
     for n in user_nodes(app, u).iter() {
-        let mut main = node_protos(app, u, n);
-        // the Kanki app (sealed): direct WireGuard with junk packets too
-        if sealed && !main.contains(&"wireguard") && wg_direct_for_app(app, u, n) {
-            main.insert(0, "wireguard");
-        }
+        let main = node_protos(app, u, n);
         let mut v = json!({
             "id": n.id, "name": n.name, "main": n.id == "local", "protocols": main,
             "hy2": hy2_uri(app, u, n),
@@ -4287,11 +4286,7 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
     // server-rendered config links keep the exact URL format the Kanki Android app reads
     let mut nodes_html = String::new();
     for n in user_nodes(app, u) {
-        let mut main = node_protos(app, u, &n);
-        // the Kanki app (sealed): its direct WireGuard too
-        if sealed && !main.contains(&"wireguard") && wg_direct_for_app(app, u, &n) {
-            main.insert(0, "wireguard");
-        }
+        let main = node_protos(app, u, &n);
         let rows: String = main
             .into_iter()
             .map(|p| proto_row(app, u, &n, p, false))
@@ -4331,7 +4326,7 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
             rows
         ));
     }
-    let data = script_json(&sub_data(app, u, sealed));
+    let data = script_json(&sub_data(app, u));
     // one pass over the template: a value that holds «{{…}}» (a server's name) is never filled in again
     let page = fill(
         include_str!("../../assets/sub/app-page.html"),
@@ -4860,7 +4855,7 @@ async fn sub_json(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
     };
     crate::devices::note(&app, &u, &h);
     let sealed = crate::devices::wants_seal(&h);
-    let mut data = sub_data(&app, &u, sealed);
+    let mut data = sub_data(&app, &u);
     // 3.77: anything but the Kanki app gets no link with a secret
     if !sealed {
         web_only(&mut data);
@@ -5544,12 +5539,11 @@ async fn build_config(
     if !u.has_proto(p) {
         return (StatusCode::FORBIDDEN, "protocol not allowed").into_response();
     }
-    // WireGuard straight to a server reached without a tunnel: only the Kanki app gets it (with junk packets)
-    let wg_direct = p == "wg" && tw.is_none() && !crate::direct::through_tunnel(&app, &n);
-    if wg_direct && !h.is_some_and(crate::devices::wants_seal) {
+    // WireGuard goes only through a tunnel: straight to a server abroad its handshake does not pass in Iran
+    if p == "wg" && tw.is_none() && !crate::direct::through_tunnel(&app, &n) {
         return (
             StatusCode::FORBIDDEN,
-            "direct WireGuard is only in the Kanki app",
+            "WireGuard goes only through a tunnel",
         )
             .into_response();
     }
@@ -5588,9 +5582,6 @@ async fn build_config(
         app.db.get("dns"),
         crate::mtu::client(&app, &n, p, tw.is_some())
     );
-    if wg_direct {
-        s.push_str(WG_DIRECT_JUNK);
-    }
     if p == "awg" {
         let compat = app.db.on("awg_compat");
         let classic = ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"];

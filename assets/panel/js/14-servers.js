@@ -65,7 +65,7 @@ function fwLoad(){api('GET','/api/firewall/guard').then(function(d){FWD=d;fwDraw
 var FW_FOR={ssh:'SSH',wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2',panel:'Panel (web)',node:'VPN part (panel link)',nat:'Forwarded port (NAT)',kernel:'WireGuard / AmneziaWG',
  tunnels:'Tunnels',xray:'Xray',subsrv:'Subscription link',acme:'SSL (Let\'s Encrypt)',caddy:'Web (Caddy)','kanki-panel':'Kanki panel',
  'hysteria-server':'Hysteria2',sshd:'SSH','kanki-tunnel':'Tunnels','kanki-node':'VPN part (panel link)'};
-function fwFor(w){w=String(w||'');if(FW_FOR[w])return t(FW_FOR[w]);if(/^kanki-up/.test(w))return 'KANKI-UP';if(/^xray/.test(w))return 'Xray';if(/^kanki-tunnel/.test(w))return t('Tunnels');return w}
+function fwFor(w){w=String(w||'');if(FW_FOR[w])return t(FW_FOR[w]);if(/^xray/.test(w))return 'Xray';if(/^kanki-tunnel/.test(w))return t('Tunnels');return w}
 // the server of a firewall row (for its flag): the panel's own is "local"
 function fwSrv(k){var l=(SV.d&&SV.d.servers)||[];for(var i=0;i<l.length;i++){var s=l[i];if(k=='local'?s.local:(s.agent&&s.agent.id==k))return s}return null}
 function fwIds(){return Object.keys(FWD||{}).sort(function(a,b){return (a=='local'?-1:b=='local'?1:0)||String(FWD[a].name).localeCompare(String(FWD[b].name))})}

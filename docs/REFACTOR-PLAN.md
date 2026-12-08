@@ -38,6 +38,8 @@ stays in the panel.
 | P5 | panel | Subscriptions built from enabled cores + plan permissions; WireGuard only through tunnel entries; AmneziaWG direct and tunnel; duplicate variants removed (app endpoints kept); one subiran setting block |
 | P6 | panel + tunnel | Installer: panel-only / node (signed join) / tunnel controller / tunnel agent enrollment |
 
+Status (2026-12-08): P1–P6 done (see STATE.md).
+
 ## Contracts kept
 - App: `/sub/me[/kind]`, `/sub/h/<hash>`, `/sub/<code>`, `/api/config/<id>/<proto>[/qr|/uri]`, `/api/app/*`, headers
   `X-Kanki-Sub`, `X-Kanki-Device`, `X-Kanki-Seal`. JSON readers are tolerant; removed fields are optional on the app side.

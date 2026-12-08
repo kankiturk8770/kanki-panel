@@ -3,6 +3,16 @@
 Lightweight **WireGuard · AmneziaWG · Hysteria2 · Xray** panel written in Rust, with a built-in Telegram sales bot, multi-node support and a gold UI that matches the Kanki VPN Android app.
 
 
+## New in 4.0 — tunnels in kanki-tunnel
+- The tunnel engine left the panel: tunnels, their agents and their health live on the **kanki-tunnel** controller
+  (github.com/kankiturk8770/kanki-tunnel). Tunnels › ⋯ › Tunnel controller takes its address, admin key and pin;
+  Tunnels › Tunnel agents gives each server its one-line install command.
+- Kinds: Kanki link (TCP, WSS, KCP, HQ, H2, Game-FEC, FakeTCP), AmneziaWG (plain or inside a link), kernel forward
+  (NAT / GRE). Gone: TCP Mux, WS, QUIC, CDN, Dual, KANKI-UP, the Hysteria2 tunnel, multi-location routes, the smart test.
+- Kanki DNS and Xray on Iran servers are removed. WireGuard goes only through a tunnel; a server whose address already
+  is its tunnel entry gets no second «(تانل)» entry with the same configs.
+- Rebuild your tunnels on the controller after the update (old tunnels are not carried over).
+
 ## New in 3.85
 The old gaming core is removed from the panel, the agents, the install script and every account (see docs/CHANGES.md).
 
@@ -297,7 +307,7 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 - **Three new protocols for the Kanki app**, each a section of its own under Services, and ticked per user in the user form: **Game-FEC** (4100/UDP), **HQ-QUIC** (4101/UDP), **FakeTCP** (4102/TCP, rooted phones). They run on every VPN server on ports of their own, apart from the tunnels (only the transport code is shared). Update the agents.
 - **Built for PUBG:** game UDP travels as datagrams of its own, never behind a lost packet of the stream; small packets (≤ 400 bytes) go two or three times and the copies are dropped on arrival. Through 15% loss each way 96% (2 copies) or 99.8% (3 copies) of round trips arrive, against 72% with one.
 - Every user has their own key (an HMAC proves it; the key never travels); traffic and devices count as usual; only public addresses are dialed for users. The subscription carries `"kcore": [{proto, kind, title, url}]` per server.
-- **The app's core:** `libkcore.so` (arm64-v8a, armeabi-v7a), release tag `kanki-core`. Details: `docs/KANKI-CORES-FA.md`.
+- **The app's core:** `libkcore.so` (arm64-v8a, armeabi-v7a), release tag `kanki-core`.
 
 ## New in 3.13.1 — no more jumps and blinks
 - **Refreshes are calm**: the pages still update every few seconds, but only what changed is touched. An open server drawer keeps where you scrolled to, rows keep their place, and cards, edges and animations no longer restart, so the page does not blink or jump to the top while you work in it.
@@ -401,14 +411,12 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 - Add node now asks for the type: VPN, Xray, DNS exit or DNS relay. Guide: `docs/DNS-XRAY-FA.md`.
 
 ## New in 3.1 — Hysteria2 tunnel between two servers
-- Tunnels › + Tunnel › **⚡ Hysteria2**: the exit runs a Hysteria2 server, the entry connects to it (Salamander obfuscation, pinned certificate). Forward ports through it, or send the whole internet of the entry's VPN users (for example `10.8.0.0/24`) out from the exit. Guide: `docs/HY2-TUNNEL.md`.
+- Tunnels › + Tunnel › **⚡ Hysteria2**: the exit runs a Hysteria2 server, the entry connects to it (Salamander obfuscation, pinned certificate). Forward ports through it, or send the whole internet of the entry's VPN users (for example `10.8.0.0/24`) out from the exit.
 
 ## New in 2.9 — tunnel for hostile networks
 - **Three new transports:** `hq` (QUIC under a random per-packet mask, nothing on the wire looks like QUIC, packet sizes hidden), `h2` (WebSocket over HTTP/2 over TLS 1.3 with browser-like ALPN / ciphers / settings, four links per TCP connection, an ordinary web page for strangers) and `dual` (`hq` first, `h2` automatically when UDP does not get through, one port number for both).
 - Records on these transports carry random padding. Scanners get no answer on the UDP port.
-- **Standalone mode, no panel:** `kanki-panel tunnel-run file.json` (examples in `docs/examples/`). Install it as a systemd service on two servers with `scripts/install-standalone.sh` (step-by-step guide in Persian: `docs/STANDALONE-FA.md`). See `docs/HQ-TUNNEL.md`.
 - Tunnel listeners are bounded now (limited half-open connections and handshakes, 1 MiB WebSocket messages before the token is proven), and the KCP relay no longer leaks sockets and tasks.
-- **The new transport code has not been compiled by its author's environment**: run `cargo test tunnel::` (the CI does) before relying on it.
 
 ## New in 2.6 — tunnel camouflage
 - **KCP header fully hidden** (ChaCha20 per-datagram wrap with random padding, keyed by the token) — no KCP signature on the wire.
@@ -425,7 +433,7 @@ times instead of four: in the lab no loss, the slowest packets sooner, ~40% fewe
 ## New in 2.4 — Kanki Tunnel
 - **Tunnels** between your servers, managed from the panel (menu: Tunnels). Users connect to the **entry** server (for example in Iran) and traffic leaves from the **exit** server abroad. The entry server runs only a tiny **tunnel agent** — no VPN, no web panel.
 - **Animated map** on the Tunnels page and the Dashboard showing which server connects to which, with live state (connected / connecting / down), transport and ping.
-- **Whitelist mode (`cdn`)**: reach the exit only through a CDN edge (ArvanCloud…) with its own SNI / Host, several edge IPs and a split TLS hello — see `docs/WHITELIST.md`.
+- **Whitelist mode (`cdn`)**: reach the exit only through a CDN edge (ArvanCloud…) with its own SNI / Host, several edge IPs and a split TLS hello.
 - **Six transports** (plus `cdn`): `tcp`, `tcpmux`, `ws`, `wss`, `quic`, `kcp`. Both TCP and UDP are carried, so WireGuard, AmneziaWG and Hysteria2 pass through. Reverse or direct mode. Every link is encrypted (X25519 + ChaCha20-Poly1305) with the tunnel token and reconnects on its own.
 - **Add a tunnel server with one command** (Tunnels > + Server); it installs only the agent and shows up as Connected within seconds. See [the install guide](docs/INSTALL.md#a-tunnel-entry-for-example-in-iran).
 
@@ -455,19 +463,16 @@ kanki-panel/
 │   ├── vpn/                wg.rs, hy2.rs, mtu.rs, isolate.rs, sync.rs (users to servers, traffic, limits),
 │   │                       amnezia.rs (AmneziaVPN backup)
 │   ├── bot/                bot.rs (sales bot), shop.rs (custom purchase), miniapp.rs, channel.rs, ai.rs
-│   ├── tunnel/             Kanki Tunnel: engine.rs, link.rs, agent.rs (tunnel server agent, `tunnel-run`), panel.rs
-│   │   │                   (tunnels and tunnel servers in the panel), probe.rs, tests.rs
-│   │   └── transport/      the wire protocols: quic, hq, salamander, h2ws, dual, obfs, mux, fec, game, faketcp, awg, hy2t
+│   ├── agents/             the panel's server registry and the node agent (`tunnel-agent`: reports, firewall guard)
+│   ├── tunnelapi/          client of the kanki-tunnel controller: cached tunnels/agents/routes, the Tunnels page API
 │   ├── xray/               mod.rs (Xray on a server), panel.rs (Xray in the panel, links)
-│   ├── dns/                Kanki DNS (engine, DoH, SNI, panel)
 ├── assets/
 │   ├── panel/              index.html, panel.css, js/01…18-*.js (the panel script in parts, joined in order)
 │   ├── bot/                miniapp.html (the bot's mini app)
 │   ├── sub/                sub.html (the user's subscription page)
 │   ├── fonts/              Vazirmatn (shared)
-│   ├── dns/, bin/          DNS service lists, the udp2raw binary (KANKI-UP)
-├── docs/                   INSTALL.md, API.md, CHANGES.md, HQ-TUNNEL.md, STANDALONE-FA.md, examples/, systemd/
-├── scripts/                install-standalone.sh (standalone tunnel as a systemd service)
+├── docs/                   INSTALL.md, API.md, CHANGES.md, REFACTOR-PLAN.md
+├── scripts/                minisign_pub.py (release key), fw_guard_live.sh (firewall guard check), audits
 └── .github/workflows/      release.yml (builds the binary into Releases "latest")
 ```
 
@@ -522,4 +527,4 @@ kanki-panel version
 
 
 ## AmneziaWG tunnel (v2.8.0)
-A layer-3 AmneziaWG link between two servers, managed from Tunnels > + Tunnel > AmneziaWG: shared keys and obfuscation numbers made by the panel, optional hiding inside WS / WSS / CDN / QUIC / KCP / TCP Mux, exit NAT, source/destination routing and port forwarding. See `docs/AWG-TUNNEL.md`.
+A layer-3 AmneziaWG link between two servers, managed from Tunnels > + Tunnel > AmneziaWG: shared keys and obfuscation numbers made by the panel, optional hiding inside WS / WSS / CDN / QUIC / KCP / TCP Mux, exit NAT, source/destination routing and port forwarding. (4.0: made on the kanki-tunnel controller.)

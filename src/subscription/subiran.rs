@@ -311,26 +311,26 @@ fn keep_id(app: &App, was: &SubIran, id: &str) {
 
 /// Makes the controller hold the hidden tunnel the settings ask for: added, changed or deleted. Called after each
 /// refresh of the controller's state; nothing is sent while the copy already matches.
-pub async fn reconcile_tunnel(app: &App) -> Result<(), String> {
+pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
     let s = settings(app);
     let (host, port) = panel_target(app);
     let w = want(&s, &host, port);
     let snap = crate::tunnelapi::snapshot();
     if snap.at == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let cur = (!s.tunnel_id.is_empty())
         .then(|| snap.tunnels.iter().find(|t| t.id == s.tunnel_id))
         .flatten();
     let Some(c) = crate::tunnelapi::client::Client::of(app)? else {
-        return Ok(());
+        return Ok(false);
     };
     match (w, cur) {
         (None, None) => {
             if !s.tunnel_id.is_empty() {
                 keep_id(app, &s, "");
             }
-            Ok(())
+            Ok(false)
         }
         (None, Some(t)) => {
             let (code, v) = c
@@ -345,9 +345,9 @@ pub async fn reconcile_tunnel(app: &App) -> Result<(), String> {
             }
             eprintln!("subiran: the hidden tunnel {} is deleted", t.id);
             keep_id(app, &s, "");
-            Ok(())
+            Ok(true)
         }
-        (Some(w), Some(t)) if same(t, &w) => Ok(()),
+        (Some(w), Some(t)) if same(t, &w) => Ok(false),
         (Some(w), Some(t)) => {
             let (code, v) = c
                 .call(
@@ -360,7 +360,7 @@ pub async fn reconcile_tunnel(app: &App) -> Result<(), String> {
                 return Err(crate::tunnelapi::client::error_of(code, &v));
             }
             eprintln!("subiran: the hidden tunnel {} is changed", t.id);
-            Ok(())
+            Ok(true)
         }
         (Some(w), None) => {
             let (code, v) = c
@@ -372,7 +372,7 @@ pub async fn reconcile_tunnel(app: &App) -> Result<(), String> {
             }
             eprintln!("subiran: the hidden tunnel {} is added", id);
             keep_id(app, &s, id);
-            Ok(())
+            Ok(true)
         }
     }
 }
@@ -564,14 +564,23 @@ async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
         // not on the controller yet: no controller set, or the Iran server or the panel is not its agent
         (true, None) => "missing",
     };
-    let seen_ago = crate::agents::agent_state(&s.server).map(|x| crate::util::now() - x.0);
+    // each end's kanki-tunnel agent on the controller: null = not enrolled there yet
+    let now = crate::util::now();
+    let agent = |id: &str| {
+        snap.agents
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| json!({ "enrolled": a.enrolled, "online": a.online(now) }))
+    };
     let detail = if tunnel == "down" || tunnel == "missing" {
         json!({
             "port": s.tunnel_port,
             "dial": dial(&s),
             "iran": route.map(|r| r.entry_status.clone()).unwrap_or(Value::Null),
             "panel": route.map(|r| r.exit_status.clone()).unwrap_or(Value::Null),
-            "iran_seen": seen_ago,
+            "iran_agent": agent(&crate::tunnelapi::agent_id(&s.server)),
+            "panel_agent": agent(crate::tunnelapi::PANEL_AGENT),
+            "configured": crate::tunnelapi::client::settings(&app).is_set(),
             "controller": snap.error,
         })
     } else {
@@ -613,6 +622,7 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
                 ..Default::default()
             },
         );
+        crate::tunnelapi::wake();
         return Json(json!({ "ok": true })).into_response();
     }
     if !crate::agents::server_names(&app).contains_key(&server) {
@@ -671,6 +681,7 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
         s.ready = false;
     }
     save(&app, &s);
+    crate::tunnelapi::wake();
     Json(json!({ "ok": true })).into_response()
 }
 

@@ -580,12 +580,19 @@ function stIran(){var box=$('#si_in');if(!box)return;api('GET','/api/sub-iran').
  var cdays=st.cert_end?Math.floor((st.cert_end*1000-Date.now())/864e5):null,cbad=cdays!==null&&cdays<7;
  if(cbad&&!st.error)st.error=(cdays<0?t('The SSL certificate has expired: the apps cannot read the subscription from this link.'):t('The SSL certificate ends in {n} days and was not renewed yet.').replace('{n}',cdays))+(st.renew_error?' '+st.renew_error:'');
  if(r.server){if(r.ready&&st.active!==false&&!cbad)msg='✓ '+esc(r.link)+'/sub/…'+(cdays!==null?' · '+t('SSL ends in {n} days').replace('{n}',cdays):'');else if(st.error)msg='<span style="color:var(--bad,#e5484d)">'+esc(st.error)+'</span>';else msg=t('Waiting for the server: getting SSL and starting the listener…');
-  if(r.tunnel=='down'){msg+='<br>'+t('Tunnel to the panel')+': '+t('down');var td=r.tunnel_detail||{},ir=td.iran||{},pn=td.panel||{},why=[],er=function(x){return x?' <span class="ltr" style="word-break:break-all">('+esc(x)+')</span>':''};
-   if(td.iran_seen==null||td.iran_seen>180)why.push(t('The Iran server\'s tunnel agent is not talking to the panel (offline, or the Iran server cannot reach the panel).'));
-   else if(!ir.runs)why.push(t('The Iran server does not run this tunnel yet: update the tunnel agent of that server.'));
-   else if(!ir.listening)why.push(t('The Iran server does not listen on port {p}: another program holds it.').replace('{p}',td.port)+er(ir.error));
-   if(why.length==0&&pn.runs&&!pn.links)why.push(t('The panel cannot reach {a}: open port {p}/TCP in the firewall of the Iran data center for connections from abroad.').replace('{a}','<span class="ltr">'+esc(td.dial||'')+'</span>').replace('{p}',td.port)+er(pn.error));
-   if(why.length==0&&ir.error)why.push(esc(ir.error));
+  if(r.tunnel=='down'||r.tunnel=='missing'){var td=r.tunnel_detail||{},ir=td.iran||{},pn=td.panel||{},ia=td.iran_agent,pa=td.panel_agent,why=[],er=function(x){return x?' <span class="ltr" style="word-break:break-all">('+esc(x)+')</span>':''};
+   msg+='<br>'+t('Tunnel to the panel')+': '+(r.tunnel=='missing'?t('not made yet'):t('down'));
+   // what keeps it from working, from the controller's side first, then each end's own report
+   if(!td.configured)why.push(t('Tunnels run on the kanki-tunnel controller. Set its address and key first.'));
+   else if(td.controller)why.push(t('The tunnel controller does not answer')+er(td.controller));
+   else if(!ia||!ia.enrolled)why.push(t('Install the kanki-tunnel agent on the Iran server (Tunnels › Tunnel agents).'));
+   else if(!pa||!pa.enrolled)why.push(t('Install the kanki-tunnel agent on the panel server (Tunnels › Tunnel agents).'));
+   else if(!ia.online)why.push(t('The Iran server\'s tunnel agent is not talking to the controller (offline, or the Iran server cannot reach it).'));
+   else if(!pa.online)why.push(t('The panel server\'s tunnel agent is not talking to the controller.'));
+   else if(r.tunnel=='missing')why.push(t('The panel is making the tunnel on the controller (a few seconds).'));
+   else if(ir.listening===false)why.push(t('The Iran server does not listen on port {p}: another program holds it.').replace('{p}',td.port)+er(ir.error));
+   else if(!pn.links)why.push(t('The panel cannot reach {a}: open port {p}/TCP in the firewall of the Iran data center for connections from abroad.').replace('{a}','<span class="ltr">'+esc(td.dial||'')+'</span>').replace('{p}',td.port)+er(pn.error));
+   else if(ir.error)why.push(esc(ir.error));
    if(why.length)msg+='<br>'+t('Why')+': '+why.join('<br>')}}
  // (3.72) how the Iran server relays: TLS untouched (it holds no certificate and reads no request) or, until its agent
  // is updated / the panel has its certificate, the older termination

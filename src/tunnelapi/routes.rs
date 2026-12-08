@@ -101,7 +101,7 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
             let sid = v["id"].as_str().unwrap_or("").to_string();
             let a: Option<&Agent> = s.agents.iter().find(|a| a.id == agent_id(&sid));
             v["agent"] = json!(a.map(|a| json!({
-                "enrolled": a.enrolled, "online": a.seen_at > 0 && now - a.seen_at <= super::ONLINE_SECS,
+                "enrolled": a.enrolled, "online": a.online(now),
                 "version": a.version, "seen_ip": a.seen_ip, "join_exp": a.join_exp, "seen_at": a.seen_at,
             })));
             v

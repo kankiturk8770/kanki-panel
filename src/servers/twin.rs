@@ -405,6 +405,59 @@ mod tests {
         assert!(valid_host("1.example.com"));
     }
 
+    /// 4.0: a server whose main address already is the Iran entry of its tunnel gets no second entry for the cores
+    /// that tunnel carries (they would be listed twice); a core carried through another Iran server keeps its own
+    #[test]
+    fn no_second_entry_repeats_the_main_one() {
+        let app = crate::test_app();
+        let info = json!({ "wg_pub": "d2c=", "awg_pub": "YXdn", "wg_port": "51820", "awg_port": "51821", "hy2_port": "8443" });
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info) VALUES('tr','Turkey','tr.example.com','tr.example.com','t',?1)", &[&info.to_string()]).unwrap();
+        let srv = json!([{ "id": "ir2", "name": "Iran 2", "token": "x", "addr": "ir2.example.com" }, { "id": "ir3", "name": "Iran 3", "token": "y", "addr": "ir3.example.com" },
+            { "id": "s-tr", "name": "Turkey", "token": "w", "node": "tr" }]);
+        app.db.set("tun_servers", &srv.to_string());
+        let t = |id: &str, entry: &str, udp: &[(u16, u16)]| crate::tunnelapi::Tunnel {
+            id: id.into(),
+            name: id.into(),
+            entry: entry.into(),
+            exit: "s-tr".into(),
+            enabled: true,
+            carries: crate::tunnelapi::Carries {
+                tcp: vec![],
+                udp: udp.to_vec(),
+            },
+            ..Default::default()
+        };
+        crate::tunnelapi::test_set(vec![
+            t("a", "ir2", &[(51820, 51820), (51821, 51821)]),
+            t("b", "ir3", &[(8443, 8443)]),
+        ]);
+        let u = app
+            .db
+            .create_user("GAMER", 10.0, 30, 1, "wg,awg,hy2", "", "", 0)
+            .unwrap();
+        // users connect to the server itself: every carried core has its tunnel copy
+        let n = app.db.node("tr").unwrap();
+        assert_eq!(
+            crate::api::twin_protos(&app, &u, &n),
+            vec!["wireguard", "amneziawg", "hysteria2"]
+        );
+        // the main entry points at Iran 2 already: only Hysteria2 (through Iran 3) is a second entry
+        app.db
+            .exec(
+                "UPDATE nodes SET endpoint='IR2.example.com:51820' WHERE id='tr'",
+                &[],
+            )
+            .unwrap();
+        let n = app.db.node("tr").unwrap();
+        assert!(crate::direct::through_tunnel(&app, &n));
+        assert_eq!(crate::api::twin_protos(&app, &u, &n), vec!["hysteria2"]);
+        assert_eq!(
+            crate::api::host_of_endpoint("[2001:db8::1]:443"),
+            "2001:db8::1"
+        );
+        assert_eq!(crate::api::host_of_endpoint("2001:db8::1"), "2001:db8::1");
+    }
+
     /// 3.61: every core's second config takes the Iran server of the tunnel that carries its own port (the
     /// controller's `carries`: a link's ports or an AmneziaWG link's forwards), never a typed address, and follows
     /// a moved tunnel

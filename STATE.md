@@ -1,5 +1,10 @@
 # STATE
 
+## 4.0 P4–P6 — cores, subscriptions, installers (done)
+- P4: each core (wg, awg, hy2, xray) is switched per server (`servers::cores_state`, `/api/servers/:id/cores`); the node applies each one on its own (`cores::apply`, a failing core is retried, never blocks the others).
+- P5: WireGuard only through a tunnel (`wg_direct_for_app` and the junk-packet direct config removed; `/api/config/.../wireguard` to a server reached straight = 403). `twin_protos` gives no second «(تانل)» entry for a core whose tunnel entry is the main endpoint's host (`api::host_of_endpoint`). Subiran's page diagnoses from the controller (`tunnel_detail.iran_agent/panel_agent/configured`, state «missing»); saving wakes `tunnelapi::refresh_loop` (`tunnelapi::wake`), the only task that changes the relay's tunnel.
+- P6: `install.sh` menu 10/11 run kanki-tunnel's installer (controller / agent with join token, `KANKI_TUNNEL_REPO`). Old engine docs, examples and lab scripts deleted; README/INSTALL.md describe kanki-tunnel.
+
 ## 4.0 P3b — tunnels live in kanki-tunnel (done)
 - `src/tunnel/` deleted. `tunnelapi/` = controller client (`/api/tunnel-api` url/key/pin, key sealed), a 10 s `Snapshot` of tunnels/agents/routes, pure queries (`port_entry_in`, `carried_to_in`, `health_in`), `routes.rs` (`/api/tunnels` list/POST/PUT/DELETE with known fields only, `/api/tunnels/agents/:sid/join|DELETE`). Server "local" = agent "panel".
 - `agents/` = panel server registry + node agent (`tunnel-agent` CLI): reports, firewall guard (keeps `/var/lib/kanki-tunnel/fw.json` wants), removals, update-all; no tunnel engine. Old `tun_list` setting dropped at start.

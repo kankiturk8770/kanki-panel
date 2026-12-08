@@ -15,7 +15,7 @@ if [ "$(id -u)" != "0" ]; then
   command -v sudo >/dev/null || die "Please run as root (this server has no sudo)"
   say "Not root: running again with sudo ..."
   keep=()
-  for v in KANKI_REPO KANKI_JOIN KANKI_PANEL KANKI_PANEL_PIN KANKI_TUNNEL KANKI_DOMAIN KANKI_EMAIL KANKI_SSL KANKI_MOVE KANKI_PORTS KANKI_LOCAL_BIN KANKI_UPDATE_PUBKEY; do
+  for v in KANKI_REPO KANKI_JOIN KANKI_PANEL KANKI_PANEL_PIN KANKI_TUNNEL KANKI_DOMAIN KANKI_EMAIL KANKI_SSL KANKI_MOVE KANKI_PORTS KANKI_LOCAL_BIN KANKI_UPDATE_PUBKEY KANKI_TUNNEL_REPO; do
     if [ -n "${!v:-}" ]; then keep+=("$v=${!v}"); fi
   done
   # started as a file (the "kanki" command): run that file. Started as `bash <(curl ...)` or
@@ -708,12 +708,12 @@ join_node(){
 }
 
 install_tunnel_agent(){
-  [ -n "$KANKI_PANEL" ] || die "KANKI_PANEL is missing. Copy the full command from the panel (Tunnels > + Server)."
+  [ -n "$KANKI_PANEL" ] || die "KANKI_PANEL is missing. Copy the full command from the panel (Servers > Add server)."
   KANKI_PANEL="${KANKI_PANEL%/}"
   local id="${KANKI_TUNNEL%%:*}" tok="${KANKI_TUNNEL#*:}" ins="" code
   { [ -n "$id" ] && [ -n "$tok" ] && [ "$id" != "$tok" ]; } || die "KANKI_TUNNEL must look like ID:TOKEN. Copy the full command from the panel."
   echo; say "Installing the Kanki server agent for $KANKI_PANEL"
-  [ -n "$KANKI_JOIN" ] || say "Only the server agent (tunnels, Xray, Kanki DNS) is installed here: no VPN, no web panel."
+  [ -n "$KANKI_JOIN" ] || say "Only the server agent (Xray, firewall guard) is installed here: no VPN, no web panel."
   need_repo
   command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl ca-certificates >/dev/null; }
   download_bin
@@ -744,8 +744,7 @@ install_tunnel_agent(){
   if systemctl is-active --quiet kanki-tunnel; then
     echo; ok "The server agent is connected to the panel (Servers shows it as Connected)."
     if [ -z "$KANKI_JOIN" ]; then
-      echo "   Make a tunnel there; the agent opens the ports it needs (when ufw is active)."
-      echo "   If your cloud provider has its own firewall, open the tunnel port there too."
+      echo "   Tunnels need the kanki-tunnel agent too: Tunnels › Tunnel agents in the panel gives its command."
     fi
   else
     journalctl -u kanki-tunnel -n 20 --no-pager || true
@@ -753,8 +752,8 @@ install_tunnel_agent(){
   fi
 }
 
-# One command for a whole server (Servers > Add server in the panel): the server agent (tunnels, Xray,
-# Kanki DNS) and the VPN part (WireGuard, AmneziaWG, Hysteria2). What it runs is switched on
+# One command for a whole server (Servers > Add server in the panel): the server agent (Xray, firewall
+# guard) and the VPN part (WireGuard, AmneziaWG, Hysteria2). What it runs is switched on
 # in the panel; nothing else is typed here. The agent goes first: when the VPN part cannot be finished
 # (a package mirror filtered, a firewall), the server still shows in the panel and the VPN part can be
 # installed again from there with one button.
@@ -770,9 +769,47 @@ install_server(){
   if [ "$rc" = 0 ]; then
     ok "Server ready. Everything is installed; switch on what it should run in the panel (Servers)."
   else
-    warn "The VPN part was not finished (see above). Tunnels, Xray and Kanki DNS work on this server."
+    warn "The VPN part was not finished (see above). Xray works on this server."
     echo "   Fix the cause, then press Install VPN on this server in the panel (Servers), or run the same command again."
   fi
+}
+
+# 4.0: tunnels run on kanki-tunnel (its own program and installer). These two menu entries fetch that installer from
+# its repository (KANKI_TUNNEL_REPO, default kankiturk8770/kanki-tunnel), check that it parses, and run it.
+tunnel_installer(){ # $@ = kanki-tunnel installer arguments
+  local r="${KANKI_TUNNEL_REPO:-kankiturk8770/kanki-tunnel}" f
+  echo "$r" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || die "KANKI_TUNNEL_REPO must look like owner/name"
+  command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl ca-certificates >/dev/null; }
+  f=$(mktemp) || die "mktemp failed"
+  curl -fsSL --connect-timeout 20 -m 120 "https://raw.githubusercontent.com/$r/main/install.sh" -o "$f" \
+    || { rm -f "$f"; die "Could not download the kanki-tunnel installer from $r"; }
+  bash -n "$f" || { rm -f "$f"; die "The kanki-tunnel installer from $r does not parse"; }
+  local rc=0
+  bash "$f" "$@" || rc=$?
+  rm -f "$f"
+  return "$rc"
+}
+
+install_tunnel_controller(){
+  local url
+  say "The kanki-tunnel controller: the panel and every tunnel agent talk to it (one per installation)."
+  ask url "Its public address, like https://tunnel.example.com:7443 (or https://IP:7443)" ""
+  [[ "$url" =~ ^https://[A-Za-z0-9.:\[\]-]+:[0-9]{1,5}$ ]] || die "The address must look like https://host:port"
+  tunnel_installer controller --public-url "$url"
+  echo; ok "Controller installed. In the panel: Tunnels › ⋯ › Tunnel controller: its address, admin key and pin."
+}
+
+install_tunnel_agent_kt(){
+  local url pin join
+  say "A kanki-tunnel agent runs this server's tunnels. The panel gives the whole command in Tunnels › Tunnel agents;"
+  say "running that command is the same as this."
+  ask url "Controller address (https://host:port)" ""
+  ask pin "Controller certificate pin" ""
+  ask join "Join token (kt1....)" ""
+  [[ "$url" =~ ^https://[A-Za-z0-9.:\[\]-]+:[0-9]{1,5}$ ]] || die "The address must look like https://host:port"
+  [[ "$join" =~ ^kt1\.[a-z0-9][a-z0-9-]{0,31}\.[A-Za-z0-9_-]{32}$ ]] || die "The join token must look like kt1.ID.TOKEN"
+  [[ "$pin" =~ ^[0-9A-Fa-f:]{64,95}$ ]] || die "The pin is the controller's SHA-256 pin (64 hex digits)"
+  tunnel_installer agent --url "$url" --pin "$pin" --join "$join"
 }
 
 update(){
@@ -1051,6 +1088,8 @@ echo "  6) Status"
 echo "  7) Uninstall"
 echo "  8) Change WireGuard / AmneziaWG / Hysteria2 ports"
 echo "  9) Restore the panel from a backup file"
+echo " 10) Install the tunnel controller (kanki-tunnel)"
+echo " 11) Install a tunnel agent (kanki-tunnel, join token from the panel)"
 read -rp "  Choose: " CH
 case "$CH" in
   1) install_panel ;;
@@ -1062,5 +1101,7 @@ case "$CH" in
   7) uninstall ;;
   8) change_ports ;;
   9) restore_file ;;
+  10) install_tunnel_controller ;;
+  11) install_tunnel_agent_kt ;;
   *) die "Invalid choice" ;;
 esac

@@ -31,7 +31,7 @@ The panel runs on one server; every other server is a node of it.
 1. In the panel: **Servers > Add server**. Give it a name, pick Abroad or Inside Iran, optionally a domain (for a
    real SSL certificate), and whether it serves VPN users (an Iran relay: off).
 2. Run the one command it shows on the new server, as root (Ubuntu / Debian). It installs everything: the server
-   agent (tunnels, Xray, Kanki DNS) and the VPN part (WireGuard, AmneziaWG, Hysteria2), on ports no
+   agent (Xray, firewall guard) and the VPN part (WireGuard, AmneziaWG, Hysteria2), on ports no
    other server of the panel uses. The installer and the program come from the panel itself (GitHub second).
 3. The card shows «agent connected» and «VPN part installed». From then on everything is switched on in the panel.
 
@@ -45,6 +45,8 @@ Servers added before 3.9 have only one of the two parts: press **Install** / **I
 | 5 | Reset admin login (also disables 2FA) |
 | 6 | Service status |
 | 7 | Uninstall |
+| 10 | Install the tunnel controller (kanki-tunnel) |
+| 11 | Install a tunnel agent (join token from the panel) |
 
 ## Files on the server
 | Path | What |
@@ -63,14 +65,19 @@ kanki-panel reset-security              # blocked by IP allow/deny list
 systemctl restart kanki-panel
 ```
 
-## A tunnel entry (for example in Iran)
-1. Add it like any server (**Servers > Add server**, Inside Iran). Its VPN is installed but serves nobody.
-   On the server the agent runs as the `kanki-tunnel` service, with `/etc/kanki/tunnel.env`.
-2. Make a tunnel: **Tunnels > + Tunnel**. Entry = this server, Exit = the panel/VPN server.
-   Pick the ports to carry (for the VPN there is a one-tap "VPN ports of the panel server"
-   preset). Open the tunnel port in the entry server's cloud firewall.
-4. Point your users at the entry server's address (node Endpoint / Public Host) so they connect
-   through it; traffic leaves from the exit.
+## Tunnels (kanki-tunnel)
+Tunnels run on their own program, kanki-tunnel: one controller and one agent on every server a tunnel touches
+(the Iran entry, the server abroad, and the panel server when a tunnel ends there).
+1. Install the controller once (any server the panel and the agents can reach): `kanki` › **10**, or
+   `bash <(curl -fsSL https://raw.githubusercontent.com/kankiturk8770/kanki-tunnel/main/install.sh) controller --public-url https://HOST:7443`.
+   It prints its admin key and certificate pin.
+2. In the panel: **Tunnels › ⋯ › Tunnel controller**: the address, the admin key and the pin.
+3. **Tunnels › Tunnel agents**: press **Install command** on each server and run that line there as root
+   (or `kanki` › **11** with the same values). The agent shows as Connected within seconds.
+4. **Tunnels › + Tunnel**: entry, exit, kind (Kanki link, AmneziaWG, kernel NAT/GRE) and the ports to carry.
+   Open the tunnel port in the listening server's cloud firewall; the node's firewall guard keeps it open by itself.
+5. Point your users at the entry server's address (node Endpoint) so they connect through it; traffic leaves from the exit.
+   WireGuard is given to users only through a tunnel.
 
-Files on a tunnel server: `/etc/kanki/tunnel.env` (panel URL, id, token), `/var/lib/kanki/tunnels.json`
-(last tunnel list, so tunnels survive a reboot), `/etc/systemd/system/kanki-tunnel.service`.
+Files of kanki-tunnel: `/etc/kanki-tunnel/` (agent and controller settings, 0600), `/var/lib/kanki-tunnel/`
+(controller database, the agent's last state), units `kanki-tunnel-controller` and `kanki-tunnel-agent`.

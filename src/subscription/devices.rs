@@ -666,10 +666,10 @@ mod tests {
         h.insert("x-kanki-device", "bad id <x>".parse().unwrap());
         assert!(!wants_seal(&h));
     }
-    /// Direct WireGuard with junk packets (3.57.0): the Kanki app (sealed) gets the server's own WireGuard
-    /// with Jc/Jmin/Jmax; the page, other apps, the plain JSON and the bot never see it
+    /// WireGuard goes only through a tunnel (4.0): a server reached straight gets no WireGuard anywhere, the Kanki
+    /// app (sealed) included, and its config is refused
     #[tokio::test]
-    async fn direct_wireguard_only_reaches_the_kanki_app() {
+    async fn wireguard_straight_to_a_server_reaches_nobody() {
         let app = test_app();
         let info =
             json!({ "wg_pub": "c2VydmVyLXB1YmxpYy1rZXktMDEyMzQ1Njc4OWFiY2Q=", "wg_port": "51820" });
@@ -688,38 +688,26 @@ mod tests {
         ];
         let (_, body, _) = get(&app, &format!("/sub/{}/json", code), &app_hdr).await;
         let v: Value = serde_json::from_str(&open(&body, &code, "phone-aaaaaaaa")).unwrap();
-        let de = v["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["id"] == "de")
-            .unwrap()
-            .clone();
         assert!(
-            de["protocols"]
+            v["nodes"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|p| p == "wireguard"),
+                .all(|n| !n["protocols"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p == "wireguard")),
             "{}",
-            de
+            v
         );
-        assert_eq!(de["via_proto"]["wireguard"], "direct");
-        let (st, conf, _) = get(
+        let (st, _, _) = get(
             &app,
             &format!("/api/config/{}/wireguard?sub={}&node=de", u.id, code),
             &app_hdr,
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
-        let conf = open(&conf, &code, "phone-aaaaaaaa");
-        assert!(
-            conf.contains("Jc = 4")
-                && conf.contains("Jmin = 40")
-                && conf.contains("Endpoint = de.example.com:51820"),
-            "{}",
-            conf
-        );
+        assert_eq!(st, StatusCode::FORBIDDEN);
         // anywhere else: nothing
         let (_, plain, _) = get(
             &app,

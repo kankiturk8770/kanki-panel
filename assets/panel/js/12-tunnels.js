@@ -158,7 +158,7 @@ function tunEdit(id){if(!TN.d)return tunLoad().then(function(){tunEdit(id)}).cat
  var sv=TN.d.servers||[],ir=sv.filter(function(s){return srvLoc(s)=='iran'})[0],ab=sv.filter(function(s){return srvLoc(s)!='iran'})[0];
  x=x||{kind:'link',mode:'reverse',transport:'tcp',conns:4,enabled:true,entry:ir?ir.id:'',exit:ab?ab.id:'',tcp:[],udp:[],awg:{profile:'classic',mtu:1280,keepalive:25,nat_exit:true}};
  var aw=x.awg||{},fw=x.fwd||{mode:'nat'};
- var srvOpt=function(v){return function(s){var a=s.agent,tag=!a?' · '+t('no agent'):!a.online?' · '+t('offline'):'';return '<option value="'+esc(s.id)+'"'+(s.id==v?' selected':'')+'>'+esc(s.name+tag)+'</option>'}};
+ var srvOpt=function(v){return function(s){var a=s.agent,tag=!a||!a.enrolled?' · '+t('no agent'):!a.online?' · '+t('offline'):'';return '<option value="'+esc(s.id)+'"'+(s.id==v?' selected':'')+'>'+esc(s.name+tag)+'</option>'}};
  modal(mhead(id?t('Edit tunnel'):t('New tunnel'),id||'')+
   tunIn('tf_nm',t('Name'),x.name||'','','')+
   '<div class="g2"><div><label class="f">'+t('Entry (users connect here)')+'</label><select id="tf_en">'+srvOptGroups(sv,srvOpt(x.entry))+'</select></div>'+
@@ -224,9 +224,9 @@ function tunApi(){api('GET','/api/tunnel-api').then(function(c){
  modal(mhead(t('Tunnel controller'))+
   '<p class="muted" style="margin:0 0 8px">'+t('Tunnels are made and run by the kanki-tunnel controller. The panel talks to it with its admin key; an empty address turns tunnels off in the panel.')+'</p>'+
   (c.url?'<div class="'+(c.connected?'muted':'warnbox')+' ltr">'+(c.connected?t('Connected'):t('The tunnel controller does not answer')+(c.error?': '+esc(c.error):''))+'</div>':'')+
-  tunIn('ta_url',t('Controller address'),c.url||'','https://tunnel.example.com:8443')+
+  tunIn('ta_url',t('Controller address'),c.url||'','https://tunnel.example.com:7443')+
   '<label class="f">'+t('Admin key')+'</label><input id="ta_key" type="password" class="ltr" autocomplete="off" placeholder="'+esc(c.key_set?t('Saved: empty keeps it'):'')+'">'+
-  tunIn('ta_pin',t('Certificate pin'),c.pin||'','self:sha256//…')+
+  tunIn('ta_pin',t('Certificate pin'),c.pin||'','sha256 (kanki-tunnel pin)')+
   '<div class="g2" style="margin-top:12px"><button class="b2" onclick="closeModal()">'+t('Cancel')+'</button><button class="btn" id="ta_go">'+t('Save')+'</button></div>');
  $('#ta_go').onclick=function(){var b=this;b.disabled=true;
   api('PUT','/api/tunnel-api',{url:$('#ta_url').value.trim(),key:$('#ta_key').value.trim(),pin:$('#ta_pin').value.trim()}).then(function(){closeModal();toast(t('Saved'));tunRefresh()}).catch(function(e){b.disabled=false;fail(e)})}}).catch(fail)}

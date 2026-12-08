@@ -101,6 +101,13 @@ pub struct Agent {
     pub join_exp: i64,
 }
 
+impl Agent {
+    /// The agent reported to the controller within `ONLINE_SECS` of `now`
+    pub fn online(&self, now: i64) -> bool {
+        self.seen_at > 0 && now - self.seen_at <= ONLINE_SECS
+    }
+}
+
 /// One tunnel's live state: up, its two ends' reports and the controller's quality verdict
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -239,12 +246,29 @@ pub async fn refresh(app: &crate::App) -> Result<(), String> {
     }
 }
 
-/// Keeps the copy fresh and the Iran subscription relay's tunnel in step, for the panel's lifetime
+fn wake_signal() -> &'static tokio::sync::Notify {
+    static W: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    W.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Asks the refresh task to read the controller and put the subscription relay's tunnel in step now, instead of
+/// at its next round (the subiran settings were saved)
+pub fn wake() {
+    wake_signal().notify_one();
+}
+
+/// Keeps the copy fresh and the Iran subscription relay's tunnel in step, for the panel's lifetime. This task is
+/// the only one that changes the relay's tunnel on the controller, so two changes never race.
 pub async fn refresh_loop(app: Arc<crate::App>) {
     let mut last_err = String::new();
     loop {
         let r = match refresh(&app).await {
-            Ok(()) => crate::subiran::reconcile_tunnel(&app).await,
+            // a tunnel added, changed or deleted: the copy is read again so the pages show it at once
+            Ok(()) => match crate::subiran::reconcile_tunnel(&app).await {
+                Ok(true) => refresh(&app).await,
+                Ok(false) => Ok(()),
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         };
         match r {
@@ -256,7 +280,10 @@ pub async fn refresh_loop(app: Arc<crate::App>) {
             }
             Err(_) => {}
         }
-        tokio::time::sleep(REFRESH).await;
+        tokio::select! {
+            _ = tokio::time::sleep(REFRESH) => {}
+            _ = wake_signal().notified() => {}
+        }
     }
 }
 
@@ -460,9 +487,7 @@ fn health_in(
     }
     let online = |sid: &str| {
         let id = agent_id(sid);
-        s.agents
-            .iter()
-            .any(|a| a.id == id && a.seen_at > 0 && now - a.seen_at <= ONLINE_SECS)
+        s.agents.iter().any(|a| a.id == id && a.online(now))
     };
     let names = crate::agents::server_names(app);
     let name = |sid: &str| names.get(sid).cloned().unwrap_or_else(|| sid.to_string());
@@ -481,7 +506,7 @@ fn health_in(
         out.push((
             format!("ts:{}", a.id),
             format!("ایجنت تانل {}", name(&sid)),
-            now - a.seen_at <= ONLINE_SECS,
+            a.online(now),
             node,
         ));
     }
