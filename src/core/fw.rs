@@ -920,30 +920,7 @@ fn added_rules() -> BTreeSet<String> {
 }
 
 fn install_ufw() -> bool {
-    if ufw_here() {
-        return true;
-    }
-    let env = [("DEBIAN_FRONTEND", "noninteractive")];
-    let install = || crate::sys::run_env("apt-get", &["install", "-y", "ufw"], &env, 240);
-    let (ok, _) = install();
-    if !ok {
-        // an old package list: once more after refreshing it
-        let (up, out) = crate::sys::run_env("apt-get", &["update"], &env, 240);
-        if !up {
-            eprintln!(
-                "firewall: apt-get update failed: {}",
-                crate::sys::last_line(&out)
-            );
-        }
-        let (ok, out) = install();
-        if !ok {
-            eprintln!(
-                "firewall: ufw could not be installed: {}",
-                crate::sys::last_line(&out)
-            );
-        }
-    }
-    ufw_here()
+    crate::sys::apt_ensure("firewall", "ufw", ufw_here)
 }
 
 /// Turn ufw on with only `want` (and SSH) open. SSH must be in ufw before it is turned on. Returns whether

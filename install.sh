@@ -234,8 +234,8 @@ base_packages(){
   say "Installing base packages ..."
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq curl wget iptables wireguard-tools openssl ca-certificates gnupg software-properties-common tar \
-    "linux-headers-$(uname -r)" >/dev/null 2>&1 || apt-get install -y -qq curl wget iptables wireguard-tools openssl ca-certificates gnupg software-properties-common tar >/dev/null
+  apt-get install -y -qq curl wget iptables ipset wireguard-tools openssl ca-certificates gnupg software-properties-common tar \
+    "linux-headers-$(uname -r)" >/dev/null 2>&1 || apt-get install -y -qq curl wget iptables ipset wireguard-tools openssl ca-certificates gnupg software-properties-common tar >/dev/null
   tune_net
   getent group kankitls >/dev/null || groupadd kankitls
 }

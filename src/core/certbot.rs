@@ -81,30 +81,7 @@ impl Drop for CertLock {
 
 /// certbot is there, or is installed now (apt, without questions)
 fn certbot_installed() -> bool {
-    if crate::sys::have("certbot") {
-        return true;
-    }
-    eprintln!("certbot: installing ...");
-    let env = [("DEBIAN_FRONTEND", "noninteractive")];
-    let install =
-        || crate::sys::run_env("apt-get", &["install", "-y", "-qq", "certbot"], &env, 240);
-    if !install().0 {
-        let (ok, out) = crate::sys::run_env("apt-get", &["update", "-qq"], &env, 240);
-        if !ok {
-            eprintln!(
-                "certbot: apt-get update failed: {}",
-                crate::sys::last_line(&out)
-            );
-        }
-        let (ok, out) = install();
-        if !ok {
-            eprintln!(
-                "certbot: apt-get install certbot failed: {}",
-                crate::sys::last_line(&out)
-            );
-        }
-    }
-    crate::sys::have("certbot")
+    crate::sys::apt_ensure("certbot", "certbot", || crate::sys::have("certbot"))
 }
 
 /// `certbot certonly <how> -d domain ...` (no shell; `how` are whole arguments)

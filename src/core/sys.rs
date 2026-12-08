@@ -76,6 +76,33 @@ pub fn remove(path: &std::path::Path) {
     }
 }
 
+/// `pkg` is there (`here`), or is installed now (apt, without questions; the package list is refreshed once
+/// when the first try fails). Failures are logged under `what`. Blocking.
+pub fn apt_ensure(what: &str, pkg: &str, here: impl Fn() -> bool) -> bool {
+    if here() {
+        return true;
+    }
+    eprintln!("{}: installing {} ...", what, pkg);
+    let env = [("DEBIAN_FRONTEND", "noninteractive")];
+    let install = || run_env("apt-get", &["install", "-y", "-qq", pkg], &env, 240);
+    if !install().0 {
+        let (ok, out) = run_env("apt-get", &["update", "-qq"], &env, 240);
+        if !ok {
+            eprintln!("{}: apt-get update failed: {}", what, last_line(&out));
+        }
+        let (ok, out) = install();
+        if !ok {
+            eprintln!(
+                "{}: apt-get install {} failed: {}",
+                what,
+                pkg,
+                last_line(&out)
+            );
+        }
+    }
+    here()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

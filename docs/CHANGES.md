@@ -1,3 +1,17 @@
+# v3.87.1 — the connection limit costs one lookup per packet
+
+- Devices blocked by the connection limit live in ipsets (`kanki-lim-wg4/6`, `kanki-lim-awg4/6`); `KANKI-LIMIT`
+  holds one fixed rule per core. Before, every incoming UDP packet was checked against one rule per blocked device.
+  A new list is swapped in atomically; an old chain is replaced on the first round. ipset is installed by
+  install.sh, or by the panel/agent itself on a server that only updated the program.
+
+# v3.87.0 — the 4.0 tunnel work, network tuning, clean audit
+
+- Tunnels live in kanki-tunnel; WireGuard reaches users only through a tunnel, AmneziaWG direct and through one.
+- install.sh (and kanki-tunnel's agent install) write one /etc/sysctl.d/99-kanki.conf: deeper receive queue, UDP
+  buffers, conntrack for many users, fq + BBR when the kernel takes them. Re-run the installer to apply it.
+- x25519-dalek 3 (RUSTSEC-2026-0620); chrono removed (unmaintained); `cargo audit` is clean.
+
 # v3.85.3 — the firewall guard can no longer lock a server out
 
 - The guard's 180 s roll back runs on the server's own clock: the agent ticks it also when the panel does not answer

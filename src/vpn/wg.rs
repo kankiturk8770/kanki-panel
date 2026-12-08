@@ -99,89 +99,8 @@ fn note_endpoints(proto: &str, out: &str, now: i64) {
     tr.retain(|_, t| t.eps.iter().any(|e| now - e.last < 60));
 }
 
-const LIMIT_CHAIN: &str = "KANKI-LIMIT";
-/// The chain sees UDP coming in (both VPN ports), ahead of any rule that is not Kanki's: a firewall rule that
-/// accepts the VPN port first would let a dropped device through
-const LIMIT_JUMPS: [crate::isolate::Jump<'static>; 1] = [&["-p", "udp"]];
-
-/// Addresses blocked by the connection limit (extra devices on one config): "proto address"
-pub fn set_blocked(list: &[String]) {
-    // None until the first success: after a restart (or a failed round) the chain is rebuilt even when nothing
-    // is blocked, so a rule left from before does not stay forever
-    static LAST: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
-    let port = |p: &str| port_of(p);
-    let mut want: Vec<String> = list
-        .iter()
-        .filter(|x| block_rule(x, port).is_some())
-        .cloned()
-        .collect();
-    want.sort();
-    want.dedup();
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let same = last.as_ref() == Some(&want);
-    let mut errs = vec![];
-    for t in ["iptables", "ip6tables"] {
-        if !crate::isolate::tool_here(t) {
-            continue;
-        }
-        let mut rules = vec![format!("-N {}", LIMIT_CHAIN)];
-        rules.extend(
-            want.iter()
-                .filter_map(|x| block_rule(x, port))
-                .filter(|(tt, _)| *tt == t)
-                .map(|(_, r)| format!("-A {} {}", LIMIT_CHAIN, r)),
-        );
-        // 3.85: an unchanged list only checks the jump is still on top (a ufw reload drops or buries it)
-        let done = if same {
-            Ok(())
-        } else {
-            crate::isolate::ensure_chain(t, "INPUT", LIMIT_CHAIN, &rules, &LIMIT_JUMPS)
-        };
-        if let Err(e) =
-            done.and_then(|_| crate::isolate::top_jumps(t, "INPUT", LIMIT_CHAIN, &LIMIT_JUMPS))
-        {
-            errs.push(e);
-        }
-    }
-    if errs.is_empty() {
-        *last = Some(want);
-    } else {
-        *last = None;
-        eprintln!(
-            "connection limit: the firewall was not set (tried again on the next round): {}",
-            errs.join("; ")
-        );
-    }
-}
-
-/// "wg 1.2.3.4:5678" -> (iptables, "-s 1.2.3.4/32 -p udp -m udp --sport 5678 --dport <port of wg>"), the rule as
-/// `iptables -S` prints it
-fn block_rule(x: &str, port: impl Fn(&str) -> Option<u16>) -> Option<(&'static str, String)> {
-    let (proto, at) = x.split_once(' ')?;
-    if proto != "wg" && proto != "awg" {
-        return None;
-    }
-    let sa: std::net::SocketAddr = at.parse().ok()?;
-    let dport = port(proto)?;
-    let (t, bits) = if sa.is_ipv6() {
-        ("ip6tables", 128)
-    } else {
-        ("iptables", 32)
-    };
-    Some((
-        t,
-        format!(
-            "-s {}/{} -p udp -m udp --sport {} --dport {} -j DROP",
-            sa.ip(),
-            bits,
-            sa.port(),
-            dport
-        ),
-    ))
-}
-
 /// The interface's listen port, read at most once a minute (the block list asked the tool once per address)
-fn port_of(proto: &str) -> Option<u16> {
+pub(crate) fn port_of(proto: &str) -> Option<u16> {
     static C: std::sync::OnceLock<
         std::sync::Mutex<HashMap<String, (std::time::Instant, Option<u16>)>>,
     > = std::sync::OnceLock::new();
@@ -514,26 +433,6 @@ mod ep_tests {
         let m = with_removed(cur, gone);
         assert_eq!((m["A"].rx, m["A"].handshake), (5, 99));
         assert_eq!((m["B"].rx, m["B"].tx, m["B"].handshake), (700, 800, 0));
-    }
-
-    #[test]
-    fn a_blocked_address_is_a_firewall_rule_only_when_it_is_one() {
-        let port = |p: &str| if p == "wg" { Some(51820) } else { None };
-        assert!(block_rule("wg 1.2.3.4:5; rm -rf /", port).is_none());
-        assert!(block_rule("xray 1.2.3.4:5", port).is_none());
-        // no listen port read: no rule (it would drop every port)
-        assert!(block_rule("awg 1.2.3.4:5", port).is_none());
-        assert_eq!(
-            block_rule("wg 1.2.3.4:5678", port),
-            Some((
-                "iptables",
-                "-s 1.2.3.4/32 -p udp -m udp --sport 5678 --dport 51820 -j DROP".to_string()
-            ))
-        );
-        assert_eq!(
-            block_rule("wg [2001:db8::1]:9", port).map(|x| x.0),
-            Some("ip6tables")
-        );
     }
 
     #[test]

@@ -130,7 +130,8 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     *app.limits.lock().unwrap_or_else(|e| e.into_inner()) = req.limits.clone();
     let hy2_names: HashSet<String> = req.hy2.values().cloned().collect();
     let block = req.block.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || crate::wg::set_blocked(&block)).await {
+    if let Err(e) = tokio::task::spawn_blocking(move || crate::connlimit::set_blocked(&block)).await
+    {
         eprintln!("wg: the block-list task failed: {}", e);
     }
     // WireGuard / AmneziaWG users never reach the management ports or private networks (3.68)

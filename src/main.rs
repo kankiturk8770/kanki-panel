@@ -91,6 +91,8 @@ mod sublink;
 // vpn: the VPN cores and syncing users to the servers (src/vpn)
 #[path = "vpn/amnezia.rs"]
 mod amnezia;
+#[path = "vpn/connlimit.rs"]
+mod connlimit;
 #[path = "vpn/hy2.rs"]
 mod hy2;
 #[path = "vpn/isolate.rs"]

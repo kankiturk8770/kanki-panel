@@ -1003,3 +1003,4 @@ Not done (needs a decision or a live test)
 - Released as 3.87.0 (servers only update to a higher version; the 4.0 work had shipped as 3.85.3).
 - x25519-dalek 3 (curve25519-dalek 5.1, RUSTSEC-2026-0620 gone); chrono dropped for `util::civil`/`unix_of`; rcgen test-only. `cargo audit` clean.
 - install.sh `tune_net`: one /etc/sysctl.d/99-kanki.conf (backlog, UDP buffers, conntrack_max, fq+BBR when the kernel takes them), fails loudly; kanki-tunnel's agent install writes the same.
+- 3.87.1: connection limit in `src/vpn/connlimit.rs`: blocked devices in ipsets `kanki-lim-{wg,awg}{4,6}` (hash:ip,port, swapped in atomically), `KANKI-LIMIT` holds one fixed rule per core; ipset comes from install.sh or `sys::apt_ensure` (shared with ufw/certbot). An old per-device chain is replaced on the first round.
