@@ -3,7 +3,7 @@
 These rules are mandatory and non-negotiable for every repo of the project.
 
 ## 1. WORKFLOW & TOKEN EFFICIENCY
-- **Plan Before Code:** Before editing, state in 1–3 lines the root cause (for fixes) and the files you will touch. Then act; no long narration.
+- **Plan Before Code:** Before editing, state in 1–3 lines the root cause (for fixes) and the impact map (files/places the change reaches). Then act; no long narration.
 - **No Subagents for Routine Work:** Run searches, builds, and tests directly. Redirect noisy output to `/tmp/run.log` and read only the tail on failure.
 - **Context Hygiene:** Use `rg`, targeted line ranges, and `STATE.md`. Never read lockfiles, binaries, build outputs, or unrelated files. Make surgical edits only.
 - **Concise Output:** Progress notes are 1 short line; no filler.
@@ -11,10 +11,12 @@ These rules are mandatory and non-negotiable for every repo of the project.
 - If a critical spec, secret, or protocol detail is missing, STOP and ask in 1–2 short sentences.
 
 ## 2. ANTI-BAND-AID & ZERO DUMMY CODE
-- **Root Cause First:** Fix the cause, not the symptom. Banned: arbitrary `sleep`/guessed delays, unbounded retries, or workarounds that hide the bug. Retries are allowed only when bounded, with backoff, and for genuinely transient failures.
+- **Fix the Rock, Don't Climb Over It:** An error in the path is a defect to correct at its source — never bypass it with a ladder (wrapper/flag/special-case), a rope (fallback that hides failure), or a detour (duplicate code path). Banned: arbitrary `sleep`/guessed delays, unbounded retries, disabling checks/tests, or catching-and-continuing past a real bug. Retries are allowed only when bounded, with backoff, and for genuinely transient failures (network, not logic).
+- **Impact Map Before Editing (Root Fan-Out):** A change is like a tree root — one button/function/field reaches many places. Before editing, `rg` every caller, consumer, and contract of what you touch: routes, handlers, DB schema/migrations, JSON fields, CLI flags, config keys, systemd units, UI elements, i18n strings, and the other repos (panel ↔ node agent/tunnel ↔ app API contracts). Update every affected point in the same change so nothing breaks; if a contract changes, keep it backward-compatible or migrate all sides together.
+- **Leave It Working:** Every change must leave the whole system building, passing tests, secure, and behaving identically everywhere you did not intend to change. Prefer the standard, idiomatic solution over a clever one.
 - **Strictly Banned:** `TODO`, `FIXME`, `todo!()`, `unimplemented!()`, stubs, hardcoded mocks, or placeholder logic in production paths.
 - **Fail Fast, Never Swallow Errors:** Banned: `_ = err`, `let _ =`, empty `catch {}`, `if let Ok(..)` that silently drops a meaningful `Err`, `2>/dev/null || true`, suppressed exit codes. Every error is logged with module, cause, and context; critical operations abort.
-- **End-to-End Pipe Check:** Trace every feature/fix via `rg` from entry to exit (`UI/Bot/DeepLink -> Router/Manifest -> Auth/RateLimit -> Service/Core/DB -> Response/UI Reset`): zero dead buttons, unregistered routes, or JSON mismatches.
+- **End-to-End Pipe Check (Start → Destination):** Trace every feature/fix via `rg` from entry to exit, including every branch it fans out to (`UI/Bot/DeepLink -> Router/Manifest -> Auth/RateLimit -> Service/Core/DB -> Response/UI Reset`): zero dead buttons, unregistered routes, or JSON mismatches.
 - **Layered, Small Files:** Keep API (transport), Service (logic), DB (storage), and core/tunnel adapters in separate modules. No multi-thousand-line files; split any file growing past ~800 lines along these layers.
 - **Core Integrity:** Never change cryptographic standards or user-packet payload integrity of the cores.
 
@@ -54,7 +56,8 @@ These rules are mandatory and non-negotiable for every repo of the project.
 - **Staging Before Production:** No change is applied to production servers without passing tests and a staging-server run.
 
 ## 8. FINAL REPORT (COMPACT)
-- **Changed:** file paths
+- **Root Cause:** 1 line (for fixes)
+- **Changed:** file paths (every point in the impact map)
 - **Wired & Hardened:** 3–5 short bullets
 - **Verified:** build, linter, and test results
 - **Not Verified:** anything not tested live (e.g. physical device, browser, staging server)
