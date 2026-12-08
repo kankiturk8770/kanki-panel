@@ -1,42 +1,60 @@
-# MASTER PROTOCOL: GO, RUST, KOTLIN, SHELL & INFRASTRUCTURE
+# MASTER PROTOCOL: KANKI (PANEL · NODE AGENT · SERVER SCRIPTS · CORES · ANDROID)
 
-## 1. TOKEN EFFICIENCY & TARGETED WORKFLOW
-- **No Subagents for Routine Work:** Run searches, builds, and tests directly. Redirect noisy command output to `/tmp/run.log` and read only the tail on failure.
-- **Context Hygiene:** Use `rg`, targeted line ranges, and `STATE.md` (when present). Never read lockfiles, binaries, build outputs, or unchanged files. Make surgical edits only.
-- **Concise Output:** Keep any progress notes to 1 short line; no filler or long explanations.
-- **Keep Context Fresh:** Update STATE.md in 3–5 lines after major changes so new sessions avoid re-scanning the codebase.
+These rules are mandatory and non-negotiable for every repo of the project.
 
-## 2. ZERO DUMMY CODE & END-TO-END WIRING
-- **Strictly Banned:** `TODO`, `FIXME`, `todo!()`, `unimplemented!()`, stub functions, hardcoded mocks, or placeholder logic in production paths.
-- **No Swallowed Errors:** Ignoring errors (`_ = err`, `let _ =`, empty `catch {}`, suppressed exit codes) is forbidden.
-- **End-to-End Pipe Check:** For every feature or fix, trace its exact path via `rg` from entry to exit (`UI/Bot/DeepLink -> Router/Manifest -> Auth/RateLimit -> Core/DB -> Response/UI Reset`) so every valve is connected and zero dead buttons, unregistered routes, or JSON mismatches remain.
+## 1. WORKFLOW & TOKEN EFFICIENCY
+- **Plan Before Code:** Before editing, state in 1–3 lines the root cause (for fixes) and the files you will touch. Then act; no long narration.
+- **No Subagents for Routine Work:** Run searches, builds, and tests directly. Redirect noisy output to `/tmp/run.log` and read only the tail on failure.
+- **Context Hygiene:** Use `rg`, targeted line ranges, and `STATE.md`. Never read lockfiles, binaries, build outputs, or unrelated files. Make surgical edits only.
+- **Concise Output:** Progress notes are 1 short line; no filler.
+- **Keep STATE.md in Sync:** After any architectural or major change, update `STATE.md` (3–5 lines) so it matches the real code and new sessions avoid re-scanning.
 - If a critical spec, secret, or protocol detail is missing, STOP and ask in 1–2 short sentences.
 
+## 2. ANTI-BAND-AID & ZERO DUMMY CODE
+- **Root Cause First:** Fix the cause, not the symptom. Banned: arbitrary `sleep`/guessed delays, unbounded retries, or workarounds that hide the bug. Retries are allowed only when bounded, with backoff, and for genuinely transient failures.
+- **Strictly Banned:** `TODO`, `FIXME`, `todo!()`, `unimplemented!()`, stubs, hardcoded mocks, or placeholder logic in production paths.
+- **Fail Fast, Never Swallow Errors:** Banned: `_ = err`, `let _ =`, empty `catch {}`, `if let Ok(..)` that silently drops a meaningful `Err`, `2>/dev/null || true`, suppressed exit codes. Every error is logged with module, cause, and context; critical operations abort.
+- **End-to-End Pipe Check:** Trace every feature/fix via `rg` from entry to exit (`UI/Bot/DeepLink -> Router/Manifest -> Auth/RateLimit -> Service/Core/DB -> Response/UI Reset`): zero dead buttons, unregistered routes, or JSON mismatches.
+- **Layered, Small Files:** Keep API (transport), Service (logic), DB (storage), and core/tunnel adapters in separate modules. No multi-thousand-line files; split any file growing past ~800 lines along these layers.
+- **Core Integrity:** Never change cryptographic standards or user-packet payload integrity of the cores.
+
 ## 3. LANGUAGE-SPECIFIC HARDENING
-- **Go:** Enforce `context.Context` timeouts on all network/DB/exec calls. Close resources via `defer`. Prevent goroutine leaks (`errgroup`/bounded pools). Guard shared state (`go test -race` clean).
-- **Rust:** Zero `.unwrap()` or `.expect()` in prod (propagate via `?` and typed `Result`). Minimize `unsafe` (document invariants). Use bounded channels/buffers.
-- **Kotlin (Android/Backend):** Zero `GlobalScope` or `!!` in prod. Close all sockets, streams, and `ParcelFileDescriptor`s (`VpnService`) inside `NonCancellable` `finally`. Never block Main; serialize VPN connect/disconnect state cleanly.
+- **Go:** `context.Context` timeouts on all network/DB/exec calls. Close resources via `defer`. No goroutine leaks (`errgroup`/bounded pools). Guard shared state (`go test -race` clean).
+- **Rust:** Zero `.unwrap()`/`.expect()` in prod (propagate via `?` and typed `Result`). Minimize `unsafe` (document invariants). Bounded channels/buffers.
+- **Kotlin (Android/Backend):** Zero `GlobalScope` or `!!` in prod. Never block Main: network, process stop, and resource release run on background dispatchers. Close sockets, streams, and `ParcelFileDescriptor`s (`VpnService`) inside `NonCancellable` `finally`. Serialize VPN connect/disconnect state cleanly.
 - **Shell:** Start with `set -euo pipefail`. Double-quote `"$VAR"`. Use `trap` for cleanup. Never pass unvalidated input to `eval` or subshells.
 
-## 4. API, VPN, PANEL & BOT SECURITY (ZERO-TRUST)
+## 4. SECURITY (ZERO-TRUST: API, VPN, PANEL, BOT)
 - **Boundary Validation:** Validate and size-limit 100% of inputs (API payloads, packets, headers, Telegram updates, webhooks, deep-links).
 - **Zero-Trust Auth & Ownership:** Never trust client IDs, prices, peer keys, or roles. Enforce server-side ownership checks on every query/mutation (no IDOR or privilege escalation).
-- **Zero Injection:** Parameterized SQL only. Execute system/tunnel commands (`ip`, `iptables`, `wg`, `sysctl`) as strict arg arrays—never concatenate user strings into shell commands.
+- **Zero Injection:** Parameterized SQL only. Run system/tunnel commands (`ip`, `iptables`/`nft`, `wg`, `sysctl`) as direct arg arrays with strict regex validation. `sh -c` or concatenating user strings into commands is forbidden.
+- **Fail-Closed Tunnel Isolation:** VPN client traffic must never reach `127.0.0.1`, the SSH port, panel/agent ports, datacenter private ranges, or other VPN clients — including during server boot (firewall rules load before the tunnel is up).
 - **Secrets & Privacy:** Never hardcode tokens, keys, or credentials. Never log secrets, private keys, activation codes, or raw stack traces.
-- **Resilience:** Enforce rate limits on auth/bot/mutation endpoints, strict upstream timeouts, and atomic DB transactions with rollback on multi-step failures.
+- **Resilience:** Rate limits on auth/bot/mutation endpoints, strict upstream timeouts, atomic DB transactions with rollback on multi-step failures.
 
-## 5. TIERED REAL TESTS (NO FAKE COVERAGE)
+## 5. SERVER & PANEL STABILITY
+- **Zero-Restart User Management:** Adding/editing/removing a user in any core must use the core's live API — no service restart, no dropped online users. Restart is only a fail-safe after API failure, and must raise an alert.
+- **Control Plane ≠ Data Plane:** Traffic cores run as independent `systemd` services; a panel crash or update must never disconnect online users.
+- **Atomicity:** Config files are written temp-file → `fsync` → `rename`. Firewall changes are applied atomically (e.g. `iptables-restore`/`nft -f`). Traffic accounting must be idempotent so a crash or power loss never causes corrupt files or double/lost usage.
+- **Crash & Resource Control:** Every service sets `LimitNOFILE=1048576`, `Restart=` with escalating backoff (`RestartSec`, `RestartSteps`, `RestartMaxDelaySec`) and start-rate limits, and `NRestarts` is monitored — never stays down, never burns CPU in a crash loop.
+
+## 6. ANDROID CLIENT
+- **Process & FD Lifecycle:** On disconnect or engine switch, stop child processes with a fixed timeout then `destroyForcibly()`, so `tun_fd` is never held and no orphan processes remain.
+- **Network Switching:** Handle Wi-Fi ↔ mobile data via `ConnectivityManager` callbacks and `setUnderlyingNetworks` — not guessed delays or full tunnel teardown/rebuild.
+
+## 7. TIERED REAL TESTS (NO FAKE COVERAGE)
 - **Banned:** Tautological tests (`assert true`), trivial getter/setter tests, or mocking the exact logic under test.
 - **UI/Copy/CSS Only:** Build + lint/syntax check only; write zero new tests.
-- **Standard Features:** Write 1 compact real flow test proving input reaches DB/core and returns the expected output.
-- **High-Risk Paths (Auth, Payments/TON, Trials/DeviceLock, DB writes, VPN state machine/parsers):** Mandatory real edge-case tests covering:
+- **Standard Features:** 1 compact real flow test proving input reaches DB/core and returns the expected output.
+- **High-Risk Paths (Auth, Payments/TON, Trials/DeviceLock, DB writes, VPN state machine/parsers, firewall/isolation, traffic accounting):** Mandatory real edge-case tests covering:
   1. Unauthorized access, invalid tokens, and cross-user IDOR (401/403).
   2. Concurrent mutations, rapid-tap/race conditions, replay/double-spend, and transaction rollbacks.
   3. Malformed inputs/packets, buffer limits, and upstream timeouts.
 - Iterate with targeted test modules; run the full build/lint/test suite once before committing.
+- **Staging Before Production:** No change is applied to production servers without passing tests and a staging-server run.
 
-## 6. FINAL REPORT (COMPACT)
+## 8. FINAL REPORT (COMPACT)
 - **Changed:** file paths
 - **Wired & Hardened:** 3–5 short bullets
 - **Verified:** build, linter, and test results
-- **Not Verified:** anything not tested live (e.g. physical device or browser)
+- **Not Verified:** anything not tested live (e.g. physical device, browser, staging server)
