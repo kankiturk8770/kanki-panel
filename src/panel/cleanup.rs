@@ -8,7 +8,7 @@ use std::sync::Arc;
 /// Every key that is a live server: VPN node ids, agent server ids and "local"
 fn live_ids(app: &App) -> (HashSet<String>, HashSet<String>) {
     let nodes: HashSet<String> = app.db.nodes().into_iter().map(|n| n.id).collect();
-    let mut agents: HashSet<String> = crate::tunnel::panel::servers(app)
+    let mut agents: HashSet<String> = crate::agents::servers(app)
         .into_iter()
         .map(|s| s.id)
         .collect();
@@ -161,12 +161,12 @@ fn candidates(app: &App) -> Vec<(String, String, bool, bool)> {
     let now = crate::util::now();
     let nodes = app.db.nodes();
     let mut out = vec![];
-    let list = crate::tunnel::panel::servers(app);
+    let list = crate::agents::servers(app);
     // where each server is: the location set, else the one guessed from what it does and its IP's country
     // (an Iran relay with no location set must not count as abroad: an Iran internet cut would remove it)
-    let locs = crate::tunnel::panel::server_locs(app);
+    let locs = crate::agents::server_locs(app);
     for s in &list {
-        let agent_on = crate::tunnel::panel::agent_state(&s.id)
+        let agent_on = crate::agents::agent_state(&s.id)
             .map(|(at, ..)| now - at < 300)
             .unwrap_or(false);
         let node_on = !s.node.is_empty() && nodes.iter().any(|n| n.id == s.node && n.online);
@@ -189,7 +189,7 @@ fn candidates(app: &App) -> Vec<(String, String, bool, bool)> {
 }
 
 /// An Iran server, by any sign: its location (set or guessed), the country of its agent's or its node's IP
-fn is_iran(app: &App, s: &crate::tunnel::panel::TServer, loc: &str) -> bool {
+fn is_iran(app: &App, s: &crate::agents::TServer, loc: &str) -> bool {
     s.loc == "iran"
         || loc == "iran"
         || crate::exitgeo::cc(app, &crate::exitgeo::srv_key(&s.id)) == "IR"
@@ -460,10 +460,13 @@ mod tests {
         let (app, dir) = test_app();
         // no location set: one is a tunnel entry (so in Iran), one has an Iran IP, one is a plain exit abroad
         app.db.set("tun_servers", r#"[{"id":"ir1","name":"Relay","token":"a"},{"id":"ir2","name":"IP","token":"b"},{"id":"de","name":"DE","token":"c"}]"#);
-        app.db.set(
-            "tun_list",
-            r#"[{"id":"t1","name":"t","entry":"ir1","exit":"de","port":1,"enabled":true}]"#,
-        );
+        crate::tunnelapi::test_set(vec![crate::tunnelapi::Tunnel {
+            id: "t1".into(),
+            entry: "ir1".into(),
+            exit: "de".into(),
+            enabled: true,
+            ..Default::default()
+        }]);
         app.db.set("exit_geo", r#"{"srv:ir2":{"cc":"IR"}}"#);
         let c = super::candidates(&app);
         let ir = |id: &str| c.iter().find(|x| x.0 == id).unwrap().2;

@@ -256,7 +256,7 @@ async fn admin_monitor(State(app): St, h: HeaderMap) -> Response {
         },
         "alerts_on": app.db.get("tg_alerts") != "0",
         "nodes": nodes, "servers": servers, "tunnels": tunnels, "errors": errs,
-        "paths": crate::tunnel::quality::view(&app),
+        "paths": crate::tunnelapi::view(&app),
     }))).into_response()
 }
 
@@ -692,7 +692,7 @@ async fn admin_paths(State(app): St, h: HeaderMap) -> Response {
     }
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(crate::tunnel::quality::view(&app)),
+        Json(crate::tunnelapi::view(&app)),
     )
         .into_response()
 }
@@ -711,7 +711,7 @@ async fn admin_paths_set(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> 
         return fail(StatusCode::BAD_REQUEST, "alerts: true or false");
     };
     app.db.set("path_alerts", if on { "1" } else { "0" });
-    Json(crate::tunnel::quality::view(&app)).into_response()
+    Json(crate::tunnelapi::view(&app)).into_response()
 }
 
 /// «Set the emoji» (POST {key} with a one-time nonce: it makes the bot write): the bot asks this admin, in the

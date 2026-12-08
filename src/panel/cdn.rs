@@ -9,7 +9,7 @@
 //!
 //! Every agent is told this address in each answer (`panel_alt`) and keeps it on disk; when the panel's
 //! own address stops answering it talks through the CDN and tries the direct address again every few
-//! minutes (`tunnel::agent`).
+//! minutes (`agents::agent`).
 use crate::api::err;
 use crate::guard;
 use crate::App;

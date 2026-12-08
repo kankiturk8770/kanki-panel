@@ -14,11 +14,11 @@
 //! The VPN ports of every server are different from those of every other server (WireGuard,
 //! AmneziaWG and Hysteria2), so one tunnel entry (the Iran server) can carry the ports of
 //! all servers at once. A new server gets free ports before it is installed; servers that clash are
-//! moved with `fix-ports`, and the tunnels that forward the old port follow.
+//! moved with `fix-ports`; a port a tunnel of the kanki-tunnel controller carries is not moved.
+use crate::agents::{self as tp, TServer};
 use crate::api::err;
 use crate::db::Node;
 use crate::guard;
-use crate::tunnel::panel::{self as tp, TServer};
 use crate::util::{now, rand_token};
 use crate::App;
 use axum::extract::{Path, Query, State};
@@ -284,30 +284,12 @@ fn taken(app: &App, uses: &[Use]) -> HashSet<u16> {
         t.insert(p);
     }
     t.extend(uses.iter().map(|u| u.port));
-    for tu in tp::tunnels(app) {
-        if tu.port > 0 {
-            t.insert(tu.port);
+    for tu in crate::tunnelapi::tunnels() {
+        t.extend(tu.needs.iter().map(|n| n.1));
+        for (a, b) in tu.carries.tcp.iter().chain(tu.carries.udp.iter()) {
+            t.insert(*a);
+            t.insert(*b);
         }
-        for (a, b) in crate::tunnel::engine::parse_ports(&tu.tcp)
-            .into_iter()
-            .chain(crate::tunnel::engine::parse_ports(&tu.udp))
-        {
-            t.insert(a);
-            t.insert(b);
-        }
-        // 3.85: the AmneziaWG, Hysteria2 and KANKI-UP listeners of a tunnel (and their forwards)
-        t.extend(tp::tunnel_needs(&tu).into_iter().map(|(_, p, _)| p));
-        if tu.awg.port > 0 {
-            t.insert(tu.awg.port);
-        }
-        if tu.hy2.port > 0 {
-            t.insert(tu.hy2.port);
-        }
-        t.extend(
-            crate::tunnel::engine::parse_ports(&tu.awg.fwd_udp)
-                .into_iter()
-                .flat_map(|(a, b)| [a, b]),
-        );
     }
     for ib in crate::xray::panel::settings(app).inbounds {
         t.insert(ib.port);
@@ -315,14 +297,7 @@ fn taken(app: &App, uses: &[Use]) -> HashSet<u16> {
     for s in tp::servers(app).iter().filter(|s| !s.join.is_empty()) {
         t.extend(s.ports.iter().copied().filter(|p| *p > 0));
     }
-    // what any server says it holds right now (a program the panel does not know)
-    t.extend(tp::held_anywhere(app));
     t
-}
-
-/// Every port a new VPN core or tunnel must not take (the same list `allocate` uses)
-pub(crate) fn all_taken(app: &App) -> HashSet<u16> {
-    taken(app, &all_uses(app))
 }
 
 /// The first free port of a protocol's range
@@ -407,39 +382,6 @@ fn plan_moves(
     moves
 }
 
-/// A tunnel's port list with the target port `old` sent to `new` (a symmetric "old" or "old:old"
-/// moves on both sides). Ranges are left as they are. Returns None when nothing changed.
-pub fn remap(list: &[String], old: u16, new: u16) -> Option<Vec<String>> {
-    let mut changed = false;
-    let out: Vec<String> = list
-        .iter()
-        .map(|item| {
-            item.split(',')
-                .map(|part| {
-                    let p = part.trim();
-                    if let Some((a, b)) = p.split_once(':') {
-                        if b.trim().parse::<u16>().ok() == Some(old) {
-                            changed = true;
-                            let a2 = if a.trim().parse::<u16>().ok() == Some(old) {
-                                new.to_string()
-                            } else {
-                                a.trim().to_string()
-                            };
-                            return format!("{}:{}", a2, new);
-                        }
-                    } else if p.parse::<u16>().ok() == Some(old) {
-                        changed = true;
-                        return new.to_string();
-                    }
-                    p.to_string()
-                })
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .collect();
-    changed.then_some(out)
-}
-
 /// The agent server id of node `nid` ("local" for the panel server)
 fn agent_of(app: &App, nid: &str) -> Option<String> {
     if nid == "local" {
@@ -453,32 +395,22 @@ fn agent_of(app: &App, nid: &str) -> Option<String> {
 
 /// Moves the VPN ports that clash with another server. `only`: move only that node's ports (a server
 /// that just joined); None: every clash, the server that had the port first keeps it.
-/// The tunnels that carry UDP `old` to the server of `agent` follow its move to `new` (an AmneziaWG exit
-/// forwarding the core's port too)
-fn follow_port(app: &App, agent: &str, old: u16, new: u16) {
-    let _edit = tp::tunnels_edit();
-    let mut tl = tp::tunnels(app);
-    let mut any = false;
-    for tu in tl.iter_mut().filter(|tu| tu.exit == agent) {
-        if let Some(u) = remap(&tu.udp, old, new) {
-            tu.udp = u;
-            any = true;
-        }
-        if let Some(u) = remap(&tu.awg.fwd_udp, old, new) {
-            tu.awg.fwd_udp = u;
-            any = true;
-        }
-    }
-    if any {
-        tp::save_tunnels(app, &tl);
-    }
-}
-
 pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
     let uses = all_uses(app);
     let mut t = taken(app, &uses);
-    let moves = plan_moves(&uses, &mut t, only);
     let mut report = vec![];
+    // a port a tunnel of the controller brings to the server stays: the tunnel would lose it
+    let moves: Vec<_> = plan_moves(&uses, &mut t, only)
+        .into_iter()
+        .filter(|(nid, p, old, new)| {
+            let held = agent_of(app, nid).and_then(|a| crate::tunnelapi::carried_to(&a, *old, false));
+            if let Some(tn) = &held {
+                report.push(json!({ "server": nid, "proto": p, "old": old, "new": new, "ok": false,
+                    "error": format!("the tunnel {} carries this port: change the tunnel first", tn) }));
+            }
+            held.is_none()
+        })
+        .collect();
     let mut by_node: HashMap<String, Vec<(&'static str, u16, u16)>> = HashMap::new();
     for (n, p, o, nw) in &moves {
         by_node.entry(n.clone()).or_default().push((p, *o, *nw));
@@ -501,7 +433,6 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
         } else {
             None
         };
-        let agent = agent_of(app, &nid);
         for (p, old, new) in list {
             let moved = match &answer {
                 Some(v) => port_moved(v, p),
@@ -510,12 +441,6 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
                 }
             };
             let failed = moved.is_err();
-            if !failed {
-                // the tunnels that carry this port to this server follow it
-                if let Some(a) = &agent {
-                    follow_port(app, a, old, new);
-                }
-            }
             report.push(json!({ "server": n.name, "proto": p, "old": old, "new": new, "ok": !failed, "error": moved.err().unwrap_or_default() }));
         }
     }
@@ -828,7 +753,7 @@ pub fn setup_for(app: &App, s: &TServer, reported: &Value) -> Value {
 
 // ------------------------------------------------------------------ the list
 
-fn ver_lt(a: &str, b: &str) -> bool {
+pub(crate) fn ver_lt(a: &str, b: &str) -> bool {
     crate::admin::newer(b, a)
 }
 
@@ -864,7 +789,7 @@ pub fn list_json(app: &App) -> Value {
     let srv = tp::servers(app);
     let locs = tp::server_locs(app);
     let ccs = crate::exitgeo::all_cc(app);
-    let tl = tp::tunnels(app);
+    let tl = crate::tunnelapi::tunnels();
     let xr = crate::xray::panel::settings(app);
     let subs = crate::subiran::settings(app).server;
     let t = now();
@@ -1594,6 +1519,19 @@ async fn set_ports(
         if let Some(e) = tp::port_busy(&app, &nid, *port, true, &[]) {
             return err(StatusCode::CONFLICT, &e);
         }
+        // the old port is brought here by a tunnel of the controller: it would lose it
+        let carried = old_ports.get(p).copied().filter(|o| *o > 0).and_then(|o| {
+            agent_of(&app, &nid).and_then(|a| crate::tunnelapi::carried_to(&a, o, false))
+        });
+        if let Some(tn) = carried {
+            return err(
+                StatusCode::CONFLICT,
+                &format!(
+                    "the tunnel {} carries this port: change the tunnel first",
+                    tn
+                ),
+            );
+        }
     }
     let mut body = json!({});
     for (p, port) in want.iter() {
@@ -1609,25 +1547,15 @@ async fn set_ports(
         } else {
             crate::sync::remote_post_json(&app, &n, "/agent/ports", &body).await
         };
-        let agent = agent_of(&app, &nid);
-        for (p, port) in want.iter() {
+        for (p, _) in want.iter() {
             let moved = match &r {
                 Some(v) => port_moved(v, p),
                 None => Err(
                     "the server did not answer: press Update agent on it, then try again".into(),
                 ),
             };
-            match moved {
-                Err(e) => errors.push(format!("{}: {}", crate::access::core_name(p), e)),
-                // the tunnels that carry the old port to this server follow it
-                Ok(()) => {
-                    if let (Some(a), Some(old)) = (
-                        &agent,
-                        old_ports.get(p).copied().filter(|o| *o > 0 && o != port),
-                    ) {
-                        follow_port(&app, a, old, *port);
-                    }
-                }
+            if let Err(e) = moved {
+                errors.push(format!("{}: {}", crate::access::core_name(p), e));
             }
         }
     }
@@ -2006,8 +1934,8 @@ async fn drop_vpn(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respo
 }
 
 /// Removes the whole server: its agent (tunnels must be deleted first) and its VPN node.
-/// Removes the whole server, from the panel and from the server itself. ?tunnels=1: the tunnels that
-/// use it go too (without it, a server with tunnels answers 409 with their names, to ask first).
+/// Removes the whole server, from the panel and from the server itself. ?tunnels=1: the controller's tunnels that
+/// use it are deleted first (without it, a server with tunnels answers 409 with their names, to ask first).
 async fn remove(
     State(app): St,
     h: HeaderMap,
@@ -2016,7 +1944,7 @@ async fn remove(
 ) -> Response {
     guard!(app, h, "nodes");
     let with_tunnels = q.get("tunnels").map(|v| v == "1").unwrap_or(false);
-    let used: Vec<Value> = tp::tunnels(&app)
+    let used: Vec<Value> = crate::tunnelapi::tunnels()
         .into_iter()
         .filter(|t| t.entry == id || t.exit == id)
         .map(|t| json!({ "id": t.id, "name": t.name, "other": if t.entry == id { t.exit } else { t.entry } }))
@@ -2027,6 +1955,11 @@ async fn remove(
             Json(json!({ "error": "tunnels use this server", "tunnels": used })),
         )
             .into_response();
+    }
+    if !used.is_empty() {
+        if let Err(e) = crate::tunnelapi::delete_tunnels(&app, &used).await {
+            return err(StatusCode::BAD_GATEWAY, &e);
+        }
     }
     match purge_server(&app, &id, with_tunnels) {
         Ok(rid) => Json(json!({ "ok": true, "removal": rid })).into_response(),
@@ -2073,13 +2006,8 @@ pub fn purge_server(
         .find(|s| s.id == id)
         .map(|s| s.node)
         .unwrap_or_default();
-    // what each server has to do: this one removes everything and itself, the other ends stop the tunnels
+    // what the server has to do: remove everything Kanki installed and itself (its tunnels are the controller's)
     let mut steps = vec![tp::step(app, id, "server", "")];
-    let tl: Vec<tp::Tunnel> = tp::tunnels(app)
-        .into_iter()
-        .filter(|t| t.entry == id || t.exit == id)
-        .collect();
-    steps.extend(tp::tunnel_steps(app, &tl, id));
     let name = steps[0].name.clone();
     tp::delete_server(app, id, with_tunnels)?;
     let n = if node.is_empty() {
@@ -2725,27 +2653,6 @@ mod tests {
             None
         )
         .is_empty());
-    }
-
-    #[test]
-    fn tunnel_ports_follow_a_moved_port() {
-        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(remap(&v(&["4000"]), 4000, 4001), Some(v(&["4001"])));
-        assert_eq!(
-            remap(&v(&["4000:4000", "51820"]), 4000, 4001),
-            Some(v(&["4001:4001", "51820"]))
-        );
-        // only the target side when the entry listens on another number
-        assert_eq!(
-            remap(&v(&["5000:4000"]), 4000, 4001),
-            Some(v(&["5000:4001"]))
-        );
-        assert_eq!(
-            remap(&v(&["4000,51820"]), 51820, 51830),
-            Some(v(&["4000,51830"]))
-        );
-        assert_eq!(remap(&v(&["3990-4010"]), 4000, 4001), None);
-        assert_eq!(remap(&v(&["4000:5000"]), 4000, 4001), None);
     }
 
     #[test]

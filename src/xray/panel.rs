@@ -884,7 +884,7 @@ fn query_map(q: &str) -> HashMap<String, String> {
 fn b64_any(s: &str) -> Option<Vec<u8>> {
     let t = s.trim().replace('-', "+").replace('_', "/");
     let pad = (4 - t.len() % 4) % 4;
-    crate::tunnel::link::b64decode(&format!("{}{}", t, "=".repeat(pad)))
+    crate::util::b64decode(&format!("{}{}", t, "=".repeat(pad)))
 }
 
 fn split_host_port(hp: &str) -> Option<(String, u16)> {
@@ -1289,15 +1289,7 @@ fn server_address(app: &App, s: &XraySettings, sid: &str) -> String {
     if sid == "local" {
         return crate::api::panel_endpoint(app);
     }
-    crate::tunnel::panel::seen_ip(sid).unwrap_or_default()
-}
-
-fn host_port(h: &str, p: u16) -> String {
-    if h.contains(':') && !h.starts_with('[') {
-        format!("[{}]:{}", h, p)
-    } else {
-        format!("{}:{}", h, p)
-    }
+    crate::agents::seen_ip(sid).unwrap_or_default()
 }
 
 /// The share link of one inbound for one user.
@@ -1536,7 +1528,7 @@ fn link_with(_s: &XraySettings, ib: &Inbound, u: &User, server_addr: &str) -> Op
         return Some(format!(
             "ss://{}@{}#{}",
             ui,
-            host_port(&host, port),
+            crate::util::host_port(&host, port),
             pct(&name)
         ));
     }
@@ -1623,7 +1615,7 @@ fn link_with(_s: &XraySettings, ib: &Inbound, u: &User, server_addr: &str) -> Op
         "{}://{}@{}?{}#{}",
         ib.protocol,
         cred,
-        host_port(&host, port),
+        crate::util::host_port(&host, port),
         q.join("&"),
         pct(&name)
     ))
@@ -1827,7 +1819,7 @@ fn pretty_names(app: &App, _s: &XraySettings, list: &[&Inbound]) -> HashMap<Stri
         let geo = crate::exitgeo::fields(app, &crate::exitgeo::xray_key(&ib.server));
         let cc = geo["exit_cc"].as_str().unwrap_or("").to_string();
         let place = match country(&cc) {
-            "" => crate::tunnel::panel::server_names(app)
+            "" => crate::agents::server_names(app)
                 .get(&ib.server)
                 .cloned()
                 .filter(|n| !n.trim().is_empty())
@@ -1998,8 +1990,7 @@ pub fn exit_hosts(app: &App) -> Vec<(String, String)> {
                     .trim()
                     .to_string()
             } else {
-                crate::tunnel::panel::seen_ip(&x.server)
-                    .unwrap_or_else(|| x.address.trim().to_string())
+                crate::agents::seen_ip(&x.server).unwrap_or_else(|| x.address.trim().to_string())
             };
             (
                 x.server.clone(),
@@ -2534,7 +2525,7 @@ pub fn router() -> Router<Arc<App>> {
 async fn get_all(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
     let s = settings(&app);
-    let mut names = crate::tunnel::panel::server_names(&app);
+    let mut names = crate::agents::server_names(&app);
     names.insert(
         "local".into(),
         app.env
@@ -2543,7 +2534,7 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
             .filter(|x| !x.is_empty())
             .unwrap_or_else(|| "Main".into()),
     );
-    let locs = crate::tunnel::panel::server_locs(&app);
+    let locs = crate::agents::server_locs(&app);
     let st = last_status()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -2769,7 +2760,7 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
 async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "nodes");
     let sid = b["server"].as_str().unwrap_or("").trim().to_string();
-    if sid != "local" && !crate::tunnel::panel::server_names(&app).contains_key(&sid) {
+    if sid != "local" && !crate::agents::server_names(&app).contains_key(&sid) {
         return err(
             StatusCode::BAD_REQUEST,
             "pick a server (add it first with its one-line install command)",
@@ -2851,8 +2842,8 @@ async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
     }
     s.servers.retain(|x| x.server != id);
     save(&app, &s);
-    let st = crate::tunnel::panel::step(&app, &id, "xray", "");
-    let rid = crate::tunnel::panel::track("xray", &st.name.clone(), vec![st]);
+    let st = crate::agents::step(&app, &id, "xray", "");
+    let rid = crate::agents::track("xray", &st.name.clone(), vec![st]);
     Json(json!({ "ok": true, "removal": rid })).into_response()
 }
 
@@ -2901,7 +2892,7 @@ fn check_pem_pair(cert: &str, key: &str) -> Result<(), String> {
     }
     let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
         .map_err(|e| format!("private key: {:?}", e))?;
-    rustls::ServerConfig::builder_with_provider(crate::tunnel::link::provider())
+    rustls::ServerConfig::builder_with_provider(crate::util::tls_provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
@@ -2997,7 +2988,7 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             return err(StatusCode::BAD_REQUEST, "unknown shadowsocks method");
         }
         let need = ss_key_len(&ib.ss_method);
-        let bad = crate::tunnel::link::b64decode(&ib.ss_key)
+        let bad = crate::util::b64decode(&ib.ss_key)
             .map(|k| k.len() != need)
             .unwrap_or(true);
         if is_2022(&ib.ss_method) && bad {
@@ -3159,13 +3150,9 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
                 .into_iter()
                 .filter(|u| if *u { udp } else { tcp })
             {
-                if let Some(e) = crate::tunnel::panel::port_busy(
-                    &app,
-                    &ib.server,
-                    ib.port,
-                    u,
-                    &["kanki-xray.service"],
-                ) {
+                if let Some(e) =
+                    crate::agents::port_busy(&app, &ib.server, ib.port, u, &["kanki-xray.service"])
+                {
                     return err(StatusCode::CONFLICT, &e);
                 }
             }
@@ -3445,7 +3432,7 @@ async fn agent_xraybin(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> 
     let Ok(b) = serde_json::from_slice::<Value>(&raw) else {
         return err(StatusCode::BAD_REQUEST, "send JSON");
     };
-    let s = match crate::tunnel::panel::agent_dl_auth(&app, &h, XRAYBIN_PATH, &raw, &b) {
+    let s = match crate::agents::agent_dl_auth(&app, &h, XRAYBIN_PATH, &raw, &b) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -3520,7 +3507,7 @@ async fn agent_xraybin(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> 
             }
         }
     };
-    crate::tunnel::panel::signed_answer(
+    crate::agents::signed_answer(
         &s.token,
         &h,
         StatusCode::OK,
@@ -3660,7 +3647,7 @@ mod tests {
         let (p, q) = reality_keys();
         assert_eq!((p.len(), q.len()), (43, 43));
         let k: [u8; 32] =
-            crate::tunnel::link::b64decode(&format!("{}=", p.replace('-', "+").replace('_', "/")))
+            crate::util::b64decode(&format!("{}=", p.replace('-', "+").replace('_', "/")))
                 .unwrap()
                 .try_into()
                 .unwrap();
@@ -4184,31 +4171,33 @@ mod tests {
         };
         app.db.set("xray_cfg", &serde_json::to_string(&x).unwrap());
         // Iran → Germany: TCP 443 on Iran is 2083 here, 8443 on Iran is 443 here
-        let t = crate::tunnel::panel::Tunnel {
+        let t = crate::tunnelapi::Tunnel {
+            id: "a".into(),
             entry: "ir".into(),
             exit: "de".into(),
             tcp: vec!["443:2083".into(), "8443:443".into()],
             enabled: true,
+            carries: crate::tunnelapi::Carries {
+                tcp: vec![(443, 2083), (8443, 443)],
+                udp: vec![],
+            },
             ..Default::default()
         };
-        app.db.set(
-            "tun_list",
-            &serde_json::to_string(&vec![t.clone()]).unwrap(),
-        );
+        crate::tunnelapi::test_set(vec![t.clone()]);
         // the Iran servers: their address is the copies' address, nothing typed anywhere (3.61)
-        let ir = crate::tunnel::panel::TServer {
+        let ir = crate::agents::TServer {
             id: "ir".into(),
             name: "Iran".into(),
             addr: "ir.example.com".into(),
             ..Default::default()
         };
-        let ir2 = crate::tunnel::panel::TServer {
+        let ir2 = crate::agents::TServer {
             id: "ir2".into(),
             name: "Iran-2".into(),
             addr: "ir2.example.com".into(),
             ..Default::default()
         };
-        crate::tunnel::panel::save_servers(&app, &[ir, ir2]);
+        crate::agents::save_servers(&app, &[ir, ir2]);
         let u = User {
             id: 3,
             username: "ali".into(),
@@ -4257,23 +4246,23 @@ mod tests {
         // the tunnel off: only the server's own links
         let mut off = t.clone();
         off.enabled = false;
-        app.db
-            .set("tun_list", &serde_json::to_string(&vec![off]).unwrap());
+        crate::tunnelapi::test_set(vec![off]);
         assert_eq!(user_links_at(&app, &u).len(), 3);
         // the tunnel of Trojan's port made with Iran-2: the copy goes through Iran-2, on the port it carries; VLESS
         // (443) is carried by no tunnel and gets no copy that would lead nowhere
-        let t2 = crate::tunnel::panel::Tunnel {
+        let t2 = crate::tunnelapi::Tunnel {
             id: "b".into(),
             entry: "ir2".into(),
             exit: "de".into(),
             tcp: vec!["9443:2083".into()],
             enabled: true,
+            carries: crate::tunnelapi::Carries {
+                tcp: vec![(9443, 2083)],
+                udp: vec![],
+            },
             ..Default::default()
         };
-        app.db.set(
-            "tun_list",
-            &serde_json::to_string(&vec![t2.clone()]).unwrap(),
-        );
+        crate::tunnelapi::test_set(vec![t2.clone()]);
         // an address typed before 3.61 (server or Xray's own) changes nothing
         crate::twin::check_core(&json!({ "core": "xray", "host": "old.example.com" })).unwrap();
         app.db.set("srv_tunnel", &json!({ "de": { "on": true, "host": "old.example.com", "cores": { "xray": "old.example.com" } } }).to_string());
@@ -4305,8 +4294,7 @@ mod tests {
         // the same tunnel moved to the other Iran server: the copy follows it at the next update
         let mut moved = t2.clone();
         moved.entry = "ir".into();
-        app.db
-            .set("tun_list", &serde_json::to_string(&vec![moved]).unwrap());
+        crate::tunnelapi::test_set(vec![moved]);
         assert!(user_links_at(&app, &u)[1]
             .1
             .contains("@ir.example.com:9443?"));
@@ -4504,7 +4492,7 @@ mod tests {
     #[test]
     fn ss2022_keys_have_the_right_size() {
         assert_eq!(
-            crate::tunnel::link::b64decode(&ss_user_key(
+            crate::util::b64decode(&ss_user_key(
                 &User {
                     code: "x".into(),
                     ..Default::default()
@@ -4516,7 +4504,7 @@ mod tests {
             16
         );
         assert_eq!(
-            crate::tunnel::link::b64decode(&ss_user_key(
+            crate::util::b64decode(&ss_user_key(
                 &User {
                     code: "x".into(),
                     ..Default::default()

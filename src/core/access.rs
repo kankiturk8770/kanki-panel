@@ -323,7 +323,7 @@ pub fn server_role(app: &App, sid: &str) -> Role {
     if sid == "local" {
         return node_role(app, "local");
     }
-    crate::tunnel::panel::servers(app)
+    crate::agents::servers(app)
         .into_iter()
         .find(|s| s.id == sid && !s.node.is_empty())
         .map(|s| node_role(app, &s.node))
@@ -336,7 +336,7 @@ pub const IRAN_NO_XRAY: &str =
 
 fn in_iran(app: &App, sid: &str) -> bool {
     sid != "local"
-        && crate::tunnel::panel::servers(app)
+        && crate::agents::servers(app)
             .iter()
             .any(|s| s.id == sid && s.loc == "iran")
 }
@@ -450,15 +450,15 @@ mod tests {
     #[test]
     fn an_iran_server_never_runs_xray() {
         let app = crate::test_app();
-        crate::tunnel::panel::save_servers(
+        crate::agents::save_servers(
             &app,
             &[
-                crate::tunnel::panel::TServer {
+                crate::agents::TServer {
                     id: "ir1".into(),
                     loc: "iran".into(),
                     ..Default::default()
                 },
-                crate::tunnel::panel::TServer {
+                crate::agents::TServer {
                     id: "de1".into(),
                     loc: "abroad".into(),
                     ..Default::default()

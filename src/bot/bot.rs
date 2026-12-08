@@ -7561,7 +7561,7 @@ impl Bot {
             }
             // read-only: how well each server pair carries a game now (tunnel/quality.rs)
             "a:paths" => {
-                let txt = crate::tunnel::quality::report(&self.app);
+                let txt = crate::tunnelapi::report(&self.app);
                 let kb = ik(vec![
                     vec![b("🔄 تازه کردن", "a:paths")],
                     vec![b("⬅️ پنل مدیریت", "adm")],
@@ -11956,11 +11956,9 @@ mod flow_tests {
                                 Some(h) => all
                                     .into_iter()
                                     .filter(|t| {
-                                        crate::tunnel::link::b64decode(
-                                            t["hash"].as_str().unwrap_or(""),
-                                        )
-                                        .map(hex::encode)
-                                        .as_deref()
+                                        crate::util::b64decode(t["hash"].as_str().unwrap_or(""))
+                                            .map(hex::encode)
+                                            .as_deref()
                                             == Some(h.as_str())
                                     })
                                     .collect(),

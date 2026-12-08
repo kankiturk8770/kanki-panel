@@ -12,16 +12,8 @@
 //! (setting `mtu_budget`, 1380 by default: well under what Iran's mobile networks pass, so no
 //! router there ever cuts it). So the MTU of the config = `budget - overhead(core)`.
 //!
-//! **Leg 2** (the tunnel between the servers) only matters when it is a *layer-3 link*:
-//! * an AmneziaWG tunnel (`kind = "awg"`) forwards the ports with DNAT, so the user's whole outer
-//!   packet goes into the link's interface. Bigger than the interface MTU = cut in pieces. So the
-//!   budget of that path is `min(budget, link MTU)`.
-//! * every other tunnel (tcp, tcpmux, ws, wss, cdn, h2, dual, quic, hq, kcp, game, faketcp, and the
-//!   Hysteria2 link) carries the user's datagram as bytes of a stream (mux over a reliable link) or as
-//!   QUIC datagrams the Hysteria client splits by itself. They cut a big datagram into their own
-//!   packets (at most 1232 + 28 on the wire for the UDP ones, 1300 + 40 for faketcp), so the IP
-//!   layer never fragments, whatever the client sends. FEC only adds whole parity packets (bandwidth),
-//!   not bytes to a packet. They put no limit on the client MTU.
+//! 4.0: the tunnels between the servers (kanki-tunnel) carry the user's datagrams as bytes of their own link,
+//! or (an AmneziaWG link) through an interface whose MTU is above the budget: they add no limit of their own.
 //!
 //! Applied (setting `mtu_auto`, on by default; off = the hand-set `mtu` as before):
 //! * WireGuard / AmneziaWG configs and links (`api::wg_uri`, the config file, the Amnezia backup);
@@ -46,7 +38,6 @@ use std::collections::HashMap;
 
 pub const IPV4: u16 = 20;
 pub const UDP: u16 = 8;
-pub const TCP: u16 = 20;
 /// WireGuard data packet: type + reserved 4, receiver 4, counter 8, Poly1305 tag 16
 pub const WG: u16 = 32;
 /// Hysteria2's Salamander mask: 8 bytes of salt
@@ -54,13 +45,6 @@ pub const SALAMANDER: u16 = 8;
 /// below this an interface loses IPv6 (RFC 8200), so a config never goes lower
 pub const MIN: u16 = 1280;
 pub const DEFAULT_BUDGET: u16 = 1380;
-/// the largest datagram of the UDP tunnel transports on their own wire (`salamander::MAX_WIRE`)
-const UDP_WIRE: u16 = 1232;
-/// the largest payload of one faketcp segment (`faketcp::MAX_SEG`)
-const FAKETCP_SEG: u16 = 1300;
-
-/// KANKI-UP: the largest outer user packet one udp2raw packet carries on a 1500 path (faketcp: 1400 + 28)
-const KUP_CAP: u16 = 1428;
 /// The cores whose configs carry an MTU the panel sets
 pub const CORES: [&str; 2] = ["wg", "awg"];
 
@@ -109,173 +93,12 @@ pub fn safe(cap: u16, overhead: u16) -> (u16, bool) {
 
 // ------------------------------------------------------------------ the tunnels on the way
 
-/// One tunnel on the path of a port
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hop {
-    pub name: String,
-    /// "faketcp", "kcp", …, "awg" (AmneziaWG link), "hy2" (Hysteria2 link)
-    pub transport: String,
-    /// a layer-3 link: the user's whole packet goes into an interface of this MTU
-    pub iface: Option<u16>,
-    /// the largest packet of the tunnel itself on its wire (0 = sized by the kernel / QUIC)
-    pub wire: u16,
-    /// FEC "data:parity" of the game transport: parity / data more bandwidth, no bigger packet
-    pub fec: Option<(u16, u16)>,
-}
-
-fn hop_of(t: &crate::tunnel::panel::Tunnel) -> Hop {
-    let name = t.name.clone();
-    if t.kind == "awg" {
-        let m = t.awg.mtu_or_default();
-        let wire = if t.awg.wrap {
-            0
-        } else {
-            m.saturating_add(IPV4 + UDP + WG)
-        };
-        let transport = if t.awg.wrap {
-            format!("awg+{}", t.transport)
-        } else {
-            "awg".into()
-        };
-        return Hop {
-            name,
-            transport,
-            iface: Some(m),
-            wire,
-            fec: None,
-        };
-    }
-    if t.kind == "hy2" {
-        return Hop {
-            name,
-            transport: "hy2".into(),
-            iface: None,
-            wire: 0,
-            fec: None,
-        };
-    }
-    // KANKI-UP (udp2raw): the user's whole datagram goes into one raw packet, never cut. Measured on a 1500 link
-    // (scripts/kup_lab.sh): up to 1400 bytes of UDP payload in faketcp, 1416 in udp / icmp; so the user's outer
-    // packet (payload + 28) may be at most 1428
-    if t.kind == "kup" {
-        return Hop {
-            name,
-            transport: "kup".into(),
-            iface: Some(KUP_CAP),
-            wire: 1500,
-            fec: None,
-        };
-    }
-    // a direct tunnel: nat adds nothing; GRE is a kernel link of 1476 (24 bytes a packet)
-    if t.kind == "fwd" {
-        return if t.fwd.gre() {
-            Hop {
-                name,
-                transport: "gre".into(),
-                iface: Some(1476),
-                wire: 1500,
-                fec: None,
-            }
-        } else {
-            Hop {
-                name,
-                transport: "nat".into(),
-                iface: None,
-                wire: 0,
-                fec: None,
-            }
-        };
-    }
-    let tr = t.transport.as_str();
-    let wire = match tr {
-        "quic" | "hq" | "kcp" | "game" => UDP_WIRE + IPV4 + UDP,
-        "faketcp" => FAKETCP_SEG + IPV4 + TCP,
-        _ => 0,
-    };
-    let fec = (tr == "game").then(|| fec_of(&t.fec)).flatten();
-    Hop {
-        name,
-        transport: tr.to_string(),
-        iface: None,
-        wire,
-        fec,
-    }
-}
-
-/// "8:3" → (8, 3); "off" / "" → None
-pub fn fec_of(s: &str) -> Option<(u16, u16)> {
-    let (d, p) = s.split_once(':')?;
-    let (d, p) = (d.trim().parse::<u16>().ok()?, p.trim().parse::<u16>().ok()?);
-    (d > 0 && p > 0).then_some((d, p))
-}
-
-/// The UDP ports a tunnel brings from its entry to its exit, (entry port, exit port)
-fn udp_ports(t: &crate::tunnel::panel::Tunnel) -> Vec<(u16, u16)> {
-    let list = if t.kind == "awg" {
-        &t.awg.fwd_udp
-    } else {
-        &t.udp
-    };
-    crate::tunnel::engine::parse_ports(list)
-}
-
-/// Every chain of tunnels that brings UDP `port` to server `sid`, each from the exit back to the
-/// first entry. A port that more than one entry brings counts all of them: the config must fit the
-/// smallest one.
-pub fn chains(list: &[crate::tunnel::panel::Tunnel], sid: &str, port: u16) -> Vec<Vec<Hop>> {
-    let mut out = vec![];
-    // (server, port there, hops so far, servers seen)
-    let mut todo = vec![(
-        sid.to_string(),
-        port,
-        Vec::<Hop>::new(),
-        vec![sid.to_string()],
-    )];
-    while let Some((cur, p, hops, seen)) = todo.pop() {
-        let prev: Vec<_> = list
-            .iter()
-            .filter(|t| {
-                t.enabled && t.kind != "awgwrap" && t.exit == cur && !seen.contains(&t.entry)
-            })
-            .filter_map(|t| {
-                udp_ports(t)
-                    .into_iter()
-                    .find(|(_, b)| *b == p)
-                    .map(|(a, _)| (t, a))
-            })
-            .collect();
-        if prev.is_empty() || hops.len() >= 8 {
-            if !hops.is_empty() {
-                out.push(hops);
-            }
-            continue;
-        }
-        for (t, a) in prev {
-            let mut h = hops.clone();
-            h.push(hop_of(t));
-            let mut s = seen.clone();
-            s.push(t.entry.clone());
-            todo.push((t.entry.clone(), a, h, s));
-        }
-    }
-    out
-}
-
-/// The outer-packet budget of a path: the mobile network's, made smaller by any layer-3 link
-pub fn cap_of(budget: u16, hops: &[Hop]) -> u16 {
-    hops.iter().filter_map(|h| h.iface).fold(budget, u16::min)
-}
-
-// ------------------------------------------------------------------ per server and core
-
 /// What one config of one core on one server gets
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub core: String,
     /// through an Iran tunnel (false = straight to the server)
     pub via: bool,
-    /// the tunnels on the way (the smallest chain when there are more)
-    pub hops: Vec<Hop>,
     pub cap: u16,
     pub overhead: u16,
     pub mtu: u16,
@@ -284,74 +107,40 @@ pub struct Plan {
 
 impl Plan {
     pub fn json(&self) -> Value {
-        let hops: Vec<Value> = self
-            .hops
-            .iter()
-            .map(|h| json!({ "name": h.name, "transport": h.transport, "iface": h.iface, "wire": h.wire, "fec": h.fec.map(|(d, p)| format!("{}:{}", d, p)), "fec_pct": h.fec.map(|(d, p)| p as u32 * 100 / d as u32) }))
-            .collect();
-        json!({ "core": self.core, "via": if self.via { "tunnel" } else { "direct" }, "hops": hops, "cap": self.cap, "overhead": self.overhead, "mtu": self.mtu, "wire": self.mtu.saturating_add(self.overhead), "fits": self.fits })
-    }
-}
-
-/// The UDP port of a core on a server (None = it does not run there)
-fn core_port(_app: &App, n: &Node, core: &str) -> Option<u16> {
-    let info = crate::api::node_info(n);
-    // 3.85: a number past 65535 is no port (it was cut to one)
-    let num = |k: &str| {
-        info[k]
-            .as_str()
-            .and_then(|s| s.trim().parse::<u16>().ok())
-            .or_else(|| info[k].as_u64().and_then(|p| u16::try_from(p).ok()))
-            .filter(|p| *p > 0)
-    };
-    match core {
-        "wg" => num("wg_port"),
-        "awg" => num("awg_port"),
-        _ => None,
+        json!({ "core": self.core, "via": if self.via { "tunnel" } else { "direct" }, "cap": self.cap, "overhead": self.overhead, "mtu": self.mtu, "wire": self.mtu.saturating_add(self.overhead), "fits": self.fits })
     }
 }
 
 /// The plan of a core's config on a server, `via` = the copy through the server's Iran tunnel
 pub fn plan(app: &App, n: &Node, core: &str, via: bool) -> Option<Plan> {
-    let list = crate::tunnel::panel::tunnels(app);
-    plan_with(app, &list, n, core, via)
-}
-
-fn plan_with(
-    app: &App,
-    list: &[crate::tunnel::panel::Tunnel],
-    n: &Node,
-    core: &str,
-    via: bool,
-) -> Option<Plan> {
     let oh = overhead(core, if core == "awg" { awg_pad(n) } else { 0 })?;
-    let b = budget(app);
+    let cap = budget(app);
     // the main configs of a server whose address is an Iran entry go through the tunnel too
     let via = via || crate::direct::through_tunnel(app, n);
-    let mut hops = vec![];
-    let mut cap = b;
-    if via {
-        let sid = crate::twin::sid_of_node(app, &n.id);
-        if let (false, Some(port)) = (sid.is_empty(), core_port(app, n, core)) {
-            for c in chains(list, &sid, port) {
-                let c_cap = cap_of(b, &c);
-                if c_cap < cap || hops.is_empty() {
-                    cap = cap.min(c_cap);
-                    hops = c;
-                }
-            }
-        }
-    }
     let (mtu, fits) = safe(cap, oh);
     Some(Plan {
         core: core.into(),
         via,
-        hops,
         cap,
         overhead: oh,
         mtu,
         fits,
     })
+}
+
+/// Does `core` run on server `n` (it has its port)?
+fn runs(n: &Node, core: &str) -> bool {
+    let info = crate::api::node_info(n);
+    let key = match core {
+        "wg" => "wg_port",
+        "awg" => "awg_port",
+        _ => return false,
+    };
+    info[key]
+        .as_str()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .or_else(|| info[key].as_u64().and_then(|p| u16::try_from(p).ok()))
+        .is_some_and(|p| p > 0)
 }
 
 /// The hand-set MTU (automatic MTU off)
@@ -381,10 +170,8 @@ pub fn server(app: &App, n: &Node, core: &str) -> Option<u16> {
     if !auto(app) {
         return None;
     }
-    let list = crate::tunnel::panel::tunnels(app);
-    let direct = plan_with(app, &list, n, core, false)?;
-    let via =
-        crate::twin::of_node_core(app, n, core).and_then(|_| plan_with(app, &list, n, core, true));
+    let direct = plan(app, n, core, false)?;
+    let via = crate::twin::of_node_core(app, n, core).and_then(|_| plan(app, n, core, true));
     Some(via.map(|v| v.mtu.min(direct.mtu)).unwrap_or(direct.mtu))
 }
 
@@ -614,22 +401,18 @@ pub fn layers() -> Value {
         { "name": "WireGuard", "bytes": WG, "kind": "core" },
         { "name": "AmneziaWG", "bytes": WG, "plus": "S4", "kind": "core" },
         { "name": "Hysteria2 (Salamander)", "bytes": SALAMANDER, "plus": "QUIC", "kind": "core" },
-        { "name": "AmneziaWG link", "bytes": IPV4 + UDP + WG, "kind": "tunnel", "cuts": false },
-        { "name": "KCP / QUIC / hq / game", "bytes": UDP_WIRE + IPV4 + UDP, "kind": "tunnel", "cuts": true, "wire": true },
-        { "name": "FakeTCP", "bytes": FAKETCP_SEG + IPV4 + TCP, "kind": "tunnel", "cuts": true, "wire": true },
     ])
 }
 
 /// Everything the panel would give: per server, per core, direct and through the tunnel
 pub fn report(app: &App) -> Value {
-    let list = crate::tunnel::panel::tunnels(app);
     let mut rows = vec![];
     for n in app.db.nodes() {
         for core in CORES {
-            let Some(d) = plan_with(app, &list, &n, core, false) else {
+            let Some(d) = plan(app, &n, core, false) else {
                 continue;
             };
-            if core_port(app, &n, core).is_none() {
+            if !runs(&n, core) {
                 continue;
             }
             let mut r = d.json();
@@ -637,7 +420,7 @@ pub fn report(app: &App) -> Value {
             r["node_id"] = json!(n.id);
             rows.push(r);
             if crate::twin::of_node_core(app, &n, core).is_some() && !d.via {
-                if let Some(v) = plan_with(app, &list, &n, core, true) {
+                if let Some(v) = plan(app, &n, core, true) {
                     let mut r = v.json();
                     r["node"] = json!(n.name);
                     r["node_id"] = json!(n.id);
@@ -664,21 +447,6 @@ pub fn report(app: &App) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tunnel::panel::Tunnel;
-    use serde_json::json;
-
-    fn tun(id: &str, entry: &str, exit: &str, transport: &str, udp: &[&str]) -> Tunnel {
-        Tunnel {
-            id: id.into(),
-            name: id.into(),
-            entry: entry.into(),
-            exit: exit.into(),
-            transport: transport.into(),
-            enabled: true,
-            udp: udp.iter().map(|s| s.to_string()).collect(),
-            ..Default::default()
-        }
-    }
 
     #[test]
     fn the_numbers_of_each_core() {
@@ -703,55 +471,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn only_a_layer3_link_makes_the_path_smaller() {
-        let mut awg = tun("a", "ir", "de", "", &[]);
-        awg.kind = "awg".into();
-        awg.awg.fwd_udp = vec!["51820".into()];
-        awg.awg.mtu = 1300;
-        let list = vec![
-            tun("k", "ir", "de", "faketcp", &["4200"]),
-            tun("g", "ir", "de", "game", &["4300:4200"]),
-            awg,
-        ];
-        // faketcp and game cut the datagram themselves: the budget stays
-        let c = chains(&list, "de", 4200);
-        assert_eq!(c.len(), 2);
-        assert!(c.iter().all(|h| cap_of(1380, h) == 1380));
-        assert_eq!(
-            c.iter().find(|h| h[0].transport == "game").unwrap()[0].wire,
-            1260
-        );
-        // the AmneziaWG link puts the whole packet in a 1300 interface
-        let c = chains(&list, "de", 51820);
-        assert_eq!(c.len(), 1);
-        assert_eq!(cap_of(1380, &c[0]), 1300);
-        assert_eq!(safe(cap_of(1380, &c[0]), 60), (1280, false));
-        // a port no tunnel brings has no chain
-        assert!(chains(&list, "de", 9999).is_empty());
-    }
-
-    #[test]
-    fn a_route_of_two_hops_is_followed_to_its_first_entry() {
-        let mut awg = tun("b", "tr", "de", "", &[]);
-        awg.kind = "awg".into();
-        awg.awg.fwd_udp = vec!["5000:4200".into()];
-        awg.awg.wrap = true;
-        let list = vec![tun("a", "ir", "tr", "kcp", &["6000:5000"]), awg];
-        let c = chains(&list, "de", 4200);
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].len(), 2);
-        // a wrapped link is 1280 unless set
-        assert_eq!(cap_of(1380, &c[0]), 1280);
-        assert_eq!(c[0][0].transport, "awg+");
-        // a loop of tunnels stops
-        let lp = vec![
-            tun("x", "a", "b", "kcp", &["1"]),
-            tun("y", "b", "a", "kcp", &["1"]),
-        ];
-        assert_eq!(chains(&lp, "a", 1).len(), 1);
     }
 
     #[test]
@@ -866,122 +585,5 @@ mod tests {
                 .trim(),
             "1300"
         );
-    }
-
-    #[test]
-    fn fec_is_read() {
-        assert_eq!(fec_of("8:3"), Some((8, 3)));
-        assert_eq!(fec_of("off"), None);
-        assert_eq!(fec_of("8:0"), None);
-    }
-
-    fn test_app() -> std::sync::Arc<crate::App> {
-        use std::sync::{atomic::AtomicI64, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("kanki-mtu-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        std::sync::Arc::new(crate::App {
-            db,
-            env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        })
-    }
-
-    fn mtu_line(text: &str) -> String {
-        text.lines()
-            .find(|l| l.starts_with("MTU = "))
-            .unwrap_or("")
-            .to_string()
-    }
-
-    /// The whole way: a server, a user, its tunnel; the config files the panel hands out
-    #[tokio::test]
-    async fn configs_get_the_mtu_of_their_path_and_follow_the_tunnel() {
-        let app = test_app();
-        let info = json!({ "wg_pub": "d2dwdWI=", "wg_port": "51820", "awg_pub": "YXdncHVi", "awg_port": "51821",
-            "awg": [["Jc", "4"], ["S1", "20"], ["S2", "30"], ["S4", "16"], ["H1", "1"], ["H2", "2"], ["H3", "3"], ["H4", "4"]] });
-        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info) VALUES('de','Germany','de.example.com','de.example.com','t',?1)", &[&info.to_string()]).unwrap();
-        let u = app
-            .db
-            .create_user("ali", 10.0, 30, 1, "wg,awg", "", "", 0)
-            .unwrap();
-        let n = app.db.node("de").unwrap();
-        let conf = |proto: &'static str, tunnel: bool| {
-            let (app, u, n) = (app.clone(), u.clone(), n.clone());
-            async move {
-                crate::api::bot_config(&app, &u, &n, proto, tunnel)
-                    .await
-                    .map(|x| x.1)
-                    .unwrap_or_default()
-            }
-        };
-        // straight to the server: 1380 - 60 (WireGuard), - 76 (AmneziaWG with S4 = 16)
-        // keys made here (the `wg` program is not needed for the test)
-        for (proto, ip) in [("wg", "10.66.0.2"), ("awg", "10.67.0.2")] {
-            app.db.exec("INSERT INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,'de',?2,'cHJpdg==','cHVi','cHNr',?3)", &[&u.id, &proto, &ip]).unwrap();
-        }
-        // (plain WireGuard is given only through Iran: it does not pass straight to a server abroad)
-        assert_eq!(client(&app, &n, "wg", false), 1320);
-        assert_eq!(mtu_line(&conf("amneziawg", false).await), "MTU = 1304");
-        // the server and an Iran server with a FakeTCP tunnel bringing every port: still 1380
-        let srv = json!([{ "id": "ir1", "name": "Iran", "token": "x", "addr": "ir.example.com" }, { "id": "s-de", "name": "Germany", "token": "y", "node": "de" }]);
-        app.db.set("tun_servers", &srv.to_string());
-        let ft = json!([{ "id": "t1", "name": "ft", "entry": "ir1", "exit": "s-de", "transport": "faketcp", "enabled": true, "udp": ["51820", "51821", "4200"] }]);
-        app.db.set("tun_list", &ft.to_string());
-        app.db.set(
-            "srv_tunnel",
-            &json!({ "s-de": { "on": true, "host": "ir.example.com" } }).to_string(),
-        );
-        assert!(crate::twin::of_node_core(&app, &n, "wg").is_some());
-        // a tunnel that does not carry a core's port: no second config for that core (it would never connect)
-        app.db.set("tun_list", &json!([{ "id": "t1", "name": "ft", "entry": "ir1", "exit": "s-de", "transport": "faketcp", "enabled": true, "udp": ["51820", "4200"] }]).to_string());
-        assert!(crate::twin::of_node_core(&app, &n, "wg").is_some());
-        assert!(crate::twin::of_node_core(&app, &n, "awg").is_none());
-        app.db.set("tun_list", &ft.to_string());
-        let wg_t = conf("wireguard", true).await;
-        assert!(wg_t.contains("Endpoint = ir.example.com:51820"), "{}", wg_t);
-        assert_eq!(mtu_line(&wg_t), "MTU = 1320");
-        // the tunnel becomes an AmneziaWG link of MTU 1340: the tunnel configs follow, by themselves
-        let awg = json!([{ "id": "t1", "name": "awg", "entry": "ir1", "exit": "s-de", "kind": "awg", "enabled": true,
-            "awg": { "n": 1, "mtu": 1340, "fwd_udp": ["51820", "51821", "4200"] } }]);
-        app.db.set("tun_list", &awg.to_string());
-        assert_eq!(mtu_line(&conf("wireguard", true).await), "MTU = 1280");
-        assert_eq!(mtu_line(&conf("amneziawg", true).await), "MTU = 1280");
-        assert_eq!(mtu_line(&conf("amneziawg", false).await), "MTU = 1304");
-        let p = plan(&app, &n, "wg", true).unwrap();
-        assert_eq!((p.cap, p.mtu, p.fits), (1340, 1280, true));
-        // the server's own interfaces: the smallest of its configs
-        let f = ifaces(&app, &n);
-        assert_eq!((f["wg0"], f["awg0"]), (1280, 1280));
-        // the report says why
-        let r = report(&app);
-        assert!(r["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|x| x["via"] == "tunnel"
-                && x["hops"][0]["transport"] == "awg"
-                && x["cap"] == 1340));
-        // automatic MTU off: the hand-set MTU everywhere, and our interface rules taken away
-        app.db.set("mtu_auto", "0");
-        app.db.set("mtu", "1400");
-        assert_eq!(mtu_line(&conf("wireguard", true).await), "MTU = 1400");
-        assert!(ifaces(&app, &n).values().all(|v| *v == 0));
-        // a smaller limit for the mobile network
-        app.db.set("mtu_auto", "1");
-        app.db.set("mtu_budget", "1360");
-        assert_eq!(mtu_line(&conf("amneziawg", false).await), "MTU = 1284");
-        // a limit out of range is not taken
-        app.db.set("mtu_budget", "900");
-        assert_eq!(budget(&app), DEFAULT_BUDGET);
     }
 }

@@ -78,7 +78,7 @@ pub fn count_usage(app: &App, key: &str, st: &Value) {
             let src = if src.len() == 3 {
                 format!(
                     "{} · {}",
-                    crate::tunnel::panel::server_names(app)
+                    crate::agents::server_names(app)
                         .get(src[2])
                         .cloned()
                         .unwrap_or_else(|| src[2].to_string()),

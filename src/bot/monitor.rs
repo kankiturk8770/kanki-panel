@@ -93,7 +93,7 @@ fn paths_btn(app: &App) -> Option<Value> {
 }
 
 /// Telegram alert to the owners when a node, tunnel server or tunnel stays down for about 90 seconds, or a server
-/// pair gets lossy (`tunnel::quality`), and another one when it is back. Off when the setting `tg_alerts` is "0".
+/// pair gets lossy (the kanki-tunnel controller), and another one when it is back. Off when the setting `tg_alerts` is "0".
 async fn watch(app: Arc<App>) {
     // after a panel restart the agents need a moment to report again
     tokio::time::sleep(std::time::Duration::from_secs(120)).await;
@@ -112,7 +112,7 @@ async fn watch(app: Arc<App>) {
         for ev in evs {
             let path = ev.key.starts_with("pq:");
             // path alerts can be turned off in the paths page; server alerts are always sent
-            if path && !crate::tunnel::quality::alerts_on(&app) {
+            if path && !crate::tunnelapi::alerts_on(&app) {
                 continue;
             }
             // every alert opens the report page where it is: paths, tunnels or servers
@@ -207,12 +207,11 @@ fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
             )
         })
         .collect();
-    items.extend(crate::tunnel::panel::health(app, &offline));
-    items.extend(crate::tunnel::quality::health(app));
+    items.extend(crate::tunnelapi::health(app, &offline));
     let keys: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
     st.retain(|k, _| keys.contains(k));
     // a line more for each alert: where the server is and when it was last heard; which servers a tunnel joins
-    let tservers = crate::tunnel::panel::servers(app);
+    let tservers = crate::agents::servers(app);
     let sname = |id: &str| -> String {
         if id == "local" {
             return "سرور پنل".into();
@@ -223,7 +222,7 @@ fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
             .map(|x| x.name.clone())
             .unwrap_or_else(|| id.to_string())
     };
-    let tunnels = crate::tunnel::panel::tunnels(app);
+    let tunnels = crate::tunnelapi::tunnels();
     let more = |key: &str| -> String {
         if let Some(id) = key.strip_prefix("node:") {
             if let Some(n) = nodes.iter().find(|n| n.id == id) {
@@ -523,8 +522,12 @@ impl Mon {
             .filter(|n| !n.online)
             .map(|n| n.id.clone())
             .collect();
-        let tun = crate::tunnel::panel::health(app, &offline);
-        let paths = crate::tunnel::quality::health(app);
+        let tun = crate::tunnelapi::health(app, &offline);
+        let paths: Vec<_> = tun
+            .iter()
+            .filter(|x| x.0.starts_with("pq:"))
+            .cloned()
+            .collect();
         let bad = |v: &[(String, String, bool, String)], pre: &str| -> Vec<String> {
             v.iter()
                 .filter(|x| !x.2 && x.0.starts_with(pre))

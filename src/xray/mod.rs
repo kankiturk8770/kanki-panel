@@ -241,7 +241,7 @@ fn download(
         ));
     };
     let path = crate::xray::panel::XRAYBIN_PATH;
-    let (body, hs) = crate::tunnel::agent::signed_body(
+    let (body, hs) = crate::agents::agent::signed_body(
         id,
         token,
         path,

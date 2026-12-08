@@ -41,8 +41,8 @@ pub const SEALED_SETTINGS: &[&str] = &[
     "cred_key",
     "tun_removed_tok",
     "node_sig",
-    // 3.85: the tunnels (their tokens and keys), the Iran relay (its tunnel token, the relay key's source) and the
-    // key the app's device ids are hashed with
+    // 3.85: the old engine's tunnels (removed on start since 4.0, still sealed in a backup from before), the Iran
+    // relay (the relay key's source) and the key the app's device ids are hashed with
     "tun_list",
     "sub_iran",
     "app_device_key",
@@ -50,6 +50,8 @@ pub const SEALED_SETTINGS: &[&str] = &[
     "mig_pass",
     "mig_cmd",
     "nodes_leftover",
+    // 4.0: the kanki-tunnel controller's address, admin API key and certificate pin
+    "tunnel_api",
 ];
 
 /// The label `nodes.token` (a VPN server's shared secret) is sealed with
@@ -181,7 +183,7 @@ pub fn open(name: &str, stored: &str) -> Result<String, String> {
             name, ENV_KEY
         ));
     };
-    let opened = crate::tunnel::link::b64decode(body)
+    let opened = crate::util::b64decode(body)
         .filter(|raw| raw.len() > 12 + 16)
         .and_then(|raw| {
             let c = cipher(k)?;

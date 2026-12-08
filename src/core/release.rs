@@ -9,8 +9,11 @@
 
 // ------------------------------------------------------------------ pinned releases
 
-/// Hysteria2 (`app/v2.14.0`): SHA-256 of `hysteria-linux-<arch>` as published in the release's hashes.txt
+/// Hysteria2 (`app/v2.14.0`): SHA-256 of `hysteria-linux-<arch>` as published in the release's hashes.txt. Only
+/// install.sh downloads it; the test keeps these and the script's the same.
+#[cfg(test)]
 pub const HY2_VERSION: &str = "v2.14.0";
+#[cfg(test)]
 const HY2_SHA256: &[(&str, &str)] = &[
     (
         "amd64",
@@ -49,10 +52,6 @@ const XRAY_SHA256: &[(&str, &str)] = &[
 
 fn find(t: &'static [(&'static str, &'static str)], k: &str) -> Option<&'static str> {
     t.iter().find(|(a, _)| *a == k).map(|(_, h)| *h)
-}
-
-pub fn hy2_sha256(arch_name: &str) -> Option<&'static str> {
-    find(HY2_SHA256, arch_name)
 }
 
 pub fn xray_sha256(zip: &str) -> Option<&'static str> {
@@ -99,7 +98,7 @@ impl PublicKey {
             .map(|l| l.trim())
             .find(|l| !l.is_empty() && !l.starts_with("untrusted comment:"))
             .ok_or("empty public key")?;
-        let b = crate::tunnel::link::b64decode(line).ok_or("the public key is not base64")?;
+        let b = crate::util::b64decode(line).ok_or("the public key is not base64")?;
         if b.len() != 42 || &b[..2] != b"Ed" {
             return Err("not a minisign Ed25519 public key".into());
         }
@@ -147,8 +146,7 @@ pub fn verify(pk: &PublicKey, data: &[u8], sig_text: &str) -> Result<Verified, S
     if lines.len() < 4 || !lines[0].starts_with("untrusted comment:") {
         return Err("not a minisign signature".into());
     }
-    let sig =
-        crate::tunnel::link::b64decode(lines[1].trim()).ok_or("the signature is not base64")?;
+    let sig = crate::util::b64decode(lines[1].trim()).ok_or("the signature is not base64")?;
     if sig.len() != 74 {
         return Err("not a minisign signature".into());
     }
@@ -172,8 +170,8 @@ pub fn verify(pk: &PublicKey, data: &[u8], sig_text: &str) -> Result<Verified, S
         .strip_prefix("trusted comment: ")
         .ok_or("no trusted comment")?
         .to_string();
-    let global = crate::tunnel::link::b64decode(lines[3].trim())
-        .ok_or("the comment signature is not base64")?;
+    let global =
+        crate::util::b64decode(lines[3].trim()).ok_or("the comment signature is not base64")?;
     let mut m = s.to_vec();
     m.extend_from_slice(trusted.as_bytes());
     if global.len() != 64 || !pk.verify_raw(&m, &global) {
@@ -369,7 +367,6 @@ pub(crate) mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ));
         assert!(!matches(b"", ""));
-        assert!(hy2_sha256("amd64").is_some() && hy2_sha256("riscv64").is_none());
         assert!(xray_sha256("Xray-linux-64.zip").is_some());
         // install.sh carries the same values
         let sh = include_str!("../../install.sh");

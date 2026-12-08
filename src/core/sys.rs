@@ -76,17 +76,6 @@ pub fn remove(path: &std::path::Path) {
     }
 }
 
-/// The time of one `ping` reply ("... time=12.3 ms") in whole ms
-pub fn ping_ms(out: &str) -> Option<u64> {
-    let t = out.split("time=").nth(1)?;
-    let v: f64 = t
-        .split(|c: char| c.is_whitespace() || c == 'm')
-        .next()?
-        .parse()
-        .ok()?;
-    v.is_finite().then(|| v.round() as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,11 +90,6 @@ mod tests {
         let (ok, out) = run("sleep", &["5"], 1);
         assert!(!ok && out.contains("did not finish"));
         assert!(have("sh") && !have("no-such-tool-here"));
-        assert_eq!(
-            ping_ms("64 bytes from 10.88.1.2: icmp_seq=1 ttl=64 time=12.6 ms"),
-            Some(13)
-        );
-        assert_eq!(ping_ms("1 packets transmitted, 0 received"), None);
         assert_eq!(last_line("a\nb\n\n"), "b");
     }
 }

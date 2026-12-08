@@ -336,7 +336,7 @@ pub fn raw_address(a: &str) -> Option<String> {
         return None;
     }
     let t = a.replace('-', "+").replace('_', "/");
-    let b = crate::tunnel::link::b64decode(&t)?;
+    let b = crate::util::b64decode(&t)?;
     if b.len() != 36 || crc16(&b[..34]) != u16::from_be_bytes([b[34], b[35]]) {
         return None;
     }
@@ -445,7 +445,7 @@ pub fn tx_key(h: &str) -> String {
     if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) {
         return h.to_ascii_lowercase();
     }
-    match crate::tunnel::link::b64decode(h) {
+    match crate::util::b64decode(h) {
         Some(b) if b.len() == 32 => hex::encode(b),
         _ => h.to_string(),
     }
@@ -495,7 +495,7 @@ pub fn hash_in(text: &str) -> Option<String> {
         {
             let t = w.replace('-', "+").replace('_', "/");
             let t = if t.len() == 43 { format!("{}=", t) } else { t };
-            if let Some(b) = crate::tunnel::link::b64decode(&t) {
+            if let Some(b) = crate::util::b64decode(&t) {
                 if b.len() == 32 {
                     return Some(hex::encode(b));
                 }

@@ -54,7 +54,7 @@ pub fn parse_pin(text: &str) -> Option<PinState> {
 /// `sha256//` and the base64 of 32 bytes
 pub fn valid_spki_pin(p: &str) -> bool {
     p.strip_prefix("sha256//")
-        .and_then(crate::tunnel::link::b64decode)
+        .and_then(crate::util::b64decode)
         .map(|b| b.len() == 32)
         .unwrap_or(false)
         && p.len() == 52

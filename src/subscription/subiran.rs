@@ -1,15 +1,13 @@
 //! Subscription link on an Iran server.
 //!
 //! Some Iranian ISPs block the panel's domain, so the subscription is also served from a tunnel server
-//! inside Iran: https://<domain>:<port>/sub/<code>. The panel builds a hidden Kanki tunnel from that
-//! server (entry) to the panel server (exit) that carries a local port there to the panel's web
-//! listener. The agent there gets SSL for the domain with certbot and runs an HTTPS listener that
+//! inside Iran: https://<domain>:<port>/sub/<code>. The panel keeps one tunnel on the kanki-tunnel
+//! controller from that server (entry) to the panel server (exit) that carries two loopback ports there
+//! to the panel's web and TLS listeners (`reconcile_tunnel`). The agent there gets SSL for the domain with certbot and runs an HTTPS listener that
 //! sends each request through the tunnel. Like the separate subscription domain, only the
 //! subscription pages, the config downloads and the assets pass; the admin panel does not.
 use crate::api::err;
 use crate::guard;
-use crate::tunnel::engine::{parse_ports, Spec};
-use crate::tunnel::panel::Tunnel;
 use crate::util::{rand_token, sha256_hex};
 use crate::App;
 use axum::extract::State;
@@ -26,9 +24,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type St = State<Arc<App>>;
 
-/// id of the hidden tunnel
-const TUNNEL_ID: &str = "subiran";
-/// local port on the Iran server that reaches the panel (when no tunnel of the admin does already)
+/// name of the relay's tunnel on the controller
+const TUNNEL_NAME: &str = "subiran";
+/// local port on the Iran server that reaches the panel's web listener
 const LOCAL_PORT: u16 = 10855;
 const DEFAULT_PORT: u16 = 2053;
 /// the hidden tunnel's port on the Iran server (the next free one is taken)
@@ -54,6 +52,8 @@ pub struct SubIran {
     pub port: u16,
     /// the hidden tunnel's listening port on that server
     pub tunnel_port: u16,
+    /// the id the kanki-tunnel controller gave the hidden tunnel ("" = none made yet)
+    pub tunnel_id: String,
     pub token: String,
     /// the server served HTTPS once: subscription links use it from then on
     pub ready: bool,
@@ -189,6 +189,7 @@ pub(crate) fn forget_server(app: &App, id: &str) {
             &SubIran {
                 token: s.token,
                 tunnel_port: s.tunnel_port,
+                tunnel_id: s.tunnel_id,
                 ..Default::default()
             },
         );
@@ -240,34 +241,6 @@ fn panel_target(app: &App) -> (String, u16) {
     (host, port)
 }
 
-/// The local port on server `sid` of an enabled Kanki tunnel of the admin from there to the panel
-/// server that already carries the panel's web port.
-pub fn reuse_port(list: &[Tunnel], sid: &str, host: &str, port: u16) -> Option<u16> {
-    list.iter()
-        .filter(|t| t.enabled && t.kind.is_empty() && t.entry == sid && t.exit == "local")
-        .filter(|t| {
-            let tg = t.target.trim();
-            tg.is_empty() || tg == host || tg == "127.0.0.1" || tg == "localhost"
-        })
-        .find_map(|t| {
-            parse_ports(&t.tcp)
-                .into_iter()
-                .find(|(_, b)| *b == port)
-                .map(|(a, _)| a)
-        })
-}
-
-fn upstream_port(app: &App, s: &SubIran) -> u16 {
-    let (host, port) = panel_target(app);
-    reuse_port(
-        &crate::tunnel::panel::kanki_tunnels(app),
-        &s.server,
-        &host,
-        port,
-    )
-    .unwrap_or(LOCAL_PORT)
-}
-
 /// Where the panel dials the hidden tunnel: the subscription domain itself. Its A record must point to the Iran
 /// server for the SSL certificate, while the address set on the server for other tunnels may be another name
 /// (a CDN, an old domain) the panel cannot reach the tunnel port on.
@@ -275,54 +248,133 @@ fn dial(s: &SubIran) -> String {
     format!("{}:{}", s.domain.trim(), s.tunnel_port)
 }
 
-/// The hidden tunnel from the Iran server to the panel, for server `sid` ("local" = the panel).
-pub fn specs(app: &App, sid: &str) -> Vec<Spec> {
+/// The hidden tunnel the controller should hold (None = the relay is off): the Iran server (entry) listens on
+/// `tunnel_port`, the panel dials it by the subscription domain, and the two forwarded ports listen on the Iran
+/// server's loopback only (its HTTPS listener is the only way in)
+fn want(s: &SubIran, host: &str, port: u16) -> Option<Value> {
+    if !on(s) || s.tunnel_port == 0 {
+        return None;
+    }
+    Some(json!({
+        "name": TUNNEL_NAME,
+        "entry": crate::tunnelapi::agent_id(&s.server),
+        "exit": crate::tunnelapi::PANEL_AGENT,
+        "kind": "link",
+        "mode": "reverse",
+        "transport": "tcp",
+        "port": s.tunnel_port,
+        "conns": 4,
+        "tcp": [format!("{}:{}", LOCAL_PORT, port), format!("{}:{}", LOCAL_TLS_PORT, PANEL_TLS_PORT)],
+        "target": host,
+        "dial": s.domain.trim(),
+        "bind": "127.0.0.1",
+        "enabled": true,
+    }))
+}
+
+/// The controller's tunnel `t` is the one `w` asks for (its ends are panel server ids)
+fn same(t: &crate::tunnelapi::Tunnel, w: &Value) -> bool {
+    let tcp: Vec<String> = w["tcp"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let st = |k: &str| w[k].as_str().unwrap_or("").to_string();
+    t.entry == crate::tunnelapi::server_id(&st("entry"))
+        && t.exit == crate::tunnelapi::server_id(&st("exit"))
+        && t.name == st("name")
+        && t.kind == st("kind")
+        && t.mode == st("mode")
+        && t.transport == st("transport")
+        && u64::from(t.port) == w["port"].as_u64().unwrap_or(0)
+        && u64::from(t.conns) == w["conns"].as_u64().unwrap_or(0)
+        && t.tcp == tcp
+        && t.udp.is_empty()
+        && t.target == st("target")
+        && t.dial == st("dial")
+        && t.bind == st("bind")
+        && t.enabled
+}
+
+/// Stores the controller's id of the hidden tunnel, unless the admin changed the relay meanwhile
+fn keep_id(app: &App, was: &SubIran, id: &str) {
+    let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = settings(app);
+    if s.server == was.server && s.tunnel_port == was.tunnel_port && s.domain == was.domain {
+        s.tunnel_id = id.to_string();
+        save(app, &s);
+    }
+}
+
+/// Makes the controller hold the hidden tunnel the settings ask for: added, changed or deleted. Called after each
+/// refresh of the controller's state; nothing is sent while the copy already matches.
+pub async fn reconcile_tunnel(app: &App) -> Result<(), String> {
     let s = settings(app);
-    if !on(&s) || (sid != s.server && sid != "local") {
-        return vec![];
-    }
     let (host, port) = panel_target(app);
-    if reuse_port(
-        &crate::tunnel::panel::kanki_tunnels(app),
-        &s.server,
-        &host,
-        port,
-    )
-    .is_some()
-    {
-        return vec![];
+    let w = want(&s, &host, port);
+    let snap = crate::tunnelapi::snapshot();
+    if snap.at == 0 {
+        return Ok(());
     }
-    let role = if sid == "local" { "exit" } else { "entry" };
-    // reverse: the Iran server (entry) listens, the panel dials it
-    let remote = if role == "exit" {
-        dial(&s)
-    } else {
-        String::new()
+    let cur = (!s.tunnel_id.is_empty())
+        .then(|| snap.tunnels.iter().find(|t| t.id == s.tunnel_id))
+        .flatten();
+    let Some(c) = crate::tunnelapi::client::Client::of(app)? else {
+        return Ok(());
     };
-    vec![Spec {
-        id: TUNNEL_ID.into(),
-        name: "Subscription on the Iran server".into(),
-        role: role.into(),
-        mode: "reverse".into(),
-        transport: "tcpmux".into(),
-        port: s.tunnel_port,
-        remote,
-        token: s.token.clone(),
-        conns: 4,
-        path: "/".into(),
-        // 3.72: a second port to the panel's TLS listener once the Iran agent can pass TLS through
-        tcp: if agent_passes(&s.server) {
-            vec![
-                format!("{}:{}", LOCAL_PORT, port),
-                format!("{}:{}", LOCAL_TLS_PORT, PANEL_TLS_PORT),
-            ]
-        } else {
-            vec![format!("{}:{}", LOCAL_PORT, port)]
-        },
-        target: host,
-        bind: "127.0.0.1".into(),
-        ..Default::default()
-    }]
+    match (w, cur) {
+        (None, None) => {
+            if !s.tunnel_id.is_empty() {
+                keep_id(app, &s, "");
+            }
+            Ok(())
+        }
+        (None, Some(t)) => {
+            let (code, v) = c
+                .call(
+                    reqwest::Method::DELETE,
+                    &format!("/v1/tunnels/{}", t.id),
+                    None,
+                )
+                .await?;
+            if code != 200 && code != 404 {
+                return Err(crate::tunnelapi::client::error_of(code, &v));
+            }
+            eprintln!("subiran: the hidden tunnel {} is deleted", t.id);
+            keep_id(app, &s, "");
+            Ok(())
+        }
+        (Some(w), Some(t)) if same(t, &w) => Ok(()),
+        (Some(w), Some(t)) => {
+            let (code, v) = c
+                .call(
+                    reqwest::Method::PUT,
+                    &format!("/v1/tunnels/{}", t.id),
+                    Some(&w),
+                )
+                .await?;
+            if code != 200 {
+                return Err(crate::tunnelapi::client::error_of(code, &v));
+            }
+            eprintln!("subiran: the hidden tunnel {} is changed", t.id);
+            Ok(())
+        }
+        (Some(w), None) => {
+            let (code, v) = c
+                .call(reqwest::Method::POST, "/v1/tunnels", Some(&w))
+                .await?;
+            let id = v["id"].as_str().unwrap_or("");
+            if code != 201 || id.is_empty() {
+                return Err(crate::tunnelapi::client::error_of(code, &v));
+            }
+            eprintln!("subiran: the hidden tunnel {} is added", id);
+            keep_id(app, &s, id);
+            Ok(())
+        }
+    }
 }
 
 /// The listener config for the agent of server `sid` (Null = none there).
@@ -331,11 +383,11 @@ pub fn cfg_for(app: &App, sid: &str) -> Value {
     if !on(&s) || s.server != sid {
         return Value::Null;
     }
-    let m = mode(app, &s);
+    let m = mode(&s);
     json!(SubCfg {
         domain: s.domain.clone(),
         port: s.port,
-        upstream: format!("127.0.0.1:{}", upstream_port(app, &s)),
+        upstream: format!("127.0.0.1:{}", LOCAL_PORT),
         relay_key: relay_key(&s),
         acme: m != "terminate",
         passthrough: if m == "passthrough" {
@@ -440,19 +492,20 @@ mod cert_tests {
     }
 }
 
-/// TCP ports already used on server `sid`: port 80 (the SSL check), this link's own local ports, every tunnel's
-/// ports there (its listener, its forwards, Hysteria2 / AmneziaWG included) and the enabled Xray inbounds there.
+/// TCP ports already used on server `sid`: port 80 (the SSL check), this link's own local ports, every other
+/// tunnel's TCP ports there (the controller's `needs`) and the enabled Xray inbounds there.
 fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
+    let own = settings(app).tunnel_id;
     let mut v = vec![80, LOCAL_PORT, LOCAL_TLS_PORT];
-    for t in crate::tunnel::panel::tunnels(app)
+    for t in crate::tunnelapi::tunnels()
         .iter()
-        .filter(|t| t.enabled)
+        .filter(|t| t.enabled && t.id != own)
     {
         v.extend(
-            crate::tunnel::panel::tunnel_needs(t)
-                .into_iter()
+            t.needs
+                .iter()
                 .filter(|(s, _, udp)| s == sid && !udp)
-                .map(|(_, p, _)| p),
+                .map(|(_, p, _)| *p),
         );
     }
     v.extend(
@@ -462,17 +515,6 @@ fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
             .filter(|i| i.enabled && i.server == sid)
             .map(|i| i.port),
     );
-    for s in crate::tunnel::panel::specs_of(app, sid)
-        .iter()
-        .filter(|s| s.id != TUNNEL_ID)
-    {
-        if s.listens() && s.port > 0 {
-            v.push(s.port);
-        }
-        if s.role == "entry" {
-            v.extend(parse_ports(&s.tcp).into_iter().map(|(a, _)| a));
-        }
-    }
     v.retain(|p| *p > 0);
     v.sort_unstable();
     v.dedup();
@@ -497,11 +539,11 @@ pub fn router() -> Router<Arc<App>> {
 async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "settings");
     let s = settings(&app);
-    let names = crate::tunnel::panel::server_names(&app);
-    let locs = crate::tunnel::panel::server_locs(&app);
+    let names = crate::agents::server_names(&app);
+    let locs = crate::agents::server_locs(&app);
     let mut agents: Vec<Value> = names
         .iter()
-        .map(|(k, v)| json!({ "id": k, "name": v, "ip": crate::tunnel::panel::seen_ip(k).unwrap_or_default(), "loc": locs.get(k).map(|x| x.0.clone()).unwrap_or_default() }))
+        .map(|(k, v)| json!({ "id": k, "name": v, "ip": crate::agents::seen_ip(k).unwrap_or_default(), "loc": locs.get(k).map(|x| x.0.clone()).unwrap_or_default() }))
         .collect();
     agents.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let status = last_status()
@@ -510,31 +552,27 @@ async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
         .get(&s.server)
         .cloned()
         .unwrap_or(Value::Null);
-    let reused = on(&s) && upstream_port(&app, &s) != LOCAL_PORT;
-    let links = |sid: &str| crate::tunnel::panel::links_of(sid, TUNNEL_ID);
-    let tunnel = if !on(&s) {
-        ""
-    } else if reused {
-        "reused"
-    } else if links(&s.server) > 0 && links("local") > 0 {
-        "up"
-    } else {
-        "down"
+    let snap = crate::tunnelapi::snapshot();
+    let route = snap
+        .routes
+        .iter()
+        .find(|r| !s.tunnel_id.is_empty() && r.id == s.tunnel_id);
+    let tunnel = match (on(&s), route) {
+        (false, _) => "",
+        (true, Some(r)) if r.up => "up",
+        (true, Some(_)) => "down",
+        // not on the controller yet: no controller set, or the Iran server or the panel is not its agent
+        (true, None) => "missing",
     };
-    // why the hidden tunnel is down: each side as its own engine reports it
-    let side = |sid: &str| match crate::tunnel::panel::status_of(sid, TUNNEL_ID) {
-        Some(st) => {
-            json!({ "runs": true, "links": st.links, "listening": st.listening, "error": st.error })
-        }
-        None => json!({ "runs": false }),
-    };
-    let seen_ago = crate::tunnel::panel::agent_state(&s.server).map(|x| crate::util::now() - x.0);
-    let detail = if tunnel == "down" {
+    let seen_ago = crate::agents::agent_state(&s.server).map(|x| crate::util::now() - x.0);
+    let detail = if tunnel == "down" || tunnel == "missing" {
         json!({
             "port": s.tunnel_port,
             "dial": dial(&s),
-            "iran": side(&s.server), "panel": side("local"),
+            "iran": route.map(|r| r.entry_status.clone()).unwrap_or(Value::Null),
+            "panel": route.map(|r| r.exit_status.clone()).unwrap_or(Value::Null),
             "iran_seen": seen_ago,
+            "controller": snap.error,
         })
     } else {
         Value::Null
@@ -544,7 +582,7 @@ async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
         "link": if on(&s) { link_base(&s.domain, s.port) } else { String::new() },
         "agents": agents, "status": status, "tunnel": tunnel, "tunnel_detail": detail,
         // 3.72: "passthrough" (zero-knowledge), "acme" (the panel is taking its certificate) or "terminate" (HMAC)
-        "mode": mode(&app, &s),
+        "mode": mode(&s),
     }))
     .into_response()
 }
@@ -571,12 +609,13 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
             &SubIran {
                 token: s.token,
                 tunnel_port: s.tunnel_port,
+                tunnel_id: s.tunnel_id,
                 ..Default::default()
             },
         );
         return Json(json!({ "ok": true })).into_response();
     }
-    if !crate::tunnel::panel::server_names(&app).contains_key(&server) {
+    if !crate::agents::server_names(&app).contains_key(&server) {
         return err(
             StatusCode::BAD_REQUEST,
             "pick a tunnel server (add it first in Servers with its one-line install command)",
@@ -613,7 +652,7 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     let changed = s.server != server || s.domain != domain || s.port != port;
     // live: a program on that server already listens there (the subscription listener itself does not count)
     if s.server != server || s.port != port {
-        if let Some(e) = crate::tunnel::panel::port_busy(&app, &server, port, false, &[]) {
+        if let Some(e) = crate::agents::port_busy(&app, &server, port, false, &[]) {
             return err(StatusCode::CONFLICT, &e);
         }
     }
@@ -760,7 +799,7 @@ fn acceptor(domain: &str) -> Result<tokio_rustls::TlsAcceptor, String> {
         return Err(format!("no certificate in {}", cf));
     }
     let key = PrivateKeyDer::from_pem_file(&kf).map_err(|e| format!("{}: {:?}", kf, e))?;
-    let mut c = rustls::ServerConfig::builder_with_provider(crate::tunnel::link::provider())
+    let mut c = rustls::ServerConfig::builder_with_provider(crate::util::tls_provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
@@ -1157,7 +1196,7 @@ fn ver_ge(a: &str, b: &str) -> bool {
 
 /// Does the Iran server's agent relay TLS untouched (reported version `PASS_FROM` or later)?
 fn agent_passes(sid: &str) -> bool {
-    crate::tunnel::panel::agent_state(sid)
+    crate::agents::agent_state(sid)
         .map(|x| ver_ge(&x.1, PASS_FROM))
         .unwrap_or(false)
 }
@@ -1171,9 +1210,9 @@ fn panel_cert_ok(domain: &str) -> bool {
 }
 
 /// The mode of the relay: "passthrough", "acme" (the agent relays port 80 while the panel takes its certificate) or
-/// "terminate" (the HMAC termination of 3.69, for an older agent or when the admin's own tunnel carries the panel)
-pub fn mode(app: &App, s: &SubIran) -> &'static str {
-    if !on(s) || !agent_passes(&s.server) || upstream_port(app, s) != LOCAL_PORT {
+/// "terminate" (the HMAC termination of 3.69, for an older agent)
+pub fn mode(s: &SubIran) -> &'static str {
+    if !on(s) || !agent_passes(&s.server) {
         "terminate"
     } else if panel_cert_ok(&s.domain) {
         "passthrough"
@@ -1540,7 +1579,7 @@ async fn panel_tls_one(
     relay(
         tls,
         client.to_string(),
-        &crate::tunnel::engine::host_port(&host, port),
+        &crate::util::host_port(&host, port),
         &key,
     )
     .await
@@ -1557,7 +1596,7 @@ pub async fn panel_loop(app: Arc<App>) {
     loop {
         tick.tick().await;
         let s = settings(&app);
-        let m = mode(&app, &s);
+        let m = mode(&s);
         // the panel is moving to another server: no certificate is taken here meanwhile
         if crate::migrate::frozen() {
             continue;
@@ -1701,7 +1740,7 @@ mod pass_tests {
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()),
         );
-        let mut c = rustls::ServerConfig::builder_with_provider(crate::tunnel::link::provider())
+        let mut c = rustls::ServerConfig::builder_with_provider(crate::util::tls_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -1714,7 +1753,7 @@ mod pass_tests {
     fn client(cert: rustls::pki_types::CertificateDer<'static>) -> tokio_rustls::TlsConnector {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
-        let c = rustls::ClientConfig::builder_with_provider(crate::tunnel::link::provider())
+        let c = rustls::ClientConfig::builder_with_provider(crate::util::tls_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -2001,7 +2040,7 @@ mod pass_tests {
         let (_, cert) = server_tls();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
-        let cfg = rustls::ClientConfig::builder_with_provider(crate::tunnel::link::provider())
+        let cfg = rustls::ClientConfig::builder_with_provider(crate::util::tls_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -2030,42 +2069,51 @@ mod tests {
 
     #[test]
     fn the_panel_dials_the_subscription_domain_not_the_server_address() {
-        use std::sync::{atomic::AtomicI64, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("kanki-subiran-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let app = App {
-            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
-            env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
+        let s = SubIran {
+            server: "ir2".into(),
+            domain: "s1s.example.shop".into(),
+            port: 2053,
+            tunnel_port: 8447,
+            token: "t".into(),
+            ready: true,
+            tunnel_id: String::new(),
         };
-        save(
-            &app,
-            &SubIran {
-                server: "ir2".into(),
-                domain: "s1s.example.shop".into(),
-                port: 2053,
-                tunnel_port: 8447,
-                token: "t".into(),
-                ready: true,
-            },
-        );
-        let local = specs(&app, "local");
-        assert_eq!(local.len(), 1);
-        assert_eq!(local[0].role, "exit");
-        assert_eq!(local[0].remote, "s1s.example.shop:8447");
-        // the Iran side listens and dials nothing
-        let iran = specs(&app, "ir2");
-        assert_eq!(iran[0].role, "entry");
-        assert!(iran[0].remote.is_empty());
+        let w = want(&s, "127.0.0.1", 8080).unwrap();
+        // the Iran server listens, the panel dials it by the subscription domain
+        assert_eq!(w["entry"], "ir2");
+        assert_eq!(w["exit"], crate::tunnelapi::PANEL_AGENT);
+        assert_eq!(w["mode"], "reverse");
+        assert_eq!(w["dial"], "s1s.example.shop");
+        assert_eq!(w["port"], 8447);
+        // its two ports reach the panel's web and TLS listeners and listen on the Iran server's loopback only
+        assert_eq!(w["bind"], "127.0.0.1");
+        assert_eq!(w["tcp"], json!(["10855:8080", "10856:10857"]));
+        // the controller's copy of the same tunnel needs no change; another port or an open bind does
+        let mut t = crate::tunnelapi::Tunnel {
+            id: "x1".into(),
+            name: TUNNEL_NAME.into(),
+            entry: "ir2".into(),
+            exit: "local".into(),
+            kind: "link".into(),
+            mode: "reverse".into(),
+            transport: "tcp".into(),
+            port: 8447,
+            conns: 4,
+            tcp: vec!["10855:8080".into(), "10856:10857".into()],
+            target: "127.0.0.1".into(),
+            dial: "s1s.example.shop".into(),
+            bind: "127.0.0.1".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(same(&t, &w));
+        t.bind = String::new();
+        assert!(!same(&t, &w));
+        t.bind = "127.0.0.1".into();
+        t.port = 8448;
+        assert!(!same(&t, &w));
+        // off: no tunnel at all
+        assert!(want(&SubIran::default(), "127.0.0.1", 8080).is_none());
     }
 
     #[test]
@@ -2412,29 +2460,5 @@ mod tests {
             "https://sub.example.net:2053"
         );
         assert_eq!(link_base("sub.example.net", 443), "https://sub.example.net");
-    }
-
-    #[test]
-    fn an_existing_tunnel_to_the_panel_is_reused() {
-        let t = |entry: &str, exit: &str, tcp: &str, target: &str, enabled: bool| Tunnel {
-            entry: entry.into(),
-            exit: exit.into(),
-            tcp: vec![tcp.into()],
-            target: target.into(),
-            enabled,
-            ..Default::default()
-        };
-        let list = vec![
-            t("ir", "local", "443:443", "", true),
-            t("ir", "local", "9080:8080", "1.2.3.4", true),
-            t("ir", "de", "9081:8080", "", true),
-        ];
-        assert_eq!(reuse_port(&list, "ir", "127.0.0.1", 8080), None);
-        let list = vec![
-            t("ir", "local", "9080:8080", "", false),
-            t("ir", "local", "2000,9090:8080", "127.0.0.1", true),
-        ];
-        assert_eq!(reuse_port(&list, "ir", "127.0.0.1", 8080), Some(9090));
-        assert_eq!(reuse_port(&list, "other", "127.0.0.1", 8080), None);
     }
 }

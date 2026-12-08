@@ -392,7 +392,6 @@ pub const PANEL_JS: &str = concat!(
     include_str!("../../assets/panel/js/12-tunnels.js"),
     include_str!("../../assets/panel/js/13-menu.js"),
     include_str!("../../assets/panel/js/14-servers.js"),
-    include_str!("../../assets/panel/js/15-routes.js"),
     include_str!("../../assets/panel/js/16-vpn-services.js"),
     include_str!("../../assets/panel/js/17-look-map-menu.js"),
     // the start code stays last
@@ -878,7 +877,8 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::srvtraffic::router())
         .merge(crate::servers::router())
         .merge(crate::channel::router())
-        .merge(crate::tunnel::panel::router())
+        .merge(crate::agents::router())
+        .merge(crate::tunnelapi::routes::router())
         .merge(crate::xray::panel::router())
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -1830,9 +1830,9 @@ async fn nodes_delete(State(app): St, h: HeaderMap, Path(id): Path<String>) -> R
     let name = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
     let steps = n
         .iter()
-        .map(|n| crate::tunnel::panel::node_step(&n.id, &n.name))
+        .map(|n| crate::agents::node_step(&n.id, &n.name))
         .collect();
-    let rid = crate::tunnel::panel::track("node", &name, steps);
+    let rid = crate::agents::track("node", &name, steps);
     if let Some(n) = n {
         spawn_node_removal(&app, n);
     }
@@ -1888,10 +1888,10 @@ pub(crate) fn spawn_node_removal(app: &Arc<App>, n: Node) {
     tokio::spawn(async move {
         if remove_remote(&app, &n).await {
             app.forget_node_pins(&n.id, &n.address);
-            crate::tunnel::panel::note_node(&n.id, "done");
+            crate::agents::note_node(&n.id, "done");
             return;
         }
-        crate::tunnel::panel::note_node(&n.id, "off");
+        crate::agents::note_node(&n.id, "off");
         eprintln!("server {} was deleted but did not answer; it is asked to clean itself for {} minutes, then forgotten", n.name, LEFTOVER_TTL / 60);
         let _g = LEFTOVER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = leftovers(&app);
@@ -1958,7 +1958,7 @@ async fn leftover_round(app: &Arc<App>) {
         };
         if remove_remote(app, &n).await {
             app.forget_node_pins(&n.id, &n.address);
-            crate::tunnel::panel::note_node(&n.id, "done");
+            crate::agents::note_node(&n.id, "done");
         } else {
             keep.push(x);
         }
@@ -2669,9 +2669,9 @@ mod node_route_tests {
     async fn the_panel_wide_token_cannot_take_over_a_servers_node() {
         let app = crate::test_app();
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode) VALUES('n-de','DE','https://5.5.5.9:2096','','tok','panel')", &[]).unwrap();
-        crate::tunnel::panel::save_servers(
+        crate::agents::save_servers(
             &app,
-            &[crate::tunnel::panel::TServer {
+            &[crate::agents::TServer {
                 id: "s-de".into(),
                 name: "DE".into(),
                 node: "n-de".into(),
@@ -2773,7 +2773,7 @@ enum Claimed {
     /// the panel-wide token of Add node, and when it runs out
     Panel { token: String, expires: String },
     /// the token of one server added in Servers (its VPN part)
-    Server(Box<crate::tunnel::panel::TServer>),
+    Server(Box<crate::agents::TServer>),
 }
 
 static JOIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2804,7 +2804,7 @@ impl JoinClaim {
         })
     }
 
-    fn server(&self) -> Option<&crate::tunnel::panel::TServer> {
+    fn server(&self) -> Option<&crate::agents::TServer> {
         match &self.what {
             Claimed::Server(s) => Some(s),
             Claimed::Panel { .. } => None,
@@ -3236,13 +3236,13 @@ async fn endpoint_stale(app: &App) -> bool {
         hosts.push(host_part(&n.address));
         hosts.push(host_part(&n.endpoint));
     }
-    for t in crate::tunnel::panel::servers(app) {
-        hosts.push(host_part(&crate::tunnel::panel::host_of(app, &t.id)));
-        if let Some(ip) = crate::tunnel::panel::seen_ip(&t.id) {
+    for t in crate::agents::servers(app) {
+        hosts.push(host_part(&crate::agents::host_of(app, &t.id)));
+        if let Some(ip) = crate::agents::seen_ip(&t.id) {
             hosts.push(host_part(&ip));
         }
     }
-    hosts.push(host_part(&crate::tunnel::panel::host_of(app, "local")));
+    hosts.push(host_part(&crate::agents::host_of(app, "local")));
     for k in ["DOMAIN", "ENDPOINT"] {
         if let Some(h) = app.env.get(k) {
             hosts.push(host_part(h));

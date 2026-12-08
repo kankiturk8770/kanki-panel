@@ -390,8 +390,8 @@ fn meta(app: &App, apps: usize) -> Value {
         "ip": app.db.get("my_ip"),
         "users": app.db.count("SELECT COUNT(*) FROM users"),
         "nodes": app.db.count("SELECT COUNT(*) FROM nodes"),
-        "servers": crate::tunnel::panel::servers(app).len(),
-        "tunnels": crate::tunnel::panel::tunnels(app).len(),
+        "servers": crate::agents::servers(app).len(),
+        "tunnels": crate::tunnelapi::tunnels().len(),
         "apps": apps,
     })
 }
@@ -1094,7 +1094,7 @@ static RESTORING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn header_password(h: &HeaderMap) -> String {
     h.get("x-current-password")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| crate::tunnel::link::b64decode(v.trim()))
+        .and_then(|v| crate::util::b64decode(v.trim()))
         .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default()
 }

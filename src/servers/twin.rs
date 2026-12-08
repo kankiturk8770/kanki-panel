@@ -146,7 +146,7 @@ pub fn sid_of_node(app: &App, nid: &str) -> String {
     if nid == "local" {
         return "local".into();
     }
-    crate::tunnel::panel::servers(app)
+    crate::agents::servers(app)
         .into_iter()
         .find(|s| s.node == nid)
         .map(|s| s.id)
@@ -176,7 +176,7 @@ impl Twin {
         if self.sid.is_empty() {
             return port;
         }
-        crate::tunnel::panel::port_entry_at(app, &self.sid, port, tcp, &self.host)
+        crate::agents::port_entry_at(app, &self.sid, port, tcp, &self.host)
             .map(|x| x.1)
             .unwrap_or(port)
     }
@@ -189,9 +189,9 @@ impl Twin {
         if self.sid.is_empty() {
             return Some(port);
         }
-        match crate::tunnel::panel::port_entry_at(app, &self.sid, port, tcp, &self.host) {
+        match crate::agents::port_entry_at(app, &self.sid, port, tcp, &self.host) {
             Some(x) => Some(x.1),
-            None if crate::tunnel::panel::has_port_tunnels(app, &self.sid) => None,
+            None if crate::tunnelapi::has_port_tunnels(&self.sid) => None,
             None => Some(port),
         }
     }
@@ -231,15 +231,15 @@ pub fn auto_host(app: &App, sid: &str, port: Option<u16>, tcp: Option<bool>) -> 
             None => vec![false, true],
         };
         for tcp in order {
-            if let Some((entry, _)) = crate::tunnel::panel::port_entry(app, sid, p, tcp) {
-                let h = crate::tunnel::panel::host_of(app, &entry);
+            if let Some((entry, _)) = crate::tunnelapi::port_entry(sid, p, tcp) {
+                let h = crate::agents::host_of(app, &entry);
                 if !h.is_empty() {
                     return h;
                 }
             }
         }
     }
-    crate::tunnel::panel::entry_host(app, sid)
+    crate::agents::entry_host(app, sid)
 }
 
 pub fn default_name(server_name: &str) -> String {
@@ -296,7 +296,7 @@ pub fn of_server(app: &App, sid: &str, port: u16, tcp: bool) -> Option<Twin> {
 /// None = no tunnel ends at this server.
 pub fn name_of_node(app: &App, n: &Node) -> Option<String> {
     let sid = sid_of_node(app, &n.id);
-    if sid.is_empty() || crate::tunnel::panel::entry_host(app, &sid).is_empty() {
+    if sid.is_empty() || crate::agents::entry_host(app, &sid).is_empty() {
         return None;
     }
     let set = all(app)
@@ -318,7 +318,7 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
     let auto = if sid.is_empty() {
         String::new()
     } else {
-        crate::tunnel::panel::entry_host(app, &sid)
+        crate::agents::entry_host(app, &sid)
     };
     let mut ports: Vec<Value> = vec![];
     // where the server's own (main) configs point: its own address, or an Iran entry ("tunnel")
@@ -405,8 +405,9 @@ mod tests {
         assert!(valid_host("1.example.com"));
     }
 
-    /// 3.61: every core's second config takes the Iran server of the tunnel that carries its own port (Kanki,
-    /// KANKI-UP or the forwarded ports of an AmneziaWG link), never a typed address, and follows a moved tunnel
+    /// 3.61: every core's second config takes the Iran server of the tunnel that carries its own port (the
+    /// controller's `carries`: a link's ports or an AmneziaWG link's forwards), never a typed address, and follows
+    /// a moved tunnel
     #[test]
     fn each_core_follows_the_tunnel_of_its_port() {
         let app = crate::test_app();
@@ -417,11 +418,22 @@ mod tests {
             { "id": "ir4", "name": "Iran 4", "token": "z", "addr": "ir4.example.com" }, { "id": "s-tr", "name": "Turkey", "token": "w", "node": "tr" }]);
         app.db.set("tun_servers", &srv.to_string());
         // WireGuard and AmneziaWG through Iran 2; Hysteria2 through Iran 3 (KANKI-UP, 8444 on Iran)
-        let list = json!([
-            { "id": "a", "name": "a", "entry": "ir2", "exit": "s-tr", "transport": "game", "enabled": true, "udp": ["51820", "51821"] },
-            { "id": "b", "name": "b", "entry": "ir3", "exit": "s-tr", "kind": "kup", "transport": "kup", "mode": "direct", "port": 29000, "enabled": true, "udp": ["8444:8443"] },
+        let t = |id: &str, entry: &str, udp: &[(u16, u16)]| crate::tunnelapi::Tunnel {
+            id: id.into(),
+            name: id.into(),
+            entry: entry.into(),
+            exit: "s-tr".into(),
+            enabled: true,
+            carries: crate::tunnelapi::Carries {
+                tcp: vec![],
+                udp: udp.to_vec(),
+            },
+            ..Default::default()
+        };
+        crate::tunnelapi::test_set(vec![
+            t("a", "ir2", &[(51820, 51820), (51821, 51821)]),
+            t("b", "ir3", &[(8444, 8443)]),
         ]);
-        app.db.set("tun_list", &list.to_string());
         // an address typed before 3.61 changes nothing
         app.db.set("srv_tunnel", &json!({ "s-tr": { "on": true, "host": "old.example.com", "cores": { "wg": "old.example.com" } } }).to_string());
         let host = |c: &str| of_node_core(&app, &n, c).map(|t| t.host);
@@ -429,11 +441,10 @@ mod tests {
         assert_eq!(host("awg").as_deref(), Some("ir2.example.com"));
         assert_eq!(host("hy2").as_deref(), Some("ir3.example.com"));
         // the Hysteria2 tunnel moved to Iran 4, as an AmneziaWG link forwarding the port: the address follows
-        let list = json!([
-            { "id": "a", "name": "a", "entry": "ir2", "exit": "s-tr", "transport": "game", "enabled": true, "udp": ["51820", "51821"] },
-            { "id": "c", "name": "c", "entry": "ir4", "exit": "s-tr", "kind": "awg", "enabled": true, "awg": { "n": 2, "port": 51900, "fwd_udp": ["8443"] } },
+        crate::tunnelapi::test_set(vec![
+            t("a", "ir2", &[(51820, 51820), (51821, 51821)]),
+            t("c", "ir4", &[(8443, 8443)]),
         ]);
-        app.db.set("tun_list", &list.to_string());
         assert_eq!(host("hy2").as_deref(), Some("ir4.example.com"));
         // the Servers page shows the same, and names the copies
         let v = super::info(&app, "s-tr", Some("tr"));
@@ -445,8 +456,7 @@ mod tests {
             .iter()
             .any(|p| p["core"] == "hy2" && p["host"] == "ir4.example.com"));
         // Hysteria2's port is carried by no tunnel now: no second config that would never connect
-        let list = json!([{ "id": "a", "name": "a", "entry": "ir2", "exit": "s-tr", "transport": "game", "enabled": true, "udp": ["51820", "51821"] }]);
-        app.db.set("tun_list", &list.to_string());
+        crate::tunnelapi::test_set(vec![t("a", "ir2", &[(51820, 51820), (51821, 51821)])]);
         assert!(host("hy2").is_none());
         assert_eq!(host("wg").as_deref(), Some("ir2.example.com"));
         assert_eq!(name_of_node(&app, &n).as_deref(), Some("Turkey (تانل)"));

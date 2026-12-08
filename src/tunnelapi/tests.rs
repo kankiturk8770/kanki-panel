@@ -1,0 +1,188 @@
+//! The panel's reading of the controller's state: ports followed back through tunnels, the alerts, and the checks
+//! on what is passed to the controller. Every test works on its own `Snapshot` (the shared copy is never touched).
+use super::*;
+use std::collections::HashSet;
+
+fn tun(id: &str, entry: &str, exit: &str, tcp: &[(u16, u16)], udp: &[(u16, u16)]) -> Tunnel {
+    Tunnel {
+        id: id.into(),
+        name: format!("T-{}", id),
+        entry: entry.into(),
+        exit: exit.into(),
+        kind: "link".into(),
+        transport: "tcp".into(),
+        enabled: true,
+        carries: Carries {
+            tcp: tcp.to_vec(),
+            udp: udp.to_vec(),
+        },
+        ..Default::default()
+    }
+}
+
+fn snap(tunnels: Vec<Tunnel>) -> Snapshot {
+    Snapshot {
+        tunnels,
+        at: 1,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_panel_and_the_controller_name_the_panel_server_apart() {
+    assert_eq!(agent_id("local"), PANEL_AGENT);
+    assert_eq!(server_id(PANEL_AGENT), "local");
+    assert_eq!(agent_id("tabc1234"), "tabc1234");
+    assert_eq!(server_id(&agent_id("tabc1234")), "tabc1234");
+}
+
+#[test]
+fn a_port_is_followed_back_to_the_first_iran_server() {
+    // Iran (ir) 9443 → Turkey (tr) 8443 → Germany (de) 443; UDP 51820 straight from ir to de
+    let s = snap(vec![
+        tun("a", "tr", "de", &[(8443, 443)], &[]),
+        tun("b", "ir", "tr", &[(9443, 8443)], &[]),
+        tun("c", "ir", "de", &[], &[(51820, 51820)]),
+    ]);
+    assert_eq!(
+        port_entry_in(&s, "de", 443, true),
+        Some(("ir".into(), 9443))
+    );
+    assert_eq!(
+        port_entry_in(&s, "de", 51820, false),
+        Some(("ir".into(), 51820))
+    );
+    // TCP and UDP are apart, and a port no tunnel carries has no entry
+    assert_eq!(port_entry_in(&s, "de", 51820, true), None);
+    assert_eq!(port_entry_in(&s, "de", 80, true), None);
+    assert_eq!(first_entry_in(&s, "de"), "ir");
+    assert_eq!(first_entry_in(&s, "ir"), "");
+    assert_eq!(carried_to_in(&s, "de", 51820, false), Some("T-c".into()));
+    assert_eq!(carried_to_in(&s, "de", 51821, false), None);
+}
+
+#[test]
+fn a_loop_of_tunnels_ends_and_a_disabled_one_carries_nothing() {
+    let mut off = tun("x", "ir", "de", &[(443, 443)], &[]);
+    off.enabled = false;
+    let s = snap(vec![
+        tun("a", "de", "tr", &[(443, 443)], &[]),
+        tun("b", "tr", "de", &[(443, 443)], &[]),
+        off,
+    ]);
+    // de ← tr ← de: stops at tr instead of walking forever
+    assert_eq!(port_entry_in(&s, "de", 443, true), Some(("tr".into(), 443)));
+    assert!(!s.tunnels.iter().any(|t| t.enabled && t.entry == "ir"));
+}
+
+#[test]
+fn the_address_asked_for_picks_its_own_route_or_none() {
+    let s = snap(vec![
+        tun("a", "ir1", "de", &[(2001, 443)], &[]),
+        tun("b", "ir2", "de", &[(2002, 443)], &[]),
+    ]);
+    let ir2 = |e: &str| e == "ir2";
+    assert_eq!(
+        port_entry_at_in(&s, "de", 443, true, true, &ir2),
+        Some(("ir2".into(), 2002))
+    );
+    // an Iran server that carries nothing here: no config through it, not some other server's route
+    let ir3 = |e: &str| e == "ir3";
+    assert_eq!(port_entry_at_in(&s, "de", 443, true, true, &ir3), None);
+    // no address asked for: any route
+    let none = |_: &str| false;
+    assert!(port_entry_at_in(&s, "de", 443, true, false, &none).is_some());
+}
+
+#[test]
+fn alerts_judge_a_tunnel_only_while_both_ends_report() {
+    let app = crate::test_app();
+    let now = 10_000;
+    let agent = |id: &str, seen_at: i64| Agent {
+        id: id.into(),
+        enrolled: true,
+        seen_at,
+        ..Default::default()
+    };
+    let mut s = snap(vec![tun("a", "ir", "local", &[(443, 443)], &[])]);
+    s.agents = vec![agent("ir", now - 5), agent(PANEL_AGENT, now - 5)];
+    s.routes = vec![Route {
+        id: "a".into(),
+        up: false,
+        ..Default::default()
+    }];
+    let off = HashSet::new();
+    let h = health_in(&app, &s, &off, now);
+    let key = |k: &str| h.iter().find(|x| x.0 == k).map(|x| x.2);
+    assert_eq!(key("ts:ir"), Some(true));
+    assert_eq!(key("tu:a"), Some(false));
+    // the Iran agent went quiet: it is the alert, the tunnel is not judged
+    s.agents[0].seen_at = now - ONLINE_SECS - 1;
+    let h = health_in(&app, &s, &off, now);
+    assert!(h.iter().any(|x| x.0 == "ts:ir" && !x.2));
+    assert!(!h.iter().any(|x| x.0 == "tu:a"));
+    // up, slow and lossy: the ping and the path alerts
+    s.agents[0].seen_at = now;
+    s.routes[0].up = true;
+    s.routes[0].judged = Judged {
+        window: Some(Window {
+            n: 10,
+            loss: 6.0,
+            ping: TUNNEL_SLOW_MS + 1,
+            jit: 40.0,
+            max: 2000,
+        }),
+        bad: Some(true),
+    };
+    let h = health_in(&app, &s, &off, now);
+    let key = |k: &str| h.iter().find(|x| x.0 == k).map(|x| x.2);
+    assert_eq!(key("tu:a"), Some(true));
+    assert_eq!(key("tp:a"), Some(false));
+    assert_eq!(key("pq:a"), Some(false));
+    // nothing read from the controller yet: no alert at all
+    assert!(health_in(&app, &Snapshot::default(), &off, now).is_empty());
+}
+
+#[test]
+fn the_controller_settings_are_checked_before_they_are_kept() {
+    use client::{clean_pin, ApiCfg};
+    let pin = "ab".repeat(32);
+    let good = ApiCfg {
+        url: "https://10.0.0.1:7443".into(),
+        key: "k".repeat(40),
+        pin: pin.clone(),
+    };
+    assert!(good.check().is_ok());
+    // empty: tunnels are off, which is valid
+    assert!(ApiCfg::default().check().is_ok());
+    for (url, key, p) in [
+        ("http://10.0.0.1:7443", "k".repeat(40), pin.clone()),
+        ("https://10.0.0.1:7443/x", "k".repeat(40), pin.clone()),
+        ("https://user@10.0.0.1:7443", "k".repeat(40), pin.clone()),
+        ("https://10.0.0.1", "k".repeat(40), pin.clone()),
+        ("https://10.0.0.1:7443", "short".into(), pin.clone()),
+        (
+            "https://10.0.0.1:7443",
+            format!("{}\n", "k".repeat(40)),
+            pin.clone(),
+        ),
+        ("https://10.0.0.1:7443", "k".repeat(40), "zz".repeat(32)),
+        ("https://10.0.0.1:7443", "k".repeat(40), "ab".repeat(31)),
+    ] {
+        let c = ApiCfg {
+            url: url.into(),
+            key,
+            pin: p,
+        };
+        assert!(c.check().is_err(), "{} accepted", c.url);
+    }
+    // a pin copied with colons and capitals is the same pin
+    let colons = pin
+        .to_uppercase()
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join(":");
+    assert_eq!(clean_pin(&colons), Ok(pin));
+}

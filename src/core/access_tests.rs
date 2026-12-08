@@ -196,14 +196,14 @@ async fn xray_follows_the_role_of_its_machine() {
     let app = crate::test_app();
     add_node(&app, "local");
     add_node(&app, "n2");
-    let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer {
+    let mut list = crate::agents::servers(&app);
+    list.push(crate::agents::TServer {
         id: "a2".into(),
         name: "NL".into(),
         node: "n2".into(),
         ..Default::default()
     });
-    crate::tunnel::panel::save_servers(&app, &list);
+    crate::agents::save_servers(&app, &list);
     assert_eq!(crate::access::server_role(&app, "a2"), Role::Hybrid);
     let admin = token(&app, "nodes");
     let xs = crate::xray::panel::XraySettings {
@@ -656,7 +656,7 @@ async fn get_raw(app: &Arc<App>, uri: &str) -> (StatusCode, axum::http::HeaderMa
 }
 
 fn lines_of(body: &str) -> Vec<String> {
-    let raw = crate::tunnel::link::b64decode(body.trim()).unwrap_or_default();
+    let raw = crate::util::b64decode(body.trim()).unwrap_or_default();
     String::from_utf8(raw)
         .unwrap()
         .lines()
@@ -721,7 +721,7 @@ async fn the_sub_link_starts_with_the_live_status_and_keeps_the_app_headers() {
         .unwrap()
         .to_string();
     assert_eq!(
-        String::from_utf8(crate::tunnel::link::b64decode(&title).unwrap()).unwrap(),
+        String::from_utf8(crate::util::b64decode(&title).unwrap()).unwrap(),
         "Test Panel · nima"
     );
     let lines = lines_of(&body);
@@ -798,14 +798,14 @@ async fn one_switch_per_core_on_each_server() {
     let app = crate::test_app();
     add_node(&app, "local");
     add_node(&app, "n2");
-    let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer {
+    let mut list = crate::agents::servers(&app);
+    list.push(crate::agents::TServer {
         id: "a2".into(),
         name: "NL".into(),
         node: "n2".into(),
         ..Default::default()
     });
-    crate::tunnel::panel::save_servers(&app, &list);
+    crate::agents::save_servers(&app, &list);
     let admin = token(&app, "nodes");
     let set = |key: &'static str, b: Value| {
         let (app, admin) = (app.clone(), admin.clone());
@@ -912,13 +912,13 @@ async fn one_switch_per_core_on_each_server() {
     assert!(!crate::cores::is_off(&app, "n2", "wg"));
     // a server without its VPN part (3.65): a VPN core switched on installs it, which needs its agent
     // connected; this one never reported, so it is refused and nothing is asked
-    let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer {
+    let mut list = crate::agents::servers(&app);
+    list.push(crate::agents::TServer {
         id: "a3".into(),
         name: "IR".into(),
         ..Default::default()
     });
-    crate::tunnel::panel::save_servers(&app, &list);
+    crate::agents::save_servers(&app, &list);
     assert_eq!(set("a3", json!({"wg": true})).await.0, StatusCode::CONFLICT);
     assert_eq!(set("a3", json!({"xray": true})).await.0, StatusCode::OK);
     // the servers list carries every switch
@@ -951,15 +951,15 @@ async fn one_switch_per_core_on_each_server() {
 #[tokio::test]
 async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     let app = crate::test_app();
-    let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer {
+    let mut list = crate::agents::servers(&app);
+    list.push(crate::agents::TServer {
         id: "ir65".into(),
         name: "Tehran".into(),
         loc: "iran".into(),
         token: "t".repeat(40),
         ..Default::default()
     });
-    crate::tunnel::panel::save_servers(&app, &list);
+    crate::agents::save_servers(&app, &list);
     let admin = token(&app, "nodes");
     // strangers and a weak token change nothing
     let (st, _) = call(
@@ -991,7 +991,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
-    assert!(crate::tunnel::panel::servers(&app)
+    assert!(crate::agents::servers(&app)
         .iter()
         .any(|s| s.id == "ir65" && s.join.is_empty() && s.cores.is_empty()));
     // every VPN switch can be flipped; Xray never runs in Iran (4.0)
@@ -1011,7 +1011,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert!(!crate::xray::panel::has_server(&app, "ir65"));
-    crate::tunnel::panel::test_seen("ir65", crate::VERSION);
+    crate::agents::test_seen("ir65", crate::VERSION);
     // two switches flipped at the same time: both are asked for, one install
     let (a, b) = tokio::join!(
         call(
@@ -1036,7 +1036,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
         a.1,
         b.1
     );
-    let s = crate::tunnel::panel::servers(&app)
+    let s = crate::agents::servers(&app)
         .into_iter()
         .find(|s| s.id == "ir65")
         .unwrap();
@@ -1066,7 +1066,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let s = crate::tunnel::panel::servers(&app)
+    let s = crate::agents::servers(&app)
         .into_iter()
         .find(|s| s.id == "ir65")
         .unwrap();

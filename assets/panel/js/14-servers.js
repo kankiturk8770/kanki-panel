@@ -129,10 +129,9 @@ window.agHealth=function(id){toast(t('Checking…'));api('GET','/api/tunnels/ser
  var row=function(l,v){return '<div class="li"><span>'+l+'</span><span class="ltr">'+v+'</span></div>'};
  var h='<div class="list">'+row(t('Agent'),r.online?'✅ '+t('Connected'):'❌ '+t('Not connected'))+(r.seen?row(t('Last report'),N(r.age)+' s')+row(t('Version'),'v'+esc(r.version||'?')):'')+
   (r.stats&&r.stats.cpu!=null?row('CPU',N(Math.round(r.stats.cpu))+'%')+row('RAM',N(Math.round(pc(r.stats.mem_used,r.stats.mem_total)))+'%'):'')+'</div>';
- if((r.tunnels||[]).length)h+='<label class="f">'+t('Tunnels')+'</label><div class="list">'+r.tunnels.map(function(x){return '<div class="li"><span><b>'+esc(x.name)+'</b>'+(x.error?'<small>'+esc(x.error)+'</small>':'')+'</span><span>'+(x.links>0?'✅ '+N(x.links)+'/'+N(x.want):'❌')+'</span></div>'}).join('')+'</div>';
+ if((r.tunnels||[]).length)h+='<label class="f">'+t('Tunnels')+'</label><div class="list">'+r.tunnels.map(function(x){return '<div class="li"><span><b>'+esc(x.name)+'</b><small>'+t(x.role=='entry'?'Entry':'Exit')+' · '+esc(tunTr(x.transport||'fwd'))+'</small></span><span>'+(!x.enabled?t('Off'):x.up?'✅'+(x.ping?' <span class="ltr">'+N(x.ping)+' ms</span>':''):'❌')+'</span></div>'}).join('')+'</div>';
  h+=(r.issues||[]).length?'<div class="warnbox">'+r.issues.map(esc).join('<br>')+'</div>':'<p>'+t('Everything looks fine')+'</p>';
  modal(mhead(t('Health'),s.name||id)+h)}).catch(fail)};
-window.agAct=function(id,a){api('POST','/api/tunnels/servers/'+q(id)+'/agent/'+a).then(function(){toast(t(a=='restart'?'Sent: its tunnels start again in a few seconds':'Sent: the server applies everything again in a few seconds'));setTimeout(function(){load(true)},6000)}).catch(fail)};
 function srvBox(kind,title,icon,rows){
  return kuGroup(icon+' '+t(title),rows.length,'<button class="b2 sm" onclick="srvAdd(\''+jsa(kind)+'\')">'+ic('plus',14)+' '+t('Add')+'</button>',
   rows.length?'<div class="svgrid">'+rows.map(tile).join('')+'</div>':'<p class="muted ku-empty">'+t('No server yet')+'</p>')}
@@ -273,7 +272,7 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
   if(!s.local)vpnB.push(bt('',"nAssign('"+jsa(ni)+"',0)",'−','Remove from all users'))}
  // every server with an agent (Iran and abroad alike): the same controls on its agent
  if(a&&!s.local){var ai=a.id;
-  agB.push(bt('',"agHealth('"+jsa(ai)+"')",'♡','Health'),bt('',"agAct('"+jsa(ai)+"','sync')",'⇄','Sync'),bt('',"agAct('"+jsa(ai)+"','restart')",'↻','Restart services'),
+  agB.push(bt('',"agHealth('"+jsa(ai)+"')",'♡','Health'),
    bt(a.can_update?'okb':'',"srvUpdate('"+jsa(k)+"')",'⇪',a.can_update?'Update this server':'Update agent'),bt('',"tunSrvEdit('"+jsa(ai)+"')",ic('tunnel',13),'Tunnel agent settings'))}
  if(!s.local)srvB.push(bt('',"srvCmd('"+jsa(k)+"')",ic('link',13),'Show command'));
  if(a&&!s.local)srvB.push(bt('',"srvReplace('"+jsa(a.id)+"')",ic('move',13),'Replace the machine'));

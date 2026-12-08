@@ -856,6 +856,10 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
     for r in hidden_users() {
         add(r, "nat");
     }
+    // 4.0: the ports kanki-tunnel's agent on this machine needs (its own `want` list)
+    for r in tunnel_wants() {
+        add(r, "kanki-tunnel");
+    }
     for (o, rs) in &st.owners {
         for r in rs {
             add(r.clone(), o);
@@ -863,6 +867,39 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
     }
     v.retain(|r, _| valid_rule(r));
     v
+}
+
+/// kanki-tunnel's firewall state on this machine (read only): `{"want": ["443/tcp", …], "opened": […]}`
+const TUNNEL_STATE: &str = "/var/lib/kanki-tunnel/fw.json";
+
+/// The rules kanki-tunnel's agent here wants open (none when it is not installed)
+fn tunnel_wants() -> BTreeSet<String> {
+    let text = match std::fs::read_to_string(TUNNEL_STATE) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BTreeSet::new(),
+        Err(e) => {
+            eprintln!("firewall: {}: {}", TUNNEL_STATE, e);
+            return BTreeSet::new();
+        }
+    };
+    tunnel_wants_of(&text)
+}
+
+fn tunnel_wants_of(text: &str) -> BTreeSet<String> {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v) => v["want"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str())
+            .filter(|r| valid_rule(r))
+            .map(String::from)
+            .collect(),
+        Err(e) => {
+            eprintln!("firewall: {} is damaged: {}", TUNNEL_STATE, e);
+            BTreeSet::new()
+        }
+    }
 }
 
 /// the rules ufw has, on or off ("ufw show added" lists them either way)
@@ -1227,6 +1264,16 @@ pub fn close_unused(rules: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guard_keeps_kanki_tunnels_ports_and_only_real_rules() {
+        let w = tunnel_wants_of(
+            r#"{"want":["443/tcp","51820/udp","22/tcp; rm -rf /","0/tcp","x/udp"],"opened":[]}"#,
+        );
+        assert_eq!(w.into_iter().collect::<Vec<_>>(), ["443/tcp", "51820/udp"]);
+        assert!(tunnel_wants_of("not json").is_empty());
+        assert!(tunnel_wants_of(r#"{"opened":["443/tcp"]}"#).is_empty());
+    }
 
     #[test]
     fn every_open_rule_says_what_it_is_for() {

@@ -425,10 +425,6 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
             return r;
         }
     }
-    // 3.69: the hysteria upload of agents from before is gone (nothing an agent sends is run anywhere)
-    if path == "/tunnel/hy2bin/put" {
-        return (StatusCode::GONE, "gone").into_response();
-    }
     // HTTPS only: Caddy says when a request came to it over plain http
     let sub = crate::limit::is_sub_path(&path);
     let plain = req
@@ -514,15 +510,10 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     res
 }
 
-/// Reads that hand out secrets: written in the audit like changes (backup, VPN server configs, a server's
-/// install command)
+/// Reads that hand out secrets: written in the audit like changes (backup, a server's install command)
 fn sensitive_read(m: &Method, path: &str) -> bool {
     *m == Method::GET
         && (path == "/api/backup"
-            || path.ends_with("/awgconf/entry")
-            || path.ends_with("/awgconf/exit")
-            || path.contains("/awgconf/")
-            || path.contains("/hy2conf/")
             || (path.starts_with("/api/servers/") && path.ends_with("/command")))
 }
 

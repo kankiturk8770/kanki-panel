@@ -109,23 +109,23 @@ async fn an_oversized_request_is_refused_before_it_is_read_whole() {
 }
 
 fn add_server(app: &Arc<App>, id: &str, token: &str, signed: bool) {
-    let mut list = crate::tunnel::panel::servers(app);
-    list.push(crate::tunnel::panel::TServer {
+    let mut list = crate::agents::servers(app);
+    list.push(crate::agents::TServer {
         id: id.into(),
         name: id.into(),
         token: token.into(),
         signed,
         ..Default::default()
     });
-    crate::tunnel::panel::save_servers(app, &list);
+    crate::agents::save_servers(app, &list);
 }
 
 fn report(body: &Value, sign_with: Option<&str>) -> Request<Body> {
     let raw = serde_json::to_vec(body).unwrap();
     let mut r =
-        Request::post(crate::tunnel::panel::REPORT_PATH).header("content-type", "application/json");
+        Request::post(crate::agents::REPORT_PATH).header("content-type", "application/json");
     if let Some(k) = sign_with {
-        for (h, v) in crate::sign::headers(k, "POST", crate::tunnel::panel::REPORT_PATH, &raw) {
+        for (h, v) in crate::sign::headers(k, "POST", crate::agents::REPORT_PATH, &raw) {
             r = r.header(h, v);
         }
     }
@@ -174,7 +174,7 @@ async fn a_server_agent_signs_its_reports_and_cannot_go_back() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{}", b);
-    assert!(crate::tunnel::panel::servers(&app)
+    assert!(crate::agents::servers(&app)
         .iter()
         .any(|s| s.id == "sg1" && s.signed));
     // from now on the bare token is not enough, even the right one (a stolen token of an old log)
@@ -195,7 +195,7 @@ async fn a_server_agent_signs_its_reports_and_cannot_go_back() {
     // not JSON: refused before anything
     let (st, _) = send(
         router(),
-        Request::post(crate::tunnel::panel::REPORT_PATH)
+        Request::post(crate::agents::REPORT_PATH)
             .body(Body::from("not json"))
             .unwrap(),
     )
@@ -272,7 +272,7 @@ async fn the_panel_signs_its_answers_to_the_agents() {
     add_server(&app, "sr1", tok, true);
     let router = || crate::api::master_router(app.clone());
     let (r, nonce) = signed_req(
-        crate::tunnel::panel::REPORT_PATH,
+        crate::agents::REPORT_PATH,
         &json!({"id": "sr1", "version": "3.69.0"}),
         tok,
     );
@@ -288,16 +288,12 @@ async fn the_panel_signs_its_answers_to_the_agents() {
     bad[1] ^= 1;
     assert!(crate::sign::verify_reply(tok, &nonce, &h, 200, &bad, crate::util::now()).is_err());
     // the same answer played back to the next report: refused
-    let (_, other) = signed_req(
-        crate::tunnel::panel::REPORT_PATH,
-        &json!({"id": "sr1"}),
-        tok,
-    );
+    let (_, other) = signed_req(crate::agents::REPORT_PATH, &json!({"id": "sr1"}), tok);
     assert!(crate::sign::verify_reply(tok, &other, &h, 200, &body, crate::util::now()).is_err());
     // removed: the «gone» is signed with the token it had
-    crate::tunnel::panel::delete_server(&app, "sr1", true).unwrap();
+    crate::agents::delete_server(&app, "sr1", true).unwrap();
     let (r, nonce) = signed_req(
-        crate::tunnel::panel::REPORT_PATH,
+        crate::agents::REPORT_PATH,
         &json!({"id": "sr1", "version": "3.69.0"}),
         tok,
     );
@@ -309,7 +305,7 @@ async fn the_panel_signs_its_answers_to_the_agents() {
     );
     // 3.85: a report signed with another key is refused, unsigned: only the removed server moves its removal on
     let (r, _) = signed_req(
-        crate::tunnel::panel::REPORT_PATH,
+        crate::agents::REPORT_PATH,
         &json!({"id": "sr1"}),
         "not-the-token",
     );
@@ -320,8 +316,9 @@ async fn the_panel_signs_its_answers_to_the_agents() {
     );
 }
 
-/// 3.69: the downloads of a server agent (program, Hysteria2, Xray): signed, or the body token only until that
-/// server signed one; another server's token or key opens nothing
+/// 3.69: the downloads of a server agent (program, Xray): signed, or the body token only until that server signed
+/// one; another server's token or key opens nothing. A file that is not a pinned release is 400: the request got
+/// past the check
 #[tokio::test]
 async fn agent_downloads_are_signed_and_cannot_go_back_to_the_body_token() {
     let app = crate::test_app();
@@ -332,8 +329,8 @@ async fn agent_downloads_are_signed_and_cannot_go_back_to_the_body_token() {
     add_server(&app, "sd1", tok, true);
     add_server(&app, "sd2", other, true);
     let router = || crate::api::master_router(app.clone());
-    let path = crate::tunnel::panel::HY2BIN_PATH;
-    let check = json!({"id": "sd1", "arch": "x86_64", "check": true});
+    let path = crate::xray::panel::XRAYBIN_PATH;
+    let check = json!({"id": "sd1", "zip": "not-a-release.zip"});
     // no token, a wrong one, another server's: refused
     for t in ["", "wrong", other] {
         let mut b = check.clone();
@@ -359,29 +356,12 @@ async fn agent_downloads_are_signed_and_cannot_go_back_to_the_body_token() {
             .unwrap(),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{}", body);
-    // it always says «have»: an agent of before never uploads its own copy any more, and the upload route is gone
-    assert!(body.contains("\"have\":true"), "{}", body);
-    let (st, _) = send(
-        router(),
-        Request::post("/tunnel/hy2bin/put")
-            .header("x-id", "sd1")
-            .header("x-token", tok)
-            .body(Body::from(vec![0u8; 64]))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(st, StatusCode::GONE);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{}", body);
     // signed with another server's key: refused; with its own: taken, answer signed
     let (r, _) = signed_req(path, &check, other);
     assert_eq!(send(router(), r).await.0, StatusCode::UNAUTHORIZED);
-    let (r, nonce) = signed_req(path, &check, tok);
-    let (st, h, body) = send_h(router(), r).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        crate::sign::verify_reply(tok, &nonce, &h, 200, &body, crate::util::now()),
-        Ok(())
-    );
+    let (r, _) = signed_req(path, &check, tok);
+    assert_eq!(send(router(), r).await.0, StatusCode::BAD_REQUEST);
     // from now on the body token is refused for this server, the other one keeps it
     let (st, _) = send(
         router(),
@@ -392,7 +372,7 @@ async fn agent_downloads_are_signed_and_cannot_go_back_to_the_body_token() {
     )
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    let mut b2 = json!({"id": "sd2", "arch": "x86_64", "check": true});
+    let mut b2 = json!({"id": "sd2", "zip": "not-a-release.zip"});
     b2["token"] = json!(other);
     let (st, _) = send(
         router(),
@@ -402,10 +382,10 @@ async fn agent_downloads_are_signed_and_cannot_go_back_to_the_body_token() {
             .unwrap(),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     // the program: asked without an update request is refused (signed or not), and never handed out unsigned
     let (r, _) = signed_req(
-        crate::tunnel::panel::BINARY_PATH,
+        crate::agents::BINARY_PATH,
         &json!({"id": "sd1", "arch": std::env::consts::ARCH}),
         tok,
     );
@@ -425,7 +405,7 @@ async fn agent_downloads_are_signed_and_cannot_go_back_to_the_body_token() {
     }
     let mut ok = 0;
     for j in jobs {
-        if j.await.unwrap().0 == StatusCode::OK {
+        if j.await.unwrap().0 == StatusCode::BAD_REQUEST {
             ok += 1;
         }
     }

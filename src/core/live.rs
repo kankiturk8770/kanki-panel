@@ -102,7 +102,7 @@ fn build(app: &App) -> UserServers {
             add(*uid, p, name, &cc, tun);
         }
     }
-    let names = crate::tunnel::panel::server_names(app);
+    let names = crate::agents::server_names(app);
     let name_of = |sid: &str| -> String {
         if sid == "local" {
             // the same name the Xray page shows for the panel server

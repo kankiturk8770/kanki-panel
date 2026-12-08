@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
-# TCP keepalive on tunnel streams (already in the tree through tokio)
+# the ACME listener binds with SO_REUSEADDR (already in the tree through tokio)
 socket2 = { version = "0.6", features = ["all"] }
 axum = "0.7"
 serde = { version = "1", features = ["derive"] }
@@ -19,32 +19,23 @@ hmac = "0.12"
 hex = "0.4"
 chrono = "0.4"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-# tunnel engine (Kanki Tunnel)
+# Xray REALITY keys (x25519); the sealed agent bodies (ChaCha20-Poly1305 with HKDF keys)
 x25519-dalek = "2"
 chacha20poly1305 = "0.10"
-chacha20 = "0.9"
 hkdf = "0.12"
 # the sealed subscription of the Kanki app (AES-256-GCM)
 aes-gcm = "0.10"
-tokio-tungstenite = "0.24"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # public CA roots for the pinned clients (a CA-valid certificate needs no pin)
 webpki-roots = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rcgen = "0.13"
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
-tokio_kcp = "0.9"
-# game transport: Reed-Solomon FEC over KCP datagrams
-reed-solomon-simd = "3.0.1"
-# faketcp transport: raw IP/TCP packet crafting (udp2raw style)
 libc = "0.2"
-h2 = "0.4"
 http = "1"
 bytes = "1"
-# signing (ring) and serving axum over TLS (Kanki DNS over HTTPS)
+# signing and the panel pin (ring)
 ring = "0.17"
-hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 # the panel page and script are sent gzipped once compressed (850 KB → ~250 KB on a phone)
 flate2 = "1"
 # the bot's admin mini app reaches the bot's own panel routes inside the process (miniapp::admin_panel)

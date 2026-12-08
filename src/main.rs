@@ -124,8 +124,12 @@ mod shop;
 #[path = "bot/upgrade.rs"]
 mod upgrade;
 
-// tunnel: tunnels between servers and tunnel servers; the wire protocols in src/tunnel/transport
-mod tunnel;
+// agents: the server registry, the server agent (Xray, firewall guard, updates) and server removals (src/agents)
+#[path = "agents/mod.rs"]
+mod agents;
+// tunnelapi: the client of the kanki-tunnel controller (tunnels, agents, routes) and its panel pages (src/tunnelapi)
+#[path = "tunnelapi/mod.rs"]
+mod tunnelapi;
 
 // xray: Xray-core on the servers and its part of the panel
 mod xray;
@@ -293,7 +297,7 @@ fn pin_key(key: &str) -> String {
 }
 
 fn usage() {
-    println!("kanki-panel {}\n\nCommands:\n  serve                      run the main panel (default)\n  node                       run the node agent\n  tunnel-agent               run the tunnel agent (servers that only carry tunnels)\n  tunnel-run <file.json>     run a standalone tunnel from a JSON file (no panel); add --check to only validate it\n  hash-password <pass>       print a password hash\n  reset-admin <user> <pass>  reset admin login, sessions and 2FA\n  reset-security             clear IP allow/deny lists and disable 2FA\n  set-bot <token> <admins>   set / change the Telegram sales bot (empty token = remove)\n  version", VERSION);
+    println!("kanki-panel {}\n\nCommands:\n  serve                      run the main panel (default)\n  node                       run the node agent\n  tunnel-agent               run the server agent (Xray, firewall guard, updates) on a server without a node\n  hash-password <pass>       print a password hash\n  reset-admin <user> <pass>  reset admin login, sessions and 2FA\n  reset-security             clear IP allow/deny lists and disable 2FA\n  set-bot <token> <admins>   set / change the Telegram sales bot (empty token = remove)\n  version", VERSION);
 }
 
 /// A secret given to the command line: "-" or nothing = the first line of stdin (3.68: so it is not in the
@@ -381,16 +385,6 @@ fn harden_units() {
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("serve");
-    // SIGTERM (systemd stop, update) skips Drop: take the faketcp iptables rules away first
-    tokio::spawn(async {
-        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            s.recv().await;
-            tunnel::faketcp::remove_own_rules();
-            std::process::exit(0);
-        }
-    });
-
     match cmd {
         "hash-password" => {
             // 3.68: the password comes on stdin ("-" or no argument), never as an argument other users could read
@@ -415,10 +409,9 @@ async fn main() {
             netq::spawn();
             // what the retired cores (microtun, KPING, the old gaming core) left on this server
             let _ = tokio::task::spawn_blocking(sync::forget_retired).await;
-            tunnel::agent::run(VERSION).await;
+            agents::agent::run(VERSION).await;
             return;
         }
-        // standalone tunnel, no panel and no database: runs the tunnels written in a JSON file
         // the installer, after it put a moved or restored panel's database in place: the certificates of
         // the backup (only what this machine lacks)
         "restore-files" => {
@@ -447,19 +440,6 @@ async fn main() {
                     std::process::exit(1);
                 }
             }
-            return;
-        }
-        "tunnel-run" => {
-            let Some(path) = args.get(2) else {
-                eprintln!("usage: kanki-panel tunnel-run <tunnel.json>   (see docs/examples/)");
-                std::process::exit(1);
-            };
-            // `--check`: only validate the file and print the ports to open (starts nothing)
-            if args.get(3).map(|s| s.as_str()) == Some("--check") {
-                tunnel::agent::check_file(path);
-                return;
-            }
-            tunnel::agent::run_file(path).await;
             return;
         }
         _ => {}
@@ -644,7 +624,9 @@ async fn main() {
     auth::legacy_key_start(&app.db);
     // upgrade legacy sha256 admin hash stored in the db is done at next successful login
 
-    tunnel::panel::upgrade_saved(&app);
+    // 3.61: the typed Iran addresses of the second config go once (the tunnels give them)
+    twin::drop_retired(&app);
+    agents::forget_old_tunnels(&app);
     tokio::spawn(sync::run(app.clone()));
     // deleted nodes that were off at the time are asked again to remove themselves
     tokio::spawn(api::leftover_loop(app.clone()));
@@ -652,14 +634,16 @@ async fn main() {
     tokio::spawn(exitgeo::run(app.clone()));
     // what every server's network card moved (the traffic table of the servers)
     tokio::spawn(srvtraffic::run(app.clone()));
-    tokio::spawn(tunnel::panel::local_loop(app.clone()));
+    tokio::spawn(agents::local_loop(app.clone()));
+    // the kanki-tunnel controller's tunnels, agents and routes, read every 10 seconds
+    tokio::spawn(tunnelapi::refresh_loop(app.clone()));
     // a node and an agent of the same machine (added apart before 3.9) are shown as one server
     tokio::spawn(servers::link_loop(app.clone()));
     // the direct names of the servers (fr.example.com …) for the app's direct configs, checked every 5 minutes
     tokio::spawn(direct::run(app.clone()));
     // this server's public IP, written into every backup
     tokio::spawn(migrate::ip_loop(app.clone()));
-    tokio::spawn(tunnel::panel::auto_update_loop(app.clone()));
+    tokio::spawn(agents::auto_update_loop(app.clone()));
     tokio::spawn(xray::panel::local_loop(app.clone()));
     // certificates of this server (Xray) that are close to their end
     certbot::renew_loop();
@@ -769,7 +753,7 @@ async fn serve_on(what: &str, bind: &str, port: &str, router: axum::Router) {
         eprintln!("{}: the port {:?} is not a port", what, port);
         std::process::exit(1);
     };
-    let addr = tunnel::engine::host_port(
+    let addr = util::host_port(
         bind.trim().trim_start_matches('[').trim_end_matches(']'),
         port,
     );

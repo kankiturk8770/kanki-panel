@@ -1101,6 +1101,38 @@ pub fn b64(data: &[u8]) -> String {
     o
 }
 
+/// Standard base64 (padding optional, whitespace skipped); None on any other character
+pub fn b64decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0;
+    for ch in s.bytes() {
+        let v = match ch {
+            b'A'..=b'Z' => ch - b'A',
+            b'a'..=b'z' => ch - b'a' + 26,
+            b'0'..=b'9' => ch - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\r' | b'\n' | b'\t' => continue,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The TLS crypto provider every rustls config of the panel uses
+pub fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// SVG QR code (None if data too large)
 pub fn qr_svg(data: &str) -> Option<String> {
     use qrcode::render::svg;
@@ -1612,5 +1644,15 @@ mod private_tests {
         );
         chmod_if_present(&format!("{}/missing", d), 0o600).unwrap();
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+/// "host:port", with an IPv6 address in brackets ("[::1]:443")
+pub fn host_port(host: &str, port: u16) -> String {
+    let h = host.trim();
+    if h.contains(':') && !h.starts_with('[') {
+        format!("[{}]:{}", h, port)
+    } else {
+        format!("{}:{}", h, port)
     }
 }

@@ -1,16 +1,15 @@
-//! The tunnel agent: runs on a server that only carries tunnels (for example the Iran server).
-//! No VPN is installed there. Every 5 seconds it tells the panel how its tunnels are doing and
-//! gets the list of tunnels it should run. The last list is kept on disk, so the tunnels keep
-//! working after a reboot even if the panel cannot be reached.
+//! The server agent (`kanki-panel tunnel-agent`): runs on every server next to its VPN part. Every 5 seconds it
+//! reports to the panel (signed) and gets what this machine should run: Xray, the Iran subscription listener,
+//! the firewall guard, the VPN part's setup and program updates. 4.0: tunnels are not run here any more; they
+//! run in kanki-tunnel's own agent.
 
-use super::engine::{parse_ports, Manager, Spec};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const ENV_FILE: &str = "/etc/kanki/tunnel.env";
-const CACHE: &str = "/var/lib/kanki/tunnels.json";
+/// The tunnel list an agent before 4.0 kept (removed at start)
+const OLD_TUNNELS: &str = "/var/lib/kanki/tunnels.json";
 /// TOFU pin of the panel's certificate for INSECURE installs (see `panel_client`)
 pub const PIN_FILE: &str = "/etc/kanki/panel.pin";
 
@@ -115,14 +114,6 @@ pub fn check_reply(
     Ok(())
 }
 
-/// The address the agent talks to the panel through right now, and whether it is a CDN one
-static NOW: Mutex<Option<(String, bool)>> = Mutex::new(None);
-
-/// (address, through a CDN) the agent uses now; None outside the tunnel agent
-pub fn panel_now() -> Option<(String, bool)> {
-    NOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
 fn good_url(u: &str) -> bool {
     u.starts_with("https://")
         && u.len() <= 200
@@ -202,91 +193,6 @@ pub fn panel_client(insecure: bool, timeout: Duration) -> reqwest::Client {
             .tcp_keepalive(crate::pin::TCP_KEEPALIVE)
             .build()
             .expect("http")
-    }
-}
-
-/// Opens the ports the tunnels listen on in ufw (when ufw is on) and closes the ones of tunnels that
-/// were deleted or changed (see `fw`). Blocking.
-pub fn open_ports(specs: &[Spec]) {
-    let mut want = vec![];
-    for s in specs {
-        if let Some(a) = &s.awg {
-            if a.open_udp > 0 {
-                want.push(format!("{}/udp", a.open_udp));
-            }
-            if a.role == "entry" {
-                for (p, _) in parse_ports(&a.fwd_tcp) {
-                    want.push(format!("{}/tcp", p));
-                }
-                for (p, _) in parse_ports(&a.fwd_udp) {
-                    want.push(format!("{}/udp", p));
-                }
-            }
-            continue;
-        }
-        if let Some(y) = &s.hy2 {
-            if y.role == "exit" && y.listen > 0 {
-                want.push(format!("{}/udp", y.listen));
-            } else {
-                for (p, _) in parse_ports(&y.fwd_tcp) {
-                    want.push(format!("{}/tcp", p));
-                }
-                for (p, _) in parse_ports(&y.fwd_udp) {
-                    want.push(format!("{}/udp", p));
-                }
-            }
-            continue;
-        }
-        // KANKI-UP: the users' UDP ports of the entry. The exit's raw ports stay closed on purpose: udp2raw
-        // reads them before the firewall, and an open one would let the kernel answer (RST / unreachable)
-        if let Some(k) = &s.kup {
-            for w in k {
-                if w.role == "entry" {
-                    // the measuring pair listens on 127.0.0.1 only: nothing to open
-                    if !w.probe {
-                        want.push(format!("{}/udp", w.listen));
-                    }
-                } else if w.cfg.easy() {
-                    // easy-faketcp: the kernel's own TCP connection, so its port is opened like any listener
-                    want.push(format!("{}/tcp", w.listen));
-                }
-            }
-            continue;
-        }
-        // a smart-test tunnel: its port, TCP and UDP, on both servers while the test runs (the panel's firewall
-        // may be on everywhere); the test's tunnels go when it ends and `fw::sync` closes the port again
-        if s.probe && s.port > 0 {
-            want.push(format!("{}/tcp", s.port));
-            want.push(format!("{}/udp", s.port));
-            continue;
-        }
-        if s.listens() && s.port > 0 {
-            // quic, kcp, hq and game run over UDP; dual listens on UDP and TCP of the same number;
-            // faketcp's packets are TCP on the wire
-            for proto in listen_protos(&s.transport) {
-                want.push(format!("{}/{}", s.port, proto));
-            }
-        }
-        // a tunnel that takes its users' ports on 127.0.0.1 only (a core of this machine behind it)
-        if s.role == "entry" && !s.bind.trim().starts_with("127.") {
-            for (a, _) in parse_ports(&s.tcp) {
-                want.push(format!("{}/tcp", a));
-            }
-            for (a, _) in parse_ports(&s.udp) {
-                want.push(format!("{}/udp", a));
-            }
-        }
-    }
-    crate::fw::sync("tunnels", want);
-}
-
-/// The protocols a tunnel's own port listens on: quic, kcp, hq and game run over UDP; dual listens on UDP and TCP of
-/// the same number; faketcp's packets are TCP on the wire
-fn listen_protos(transport: &str) -> &'static [&'static str] {
-    match transport {
-        "quic" | "kcp" | "hq" | "game" => &["udp"],
-        "dual" => &["tcp", "udp"],
-        _ => &["tcp"],
     }
 }
 
@@ -590,7 +496,7 @@ fn uninstall_self() {
         SIG_STATE.into(),
         "/var/lib/kanki/subsrv.json".into(),
         "/etc/sysctl.d/90-kanki-tunnel.conf".into(),
-        CACHE.into(),
+        OLD_TUNNELS.into(),
     ];
     files.extend(
         ["json", "log", "exit", "sh", "env"]
@@ -618,7 +524,7 @@ async fn update_from_panel(
     id: &str,
     token: &str,
 ) -> Result<(), String> {
-    let path = crate::tunnel::panel::BINARY_PATH;
+    let path = crate::agents::BINARY_PATH;
     let (raw, hs) = signed_body(id, token, path, json!({ "arch": std::env::consts::ARCH }));
     let nonce = hs
         .iter()
@@ -652,7 +558,7 @@ async fn update_from_panel(
         .headers()
         .get("x-minisig")
         .and_then(|v| v.to_str().ok())
-        .and_then(crate::tunnel::link::b64decode)
+        .and_then(crate::util::b64decode)
         .map(|b| String::from_utf8_lossy(&b).to_string());
     let bytes = r.bytes().await.map_err(|e| e.to_string())?;
     check_reply(token, &nonce, &rh, status, &bytes)?;
@@ -701,17 +607,13 @@ pub async fn run(version: &str) {
         "kanki tunnel agent {} for {} (server {})",
         version, panel, id
     );
-    let mgr = Arc::new(Manager::default());
-    let mut last = String::new();
-    if let Ok(t) = std::fs::read_to_string(CACHE) {
-        if let Ok(specs) = serde_json::from_str::<Vec<Spec>>(&t) {
-            eprintln!("starting {} saved tunnel(s)", specs.len());
-            let ps = specs.clone();
-            mgr.apply(specs).await;
-            off_thread("open ports", move || open_ports(&ps)).await;
-            last = t;
-        }
-    }
+    // 4.0: tunnels run in kanki-tunnel's own agent. What this agent ran before (its saved list and the firewall
+    // ports it opened for it) goes once, so the two never hold the same port
+    remove_logged(OLD_TUNNELS);
+    off_thread("close old tunnel ports", || {
+        crate::fw::sync("tunnels", Vec::<String>::new())
+    })
+    .await;
     // 3.69: the panel's certificate key from the join command (PANEL_PIN=ca:sha256//… | self:sha256//…) is the
     // pin from the very first contact (no trust on first use); a pin file already there (renewals) is kept
     let given = env
@@ -766,7 +668,6 @@ pub async fn run(version: &str) {
     let (mut listen, mut listen_at) = (serde_json::Value::Null, std::time::Instant::now());
     let mut panel_old: Option<std::time::Instant> = None;
     loop {
-        let st = mgr.statuses().await;
         let (xray_ver, mut xray_st) = off_thread("Xray status", || {
             (crate::xray::applied_ver(), crate::xray::status())
         })
@@ -804,12 +705,13 @@ pub async fn run(version: &str) {
         if panel_old.is_some_and(|t| t.elapsed() >= Duration::from_secs(600)) {
             panel_old = None;
         }
-        let mut body = json!({ "id": id, "version": version, "status": st, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
+        let mut body = json!({ "id": id, "version": version, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
         // the last warnings and errors of Kanki's services here, once a minute, for the panel's Logs page (3.58.1)
         if logs_at.elapsed() >= std::time::Duration::from_secs(60) {
             logs_at = std::time::Instant::now();
             let units: Vec<String> = [
                 "kanki-tunnel",
+                "kanki-tunnel-agent",
                 "kanki-node",
                 "hysteria-server",
                 "wg-quick@wg0",
@@ -830,10 +732,10 @@ pub async fn run(version: &str) {
         let raw = serde_json::to_vec(&body).unwrap_or_default();
         let post = |c: &reqwest::Client, base: &str| {
             let rb = c
-                .post(format!("{}{}", base, crate::tunnel::panel::REPORT_PATH))
+                .post(format!("{}{}", base, crate::agents::REPORT_PATH))
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(raw.clone());
-            crate::sign::sign_nonce(rb, &token, "POST", crate::tunnel::panel::REPORT_PATH, &raw)
+            crate::sign::sign_nonce(rb, &token, "POST", crate::agents::REPORT_PATH, &raw)
         };
         // on another address: the first one is tried again every five minutes, with a short wait (taken back only
         // when its answer checks out)
@@ -852,7 +754,6 @@ pub async fn run(version: &str) {
             }
         }
         let (base, alt) = cands[idx].clone();
-        *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((base.clone(), alt));
         let http = if alt { &http_ca } else { &http };
         let reply = match early {
             Some(r) => r,
@@ -898,18 +799,13 @@ pub async fn run(version: &str) {
                 // row, so one odd answer does not wipe a working server)
                 gone += 1;
                 if gone >= 3 {
-                    eprintln!("the panel removed this server: removing every tunnel and service Kanki installed here");
-                    mgr.apply(vec![]).await;
+                    eprintln!("the panel removed this server: removing every service Kanki installed here");
                     if let Some(Err(e)) =
                         off_thread("Xray removal", || crate::xray::deploy(None, None)).await
                     {
                         eprintln!("Xray removal: {}", e);
                     }
                     subsrv.apply(None).await;
-                    remove_logged(CACHE);
-                    last.clear();
-                    // the Hysteria2 / AmneziaWG tunnel workers stop their units and routes by themselves
-                    tokio::time::sleep(Duration::from_secs(5)).await;
                     off_thread("uninstall", uninstall_self).await;
                 }
                 None
@@ -929,7 +825,10 @@ pub async fn run(version: &str) {
             Reply::Unreachable(e) => {
                 fails += 1;
                 if fails % 12 == 1 {
-                    eprintln!("cannot reach the panel ({}); the tunnels keep running", e);
+                    eprintln!(
+                        "cannot reach the panel ({}); what runs here keeps running",
+                        e
+                    );
                 }
                 None
             }
@@ -949,16 +848,6 @@ pub async fn run(version: &str) {
                     cands = candidates(&panel, &main_named, &alt_named);
                     idx = cands.iter().position(|c| c.0 == base).unwrap_or(0);
                 }
-            }
-            // "Restart services" in the panel: the tunnels stop now and start again below
-            if v["restart"].as_bool() == Some(true) {
-                eprintln!("the panel asked: restarting the tunnels");
-                mgr.apply(vec![]).await;
-                last.clear();
-            }
-            // "Sync" in the panel: everything below is applied again now (nothing kept from before)
-            if v["resync"].as_bool() == Some(true) {
-                last.clear();
             }
             // "Try SSL again" in the panel: no waiting after earlier failures
             if v["ssl_retry"].as_bool() == Some(true) {
@@ -1069,338 +958,8 @@ pub async fn run(version: &str) {
                     });
                 }
             }
-            if let Ok(specs) = serde_json::from_value::<Vec<Spec>>(v["tunnels"].clone()) {
-                let text = serde_json::to_string(&specs).unwrap_or_default();
-                if text != last {
-                    // 3.85: whole or not at all, readable by root only (the tunnels' tokens are in it)
-                    let saved = std::fs::create_dir_all("/var/lib/kanki")
-                        .and_then(|_| crate::util::write_private(CACHE, &text));
-                    match saved {
-                        Ok(()) => last = text,
-                        Err(e) => eprintln!("agent: {}: {}", CACHE, e),
-                    }
-                }
-                let ps = specs.clone();
-                // stopped first, so the ports of a deleted tunnel are free when they are closed
-                mgr.apply(specs).await;
-                off_thread("open ports", move || open_ports(&ps)).await;
-            }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
-    }
-}
-
-// ------------------------------------------------------------------ standalone mode (no panel)
-
-/// Reads the tunnel descriptions of a standalone run: one `Spec` object or a list of them. Gives
-/// every tunnel without an id one (`t1`, `t2`, …) and refuses descriptions that cannot work.
-pub fn parse_spec_file(text: &str) -> Result<Vec<Spec>, String> {
-    let mut specs: Vec<Spec> = match serde_json::from_str::<Vec<Spec>>(text) {
-        Ok(v) => v,
-        Err(_) => vec![serde_json::from_str::<Spec>(text)
-            .map_err(|e| format!("the file is not a tunnel description: {}", e))?],
-    };
-    if specs.is_empty() {
-        return Err("the file has no tunnel".into());
-    }
-    for (i, s) in specs.iter_mut().enumerate() {
-        if s.id.trim().is_empty() {
-            s.id = format!("t{}", i + 1);
-        }
-        if s.name.trim().is_empty() {
-            s.name = s.id.clone();
-        }
-        if s.mode.is_empty() {
-            s.mode = "reverse".into();
-        }
-        if s.role != "entry" && s.role != "exit" {
-            return Err(format!("tunnel {}: \"role\" must be \"entry\" (the side users connect to) or \"exit\" (the side that reaches the targets)", s.id));
-        }
-        if s.mode != "reverse" && s.mode != "direct" {
-            return Err(format!(
-                "tunnel {}: \"mode\" must be \"reverse\" or \"direct\"",
-                s.id
-            ));
-        }
-        if !super::panel::TRANSPORTS.contains(&s.transport.as_str()) {
-            return Err(format!(
-                "tunnel {}: unknown transport \"{}\" (use one of: {})",
-                s.id,
-                s.transport,
-                super::panel::TRANSPORTS.join(", ")
-            ));
-        }
-        // the UDP mask key comes from this token and the wire shows a 4-byte tag of it, so a
-        // short token can be brute-forced offline by a watcher: require real entropy
-        if s.token.len() < 24 {
-            return Err(format!(
-                "tunnel {}: \"token\" is the shared secret of both ends and a watcher can brute-force a short one offline; use at least 24 random characters (for example: openssl rand -hex 24)",
-                s.id
-            ));
-        }
-        // the example files carry public placeholders: running one unchanged would give the tunnel a
-        // secret everybody knows, or point it at an address that does not exist
-        if s.token.contains("CHANGE-ME") {
-            return Err(format!("tunnel {}: \"token\" is still the placeholder from the example; make your own, the same on both servers (for example: openssl rand -hex 24)", s.id));
-        }
-        if s.remote.contains("_PUBLIC_IP") {
-            return Err(format!("tunnel {}: \"remote\" still has the placeholder {}; write the real address of the other server", s.id, s.remote));
-        }
-        if s.listens() && s.port == 0 {
-            return Err(format!(
-                "tunnel {}: this side listens, so \"port\" is required",
-                s.id
-            ));
-        }
-        if !s.listens() && s.remote.trim().is_empty() {
-            return Err(format!("tunnel {}: this side dials, so \"remote\" (host:port of the other side) is required", s.id));
-        }
-        if s.role == "entry"
-            && parse_ports(&s.tcp).is_empty()
-            && parse_ports(&s.udp).is_empty()
-            && !s.probe
-        {
-            return Err(format!(
-                "tunnel {}: the entry needs at least one port in \"tcp\" or \"udp\" to carry",
-                s.id
-            ));
-        }
-        if s.path.is_empty() {
-            s.path = "/".into();
-        }
-    }
-    let mut ids = HashSet::new();
-    for s in &specs {
-        if !ids.insert(s.id.clone()) {
-            return Err(format!("two tunnels have the id \"{}\"", s.id));
-        }
-    }
-    Ok(specs)
-}
-
-/// What a person has to open in the firewall for these tunnels, one "port/proto" per item.
-pub fn firewall_list(specs: &[Spec]) -> Vec<String> {
-    let mut v = vec![];
-    for s in specs {
-        if s.listens() && s.port > 0 {
-            for p in listen_protos(&s.transport) {
-                v.push(format!("{}/{}", s.port, p));
-            }
-        }
-        // ports taken on 127.0.0.1 only are never opened
-        if s.role == "entry" && !s.bind.trim().starts_with("127.") {
-            for (a, _) in parse_ports(&s.tcp) {
-                v.push(format!("{}/tcp", a));
-            }
-            for (a, _) in parse_ports(&s.udp) {
-                v.push(format!("{}/udp", a));
-            }
-        }
-    }
-    v.sort();
-    v.dedup();
-    v
-}
-
-/// `kanki-panel tunnel-run <file.json> --check`: only reads and validates the file. Prints the ports
-/// to open in the firewall, one `port/proto` per line on stdout, and exits 0; or prints the reason on
-/// stderr and exits 1. Nothing is started. (The installer script uses this before it touches the system.)
-pub fn check_file(path: &str) {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("cannot read {}: {}", path, e);
-            std::process::exit(1);
-        }
-    };
-    match parse_spec_file(&text) {
-        Ok(specs) => {
-            for p in firewall_list(&specs) {
-                println!("{}", p);
-            }
-        }
-        Err(e) => {
-            eprintln!("{}: {}", path, e);
-            std::process::exit(1);
-        }
-    }
-}
-
-/// `kanki-panel tunnel-run <file.json>`: runs the tunnels of the file on this machine, with no panel
-/// and no database. Put the entry description on the first server (Node A) and the exit description
-/// on the second (Node B). Ctrl-C stops it.
-pub async fn run_file(path: &str) {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("cannot read {}: {}", path, e);
-            std::process::exit(1);
-        }
-    };
-    let specs = match parse_spec_file(&text) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("{}: {}", path, e);
-            std::process::exit(1);
-        }
-    };
-    eprintln!("kanki tunnel: {} tunnel(s) from {}", specs.len(), path);
-    eprintln!(
-        "open in the firewall of this server: {}",
-        firewall_list(&specs).join(" ")
-    );
-    let mgr = Manager::default();
-    mgr.apply(specs).await;
-    let mut last = String::new();
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                eprintln!("stopping");
-                return;
-            }
-            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
-        }
-        for s in mgr.statuses().await {
-            let line = format!(
-                "{} [{}] links {}/{} rtt {} ms, in {} B, out {} B, streams {}{}",
-                s.id,
-                s.transport,
-                s.links,
-                s.want,
-                s.rtt_ms,
-                s.rx_bytes,
-                s.tx_bytes,
-                s.streams,
-                if s.error.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · last error: {}", s.error)
-                }
-            );
-            // print when something changed (with traffic the byte counters change every time)
-            if line != last {
-                eprintln!("{}", line);
-                last = line;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod standalone_tests {
-    use super::*;
-
-    #[test]
-    fn the_panel_is_tried_first_then_its_cdn_address() {
-        let v = json!({ "panel": "https://panel.example.com:2053/", "panel_alt": ["https://cdn.example.net:2053", "javascript:x", "https://a b.c", "http://plain.example"] });
-        let (m, a) = named(&v);
-        assert_eq!(m, "https://panel.example.com:2053");
-        assert_eq!(a, vec!["https://cdn.example.net:2053".to_string()]);
-        // installed with the panel's address: that one first, the CDN one only through the CA check
-        let c = candidates("https://panel.example.com:2053", &m, &a);
-        assert_eq!(
-            c,
-            vec![
-                ("https://panel.example.com:2053".to_string(), false),
-                ("https://cdn.example.net:2053".to_string(), true)
-            ]
-        );
-        // a server pointed at the CDN by hand (it could not reach the panel to update): the panel's own address
-        // comes first again once the panel names it, and the CDN one stays a CDN one
-        let c = candidates("https://cdn.example.net:2053", &m, &a);
-        assert_eq!(
-            c,
-            vec![
-                ("https://panel.example.com:2053".to_string(), false),
-                ("https://cdn.example.net:2053".to_string(), true)
-            ]
-        );
-        // an older panel names nothing: only the installed address
-        assert_eq!(
-            candidates("https://p.example", "", &[]),
-            vec![("https://p.example".to_string(), false)]
-        );
-    }
-
-    const GOOD: &str = r#"{"role":"entry","mode":"direct","transport":"dual","remote":"203.0.113.5:443","token":"0123456789abcdef01234567","tcp":["2222:22"]}"#;
-
-    #[test]
-    fn one_object_or_a_list() {
-        let one = parse_spec_file(GOOD).unwrap();
-        assert_eq!(one.len(), 1);
-        assert_eq!(one[0].id, "t1");
-        assert_eq!(one[0].path, "/");
-        let two = parse_spec_file(&format!(
-            "[{},{}]",
-            GOOD.replace("2222:22", "2223:22"),
-            GOOD.replace("\"dual\"", "\"hq\"")
-                .replace("2222:22", "2224:22")
-        ))
-        .unwrap();
-        assert_eq!(two.len(), 2);
-        assert_eq!(two[1].id, "t2");
-    }
-
-    #[test]
-    fn bad_descriptions_are_refused_with_a_reason() {
-        let bad_role = GOOD.replace("entry", "client");
-        assert!(parse_spec_file(&bad_role).unwrap_err().contains("role"));
-        let bad_tr = GOOD.replace("dual", "carrier-pigeon");
-        assert!(parse_spec_file(&bad_tr)
-            .unwrap_err()
-            .contains("unknown transport"));
-        let short = GOOD.replace("0123456789abcdef01234567", "short");
-        assert!(parse_spec_file(&short).unwrap_err().contains("token"));
-        let no_remote = GOOD.replace("203.0.113.5:443", "");
-        assert!(parse_spec_file(&no_remote).unwrap_err().contains("remote"));
-        let no_ports = GOOD.replace(r#","tcp":["2222:22"]"#, "");
-        assert!(parse_spec_file(&no_ports)
-            .unwrap_err()
-            .contains("at least one port"));
-        assert!(parse_spec_file("[]").is_err());
-        assert!(parse_spec_file("not json").is_err());
-        let dup = format!(
-            "[{},{}]",
-            GOOD.replace("{", "{\"id\":\"a\","),
-            GOOD.replace("{", "{\"id\":\"a\",")
-        );
-        assert!(parse_spec_file(&dup).unwrap_err().contains("two tunnels"));
-    }
-
-    #[test]
-    fn shipped_examples_are_valid() {
-        for text in [
-            include_str!("../../docs/examples/node-a-entry.json"),
-            include_str!("../../docs/examples/node-b-exit.json"),
-            include_str!("../../docs/examples/node-a-entry-reverse.json"),
-            include_str!("../../docs/examples/node-b-exit-reverse.json"),
-        ] {
-            // an unchanged example is refused on purpose (public secret, address that does not exist) ...
-            let why = parse_spec_file(text).unwrap_err();
-            assert!(why.contains("placeholder"), "{}", why);
-            // ... and valid once the two placeholders are filled in
-            let filled = text
-                .replace(
-                    "CHANGE-ME-same-secret-on-both-nodes-32+chars",
-                    "0123456789abcdef01234567456789abcdef",
-                )
-                .replace("NODE_A_PUBLIC_IP", "203.0.113.5")
-                .replace("NODE_B_PUBLIC_IP", "203.0.113.6");
-            let s = parse_spec_file(&filled).expect("an example file must be valid");
-            assert_eq!(s[0].transport, "dual");
-        }
-    }
-
-    #[test]
-    fn firewall_list_has_both_protocols_for_dual() {
-        let exit = r#"{"role":"exit","mode":"direct","transport":"dual","port":443,"token":"0123456789abcdef01234567"}"#;
-        let s = parse_spec_file(exit).unwrap();
-        assert_eq!(
-            firewall_list(&s),
-            vec!["443/tcp".to_string(), "443/udp".to_string()]
-        );
-        let entry = parse_spec_file(GOOD).unwrap();
-        assert_eq!(firewall_list(&entry), vec!["2222/tcp".to_string()]);
     }
 }
 
@@ -1504,27 +1063,5 @@ mod reply_tests {
             &json!({ "req": 1, "panel": "https://p.example", "join": "JOINSECRET0123456789x'; id", "ports": "" }),
         );
         assert!(inj.is_err());
-    }
-
-    #[test]
-    fn the_firewall_list_names_udp_transports_and_skips_loopback_ports() {
-        let mk = |t: &str, bind: &str| Spec {
-            id: "a".into(),
-            role: "entry".into(),
-            mode: "direct".into(),
-            transport: t.into(),
-            port: 4000,
-            bind: bind.into(),
-            tcp: vec!["2222:22".into()],
-            ..Default::default()
-        };
-        let game = Spec {
-            role: "exit".into(),
-            mode: "direct".into(),
-            ..mk("game", "")
-        };
-        assert!(firewall_list(&[game]).contains(&"4000/udp".to_string()));
-        assert!(!firewall_list(&[mk("dual", "127.0.0.1")]).contains(&"2222/tcp".to_string()));
-        assert!(firewall_list(&[mk("dual", "")]).contains(&"2222/tcp".to_string()));
     }
 }

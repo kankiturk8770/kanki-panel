@@ -1,5 +1,11 @@
 # STATE
 
+## 4.0 P3b — tunnels live in kanki-tunnel (done)
+- `src/tunnel/` deleted. `tunnelapi/` = controller client (`/api/tunnel-api` url/key/pin, key sealed), a 10 s `Snapshot` of tunnels/agents/routes, pure queries (`port_entry_in`, `carried_to_in`, `health_in`), `routes.rs` (`/api/tunnels` list/POST/PUT/DELETE with known fields only, `/api/tunnels/agents/:sid/join|DELETE`). Server "local" = agent "panel".
+- `agents/` = panel server registry + node agent (`tunnel-agent` CLI): reports, firewall guard (keeps `/var/lib/kanki-tunnel/fw.json` wants), removals, update-all; no tunnel engine. Old `tun_list` setting dropped at start.
+- subiran's hidden tunnel is one controller tunnel (`SubIran.tunnel_id`, `subiran::reconcile_tunnel`). Ports a controller tunnel carries are never moved by the panel (409 on `set_ports`).
+- UI: `12-tunnels.js` rewritten for the controller (map, list, one form for link/awg/fwd, agent install commands, controller settings); `15-routes.js` and agent sync/restart buttons removed; mini-app paths reads `tunnelapi::view`.
+
 ## 4.0 P3a — Iran Xray removed (done)
 - `access::server_refusal`/`server_allows`: Xray never runs on a server with `loc = "iran"` (`IRAN_NO_XRAY`), with or without a VPN node; its VPN cores keep following the role. `xray::panel::cfg_for` returns None there, so the agent removes Xray on its next round.
 - `servers::cores_state` takes Xray's `can`/`why` from the same rule (no dead switch); `/api/servers/:key/cores` refuses `xray: true` with 409.

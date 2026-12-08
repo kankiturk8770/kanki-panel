@@ -482,7 +482,7 @@ pub fn setup_tunnel_agent(
         .to_string();
     std::fs::create_dir_all("/etc/kanki").map_err(|e| format!("/etc/kanki: {}", e))?;
     std::fs::create_dir_all("/var/lib/kanki").map_err(|e| format!("/var/lib/kanki: {}", e))?;
-    let envf = crate::tunnel::agent::ENV_FILE;
+    let envf = crate::agents::agent::ENV_FILE;
     // the agent's token: never readable by anyone else, not even for a moment
     crate::util::write_private(
         envf,
@@ -757,18 +757,13 @@ async fn service_action(
     }
 }
 
-/// systemd (Restart=always) brings the process back. The answer goes out first; the firewall rules of this
-/// process's fake-TCP links go before it ends (no `Drop` runs on exit), off the async workers.
+/// systemd (Restart=always) brings the process back. The answer goes out first.
 pub fn restart_self() {
     #[cfg(test)]
     RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     #[cfg(not(test))]
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-        if let Err(e) = tokio::task::spawn_blocking(crate::tunnel::faketcp::remove_own_rules).await
-        {
-            eprintln!("restart: the fake-TCP rules were not removed: {}", e);
-        }
         std::process::exit(0)
     });
 }
@@ -921,7 +916,7 @@ async fn logs(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, Stri
         .get("server")
         .filter(|x| !x.is_empty() && x.as_str() != "local")
     {
-        let mut lines = crate::tunnel::panel::agent_log_lines(sid);
+        let mut lines = crate::agents::agent_log_lines(sid);
         if let Some(a) = lines.as_array_mut() {
             redact_lines(&app, a);
         }
@@ -1481,6 +1476,19 @@ pub fn repo() -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| read("/etc/kanki/repo").trim().to_string())
+}
+
+/// The GitHub repository of kanki-tunnel (its install script and releases): KANKI_TUNNEL_REPO, else the default
+pub fn tunnel_repo() -> String {
+    std::env::var("KANKI_TUNNEL_REPO")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| {
+            s.split('/').count() == 2
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
+        })
+        .unwrap_or_else(|| "kankiturk8770/kanki-tunnel".to_string())
 }
 
 pub async fn latest_version(app: &App) -> Result<String, String> {

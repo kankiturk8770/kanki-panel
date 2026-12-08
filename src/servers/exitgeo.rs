@@ -188,7 +188,7 @@ fn current_hosts(app: &App) -> Vec<(String, String)> {
     );
     // tunnel servers (Iran and abroad), for their flags in the panel
     hosts.extend(
-        crate::tunnel::panel::server_hosts(app)
+        crate::agents::server_hosts(app)
             .into_iter()
             .map(|(sid, h)| (srv_key(&sid), h)),
     );

@@ -1,0 +1,652 @@
+//! 4.0: the panel's side of the tunnels. Tunnels run in the separate kanki-tunnel service: its controller keeps
+//! them and their agents, and answers an admin API (v1, TLS with a pinned certificate, Bearer key). The panel
+//! keeps a copy of what the controller says (refreshed every few seconds) so the subscription, the servers page
+//! and the alerts read it without waiting on the network, and turns the admin's changes into API calls.
+//!
+//! An agent is linked to a panel server by its id: the server's own id, and `panel` for the panel's machine
+//! ("local" in the panel).
+pub mod client;
+pub mod routes;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
+#[cfg(not(test))]
+use std::sync::RwLock;
+use std::time::Duration;
+
+/// The controller agent id of the panel's own machine
+pub const PANEL_AGENT: &str = "panel";
+/// How often the copy is refreshed
+const REFRESH: Duration = Duration::from_secs(10);
+/// An agent that synced within this many seconds is online (agents sync every 5 s)
+const ONLINE_SECS: i64 = 30;
+/// A tunnel whose ping is over this is slow (an alert of its own)
+pub const TUNNEL_SLOW_MS: u64 = 800;
+/// How many tunnels a port is followed back through (Iran → Turkey → Germany is two)
+const MAX_HOPS: usize = 8;
+
+/// panel server id -> controller agent id
+pub fn agent_id(sid: &str) -> String {
+    if sid == "local" {
+        PANEL_AGENT.to_string()
+    } else {
+        sid.to_string()
+    }
+}
+
+/// controller agent id -> panel server id
+pub fn server_id(agent: &str) -> String {
+    if agent == PANEL_AGENT {
+        "local".to_string()
+    } else {
+        agent.to_string()
+    }
+}
+
+/// A tunnel as the controller shows it (secrets are never sent), with its ends as panel server ids
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Tunnel {
+    pub id: String,
+    pub name: String,
+    pub entry: String,
+    pub exit: String,
+    pub kind: String,
+    pub mode: String,
+    pub transport: String,
+    pub port: u16,
+    pub conns: u32,
+    pub tcp: Vec<String>,
+    pub udp: Vec<String>,
+    pub target: String,
+    pub sni: String,
+    pub host: String,
+    pub path: String,
+    pub dial: String,
+    pub bind: String,
+    pub frag: bool,
+    pub fec: String,
+    pub dup: bool,
+    pub enabled: bool,
+    pub created: i64,
+    pub awg: Option<Value>,
+    pub fwd: Option<Value>,
+    /// (agent, port, udp) the tunnel holds
+    pub needs: Vec<(String, u16, bool)>,
+    pub carries: Carries,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Carries {
+    pub tcp: Vec<(u16, u16)>,
+    pub udp: Vec<(u16, u16)>,
+}
+
+/// An agent of the controller
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub addr: String,
+    pub enrolled: bool,
+    pub seen_at: i64,
+    pub seen_ip: String,
+    pub version: String,
+    pub join_exp: i64,
+}
+
+/// One tunnel's live state: up, its two ends' reports and the controller's quality verdict
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Route {
+    pub id: String,
+    pub name: String,
+    pub entry: String,
+    pub exit: String,
+    pub kind: String,
+    pub transport: String,
+    pub enabled: bool,
+    pub up: bool,
+    pub entry_status: Value,
+    pub exit_status: Value,
+    pub judged: Judged,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Judged {
+    pub window: Option<Window>,
+    pub bad: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default)]
+#[serde(default)]
+pub struct Window {
+    pub n: usize,
+    pub loss: f64,
+    pub ping: u64,
+    pub jit: f64,
+    pub max: u64,
+}
+
+/// What the panel last heard from the controller
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub tunnels: Vec<Tunnel>,
+    pub agents: Vec<Agent>,
+    pub routes: Vec<Route>,
+    /// when it was taken (0 = never)
+    pub at: i64,
+    /// why the last refresh failed ("" = it worked)
+    pub error: String,
+}
+
+#[cfg(not(test))]
+fn snap() -> &'static RwLock<Arc<Snapshot>> {
+    static S: std::sync::OnceLock<RwLock<Arc<Snapshot>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| RwLock::new(Arc::new(Snapshot::default())))
+}
+
+/// The panel's copy of the controller's state
+#[cfg(not(test))]
+pub fn snapshot() -> Arc<Snapshot> {
+    snap().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg(not(test))]
+fn store(s: Snapshot) {
+    *snap().write().unwrap_or_else(|e| e.into_inner()) = Arc::new(s);
+}
+
+// Tests: each test thread has its own copy (the controller is the boundary that is faked), so tests that set one
+// never see another's
+#[cfg(test)]
+thread_local! {
+    static TEST_SNAP: std::cell::RefCell<Arc<Snapshot>> = std::cell::RefCell::new(Arc::new(Snapshot::default()));
+}
+
+#[cfg(test)]
+pub fn snapshot() -> Arc<Snapshot> {
+    TEST_SNAP.with(|s| s.borrow().clone())
+}
+
+#[cfg(test)]
+fn store(s: Snapshot) {
+    TEST_SNAP.with(|x| *x.borrow_mut() = Arc::new(s));
+}
+
+/// Tests: the controller's state as this test thread sees it
+#[cfg(test)]
+pub fn test_set(tunnels: Vec<Tunnel>) {
+    store(Snapshot {
+        tunnels,
+        at: 1,
+        ..Default::default()
+    });
+}
+
+/// Translates the controller's agent ids to panel server ids
+fn to_panel(mut t: Tunnel) -> Tunnel {
+    t.entry = server_id(&t.entry);
+    t.exit = server_id(&t.exit);
+    for n in t.needs.iter_mut() {
+        n.0 = server_id(&n.0);
+    }
+    t
+}
+
+/// Reads everything once; the copy is replaced only by a complete answer
+pub async fn refresh(app: &crate::App) -> Result<(), String> {
+    let Some(c) = client::Client::of(app)? else {
+        store(Snapshot::default());
+        return Ok(());
+    };
+    let got = async {
+        let tunnels: Vec<Tunnel> = c.get("/v1/tunnels").await?;
+        let agents: Vec<Agent> = c.get("/v1/agents").await?;
+        let mut routes: Vec<Route> = c.get("/v1/routes").await?;
+        for r in routes.iter_mut() {
+            r.entry = server_id(&r.entry);
+            r.exit = server_id(&r.exit);
+        }
+        Ok::<_, String>(Snapshot {
+            tunnels: tunnels.into_iter().map(to_panel).collect(),
+            agents,
+            routes,
+            at: crate::util::now(),
+            error: String::new(),
+        })
+    }
+    .await;
+    match got {
+        Ok(s) => {
+            store(s);
+            Ok(())
+        }
+        Err(e) => {
+            // the last good copy stays (a controller restart must not empty the subscription's tunnel copies)
+            let mut s = (*snapshot()).clone();
+            s.error = e.clone();
+            store(s);
+            Err(e)
+        }
+    }
+}
+
+/// Keeps the copy fresh and the Iran subscription relay's tunnel in step, for the panel's lifetime
+pub async fn refresh_loop(app: Arc<crate::App>) {
+    let mut last_err = String::new();
+    loop {
+        let r = match refresh(&app).await {
+            Ok(()) => crate::subiran::reconcile_tunnel(&app).await,
+            Err(e) => Err(e),
+        };
+        match r {
+            Ok(()) => last_err.clear(),
+            // logged once per new cause, not every 10 seconds
+            Err(e) if e != last_err => {
+                eprintln!("tunnel controller: {}", e);
+                last_err = e;
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(REFRESH).await;
+    }
+}
+
+/// Deletes the controller's tunnels listed (`[{id, …}]`), then reads the state again. A tunnel already gone counts
+/// as deleted.
+pub async fn delete_tunnels(app: &crate::App, list: &[Value]) -> Result<(), String> {
+    let c = client::Client::of(app)?.ok_or("no tunnel controller is set")?;
+    for t in list {
+        let id = t["id"].as_str().unwrap_or("");
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(format!("bad tunnel id {:?}", id));
+        }
+        let (code, v) = c
+            .call(
+                reqwest::Method::DELETE,
+                &format!("/v1/tunnels/{}", id),
+                None,
+            )
+            .await?;
+        if code != 200 && code != 404 {
+            return Err(client::error_of(code, &v));
+        }
+    }
+    refresh(app).await
+}
+
+// ------------------------------------------------------------------ what the rest of the panel reads
+
+/// Every tunnel (ends as panel server ids)
+pub fn tunnels() -> Vec<Tunnel> {
+    snapshot().tunnels.clone()
+}
+
+fn carried(t: &Tunnel, tcp: bool) -> &[(u16, u16)] {
+    if tcp {
+        &t.carries.tcp
+    } else {
+        &t.carries.udp
+    }
+}
+
+/// The enabled tunnels that carry ports from one server to the next
+fn port_tunnels(s: &Snapshot) -> Vec<&Tunnel> {
+    s.tunnels
+        .iter()
+        .filter(|t| t.enabled && !(t.carries.tcp.is_empty() && t.carries.udp.is_empty()))
+        .collect()
+}
+
+/// Follows TCP or UDP `port` of server `sid` back through the tunnels that bring it there: [(sid, port), (the
+/// previous server, its port), …]. A loop of tunnels stops where it started.
+fn walk_back(list: &[&Tunnel], sid: &str, port: u16, tcp: bool) -> Vec<(String, u16)> {
+    let mut back = vec![(sid.to_string(), port)];
+    for _ in 0..MAX_HOPS {
+        let Some((cur, p)) = back.last().cloned() else {
+            break;
+        };
+        let prev = list.iter().find_map(|t| {
+            (t.exit == cur && !back.iter().any(|(s, _)| *s == t.entry))
+                .then(|| {
+                    carried(t, tcp)
+                        .iter()
+                        .find(|(_, b)| *b == p)
+                        .map(|(a, _)| (t.entry.clone(), *a))
+                })
+                .flatten()
+        });
+        match prev {
+            Some(x) => back.push(x),
+            None => break,
+        }
+    }
+    back
+}
+
+/// The first entry of the tunnels that bring TCP or UDP `port` to server `sid`, and the port there
+pub fn port_entry(sid: &str, port: u16, tcp: bool) -> Option<(String, u16)> {
+    port_entry_in(&snapshot(), sid, port, tcp)
+}
+
+fn port_entry_in(s: &Snapshot, sid: &str, port: u16, tcp: bool) -> Option<(String, u16)> {
+    let back = walk_back(&port_tunnels(s), sid, port, tcp);
+    (back.len() > 1).then(|| back.last().cloned()).flatten()
+}
+
+/// `port_entry`, preferring routes whose first entry `is_host` says is the asked address: when Iran-1 and Iran-2
+/// both carry the port here, each may give it another port. An address that was asked for and carries nothing
+/// here gives None (never some other Iran server's tunnel).
+pub fn port_entry_at(
+    sid: &str,
+    port: u16,
+    tcp: bool,
+    asked: bool,
+    is_host: &dyn Fn(&str) -> bool,
+) -> Option<(String, u16)> {
+    port_entry_at_in(&snapshot(), sid, port, tcp, asked, is_host)
+}
+
+fn port_entry_at_in(
+    s: &Snapshot,
+    sid: &str,
+    port: u16,
+    tcp: bool,
+    asked: bool,
+    is_host: &dyn Fn(&str) -> bool,
+) -> Option<(String, u16)> {
+    let list = port_tunnels(s);
+    for t in list.iter().filter(|t| t.exit == sid) {
+        let Some((a, _)) = carried(t, tcp).iter().find(|(_, b)| *b == port).copied() else {
+            continue;
+        };
+        let first = walk_back(&list, &t.entry, a, tcp)
+            .pop()
+            .unwrap_or_else(|| (t.entry.clone(), a));
+        if is_host(&first.0) {
+            return Some(first);
+        }
+    }
+    if asked {
+        return None;
+    }
+    port_entry_in(s, sid, port, tcp)
+}
+
+/// The enabled tunnel that brings TCP or UDP `port` to server `sid` (its name), if one does: a VPN port it carries
+/// cannot move until the tunnel is changed on the controller
+pub fn carried_to(sid: &str, port: u16, tcp: bool) -> Option<String> {
+    carried_to_in(&snapshot(), sid, port, tcp)
+}
+
+fn carried_to_in(s: &Snapshot, sid: &str, port: u16, tcp: bool) -> Option<String> {
+    port_tunnels(s)
+        .into_iter()
+        .find(|t| t.exit == sid && carried(t, tcp).iter().any(|(_, b)| *b == port))
+        .map(|t| t.name.clone())
+}
+
+/// Some port tunnel ends at server `sid`: it carries only the ports its tunnels list
+pub fn has_port_tunnels(sid: &str) -> bool {
+    port_tunnels(&snapshot()).iter().any(|t| t.exit == sid)
+}
+
+/// Some tunnel starts at server `sid`
+pub fn has_entry(sid: &str) -> bool {
+    snapshot().tunnels.iter().any(|t| t.entry == sid)
+}
+
+/// The first server of the tunnels (or the route) that end at server `sid` ("" = none ends there)
+pub fn first_entry(sid: &str) -> String {
+    first_entry_in(&snapshot(), sid)
+}
+
+fn first_entry_in(s: &Snapshot, sid: &str) -> String {
+    let list = port_tunnels(s);
+    let mut cur = sid.to_string();
+    let mut seen = vec![cur.clone()];
+    for _ in 0..MAX_HOPS {
+        match list
+            .iter()
+            .find(|t| t.exit == cur && !seen.contains(&t.entry))
+        {
+            Some(t) => {
+                cur = t.entry.clone();
+                seen.push(cur.clone());
+            }
+            None => break,
+        }
+    }
+    if cur == sid {
+        String::new()
+    } else {
+        cur
+    }
+}
+
+fn route_of<'a>(s: &'a Snapshot, id: &str) -> Option<&'a Route> {
+    s.routes.iter().find(|r| r.id == id)
+}
+
+/// (key, display name, ok, detail) for the bot's alerts: each tunnel agent online, each tunnel up (judged only
+/// while both its ends report), its ping, and its path quality (the controller's verdict)
+pub fn health(
+    app: &crate::App,
+    offline_nodes: &std::collections::HashSet<String>,
+) -> Vec<(String, String, bool, String)> {
+    health_in(app, &snapshot(), offline_nodes, crate::util::now())
+}
+
+fn health_in(
+    app: &crate::App,
+    s: &Snapshot,
+    offline_nodes: &std::collections::HashSet<String>,
+    now: i64,
+) -> Vec<(String, String, bool, String)> {
+    if s.at == 0 {
+        return vec![];
+    }
+    let online = |sid: &str| {
+        let id = agent_id(sid);
+        s.agents
+            .iter()
+            .any(|a| a.id == id && a.seen_at > 0 && now - a.seen_at <= ONLINE_SECS)
+    };
+    let names = crate::agents::server_names(app);
+    let name = |sid: &str| names.get(sid).cloned().unwrap_or_else(|| sid.to_string());
+    let node_of: HashMap<String, String> = crate::agents::servers(app)
+        .into_iter()
+        .map(|x| (x.id, x.node))
+        .collect();
+    let mut out = vec![];
+    for a in s.agents.iter().filter(|a| a.enrolled) {
+        let sid = server_id(&a.id);
+        let node = node_of.get(&sid).cloned().unwrap_or_default();
+        // a VPN server that is down itself: its own alert says it once
+        if !node.is_empty() && offline_nodes.contains(&node) {
+            continue;
+        }
+        out.push((
+            format!("ts:{}", a.id),
+            format!("ایجنت تانل {}", name(&sid)),
+            now - a.seen_at <= ONLINE_SECS,
+            node,
+        ));
+    }
+    for t in s.tunnels.iter().filter(|t| t.enabled) {
+        if !online(&t.entry) || !online(&t.exit) {
+            continue;
+        }
+        let Some(r) = route_of(s, &t.id) else {
+            continue;
+        };
+        out.push((
+            format!("tu:{}", t.id),
+            format!("تانل {}", t.name),
+            r.up,
+            String::new(),
+        ));
+        if let (true, Some(w)) = (r.up, r.judged.window) {
+            if w.ping > 0 {
+                out.push((
+                    format!("tp:{}", t.id),
+                    format!("تانل {}", t.name),
+                    w.ping < TUNNEL_SLOW_MS,
+                    w.ping.to_string(),
+                ));
+            }
+            if let Some(bad) = r.judged.bad {
+                out.push((
+                    format!("pq:{}", t.id),
+                    format!("مسیر {}", t.name),
+                    !bad,
+                    format!(
+                        "ping {} ms · loss {}% · jitter {} ms",
+                        w.ping, w.loss, w.jit
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Path alerts («مسیر … پر افت شده») on or off (setting `path_alerts`, on unless "0")
+pub fn alerts_on(app: &crate::App) -> bool {
+    app.db.get("path_alerts") != "0"
+}
+
+/// The controller judges a tunnel on its last ten minutes of probes (kanki-tunnel `quality::WINDOW`)
+const QUALITY_WINDOW_MIN: i64 = 10;
+
+fn window_json(w: &Option<Window>, bad: Option<bool>) -> Value {
+    match w {
+        Some(w) => serde_json::json!({
+            "ping": w.ping, "loss": w.loss, "jit": w.jit, "max": w.max,
+            "level": match bad { Some(true) => "bad", _ if w.loss <= 1.0 && w.jit <= 15.0 => "good", _ => "fine" },
+        }),
+        None => Value::Null,
+    }
+}
+
+/// The paths page of the admins' mini app: one card per server a tunnel reaches (its exit), each tunnel with
+/// where it comes from, its transport and its numbers over the last 10 minutes. Read-only.
+pub fn view(app: &crate::App) -> Value {
+    use serde_json::json;
+    let s = snapshot();
+    let names = crate::agents::server_names(app);
+    let name = |sid: &str| names.get(sid).cloned().unwrap_or_else(|| sid.to_string());
+    let ccs = crate::exitgeo::all_cc(app);
+    let mut groups: Vec<(String, Vec<(Value, bool, Option<bool>)>)> = vec![];
+    for t in s.tunnels.iter().filter(|t| t.enabled) {
+        let r = route_of(&s, &t.id).cloned().unwrap_or_default();
+        let row = json!({
+            "name": t.name, "from": name(&t.entry), "from_id": t.entry, "transport": t.transport,
+            "up": r.up, "now": window_json(&r.judged.window, r.judged.bad),
+        });
+        match groups.iter_mut().find(|g| g.0 == t.exit) {
+            Some(g) => g.1.push((row, r.up, r.judged.bad)),
+            None => groups.push((t.exit.clone(), vec![(row, r.up, r.judged.bad)])),
+        }
+    }
+    let mut out: Vec<Value> = groups
+        .into_iter()
+        .map(|(id, rows)| {
+            let cc = ccs.get(&crate::exitgeo::srv_key(&id)).cloned().unwrap_or_default();
+            let up = rows.iter().filter(|x| x.1).count();
+            let state = if up == 0 {
+                "down"
+            } else if rows.iter().any(|x| x.1 && x.2 == Some(true)) {
+                "bad"
+            } else if rows.iter().any(|x| x.1 && x.2.is_none()) {
+                "wait"
+            } else {
+                "good"
+            };
+            json!({
+                "id": id, "name": name(&id), "cc": cc,
+                "flag": if cc.len() == 2 { crate::amnezia::flag(&cc) } else { String::new() },
+                "state": state, "up": up, "tunnels": rows.into_iter().map(|x| x.0).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let rank = |s: &str| match s {
+        "down" => 0,
+        "bad" => 1,
+        "wait" => 2,
+        _ => 3,
+    };
+    out.sort_by(|a, b| {
+        rank(a["state"].as_str().unwrap_or(""))
+            .cmp(&rank(b["state"].as_str().unwrap_or("")))
+            .then(a["name"].as_str().cmp(&b["name"].as_str()))
+    });
+    json!({
+        "servers": out, "at": s.at, "last": s.at, "alerts": alerts_on(app), "error": s.error,
+        "limits": { "window_min": QUALITY_WINDOW_MIN },
+    })
+}
+
+/// Telegram's limit is 4096 characters; the report stops a little before it
+const MAX_TEXT: usize = 3800;
+
+/// The «📡 وضعیت مسیرها» page (HTML for Telegram)
+pub fn report(app: &crate::App) -> String {
+    let s = snapshot();
+    let names = crate::agents::server_names(app);
+    let name = |sid: &str| names.get(sid).cloned().unwrap_or_else(|| sid.to_string());
+    let mut out = String::from(
+        "📡 <b>وضعیت مسیرها</b>\n<i>عددها میانگین ۱۰ دقیقهٔ اخیرند (کنترلر تانل).</i>\n",
+    );
+    if s.at == 0 {
+        out.push_str("\nکنترلر تانل وصل نیست.");
+        return out;
+    }
+    if s.tunnels.is_empty() {
+        out.push_str("\nهنوز تانلی نیست.");
+        return out;
+    }
+    for t in s.tunnels.iter().filter(|t| t.enabled) {
+        let r = route_of(&s, &t.id).cloned().unwrap_or_default();
+        let icon = match (r.up, r.judged.bad) {
+            (false, _) => "🔴",
+            (true, Some(true)) => "🟠",
+            (true, Some(false)) => "🟢",
+            (true, None) => "⚪️",
+        };
+        let nums = match r.judged.window {
+            Some(w) if r.up => format!(" — {} ms · افت {}% · جیتر {} ms", w.ping, w.loss, w.jit),
+            _ => String::new(),
+        };
+        let line = format!(
+            "\n{} {} ({} → {}, {}){}",
+            icon,
+            crate::util::esc(&t.name),
+            crate::util::esc(&name(&t.entry)),
+            crate::util::esc(&name(&t.exit)),
+            crate::util::esc(&t.transport),
+            nums
+        );
+        if out.len() + line.len() > MAX_TEXT {
+            out.push_str("\n…");
+            break;
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;
