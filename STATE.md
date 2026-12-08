@@ -998,3 +998,8 @@ Not done (needs a decision or a live test)
 - `/api/config/<uid>/<proto>[/<extra>]` takes the subscription code from `X-Kanki-Sub` (or `Authorization: Bearer`)
   when `?sub=` is absent (app 1.45 never puts the code in a URL); the account must match the path's id; sealed
   answers use the same code. Tests: header ok, wrong code / other account's id / no code refused.
+
+## 3.87.0
+- Released as 3.87.0 (servers only update to a higher version; the 4.0 work had shipped as 3.85.3).
+- x25519-dalek 3 (curve25519-dalek 5.1, RUSTSEC-2026-0620 gone); chrono dropped for `util::civil`/`unix_of`; rcgen test-only. `cargo audit` clean.
+- install.sh `tune_net`: one /etc/sysctl.d/99-kanki.conf (backlog, UDP buffers, conntrack_max, fq+BBR when the kernel takes them), fails loudly; kanki-tunnel's agent install writes the same.

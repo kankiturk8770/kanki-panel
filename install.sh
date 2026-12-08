@@ -10,6 +10,42 @@ say(){ echo -e "${Y}>> $*${N}"; }
 ok(){ echo -e "${G}[ok] $*${N}"; }
 warn(){ echo -e "${R}[!] $*${N}"; }
 die(){ echo -e "${R}[x] $*${N}"; exit 1; }
+
+# Kernel network settings for the cores (one file, written whole on every install/update):
+#   UDP (WireGuard, AmneziaWG, Hysteria2): a deeper receive queue and bigger socket buffers, so a burst of
+#   packets waits instead of being dropped; conntrack sized for many users (the isolation rules track every
+#   VPN connection); TCP (Xray, tunnels): fq + BBR when the kernel has it.
+tune_net(){
+  local f=/etc/sysctl.d/99-kanki.conf tmp
+  tmp="$(mktemp)"
+  local k
+  # built into some kernels, a module in others: load it only when its settings are not there yet
+  [ -e /proc/sys/net/netfilter/nf_conntrack_max ] || modprobe nf_conntrack \
+    || die "the nf_conntrack kernel module is missing (the firewall rules need it)"
+  grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control || modprobe tcp_bbr \
+    || warn "no BBR module: TCP keeps its default congestion control"
+  printf '%s\n' \
+    net.ipv4.ip_forward=1 \
+    net.core.netdev_max_backlog=16384 \
+    net.core.rmem_default=1048576 \
+    net.core.wmem_default=1048576 \
+    net.core.rmem_max=16777216 \
+    net.core.wmem_max=16777216 \
+    net.ipv4.udp_rmem_min=16384 \
+    net.ipv4.udp_wmem_min=16384 \
+    net.netfilter.nf_conntrack_max=1048576 > "$tmp"
+  # only what this kernel takes (no IPv6, no fq or no BBR is not an error): each one is tried first
+  for k in net.ipv6.conf.all.forwarding=1 net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr; do
+    if sysctl -q -w "$k" >/dev/null; then
+      echo "$k" >> "$tmp"
+    else
+      warn "this kernel does not take $k: left out"
+    fi
+  done
+  install -m 644 "$tmp" "$f"
+  rm -f "$tmp"
+  sysctl -q -p "$f" || die "the network settings in $f were not applied"
+}
 # not root (e.g. the "ubuntu" user of a cloud server): run again with sudo, keeping the KANKI_* settings
 if [ "$(id -u)" != "0" ]; then
   command -v sudo >/dev/null || die "Please run as root (this server has no sudo)"
@@ -200,15 +236,7 @@ base_packages(){
   apt-get update -qq
   apt-get install -y -qq curl wget iptables wireguard-tools openssl ca-certificates gnupg software-properties-common tar \
     "linux-headers-$(uname -r)" >/dev/null 2>&1 || apt-get install -y -qq curl wget iptables wireguard-tools openssl ca-certificates gnupg software-properties-common tar >/dev/null
-  cat > /etc/sysctl.d/99-kanki.conf <<EOF
-net.ipv4.ip_forward=1
-net.ipv6.conf.all.forwarding=1
-net.core.rmem_max=16777216
-net.core.wmem_max=16777216
-net.core.default_qdisc=fq
-net.ipv4.tcp_congestion_control=bbr
-EOF
-  sysctl -q --system || true
+  tune_net
   getent group kankitls >/dev/null || groupadd kankitls
 }
 
@@ -734,11 +762,8 @@ install_tunnel_agent(){
   # the pin of the command replaces one an earlier install took on first contact
   if [ -n "$KANKI_PANEL_PIN" ]; then rm -f "$ENV_DIR/panel.pin"; fi
   umask 022
-  # long-distance TCP links keep their speed better with BBR
-  if modprobe tcp_bbr 2>/dev/null || grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
-    printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\nnet.core.rmem_max=16777216\nnet.core.wmem_max=16777216\n' > /etc/sysctl.d/90-kanki-tunnel.conf
-    sysctl -q --system >/dev/null 2>&1 || true
-  fi
+  rm -f /etc/sysctl.d/90-kanki-tunnel.conf
+  tune_net
   service kanki-tunnel tunnel-agent
   sleep 4
   if systemctl is-active --quiet kanki-tunnel; then

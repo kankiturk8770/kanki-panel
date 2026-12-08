@@ -6054,9 +6054,8 @@ impl Bot {
     /// Today's rate in one line, for the buyer: why the amount is what it is
     fn rate_line(r: &crate::pay::Rates) -> String {
         // Tehran time (UTC+3:30, no daylight saving since 2022)
-        let hm = chrono::DateTime::from_timestamp(r.at + 12600, 0)
-            .map(|d| d.format("%H:%M").to_string())
-            .unwrap_or_default();
+        let (_, _, _, h, m, _) = crate::util::civil(r.at + 12600);
+        let hm = format!("{:02}:{:02}", h, m);
         format!(
             "📊 هر {} ≈ <b>{} تومان</b>\n🕒 به‌روزرسانی: ساعت {}",
             ltr("TON"),

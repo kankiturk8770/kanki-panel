@@ -468,10 +468,22 @@ fn parse_end(out: &str) -> Option<i64> {
     let v = out
         .lines()
         .find_map(|l| l.trim().strip_prefix("notAfter="))?;
-    let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
-    chrono::NaiveDateTime::parse_from_str(&v, "%b %d %H:%M:%S %Y GMT")
-        .ok()
-        .map(|t| t.and_utc().timestamp())
+    let f: Vec<&str> = v.split_whitespace().collect();
+    let [mon, day, time, year, "GMT"] = f.as_slice() else {
+        return None;
+    };
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let m = MONTHS.iter().position(|x| x == mon)? as u32 + 1;
+    let t: Vec<u32> = time
+        .split(':')
+        .map(|x| x.parse().ok())
+        .collect::<Option<_>>()?;
+    let [h, mi, se] = t.as_slice() else {
+        return None;
+    };
+    crate::util::unix_of(year.parse().ok()?, m, day.parse().ok()?, *h, *mi, *se)
 }
 
 /// When the certificate of `domain` ends (unix time), read from the file on disk
@@ -1454,6 +1466,23 @@ pub fn taken_json(v: &[Taken]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openssl_end_dates_are_read_and_junk_is_not() {
+        assert_eq!(
+            parse_end("notAfter=Jan  5 12:00:00 2027 GMT"),
+            Some(1_799_150_400)
+        );
+        assert_eq!(
+            parse_end("subject=x\nnotAfter=Feb 29 00:00:00 2000 GMT\n"),
+            Some(951_782_400)
+        );
+        assert_eq!(parse_end("notAfter=Feb 30 00:00:00 2027 GMT"), None);
+        assert_eq!(parse_end("notAfter=Foo 5 12:00:00 2027 GMT"), None);
+        assert_eq!(parse_end("notAfter=Jan 5 12:00 2027 GMT"), None);
+        assert_eq!(parse_end("notAfter=Jan 5 12:00:00 2027 UTC"), None);
+        assert_eq!(parse_end("nothing here"), None);
+    }
 
     #[test]
     fn a_name_is_never_an_option() {

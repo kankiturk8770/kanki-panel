@@ -1,6 +1,6 @@
 [package]
 name = "kanki-panel"
-version = "3.85.3"
+version = "3.87.0"
 edition = "2021"
 
 [dependencies]
@@ -17,10 +17,9 @@ sha2 = "0.10"
 sha1 = "0.10"
 hmac = "0.12"
 hex = "0.4"
-chrono = "0.4"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # Xray REALITY keys (x25519); the sealed agent bodies (ChaCha20-Poly1305 with HKDF keys)
-x25519-dalek = "2"
+x25519-dalek = "3"
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 # the sealed subscription of the Kanki app (AES-256-GCM)
@@ -30,7 +29,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # public CA roots for the pinned clients (a CA-valid certificate needs no pin)
 webpki-roots = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
-rcgen = "0.13"
 libc = "0.2"
 http = "1"
 bytes = "1"
@@ -46,6 +44,7 @@ tar = { version = "0.4", default-features = false }
 blake2 = "0.10"
 
 [dev-dependencies]
+rcgen = "0.13"
 
 [profile.release]
 opt-level = 3
