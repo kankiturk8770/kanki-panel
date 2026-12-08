@@ -6,6 +6,9 @@
 # =====================================================================
 set -e
 Y='\033[1;33m'; R='\033[1;31m'; N='\033[0m'; G='\033[1;32m'; C='\033[1;36m'
+# URL patterns (in a variable: inside [[ =~ ]] a backslash in a bracket is a plain character, so "\]" closed the
+# bracket early and every address was refused). "]" first in a bracket is a literal "]".
+HTTPS_HOST_PORT='^https://[]A-Za-z0-9.:[-]+:[0-9]{1,5}$'
 say(){ echo -e "${Y}>> $*${N}"; }
 ok(){ echo -e "${G}[ok] $*${N}"; }
 warn(){ echo -e "${R}[!] $*${N}"; }
@@ -819,7 +822,7 @@ install_tunnel_controller(){
   local url
   say "The kanki-tunnel controller: the panel and every tunnel agent talk to it (one per installation)."
   ask url "Its public address, like https://tunnel.example.com:7443 (or https://IP:7443)" ""
-  [[ "$url" =~ ^https://[A-Za-z0-9.:\[\]-]+:[0-9]{1,5}$ ]] || die "The address must look like https://host:port"
+  [[ "$url" =~ $HTTPS_HOST_PORT ]] || die "The address must look like https://host:port"
   tunnel_installer controller --public-url "$url"
   echo; ok "Controller installed. In the panel: Tunnels › ⋯ › Tunnel controller: its address, admin key and pin."
 }
@@ -831,7 +834,7 @@ install_tunnel_agent_kt(){
   ask url "Controller address (https://host:port)" ""
   ask pin "Controller certificate pin" ""
   ask join "Join token (kt1....)" ""
-  [[ "$url" =~ ^https://[A-Za-z0-9.:\[\]-]+:[0-9]{1,5}$ ]] || die "The address must look like https://host:port"
+  [[ "$url" =~ $HTTPS_HOST_PORT ]] || die "The address must look like https://host:port"
   [[ "$join" =~ ^kt1\.[a-z0-9][a-z0-9-]{0,31}\.[A-Za-z0-9_-]{32}$ ]] || die "The join token must look like kt1.ID.TOKEN"
   [[ "$pin" =~ ^[0-9A-Fa-f:]{64,95}$ ]] || die "The pin is the controller's SHA-256 pin (64 hex digits)"
   tunnel_installer agent --url "$url" --pin "$pin" --join "$join"
