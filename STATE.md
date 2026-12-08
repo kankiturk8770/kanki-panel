@@ -1,5 +1,11 @@
 # STATE
 
+## 4.0 P1 — Kanki DNS removed (done; plan in `docs/REFACTOR-PLAN.md`)
+- `src/dns/`, `assets/dns/`, `05-dns.js` deleted; SNI parser kept as `core/sni.rs` (subiran); `xray::usage::count_usage` holds the per-user traffic checkpoint.
+- Cores: `access::VIP_PROTOS` = PRO_PROTOS = xray, hy2, awg, wg; `api::USER_PROTOS` = wg, awg, hy2, xray; stored `users.tier` is authoritative (`User::service`).
+- `db::RETIRED_CORES` += dns (`mig_400_cores` drops `dns_*`, `allow_plain_http_kdns`, `vip_tunnels`); nodes retire `kanki-dns.service` (`sync::forget_retired`); unknown CLI commands (e.g. `dns`) are refused.
+- Panel UI, app page and security page carry no DNS core; the WireGuard `dns` resolver setting and Xray's own DNS stay.
+
 ## 3.85.3 — firewall guard lockout fixed (done)
 - `fw::guard_tick(None, …)` also expires an unconfirmed guard; agent calls it on every round without a panel answer.
 - `State.prior` (`Policies` from /etc/default/ufw) restored by `fw::undo` on roll back / off / ufw-off-by-hand; failed undo keeps guard on and retries; `enable` undoes a half turn-on.
@@ -49,7 +55,7 @@
 - Gone: `src/vpn/kmix.rs`, `src/vpn/kmix-server/` (Go), `assets/bin/kanki-mix-server`, `assets/panel/js/06-kmix.js`, all `/api/kmix*` routes, sub/SyncReq/SyncResp fields, tunnel profile `kmix`, Game-FEC classify/bulk lane (`netq` game TOS), install menu 4, CI Go step. Entries below that mention it are history.
 - `db::RETIRED_CORES` (mtun, kping, kmix) + `retire_cores_once` (`mig_385_cores`); `migrate_phase3` keeps a stored tier when the list has only retired names (untiered old accounts still derive from them: nobody loses a tier); `migrate_access` no longer recomputes stored `basic`/`pro` tiers.
 - Node purge: `sync::retire_gaming_core` (from `forget_retired`): unit, binary, /etc/kanki/kmix, NAT `kanki-mix-hop` rules (iptables -w, arg arrays), `fw::close("kmix")`.
-- Cores: `servers::PROTOS` = wg, awg, hy2 (3 install ports; install.sh accepts a legacy 4th); `api::USER_PROTOS` = wg, awg, hy2, xray, dns.
+- Cores: `servers::PROTOS` = wg, awg, hy2 (3 install ports; install.sh accepts a legacy 4th); `api::USER_PROTOS` = wg, awg, hy2, xray (4.0: dns removed).
 
 ## 3.84.1 — the toman status is bound to the device (done; version bumped; with app 1.50.0)
 - `POST /api/app/toman-intent` requires `device_id` (400 `invalid_device_id`); `app_intents.dev` = `intent_device_hash` (HMAC with

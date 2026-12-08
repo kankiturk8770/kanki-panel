@@ -419,7 +419,7 @@ pub fn wipe_all_if_last() {
     if unit("kanki-panel") || unit("kanki-node") || unit("kanki-tunnel") {
         return;
     }
-    for u in ["kanki-xray", "kanki-dns", "kanki-gre"] {
+    for u in ["kanki-xray", "kanki-gre"] {
         unit_gone(u);
     }
     crate::sys::logged("wipe", "systemctl", &["daemon-reload"], 60);
@@ -450,7 +450,7 @@ pub fn wipe_all_if_last() {
     eprintln!("nothing of Kanki is left on this server: its files are removed");
 }
 
-/// Runs the server agent (tunnels, Xray, Kanki DNS) next to this node, as the panel asked: the same
+/// Runs the server agent (tunnels, Xray) next to this node, as the panel asked: the same
 /// program file with `tunnel-agent`, its settings in /etc/kanki/tunnel.env. Blocking.
 pub fn setup_tunnel_agent(
     panel: &str,

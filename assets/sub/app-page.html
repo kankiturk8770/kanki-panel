@@ -79,7 +79,7 @@ body.light .btn{box-shadow:0 3px 12px rgba(201,149,47,.4)}
 .ph{display:flex;align-items:center;gap:9px;margin-bottom:9px}
 .ph b{display:block}.ph small{display:block;color:var(--s);font-size:10px}
 .pl{width:30px;height:30px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-style:normal;font-weight:900;color:#fff}
-.pl-wireguard{background:#1fa36b}.pl-amneziawg{background:#7c5cf0}.pl-hysteria2{background:#d1497a}.pl-xray{background:#e0a020}.pl-dns{background:#2a9df4}
+.pl-wireguard{background:#1fa36b}.pl-amneziawg{background:#7c5cf0}.pl-hysteria2{background:#d1497a}.pl-xray{background:#e0a020}
 .acts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .acts .btn,.acts .b2{padding:8px 6px;font-size:12px;white-space:normal}
 .apponly{grid-column:1/-1;margin:0;padding:10px 12px;border-radius:12px;font-size:12.5px;text-align:center;color:var(--pc,var(--t));background:color-mix(in srgb,var(--pc,var(--g)) 10%,transparent);border:1px dashed color-mix(in srgb,var(--pc,var(--g)) 50%,transparent)}
@@ -88,7 +88,7 @@ body.light .uri{background:rgba(0,0,0,.06)}
 .empty{text-align:center;color:var(--s);padding:22px}
 /* configs by protocol: a row per country, tunnel and direct side by side */
 .pc{background:linear-gradient(165deg,var(--c1),var(--c2));border:1px solid color-mix(in srgb,var(--pc) 45%,transparent);border-radius:22px;padding:12px;margin-bottom:12px;box-shadow:inset 0 1px 0 rgba(255,233,166,.05)}
-.pc[data-p=wireguard]{--pc:#1fa36b}.pc[data-p=amneziawg]{--pc:#7c5cf0}.pc[data-p=hysteria2]{--pc:#d1497a}.pc[data-p=xray]{--pc:#e0a020}.pc[data-p=dns]{--pc:#2a9df4}
+.pc[data-p=wireguard]{--pc:#1fa36b}.pc[data-p=amneziawg]{--pc:#7c5cf0}.pc[data-p=hysteria2]{--pc:#d1497a}.pc[data-p=xray]{--pc:#e0a020}
 .pch{display:flex;align-items:center;gap:10px;margin-bottom:6px}
 .pch b{display:block;color:var(--pc);font-size:15px}.pch small{display:block;color:var(--s);font-size:11px;margin-top:1px}
 .pch .pl{background:var(--pc)}
@@ -304,7 +304,7 @@ function bar(id,frac){var e=$(id),f=$(id+'_f');frac=Math.max(0,Math.min(1,frac))
 var fr={data:0,time:0},first=true;
 // (3.71) the three plans and the sections each shows: v2 = the V2Ray apps card, the rest by core
 // (3.85) the panel names them basic / pro / vip; older names are read the same way
-var TIER={basic:{v2:1},pro:{wireguard:1,amneziawg:1,dns:1,app:1},vip:{v2:1,wireguard:1,amneziawg:1,dns:1,app:1}};
+var TIER={basic:{v2:1},pro:{wireguard:1,amneziawg:1,app:1},vip:{v2:1,wireguard:1,amneziawg:1,app:1}};
 function tierKey(s){s=String(s||'').toLowerCase();return s=='v2ray'?'basic':(s=='game'||s=='gaming')?'pro':s=='combo'?'vip':(TIER[s]?s:'')}
 function shows(k){var x=TIER[tierKey(D.tier)];return !x||!!x[k]}
 function logoOk(x){return /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+\/=]+$/.test(x||'')}
@@ -347,19 +347,18 @@ function render(){
 }
 // ---- configs by core. The server's sections (#nodes) stay in the page as they are (the Kanki app reads
 // them); people see one card per core this account has: V2Ray apps (the subscription link, its QR and
-// every Hysteria2 / Xray config), WireGuard and AmneziaWG (a .conf, a QR and the keys per country),
-// Kanki DNS.
+// every Hysteria2 / Xray config), WireGuard and AmneziaWG (a .conf, a QR and the keys per country).
 var ALL=[];
 function cfgView(){var box=$('cfg'),src=$('nodes');box.innerHTML='';ALL=[];
  var NB={};(D.nodes||[]).forEach(function(n){NB[n.id]=n});
  var G={},order=[],rows=0;
- src.querySelectorAll('.node').forEach(function(sec){var id=sec.dataset.node||'';if(id=='xray'||id=='dns')return;
+ src.querySelectorAll('.node').forEach(function(sec){var id=sec.dataset.node||'';if(id=='xray')return;
   var info=NB[id]||{},base=info.parent||id.replace(/@tunnel$/,'');if(order.indexOf(base)<0)order.push(base);
   sec.querySelectorAll('.row.proto').forEach(function(r){var p=r.dataset.proto,acts=r.querySelector('.acts');if(!acts)return;
    var via=(info.via_proto&&info.via_proto[p])||(sec.dataset.via=='tunnel'?'tunnel':'direct');
    G[p]=G[p]||{};G[p][base]=G[p][base]||{};G[p][base][via]=acts;rows++})});
- var xs=src.querySelector('[data-node=xray]'),ds=src.querySelector('[data-node=dns]');
- if(!rows&&!xs&&!ds){box.innerHTML='<div class="card empty">'+t('no_cfg')+'</div>';src.style.display='none';return}
+ var xs=src.querySelector('[data-node=xray]');
+ if(!rows&&!xs){box.innerHTML='<div class="card empty">'+t('no_cfg')+'</div>';src.style.display='none';return}
  // a server's flag and country (where its traffic really leaves), else the name the panel gives it
  var where=function(base){var n=NB[base]||{},cc=String(n.exit_cc||'').toUpperCase(),nm='',ok=/^[A-Z]{2}$/.test(cc);
   if(ok){nm=(L=='fa'&&{GB:'انگلیس',US:'آمریکا',AE:'امارات'}[cc])||'';if(!nm)try{nm=new Intl.DisplayNames([L],{type:'region'}).of(cc)}catch(e){nm=cc}}
@@ -396,8 +395,6 @@ function cfgView(){var box=$('cfg'),src=$('nodes');box.innerHTML='';ALL=[];
    (hy.length?'<div class="lsec">Hysteria2</div>'+hy.map(function(x){var w=where(x.b);return line(w.fl+' '+esc(w.nm),x.via?t(x.via=='tunnel'?'c_tunnel':'c_direct'):'hysteria2',x)}).join(''):'')+
    (xr.length?'<div class="lsec">Xray</div>'+xr.map(function(x){return line(esc(x.name),x.proto,x)}).join(''):'')+
    '<div class="pb"><button class="b2" data-act="copyall">📋 '+t('copy_all')+'</button></div></section>';ALL=hy.concat(xr)}
- // Kanki DNS: as the server wrote it
- if(ds&&shows('dns')){var dc=ds.cloneNode(true);dc.className='pc';dc.dataset.p='dns';dc.removeAttribute('data-node');html+=dc.outerHTML}
  box.innerHTML=html;src.style.display='none'}
 // ---- the app's install files uploaded in the panel (one per phone type, the first fits most phones)
 function appFiles(){var a=shows('app')?(D.apps||[]):[];$('apps').hidden=!a.length;if(!a.length)return;

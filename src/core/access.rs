@@ -20,7 +20,7 @@ use crate::App;
 pub const BASIC_PROTOS: &[&str] = &["xray", "hy2"];
 pub const PRO_PROTOS: &[&str] = &["xray", "hy2", "awg", "wg"];
 /// Every user protocol, in the order a full (vip) account lists them
-pub const VIP_PROTOS: &[&str] = &["xray", "hy2", "awg", "wg", "dns"];
+pub const VIP_PROTOS: &[&str] = &["xray", "hy2", "awg", "wg"];
 /// 3.82: the strict tiers delivered from now on (new accounts, renewals, upgrades): PRO is AmneziaWG + WireGuard only,
 /// no V2Ray. An account delivered before 3.82 (`users.strict` = 0) keeps the protocols it has until its next renewal.
 pub const STRICT_PRO_PROTOS: &[&str] = &["awg", "wg"];
@@ -215,9 +215,8 @@ pub enum Role {
     Iran,
 }
 
-/// Every core a role decides about (wg, awg, hy2 are VPN cores of the node; xray and dns run
-/// in the server agent)
-pub const SERVER_CORES: &[&str] = &["wg", "awg", "hy2", "xray", "dns"];
+/// Every core a role decides about (wg, awg, hy2 are VPN cores of the node; xray runs in the server agent)
+pub const SERVER_CORES: &[&str] = &["wg", "awg", "hy2", "xray"];
 
 impl Role {
     pub fn parse(s: &str) -> Option<Role> {
@@ -249,7 +248,7 @@ impl Role {
     pub fn allows(self, core: &str) -> bool {
         match self {
             // AmneziaWG is WireGuard with hidden packets: as good for games as WireGuard itself
-            Role::Gaming => matches!(core, "wg" | "awg" | "dns"),
+            Role::Gaming => matches!(core, "wg" | "awg"),
             Role::Antifilter => matches!(core, "xray" | "hy2"),
             Role::Hybrid => true,
             Role::Panel | Role::Iran => false,
@@ -309,7 +308,6 @@ pub fn core_name(core: &str) -> &'static str {
         "awg" => "AmneziaWG",
         "hy2" => "Hysteria2",
         "xray" => "Xray",
-        "dns" => "Kanki DNS",
         _ => "this core",
     }
 }
@@ -319,7 +317,7 @@ pub fn node_role(app: &App, nid: &str) -> Role {
     app.db.node(nid).map(|n| n.role()).unwrap_or(Role::Hybrid)
 }
 
-/// The role of agent server `sid` (the Xray and Kanki DNS servers are keyed by it; "local" is the
+/// The role of agent server `sid` (the Xray servers are keyed by it; "local" is the
 /// panel server): the role of the VPN node on the same machine, `hybrid` while it has none
 pub fn server_role(app: &App, sid: &str) -> Role {
     if sid == "local" {
@@ -332,13 +330,13 @@ pub fn server_role(app: &App, sid: &str) -> Role {
         .unwrap_or(Role::Hybrid)
 }
 
-/// May agent server `sid` run `core` (xray / dns) by its role?
+/// May agent server `sid` run `core` (xray) by its role?
 pub fn server_allows(app: &App, sid: &str, core: &str) -> bool {
     server_role(app, sid).allows(core)
 }
 
-/// The cores of the server agent (Xray, Kanki DNS) that have their own switch on each server
-pub const AGENT_CORES: &[&str] = &["xray", "dns"];
+/// The cores of the server agent (Xray) that have their own switch on each server
+pub const AGENT_CORES: &[&str] = &["xray"];
 
 type OffMap = std::collections::HashMap<String, Vec<String>>;
 
@@ -372,7 +370,7 @@ pub fn agent_off(app: &App, sid: &str) -> Vec<String> {
 /// written over (every server's would be lost).
 pub fn set_agent_off(app: &App, sid: &str, core: &str, off: bool) -> Result<(), String> {
     if !AGENT_CORES.contains(&core) {
-        return Err("core: xray or dns".into());
+        return Err("core: xray".into());
     }
     let _g = off_edit();
     let mut m = agent_off_stored(app)?;
@@ -436,20 +434,18 @@ mod tests {
             for i in 0..16 {
                 let app = &app;
                 sc.spawn(move || {
-                    set_agent_off(
-                        app,
-                        &format!("s{}", i),
-                        if i % 2 == 0 { "xray" } else { "dns" },
-                        true,
-                    )
-                    .unwrap()
+                    set_agent_off(app, &format!("s{}", i), "xray", i % 2 == 0).unwrap()
                 });
             }
         });
         for i in 0..16 {
             assert_eq!(
                 agent_off(&app, &format!("s{}", i)),
-                vec![if i % 2 == 0 { "xray" } else { "dns" }.to_string()],
+                if i % 2 == 0 {
+                    vec!["xray".to_string()]
+                } else {
+                    vec![]
+                },
                 "s{}",
                 i
             );
@@ -458,15 +454,19 @@ mod tests {
         assert!(
             agent_off(&app, "s3").is_empty() && agent_off(&app, "s4") == vec!["xray".to_string()]
         );
+        assert!(
+            set_agent_off(&app, "s4", "dns", true).is_err(),
+            "Kanki DNS is no agent core any more"
+        );
         app.db.set("agent_core_off", "{not json");
-        assert!(set_agent_off(&app, "s1", "dns", false).is_err());
+        assert!(set_agent_off(&app, "s1", "xray", false).is_err());
         forget_agent(&app, "s1");
         assert_eq!(app.db.get("agent_core_off"), "{not json");
     }
 
     #[test]
     fn roles_split_the_cores_and_hybrid_keeps_everything() {
-        for c in ["wg", "awg", "dns"] {
+        for c in ["wg", "awg"] {
             assert!(
                 Role::Gaming.allows(c) && !Role::Antifilter.allows(c),
                 "{}",
@@ -483,7 +483,7 @@ mod tests {
         assert!(SERVER_CORES.iter().all(|c| Role::Hybrid.allows(c)));
         assert!(Role::Hybrid.denied().is_empty());
         assert_eq!(Role::Gaming.denied(), vec!["hy2", "xray"]);
-        assert_eq!(Role::Antifilter.denied(), vec!["wg", "awg", "dns"]);
+        assert_eq!(Role::Antifilter.denied(), vec!["wg", "awg"]);
         // the panel and an Iran entry run no VPN core and carry no user
         for r in [Role::Panel, Role::Iran] {
             assert_eq!(r.denied().len(), SERVER_CORES.len());
@@ -516,7 +516,10 @@ mod tests {
                 p
             );
         }
-        assert!(!Tier::Basic.allows("dns") && !Tier::Pro.allows("dns") && Tier::Vip.allows("dns"));
+        assert!(
+            !Tier::Vip.allows("dns"),
+            "Kanki DNS is gone from every tier"
+        );
         for p in ["xray", "hy2"] {
             assert!(TIERS.iter().all(|t| t.allows(p)), "{}", p);
         }

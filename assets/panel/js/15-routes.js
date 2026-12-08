@@ -13,8 +13,8 @@ window.tunNodePorts=function(n){var i=(n&&n.info)||{},tcp=[],udp=[],add=function
 
 // ---------------------------------------------------------------- one button per core
 // The ports of a server core by core: the VPN ports from what the server reports (`info` of its node),
-// Xray and Kanki DNS from their pages (tunSvcGroups). A core the server does not run has no ports.
-var CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['xray','Xray'],['dns','Kanki DNS']];
+// Xray from its page (tunSvcGroups). A core the server does not run has no ports.
+var CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['xray','Xray']];
 window.tunCoreGroups=function(info,svc){var i=info||{},one=function(v){v=parseInt(v,10);return v>0&&v<65536?[v]:[]},
  vpn={wg:one(i.wg_port),awg:one(i.awg_port),hy2:one(i.hy2_port)};
  return CORES.map(function(c){var g=svc&&svc[c[0]];return {k:c[0],name:c[1],tcp:g?g.tcp.slice():[],udp:g?g.udp.slice():vpn[c[0]]||[]}})};
@@ -154,7 +154,7 @@ function autoPorts(paint){var taken={};
   if(h.port&&(h.typed||h.id)&&!h.auto){taken[k][h.port]=1;return}
   var p=tunFreePort(l,h.id||null,udp,both);while(taken[k][p]&&p<3500)p++;taken[k][p]=1;h.port=p;h.auto=false});
  if(paint)$$('#rt_path .rt-pt').forEach(function(s){var h=R.hops[+s.dataset.h];if(h&&h.port&&!s.value)s.value=h.port})}
-// the ports of the last server: its VPN ports (UDP), its Xray inbounds and its Kanki DNS (tunSvcPorts)
+// the ports of the last server: its VPN ports (UDP), its Xray inbounds (tunSvcPorts)
 function fillPorts(manual){readForm();var last=R.stops[R.stops.length-1];if(!last)return;
  var s=((R.srvs&&R.srvs.servers)||[]).filter(function(x){return (x.agent&&x.agent.id==last)||(last=='local'&&x.local)})[0],n=s&&s.node,i=(n&&n.info)||{},udp=[],tcp=[];
  var add=function(l,v){v=parseInt(v,10);if(v>0&&v<65536&&l.indexOf(v)<0)l.push(v)};

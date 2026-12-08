@@ -166,7 +166,7 @@ function tunSrvCard(s){var nt=((TN.d&&TN.d.tunnels)||[]).filter(function(x){retu
   '<div class="g'+(s.local?'1':'3')+'"><button class="b2" onclick="tunSrvEdit(\''+jsa(s.id)+'\')">'+ic('edit',15)+' '+t('Edit')+'</button>'+(s.local?'':'<button class="b2" onclick="tunSrvCmd(\''+jsa(s.id)+'\')">'+ic('link',15)+' '+t('Command')+'</button><button class="b2 bd" onclick="tunSrvDel(\''+jsa(s.id)+'\')">'+ic('trash',15)+' '+t('Delete')+'</button>')+'</div></div>'}
 function tunAct(id,a){api('POST','/api/tunnels/'+id+'/'+a).then(function(){toast(a=='restart'?t('The tunnel reconnects in a few seconds'):t('Done'));tunRefresh()}).catch(fail)}
 function tunDel(id){if(!confirm(t('Delete this tunnel? It stops on both servers and its ports are closed in their firewalls.')))return;api('DELETE','/api/tunnels/'+id).then(function(){toast(t('Done'));tunRefresh()}).catch(fail)}
-function tunSrvDel(id){if(!confirm(t('Remove this server from the panel? Within a few seconds it removes everything Kanki installed there (tunnels, Kanki DNS, Xray, subscription link), closes the ports Kanki opened and uninstalls its agent.')))return;api('DELETE','/api/tunnels/servers/'+id).then(function(){toast(t('Done'));tunRefresh()}).catch(fail)}
+function tunSrvDel(id){if(!confirm(t('Remove this server from the panel? Within a few seconds it removes everything Kanki installed there (tunnels, Xray, subscription link), closes the ports Kanki opened and uninstalls its agent.')))return;api('DELETE','/api/tunnels/servers/'+id).then(function(){toast(t('Done'));tunRefresh()}).catch(fail)}
 
 // ---- servers
 function tunCmdBox(s,d){
@@ -226,15 +226,14 @@ function tunNodeFor(sid){return api('GET','/api/nodes').then(function(ns){
   keys=[sv.addr,sv.ip,sv.host].map(hs).filter(Boolean),nm=String(sv.name||'').trim().toLowerCase(),f=ns.filter(function(n){return n.id!='local'});
  return f.filter(function(n){return keys.indexOf(hs(n.address))>=0||keys.indexOf(hs(n.effective_endpoint))>=0})[0]||f.filter(function(n){return String(n.name||'').trim().toLowerCase()==nm})[0]||null})}
 // the VPN ports a node serves (from the node info the panel already keeps)
-// the ports of the Xray inbounds and of Kanki DNS that run on a server (Tunnel servers id, or "local"):
-// KCP on UDP, Shadowsocks on both, the rest on TCP; DNS 53 (UDP + TCP), DoT 853, DoH 443
-function tunSvcGroups(sid){var o={xray:{tcp:[],udp:[]},dns:{tcp:[],udp:[]}},add=function(g,l,v){v=parseInt(v,10);if(v>0&&v<65536&&g[l].indexOf(v)<0)g[l].push(v)},none=function(){return null};
- return Promise.all([api('GET','/api/xray').catch(none),api('GET','/api/dns').catch(none)]).then(function(r){var x=r[0],d=r[1];
+// the ports of the Xray inbounds that run on a server (Tunnel servers id, or "local"):
+// KCP on UDP, Shadowsocks on both, the rest on TCP
+function tunSvcGroups(sid){var o={xray:{tcp:[],udp:[]}},add=function(g,l,v){v=parseInt(v,10);if(v>0&&v<65536&&g[l].indexOf(v)<0)g[l].push(v)},none=function(){return null};
+ return api('GET','/api/xray').catch(none).then(function(x){
   ((x&&x.on&&x.inbounds)||[]).forEach(function(ib){if(ib.enabled===false||ib.server!=sid)return;
    if(ib.network=='kcp')add(o.xray,'udp',ib.port);else{add(o.xray,'tcp',ib.port);if(ib.protocol=='shadowsocks')add(o.xray,'udp',ib.port)}});
-  if(d&&d.on&&(d.servers||[]).some(function(z){return z.server==sid})){add(o.dns,'udp',53);add(o.dns,'tcp',53);add(o.dns,'tcp',853);add(o.dns,'tcp',443)}
   return o})}
-function tunSvcPorts(sid){return tunSvcGroups(sid).then(function(g){return tunMerge(tunMerge({tcp:[],udp:[]},g.xray),g.dns)})}
+function tunSvcPorts(sid){return tunSvcGroups(sid).then(function(g){return tunMerge({tcp:[],udp:[]},g.xray)})}
 function tunMerge(a,b){[['tcp'],['udp']].forEach(function(k){k=k[0];(b[k]||[]).forEach(function(p){if(a[k].indexOf(p)<0)a[k].push(p)})});return a}
 // ---- «Which tunnel?»: which tunnel suits which protocol. UDP protocols through a UDP tunnel, Xray
 // (TCP) through a TCP one: a lost packet inside a TCP tunnel holds up every packet after it. Each row
@@ -245,9 +244,7 @@ var TGUIDE=[
  {p:'Hysteria2',best:['hy2','Hysteria2 link'],also:'HQ-QUIC, KCP',blocked:'Dual',avoid:'TCP, WS',
   why:'QUIC stays QUIC end to end; HQ-QUIC hides it under a mask.'},
  {p:'Xray',best:['tcpmux','TCP Mux'],also:'WSS, H2',blocked:'CDN (when the abroad IP is blocked)',avoid:'—',
-  why:'Xray is TCP: a steady TCP tunnel fits it; WSS and H2 look like an ordinary site.'},
- {p:'Kanki DNS',best:['tcpmux','TCP Mux'],also:'KCP',blocked:'—',avoid:'—',
-  why:'DoT and DoH are TCP; plain DNS (53) is UDP and also passes KCP.'}];
+  why:'Xray is TCP: a steady TCP tunnel fits it; WSS and H2 look like an ordinary site.'}];
 function tunGuidePre(k){return k=='awg'||k=='hy2'?{kind:k}:{transport:k}}
 function tunGuideHtml(){
  return '<p class="sub" style="margin:0 0 10px">'+t('Rule: UDP protocols through a UDP tunnel, Xray (TCP) through a TCP tunnel. A game packet inside a TCP tunnel waits for every lost packet before it, so the ping jumps.')+'</p>'+

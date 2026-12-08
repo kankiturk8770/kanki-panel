@@ -604,22 +604,6 @@ fn set_mss(iface: &str, mtu: u16) -> bool {
     ok
 }
 
-/// 3.60: the TCP MSS rules of an interface that is gone (microtun's `mtun0`)
-pub fn forget_iface(iface: &str) {
-    for tool in ["iptables", "ip6tables"] {
-        if crate::isolate::tool_here(tool) && !mss_clear(tool, iface) {
-            eprintln!(
-                "mtu: the TCP MSS rules of {} could not all be removed with {}",
-                iface, tool
-            );
-        }
-    }
-    applied()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(iface);
-}
-
 // ------------------------------------------------------------------ the panel's report
 
 /// Bytes each layer adds (for the report): (name, bytes, what it is)

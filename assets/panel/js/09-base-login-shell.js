@@ -7,7 +7,7 @@ var S={lang:lsGet('kk_lang')||'fa',theme:lsGet('kk_theme')||'dark',color:lsGet('
 var WFA=[
  // the panel's answers with a port or a name in them (tunnels, the smart test)
  [/^(UDP|TCP) port (\d+) is already used by the tunnel "([^"]*)"$/,'پورت $1 $2 را تانل «$3» گرفته است'],
- [/^(UDP|TCP) port (\d+) is already used by (Kanki DNS|Xray|WireGuard|AmneziaWG|Hysteria2)$/,'پورت $1 $2 را $3 گرفته است'],
+ [/^(UDP|TCP) port (\d+) is already used by (Xray|WireGuard|AmneziaWG|Hysteria2)$/,'پورت $1 $2 را $3 گرفته است'],
   [/^(UDP|TCP) port (\d+) on (.+?) is already used by (.+?): pick another port$/,'پورت $1 $2 روی $3 را $4 گرفته است؛ پورت دیگری انتخاب کن'],
  [/^(UDP|TCP) port (\d+) is used twice in this tunnel$/,'پورت $1 $2 در این تانل دو بار آمده'],
  [/^UDP port ([\d, ]+) is busy$/,'پورت UDP $1 اشغال است'],
@@ -58,7 +58,7 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){retur
 function jsa(s){return esc(String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'))}
 function toast(m,e){var x=$('#toast');x.textContent=m;x.className=e?'e':'';x.style.display='block';clearTimeout(x._t);x._t=setTimeout(function(){x.style.display='none'},2600)}
 // a delete that leaves work on servers shows its progress (kdFollowRemoval)
-var DELRX=/^\/api\/(tunnels\/servers\/[^/?]+|tunnels\/(?!servers|probe|cdntest)[^/?]+|servers\/[^/?]+|nodes\/[^/?]+|xray\/servers\/[^/?]+|dns\/servers\/[^/?]+)(\?.*)?$/;
+var DELRX=/^\/api\/(tunnels\/servers\/[^/?]+|tunnels\/(?!servers|probe|cdntest)[^/?]+|servers\/[^/?]+|nodes\/[^/?]+|xray\/servers\/[^/?]+)(\?.*)?$/;
 // (3.71) a page's own placeholder while its data comes: grey blocks, not a «Loading…» line
 function skel(){return '<div class="kskel-page" role="status" aria-label="'+esc(t('Loading…'))+'"><i></i><i></i></div>'}
 // (3.71) stale-while-revalidate for the pages: a page opened again shows the copy of its data read less than two
@@ -252,7 +252,7 @@ function applyLook(){document.documentElement.lang=S.lang;document.documentEleme
  // (3.40) Kanki Glass: one gold, dark or light; the old colour variants are gone
  Array.prototype.slice.call(b).forEach(function(c){if(c.indexOf('c-')==0)b.remove(c)});
  b.add('kg');if($('#side'))b.add('ks');V37.drawLooks()}
-var PROTOS=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['xray','Xray'],['dns','DNS']];
+var PROTOS=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['xray','Xray']];
 function pname(p){for(var i=0;i<PROTOS.length;i++)if(PROTOS[i][0]==p)return PROTOS[i][1];return p}
 // a window: it takes the keyboard (Tab stays inside, Esc closes) and gives it back to what opened it
 var MF=null;
@@ -298,7 +298,7 @@ function loginView(otp){endSession();$('#app').innerHTML='';document.body.classN
 function logout(silent){if(!silent&&S.token)api('POST','/api/logout').catch(function(){});S.token='';endSession();loginView()}
 
 // ---------------------------------------------------------------- shell
-var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['plans','Plans','bot'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['dns','Kanki DNS','dns'],['servers','Tunnel servers','srv'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['ports','Port management','ports'],['bot','Sales bot','bot'],['logs','Logs','logs'],['audit','Audit','shield2'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
+var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['plans','Plans','bot'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['servers','Tunnel servers','srv'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['ports','Port management','ports'],['bot','Sales bot','bot'],['logs','Logs','logs'],['audit','Audit','shield2'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
 function pgOf(k){for(var i=0;i<PAGES.length;i++)if(PAGES[i][0]==k)return PAGES[i];return PAGES[0]}
 function decoratePh(){var ph=$('#pg .ph');if(!ph||ph.querySelector('.phi'))return;var d=ph.firstElementChild;if(!d||d.tagName!='DIV')return;
  var inner=document.createElement('div');while(d.firstChild)inner.appendChild(d.firstChild);

@@ -866,7 +866,6 @@ pub fn list_json(app: &App) -> Value {
     let ccs = crate::exitgeo::all_cc(app);
     let tl = tp::tunnels(app);
     let xr = crate::xray::panel::settings(app);
-    let dn = crate::dns::panel::settings(app);
     let subs = crate::subiran::settings(app).server;
     let t = now();
     let names: HashMap<String, String> = nodes
@@ -879,7 +878,6 @@ pub fn list_json(app: &App) -> Value {
             "tunnels_up": tl.iter().filter(|x| (x.entry == sid || x.exit == sid) && x.enabled).count(),
             "xray": xr.inbounds.iter().filter(|i| i.server == sid).count(),
             "xray_on": xr.on && xr.servers.iter().any(|x| x.server == sid),
-            "dns": dn.servers.iter().find(|x| x.server == sid).map(|x| x.role.clone()).unwrap_or_default(),
             "subsrv": subs == sid,
         })
     };
@@ -1083,8 +1081,8 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     list.push(s.clone());
     tp::save_servers(&app, &list);
     drop(edit);
-    // Xray and Kanki DNS run in the agent, which the server has from its first start: ticked, they are set
-    // up for it now (the agent picks them up when it connects)
+    // Xray runs in the agent, which the server has from its first start: ticked, it is set up for it now (the
+    // agent picks it up when it connects)
     let ticked = |c: &str| {
         b["cores"]
             .as_array()
@@ -1092,11 +1090,6 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     };
     if ticked("xray") {
         crate::xray::panel::ensure_server(&app, &s.id);
-    }
-    if ticked("dns") {
-        if let Err(e) = crate::dns::panel::ensure_exit(&app, &s.id) {
-            return Json(json!({ "ok": true, "id": s.id, "command": command(&app, &s), "expires": s.join_exp, "ports": s.ports, "warning": e })).into_response();
-        }
     }
     Json(json!({ "ok": true, "id": s.id, "command": command(&app, &s), "expires": s.join_exp, "ports": s.ports })).into_response()
 }
@@ -1646,8 +1639,8 @@ async fn set_ports(
     }
 }
 
-/// The five cores of a server in the panel's order
-pub const SWITCH_CORES: [&str; 5] = ["wg", "awg", "dns", "xray", "hy2"];
+/// The four cores of a server in the panel's order
+pub const SWITCH_CORES: [&str; 4] = ["wg", "awg", "xray", "hy2"];
 
 /// The VPN node and the agent server of a server key ("local", an agent id, or "node:<id>")
 fn parts_of_key(app: &App, key: &str) -> (Option<String>, Option<String>) {
@@ -1667,7 +1660,7 @@ fn parts_of_key(app: &App, key: &str) -> (Option<String>, Option<String>) {
 }
 
 /// What each core of a server can do and does now: { core: { can, on, why } }. `can` false = the part
-/// it runs in is missing (no VPN node: WireGuard, AmneziaWG, Hysteria2; no agent: Xray, DNS)
+/// it runs in is missing (no VPN node: WireGuard, AmneziaWG, Hysteria2; no agent: Xray)
 /// or the server's role does not run it (`why` says which).
 pub fn cores_state(app: &App, key: &str) -> Value {
     let (node, agent) = parts_of_key(app, key);
@@ -1678,7 +1671,7 @@ pub fn cores_state(app: &App, key: &str) -> Value {
         .unwrap_or(crate::access::Role::Hybrid);
     let mut m = serde_json::Map::new();
     for c in SWITCH_CORES {
-        let vpn = c != "xray" && c != "dns";
+        let vpn = c != "xray";
         let allowed = match &node {
             Some(n) if vpn => crate::access::node_allows(app, n, c),
             _ => role.allows(c),
@@ -1711,18 +1704,11 @@ pub fn cores_state(app: &App, key: &str) -> Value {
                     false,
                     "the server agent is not installed on this server".to_string(),
                 ),
-                Some(a) => {
-                    let has = if c == "xray" {
-                        crate::xray::panel::has_server(app, a)
-                    } else {
-                        crate::dns::panel::has_server(app, a)
-                    };
-                    (
-                        true,
-                        has && crate::access::server_runs(app, a, c),
-                        String::new(),
-                    )
-                }
+                Some(a) => (
+                    true,
+                    crate::xray::panel::has_server(app, a) && crate::access::server_runs(app, a, c),
+                    String::new(),
+                ),
             }
         };
         m.insert(c.to_string(), json!({ "can": can, "on": on, "why": why }));
@@ -1735,10 +1721,10 @@ pub fn cores_state(app: &App, key: &str) -> Value {
     json!({ "role": role.as_str(), "cores": m, "vpn_part": node.is_some(), "installing": installing })
 }
 
-/// { wg?, awg?, dns?, xray?, hy2?: bool } — switches the given cores of this server on or off at
-/// once. Everything is checked before anything changes; a core switched off keeps its settings (Xray
-/// inbounds, the DNS entry), switching it on again brings them back. Xray and DNS switched on for the
-/// first time get a server entry with what the server reports (nothing to type).
+/// { wg?, awg?, xray?, hy2?: bool } — switches the given cores of this server on or off at once. Everything is
+/// checked before anything changes; a core switched off keeps its settings (Xray inbounds), switching it on
+/// again brings them back. Xray switched on for the first time gets a server entry with what the server reports
+/// (nothing to type).
 async fn cores_set(
     State(app): St,
     h: HeaderMap,
@@ -1809,26 +1795,18 @@ async fn cores_set(
     }
     for (c, on) in want {
         let r = match c {
-            "xray" | "dns" => match agent.as_deref() {
-                Some(a) => (|| {
-                    if on && c == "xray" {
+            "xray" => match agent.as_deref() {
+                Some(a) => {
+                    if on {
                         crate::xray::panel::ensure_server(&app, a);
                     }
-                    if on && c == "dns" {
-                        crate::dns::panel::ensure_exit(&app, a)?;
-                    }
                     // switching off a core that was never set up changes nothing
-                    if !on
-                        && !(if c == "xray" {
-                            crate::xray::panel::has_server(&app, a)
-                        } else {
-                            crate::dns::panel::has_server(&app, a)
-                        })
-                    {
-                        return Ok(());
+                    if !on && !crate::xray::panel::has_server(&app, a) {
+                        Ok(())
+                    } else {
+                        crate::access::set_agent_off(&app, a, c, !on)
                     }
-                    crate::access::set_agent_off(&app, a, c, !on)
-                })(),
+                }
                 None => Ok(()),
             },
             _ => match node.as_deref() {

@@ -2030,7 +2030,7 @@ pub fn ingest(app: &App, sid: &str, st: &Value) {
         .insert(sid.to_string(), (now(), st.clone()));
     note_traffic(sid, st, now());
     note_ips(sid, st, now());
-    crate::dns::panel::count_usage(app, &format!("xray_prev_{}", sid), st);
+    crate::xray::usage::count_usage(app, &format!("xray_prev_{}", sid), st);
     count_inbounds(app, sid, st);
     // online now: the users whose traffic moved since the previous read
     if let Some(on) = st["online"].as_array() {
@@ -2886,15 +2886,28 @@ pub(crate) fn forget_server(app: &App, id: &str) {
     }
 }
 
-/// Ports another service of the panel already uses on that server.
-fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
-    let d = crate::dns::panel::settings(app);
-    let v = if d.on && d.servers.iter().any(|x| x.server == sid) {
-        vec![53, 80, 443, 853, super::API_PORT]
-    } else {
-        vec![super::API_PORT]
-    };
-    v
+/// A PEM certificate chain and its private key that rustls takes as a server identity
+fn check_pem_pair(cert: &str, key: &str) -> Result<(), String> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    if cert.trim().is_empty() || key.trim().is_empty() {
+        return Err("no certificate yet".into());
+    }
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert.as_bytes())
+        .filter_map(|c| c.ok())
+        .collect();
+    if certs.is_empty() {
+        return Err("no certificate in the PEM".into());
+    }
+    let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
+        .map_err(|e| format!("private key: {:?}", e))?;
+    rustls::ServerConfig::builder_with_provider(crate::tunnel::link::provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// `base`, or `base-2`, `base-3` … so no two inbounds (other than `id` itself) share a name
@@ -3071,12 +3084,7 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             return err(StatusCode::BAD_REQUEST, "certificate and key files are full paths on the server, like /etc/letsencrypt/live/x/fullchain.pem");
         }
     } else if ib.security == "tls" {
-        let test = crate::dns::DnsCfg {
-            cert: ib.cert.clone(),
-            key: ib.key.clone(),
-            ..Default::default()
-        };
-        if let Err(e) = crate::dns::engine::check_tls(&test) {
+        if let Err(e) = check_pem_pair(&ib.cert, &ib.key) {
             return err(StatusCode::BAD_REQUEST, &format!("TLS certificate: {}", e));
         }
     }
@@ -3129,7 +3137,7 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
     if let Err(e) = check_cdn_address(&s, &mut ib) {
         return err(StatusCode::BAD_REQUEST, &e);
     }
-    if taken_ports(&app, &ib.server).contains(&ib.port)
+    if ib.port == super::API_PORT
         || s.inbounds
             .iter()
             .any(|o| o.id != ib.id && o.server == ib.server && o.port == ib.port)
@@ -3202,7 +3210,7 @@ async fn clone_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
     let Some(mut ib) = s.inbounds.iter().find(|x| x.id == id).cloned() else {
         return err(StatusCode::NOT_FOUND, "no such inbound");
     };
-    let taken = taken_ports(&app, &ib.server);
+    let taken = [super::API_PORT];
     let mut port = ib.port;
     loop {
         port = if port >= 65000 { 10000 } else { port + 1 };

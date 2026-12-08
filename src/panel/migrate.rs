@@ -400,7 +400,7 @@ async fn done(State(app): St, h: HeaderMap) -> Response {
 /// server) the old server's IP in them would send users and servers to the old machine.
 const ADDR_KEYS: &[&str] = &["tun_local_addr", "endpoint", "sub_base"];
 /// JSON settings where the old IP is replaced by "" (= the automatic address of this server)
-const ADDR_JSON_KEYS: &[&str] = &["xray_cfg", "dns_cfg", "tun_servers", "sub_iran"];
+const ADDR_JSON_KEYS: &[&str] = &["xray_cfg", "tun_servers", "sub_iran"];
 
 /// `v` with every exact JSON string `"old"` emptied, and `old` as the host of a URL replaced by `new`
 /// (left as it is when there is no `new`: "https://:2053" would be no address at all)

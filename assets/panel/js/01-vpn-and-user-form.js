@@ -2,9 +2,9 @@
 
 // ==================================================================== users form, VPN overview
 // the VPN services page (Kanki VPN | Xray), node types and the services part of the user form
-// ---- Xray and DNS servers: repair, a quick health view, and the protocol for every user
-function srvData(kind){return kind=='xray'?XR.d:DN.d}
-function srvReload(kind){if(kind=='xray')xrLoad(true);if(kind=='dns')dnsLoad(true)}
+// ---- Xray servers: repair, a quick health view, and the protocol for every user
+function srvData(kind){return kind=='xray'?XR.d:null}
+function srvReload(kind){if(kind=='xray')xrLoad(true)}
 function srvRepair(kind,id){toast(t('Checking…'));
  api('POST','/api/'+kind+'/servers/'+encodeURIComponent(id)+'/repair').then(function(r){
   toast(t(r.waiting?'Repair sent: the server has not reported for a while, it is repaired as soon as it is back':'Repair sent: the server restarts it within a few seconds'));
@@ -18,11 +18,6 @@ function srvHealth(kind,id){var d=srvData(kind),x=d&&(d.servers||[]).filter(func
   var ib=(d.inbounds||[]).filter(function(i){return i.server==id}),on=ib.filter(function(i){return i.enabled}).length;
   rows.push([t('Inbounds'),N(on)+' / '+N(ib.length)]);rows.push([t('Online now'),N((st.online||[]).length)]);
   rows.push(['SSL',x.domain?(st.ssl||(st.certs||[]).length?'<span class="badge g">✓</span>':'<span class="badge y">'+t('waiting')+'</span>'):'—'])}
- else{var q=st.q||{};if(st.version)rows.push([t('Version'),'<span class="ltr">v'+esc(st.version)+'</span>']);
-  rows.push([t('Queries'),N(q.total||0)]);rows.push([t('Connections'),N(st.conns||0)]);rows.push([t('Allowed addresses'),N(st.allowed||0)]);
-  // other sites: answered by the exit through the tunnel (relay), directly from abroad, or by the data center's DNS
-  if(q.exit||q.direct||q.local)rows.push([t('Other sites answered by'),[[q.exit,'Exit through the tunnel'],[q.direct,'DNS abroad'],[q.local,'Data center DNS']].filter(function(a){return a[0]}).map(function(a){return t(a[1])+' '+N(a[0])}).join(' · ')]);
-  rows.push(['SSL',st.ssl?'<span class="badge g">✓</span>':st.ssl_error?'<span class="badge r">'+t('error')+'</span>':'<span class="badge y">'+t('waiting')+'</span>'])}
  // ports of this service that another program holds (Caddy, nginx … from an earlier setup)
  var tk=st.taken||[],fr=tk.filter(function(p){return p.free}).map(function(p){return p.unit}).filter(function(u,i,a){return a.indexOf(u)==i});
  var tkHtml=tk.length?'<div class="warnbox" style="margin-top:10px"><b>'+t('Ports taken by another program')+'</b><br>'+tk.map(function(p){
@@ -40,13 +35,13 @@ function srvHealth(kind,id){var d=srvData(kind),x=d&&(d.servers||[]).filter(func
  srvFirewall(id,$('#hl_fw'));
  var fb=$('#hl_free');if(fb)fb.onclick=function(){
   var sites=[];tk.forEach(function(p){if(p.free)(p.serves||[]).forEach(function(s){if(sites.indexOf(s)<0)sites.push(s)})});
-  var msg=t('Stop and turn off __U__ on this server? Then __S__ takes its ports.').replace('__U__',fr.join(', ')).replace('__S__',kind=='xray'?'Xray':'Kanki DNS')+
+  var msg=t('Stop and turn off __U__ on this server? Then __S__ takes its ports.').replace('__U__',fr.join(', ')).replace('__S__','Xray')+
    (sites.length?'\n\n'+t('These sites go down with it')+': '+sites.join(', '):'')+'\n\n'+t('To bring it back')+': systemctl enable --now '+fr.join(' ');
   if(!confirm(msg))return;
   api('POST','/api/tunnels/servers/'+encodeURIComponent(id)+'/free-ports',{units:fr}).then(function(){closeModal();toast(t('Sent: the server frees the ports on its next report (a few seconds)'))}).catch(fail)}}
 // the firewall of a server: ports Kanki opened (closed again when what needed them is removed), and open
 // ports nothing uses any more (opened by an older version for something deleted since, or by hand)
-var FW_NAMES={tunnels:'Tunnels',dns:'Kanki DNS',xray:'Xray',subsrv:'Subscription link',acme:'SSL (port 80)'};
+var FW_NAMES={tunnels:'Tunnels',xray:'Xray',subsrv:'Subscription link',acme:'SSL (port 80)'};
 function srvFirewall(id,box){if(!box)return;api('GET','/api/tunnels/servers/'+encodeURIComponent(id)+'/firewall').then(function(f){if(!f||!box.isConnected)return;
  var own=f.owners||{},un=f.unused||[],keys=Object.keys(own);if(!keys.length&&!un.length)return;
  box.innerHTML='<div class="box" style="margin-top:10px;padding:10px 12px"><b>'+t('Firewall (ufw)')+'</b>'+
@@ -55,7 +50,7 @@ function srvFirewall(id,box){if(!box)return;api('GET','/api/tunnels/servers/'+en
    '<button class="b2 bd" style="width:100%;margin-top:8px" id="fw_close">'+t('Close these ports')+' ('+N(un.length)+')</button>':'')+'</div>';
  var b=$('#fw_close');if(b)b.onclick=function(){if(!confirm(t('Close these ports in the firewall of this server?')+'\n\n'+un.join(', ')))return;b.disabled=true;
   api('POST','/api/tunnels/servers/'+encodeURIComponent(id)+'/firewall',{rules:un}).then(function(){toast(t('Sent: the server closes them on its next report (a few seconds)'))}).catch(function(e){b.disabled=false;fail(e)})}}).catch(function(){})}
-function protoAll(p,add){var nm=p=='xray'?'Xray':'DNS';
+function protoAll(p,add){var nm='Xray';
  if(!confirm(t(add?'Turn on __P__ for ALL users? Every user gets it in the subscription.':'Turn off __P__ for ALL users? It leaves every subscription.').replace('__P__',nm)))return;
  toast(t('Checking…'));
  api('POST','/api/protocols/'+p+'/'+(add?'assign-all':'unassign-all')).then(function(r){toast(t('Done')+' · '+N(r.changed||0)+' '+t('users changed'));
@@ -68,10 +63,10 @@ function p_vpn(){$('#pg').innerHTML='<div class="ku">'+kuHead('cores',t('VPN & c
   '<a class="kv-tool" href="#tunnels" style="--pc:'+PCOL.awg+'"><span class="cci">'+ic('tunnel',18)+'</span><span><b>'+t('Anti-DPI transports')+'</b><small>'+t('Tunnels between your servers that filters cannot see')+'</small></span><span class="kv-go" aria-hidden="true">'+ic('chev',16)+'</span></a>'+
   '<div id="svcs" class="svcs"><span class="muted">'+t('Loading…')+'</span></div></section></div>';
  $('#svcs').onclick=function(e){var b=e.target.closest('[data-svc]');if(b&&!b.disabled)svc(b.dataset.svc,b.dataset.act)};sysSvcLoad();
- var go=function(){Promise.all([api('GET','/api/nodes').catch(function(){return []}),api('GET','/api/overview').catch(function(){return {}}),api('GET','/api/xray').catch(function(){return null}),api('GET','/api/dns').catch(function(){return null})]).then(function(r){if(S.page!='vpn')return;S.nodes=r[0]||[];if(r[2])XR.d=r[2];if(r[3])DN.d=r[3];vhGrid(r[0]||[],r[1]||{},r[2],r[3])})};
+ var go=function(){Promise.all([api('GET','/api/nodes').catch(function(){return []}),api('GET','/api/overview').catch(function(){return {}}),api('GET','/api/xray').catch(function(){return null})]).then(function(r){if(S.page!='vpn')return;S.nodes=r[0]||[];if(r[2])XR.d=r[2];vhGrid(r[0]||[],r[1]||{},r[2])})};
  go();clearInterval(S.timer);S.timer=setInterval(function(){if(document.visibilityState=='visible'&&!$('#modal').classList.contains('on'))go()},refreshMs())}
 // one card per core (3.34): status, servers running it and users; the whole card opens the core's own page
-function vhGrid(nodes,o,xr,dn){var el=$('#vh_g');if(!el)return;var pr=o.protocols||{};
+function vhGrid(nodes,o,xr){var el=$('#vh_g');if(!el)return;var pr=o.protocols||{};
  var up=function(n){return n.id=='local'||n.online},num=function(v){return v!=null&&v!==''&&+v>0};
  // servers that run a core (the agent reports its port) and how many of them are up
  var on=function(k){var l=nodes.filter(function(n){return num((n.info||{})[k])});return [l.filter(up).length,l.length]};
@@ -85,8 +80,6 @@ function vhGrid(nodes,o,xr,dn){var el=$('#vh_g');if(!el)return;var pr=o.protocol
  var sv='';
  if(xr){var act=xr.inbounds.filter(function(x){return x.enabled&&!x.state}).length;
   sv+=card('#xray/status',PCOL.xray,'xray','Xray','VLESS · VMess · Trojan · Shadowsocks',xr.on?(act?['g',t('Running')]:['y',t('No inbound')]):['r',t('Off')],[[t('Inbounds'),N(act)+' / '+N(xr.inbounds.length)],[t('Online now'),N((xr.online||[]).length)]])}
- if(dn){var run=dn.servers.filter(function(x){return x.status&&x.status.active}).length;
-  sv+=card('#dns/overview',PCOL.dns,'dns','Kanki DNS','Private DNS for sanctioned sites',dn.on?(run?['g',t('Running')]:['y',t('No server')]):['r',t('Off')],[[t('Servers'),N(run)+' / '+N(dn.servers.length)],[t('Users'),N(dn.users||0)]])}
  var grp=function(title,keys,extra){var c=keys.map(function(k){return by[k]||''}).join('')+(extra||'');return c?'<section class="cgrp"><h3 class="cgrp-h">'+t(title)+'</h3><div class="cgrid">'+c+'</div></section>':''};
  el.innerHTML=grp('VPN cores',['wg','awg','hy2'])+grp('Services',[],sv);
  var ups=nodes.filter(up).length,s=$('#vh_s');
@@ -102,11 +95,11 @@ var TIER_KEYS=['basic','pro','vip'];
 // 3.82: the three strict tiers by what they are (the keys basic / pro / vip stay)
 var TIER_NAMES={basic:'V2Ray',pro:'آمنزیا و وایرگارد',vip:'Kanki VPN'};
 var TIER_SHORT={basic:'V2Ray',pro:'آمنزیا/وایرگارد',vip:'Kanki VPN'};
-var TIER_CORES={basic:['xray','hy2'],pro:['awg','wg'],vip:['xray','hy2','awg','wg','dns']};
+var TIER_CORES={basic:['xray','hy2'],pro:['awg','wg'],vip:['xray','hy2','awg','wg']};
 // an account from before 3.82 keeps its tier's older, wider set while it stays in that tier (PRO still had V2Ray)
-var TIER_WIDE={basic:['xray','hy2'],pro:['xray','hy2','awg','wg'],vip:['xray','hy2','awg','wg','dns']};
+var TIER_WIDE={basic:['xray','hy2'],pro:['xray','hy2','awg','wg'],vip:['xray','hy2','awg','wg']};
 var UF_KEEP=null,UF_HAD=[];
-var TIER_HINT={basic:'Xray · Hy2',pro:'AWG · WG',vip:'App · DNS'};
+var TIER_HINT={basic:'Xray · Hy2',pro:'AWG · WG',vip:'App'};
 // the names before 3.78 still read: v2ray = basic, gaming / game = pro, combo = vip
 function tierKey(k){k=String(k||'').toLowerCase();return k=='v2ray'?'basic':(k=='gaming'||k=='game')?'pro':k=='combo'?'vip':(TIER_CORES[k]?k:'')}
 // 3.80: the three tier crowns (the same drawing in the panel, the mini app and the subscription page): Silver = V2Ray,
@@ -132,7 +125,7 @@ if(document.body)kcDefs();else document.addEventListener('DOMContentLoaded',kcDe
 function tierCrown(k,sz){k=tierKey(k)||'vip';return '<span class="ucr" title="'+TIER_SHORT[k]+'">'+crown(k,sz||17)+'</span>'}
 function tierBadge(k){k=tierKey(k)||'vip';return '<span class="tb tb-'+k+'" dir="auto">'+TIER_SHORT[k]+'</span>'}
 function nodeTiers(n){var l=(n&&n.allowed_tiers)||[];l=l.map(tierKey).filter(Boolean);return l.length?l:TIER_KEYS.slice()}
-var UF_CORES=[['xray','Xray','xray'],['hy2','Hysteria2','globe'],['awg','AmneziaWG','security'],['wg','WireGuard','shield2'],['dns','Kanki DNS','dns']];
+var UF_CORES=[['xray','Xray','xray'],['hy2','Hysteria2','globe'],['awg','AmneziaWG','security'],['wg','WireGuard','shield2']];
 function tierOfProtos(protos){var ps=protos.filter(Boolean);
  if(!ps.length||ps.some(function(p){return TIER_WIDE.pro.indexOf(p)<0}))return 'vip';
  return ps.some(function(p){return p=='wg'||p=='awg'})?'pro':'basic'}

@@ -682,53 +682,6 @@ async fn update_from_panel(
     std::process::exit(0);
 }
 
-/// 3.58.1: a relay of the first versions ran as a service of its own (`kanki-relay`); a leftover one only holds a
-/// port open: stopped, removed, and its port taken off the firewall
-fn drop_old_relay() {
-    let unit = "/etc/systemd/system/kanki-relay.service";
-    if !std::path::Path::new(unit).exists() {
-        return;
-    }
-    // the ports it listened on (":44330" in its command line), to close once it is gone
-    let text = std::fs::read_to_string(unit).unwrap_or_default();
-    let ports: Vec<String> = text
-        .split(':')
-        .skip(1)
-        .filter_map(|x| {
-            x.split(|c: char| !c.is_ascii_digit())
-                .next()?
-                .parse::<u16>()
-                .ok()
-        })
-        .filter(|p| *p >= 1024)
-        .map(|p| format!("{}/udp", p))
-        .collect();
-    for args in [
-        &["disable", "--now", "kanki-relay.service"][..],
-        &["daemon-reload"][..],
-    ] {
-        if args[0] == "daemon-reload" {
-            remove_logged(unit);
-        }
-        match std::process::Command::new("systemctl")
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
-        {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => eprintln!(
-                "agent: systemctl {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&o.stderr).trim()
-            ),
-            Err(e) => eprintln!("agent: systemctl: {}", e),
-        }
-    }
-    crate::fw::close("kanki-relay");
-    crate::fw::close_unused(&ports);
-    eprintln!("removed the old kanki-relay service");
-}
-
 pub async fn run(version: &str) {
     let env = crate::util::load_env(ENV_FILE);
     let panel = env
@@ -748,7 +701,6 @@ pub async fn run(version: &str) {
         "kanki tunnel agent {} for {} (server {})",
         version, panel, id
     );
-    tokio::task::spawn_blocking(drop_old_relay);
     let mgr = Arc::new(Manager::default());
     let mut last = String::new();
     if let Ok(t) = std::fs::read_to_string(CACHE) {
@@ -791,9 +743,6 @@ pub async fn run(version: &str) {
     // reports in a row that did not reach the panel through the address in use
     let mut miss = 0u32;
     let mut probe_at = std::time::Instant::now();
-    off_thread("DNS check", crate::dns::restart_if_outdated).await;
-    // 3.57.0: the VIP tunnel is gone; what an older agent left behind goes too
-    off_thread("old VIP tunnel", retire_vip).await;
     // certificates close to their end are renewed with what holds port 80 at that moment
     crate::certbot::renew_loop();
     let mut fails = 0u32;
@@ -806,14 +755,9 @@ pub async fn run(version: &str) {
     let mut logs_at = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(120))
         .unwrap_or_else(std::time::Instant::now);
-    // the last error of setting up Kanki DNS / Xray, and the deploys and update running beside the reports
-    let dns_err: Arc<Mutex<Option<String>>> = Arc::default();
+    // the last error of setting up Xray, and the deploys and update running beside the reports
     let xray_err: Arc<Mutex<Option<String>>> = Arc::default();
-    let (dns_job, xray_job, update_job) = (
-        OneAtATime::default(),
-        OneAtATime::default(),
-        OneAtATime::default(),
-    );
+    let (xray_job, update_job) = (OneAtATime::default(), OneAtATime::default());
     // the subscription's HTTPS listener (when this Iran server serves it)
     let mut subsrv = crate::subiran::Runner::from_disk().await;
     // the panel took a signed report (it never gets the bare token again) / it is older (since when). 3.69: kept
@@ -823,18 +767,6 @@ pub async fn run(version: &str) {
     let mut panel_old: Option<std::time::Instant> = None;
     loop {
         let st = mgr.statuses().await;
-        let (dns_ver, mut dns_st) = off_thread("DNS status", || {
-            (crate::dns::applied_ver(), crate::dns::status())
-        })
-        .await
-        .unwrap_or_default();
-        if let Some(e) = dns_err.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            if dns_st.is_object() {
-                dns_st["deploy_error"] = json!(e);
-            } else {
-                dns_st = json!({ "active": false, "deploy_error": e });
-            }
-        }
         let (xray_ver, mut xray_st) = off_thread("Xray status", || {
             (crate::xray::applied_ver(), crate::xray::status())
         })
@@ -872,7 +804,7 @@ pub async fn run(version: &str) {
         if panel_old.is_some_and(|t| t.elapsed() >= Duration::from_secs(600)) {
             panel_old = None;
         }
-        let mut body = json!({ "id": id, "version": version, "status": st, "dns_ver": dns_ver, "dns": dns_st, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
+        let mut body = json!({ "id": id, "version": version, "status": st, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
         // the last warnings and errors of Kanki's services here, once a minute, for the panel's Logs page (3.58.1)
         if logs_at.elapsed() >= std::time::Duration::from_secs(60) {
             logs_at = std::time::Instant::now();
@@ -969,11 +901,6 @@ pub async fn run(version: &str) {
                     eprintln!("the panel removed this server: removing every tunnel and service Kanki installed here");
                     mgr.apply(vec![]).await;
                     if let Some(Err(e)) =
-                        off_thread("DNS removal", || crate::dns::deploy(None)).await
-                    {
-                        eprintln!("DNS removal: {}", e);
-                    }
-                    if let Some(Err(e)) =
                         off_thread("Xray removal", || crate::xray::deploy(None, None)).await
                     {
                         eprintln!("Xray removal: {}", e);
@@ -990,7 +917,6 @@ pub async fn run(version: &str) {
             Reply::Answer(v) => {
                 fails = 0;
                 gone = 0;
-                crate::dns::qlog_ack(&body["dns"]);
                 Some(v)
             }
             Reply::Refused(code) => {
@@ -1060,44 +986,19 @@ pub async fn run(version: &str) {
                 off_thread("closing ports", move || crate::fw::close_unused(&rules)).await;
             }
             // ports the admin asked to free (Health › Free the ports): the services holding them
-            // are stopped and kept off, then Kanki DNS and Xray restart onto those ports
+            // are stopped and kept off, then Xray restarts onto those ports
             if let Some(units) = v["free"].as_array().filter(|a| !a.is_empty()) {
                 let units: Vec<String> = units
                     .iter()
                     .filter_map(|u| u.as_str().map(|s| s.to_string()))
                     .collect();
                 off_thread("freeing ports", move || {
-                    let mut need = crate::dns::needed_ports();
-                    need.extend(crate::xray::needed_ports());
+                    let need = crate::xray::needed_ports();
                     if !crate::certbot::free_ports(&units, &need).is_empty() {
-                        crate::dns::restart_if_installed();
                         crate::xray::restart_if_installed();
                     }
                 })
                 .await;
-            }
-            // Kanki DNS: "set" (new config), "keep" (unchanged) or "off". 3.85: beside the reports (a deploy
-            // downloads and tests for a while)
-            match v["dns"]["mode"].as_str() {
-                Some("set") => match (
-                    serde_json::from_value::<crate::dns::DnsCfg>(v["dns"]["cfg"].clone()),
-                    v["dns"]["ver"].as_str().map(|s| s.to_string()),
-                ) {
-                    (Ok(c), Some(ver)) => {
-                        let force = v["dns"]["force"].as_bool() == Some(true);
-                        deploy_detached(&dns_job, &dns_err, "Kanki DNS", move || {
-                            if force {
-                                crate::dns::repair_prep();
-                            }
-                            crate::dns::deploy(Some((&c, &ver)))
-                        });
-                    }
-                    _ => eprintln!("Kanki DNS: the panel's config could not be read"),
-                },
-                Some("off") => {
-                    deploy_detached(&dns_job, &dns_err, "Kanki DNS", || crate::dns::deploy(None))
-                }
-                _ => {}
             }
             // Xray: "set" (new config), "keep" (unchanged) or "off"
             match v["xray"]["mode"].as_str() {
@@ -1383,12 +1284,6 @@ pub async fn run_file(path: &str) {
             }
         }
     }
-}
-
-/// An older agent kept its VIP tunnels in `/var/lib/kanki/vip.json` and their firewall rules under "vip"
-fn retire_vip() {
-    super::sys::remove(std::path::Path::new("/var/lib/kanki/vip.json"));
-    crate::fw::sync("vip", Vec::<String>::new());
 }
 
 #[cfg(test)]

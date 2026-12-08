@@ -184,11 +184,6 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
         *rep.entry(k.clone()).or_default() += v;
     }
     *app.reported.lock().unwrap_or_else(|e| e.into_inner()) = rep;
-    // the firewall rule an older version opened for MIX+ is closed once
-    static MIXPLUS_GONE: std::sync::Once = std::sync::Once::new();
-    MIXPLUS_GONE.call_once(|| {
-        tokio::task::spawn_blocking(|| crate::fw::close("kcore"));
-    });
     SyncResp {
         wg: w,
         awg: a,
@@ -198,186 +193,41 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     }
 }
 
-/// Retired cores: microtun and KPING (3.60) and the removed gaming core (3.85). What they left on a server
-/// that ran them: the firewall rules of their ports, the NAT of their address ranges, their cache files. Once a
-/// start, by the node and by the tunnel agent; every step is harmless where there is nothing to take away.
+/// 4.0: Kanki DNS is removed. What an older version left on a server that ran it goes: its service (which would
+/// otherwise start `kanki-panel dns`, a command that no longer exists), its config, state and firewall ports.
+/// Once a start, by the node; every step is harmless where there is nothing to take away.
 pub fn forget_retired() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        retire_emergency();
-        retire_gaming_core();
-        for k in ["mtun", "kping", "kpcore"] {
-            crate::fw::close(k);
-        }
-        crate::mtu::forget_iface("mtun0");
-        for f in [
-            "/var/lib/kanki/kping.json",
-            "/var/lib/kanki/kping-node.json",
-        ] {
-            if let Err(e) = crate::hy2::remove_if_present(f) {
-                eprintln!("retire: {}: {}", f, e);
-            }
-        }
-        for (subnet, iface) in [
-            ("10.79.0.0/16", "mtun0"),
-            ("10.80.0.0/16", "mtun0"),
-            ("10.81.0.0/16", "kping0"),
-        ] {
-            let rules: [&[&str]; 4] = [
-                &[
-                    "-t",
-                    "nat",
-                    "POSTROUTING",
-                    "-s",
-                    subnet,
-                    "!",
-                    "-o",
-                    iface,
-                    "-j",
-                    "MASQUERADE",
-                ],
-                &["-t", "filter", "FORWARD", "-i", iface, "-j", "ACCEPT"],
-                &[
-                    "-t",
-                    "filter",
-                    "FORWARD",
-                    "-o",
-                    iface,
-                    "-m",
-                    "conntrack",
-                    "--ctstate",
-                    "RELATED,ESTABLISHED",
-                    "-j",
-                    "ACCEPT",
-                ],
-                &[
-                    "-t",
-                    "mangle",
-                    "FORWARD",
-                    "-o",
-                    iface,
-                    "-p",
-                    "tcp",
-                    "--tcp-flags",
-                    "SYN,RST",
-                    "SYN",
-                    "-j",
-                    "TCPMSS",
-                    "--clamp-mss-to-pmtu",
-                ],
-            ];
-            for r in rules {
-                // the same rule may have been put in twice; take every copy (at most a few)
-                for _ in 0..4 {
-                    let mut a: Vec<&str> = vec![r[0], r[1], "-D", r[2]];
-                    a.extend(&r[3..]);
-                    let ok = std::process::Command::new("iptables")
-                        .args(&a)
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .map(|x| x.success())
-                        .unwrap_or(false);
-                    if !ok {
-                        break;
-                    }
+        const UNIT_FILE: &str = "/etc/systemd/system/kanki-dns.service";
+        if std::path::Path::new(UNIT_FILE).exists() {
+            match std::process::Command::new("systemctl")
+                .args(["disable", "--now", "-q", "kanki-dns.service"])
+                .output()
+            {
+                Ok(o) if !o.status.success() => {
+                    eprintln!("retire Kanki DNS: systemctl disable failed ({})", o.status)
                 }
+                Ok(_) => {}
+                Err(e) => eprintln!("retire Kanki DNS: cannot run systemctl: {}", e),
             }
-        }
-    });
-}
-
-/// 3.65: the emergency chat is gone. What it left on a server that ran it goes with it: the service, its
-/// firewall port, its config (the message signing key and the admin password hash) and its messages.
-fn retire_emergency() {
-    const UNIT_FILE: &str = "/etc/systemd/system/kanki-emergency.service";
-    if std::path::Path::new(UNIT_FILE).exists() {
-        match std::process::Command::new("systemctl")
-            .args(["disable", "--now", "-q", "kanki-emergency.service"])
-            .output()
-        {
-            Ok(o) if !o.status.success() => eprintln!(
-                "retire emergency chat: systemctl disable failed ({})",
-                o.status
-            ),
-            Ok(_) => {}
-            Err(e) => eprintln!("retire emergency chat: cannot run systemctl: {}", e),
-        }
-        remove_logged(UNIT_FILE, false);
-        if let Err(e) = std::process::Command::new("systemctl")
-            .arg("daemon-reload")
-            .output()
-        {
-            eprintln!("retire emergency chat: cannot reload systemd: {}", e);
-        }
-    }
-    crate::fw::close("emergency");
-    remove_logged("/etc/kanki/emergency.json", false);
-    remove_logged("/var/lib/kanki/emergency", true);
-}
-
-/// 3.85: the gaming core of the Kanki app is removed from Kanki. What an older version left on a server that ran it
-/// goes: its service, program, settings and keys, its port-range NAT rules and its firewall ports.
-fn retire_gaming_core() {
-    const UNIT: &str = "kanki-mix.service";
-    const UNIT_FILE: &str = "/etc/systemd/system/kanki-mix.service";
-    if std::path::Path::new(UNIT_FILE).exists() {
-        match std::process::Command::new("systemctl")
-            .args(["disable", "--now", "-q", UNIT])
-            .output()
-        {
-            Ok(o) if !o.status.success() => eprintln!(
-                "retire gaming core: systemctl disable failed ({})",
-                o.status
-            ),
-            Ok(_) => {}
-            Err(e) => eprintln!("retire gaming core: cannot run systemctl: {}", e),
-        }
-        remove_logged(UNIT_FILE, false);
-        if let Err(e) = std::process::Command::new("systemctl")
-            .arg("daemon-reload")
-            .output()
-        {
-            eprintln!("retire gaming core: cannot reload systemd: {}", e);
-        }
-    }
-    remove_logged("/usr/local/bin/kanki-mix-server", false);
-    remove_logged("/etc/kanki/kmix", true);
-    for ipt in ["iptables", "ip6tables"] {
-        for rule in hop_rules(ipt) {
-            let mut a: Vec<&str> = vec!["-w", "-t", "nat", "-D"];
-            a.extend(rule.split_whitespace().skip(1));
-            match std::process::Command::new(ipt).args(&a).output() {
+            remove_logged(UNIT_FILE, false);
+            match std::process::Command::new("systemctl")
+                .arg("daemon-reload")
+                .output()
+            {
                 Ok(o) if !o.status.success() => eprintln!(
-                    "retire gaming core: {} could not delete a NAT rule ({})",
-                    ipt, o.status
+                    "retire Kanki DNS: systemctl daemon-reload failed ({})",
+                    o.status
                 ),
                 Ok(_) => {}
-                Err(e) => eprintln!("retire gaming core: cannot run {}: {}", ipt, e),
+                Err(e) => eprintln!("retire Kanki DNS: cannot reload systemd: {}", e),
             }
         }
-    }
-    crate::fw::close("kmix");
-}
-
-/// The NAT PREROUTING rules the retired gaming core left (`-A PREROUTING … kanki-mix-hop …`); none when the
-/// table cannot be read (no iptables, no NAT)
-fn hop_rules(ipt: &str) -> Vec<String> {
-    match std::process::Command::new(ipt)
-        .args(["-w", "-t", "nat", "-S", "PREROUTING"])
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter(|l| {
-                l.starts_with("-A PREROUTING ")
-                    && l.split_whitespace()
-                        .any(|w| w.trim_matches('"') == "kanki-mix-hop")
-            })
-            .map(|l| l.replace('"', ""))
-            .collect(),
-        _ => vec![],
-    }
+        crate::fw::close("dns");
+        remove_logged("/etc/kanki/dns.json", false);
+        remove_logged("/var/lib/kanki/dns", true);
+    });
 }
 
 /// Removes a file or a folder; a missing one is fine, any other failure is logged
@@ -2492,7 +2342,7 @@ mod after_limit_tests {
                 &[&(1i64 << 30), &u.id],
             )
             .unwrap();
-        crate::dns::panel::count_usage(
+        crate::xray::usage::count_usage(
             &app,
             "xray_prev_de1",
             &serde_json::json!({ "run": "r", "users": { u.id.to_string(): [700] } }),
@@ -2503,7 +2353,7 @@ mod after_limit_tests {
             .db
             .create_user("paid1", 50.0, 30, 1, "xray", "", "", 0)
             .unwrap();
-        crate::dns::panel::count_usage(
+        crate::xray::usage::count_usage(
             &app,
             "xray_prev_de1",
             &serde_json::json!({ "run": "r", "users": { ok.id.to_string(): [700] } }),

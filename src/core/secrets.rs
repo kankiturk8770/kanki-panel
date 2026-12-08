@@ -38,7 +38,6 @@ pub const SEALED_SETTINGS: &[&str] = &[
     "join_token",
     "tun_servers",
     "xray_cfg",
-    "dns_cfg",
     "cred_key",
     "tun_removed_tok",
     "node_sig",

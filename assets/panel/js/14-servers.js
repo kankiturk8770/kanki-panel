@@ -1,7 +1,7 @@
 // ==================================================================== Servers
 // Servers: two boxes (abroad, Iran) of compact rows; a row's arrow opens all of that server's settings
 // (one at a time). The panel runs on one server; every other server is added with ONE command that
-// installs everything (VPN, tunnels, Xray, Kanki DNS), and what it runs is switched on here.
+// installs everything (VPN, tunnels, Xray), and what it runs is switched on here.
 (function(){
 'use strict';
 
@@ -63,7 +63,7 @@ function fwState(x){var g=x.guard||{};
 function fwLoad(){api('GET','/api/firewall/guard').then(function(d){FWD=d;fwDraw()}).catch(function(){})}
 // (3.62) what each open port is for, in plain words
 var FW_FOR={ssh:'SSH',wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2',panel:'Panel (web)',node:'VPN part (panel link)',nat:'Forwarded port (NAT)',kernel:'WireGuard / AmneziaWG',
- tunnels:'Tunnels',dns:'Kanki DNS','kanki-dns':'Kanki DNS',xray:'Xray',subsrv:'Subscription link',acme:'SSL (Let\'s Encrypt)',caddy:'Web (Caddy)','kanki-panel':'Kanki panel',
+ tunnels:'Tunnels',xray:'Xray',subsrv:'Subscription link',acme:'SSL (Let\'s Encrypt)',caddy:'Web (Caddy)','kanki-panel':'Kanki panel',
  'hysteria-server':'Hysteria2',sshd:'SSH','kanki-tunnel':'Tunnels','kanki-node':'VPN part (panel link)'};
 function fwFor(w){w=String(w||'');if(FW_FOR[w])return t(FW_FOR[w]);if(/^kanki-up/.test(w))return 'KANKI-UP';if(/^xray/.test(w))return 'Xray';if(/^kanki-tunnel/.test(w))return t('Tunnels');return w}
 // the server of a firewall row (for its flag): the panel's own is "local"
@@ -142,7 +142,7 @@ function online(s){var a=s.agent,n=s.node;return !!(s.local||(a&&a.online)||(n&&
 function srvIp(s){var a=s.agent||{},n=s.node||{};return a.addr||a.ip||(n.effective_endpoint&&n.effective_endpoint!=n.endpoint?'':n.endpoint)||''}
 
 // (3.62) a server is a tile: its flag, its name, a dot for its state and its cores in short; a tap opens everything
-var CORE_SHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR',dns:'DNS'};
+var CORE_SHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR'};
 function stOf(s){var n=s.node,on=online(s),h=n?nHealthOf(n):null,col=!on?'r':h&&h.c=='r'?'y':h?h.c:'g';
  return {col:col,txt:!on?t('Not connected'):col=='y'?t('Needs a look'):t('Online')}}
 function verOf(s){var n=s.node,a=s.agent;return (a&&a.version)||(n&&n.info&&n.info.version)||''}
@@ -185,11 +185,10 @@ function coresOf(s){var n=s.node,i=(n&&n.info)||{},j=s.jobs||{},pt=s.ports||{},o
  var vpn=function(p,name,key,port){if(!n)return;var sv=svc(key);if(!port&&!sv)return;out.push([p,name,!n.enabled||off.indexOf(p)>=0?'':sv&&!sv.active?'r':'g',port])};
  vpn('wg','WireGuard','wireguard',pt.wg||i.wg_port);vpn('awg','AmneziaWG','amneziawg',i.awg_port);vpn('hy2','Hysteria2','hysteria2',pt.hy2||i.hy2_port);
  if(j.xray_on)out.push(['xray','Xray','g',j.xray?N(j.xray)+' '+t('inbounds'):'']);
- if(j.dns)out.push(['dns','Kanki DNS','g','']);
  return out}
 // (3.64) one switch per core: tick exactly what this server runs. A core that cannot run here (no VPN part, no
 // agent, or not allowed by the server's role) is shown off with the reason; a core switched off keeps its settings.
-var SW_CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['dns','Kanki DNS'],['xray','Xray'],['hy2','Hysteria2']];
+var SW_CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['xray','Xray'],['hy2','Hysteria2']];
 function srvCores(s){var sw=(s.switches&&s.switches.cores)||{},live={};coresOf(s).forEach(function(c){live[c[0]]=c});
  var role=(s.switches&&s.switches.role)||'hybrid',roles=s.node?(s.node.id=='local'?['hybrid','panel','gaming','antifilter']:['hybrid','gaming','antifilter','iran']):[];
  return '<div class="kxr-sec">'+t('Cores on this server')+(role!='hybrid'?'<small>'+t('Role')+': '+esc(t(role))+'</small>':'')+'</div>'+
@@ -301,8 +300,8 @@ function tunBox(s){var tn=s.tunnel||{},n=s.node,ents=entriesOf(s);
   (rows?'<div class="kxtun"><div class="muted" style="font-size:12px;margin-bottom:4px">'+t('Ports through the tunnel')+'</div>'+rows+'</div>':'')}
 
 // Save of the open server: its name, place and address (the server), who gets it and where users connect (its VPN)
-// the VPN part off an Iran server (or all of them): tunnels, Xray and Kanki DNS stay
-window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG and Hysteria2 from this server? Its tunnels, Xray and Kanki DNS stay. Install VPN brings them back.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
+// the VPN part off an Iran server (or all of them): tunnels and Xray stay
+window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG and Hysteria2 from this server? Its tunnels and Xray stay. Install VPN brings them back.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
  api('POST','/api/servers/'+q(key)+'/drop-vpn').then(function(r){if(window.kdFollowRemoval)kdFollowRemoval(r.removal);srvClose();load(true)}).catch(fail)})};
 window.srvSave=function(key){var s=find(key);if(!s)return;var n=s.node,a=s.agent,jobs=[];
  var loc=(($$('#sx_loc button.on')[0]||{}).dataset||{}).l||(isIr(s)?'iran':'abroad');
@@ -321,10 +320,10 @@ window.srvFind=find;
 window.srvUpdate=function(k){api('POST','/api/servers/'+encodeURIComponent(k)+'/update').then(function(r){toast(t('The server takes the new version in a minute')+' (v'+r.version+')');setTimeout(function(){load(true)},60000)}).catch(fail)};
 
 // ---------------------------------------------------------------- add a server (one command)
-var SA_CORES=[['wg','WireGuard',1],['awg','AmneziaWG',1],['dns','Kanki DNS',0],['xray','Xray',0],['hy2','Hysteria2',1]];
+var SA_CORES=[['wg','WireGuard',1],['awg','AmneziaWG',1],['xray','Xray',0],['hy2','Hysteria2',1]];
 window.srvAdd=function(loc){loc=loc=='iran'?'iran':'abroad';
  modal(mhead(t('Add server'))+
-  '<p class="muted" style="margin:0 0 8px">'+t('Everything is installed on the server (VPN, tunnels, Xray, Kanki DNS) with one command. Off = installed, but no user is sent there (an Iran relay).')+'</p>'+
+  '<p class="muted" style="margin:0 0 8px">'+t('Everything is installed on the server (VPN, tunnels, Xray) with one command. Off = installed, but no user is sent there (an Iran relay).')+'</p>'+
   '<div id="sa_in"><label class="f">'+t('Server name')+'</label><input id="sa_nm" placeholder="Germany-1" maxlength="40">'+
   '<label class="f">'+t('Location')+'</label><div class="seg kxseg" id="sa_loc"><button type="button" data-l="abroad">'+t('Abroad')+'</button><button type="button" data-l="iran">'+t('Inside Iran')+'</button></div>'+
   '<label class="f">'+t('Domain (optional, for a real SSL certificate)')+'</label><input id="sa_dm" class="ltr" placeholder="de1.example.com" autocomplete="off" autocapitalize="off">'+
@@ -334,7 +333,7 @@ window.srvAdd=function(loc){loc=loc=='iran'?'iran':'abroad';
   '<div id="sa_cw"><label class="f">'+t('Cores switched on')+'</label><div class="core-sw sa-cores">'+SA_CORES.map(function(c){return '<label class="csw" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'" data-vpn="'+c[2]+'"><span class="nm"><b>'+c[1]+'</b><small>'+t(c[2]?'VPN part':'Server agent')+'</small></span><span class="sw"><input type="checkbox" data-core="'+c[0]+'" aria-label="'+esc(c[1])+'"><span></span></span></label>'}).join('')+'</div>'+
   '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('All are installed; the ticked ones start as soon as the server joins, the rest stay off until you switch them on (Servers › the server › Cores).')+'</p></div>'+
   '<button class="btn" style="width:100%;margin-top:12px" id="sa_go">'+t('Create command')+'</button></div><div id="sa_out"></div>','wide');
- // without the VPN part only the agent's cores (Xray, Kanki DNS) can be ticked
+ // without the VPN part only the agent's core (Xray) can be ticked
  var showCores=function(){var v=$('#sa_vpn').checked;$$('#sa_cw .csw').forEach(function(l){var off=l.dataset.vpn=='1'&&!v,x=$('input',l);l.classList.toggle('dis',off);x.disabled=off;if(off)x.checked=false;l.classList.toggle('on',x.checked)})};
  $$('#sa_cw input').forEach(function(x){x.addEventListener('change',showCores)});
  // inside Iran and abroad the same cores and defaults (3.65); only SSL starts off in Iran (port 80 is often closed there)
@@ -366,10 +365,10 @@ function waitTick(){var el=$('#sa_steps');if(!el||!SV.wait||!SV.d)return;var s=f
  clearTimeout(SV.wt);if(!done&&$('#modal').classList.contains('on'))SV.wt=setTimeout(function(){api('GET','/api/servers').then(function(d){SV.d=d;waitTick();if(S.page=='nodes')draw()}).catch(function(){})},4000)}
 
 // The machine of a server died or its IP was filtered: the same server on a new machine. Its settings stay;
-// the command makes the new machine this server again (tunnels, Xray, DNS, its VPN part and SSL come back).
+// the command makes the new machine this server again (tunnels, Xray, its VPN part and SSL come back).
 window.srvMovePanel=function(){location.hash='#backup';var n=0,iv=setInterval(function(){var el=$('#v37move');if(el||++n>40){clearInterval(iv);if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}},150)};
 window.srvReplace=function(id){var s=find(id)||{},a=s.agent||{};
- modal(mhead(t('Replace the machine'),s.name||id)+'<div id="sr_in"><p class="muted" style="margin:0 0 8px">'+t('For a server that is gone (switched off, or its IP filtered). Nothing is deleted: run the new command on the new machine and this server comes back there with its tunnels, Xray, Kanki DNS, its VPN cores and their ports, its users and SSL.')+'</p>'+
+ modal(mhead(t('Replace the machine'),s.name||id)+'<div id="sr_in"><p class="muted" style="margin:0 0 8px">'+t('For a server that is gone (switched off, or its IP filtered). Nothing is deleted: run the new command on the new machine and this server comes back there with its tunnels, Xray, its VPN cores and their ports, its users and SSL.')+'</p>'+
   '<label class="f">'+t('New address (IP or domain) other servers dial')+'</label><input id="sr_addr" class="ltr" placeholder="'+esc(t('empty = the address it connects from'))+'" value="'+esc(a.addr||'')+'">'+
   '<ul class="muted" style="margin:8px 0 0;padding-inline-start:18px;font-size:13px"><li>'+t('A domain on this server: point it to the new IP first, so SSL can be taken again.')+'</li><li>'+t('WireGuard and AmneziaWG get new server keys: the Kanki app takes the new files by itself; files imported by hand must be taken again.')+'</li><li>'+t('Make sure the old machine is off: two machines with one identity take turns.')+'</li></ul>'+
   '<button class="btn" style="width:100%;margin-top:12px" id="sr_go">'+t('Make the new command')+'</button></div><div id="sa_out"></div>','wide');
@@ -384,7 +383,7 @@ window.srvVpn=function(key,on){if(!confirm(t(on?'Switch the VPN on: users that a
  api('POST','/api/servers/'+q(key)+'/vpn',{on:on}).then(function(){toast(t('Done'));load(true)}).catch(function(e){fail(e);load(true)})};
 
 window.srvComplete=function(key,vpn){var s=find(key)||{};
- if(String(key).indexOf('node:')==0){if(!confirm(t('Install tunnels, Xray and DNS (the server agent) on this server? It starts next to its VPN within seconds.')))return;
+ if(String(key).indexOf('node:')==0){if(!confirm(t('Install tunnels and Xray (the server agent) on this server? It starts next to its VPN within seconds.')))return;
   toast(t('Checking…'));api('POST','/api/servers/'+q(key)+'/complete').then(function(){toast(t('Done'));setTimeout(function(){load(true)},4000)}).catch(fail);return}
  modal(mhead(t('Install VPN'),s.name)+'<p>'+t('Install the VPN part on this server? It runs by itself on the server and takes a few minutes.')+'</p>'+
   '<label class="chk"><input type="checkbox" id="sc_vpn" '+(vpn?'checked':'')+'>'+t('Serve users once installed')+'</label>'+
@@ -395,7 +394,7 @@ window.srvComplete=function(key,vpn){var s=find(key)||{};
 // Delete the whole server. When tunnels use it, they are named and can go with it (the Iran entry drops
 // them too and closes their ports).
 window.srvDel=function(key,withTun){var s=find(key)||{};
- if(!withTun&&!confirm(t('Delete this whole server? Everything Kanki installed on it (VPN, tunnels, Xray, DNS) is removed from the server and from the panel, and the server uninstalls itself.')+' ('+(s.name||'')+')'))return;
+ if(!withTun&&!confirm(t('Delete this whole server? Everything Kanki installed on it (VPN, tunnels, Xray) is removed from the server and from the panel, and the server uninstalls itself.')+' ('+(s.name||'')+')'))return;
  toast(t('Removing…'));
  api('DELETE','/api/servers/'+q(key)+(withTun?'?tunnels=1':'')).then(function(){toast(t('Removed'));srvClose();load(true)}).catch(function(e){
   var tl=e&&e.data&&e.data.tunnels;
@@ -427,7 +426,6 @@ window.tunServerAdd=function(){srvAdd('iran')};
 window.loadNodes=function(){if(S.page=='nodes'&&$('#svp_g'))return load(true);
  api('GET','/api/nodes').then(function(n){S.nodes=n}).catch(fail);
  api('GET','/api/xray').then(function(d){XR.d=d}).catch(function(){});
- api('GET','/api/dns').then(function(d){DN.d=d}).catch(function(){});
  api('GET','/api/tunnels').then(function(d){TN.d=d}).catch(function(){})};
 
 

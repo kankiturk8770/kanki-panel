@@ -1,9 +1,8 @@
-//! Reading where a connection wants to go without terminating it: the SNI of a TLS ClientHello and the
-//! Host of a plain HTTP request. Both readers only look at bytes already received and never panic.
+//! Reading where a TLS connection wants to go without terminating it: the SNI of a ClientHello.
+//! The reader only looks at bytes already received and never panics.
 
 /// How much of a ClientHello we wait for (a post-quantum hello is ~1.8 KB; 16 KB is one full record)
 pub const MAX_HELLO: usize = 16 * 1024 + 5;
-pub const MAX_HTTP_HEAD: usize = 8 * 1024;
 
 pub enum Hello {
     /// the server name (lower case; empty = the hello has no SNI)
@@ -138,53 +137,6 @@ fn clean_host(b: &[u8]) -> Option<String> {
     Some(s)
 }
 
-pub enum Head {
-    /// (host without the port, path)
-    Req(String, String),
-    More,
-    Bad,
-}
-
-/// The Host header and path of a plain HTTP request from the bytes received so far.
-pub fn http_host(b: &[u8]) -> Head {
-    let Some(end) = b.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return if b.len() >= MAX_HTTP_HEAD {
-            Head::Bad
-        } else {
-            Head::More
-        };
-    };
-    let Ok(text) = std::str::from_utf8(&b[..end]) else {
-        return Head::Bad;
-    };
-    let mut lines = text.split("\r\n");
-    let first = lines.next().unwrap_or("");
-    let mut parts = first.split(' ');
-    let (Some(_method), Some(path)) = (parts.next(), parts.next()) else {
-        return Head::Bad;
-    };
-    for l in lines {
-        if let Some((k, v)) = l.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("host") {
-                let v = v.trim();
-                // [v6]:port or host:port
-                let host = if v.starts_with('[') {
-                    v.split(']').next().unwrap_or("").trim_start_matches('[')
-                } else {
-                    v.rsplit_once(':').map(|x| x.0).unwrap_or(v)
-                };
-                return match clean_host(host.as_bytes())
-                    .or_else(|| host.parse::<std::net::IpAddr>().ok().map(|i| i.to_string()))
-                {
-                    Some(h) => Head::Req(h, path.to_string()),
-                    None => Head::Bad,
-                };
-            }
-        }
-    }
-    Head::Bad
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -259,27 +211,6 @@ pub(crate) mod tests {
                 p[i] = v;
                 let _ = client_hello_sni(&p);
             }
-        }
-    }
-
-    #[test]
-    fn reads_http_host() {
-        let r = b"GET /x/y HTTP/1.1\r\nUser-Agent: a\r\nHost: Gs2.WW.Prod.DL.PlayStation.net:80\r\n\r\n";
-        match http_host(r) {
-            Head::Req(h, p) => {
-                assert_eq!(h, "gs2.ww.prod.dl.playstation.net");
-                assert_eq!(p, "/x/y");
-            }
-            _ => panic!(),
-        }
-        assert!(matches!(
-            http_host(b"GET / HTTP/1.1\r\nHost: a"),
-            Head::More
-        ));
-        assert!(matches!(http_host(b"GET / HTTP/1.1\r\n\r\n"), Head::Bad));
-        match http_host(b"GET /kdns/r/abc HTTP/1.1\r\nHost: 1.2.3.4\r\n\r\n") {
-            Head::Req(h, _) => assert_eq!(h, "1.2.3.4"),
-            _ => panic!(),
         }
     }
 }

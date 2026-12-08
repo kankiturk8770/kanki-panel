@@ -619,8 +619,11 @@ mod tests {
         let now = crate::util::now();
         let v50 = plan(&d, "vip", 50.0);
         let vip = d
-            .create_user("vipu", 50.0, 30, 1, "xray,hy2,awg,wg,dns", "", "", 9)
+            .create_user("vipu", 50.0, 30, 1, "xray,hy2,awg,wg", "", "", 9)
             .unwrap();
+        d.exec("UPDATE users SET tier='vip' WHERE id=?1", &[&vip.id])
+            .unwrap();
+        let vip = d.user(vip.id).unwrap();
         assert_eq!(quotes(&d, &vip, now).unwrap_err(), "top");
         let trial = d
             .create_user("trialu", 1.0, 1, 1, "xray,hy2", "", "trial", 9)
@@ -724,7 +727,7 @@ mod tests {
             ),
             (now + 30 * 86400, 50.0, 0, u.code.as_str(), Tier::Vip)
         );
-        assert_eq!(a.protocols, "xray,hy2,awg,wg,dns");
+        assert_eq!(a.protocols, "xray,hy2,awg,wg");
         // a downgrade or a plan without a period is refused
         let p = bought(&d, "pro2", "xray,hy2,awg,wg", b30, 90_000, 10.0, 0.0, 0);
         assert!(d

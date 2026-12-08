@@ -1579,9 +1579,14 @@ mod tests {
         let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443"}"#;
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('de','DE','https://x','198.51.100.8','t','custom',?1,1)", &[&info]).unwrap();
         let mk = |name: &str, svc: &str| {
-            app.db
+            let u = app
+                .db
                 .create_user(name, 10.0, 30, 1, &app.db.service_protocols(svc), "", "", 0)
-                .unwrap()
+                .unwrap();
+            app.db
+                .exec("UPDATE users SET tier=?1 WHERE id=?2", &[&svc, &u.id])
+                .unwrap();
+            app.db.user(u.id).unwrap()
         };
         let (b, p, v) = (mk("bas", "basic"), mk("pro", "pro"), mk("vip", "vip"));
         let j = |u: &User| account_json(&app, u);

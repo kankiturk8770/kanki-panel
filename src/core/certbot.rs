@@ -1,7 +1,6 @@
 //! SSL with certbot, the simple way: the agent runs certbot on the server the domain points to, with no
 //! e-mail. Port 80 is handled by itself, when the certificate is first taken and on every renewal:
 //! - nothing on port 80: `certbot --standalone`;
-//! - Kanki DNS on port 80: `certbot --webroot` (Kanki DNS answers Let's Encrypt itself), so DNS never stops;
 //! - anything else on port 80 (Caddy, nginx, an Xray inbound, a Docker container …): it is stopped for the
 //!   few seconds certbot needs and started again right after, even when certbot fails or hangs.
 //!
@@ -226,8 +225,6 @@ struct Port80 {
     units: Vec<String>,
     /// Docker containers (stopped and started again)
     containers: Vec<String>,
-    /// Kanki DNS (answers Let's Encrypt itself)
-    kdns: bool,
     /// programs that are not a service: cannot be set aside safely
     other: Vec<String>,
     /// this program itself (a Kanki tunnel that carries port 80): cannot stop itself
@@ -245,13 +242,6 @@ fn listen_inodes(text: &str, port: u16) -> Vec<String> {
         })
         .filter(|i| i != "0")
         .collect()
-}
-
-/// is anything listening on TCP port 80?
-pub fn port80_used() -> bool {
-    ["/proc/net/tcp", "/proc/net/tcp6"]
-        .iter()
-        .any(|f| !listen_inodes(&std::fs::read_to_string(f).unwrap_or_default(), 80).is_empty())
 }
 
 /// (program, pid) of everything listening on TCP port 80 (read from /proc, no tools needed)
@@ -310,8 +300,6 @@ fn port80() -> Port80 {
             unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default());
         if pid == std::process::id() || (!me.is_empty() && unit == me && me.ends_with(".service")) {
             p.me = true;
-        } else if unit == "kanki-dns.service" {
-            p.kdns = true;
         } else if let Some(id) = unit
             .strip_prefix("docker-")
             .and_then(|s| s.strip_suffix(".scope"))
@@ -364,35 +352,19 @@ fn port80() -> Port80 {
     p
 }
 
-/// does the domain have an IPv6 address? (Kanki DNS answers on port 80 over IPv4 only)
-fn has_v6(domain: &str) -> bool {
-    use std::net::ToSocketAddrs;
-    (domain, 80)
-        .to_socket_addrs()
-        .map(|a| a.into_iter().any(|x| x.is_ipv6()))
-        .unwrap_or(false)
-}
-
 /// A program and its arguments
 type Argv = Vec<String>;
 
 /// certbot's options for port 80, and the commands (argument lists, run without a shell) that give port 80 back
 /// afterwards
-fn port80_plan(p: &Port80, v6: bool) -> (Vec<String>, Vec<Argv>) {
+fn port80_plan(p: &Port80) -> (Vec<String>, Vec<Argv>) {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
-    if p.kdns && p.units.is_empty() && p.containers.is_empty() && !v6 {
-        // Kanki DNS holds port 80 and answers Let's Encrypt from the webroot: nothing stops
-        return (s(&["--webroot", "-w", WEBROOT]), vec![]);
-    }
-    let mut units: Vec<&str> = p
+    let units: Vec<&str> = p
         .units
         .iter()
         .map(|u| u.as_str())
         .filter(|u| safe(u))
         .collect();
-    if p.kdns {
-        units.push("kanki-dns.service");
-    }
     let containers: Vec<&str> = p
         .containers
         .iter()
@@ -673,7 +645,7 @@ fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
     // Let's Encrypt checks the domain on port 80 (closed again when no certificate is kept here). 3.85: only once it
     // is known that port 80 can be used for it
     crate::fw::sync("acme", vec!["80/tcp".to_string()]);
-    let (mut how, give_back) = port80_plan(&p, has_v6(domain));
+    let (mut how, give_back) = port80_plan(&p);
     let webroot = how.first().map(|a| a == "--webroot").unwrap_or(false);
     // nothing on port 80: Kanki answers Let's Encrypt itself from the webroot (no second program has to bind the
     // port); when it cannot bind it, certbot --standalone binds it itself and its error names the real reason
@@ -696,13 +668,7 @@ fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
             return fail(format!("SSL: {}: {}", WEBROOT, e));
         }
     } else if !give_back.is_empty() {
-        let names: Vec<String> = p
-            .units
-            .iter()
-            .chain(p.containers.iter())
-            .cloned()
-            .chain(p.kdns.then(|| "kanki-dns".to_string()))
-            .collect();
+        let names: Vec<String> = p.units.iter().chain(p.containers.iter()).cloned().collect();
         eprintln!(
             "certbot: port 80 is used by {}: set aside for certbot and given back right after",
             names.join(", ")
@@ -751,16 +717,13 @@ fn explain(domain: &str, why: &str, out: &str) -> String {
     let has = |s: &str| out.contains(s);
     let what = if has("Could not bind") || has("Address already in use") {
         let p = port80();
-        let mut v: Vec<String> = p
+        let v: Vec<String> = p
             .units
             .iter()
             .chain(p.containers.iter())
             .cloned()
             .chain(p.other.iter().cloned())
             .collect();
-        if p.kdns {
-            v.push("kanki-dns".into());
-        }
         format!(
             "port 80 is busy on this server{}",
             if v.is_empty() {
@@ -1630,35 +1593,13 @@ mod tests {
     #[test]
     fn port80_plans() {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-        // only Kanki DNS: webroot, nothing stops
-        let p = Port80 {
-            kdns: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            port80_plan(&p, false),
-            (v(&["--webroot", "-w", WEBROOT]), vec![])
-        );
-        // Kanki DNS but the name has IPv6: stopped for those seconds
-        let (how, back) = port80_plan(&p, true);
-        assert_eq!(
-            how,
-            v(&[
-                "--standalone",
-                "--pre-hook",
-                "systemctl stop kanki-dns.service || true",
-                "--post-hook",
-                "systemctl start kanki-dns.service || true"
-            ])
-        );
-        assert_eq!(back, vec![v(&["systemctl", "start", "kanki-dns.service"])]);
         // Caddy and a container: stopped and started again; each hook is one argument, never split by a shell of ours
         let p = Port80 {
             units: vec!["caddy.service".into()],
             containers: vec!["0123456789ab".into()],
             ..Default::default()
         };
-        let (how, back) = port80_plan(&p, false);
+        let (how, back) = port80_plan(&p);
         assert_eq!(
             how[2],
             "systemctl stop caddy.service || true; docker stop 0123456789ab || true"
@@ -1679,10 +1620,10 @@ mod tests {
             units: vec!["--now.service".into(), "a;b.service".into()],
             ..Default::default()
         };
-        assert_eq!(port80_plan(&p, false), (v(&["--standalone"]), vec![]));
+        assert_eq!(port80_plan(&p), (v(&["--standalone"]), vec![]));
         // nothing on port 80
         assert_eq!(
-            port80_plan(&Port80::default(), false),
+            port80_plan(&Port80::default()),
             (v(&["--standalone"]), vec![])
         );
         assert!(

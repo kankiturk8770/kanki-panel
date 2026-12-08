@@ -3887,16 +3887,20 @@ impl Bot {
             None => "auto".to_string(),
         };
         let nodes = self.pick_nodes(countries);
-        let u = self.db().create_user(
-            &name,
-            gb,
-            days,
-            conns,
-            &self.db().service_protocols(service),
-            &nodes,
-            notes,
-            tg,
-        )?;
+        let tier = crate::access::Tier::of_service(service);
+        let protos = self.db().service_protocols(service);
+        let made = self.db().create_users(|c| {
+            let u =
+                crate::db::txn::create_user(c, &name, gb, days, conns, &protos, &nodes, notes, tg)?;
+            // the tier is the service bought, never read from the cores (VIP and a PRO from before 3.82 share them)
+            c.execute(
+                "UPDATE users SET tier=?1 WHERE id=?2",
+                rusqlite::params![tier.as_str(), u.id],
+            )
+            .map_err(sqlerr)?;
+            crate::db::txn::user(c, u.id).ok_or_else(|| "the new account is gone".to_string())
+        });
+        let u = made?;
         let a = self.app.clone();
         tokio::spawn(async move { sync::sync_all(&a).await });
         Ok(u)
@@ -7099,6 +7103,8 @@ impl Bot {
                 return Ok(None);
             }
             let u = crate::db::txn::create_user(cx, &format!("pick:{}", base), c.gb as f64, c.days, 1, &protos, &nodes, &notes, uid)?;
+            // a prize is a VIP account: the tier is set, never read from its cores (VIP and an old PRO share them)
+            cx.execute("UPDATE users SET tier='vip' WHERE id=?1", [u.id]).map_err(sqlerr)?;
             cx.execute("UPDATE claims SET user_id=?1 WHERE id=?2", rusqlite::params![u.id, key]).map_err(sqlerr)?;
             Ok(Some(u))
         });
@@ -10692,12 +10698,12 @@ mod flow_tests {
         bot.set_service(v.id, "basic", true).unwrap();
         let u = bot.db().user(v.id).unwrap();
         assert_eq!((u.protocols.as_str(), u.tier()), ("awg,wg", Tier::Pro));
-        // PRO renewed with VIP: vip with Kanki DNS added
+        // PRO renewed with VIP: vip with every core
         bot.set_service(g.id, "vip", true).unwrap();
         let u = bot.db().user(g.id).unwrap();
         assert_eq!(
             (u.protocols.as_str(), u.tier()),
-            ("xray,hy2,awg,wg,dns", Tier::Vip)
+            ("xray,hy2,awg,wg", Tier::Vip)
         );
         // 3.82: an account from before keeps its list until its renewal, then it is delivered as its strict tier
         let old = bot
@@ -15024,7 +15030,7 @@ mod flow_tests {
                 v.id,
                 v.code.as_str(),
                 crate::access::Tier::Vip,
-                "xray,hy2,awg,wg,dns"
+                "xray,hy2,awg,wg"
             )
         );
         assert_eq!((u.limit_gb, u.used_bytes, u.max_conn), (50.0, 0, 1));

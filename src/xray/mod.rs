@@ -5,6 +5,7 @@
 //! 3.85: every program runs with its arguments as an array (never through a shell) and with a time limit;
 //! the files that carry users' keys are written 0600 in a 0700 folder.
 pub mod panel;
+pub mod usage;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

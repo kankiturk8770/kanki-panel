@@ -276,14 +276,9 @@ pub(crate) fn tunnels_edit() -> std::sync::MutexGuard<'static, ()> {
     L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 3.57.0: the VIP tunnel is gone; the list an older panel kept goes too (nothing is carried over)
-pub fn drop_vip(app: &App) {
-    if let Err(e) = app
-        .db
-        .exec("DELETE FROM settings WHERE k='vip_tunnels'", &[])
-    {
-        eprintln!("tunnels: removing the old VIP list: {}", e);
-    }
+/// Tunnels saved by an older panel, made current: a Game-FEC Pro profile shaped for a removed core is plain,
+/// a KANKI-UP tunnel gets its measuring port
+pub fn upgrade_saved(app: &App) {
     // 3.60 / 3.85: microtun, KPING and the old gaming core are gone; a Game-FEC Pro tunnel shaped for one of them
     // is a plain one now
     let edit = tunnels_edit();
@@ -688,8 +683,6 @@ pub(crate) fn specs_for(app: &App, sid: &str) -> Vec<Spec> {
             }
         }
     }
-    // Kanki DNS: the tunnel from a relay inside Iran to its exit abroad
-    out.extend(crate::dns::panel::relay_specs(app, sid));
     // the subscription on an Iran server: the tunnel from there to the panel
     out.extend(crate::subiran::specs(app, sid));
     out
@@ -793,16 +786,7 @@ pub(crate) fn status_of(sid: &str, id: &str) -> Option<super::engine::Status> {
         .and_then(|x| x.status.iter().find(|s| s.id == id).cloned())
 }
 
-/// When server `sid` last reported and its agent version (None = never)
-pub(crate) fn agent_seen(sid: &str) -> Option<(i64, String)> {
-    seen()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(sid)
-        .map(|x| (x.at, x.version.clone()))
-}
-
-/// The address an agent server last reported from (DNS answers it for routed names).
+/// The address an agent server last reported from.
 pub(crate) fn seen_ip(sid: &str) -> Option<String> {
     seen()
         .lock()
@@ -810,11 +794,6 @@ pub(crate) fn seen_ip(sid: &str) -> Option<String> {
         .get(sid)
         .map(|x| x.ip.clone())
         .filter(|x| !x.is_empty())
-}
-
-/// "host:port" other servers dial server `sid` on.
-pub(crate) fn dial_addr(app: &App, sid: &str, port: u16) -> String {
-    hostport(&host_of(app, sid), port)
 }
 
 /// "iran" or "abroad" when written, else "".
@@ -826,12 +805,12 @@ fn clean_loc(v: &str) -> String {
     }
 }
 
-/// Where a server whose location is not set probably is, from what it does: a DNS relay, the Iran
-/// subscription and a tunnel entry are inside Iran; a DNS exit or a tunnel exit is abroad.
-pub(crate) fn guess_loc(sid: &str, list: &[Tunnel], dns_role: &str, iran_jobs: bool) -> String {
-    if dns_role == "relay" || iran_jobs || list.iter().any(|t| t.entry == sid && t.exit != sid) {
+/// Where a server whose location is not set probably is, from what it does: the Iran subscription and a tunnel
+/// entry are inside Iran; a tunnel exit is abroad.
+pub(crate) fn guess_loc(sid: &str, list: &[Tunnel], iran_jobs: bool) -> String {
+    if iran_jobs || list.iter().any(|t| t.entry == sid && t.exit != sid) {
         "iran".into()
-    } else if dns_role == "exit" || list.iter().any(|t| t.exit == sid) {
+    } else if list.iter().any(|t| t.exit == sid) {
         "abroad".into()
     } else {
         String::new()
@@ -841,7 +820,6 @@ pub(crate) fn guess_loc(sid: &str, list: &[Tunnel], dns_role: &str, iran_jobs: b
 /// id -> (location, guessed) of every server, the panel's own ("local") included.
 pub(crate) fn server_locs(app: &App) -> HashMap<String, (String, bool)> {
     let list = tunnels(app);
-    let dns = crate::dns::panel::settings(app);
     let mut m = HashMap::new();
     let local = clean_loc(&app.db.get("tun_local_loc"));
     m.insert(
@@ -858,14 +836,8 @@ pub(crate) fn server_locs(app: &App) -> HashMap<String, (String, bool)> {
             m.insert(s.id, (set, false));
             continue;
         }
-        let role = dns
-            .servers
-            .iter()
-            .find(|x| x.server == s.id)
-            .map(|x| x.role.clone())
-            .unwrap_or_default();
         let jobs = crate::subiran::settings(app).server == s.id;
-        m.insert(s.id.clone(), (guess_loc(&s.id, &list, &role, jobs), true));
+        m.insert(s.id.clone(), (guess_loc(&s.id, &list, jobs), true));
     }
     // a server's IP country beats a guess (an Iran IP = Iran server, any other = abroad)
     let ccs = crate::exitgeo::all_cc(app);
@@ -2373,8 +2345,6 @@ fn rotate_tick(app: &App) {
         save_tunnels(app, &list);
     }
     drop(edit);
-    // the hidden Kanki DNS relay tunnels rotate the same way (3.77.5)
-    crate::dns::panel::relay_tick(app);
 }
 
 /// Would tunnel `tu`, switched to transport `tr` (and to reverse mode, as a switch does), need a port that is
@@ -2437,7 +2407,7 @@ pub async fn local_loop(app: Arc<App>) {
         mgr.apply(specs).await;
         blocking("tunnel ports", move || super::agent::open_ports(&ps)).await;
         let st = mgr.statuses().await;
-        note_report("local", &st, false, false);
+        note_report("local", &st, false);
         seen().lock().unwrap_or_else(|e| e.into_inner()).insert(
             "local".into(),
             Seen {
@@ -4773,7 +4743,6 @@ pub(crate) fn delete_server(
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| !tids.contains(k));
     }
-    crate::dns::panel::forget_server(app, id);
     crate::xray::panel::forget_server(app, id);
     crate::access::forget_agent(app, id);
     crate::subiran::forget_server(app, id);
@@ -4865,12 +4834,7 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         return err(StatusCode::FORBIDDEN, "wrong token");
     }
     let status: Vec<Status> = serde_json::from_value(b["status"].clone()).unwrap_or_default();
-    note_report(
-        &id,
-        &status,
-        b["xray"]["active"].as_bool() == Some(true),
-        b["dns"]["active"].as_bool() == Some(true),
-    );
+    note_report(&id, &status, b["xray"]["active"].as_bool() == Some(true));
     crate::srvtraffic::note(&app, &format!("a:{id}"), &b["stats"]["net"]);
     if b["logs"].is_array() {
         agent_logs()
@@ -4915,23 +4879,6 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         .unwrap_or(0)
         .max(update_one_until(&app, &id));
     let update = now() < until && !ver.is_empty() && ver != crate::VERSION;
-    // the emergency chat is gone (3.65): an agent from before stops it until it updates
-    let emergency = json!({ "mode": "off" });
-    // Kanki DNS: usage since the last report, and the config when it changed
-    crate::dns::panel::ingest(&app, &id, &b["dns"]);
-    // a repair asked in the panel: the config goes again with "force", so the server restarts it
-    let dns_force = crate::dns::panel::take_repair(&id);
-    let dns = match crate::dns::panel::cfg_for(&app, &id) {
-        Some((_, v))
-            if !dns_force
-                && b["dns_ver"].as_str() == Some(v.as_str())
-                && b["dns"]["active"].as_bool() == Some(true) =>
-        {
-            json!({ "mode": "keep" })
-        }
-        Some((c, v)) => json!({ "mode": "set", "ver": v, "cfg": c, "force": dns_force }),
-        None => json!({ "mode": "off" }),
-    };
     crate::subiran::ingest(&app, &id, &b["subsrv"]);
     crate::xray::panel::ingest(&app, &id, &b["xray"]);
     let xray_force = crate::xray::panel::take_repair(&id);
@@ -4984,7 +4931,7 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         &s.token,
         &h,
         StatusCode::OK,
-        &json!({ "kping": {}, "vip": [], "tunnels": specs_for(&app, &id), "update": update, "emergency": emergency, "dns": dns, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "resync": asks.contains("sync"), "restart": asks.contains("restart"), "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
+        &json!({ "tunnels": specs_for(&app, &id), "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "resync": asks.contains("sync"), "restart": asks.contains("restart"), "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
     )
 }
 
@@ -5368,13 +5315,11 @@ mod version_gate_tests {
             ..Default::default()
         };
         let list = vec![t("ir", "de"), t("ir2", "local")];
-        assert_eq!(guess_loc("ir", &list, "", false), "iran");
-        assert_eq!(guess_loc("ir2", &list, "", false), "iran");
-        assert_eq!(guess_loc("de", &list, "", false), "abroad");
-        assert_eq!(guess_loc("x", &list, "relay", false), "iran");
-        assert_eq!(guess_loc("x", &list, "exit", false), "abroad");
-        assert_eq!(guess_loc("x", &list, "", true), "iran");
-        assert_eq!(guess_loc("x", &list, "", false), "");
+        assert_eq!(guess_loc("ir", &list, false), "iran");
+        assert_eq!(guess_loc("ir2", &list, false), "iran");
+        assert_eq!(guess_loc("de", &list, false), "abroad");
+        assert_eq!(guess_loc("x", &list, true), "iran");
+        assert_eq!(guess_loc("x", &list, false), "");
     }
 
     #[test]
@@ -5534,7 +5479,7 @@ pub(crate) fn step(app: &App, server: &str, what: &str, tunnel: &str) -> Step {
         .map(|x| x.at)
         .unwrap_or(0);
     // the panel server stops its own Xray / DNS right away
-    let state = if server == "local" && (what == "xray" || what == "dns") {
+    let state = if server == "local" && what == "xray" {
         "done"
     } else {
         "wait"
@@ -5597,14 +5542,13 @@ pub(crate) fn tunnel_steps(app: &App, list: &[Tunnel], except: &str) -> Vec<Step
 
 /// A server reported what it runs: the tunnels it no longer runs, and Xray / Kanki DNS when they
 /// stopped, are done
-fn note_report(server: &str, status: &[Status], xray_on: bool, dns_on: bool) {
+fn note_report(server: &str, status: &[Status], xray_on: bool) {
     let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
     for x in r.values_mut() {
         for s in x.steps.iter_mut().filter(|s| s.server == server) {
             let left = match s.what.as_str() {
                 "tunnel" => status.iter().any(|st| st.id == s.tunnel),
                 "xray" => xray_on,
-                "dns" => dns_on,
                 _ => continue,
             };
             s.ping = now();
@@ -5742,14 +5686,14 @@ mod removal_tests {
             id: "rt_t1".into(),
             ..Default::default()
         };
-        note_report("rt_b", std::slice::from_ref(&running), false, false);
-        note_report("rt_c", &[], true, false);
+        note_report("rt_b", std::slice::from_ref(&running), false);
+        note_report("rt_c", &[], true);
         note_gone("rt_a");
         note_gone("rt_a");
         let r = removal(&rid).unwrap();
         assert!(r.steps.iter().all(|s| s.state == "wait"));
-        note_report("rt_b", &[], false, false);
-        note_report("rt_c", &[], false, false);
+        note_report("rt_b", &[], false);
+        note_report("rt_c", &[], false);
         note_gone("rt_a");
         let r = removal(&rid).unwrap();
         assert!(r.steps.iter().all(|s| s.state == "done"), "{:?}", r.steps);

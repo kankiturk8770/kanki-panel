@@ -93,7 +93,7 @@ pub fn take_pending(data: &str) {
     }
 }
 
-/// certbot's certificates of this server (Xray, Kanki DNS … on their own domains)
+/// certbot's certificates of this server (Xray … on their own domains)
 const LE_DIR: &str = "/etc/letsencrypt";
 const LE_PARTS: &[&str] = &["archive", "live", "renewal", "accounts"];
 

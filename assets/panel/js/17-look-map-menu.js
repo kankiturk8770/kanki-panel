@@ -416,7 +416,7 @@ new MutationObserver(reality).observe($('#mbox'),{childList:true,subtree:true});
  // Two cards a row on a phone, more on wider screens; everything an admin checks is on the card itself:
  // status dot, name and status; data used / allowed with its bar (gold, amber from 80%, red when used up);
  // days left, connections now / allowed and the protocols; three equal buttons: copy link, QR and edit.
- var PSHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR',dns:'DNS'};
+ var PSHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR'};
  var gbs=function(g){g=+g||0;return N(g>=100?Math.round(g):g>=10?g.toFixed(1):g.toFixed(2))};
  window.uchip=function(u){var st=ustate(u),lv=liveOf(u),conn=+u.online_connections||0,on=conn>0||lv.length>0,
    dot=on?'g':'',raw=usageVal(u),now=Date.now()/1000,
@@ -453,9 +453,8 @@ var RM={},timer=0,started=0;
 var WHAT={tunnel:['توقف تانل و آزاد کردن پورت‌ها','stop the tunnel, free its ports'],
  server:['پاک کردن همه‌چیز و حذف خودِ سرور','remove everything and uninstall'],
  node:['حذف سرویس‌های VPN و بستن پورت‌ها','remove the VPN services, close ports'],
- xray:['حذف Xray و بستن پورت‌هایش','remove Xray, close its ports'],
- dns:['حذف DNS کانکی و بستن پورت‌هایش','remove Kanki DNS, close its ports']};
-var KIND={tunnel:['تانل','tunnel'],server:['سرور','server'],node:['سرور','server'],xray:['Xray','Xray'],dns:['DNS','DNS']};
+ xray:['حذف Xray و بستن پورت‌هایش','remove Xray, close its ports']};
+var KIND={tunnel:['تانل','tunnel'],server:['سرور','server'],node:['سرور','server'],xray:['Xray','Xray']};
 function esc2(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function box(){var b=document.getElementById('kdrm');if(!b){b=document.createElement('div');b.id='kdrm';b.setAttribute('role','status');b.setAttribute('aria-live','polite');document.body.appendChild(b);
  b.onclick=function(e){if(e.target.closest('.kdrm-x'))close()}}return b}

@@ -173,22 +173,11 @@ impl User {
         self.protocols.split(',').any(|x| x.trim() == p)
     }
 
-    /// The lowest tier whose cores cover the account's protocols (3.78): 'vip' with Kanki DNS (or no
-    /// protocol at all, as before), 'pro' with WireGuard or AmneziaWG, else 'basic' (only Xray / Hysteria2)
+    /// The account's service: its stored tier ('basic', 'pro', 'vip'); an account with no readable tier is read
+    /// from its protocols (`tier_of_protocols`). 4.0: never from the protocols when a tier is stored (a VIP account
+    /// and a PRO account from before 3.82 have the same four cores now that Kanki DNS is gone)
     pub fn service(&self) -> &'static str {
-        let ps: Vec<&str> = self
-            .protocols
-            .split(',')
-            .map(|x| x.trim())
-            .filter(|x| !x.is_empty())
-            .collect();
-        if ps.is_empty() || ps.iter().any(|p| !crate::access::PRO_PROTOS.contains(p)) {
-            "vip"
-        } else if ps.iter().any(|p| matches!(*p, "wg" | "awg")) {
-            "pro"
-        } else {
-            "basic"
-        }
+        self.tier().as_str()
     }
 
     /// 3.82: what the account is shown and sent. A strict account: V2Ray (basic) · AmneziaVPN backup + WireGuard
@@ -378,12 +367,23 @@ const USER_COLS: &str = "id,username,code,limit_gb,used_bytes,expires_at,max_con
 const NODE_COLS: &str = "id,name,address,endpoint,token,enabled,online,last_sync,info,note,insecure,drain,maint,accept_all,endpoint_mode,sync_state,role,allowed_tiers";
 
 /// The tier an account's protocol list makes: what the plans' services gave (`User::service`)
+/// The lowest tier whose cores cover `protocols` (3.78): vip with a protocol outside PRO (or no protocol at all, as
+/// before), pro with WireGuard or AmneziaWG, else basic (only Xray / Hysteria2). Used where an account has no stored
+/// tier (made before tiers, or from a typed protocol list) and as the floor of a stored one.
 pub fn tier_of_protocols(protocols: &str) -> crate::access::Tier {
-    let u = User {
-        protocols: protocols.to_string(),
-        ..User::default()
-    };
-    crate::access::Tier::of_service(u.service())
+    use crate::access::Tier;
+    let ps: Vec<&str> = protocols
+        .split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    if ps.is_empty() || ps.iter().any(|p| !crate::access::PRO_PROTOS.contains(p)) {
+        Tier::Vip
+    } else if ps.iter().any(|p| matches!(*p, "wg" | "awg")) {
+        Tier::Pro
+    } else {
+        Tier::Basic
+    }
 }
 
 /// Adds a column when the table does not have it yet (a real error, unlike «already there», is returned)
@@ -444,18 +444,19 @@ fn migrate_phase3(c: &Connection) -> rusqlite::Result<()> {
     };
     for (id, protos, tier) in rows {
         // 3.78: the stored tier (its name before 3.78 still reads) never below the lowest tier that covers the
-        // account's protocols (an old gaming account with Kanki DNS becomes vip): nobody loses a core they have
+        // account's protocols: nobody loses a core they have
         let t = crate::access::Tier::parse(&tier).unwrap_or_else(|| tier_of_protocols(&protos));
         // a stored tier is kept when the list holds nothing but retired cores (they name no core to keep);
         // an account with no stored tier still gets the one its old cores made (nobody loses a tier)
-        let live = protos
+        let live: Vec<&str> = protos
             .split(',')
             .map(|x| x.trim())
-            .any(|x| !x.is_empty() && !RETIRED_CORES.contains(&x));
-        let next = if live {
-            t.max(tier_of_protocols(&protos))
-        } else {
+            .filter(|x| !x.is_empty() && !RETIRED_CORES.contains(x))
+            .collect();
+        let next = if live.is_empty() {
             t
+        } else {
+            t.max(tier_of_protocols(&live.join(",")))
         };
         if next.as_str() != tier {
             tx.execute(
@@ -904,11 +905,11 @@ impl Db {
     /// the removed gaming core `kmix` — with all of their settings and secrets. An account left with no protocol gets
     /// its tier's own list, so nobody ends up with an empty account. Errors leave the flag unset: it runs again next start.
     fn retire_cores_once(&self) {
-        if self.get("mig_385_cores") == "1" {
+        if self.get("mig_400_cores") == "1" {
             return;
         }
         match self.retire_cores() {
-            Ok(()) => self.set("mig_385_cores", "1"),
+            Ok(()) => self.set("mig_400_cores", "1"),
             Err(e) => eprintln!(
                 "db: retiring old cores failed (retried on the next start): {}",
                 e
@@ -954,14 +955,14 @@ impl Db {
             }
         }
         self.exec(
-            "DELETE FROM settings WHERE k LIKE 'kping%' OR k LIKE 'mtun%' OR k LIKE 'microtun%' OR k LIKE 'kmix%' OR k='mig_360_cores'",
+            "DELETE FROM settings WHERE k LIKE 'kping%' OR k LIKE 'mtun%' OR k LIKE 'microtun%' OR k LIKE 'kmix%' OR k LIKE 'dns\\_%' ESCAPE '\\' OR k IN ('mig_360_cores','mig_385_cores','allow_plain_http_kdns','vip_tunnels')",
             &[],
         )?;
         Ok(())
     }
 
     /// 3.58.1, once: the defaults of the three services (V2Ray with Hysteria2), and the V2Ray accounts that «give
-    /// everyone» buttons turned into VIP (WireGuard, Kanki DNS, … added to them) back to V2Ray: an account whose last
+    /// everyone» buttons turned into VIP (WireGuard … added to them) back to V2Ray: an account whose last
     /// delivered order was a V2Ray plan keeps only Xray and Hysteria2
     fn fix_services_once(&self) {
         if self.get("mig_3581_services") == "1" {
@@ -2083,7 +2084,7 @@ fn trim_logs(c: &Connection) {
 }
 
 /// Cores that no longer exist: stripped from every account and protocol list once (`retire_cores_once`)
-const RETIRED_CORES: &[&str] = &["mtun", "kping", "kmix"];
+const RETIRED_CORES: &[&str] = &["mtun", "kping", "kmix", "dns"];
 
 pub fn default_setting(k: &str) -> &'static str {
     match k {
@@ -2096,8 +2097,6 @@ pub fn default_setting(k: &str) -> &'static str {
         "default_tier" => "vip",
         // 3.78: the trade-in credit of a mid-cycle upgrade, percent of what is left of the paid price
         "upgrade_credit_pct" => "85",
-        // 3.72: Kanki DNS registration over plain HTTP stays open until the admin closes it (apps before 1.45.2 use it)
-        "allow_plain_http_kdns" => "1",
         // what a 'v2ray' plan gives: the links the v2ray clients read (Xray and Hysteria2)
         "v2ray_protocols" => "xray,hy2",
         // what a 'game' plan gives: WireGuard and AmneziaWG, no v2ray link
@@ -2277,9 +2276,10 @@ mod tests {
         assert_eq!(db.get("default_tier"), "pro");
         assert_eq!(db.node("n1").unwrap().allowed_tiers, "basic,pro,vip");
         let (g2, v2) = (db.user(g.id).unwrap(), db.user(v.id).unwrap());
+        // 4.0: a retired name (Kanki DNS) is no core: it lifts nobody
         assert_eq!(
             (g2.tier_raw.as_str(), g2.protocols.as_str()),
-            ("vip", "awg,wg,dns")
+            ("pro", "awg,wg,dns")
         );
         assert_eq!(
             (v2.tier_raw.as_str(), v2.protocols.as_str()),
@@ -2293,7 +2293,7 @@ mod tests {
                 db.user(g.id).unwrap().tier_raw,
                 db.user(v.id).unwrap().tier_raw
             ),
-            ("vip".to_string(), "pro".to_string())
+            ("pro".to_string(), "pro".to_string())
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2315,7 +2315,7 @@ mod tests {
         });
         assert_eq!(s, "vip");
         // 3.70: vip is every core, whatever the «New user» defaults say
-        assert_eq!(db.service_protocols("vip"), "xray,hy2,awg,wg,dns");
+        assert_eq!(db.service_protocols("vip"), "xray,hy2,awg,wg");
         // 3.78: basic = Xray (+ Hysteria2); the names before 3.78 read as their tier
         assert_eq!(db.service_protocols("basic"), "xray,hy2");
         assert_eq!(db.service_protocols("v2ray"), "xray,hy2");
@@ -2348,7 +2348,7 @@ mod tests {
             .create_user("gm2", 10.0, 30, 1, "xray,hy2,awg", "", "", 0)
             .unwrap();
         assert_eq!(u.service(), "pro");
-        // Kanki DNS makes vip, and so does nothing at all (as before)
+        // a protocol outside PRO (a retired one, before its cleanup ran) reads vip, and so does nothing at all
         let u = db
             .create_user("vipu", 10.0, 30, 1, "wg,awg,hy2,dns,xray", "", "", 0)
             .unwrap();
@@ -2591,7 +2591,8 @@ mod tests {
                 .unwrap();
             db.create_user("b", 1.0, 30, 1, "xray,kmix,kping,awg", "", "", 0)
                 .unwrap();
-            db.create_user("c", 1.0, 30, 1, "xray", "", "", 0).unwrap();
+            db.create_user("c", 1.0, 30, 1, "xray,dns", "", "", 0)
+                .unwrap();
             only = db.create_user("d", 1.0, 30, 1, "kmix", "", "", 0).unwrap();
             db.exec("UPDATE users SET tier='pro' WHERE id=?1", &[&only.id])
                 .unwrap();
@@ -2607,10 +2608,16 @@ mod tests {
                 "kmix_secret",
                 "kmix_nodes",
                 "kmix_on",
+                "dns_cfg",
+                "dns_prev_s1",
+                "allow_plain_http_kdns",
+                "vip_tunnels",
             ] {
                 db.set(k, "x");
             }
-            db.set("mig_385_cores", "");
+            // the WireGuard clients' resolvers are not Kanki DNS: they stay
+            db.set("dns", "9.9.9.9");
+            db.set("mig_400_cores", "");
         }
         let db = Db::open(path.to_str().unwrap());
         let mut protos: Vec<(String, String)> = db
@@ -2634,8 +2641,9 @@ mod tests {
                 db.get("game_protocols"),
                 db.get("vip_protocols")
             ),
-            ("wg,awg,hy2".into(), "wg,awg".into(), "dns".into())
+            ("wg,awg,hy2".into(), "wg,awg".into(), "".into())
         );
+        assert_eq!(db.get("dns"), "9.9.9.9");
         // the stored tier survives a restart: a list of only the old gaming core lifts nobody to VIP, and a PRO
         // account whose list is only Xray is not cut back to basic
         let tiers: Vec<(String, String)> = db
@@ -2653,6 +2661,10 @@ mod tests {
             "kmix_secret",
             "kmix_nodes",
             "kmix_on",
+            "dns_cfg",
+            "dns_prev_s1",
+            "allow_plain_http_kdns",
+            "vip_tunnels",
         ] {
             assert_eq!(
                 db.count(&format!("SELECT COUNT(*) FROM settings WHERE k='{}'", k)),
@@ -2661,7 +2673,7 @@ mod tests {
                 k
             );
         }
-        assert_eq!(db.get("mig_385_cores"), "1");
+        assert_eq!(db.get("mig_400_cores"), "1");
         // a second open finds nothing to do and changes nothing
         db.set("default_protocols", "wg,kmix");
         drop(db);

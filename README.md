@@ -1,6 +1,6 @@
 # Kanki Panel v2
 
-Lightweight **WireGuard · AmneziaWG · Hysteria2 · Xray · Kanki DNS** panel written in Rust, with a built-in Telegram sales bot, multi-node support and a gold UI that matches the Kanki VPN Android app.
+Lightweight **WireGuard · AmneziaWG · Hysteria2 · Xray** panel written in Rust, with a built-in Telegram sales bot, multi-node support and a gold UI that matches the Kanki VPN Android app.
 
 
 ## New in 3.85

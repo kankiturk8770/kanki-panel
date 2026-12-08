@@ -441,8 +441,7 @@ mod cert_tests {
 }
 
 /// TCP ports already used on server `sid`: port 80 (the SSL check), this link's own local ports, every tunnel's
-/// ports there (its listener, its forwards, Hysteria2 / AmneziaWG included), the enabled Xray inbounds there and
-/// Kanki DNS's ports.
+/// ports there (its listener, its forwards, Hysteria2 / AmneziaWG included) and the enabled Xray inbounds there.
 fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
     let mut v = vec![80, LOCAL_PORT, LOCAL_TLS_PORT];
     for t in crate::tunnel::panel::tunnels(app)
@@ -473,9 +472,6 @@ fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
         if s.role == "entry" {
             v.extend(parse_ports(&s.tcp).into_iter().map(|(a, _)| a));
         }
-    }
-    if let Some((c, _)) = crate::dns::panel::cfg_for(app, sid) {
-        v.extend([c.dns_port, c.dot_port, c.https_port, c.http_port]);
     }
     v.retain(|p| *p > 0);
     v.sort_unstable();
@@ -602,7 +598,7 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     let port = port as u16;
     let taken = taken_ports(&app, &server);
     if taken.contains(&port) || port == LOCAL_PORT {
-        return err(StatusCode::BAD_REQUEST, &format!("port {} is already used on that server (another tunnel, Kanki DNS or the SSL check on port 80); pick another one", port));
+        return err(StatusCode::BAD_REQUEST, &format!("port {} is already used on that server (another tunnel or the SSL check on port 80); pick another one", port));
     }
     // the hidden tunnel to the panel already listens on that server's port (it stays while the server stays)
     if s.server == server && s.tunnel_port != 0 && port == s.tunnel_port {
@@ -1246,6 +1242,33 @@ pub async fn read_proxy_v2<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
+/// How long a client may take to send its whole ClientHello
+const HELLO_WAIT: Duration = Duration::from_secs(10);
+
+/// The ClientHello bytes and the server name it asks for: a hello over several records, at most one full record,
+/// within `HELLO_WAIT`. None = not TLS, broken, too big or too slow.
+async fn read_hello(s: &mut tokio::net::TcpStream) -> Option<(Vec<u8>, String)> {
+    use crate::sni::{client_hello_sni, Hello, MAX_HELLO};
+    let mut buf = Vec::with_capacity(2048);
+    let f = async {
+        let mut tmp = [0u8; 4096];
+        loop {
+            let n = s.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            match client_hello_sni(&buf) {
+                Hello::Name(name) => return Some(name),
+                Hello::More if buf.len() < MAX_HELLO => continue,
+                _ => return None,
+            }
+        }
+    };
+    let name = tokio::time::timeout(HELLO_WAIT, f).await.ok()??;
+    Some((buf, name))
+}
+
 /// One client on the Iran server in passthrough mode: its ClientHello must name the subscription domain; then the
 /// PROXY header and every byte go to the panel's TLS listener, and back, untouched (never decrypted here).
 pub(crate) async fn pass_one(
@@ -1255,8 +1278,7 @@ pub(crate) async fn pass_one(
 ) -> Result<(), String> {
     let peer = tcp.peer_addr().map_err(|e| e.to_string())?;
     let local = tcp.local_addr().map_err(|e| e.to_string())?;
-    // the same reader as Kanki DNS's SNI routing (a hello over several records, at most one full record, 10 s)
-    let Some((hello, name)) = crate::dns::engine::read_hello(&mut tcp).await else {
+    let Some((hello, name)) = read_hello(&mut tcp).await else {
         return Err("no TLS hello".into());
     };
     if name != domain.trim().to_ascii_lowercase() {
@@ -1991,7 +2013,7 @@ mod pass_tests {
         .unwrap();
         let mut hello = Vec::new();
         c.write_tls(&mut hello).unwrap();
-        use crate::dns::sni::{client_hello_sni, Hello};
+        use crate::sni::{client_hello_sni, Hello};
         assert!(matches!(client_hello_sni(&hello), Hello::Name(n) if n == NAME));
         assert!(matches!(client_hello_sni(&hello[..20]), Hello::More));
         assert!(matches!(

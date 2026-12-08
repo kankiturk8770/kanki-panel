@@ -385,7 +385,6 @@ pub const PANEL_JS: &str = concat!(
     include_str!("../../assets/panel/js/01-vpn-and-user-form.js"),
     include_str!("../../assets/panel/js/02-components.js"),
     include_str!("../../assets/panel/js/03-xray.js"),
-    include_str!("../../assets/panel/js/05-dns.js"),
     include_str!("../../assets/panel/js/08-translations.js"),
     include_str!("../../assets/panel/js/09-base-login-shell.js"),
     include_str!("../../assets/panel/js/10-dashboard-users-servers-settings.js"),
@@ -880,7 +879,6 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::servers::router())
         .merge(crate::channel::router())
         .merge(crate::tunnel::panel::router())
-        .merge(crate::dns::panel::router())
         .merge(crate::xray::panel::router())
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -1043,7 +1041,7 @@ async fn overview(State(app): St, h: HeaderMap) -> Response {
     for p in USER_PROTOS {
         protos.insert(p, us.iter().filter(|u| u.has_proto(p)).count());
     }
-    // online: a VPN session, or Xray / Kanki DNS use right now
+    // online: a VPN session, or Xray use right now
     let online = us
         .iter()
         .filter(|u| {
@@ -1152,7 +1150,7 @@ fn list_or(v: &Value, def: &str) -> String {
 }
 
 /// Every protocol an account can have (what the user form offers)
-pub const USER_PROTOS: &[&str] = &["wg", "awg", "hy2", "xray", "dns"];
+pub const USER_PROTOS: &[&str] = &["wg", "awg", "hy2", "xray"];
 
 /// A typed protocol or server list as it may be saved: known names only, once each. An unknown one was
 /// saved before and gave the user nothing there, without a word.
@@ -1488,10 +1486,6 @@ async fn users_update(
     if let Err(e) = r {
         return err(StatusCode::BAD_REQUEST, &e);
     }
-    // switched off: its DNS sessions end now (not at the next sync)
-    if u.enabled && enabled == 0 {
-        crate::dns::panel::kick(&app, id);
-    }
     spawn_sync(&app);
     Json(user_json(&app, &app.db.user(id).unwrap_or(u))).into_response()
 }
@@ -1578,11 +1572,8 @@ pub fn user_action(app: &App, id: i64, action: &str, b: &Value) -> Result<(), St
             .exec("UPDATE users SET enabled=0 WHERE id=?1", &[&id])
             .map(|_| ()),
         // 3.69: a new code of 39 digits, keyed credentials from now on (`creds`), new keys and device list, in one
-        // transaction; the DNS servers drop the old code's sessions
-        "regen" => app
-            .db
-            .immediate(|c| crate::db::txn::regen(c, id))
-            .map(|_| crate::dns::panel::kick(app, id)),
+        // transaction
+        "regen" => app.db.immediate(|c| crate::db::txn::regen(c, id)),
         "delete" => delete_user(app, id),
         // 3.70: v2ray / gaming -> vip on the same account (same id, code, volume and end date)
         "upgrade" => {
@@ -2175,7 +2166,7 @@ async fn nodes_action(
     Json(json!({"ok": true})).into_response()
 }
 
-/// Ticks (or unticks) a protocol that is not tied to a VPN node (Xray, Kanki DNS) for every user.
+/// Ticks (or unticks) a protocol that is not tied to a VPN node (Xray) for every user.
 /// Their servers take the new user list on their next report, within a few seconds.
 async fn proto_all(
     State(app): St,
@@ -2395,7 +2386,7 @@ mod token_rights_tests {
                 .find(|u| u.username == "carol1")
                 .unwrap()
                 .protocols,
-            "xray,hy2,awg,wg,dns"
+            "xray,hy2,awg,wg"
         );
         assert!(app
             .db
@@ -2742,14 +2733,14 @@ mod proto_all_tests {
             toggle_proto("wg,xray,awg", "xray", false).as_deref(),
             Some("wg,awg")
         );
-        assert_eq!(toggle_proto("", "dns", true).as_deref(), Some("dns"));
-        assert_eq!(toggle_proto("dns", "dns", false).as_deref(), Some(""));
+        assert_eq!(toggle_proto("", "xray", true).as_deref(), Some("xray"));
+        assert_eq!(toggle_proto("xray", "xray", false).as_deref(), Some(""));
     }
 
     #[test]
     fn leaves_users_that_already_match() {
         assert_eq!(toggle_proto("wg,xray", "xray", true), None);
-        assert_eq!(toggle_proto("wg", "dns", false), None);
+        assert_eq!(toggle_proto("wg", "xray", false), None);
         // a name that only contains the protocol is a different protocol
         assert_eq!(toggle_proto("xray2", "xray", false), None);
     }
@@ -3043,7 +3034,6 @@ pub const SETTING_KEYS: &[&str] = &[
     "default_protocols",
     "default_tier",
     "upgrade_credit_pct",
-    "allow_plain_http_kdns",
     "sales_on",
     "trial_on",
     "card_on",
@@ -4218,8 +4208,6 @@ fn sub_data(app: &App, u: &User, sealed: bool) -> Value {
         // the subscription link's base when an Iran server serves it (empty = the page's own address)
         "sub_base": crate::subiran::origin(app).unwrap_or_default(),
         "app_msg": app_msg(app, &u.username),
-        // Kanki DNS: the user's token and each DNS server's addresses (Null = no DNS for this user)
-        "dns": crate::dns::panel::sub_info(app, u),
         // Xray share links of this user (Null = no Xray)
         "xray": crate::xray::panel::sub_info(app, u),
     })
@@ -4327,7 +4315,7 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
             ));
         }
     }
-    // Xray links (copy / QR) and the user's Kanki DNS addresses
+    // Xray links (copy / QR)
     let xl = crate::xray::panel::user_links(app, u);
     if !xl.is_empty() {
         let mut rows = String::new();
@@ -4340,33 +4328,6 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         }
         nodes_html.push_str(&format!(
             "<section class=\"node\" data-node=\"xray\"><h3>Xray</h3>{}</section>",
-            rows
-        ));
-    }
-    let dns = crate::dns::panel::sub_info(app, u);
-    if let Some(list) = dns["servers"].as_array().filter(|l| !l.is_empty()) {
-        let mut rows = String::new();
-        for x in list {
-            let s = |k: &str| x[k].as_str().unwrap_or("").to_string();
-            let mut acts = String::new();
-            for (label, v) in [
-                ("Private DNS (DoT)", s("dot")),
-                ("DoH", s("doh")),
-                ("DNS", s("ip")),
-            ] {
-                if !v.is_empty() {
-                    acts.push_str(&format!("<code class=\"uri\">{}: {}</code><button class=\"b2\" data-act=\"copy\" data-text=\"{}\" data-i18n=\"copy\">Copy</button>", label, esc(&v), esc(&v)));
-                }
-            }
-            let title = if s("note").is_empty() {
-                s("name")
-            } else {
-                format!("{} · {}", s("name"), s("note"))
-            };
-            rows.push_str(&format!("<div class=\"row proto\" data-proto=\"dns\"><div class=\"ph\"><i class=\"pl pl-dns\">D</i><div><b>{}</b><small>{}</small></div></div><div class=\"acts\">{}</div></div>", esc(&title), esc(&s("role")), acts));
-        }
-        nodes_html.push_str(&format!(
-            "<section class=\"node\" data-node=\"dns\"><h3>Kanki DNS</h3>{}</section>",
             rows
         ));
     }
@@ -4900,12 +4861,9 @@ async fn sub_json(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
     crate::devices::note(&app, &u, &h);
     let sealed = crate::devices::wants_seal(&h);
     let mut data = sub_data(&app, &u, sealed);
-    // 3.77: anything but the Kanki app gets no Kanki DNS and no link with a secret
+    // 3.77: anything but the Kanki app gets no link with a secret
     if !sealed {
         web_only(&mut data);
-        if let Some(o) = data.as_object_mut() {
-            o.remove("dns");
-        }
     }
     crate::devices::reply(&h, &code, Json(data).into_response()).await
 }
@@ -5761,7 +5719,7 @@ async fn agent_remove(State(_): St) -> Response {
     Json(json!({"ok": true})).into_response()
 }
 
-/// The panel asks this node to run the server agent too (tunnels, Xray, Kanki DNS on the same machine)
+/// The panel asks this node to run the server agent too (tunnels, Xray on the same machine)
 async fn agent_setup_tunnel(State(_): St, Json(b): Json<Value>) -> Response {
     let (panel, id, token) = (
         b["panel"].as_str().unwrap_or(""),
@@ -6093,8 +6051,8 @@ mod account_page_tests {
         );
     }
 
-    /// Kanki DNS is the Kanki app's own: a browser's account page and `/json` without the app's seal have none of it
-    /// and no link with a secret; the WireGuard files carry readable names
+    /// A browser's account page and `/json` without the app's seal have no link with a secret; the WireGuard files
+    /// carry readable names
     #[tokio::test]
     async fn the_browser_page_never_shows_app_only_protocols() {
         use tower::ServiceExt;
@@ -6107,8 +6065,12 @@ mod account_page_tests {
         );
         let u = app
             .db
-            .create_user("mixer", 10.0, 30, 1, "wg,awg,hy2,dns", "", "", 0)
+            .create_user("mixer", 10.0, 30, 1, "wg,awg,hy2", "", "", 0)
             .unwrap();
+        app.db
+            .exec("UPDATE users SET tier='vip' WHERE id=?1", &[&u.id])
+            .unwrap();
+        let u = app.db.user(u.id).unwrap();
         // 3.82: a strict VIP account's page lists no file at all (the app only); one from before keeps its files
         assert!(crate::api::web_data(&app, &u)["wg"]
             .as_array()
@@ -6133,7 +6095,7 @@ mod account_page_tests {
         // AmneziaWG straight to the server (a browser gets no direct WireGuard): the country, never the address
         assert_eq!(files, vec!["Sweden.conf"]);
         assert!(d["amnezia"].as_bool().unwrap());
-        // `/json` without the app's seal: no Kanki DNS, no Hysteria2 link with its password
+        // `/json` without the app's seal: no Hysteria2 link with its password, and Kanki DNS is gone for everyone
         let r = crate::api::master_router(app.clone())
             .oneshot(
                 axum::http::Request::get(format!("/sub/{}/json", u.sub_code()))

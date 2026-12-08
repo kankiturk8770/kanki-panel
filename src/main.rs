@@ -33,6 +33,8 @@ mod sign;
 #[cfg(test)]
 #[path = "core/sign_tests.rs"]
 mod sign_tests;
+#[path = "core/sni.rs"]
+mod sni;
 #[path = "core/sys.rs"]
 mod sys;
 #[path = "core/util.rs"]
@@ -127,9 +129,6 @@ mod tunnel;
 
 // xray: Xray-core on the servers and its part of the panel
 mod xray;
-
-// dns: Kanki DNS
-mod dns;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicI64;
@@ -294,7 +293,7 @@ fn pin_key(key: &str) -> String {
 }
 
 fn usage() {
-    println!("kanki-panel {}\n\nCommands:\n  serve                      run the main panel (default)\n  node                       run the node agent\n  tunnel-agent               run the tunnel agent (servers that only carry tunnels)\n  dns                        run Kanki DNS from /etc/kanki/dns.json (started by the agent)\n  tunnel-run <file.json>     run a standalone tunnel from a JSON file (no panel); add --check to only validate it\n  hash-password <pass>       print a password hash\n  reset-admin <user> <pass>  reset admin login, sessions and 2FA\n  reset-security             clear IP allow/deny lists and disable 2FA\n  set-bot <token> <admins>   set / change the Telegram sales bot (empty token = remove)\n  version", VERSION);
+    println!("kanki-panel {}\n\nCommands:\n  serve                      run the main panel (default)\n  node                       run the node agent\n  tunnel-agent               run the tunnel agent (servers that only carry tunnels)\n  tunnel-run <file.json>     run a standalone tunnel from a JSON file (no panel); add --check to only validate it\n  hash-password <pass>       print a password hash\n  reset-admin <user> <pass>  reset admin login, sessions and 2FA\n  reset-security             clear IP allow/deny lists and disable 2FA\n  set-bot <token> <admins>   set / change the Telegram sales bot (empty token = remove)\n  version", VERSION);
 }
 
 /// A secret given to the command line: "-" or nothing = the first line of stdin (3.68: so it is not in the
@@ -410,11 +409,6 @@ async fn main() {
         }
         "help" | "--help" | "-h" => {
             usage();
-            return;
-        }
-        // Kanki DNS on a DNS server (started by the agent)
-        "dns" => {
-            dns::run().await;
             return;
         }
         "tunnel-agent" => {
@@ -650,7 +644,7 @@ async fn main() {
     auth::legacy_key_start(&app.db);
     // upgrade legacy sha256 admin hash stored in the db is done at next successful login
 
-    tunnel::panel::drop_vip(&app);
+    tunnel::panel::upgrade_saved(&app);
     tokio::spawn(sync::run(app.clone()));
     // deleted nodes that were off at the time are asked again to remove themselves
     tokio::spawn(api::leftover_loop(app.clone()));
@@ -667,7 +661,7 @@ async fn main() {
     tokio::spawn(migrate::ip_loop(app.clone()));
     tokio::spawn(tunnel::panel::auto_update_loop(app.clone()));
     tokio::spawn(xray::panel::local_loop(app.clone()));
-    // certificates of this server (Xray, Kanki DNS) that are close to their end
+    // certificates of this server (Xray) that are close to their end
     certbot::renew_loop();
     tokio::spawn(backup::telegram_loop(app.clone()));
     // 3.72: the Iran subscription relay's TLS passthrough (the panel holds the certificate and opens TLS)
@@ -699,7 +693,7 @@ async fn main() {
 }
 
 /// The one-shot command `cmd` with its arguments checked (`secret` reads a secret argument, "-" = stdin), None for
-/// any other command
+/// the services (`serve`, `node`), an error for a command nobody knows
 fn parse_one_shot(
     cmd: &str,
     args: &[String],
@@ -750,7 +744,13 @@ fn parse_one_shot(
             Ok(Some(OneShot::SetBot(token, admins)))
         }
         "reset-security" => Ok(Some(OneShot::ResetSecurity)),
-        _ => Ok(None),
+        // the two services
+        "serve" | "node" => Ok(None),
+        // 4.0: an unknown command never falls through to starting a panel (a leftover `kanki-panel dns` unit did)
+        _ => Err(format!(
+            "unknown command: {} (kanki-panel help)",
+            cmd.chars().take(40).collect::<String>()
+        )),
     }
 }
 
@@ -875,5 +875,14 @@ mod cli_tests {
             .is_err()
         );
         assert_eq!(parse_one_shot("serve", &a(&["k"]), pw), Ok(None));
+        assert_eq!(parse_one_shot("node", &a(&["k", "node"]), pw), Ok(None));
+        // a removed command (Kanki DNS) or a typo is refused, never run as the panel
+        for bad in ["dns", "srve", ""] {
+            assert!(
+                parse_one_shot(bad, &a(&["k", bad]), pw).is_err(),
+                "{:?}",
+                bad
+            );
+        }
     }
 }

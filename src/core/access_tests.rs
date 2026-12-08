@@ -154,7 +154,7 @@ async fn a_role_switches_off_what_it_does_not_run_and_hybrid_gives_it_back() {
     };
     let u = app
         .db
-        .user(user(&app, "mixed", "wg,awg,hy2,dns", Tier::Vip))
+        .user(user(&app, "mixed", "wg,awg,hy2", Tier::Vip))
         .unwrap();
     let n = || app.db.node("n1").unwrap();
     assert!(crate::api::node_protos(&app, &u, &n()).contains(&"hysteria2"));
@@ -192,7 +192,7 @@ async fn a_role_switches_off_what_it_does_not_run_and_hybrid_gives_it_back() {
 }
 
 #[tokio::test]
-async fn xray_and_dns_follow_the_role_of_their_machine() {
+async fn xray_follows_the_role_of_its_machine() {
     let app = crate::test_app();
     add_node(&app, "local");
     add_node(&app, "n2");
@@ -254,21 +254,11 @@ async fn xray_and_dns_follow_the_role_of_their_machine() {
         Some(json!({"server": "local", "protocol": "vless", "port": 2097, "network": "ws", "security": "none", "enabled": true}))).await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // an antifilter machine runs no Kanki DNS (its agent server is found through its VPN node)
+    // an agent server takes the role of its machine's VPN node
     app.db
         .exec("UPDATE nodes SET role='antifilter' WHERE id='n2'", &[])
         .unwrap();
     assert_eq!(crate::access::server_role(&app, "a2"), Role::Antifilter);
-    let (st, _) = call(
-        &app,
-        Method::POST,
-        "/api/dns/servers",
-        Some(&admin),
-        Some(json!({"server": "a2", "role": "exit"})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert!(crate::dns::panel::cfg_for(&app, "a2").is_none());
 }
 
 #[tokio::test]
@@ -299,18 +289,8 @@ async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
     let admin = token(&app, "users:write");
     let has = |id: i64, p: &str| app.db.user(id).unwrap().has_proto(p);
 
-    // 3.78: Kanki DNS is VIP only; WireGuard is PRO and VIP; 3.82: Xray is V2Ray and VIP, never PRO
+    // WireGuard is PRO and VIP; 3.82: Xray is V2Ray and VIP, never PRO
     let (st, v) = call(
-        &app,
-        Method::POST,
-        "/api/protocols/dns/assign-all",
-        Some(&admin),
-        None,
-    )
-    .await;
-    assert_eq!((st, v["changed"].as_i64()), (StatusCode::OK, Some(1)));
-    assert!(!has(v2, "dns") && !has(gm, "dns") && has(co, "dns"));
-    call(
         &app,
         Method::POST,
         "/api/protocols/wg/assign-all",
@@ -318,6 +298,7 @@ async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
         None,
     )
     .await;
+    assert_eq!((st, v["changed"].as_i64()), (StatusCode::OK, Some(1)));
     assert!(!has(v2, "wg") && has(gm, "wg") && has(co, "wg"));
     call(
         &app,
@@ -328,16 +309,18 @@ async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
     )
     .await;
     assert!(has(v2, "xray") && !has(gm, "xray") && has(co, "xray"));
-    // a core that does not exist (the retired gaming core among them) is refused
-    let (st, _) = call(
-        &app,
-        Method::POST,
-        "/api/protocols/kmix/assign-all",
-        Some(&admin),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // a core that does not exist (the retired gaming core and Kanki DNS among them) is refused
+    for gone in ["kmix", "dns"] {
+        let (st, _) = call(
+            &app,
+            Method::POST,
+            &format!("/api/protocols/{}/assign-all", gone),
+            Some(&admin),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{}", gone);
+    }
 
     // 3.70: a core outside the tier cannot be ticked on one account by hand either; the tier stays
     let (st, v) = call(
@@ -393,7 +376,7 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
     let admin = token(&app, "users:write");
     let mut tasks = vec![];
     for (round, id) in v2s.iter().copied().enumerate().take(4) {
-        for p in ["wg", "awg", "xray", "hy2", "dns"] {
+        for p in ["wg", "awg", "xray", "hy2"] {
             let (app, admin) = (app.clone(), admin.clone());
             tasks.push(tokio::spawn(async move {
                 let act = if round % 2 == 0 {
@@ -448,7 +431,7 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
     for id in &v2s {
         let u = app.db.user(*id).unwrap();
         assert!(
-            ["wg", "awg", "dns"].iter().all(|p| !u.has_proto(p)),
+            ["wg", "awg"].iter().all(|p| !u.has_proto(p)),
             "{}: {}",
             u.username,
             u.protocols
@@ -457,12 +440,6 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
     }
     for id in &gms {
         let u = app.db.user(*id).unwrap();
-        assert!(
-            ["dns"].iter().all(|p| !u.has_proto(p)),
-            "{}: {}",
-            u.username,
-            u.protocols
-        );
         assert!(
             u.has_proto("wg") && !u.has_proto("xray") && !u.has_proto("hy2"),
             "{}: {}",
@@ -541,7 +518,7 @@ async fn new_users_take_the_protocols_of_their_tier() {
     .await;
     assert_eq!(
         (v[0]["tier"].as_str(), v[0]["protocols"].as_str()),
-        (Some("vip"), Some("xray,hy2,awg,wg,dns"))
+        (Some("vip"), Some("xray,hy2,awg,wg"))
     );
     app.db.set("default_tier", "v2ray");
     let (_, v) = call(
@@ -571,7 +548,7 @@ async fn new_users_take_the_protocols_of_their_tier() {
         Method::POST,
         "/api/users",
         Some(&admin),
-        Some(json!({"username": "mixed2", "tier": "pro", "protocols": ["wg", "dns"]})),
+        Some(json!({"username": "mixed2", "tier": "pro", "protocols": ["wg", "xray"]})),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -646,13 +623,13 @@ fn an_old_database_gets_roles_and_tiers_without_losing_a_service() {
     assert_eq!(db.get("emer_sign"), "");
     assert_eq!(db.get("emer_admin"), "");
     assert_eq!(db.get("emerald"), "kept");
-    // 3.85: the retired gaming core is gone from every account, the rest is kept; a second start changes nothing
+    // the retired gaming core and Kanki DNS are gone from every account, the rest is kept; a second start changes nothing
     assert_eq!(
         by_name(&db)
             .iter()
             .map(|u| u.protocols.clone())
             .collect::<Vec<_>>(),
-        vec!["xray,hy2", "wg,awg", "wg,awg,hy2,dns", ""]
+        vec!["xray,hy2", "wg,awg", "wg,awg,hy2", ""]
     );
     db.exec("UPDATE users SET tier='combo' WHERE username='a'", &[])
         .unwrap();
@@ -880,19 +857,22 @@ async fn one_switch_per_core_on_each_server() {
         set("ghost", json!({"wg": true})).await.0,
         StatusCode::NOT_FOUND
     );
-    // every core on a hybrid server: Xray and DNS get their entries with nothing typed
+    // Kanki DNS is no core any more
+    assert_eq!(
+        set("a2", json!({"dns": true})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // every core on a hybrid server: Xray gets its entry with nothing typed
     let (st, v) = set(
         "a2",
-        json!({"wg": true, "awg": true, "dns": true, "xray": true, "hy2": true}),
+        json!({"wg": true, "awg": true, "xray": true, "hy2": true}),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{}", v);
-    for c in ["wg", "awg", "dns", "xray", "hy2"] {
+    for c in ["wg", "awg", "xray", "hy2"] {
         assert_eq!(v["state"]["cores"][c]["on"], true, "{}: {}", c, v);
     }
-    assert!(
-        crate::xray::panel::has_server(&app, "a2") && crate::dns::panel::has_server(&app, "a2")
-    );
+    assert!(crate::xray::panel::has_server(&app, "a2"));
     // Xray off keeps its server entry and inbounds; it just stops (no config for the agent)
     let mut xs = crate::xray::panel::settings(&app);
     xs.on = true;
@@ -908,7 +888,7 @@ async fn one_switch_per_core_on_each_server() {
     });
     app.db.set("xray_cfg", &serde_json::to_string(&xs).unwrap());
     assert!(crate::xray::panel::cfg_for(&app, "a2").is_some());
-    let (st, v) = set("a2", json!({"xray": false, "dns": false, "hy2": false})).await;
+    let (st, v) = set("a2", json!({"xray": false, "hy2": false})).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         (
@@ -917,10 +897,7 @@ async fn one_switch_per_core_on_each_server() {
         ),
         (Some(false), Some(false))
     );
-    assert!(
-        crate::xray::panel::cfg_for(&app, "a2").is_none()
-            && crate::dns::panel::cfg_for(&app, "a2").is_none()
-    );
+    assert!(crate::xray::panel::cfg_for(&app, "a2").is_none());
     assert_eq!(crate::xray::panel::settings(&app).inbounds.len(), 1);
     assert!(crate::cores::is_off(&app, "n2", "hy2"));
     let (_, v) = set("a2", json!({"xray": true})).await;
@@ -1019,7 +996,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
         .any(|s| s.id == "ir65" && s.join.is_empty() && s.cores.is_empty()));
     // every switch can be flipped, the VPN ones too
     let st0 = crate::servers::cores_state(&app, "ir65");
-    for c in ["wg", "awg", "dns", "xray", "hy2"] {
+    for c in ["wg", "awg", "xray", "hy2"] {
         assert_eq!(st0["cores"][c]["can"], true, "{}: {}", c, st0);
     }
     crate::tunnel::panel::test_seen("ir65", crate::VERSION);
@@ -1344,13 +1321,13 @@ fn a_369_database_keeps_every_user_and_payment() {
     let codes: Vec<(String, String, String)> = {
         let db = crate::db::Db::open(path.to_str().unwrap());
         let a = db
-            .create_user("olda", 10.0, 30, 1, "wg,awg,hy2,dns", "", "", 0)
+            .create_user("olda", 10.0, 30, 1, "wg,awg,hy2", "", "", 0)
             .unwrap();
         let b = db
             .create_user("oldb", 10.0, 30, 1, "xray,hy2,wg", "", "", 0)
             .unwrap();
         let c = db
-            .create_user("oldc", 10.0, 30, 1, "dns,wg", "", "", 0)
+            .create_user("oldc", 10.0, 30, 1, "wg", "", "", 0)
             .unwrap();
         // as 3.69 left them: «combo», a v2ray tier with WireGuard ticked by hand, gaming
         db.exec("UPDATE users SET tier='combo' WHERE id=?1", &[&a.id])
@@ -1383,11 +1360,11 @@ fn a_369_database_keeps_every_user_and_payment() {
             u.protocols
         );
     }
-    // 3.78: the stored tier, renamed, never below the tier the protocols make: a v2ray account with WireGuard is pro,
-    // a gaming one with Kanki DNS is vip (nobody loses a core they have)
+    // 3.78: the stored tier, renamed, never below the tier the protocols make: a v2ray account with WireGuard is pro
+    // (nobody loses a core they have); a gaming one stays pro
     assert_eq!(by("olda").tier_raw, "vip");
     assert_eq!(by("oldb").tier_raw, "pro");
-    assert_eq!(by("oldc").tier_raw, "vip");
+    assert_eq!(by("oldc").tier_raw, "pro");
     let keep: Vec<String> = serde_json::from_str(&db.get("antifilter_awg_keep")).unwrap();
     assert_eq!(keep, vec!["af1".to_string()]);
     let used: Vec<String> = db.with(|c| {
@@ -1424,7 +1401,7 @@ async fn panel_and_iran_servers_carry_no_vpn_user() {
     let admin = token(&app, "nodes");
     let u = app
         .db
-        .user(user(&app, "vipu", "xray,hy2,awg,wg,dns", Tier::Vip))
+        .user(user(&app, "vipu", "xray,hy2,awg,wg", Tier::Vip))
         .unwrap();
     let set = |id: &'static str, r: &'static str| {
         let (app, admin) = (app.clone(), admin.clone());
@@ -1497,7 +1474,7 @@ async fn panel_and_iran_servers_carry_no_vpn_user() {
 #[tokio::test]
 async fn the_panel_upgrades_an_account_in_place() {
     let app = crate::test_app();
-    let g = user(&app, "gup", "awg,wg,dns", Tier::Pro);
+    let g = user(&app, "gup", "awg,wg", Tier::Pro);
     app.db
         .exec("UPDATE users SET used_bytes=12345 WHERE id=?1", &[&g])
         .unwrap();
@@ -1557,7 +1534,7 @@ async fn the_panel_upgrades_an_account_in_place() {
     );
     assert_eq!(
         (u.tier(), u.protocols.as_str()),
-        (Tier::Vip, "awg,wg,dns,xray,hy2")
+        (Tier::Vip, "awg,wg,xray,hy2")
     );
     // again, the same tier or a lower one: refused, nothing changes
     assert_eq!(
@@ -1769,7 +1746,6 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
     assert_eq!(lg[0]["ts"], 1_059);
     assert!(lg.iter().any(|x| x["ok"] == true) && lg.iter().any(|x| x["ok"] == false));
     assert_eq!(v["audit_intact"], true);
-    assert_eq!(v["allow_plain_http_kdns"], true);
     // a row changed in the middle: the tab says so
     let mid: i64 = app.db.with(|c| {
         c.query_row(
@@ -1784,130 +1760,11 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
         .unwrap();
     let (_, v) = call(&app, Method::GET, "/api/security", Some(&admin), None).await;
     assert_eq!(v["audit_intact"], false);
-
-    // Kanki DNS: one server, one user with DNS; plain HTTP open by default, then closed by the admin
-    app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
-    let u = app
-        .db
-        .user(user(&app, "dnsuser", "awg,wg,dns", Tier::Pro))
-        .unwrap();
-    let reg = |app: &Arc<App>| {
-        crate::dns::panel::sub_info(app, &app.db.user(u.id).unwrap())["servers"][0]["register_http"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    };
-    assert!(reg(&app).starts_with("http://198.51.100.9/kdns/r/"));
-    assert_eq!(
-        crate::dns::panel::cfg_for(&app, "local")
-            .unwrap()
-            .0
-            .plain_register,
-        Some(true)
-    );
-    assert_eq!(
-        call(
-            &app,
-            Method::PUT,
-            "/api/settings",
-            Some(&token(&app, "users:read")),
-            Some(json!({"allow_plain_http_kdns": "0"}))
-        )
-        .await
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    let (st, _) = call(
-        &app,
-        Method::PUT,
-        "/api/settings",
-        Some(&token(&app, "settings")),
-        Some(json!({"allow_plain_http_kdns": false})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        reg(&app),
-        "",
-        "no plain-HTTP address is handed out any more"
-    );
-    assert_eq!(
-        crate::dns::panel::cfg_for(&app, "local")
-            .unwrap()
-            .0
-            .plain_register,
-        Some(false)
-    );
-    let (_, v) = call(&app, Method::GET, "/api/security", Some(&admin), None).await;
-    assert_eq!(v["allow_plain_http_kdns"], false);
-}
-
-#[test]
-fn a_plan_with_dns_says_when_the_panel_has_no_dns_server_to_give() {
-    let app = crate::test_app();
-    let vip = app
-        .db
-        .user(user(&app, "vipdns", "xray,hy2,awg,wg,dns", Tier::Vip))
-        .unwrap();
-    let plain = app
-        .db
-        .user(user(&app, "nodns", "xray", Tier::Basic))
-        .unwrap();
-    // the DNS core off: the VIP plan is told DNS is unavailable (not «no DNS in your plan»)
-    app.db.set("dns_cfg", &json!({"on": false, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
-    assert_eq!(
-        crate::dns::panel::sub_info(&app, &vip),
-        json!({"unavailable": true, "servers": []})
-    );
-    assert_eq!(crate::dns::panel::sub_info(&app, &plain), Value::Null);
-    // on, but the only server is hidden: still nothing to give
-    app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9", "hidden": true}]}).to_string());
-    assert_eq!(crate::dns::panel::sub_info(&app, &vip)["unavailable"], true);
-    // a relay whose exit is switched off is not handed out either
-    app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
-    crate::access::set_agent_off(&app, "local", "dns", true).unwrap();
-    assert_eq!(crate::dns::panel::sub_info(&app, &vip)["unavailable"], true);
-    crate::access::set_agent_off(&app, "local", "dns", false).unwrap();
-    // a working server: the plan gets it
-    let v = crate::dns::panel::sub_info(&app, &vip);
-    assert!(
-        v.get("unavailable").is_none() && v["servers"][0]["ip"] == "198.51.100.9",
-        "{}",
-        v
-    );
-    // 3.77.5: plain-HTTP registration closed and no SSL: the server refuses every phone, so it is not handed out
-    app.db.set("allow_plain_http_kdns", "0");
-    assert_eq!(
-        crate::dns::panel::sub_info(&app, &vip)["unavailable"],
-        true,
-        "a server nobody can register on is no server"
-    );
-    // with a certificate for its name the phones register over HTTPS again
-    app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "cert": "PEM", "key": "KEY", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
-    let v = crate::dns::panel::sub_info(&app, &vip);
-    assert!(
-        v["servers"][0]["register"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("https://de.dns.example.test/r/"),
-        "{}",
-        v
-    );
-    assert_eq!(v["servers"][0]["register_http"], "");
-    app.db.set("allow_plain_http_kdns", "1");
-    // a disabled account never gets DNS addresses, even while they exist
-    app.db
-        .exec("UPDATE users SET enabled=0 WHERE id=?1", &[&vip.id])
-        .unwrap();
-    assert_eq!(
-        crate::dns::panel::sub_info(&app, &app.db.user(vip.id).unwrap()),
-        Value::Null
-    );
 }
 
 /// 3.78: what each tier is delivered, and which servers it lands on. BASIC: the V2Ray link only (no AmneziaVPN
 /// backup, no WireGuard / AmneziaWG file); PRO: + AmneziaVPN and the WireGuard / AmneziaWG files;
-/// VIP: + Kanki DNS (the Kanki app). A server tagged VIP-only takes only VIP accounts, unless the admin put an
+/// VIP: everything. A server tagged VIP-only takes only VIP accounts, unless the admin put an
 /// account on it by hand.
 #[tokio::test]
 async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
@@ -1995,15 +1852,12 @@ async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
     call(
         &app,
         Method::POST,
-        "/api/protocols/dns/assign-all",
+        "/api/protocols/awg/assign-all",
         Some(&admin),
         None,
     )
     .await;
-    assert!(
-        !app.db.user(p.id).unwrap().has_proto("dns")
-            && !app.db.user(b.id).unwrap().has_proto("dns")
-    );
+    assert!(!app.db.user(b.id).unwrap().has_proto("awg"));
 }
 
 /// 3.78: a server's tier tags from the panel: only an admin with the servers scope, one tier at least, only known
