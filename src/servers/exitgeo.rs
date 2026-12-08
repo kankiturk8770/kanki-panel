@@ -23,7 +23,10 @@ const TTL: i64 = 7 * 24 * 3600;
 
 /// node id -> {ip, cc, city, lat, lon, ts}
 fn cache(app: &App) -> serde_json::Map<String, Value> {
-    serde_json::from_str::<Value>(&app.db.get(KEY)).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    serde_json::from_str::<Value>(&app.db.get(KEY))
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
 }
 
 /// Forgets what is known about a removed server (its keys: the node id, "srv:<id>", "xray:<id>").
@@ -51,12 +54,18 @@ pub fn srv_key(sid: &str) -> String {
 /// The country code (like "DE", "IR") of a node ("<id>"), an Xray server ("xray:<id>") or a tunnel
 /// server ("srv:<id>"); empty while unknown.
 pub fn cc(app: &App, key: &str) -> String {
-    cache(app).get(key).and_then(|e| e["cc"].as_str().map(|s| s.to_string())).unwrap_or_default()
+    cache(app)
+        .get(key)
+        .and_then(|e| e["cc"].as_str().map(|s| s.to_string()))
+        .unwrap_or_default()
 }
 
 /// Every country code known, by cache key (one read for a whole list)
 pub fn all_cc(app: &App) -> std::collections::HashMap<String, String> {
-    cache(app).into_iter().filter_map(|(k, e)| e["cc"].as_str().map(|c| (k, c.to_string()))).collect()
+    cache(app)
+        .into_iter()
+        .filter_map(|(k, e)| e["cc"].as_str().map(|c| (k, c.to_string())))
+        .collect()
 }
 
 /// The exit fields one node adds to the app's subscription data (empty strings while unknown).
@@ -75,7 +84,13 @@ pub fn fields(app: &App, node_id: &str) -> Value {
 /// The host name or IP that is this node's public address.
 fn exit_host(app: &App, n: &Node) -> String {
     if n.id == "local" {
-        return app.env.get("DOMAIN").cloned().unwrap_or_default().trim().to_string();
+        return app
+            .env
+            .get("DOMAIN")
+            .cloned()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
     }
     host_of_url(&n.address)
 }
@@ -102,25 +117,40 @@ async fn resolve_v4(host: &str) -> Option<String> {
         return crate::util::public_ip(ip).then(|| ip.to_string());
     }
     // a name server that does not answer must not hold the loop (and every server after this one)
-    let it = match tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((host, 443))).await {
-        Ok(Ok(it)) => it,
-        Ok(Err(e)) => {
-            eprintln!("exitgeo: {}: {}", host, e);
-            return None;
-        }
-        Err(_) => {
-            eprintln!("exitgeo: {}: no answer in 8s", host);
-            return None;
-        }
-    };
-    let all: Vec<std::net::IpAddr> = it.map(|a| a.ip()).filter(|ip| crate::util::public_ip(*ip)).collect();
-    all.iter().find(|ip| ip.is_ipv4()).or(all.first()).map(|ip| ip.to_string())
+    let it =
+        match tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((host, 443)))
+            .await
+        {
+            Ok(Ok(it)) => it,
+            Ok(Err(e)) => {
+                eprintln!("exitgeo: {}: {}", host, e);
+                return None;
+            }
+            Err(_) => {
+                eprintln!("exitgeo: {}: no answer in 8s", host);
+                return None;
+            }
+        };
+    let all: Vec<std::net::IpAddr> = it
+        .map(|a| a.ip())
+        .filter(|ip| crate::util::public_ip(*ip))
+        .collect();
+    all.iter()
+        .find(|ip| ip.is_ipv4())
+        .or(all.first())
+        .map(|ip| ip.to_string())
 }
 
 /// (country code, city, lat, lon) of an IP, from ipinfo.io over HTTPS (no plain-HTTP fallback: an answer
 /// changed on the way would give a server a wrong country and flag; an IP not found now is tried again later)
 async fn lookup(app: &App, ip: &str) -> Option<(String, String, Option<f64>, Option<f64>)> {
-    let r = app.http.get(format!("https://ipinfo.io/{}/json", ip)).timeout(Duration::from_secs(8)).send().await.ok()?;
+    let r = app
+        .http
+        .get(format!("https://ipinfo.io/{}/json", ip))
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
     if !r.status().is_success() {
         return None;
     }
@@ -129,22 +159,48 @@ async fn lookup(app: &App, ip: &str) -> Option<(String, String, Option<f64>, Opt
     if cc.len() != 2 {
         return None;
     }
-    let loc: Vec<f64> = j["loc"].as_str().unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    let (lat, lon) = if loc.len() == 2 { (Some(loc[0]), Some(loc[1])) } else { (None, None) };
+    let loc: Vec<f64> = j["loc"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    let (lat, lon) = if loc.len() == 2 {
+        (Some(loc[0]), Some(loc[1]))
+    } else {
+        (None, None)
+    };
     Some((cc, j["city"].as_str().unwrap_or("").to_string(), lat, lon))
 }
 
 /// Every server the panel has now, by cache key, with its address
 fn current_hosts(app: &App) -> Vec<(String, String)> {
-    let mut hosts: Vec<(String, String)> = app.db.nodes().iter().map(|n| (n.id.clone(), exit_host(app, n))).collect();
-    hosts.extend(crate::xray::panel::exit_hosts(app).into_iter().map(|(sid, h)| (xray_key(&sid), h)));
+    let mut hosts: Vec<(String, String)> = app
+        .db
+        .nodes()
+        .iter()
+        .map(|n| (n.id.clone(), exit_host(app, n)))
+        .collect();
+    hosts.extend(
+        crate::xray::panel::exit_hosts(app)
+            .into_iter()
+            .map(|(sid, h)| (xray_key(&sid), h)),
+    );
     // tunnel servers (Iran and abroad), for their flags in the panel
-    hosts.extend(crate::tunnel::panel::server_hosts(app).into_iter().map(|(sid, h)| (srv_key(&sid), h)));
+    hosts.extend(
+        crate::tunnel::panel::server_hosts(app)
+            .into_iter()
+            .map(|(sid, h)| (srv_key(&sid), h)),
+    );
     hosts
 }
 
 /// The cache as it is now with the new answers put in; only keys of servers that still exist stay
-fn merge(mut cur: serde_json::Map<String, Value>, found: serde_json::Map<String, Value>, keys: &[String]) -> serde_json::Map<String, Value> {
+fn merge(
+    mut cur: serde_json::Map<String, Value>,
+    found: serde_json::Map<String, Value>,
+    keys: &[String],
+) -> serde_json::Map<String, Value> {
     for (k, v) in found {
         cur.insert(k, v);
     }
@@ -158,9 +214,12 @@ pub async fn refresh(app: &App) {
     let hosts = current_hosts(app);
     let mut found = serde_json::Map::new();
     for (key, host) in &hosts {
-        let Some(ip) = resolve_v4(host).await else { continue };
+        let Some(ip) = resolve_v4(host).await else {
+            continue;
+        };
         let prev = c.get(key).cloned().unwrap_or(Value::Null);
-        let fresh = prev["ip"].as_str() == Some(ip.as_str()) && crate::util::now() - prev["ts"].as_i64().unwrap_or(0) < TTL;
+        let fresh = prev["ip"].as_str() == Some(ip.as_str())
+            && crate::util::now() - prev["ts"].as_i64().unwrap_or(0) < TTL;
         if fresh {
             continue;
         }
@@ -204,7 +263,10 @@ mod tests {
         assert_eq!(super::resolve_v4("192.168.1.1").await, None);
         assert_eq!(super::resolve_v4("::1").await, None);
         assert_eq!(super::resolve_v4("").await, None);
-        assert_eq!(super::resolve_v4("8.8.8.8").await.as_deref(), Some("8.8.8.8"));
+        assert_eq!(
+            super::resolve_v4("8.8.8.8").await.as_deref(),
+            Some("8.8.8.8")
+        );
     }
     use serde_json::json;
 
@@ -215,7 +277,10 @@ mod tests {
         let cur = m(json!({ "n1": {"cc": "DE"}, "n2": {"cc": "FI"} }));
         let found = m(json!({ "n1": {"cc": "NL"}, "gone": {"cc": "TR"} }));
         let out = super::merge(cur, found, &["n1".to_string(), "n2".to_string()]);
-        assert_eq!(serde_json::Value::Object(out), json!({ "n1": {"cc": "NL"}, "n2": {"cc": "FI"} }));
+        assert_eq!(
+            serde_json::Value::Object(out),
+            json!({ "n1": {"cc": "NL"}, "n2": {"cc": "FI"} })
+        );
     }
 
     #[test]
@@ -226,9 +291,15 @@ mod tests {
         assert_eq!(host_of_url("tr.example.com"), "tr.example.com");
         assert_eq!(host_of_url(""), "");
         // an Xray outbound link of another server
-        assert_eq!(host_of_url("vless://0f1e-uuid@se.example.com:443"), "se.example.com");
+        assert_eq!(
+            host_of_url("vless://0f1e-uuid@se.example.com:443"),
+            "se.example.com"
+        );
         // only the first "://" ends the scheme (a path holding another one does not move the host)
-        assert_eq!(host_of_url("https://de.example.com:2096/r?u=http://evil.example.com"), "de.example.com");
+        assert_eq!(
+            host_of_url("https://de.example.com:2096/r?u=http://evil.example.com"),
+            "de.example.com"
+        );
         assert_eq!(host_of_url("de.example.com:2096"), "de.example.com");
     }
 }

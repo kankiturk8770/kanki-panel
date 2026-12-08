@@ -15,7 +15,12 @@ pub fn lock() -> &'static tokio::sync::Mutex<()> {
 
 /// The last lines of a tool's output, on one line
 pub fn tail(s: &str, n: usize) -> String {
-    let v: Vec<&str> = s.lines().rev().filter(|l| !l.trim().is_empty()).take(n).collect();
+    let v: Vec<&str> = s
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(n)
+        .collect();
     v.into_iter().rev().collect::<Vec<_>>().join(" | ")
 }
 
@@ -23,11 +28,26 @@ pub fn tail(s: &str, n: usize) -> String {
 /// and readable by Caddy (it runs as its own user)
 fn stage(path: &Path, content: &str) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Caddyfile");
-    let tmp = dir.join(format!(".{}.{}.{}.kanki-new", name, std::process::id(), crate::util::rand_token(8)));
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Caddyfile");
+    let tmp = dir.join(format!(
+        ".{}.{}.{}.kanki-new",
+        name,
+        std::process::id(),
+        crate::util::rand_token(8)
+    ));
     let res = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&tmp)?;
         f.write_all(content.as_bytes())?;
         f.sync_all()
     })();
@@ -46,7 +66,10 @@ fn commit(tmp: &Path, path: &Path) -> std::io::Result<()> {
         crate::sys::remove(tmp);
         return Err(e);
     }
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::File::open(dir)?.sync_all()
 }
 
@@ -73,9 +96,14 @@ pub fn reload() -> Result<(), String> {
 /// accepted. Not reloaded (the caller restarts Caddy). Hold `lock()`.
 pub fn write_validated(content: &str) -> Result<(), String> {
     let path = Path::new(CADDYFILE);
-    let tmp = stage(path, content).map_err(|e| format!("cannot write next to {}: {}", CADDYFILE, e))?;
+    let tmp =
+        stage(path, content).map_err(|e| format!("cannot write next to {}: {}", CADDYFILE, e))?;
     let t = tmp.to_string_lossy().to_string();
-    let (ok, out) = crate::sys::run("caddy", &["validate", "--config", &t, "--adapter", "caddyfile"], 60);
+    let (ok, out) = crate::sys::run(
+        "caddy",
+        &["validate", "--config", &t, "--adapter", "caddyfile"],
+        60,
+    );
     if !ok {
         crate::sys::remove(&tmp);
         return Err(format!("Caddy rejected the new config: {}", tail(&out, 5)));
@@ -114,7 +142,9 @@ mod tests {
         let hs: Vec<_> = (0..8)
             .map(|i| {
                 let f = f.clone();
-                std::thread::spawn(move || write_atomic(&f, &format!("site{} {{\n}}\n", i).repeat(200)))
+                std::thread::spawn(move || {
+                    write_atomic(&f, &format!("site{} {{\n}}\n", i).repeat(200))
+                })
             })
             .collect();
         for h in hs {
@@ -123,9 +153,16 @@ mod tests {
         let t = std::fs::read_to_string(&f).unwrap();
         let first = t.lines().next().unwrap().to_string();
         assert_eq!(t, format!("{}\n}}\n", first).repeat(200));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "a temp file was left");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "a temp file was left"
+        );
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
         // a file that cannot be written leaves the old one as it was
         assert!(write_atomic(&dir.join("no/such/dir/Caddyfile"), "x").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -134,7 +171,10 @@ mod tests {
 
     #[test]
     fn one_change_of_the_caddyfile_at_a_time() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let g = lock().lock().await;
             assert!(lock().try_lock().is_err());

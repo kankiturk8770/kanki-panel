@@ -62,7 +62,11 @@ pub fn client_hello_sni(b: &[u8]) -> Hello {
         return Hello::Bad;
     }
     if hs.len() < 4 + body_len {
-        return if b.len() >= MAX_HELLO { Hello::Bad } else { Hello::More };
+        return if b.len() >= MAX_HELLO {
+            Hello::Bad
+        } else {
+            Hello::More
+        };
     }
     match parse_body(&hs[4..4 + body_len]) {
         Some(s) => Hello::Name(s),
@@ -120,8 +124,15 @@ fn clean_host(b: &[u8]) -> Option<String> {
     if b.is_empty() || b.len() > 253 {
         return None;
     }
-    let s = std::str::from_utf8(b).ok()?.trim_end_matches('.').to_ascii_lowercase();
-    if s.is_empty() || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.' || c == b'_') {
+    let s = std::str::from_utf8(b)
+        .ok()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if s.is_empty()
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.' || c == b'_')
+    {
         return None;
     }
     Some(s)
@@ -137,20 +148,34 @@ pub enum Head {
 /// The Host header and path of a plain HTTP request from the bytes received so far.
 pub fn http_host(b: &[u8]) -> Head {
     let Some(end) = b.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return if b.len() >= MAX_HTTP_HEAD { Head::Bad } else { Head::More };
+        return if b.len() >= MAX_HTTP_HEAD {
+            Head::Bad
+        } else {
+            Head::More
+        };
     };
-    let Ok(text) = std::str::from_utf8(&b[..end]) else { return Head::Bad };
+    let Ok(text) = std::str::from_utf8(&b[..end]) else {
+        return Head::Bad;
+    };
     let mut lines = text.split("\r\n");
     let first = lines.next().unwrap_or("");
     let mut parts = first.split(' ');
-    let (Some(_method), Some(path)) = (parts.next(), parts.next()) else { return Head::Bad };
+    let (Some(_method), Some(path)) = (parts.next(), parts.next()) else {
+        return Head::Bad;
+    };
     for l in lines {
         if let Some((k, v)) = l.split_once(':') {
             if k.trim().eq_ignore_ascii_case("host") {
                 let v = v.trim();
                 // [v6]:port or host:port
-                let host = if v.starts_with('[') { v.split(']').next().unwrap_or("").trim_start_matches('[') } else { v.rsplit_once(':').map(|x| x.0).unwrap_or(v) };
-                return match clean_host(host.as_bytes()).or_else(|| host.parse::<std::net::IpAddr>().ok().map(|i| i.to_string())) {
+                let host = if v.starts_with('[') {
+                    v.split(']').next().unwrap_or("").trim_start_matches('[')
+                } else {
+                    v.rsplit_once(':').map(|x| x.0).unwrap_or(v)
+                };
+                return match clean_host(host.as_bytes())
+                    .or_else(|| host.parse::<std::net::IpAddr>().ok().map(|i| i.to_string()))
+                {
                     Some(h) => Head::Req(h, path.to_string()),
                     None => Head::Bad,
                 };
@@ -218,7 +243,10 @@ pub(crate) mod tests {
         two.extend_from_slice(&((hs.len() - 10) as u16).to_be_bytes());
         two.extend_from_slice(&hs[10..]);
         assert_eq!(name(&two).as_deref(), Some("download.example.com"));
-        assert!(matches!(client_hello_sni(b"GET / HTTP/1.1\r\n"), Hello::Bad));
+        assert!(matches!(
+            client_hello_sni(b"GET / HTTP/1.1\r\n"),
+            Hello::Bad
+        ));
         assert!(name(&hello(Some("bad host"))).is_none());
     }
 
@@ -244,7 +272,10 @@ pub(crate) mod tests {
             }
             _ => panic!(),
         }
-        assert!(matches!(http_host(b"GET / HTTP/1.1\r\nHost: a"), Head::More));
+        assert!(matches!(
+            http_host(b"GET / HTTP/1.1\r\nHost: a"),
+            Head::More
+        ));
         assert!(matches!(http_host(b"GET / HTTP/1.1\r\n\r\n"), Head::Bad));
         match http_host(b"GET /kdns/r/abc HTTP/1.1\r\nHost: 1.2.3.4\r\n\r\n") {
             Head::Req(h, _) => assert_eq!(h, "1.2.3.4"),

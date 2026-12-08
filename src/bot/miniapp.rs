@@ -55,12 +55,18 @@ pub fn router() -> Router<Arc<App>> {
         .route("/tg/api/upgrade", post(upgrade))
         .route("/tg/api/admin/whoami", get(admin_whoami))
         // the bot's admins: button texts, premium emoji and colours (3.34, bot/buttons.rs)
-        .route("/tg/api/admin/buttons", get(admin_buttons).post(admin_buttons_save))
+        .route(
+            "/tg/api/admin/buttons",
+            get(admin_buttons).post(admin_buttons_save),
+        )
         .route("/tg/api/admin/ask", post(admin_ask))
         .route("/tg/api/admin/preview", post(admin_preview))
         .route("/tg/api/admin/emoji/:id", get(admin_emoji))
         // the bot's admins: path quality of every tunnel, and the path alerts switch (3.36)
-        .route("/tg/api/admin/paths", get(admin_paths).post(admin_paths_set))
+        .route(
+            "/tg/api/admin/paths",
+            get(admin_paths).post(admin_paths_set),
+        )
         // 3.48: the bot's whole management (sales settings, plans, discount codes, the smart channel, the app
         // message) lives in the admin mini app, not in the web panel: the same routes, reached from here
         .route("/tg/api/admin/panel", axum::routing::post(admin_panel))
@@ -74,10 +80,21 @@ pub fn router() -> Router<Arc<App>> {
 /// A GET of one of the panel's own routes, from inside, with the read key (`auth::internal_read_token`)
 async fn read_inside(app: &Arc<App>, path: &str) -> Value {
     use tower::ServiceExt;
-    let Ok(req) = axum::http::Request::builder().method("GET").uri(path)
-        .header(header::AUTHORIZATION, format!("Bearer {}", crate::auth::internal_read_token())).body(axum::body::Body::empty()) else { return Value::Null };
+    let Ok(req) = axum::http::Request::builder()
+        .method("GET")
+        .uri(path)
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", crate::auth::internal_read_token()),
+        )
+        .body(axum::body::Body::empty())
+    else {
+        return Value::Null;
+    };
     let Ok(res) = crate::api::master_router(app.clone()).oneshot(req).await;
-    let bytes = axum::body::to_bytes(res.into_body(), 8 * 1024 * 1024).await.unwrap_or_default();
+    let bytes = axum::body::to_bytes(res.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
@@ -96,30 +113,136 @@ fn pick(v: &Value, keys: &[&str]) -> Value {
 /// (state, both ends, ping, loss, transport), the last errors, and the paths. Only for the report bot's (or the sales
 /// bot's) admins; no token, key or password of anything is in it.
 async fn admin_monitor(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = admin_of(&app, &h) { return r }
-    let (sys, nodes, tun, logs, ov) = tokio::join!(read_inside(&app, "/api/system"), read_inside(&app, "/api/nodes"),
-        read_inside(&app, "/api/tunnels"), read_inside(&app, "/api/logs?src=all&n=400"), read_inside(&app, "/api/overview"));
-    let nodes: Vec<Value> = nodes.as_array().cloned().unwrap_or_default().iter().map(|n| {
-        let mut x = pick(n, &["id", "name", "enabled", "online", "last_sync", "maint", "drain", "sync_state", "users", "cc"]);
-        // the address people connect to (never the API address with its port)
-        x["host"] = n["effective_endpoint"].clone();
-        x["info"] = pick(&n["info"], &["version", "stats", "services", "cores"]);
-        x
-    }).collect();
-    let servers: Vec<Value> = tun["servers"].as_array().cloned().unwrap_or_default().iter()
-        .map(|s| pick(s, &["id", "name", "local", "online", "last_seen", "version", "loc", "cc"])).collect();
-    let st = |v: &Value| pick(v, &["links", "want", "rtt_ms", "rx_bytes", "tx_bytes", "streams", "udp_flows", "error", "since", "transport", "listening", "quality", "lanes"]);
-    let tunnels: Vec<Value> = tun["tunnels"].as_array().cloned().unwrap_or_default().iter().map(|t| {
-        let mut x = pick(t, &["id", "name", "entry", "exit", "mode", "transport", "kind", "port", "enabled", "state", "fec", "dup", "auto", "switched", "switch_note", "route", "hop"]);
-        x["entry_status"] = st(&t["entry_status"]);
-        x["exit_status"] = st(&t["exit_status"]);
-        x
-    }).collect();
+    if let Err(r) = admin_of(&app, &h) {
+        return r;
+    }
+    let (sys, nodes, tun, logs, ov) = tokio::join!(
+        read_inside(&app, "/api/system"),
+        read_inside(&app, "/api/nodes"),
+        read_inside(&app, "/api/tunnels"),
+        read_inside(&app, "/api/logs?src=all&n=400"),
+        read_inside(&app, "/api/overview")
+    );
+    let nodes: Vec<Value> = nodes
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|n| {
+            let mut x = pick(
+                n,
+                &[
+                    "id",
+                    "name",
+                    "enabled",
+                    "online",
+                    "last_sync",
+                    "maint",
+                    "drain",
+                    "sync_state",
+                    "users",
+                    "cc",
+                ],
+            );
+            // the address people connect to (never the API address with its port)
+            x["host"] = n["effective_endpoint"].clone();
+            x["info"] = pick(&n["info"], &["version", "stats", "services", "cores"]);
+            x
+        })
+        .collect();
+    let servers: Vec<Value> = tun["servers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|s| {
+            pick(
+                s,
+                &[
+                    "id",
+                    "name",
+                    "local",
+                    "online",
+                    "last_seen",
+                    "version",
+                    "loc",
+                    "cc",
+                ],
+            )
+        })
+        .collect();
+    let st = |v: &Value| {
+        pick(
+            v,
+            &[
+                "links",
+                "want",
+                "rtt_ms",
+                "rx_bytes",
+                "tx_bytes",
+                "streams",
+                "udp_flows",
+                "error",
+                "since",
+                "transport",
+                "listening",
+                "quality",
+                "lanes",
+            ],
+        )
+    };
+    let tunnels: Vec<Value> = tun["tunnels"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|t| {
+            let mut x = pick(
+                t,
+                &[
+                    "id",
+                    "name",
+                    "entry",
+                    "exit",
+                    "mode",
+                    "transport",
+                    "kind",
+                    "port",
+                    "enabled",
+                    "state",
+                    "fec",
+                    "dup",
+                    "auto",
+                    "switched",
+                    "switch_note",
+                    "route",
+                    "hop",
+                ],
+            );
+            x["entry_status"] = st(&t["entry_status"]);
+            x["exit_status"] = st(&t["exit_status"]);
+            x
+        })
+        .collect();
     // the errors of the last log lines, newest first
-    let errs: Vec<Value> = logs["lines"].as_array().cloned().unwrap_or_default().into_iter().rev().filter(|l| {
-        let m = l["m"].as_str().unwrap_or("").to_lowercase();
-        l["p"].as_i64().map(|p| p <= 3).unwrap_or(false) || ["error", "fatal", "panic", "failed", "failure", "critical", "refused"].iter().any(|w| m.contains(w))
-    }).take(20).map(|l| pick(&l, &["ts", "u", "m"])).collect();
+    let errs: Vec<Value> = logs["lines"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .filter(|l| {
+            let m = l["m"].as_str().unwrap_or("").to_lowercase();
+            l["p"].as_i64().map(|p| p <= 3).unwrap_or(false)
+                || [
+                    "error", "fatal", "panic", "failed", "failure", "critical", "refused",
+                ]
+                .iter()
+                .any(|w| m.contains(w))
+        })
+        .take(20)
+        .map(|l| pick(&l, &["ts", "u", "m"]))
+        .collect();
     let bot = crate::bot::running().map(|_| ()).is_some();
     let alive = |k: &str| now() - app.db.get(k).parse::<i64>().unwrap_or(0) < 120;
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({
@@ -139,12 +262,58 @@ async fn admin_monitor(State(app): St, h: HeaderMap) -> Response {
 
 /// The settings the bot's admins change from the mini app (the web panel keeps only the bot's token)
 pub const BOT_KEYS: &[&str] = &[
-    "sales_on", "warn_on", "mini_menu", "brand_name", "support", "app_link", "win_link", "channel", "welcome",
-    "trial_on", "trial_mb", "trial_hours", "app_trial_mb", "app_trial_hours", "app_offer_pct", "app_offer_hours", "ref_gb", "ref_days", "ref_pct", "ref_new_pct", "trial_offer_pct",
-    "trial_offer_hours", "back_pct", "back_hours", "renew_bonus_pct",
-    "card_on", "card_number", "card_holder", "wallet_on", "wallet_text", "ton_address", "usdt_address", "usd_rate",
-    "np_on", "np_key", "np_coins", "zp_on", "zp_merchant", "zp_callback", "ton_on", "stars_on", "star_usd", "toncenter_key",
-    "cp_on", "cp_min_gb", "cp_max_gb", "cp_days", "cp_users", "price_rules", "pricing", "game_protocols", "v2ray_protocols",
+    "sales_on",
+    "warn_on",
+    "mini_menu",
+    "brand_name",
+    "support",
+    "app_link",
+    "win_link",
+    "channel",
+    "welcome",
+    "trial_on",
+    "trial_mb",
+    "trial_hours",
+    "app_trial_mb",
+    "app_trial_hours",
+    "app_offer_pct",
+    "app_offer_hours",
+    "ref_gb",
+    "ref_days",
+    "ref_pct",
+    "ref_new_pct",
+    "trial_offer_pct",
+    "trial_offer_hours",
+    "back_pct",
+    "back_hours",
+    "renew_bonus_pct",
+    "card_on",
+    "card_number",
+    "card_holder",
+    "wallet_on",
+    "wallet_text",
+    "ton_address",
+    "usdt_address",
+    "usd_rate",
+    "np_on",
+    "np_key",
+    "np_coins",
+    "zp_on",
+    "zp_merchant",
+    "zp_callback",
+    "ton_on",
+    "stars_on",
+    "star_usd",
+    "toncenter_key",
+    "cp_on",
+    "cp_min_gb",
+    "cp_max_gb",
+    "cp_days",
+    "cp_users",
+    "price_rules",
+    "pricing",
+    "game_protocols",
+    "v2ray_protocols",
 ];
 
 /// The panel routes the admin mini app may use: (method, path start, exact or the start of a longer path)
@@ -152,17 +321,48 @@ fn bridge_ok(method: &str, path: &str) -> bool {
     // the path is used as it is: no query or fragment (the filters below compare the whole path), no tricks.
     // 3.70: only plain path characters (no %-escapes, so no encoded `..`, `/` or `\\` either), at most 128 bytes,
     // and an id after a known prefix is one plain segment
-    if path.len() > 128 || !path.starts_with("/api/") || !path.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_-.".contains(&c))
-        || path.contains("..") || path.contains("//") || path.ends_with('/') {
+    if path.len() > 128
+        || !path.starts_with("/api/")
+        || !path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/_-.".contains(&c))
+        || path.contains("..")
+        || path.contains("//")
+        || path.ends_with('/')
+    {
         return false;
     }
     let p = path;
     let exact = |x: &str| p == x;
-    let under = |x: &str| p.starts_with(x) && p.len() > x.len() && !p[x.len()..].contains(['/', '.']);
+    let under =
+        |x: &str| p.starts_with(x) && p.len() > x.len() && !p[x.len()..].contains(['/', '.']);
     match method {
-        "GET" => exact("/api/settings") || exact("/api/plans") || exact("/api/discounts") || exact("/api/channel") || exact("/api/app-msg") || exact("/api/overview") || exact("/api/bot"),
-        "PUT" => exact("/api/settings") || exact("/api/plans/category") || under("/api/plans/") || exact("/api/channel") || exact("/api/app-msg"),
-        "POST" => exact("/api/plans") || exact("/api/plans/bulk") || exact("/api/plans/standard") || exact("/api/discounts") || exact("/api/channel/preview") || exact("/api/channel/post") || exact("/api/channel/ai-test") || exact("/api/channel/campaign"),
+        "GET" => {
+            exact("/api/settings")
+                || exact("/api/plans")
+                || exact("/api/discounts")
+                || exact("/api/channel")
+                || exact("/api/app-msg")
+                || exact("/api/overview")
+                || exact("/api/bot")
+        }
+        "PUT" => {
+            exact("/api/settings")
+                || exact("/api/plans/category")
+                || under("/api/plans/")
+                || exact("/api/channel")
+                || exact("/api/app-msg")
+        }
+        "POST" => {
+            exact("/api/plans")
+                || exact("/api/plans/bulk")
+                || exact("/api/plans/standard")
+                || exact("/api/discounts")
+                || exact("/api/channel/preview")
+                || exact("/api/channel/post")
+                || exact("/api/channel/ai-test")
+                || exact("/api/channel/campaign")
+        }
         "DELETE" => under("/api/plans/") || under("/api/discounts/") || exact("/api/app-msg"),
         _ => false,
     }
@@ -171,11 +371,16 @@ fn bridge_ok(method: &str, path: &str) -> bool {
 /// One call of the admin mini app into the panel's own routes: only the sales bot's admins, only the routes above,
 /// and only the bot's settings
 async fn admin_panel(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
+    let tg = match sales_admin(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
     let method = b["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
     // a change through the bridge is a one-time request like every other change of the mini app
     if method != "GET" {
-        if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
+        if let Err(r) = fresh_nonce(&app, &h, tg) {
+            return r;
+        }
     }
     let path = b["path"].as_str().unwrap_or("").to_string();
     if !bridge_ok(&method, &path) {
@@ -194,16 +399,29 @@ async fn admin_panel(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
         body = Value::Object(o);
     }
     use tower::ServiceExt;
-    let req = axum::http::Request::builder().method(method.as_str()).uri(&path)
-        .header(header::AUTHORIZATION, format!("Bearer {}", crate::auth::internal_token()))
+    let req = axum::http::Request::builder()
+        .method(method.as_str())
+        .uri(&path)
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", crate::auth::internal_token()),
+        )
         .header(header::CONTENT_TYPE, "application/json")
-        .body(axum::body::Body::from(if body.is_null() { String::new() } else { body.to_string() }));
-    let Ok(req) = req else { return fail(StatusCode::BAD_REQUEST, "bad request") };
+        .body(axum::body::Body::from(if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        }));
+    let Ok(req) = req else {
+        return fail(StatusCode::BAD_REQUEST, "bad request");
+    };
     let Ok(res) = crate::api::master_router(app.clone()).oneshot(req).await;
     if settings && method == "GET" {
         // the bot's settings only
         let status = res.status();
-        let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024).await.unwrap_or_default();
+        let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap_or_default();
         let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         let mut o = serde_json::Map::new();
         for k in BOT_KEYS {
@@ -211,14 +429,23 @@ async fn admin_panel(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
                 o.insert(k.to_string(), x.clone());
             }
         }
-        return (status, [(header::CACHE_CONTROL, "no-store")], Json(Value::Object(o))).into_response();
+        return (
+            status,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(Value::Object(o)),
+        )
+            .into_response();
     }
     if path == "/api/bot" {
         // the bot's state, never its token
-        let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap_or_default();
+        let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
         let mut v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if let Some(o) = v.as_object_mut() {
-            o.retain(|k, _| ["online", "paused", "username", "name", "conflict", "error"].contains(&k.as_str()));
+            o.retain(|k, _| {
+                ["online", "paused", "username", "name", "conflict", "error"].contains(&k.as_str())
+            });
         }
         return Json(v).into_response();
     }
@@ -235,21 +462,37 @@ fn sales_admin(app: &App, h: &HeaderMap) -> Result<i64, Response> {
 
 /// The sales bot's admin list (numeric Telegram ids only; anything else in it names nobody)
 fn is_sales_admin(app: &App, tg: i64) -> bool {
-    tg > 0 && crate::bot::bot_admins_raw(app).split(',').filter_map(|x| x.trim().parse::<i64>().ok()).any(|a| a == tg)
+    tg > 0
+        && crate::bot::bot_admins_raw(app)
+            .split(',')
+            .filter_map(|x| x.trim().parse::<i64>().ok())
+            .any(|a| a == tg)
 }
 
 /// The gift page: every customer account (not trials) with what a gift can add to it, newest buyers first,
 /// and the last gifts given
 async fn admin_gift_list(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = sales_admin(&app, &h) { return r }
+    if let Err(r) = sales_admin(&app, &h) {
+        return r;
+    }
     let names: HashMap<i64, String> = app.db.with(|c| {
-        let Ok(mut st) = c.prepare("SELECT tg_id, COALESCE(name,'') FROM bot_users") else { return HashMap::new() };
-        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        let Ok(mut st) = c.prepare("SELECT tg_id, COALESCE(name,'') FROM bot_users") else {
+            return HashMap::new();
+        };
+        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     });
     // the last paid order of each Telegram user: a buyer
     let bought: HashMap<i64, i64> = app.db.with(|c| {
-        let Ok(mut st) = c.prepare("SELECT tg_id, MAX(created) FROM orders WHERE status='done' GROUP BY tg_id") else { return HashMap::new() };
-        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        let Ok(mut st) =
+            c.prepare("SELECT tg_id, MAX(created) FROM orders WHERE status='done' GROUP BY tg_id")
+        else {
+            return HashMap::new();
+        };
+        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     });
     let mut list: Vec<Value> = app.db.users().into_iter().filter(|u| u.notes != "trial").map(|u| json!({
         "id": u.id, "name": u.username, "tg": u.tg_id, "tg_name": names.get(&u.tg_id).cloned().unwrap_or_default(),
@@ -257,25 +500,62 @@ async fn admin_gift_list(State(app): St, h: HeaderMap) -> Response {
         "left_gb": if u.limit_gb > 0.0 { ((u.limit_gb - u.used_gb()).max(0.0) * 10.0).round() / 10.0 } else { 0.0 },
         "bought": bought.get(&u.tg_id).copied().unwrap_or(0),
     })).collect();
-    list.sort_by_key(|x| std::cmp::Reverse((x["bought"].as_i64().unwrap_or(0), x["id"].as_i64().unwrap_or(0))));
+    list.sort_by_key(|x| {
+        std::cmp::Reverse((
+            x["bought"].as_i64().unwrap_or(0),
+            x["id"].as_i64().unwrap_or(0),
+        ))
+    });
     let log: Value = serde_json::from_str(&app.db.get("gift_log")).unwrap_or(json!([]));
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "accounts": list, "log": log }))).into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "accounts": list, "log": log })),
+    )
+        .into_response()
 }
-
 
 /// Gives days and volume: `{to: "active" | "buyers" | "ids", ids: [...], days, gb, why, nonce}`. "active" is every
 /// working account a gift can grow (as the bot's «gift for everyone»), "buyers" the same but only for those who
 /// paid at least once, "ids" exactly the picked accounts (an expired one comes back, as for one person in the bot).
 async fn admin_gift(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
-    let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
-    let num = |k: &str| b[k].as_f64().or_else(|| b[k].as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0.0);
-    let why: String = b["why"].as_str().unwrap_or("").trim().chars().take(200).collect();
-    let (days, gb, why) = match crate::bot::parse_gift(&format!("{} {} {}", num("days") as i64, num("gb"), why)) {
-        Ok(x) => x,
-        Err(e) => return fail(StatusCode::BAD_REQUEST, &e.replace("<code>", "").replace("</code>", "").replace("⚠️ ", "")),
+    let tg = match sales_admin(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
     };
-    let nonce: String = b["nonce"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
+    let Some(bot) = crate::bot::running() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off");
+    };
+    let num = |k: &str| {
+        b[k].as_f64()
+            .or_else(|| b[k].as_str().and_then(|s| s.trim().parse().ok()))
+            .unwrap_or(0.0)
+    };
+    let why: String = b["why"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    let (days, gb, why) =
+        match crate::bot::parse_gift(&format!("{} {} {}", num("days") as i64, num("gb"), why)) {
+            Ok(x) => x,
+            Err(e) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    &e.replace("<code>", "")
+                        .replace("</code>", "")
+                        .replace("⚠️ ", ""),
+                )
+            }
+        };
+    let nonce: String = b["nonce"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(40)
+        .collect();
     if nonce.len() < 8 {
         return fail(StatusCode::BAD_REQUEST, "nonce");
     }
@@ -284,14 +564,31 @@ async fn admin_gift(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
         "active" => bot.gift_targets(days, gb),
         "buyers" => {
             let paid: std::collections::HashSet<i64> = app.db.with(|c| {
-                let Ok(mut st) = c.prepare("SELECT DISTINCT tg_id FROM orders WHERE status='done'") else { return Default::default() };
-                st.query_map([], |r| r.get::<_, i64>(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+                let Ok(mut st) = c.prepare("SELECT DISTINCT tg_id FROM orders WHERE status='done'")
+                else {
+                    return Default::default();
+                };
+                st.query_map([], |r| r.get::<_, i64>(0))
+                    .map(|it| it.filter_map(|x| x.ok()).collect())
+                    .unwrap_or_default()
             });
-            bot.gift_targets(days, gb).into_iter().filter(|u| u.tg_id != 0 && paid.contains(&u.tg_id)).collect()
+            bot.gift_targets(days, gb)
+                .into_iter()
+                .filter(|u| u.tg_id != 0 && paid.contains(&u.tg_id))
+                .collect()
         }
         "ids" => {
-            let ids: Vec<i64> = b["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_i64()).take(2000).collect();
-            ids.iter().filter_map(|id| app.db.user(*id)).filter(|u| u.notes != "trial").collect()
+            let ids: Vec<i64> = b["ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_i64())
+                .take(2000)
+                .collect();
+            ids.iter()
+                .filter_map(|id| app.db.user(*id))
+                .filter(|u| u.notes != "trial")
+                .collect()
         }
         _ => return fail(StatusCode::BAD_REQUEST, "to: active, buyers or ids"),
     };
@@ -300,10 +597,20 @@ async fn admin_gift(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     }
     // 3.70: the gift's one-time key is kept in SQLite for good (a restart no longer forgets it); 3.85: spent only once
     // the gift is known to be valid (a wrong one can be fixed and sent again with the same key)
-    match app.db.with(|c| c.execute("INSERT OR IGNORE INTO gift_nonces(nonce, at) VALUES(?1, ?2)", rusqlite::params![nonce, now()])) {
+    match app.db.with(|c| {
+        c.execute(
+            "INSERT OR IGNORE INTO gift_nonces(nonce, at) VALUES(?1, ?2)",
+            rusqlite::params![nonce, now()],
+        )
+    }) {
         Ok(1) => {}
         Ok(_) => return fail(StatusCode::CONFLICT, "this gift was already given"),
-        Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "the gift could not be recorded"),
+        Err(_) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the gift could not be recorded",
+            )
+        }
     }
     let (n, told) = bot.give_gift(&users, days, gb, &why).await;
     {
@@ -327,29 +634,51 @@ fn admin_of(app: &App, h: &HeaderMap) -> Result<i64, Response> {
         Signer::Sales => is_sales_admin(app, tg),
         Signer::Report => tg > 0 && crate::monitor::is_admin(app, tg),
     };
-    if is { Ok(tg) } else { Err(fail(StatusCode::FORBIDDEN, "admins only")) }
+    if is {
+        Ok(tg)
+    } else {
+        Err(fail(StatusCode::FORBIDDEN, "admins only"))
+    }
 }
 
 /// GET /tg/api/admin/whoami: whether the page's signer is an admin (the admin pages open with this; the report
 /// bot's page cannot call the customer routes)
 async fn admin_whoami(State(app): St, h: HeaderMap) -> Response {
-    let (tg, by) = match signed_by(&app, &h) { Ok(x) => x, Err(r) => return r };
+    let (tg, by) = match signed_by(&app, &h) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
     let admin = match by {
         Signer::Sales => is_sales_admin(&app, tg),
         Signer::Report => tg > 0 && crate::monitor::is_admin(&app, tg),
     };
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "admin": admin, "sales": by == Signer::Sales && admin }))).into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "admin": admin, "sales": by == Signer::Sales && admin })),
+    )
+        .into_response()
 }
 
 async fn admin_buttons(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = admin_of(&app, &h) { return r }
-    ([(header::CACHE_CONTROL, "no-store")], Json(crate::buttons::list(&app))).into_response()
+    if let Err(r) = admin_of(&app, &h) {
+        return r;
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(crate::buttons::list(&app)),
+    )
+        .into_response()
 }
 
 async fn admin_buttons_save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     // the customers' buttons belong to the sales bot: only its admins change them (the report bot only reads)
-    let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
-    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
+    let tg = match sales_admin(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    if let Err(r) = fresh_nonce(&app, &h, tg) {
+        return r;
+    }
     match crate::buttons::save(&app, &b) {
         Ok(()) => Json(crate::buttons::list(&app)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -358,16 +687,29 @@ async fn admin_buttons_save(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
 
 /// The paths page: every server abroad with its tunnels and their loss, ping and jitter (read-only)
 async fn admin_paths(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = admin_of(&app, &h) { return r }
-    ([(header::CACHE_CONTROL, "no-store")], Json(crate::tunnel::quality::view(&app))).into_response()
+    if let Err(r) = admin_of(&app, &h) {
+        return r;
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(crate::tunnel::quality::view(&app)),
+    )
+        .into_response()
 }
 
 /// The only thing the paths page changes: whether the bot sends path alerts (`{"alerts": bool}`).
 /// Server offline / online alerts are always sent.
 async fn admin_paths_set(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let tg = match admin_of(&app, &h) { Ok(t) => t, Err(r) => return r };
-    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
-    let Some(on) = b["alerts"].as_bool() else { return fail(StatusCode::BAD_REQUEST, "alerts: true or false") };
+    let tg = match admin_of(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    if let Err(r) = fresh_nonce(&app, &h, tg) {
+        return r;
+    }
+    let Some(on) = b["alerts"].as_bool() else {
+        return fail(StatusCode::BAD_REQUEST, "alerts: true or false");
+    };
     app.db.set("path_alerts", if on { "1" } else { "0" });
     Json(crate::tunnel::quality::view(&app)).into_response()
 }
@@ -375,10 +717,20 @@ async fn admin_paths_set(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> 
 /// «Set the emoji» (POST {key} with a one-time nonce: it makes the bot write): the bot asks this admin, in the
 /// chat, for the premium emoji of button `key`
 async fn admin_ask(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
-    let b = match body_of(&raw) { Ok(b) => b, Err(r) => return r };
-    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
-    let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
+    let tg = match sales_admin(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let b = match body_of(&raw) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if let Err(r) = fresh_nonce(&app, &h, tg) {
+        return r;
+    }
+    let Some(bot) = crate::bot::running() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off");
+    };
     match bot.ask_icon(&field(&b, "key"), Some(tg)).await {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
@@ -387,9 +739,16 @@ async fn admin_ask(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Resp
 
 /// Every button, as customers see them, to this admin's chat (POST with a one-time nonce)
 async fn admin_preview(State(app): St, h: HeaderMap) -> Response {
-    let tg = match sales_admin(&app, &h) { Ok(t) => t, Err(r) => return r };
-    if let Err(r) = fresh_nonce(&app, &h, tg) { return r }
-    let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
+    let tg = match sales_admin(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    if let Err(r) = fresh_nonce(&app, &h, tg) {
+        return r;
+    }
+    let Some(bot) = crate::bot::running() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off");
+    };
     match bot.preview_buttons(Some(tg)).await {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
@@ -397,13 +756,26 @@ async fn admin_preview(State(app): St, h: HeaderMap) -> Response {
 }
 
 /// The picture of a premium emoji (3.70: fetched with the header like every call; the page shows it as a blob)
-async fn admin_emoji(State(app): St, h: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
-    if let Err(r) = admin_of(&app, &h) { return r }
+async fn admin_emoji(
+    State(app): St,
+    h: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if let Err(r) = admin_of(&app, &h) {
+        return r;
+    }
     if id.is_empty() || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_digit()) {
         return fail(StatusCode::BAD_REQUEST, "id");
     }
     match crate::buttons::emoji_image(&app, &id).await {
-        Some((b, kind)) => ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "private, max-age=86400")], b).into_response(),
+        Some((b, kind)) => (
+            [
+                (header::CONTENT_TYPE, kind),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            b,
+        )
+            .into_response(),
         None => fail(StatusCode::NOT_FOUND, "no picture"),
     }
 }
@@ -426,14 +798,24 @@ pub fn verify(token: &str, init: &str, at: i64, max_age: i64) -> Option<i64> {
         }
     }
     pairs.sort();
-    let check = pairs.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("\n");
+    let check = pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut m = Hmac::<Sha256>::new_from_slice(b"WebAppData").ok()?;
     m.update(token.as_bytes());
     let secret = m.finalize().into_bytes();
     let mut m = Hmac::<Sha256>::new_from_slice(&secret).ok()?;
     m.update(check.as_bytes());
     m.verify_slice(&hex::decode(hash).ok()?).ok()?;
-    let get = |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| p.1.clone()).unwrap_or_default();
+    let get = |k: &str| {
+        pairs
+            .iter()
+            .find(|p| p.0 == k)
+            .map(|p| p.1.clone())
+            .unwrap_or_default()
+    };
     let auth: i64 = get("auth_date").parse().ok()?;
     if at - auth > max_age || auth - at > 300 {
         return None;
@@ -442,12 +824,22 @@ pub fn verify(token: &str, init: &str, at: i64, max_age: i64) -> Option<i64> {
 }
 
 fn fail(code: StatusCode, msg: &str) -> Response {
-    (code, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "error": msg }))).into_response()
+    (
+        code,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "error": msg })),
+    )
+        .into_response()
 }
 
 /// The bot could not message the customer (it was blocked, or Telegram did not answer): nothing was delivered
 fn undelivered() -> Response {
-    (StatusCode::BAD_GATEWAY, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "ok": false, "error": "not delivered" }))).into_response()
+    (
+        StatusCode::BAD_GATEWAY,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "ok": false, "error": "not delivered" })),
+    )
+        .into_response()
 }
 
 /// Which bot signed a page's init data
@@ -459,16 +851,25 @@ enum Signer {
 
 /// The init data of a request: only the `X-Tg-Init` header (at most 4 KiB)
 fn init_of(h: &HeaderMap) -> Result<String, Response> {
-    let init = h.get("x-tg-init").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let init = h
+        .get("x-tg-init")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if init.is_empty() || init.len() > 4096 {
-        return Err(fail(StatusCode::UNAUTHORIZED, "open this page from the bot"));
+        return Err(fail(
+            StatusCode::UNAUTHORIZED,
+            "open this page from the bot",
+        ));
     }
     Ok(init.to_string())
 }
 
 fn paced(h: &HeaderMap) -> Result<(), Response> {
     if !crate::limit::hit("tg", &crate::util::client_ip(h), 120, 60) {
-        return Err(fail(StatusCode::TOO_MANY_REQUESTS, "too many requests, wait a minute"));
+        return Err(fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many requests, wait a minute",
+        ));
     }
     Ok(())
 }
@@ -486,32 +887,55 @@ fn signed_by(app: &App, h: &HeaderMap) -> Result<(i64, Signer), Response> {
             return Ok((tg, Signer::Report));
         }
     }
-    Err(fail(StatusCode::UNAUTHORIZED, "open this page from the bot"))
+    Err(fail(
+        StatusCode::UNAUTHORIZED,
+        "open this page from the bot",
+    ))
 }
 
 /// The customer of a request: init data signed by the SALES bot only (the report bot's never names a customer)
 fn who(app: &App, h: &HeaderMap) -> Result<i64, Response> {
     match signed_by(app, h)? {
         (tg, Signer::Sales) if tg > 0 => Ok(tg),
-        _ => Err(fail(StatusCode::UNAUTHORIZED, "open this page from the bot")),
+        _ => Err(fail(
+            StatusCode::UNAUTHORIZED,
+            "open this page from the bot",
+        )),
     }
 }
 
 /// A change's one-time `X-Tg-Nonce` (16–64 of A-Z a-z 0-9 _ -): kept in SQLite while the init data could still be
 /// good, so the same request sent again is refused (409). `tg` is the sender the caller already verified.
 fn fresh_nonce(app: &App, h: &HeaderMap, tg: i64) -> Result<(), Response> {
-    let n = h.get("x-tg-nonce").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if n.len() < 16 || n.len() > 64 || !n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+    let n = h
+        .get("x-tg-nonce")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if n.len() < 16
+        || n.len() > 64
+        || !n
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
         return Err(fail(StatusCode::BAD_REQUEST, "nonce"));
     }
     let r = app.db.with(|c| {
-        c.execute("DELETE FROM tg_nonces WHERE at<?1", [now() - INIT_MAX_AGE - 600])?;
-        c.execute("INSERT OR IGNORE INTO tg_nonces(nonce, tg_id, at) VALUES(?1, ?2, ?3)", rusqlite::params![n, tg, now()])
+        c.execute(
+            "DELETE FROM tg_nonces WHERE at<?1",
+            [now() - INIT_MAX_AGE - 600],
+        )?;
+        c.execute(
+            "INSERT OR IGNORE INTO tg_nonces(nonce, tg_id, at) VALUES(?1, ?2, ?3)",
+            rusqlite::params![n, tg, now()],
+        )
     });
     match r {
         Ok(1) => Ok(()),
         Ok(_) => Err(fail(StatusCode::CONFLICT, "this request was already sent")),
-        Err(_) => Err(fail(StatusCode::INTERNAL_SERVER_ERROR, "the request could not be recorded")),
+        Err(_) => Err(fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the request could not be recorded",
+        )),
     }
 }
 
@@ -541,13 +965,19 @@ fn field(b: &Value, k: &str) -> String {
 
 /// A positive whole number of a change's body (0 when absent or not one)
 fn int(b: &Value, k: &str) -> i64 {
-    b[k].as_i64().or_else(|| b[k].as_str().and_then(|s| s.trim().parse().ok())).filter(|x| *x > 0).unwrap_or(0)
+    b[k].as_i64()
+        .or_else(|| b[k].as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|x| *x > 0)
+        .unwrap_or(0)
 }
 
 /// One of the customer's own accounts
 fn account(app: &App, tg: i64, id: i64) -> Result<User, Response> {
     // anyone else's account is «not found», never «forbidden» (no hint that the number exists)
-    app.db.user(id).filter(|u| u.tg_id == tg && tg > 0 && id > 0).ok_or_else(|| fail(StatusCode::NOT_FOUND, "account"))
+    app.db
+        .user(id)
+        .filter(|u| u.tg_id == tg && tg > 0 && id > 0)
+        .ok_or_else(|| fail(StatusCode::NOT_FOUND, "account"))
 }
 
 /// The page, made once: (plain, gzipped, ETag). The ETag is the SHA-256 of the page, so a new version (or any
@@ -557,7 +987,9 @@ fn page_parts() -> &'static (Vec<u8>, Vec<u8>, String) {
     P.get_or_init(|| {
         use sha2::Digest;
         use std::io::Write;
-        let html = include_str!("../../assets/bot/miniapp.html").replace("{{V}}", crate::VERSION).into_bytes();
+        let html = include_str!("../../assets/bot/miniapp.html")
+            .replace("{{V}}", crate::VERSION)
+            .into_bytes();
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         let gz = match e.write_all(&html).and_then(|_| e.finish()) {
             Ok(b) => b,
@@ -580,11 +1012,17 @@ pub const MINIAPP_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inl
 /// unchanged page is answered 304 (nothing to download). `no-cache` = always asked again, so an update shows at once.
 async fn page(h: HeaderMap) -> Response {
     let (plain, gz, tag) = page_parts();
-    let fresh = h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == tag || t.trim() == "*"));
+    let fresh = h
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag || t.trim() == "*"));
     let mut r = if fresh {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let takes = h.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("gzip"));
+        let takes = h
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("gzip"));
         if takes && !gz.is_empty() {
             ([(header::CONTENT_ENCODING, "gzip")], gz.clone()).into_response()
         } else {
@@ -592,10 +1030,22 @@ async fn page(h: HeaderMap) -> Response {
         }
     };
     let hs = r.headers_mut();
-    hs.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("text/html; charset=utf-8"));
-    hs.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-cache"));
-    hs.insert(header::VARY, header::HeaderValue::from_static("Accept-Encoding"));
-    hs.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(MINIAPP_CSP));
+    hs.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    hs.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-cache"),
+    );
+    hs.insert(
+        header::VARY,
+        header::HeaderValue::from_static("Accept-Encoding"),
+    );
+    hs.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static(MINIAPP_CSP),
+    );
     if let Ok(v) = header::HeaderValue::from_str(tag) {
         hs.insert(header::ETAG, v);
     }
@@ -623,7 +1073,11 @@ fn account_json(app: &App, u: &User) -> Value {
             servers.push(json!({ "name": n.name, "cc": cc, "iran": true, "protocols": twin }));
         }
     }
-    let left = if u.expires_at > 0 { ((u.expires_at - now()) as f64 / 86400.0).ceil().max(0.0) as i64 } else { -1 };
+    let left = if u.expires_at > 0 {
+        ((u.expires_at - now()) as f64 / 86400.0).ceil().max(0.0) as i64
+    } else {
+        -1
+    };
     let (show_v2, show_wg, show_code) = (u.shows_v2(), u.shows_wg(), u.shows_code());
     json!({
         "id": u.id, "name": u.username, "status": u.status(),
@@ -675,10 +1129,21 @@ fn apk_url(app: &App, u: &User) -> String {
     if !u.shows_code() {
         return String::new();
     }
-    let files: Vec<crate::apps::AppFile> = crate::apps::list(app).into_iter().filter(|f| !f.tg_only).collect();
-    ["arm64-v8a", "universal"].iter()
+    let files: Vec<crate::apps::AppFile> = crate::apps::list(app)
+        .into_iter()
+        .filter(|f| !f.tg_only)
+        .collect();
+    ["arm64-v8a", "universal"]
+        .iter()
         .find(|abi| files.iter().any(|f| f.abi == **abi))
-        .map(|abi| format!("{}/sub/{}/app/{}", crate::api::sub_origin(app), u.sub_code(), abi))
+        .map(|abi| {
+            format!(
+                "{}/sub/{}/app/{}",
+                crate::api::sub_origin(app),
+                u.sub_code(),
+                abi
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -705,13 +1170,24 @@ fn orders(app: &App, tg: i64) -> Vec<Value> {
 
 /// GET /tg/api/me: every account of the customer, their last orders, and what the shop still needs
 async fn me(State(app): St, h: HeaderMap) -> Response {
-    let tg = match who(&app, &h) { Ok(t) => t, Err(r) => return r };
-    let list: Vec<Value> = app.db.users_of_tg(tg).iter().map(|u| account_json(&app, u)).collect();
+    let tg = match who(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let list: Vec<Value> = app
+        .db
+        .users_of_tg(tg)
+        .iter()
+        .map(|u| account_json(&app, u))
+        .collect();
     let bot = bot_of(&app);
     let need_name = bot.as_ref().map(|b| b.needs_name(tg)).unwrap_or(false);
     let trial = bot.as_ref().map(|b| b.trial_open(tg)).unwrap_or(false);
     let apps = !crate::apps::list(&app).is_empty();
-    let name_hint = bot.as_ref().and_then(|b| b.name_hint(tg)).unwrap_or_default();
+    let name_hint = bot
+        .as_ref()
+        .and_then(|b| b.name_hint(tg))
+        .unwrap_or_default();
     let offer = bot.as_ref().map(|b| b.offer_pct(tg)).unwrap_or(0);
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "accounts": list, "orders": orders(&app, tg), "need_name": need_name, "name_hint": name_hint, "trial": trial, "offer": offer,
         "brand": crate::bot::brand_raw(&app.db),
@@ -726,10 +1202,18 @@ fn name_ok(bot: &crate::bot::Bot, tg: i64, b: &Value) -> Result<(), Response> {
         return Ok(());
     }
     // left empty: the name made from the Telegram name, when there is one
-    let typed = Some(field(b, "name")).filter(|s| !s.is_empty()).or_else(|| bot.name_hint(tg));
+    let typed = Some(field(b, "name"))
+        .filter(|s| !s.is_empty())
+        .or_else(|| bot.name_hint(tg));
     match typed.as_deref() {
         None => Err(fail(StatusCode::BAD_REQUEST, "name")),
-        Some(n) => bot.set_name(tg, n).map(|_| ()).map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": "bad name", "why": e }))).into_response()),
+        Some(n) => bot.set_name(tg, n).map(|_| ()).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "bad name", "why": e })),
+            )
+                .into_response()
+        }),
     }
 }
 
@@ -743,8 +1227,13 @@ fn change(app: &App, h: &HeaderMap, raw: &[u8]) -> Result<(i64, Value), Response
 
 /// POST /tg/api/trial {name?}: the free trial, delivered in the chat
 async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
-    let Some(bot) = bot_of(&app) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
+    let (tg, b) = match change(&app, &h, &raw) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let Some(bot) = bot_of(&app) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off");
+    };
     if !bot.trial_open(tg) {
         return fail(StatusCode::FORBIDDEN, "no trial");
     }
@@ -763,13 +1252,23 @@ async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response
 /// POST /tg/api/send {uid, what: amz:i|amz:a|amz:w|cfg:w[:CC]|cfg:a[:CC]|cfg:h|cfg:l|cfg:v|app:a} (l = every link
 /// with the subscription, app = the Kanki app files): the bot sends it to the customer's chat
 async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
-    let u = match account(&app, tg, int(&b, "uid")) { Ok(u) => u, Err(r) => return r };
-    let Some(bot) = bot_of(&app) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
+    let (tg, b) = match change(&app, &h, &raw) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let u = match account(&app, tg, int(&b, "uid")) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let Some(bot) = bot_of(&app) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off");
+    };
     let what = field(&b, "what");
     // configs only for a working account, and only what its tier delivers (WireGuard files / the AmneziaVPN backup,
     // or the V2Ray links)
-    let kind = what.split_once(':').map(|(k, c)| (k, c.split(':').next().unwrap_or("")));
+    let kind = what
+        .split_once(':')
+        .map(|(k, c)| (k, c.split(':').next().unwrap_or("")));
     let allowed = match kind {
         Some(("amz", _)) => crate::bot::delivers(&u, "amz", false),
         Some(("cfg", c)) => crate::bot::delivers(&u, c, false),
@@ -780,7 +1279,9 @@ async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response 
     }
     match what.split_once(':') {
         Some(("amz", p)) => {
-            let Some(plat) = crate::amnezia::platform(p) else { return fail(StatusCode::BAD_REQUEST, "what") };
+            let Some(plat) = crate::amnezia::platform(p) else {
+                return fail(StatusCode::BAD_REQUEST, "what");
+            };
             let cfgs = crate::api::amnezia_configs(&app, &u).await;
             let Some(file) = crate::amnezia::backup(&cfgs, plat) else {
                 return fail(StatusCode::NOT_FOUND, "no WireGuard or AmneziaWG config");
@@ -790,7 +1291,11 @@ async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response 
             }
         }
         // cfg:w:TR / cfg:a:TR = the files of one country; cfg:v = the V2Ray subscription link with how to add it
-        Some(("cfg", c)) if ["w", "a", "h", "l", "v"].contains(&c.split(':').next().unwrap_or("")) && c.len() <= 8 && c.bytes().all(|x| x.is_ascii_alphanumeric() || x == b':') => {
+        Some(("cfg", c))
+            if ["w", "a", "h", "l", "v"].contains(&c.split(':').next().unwrap_or(""))
+                && c.len() <= 8
+                && c.bytes().all(|x| x.is_ascii_alphanumeric() || x == b':') =>
+        {
             if !bot.send_configs(tg, "", &u, c).await {
                 return undelivered();
             }
@@ -809,8 +1314,14 @@ async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response 
 /// POST /tg/api/file {uid, p: i|a|w}: a one-time ticket for the AmneziaVPN backup of one of the caller's own
 /// accounts (Telegram's downloadFile then fetches `GET /tg/api/file?t=<ticket>`, which sends no headers)
 async fn file_ticket(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
-    let u = match account(&app, tg, int(&b, "uid")) { Ok(u) => u, Err(r) => return r };
+    let (tg, b) = match change(&app, &h, &raw) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let u = match account(&app, tg, int(&b, "uid")) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     if !(u.active() && u.shows_wg()) {
         return fail(StatusCode::FORBIDDEN, "not part of this account");
     }
@@ -821,40 +1332,71 @@ async fn file_ticket(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Re
     let t = crate::util::rand_token(32);
     let r = app.db.with(|c| {
         c.execute("DELETE FROM tg_tickets WHERE exp<?1", [now()])?;
-        c.execute("INSERT INTO tg_tickets(token, tg_id, uid, p, exp) VALUES(?1, ?2, ?3, ?4, ?5)", rusqlite::params![t, tg, u.id, p, now() + TICKET_TTL])
+        c.execute(
+            "INSERT INTO tg_tickets(token, tg_id, uid, p, exp) VALUES(?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![t, tg, u.id, p, now() + TICKET_TTL],
+        )
     });
     if r.is_err() {
-        return fail(StatusCode::INTERNAL_SERVER_ERROR, "the ticket could not be made");
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the ticket could not be made",
+        );
     }
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "url": format!("{}/tg/api/file?t={}", crate::api::origin(&app), t) }))).into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "url": format!("{}/tg/api/file?t={}", crate::api::origin(&app), t) })),
+    )
+        .into_response()
 }
 
 /// GET /tg/api/file?t=<ticket>: the AmneziaVPN backup as a download, once, for the account the ticket names
 /// (still the ticket holder's own account at the time of the download)
 async fn file(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
-    if let Err(r) = paced(&h) { return r }
+    if let Err(r) = paced(&h) {
+        return r;
+    }
     let t = q.get("t").map(|s| s.as_str()).unwrap_or("");
     if t.len() < 20 || t.len() > 80 || !t.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return fail(StatusCode::UNAUTHORIZED, "open this page from the bot");
     }
     // taken once: the row goes in the same statement that reads it
     let row: Option<(i64, i64, String, i64)> = app.db.with(|c| {
-        c.query_row("DELETE FROM tg_tickets WHERE token=?1 RETURNING tg_id, uid, p, exp", [t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).ok()
+        c.query_row(
+            "DELETE FROM tg_tickets WHERE token=?1 RETURNING tg_id, uid, p, exp",
+            [t],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok()
     });
-    let Some((tg, uid, p, _)) = row.filter(|x| x.3 >= now()) else { return fail(StatusCode::UNAUTHORIZED, "this download link has expired") };
-    let u = match account(&app, tg, uid) { Ok(u) => u, Err(r) => return r };
+    let Some((tg, uid, p, _)) = row.filter(|x| x.3 >= now()) else {
+        return fail(StatusCode::UNAUTHORIZED, "this download link has expired");
+    };
+    let u = match account(&app, tg, uid) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     // still a working account of a tier with the backup at the time of the download
     if !(u.active() && u.shows_wg()) {
         return fail(StatusCode::FORBIDDEN, "not part of this account");
     }
-    let Some(plat) = crate::amnezia::platform(&p) else { return fail(StatusCode::BAD_REQUEST, "p") };
-    let Some(body) = crate::amnezia::backup(&crate::api::amnezia_configs(&app, &u).await, plat) else {
+    let Some(plat) = crate::amnezia::platform(&p) else {
+        return fail(StatusCode::BAD_REQUEST, "p");
+    };
+    let Some(body) = crate::amnezia::backup(&crate::api::amnezia_configs(&app, &u).await, plat)
+    else {
         return fail(StatusCode::NOT_FOUND, "no WireGuard or AmneziaWG config");
     };
     (
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", crate::amnezia::file_name(&u.username))),
+            (
+                header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"{}\"",
+                    crate::amnezia::file_name(&u.username)
+                ),
+            ),
             (header::CACHE_CONTROL, "no-store".to_string()),
         ],
         body,
@@ -885,50 +1427,97 @@ async fn shop(State(app): St, h: HeaderMap) -> Response {
         "SELECT COALESCE(SUM(CASE WHEN online=1 THEN 1 ELSE 0 END),0), COUNT(*) FROM nodes WHERE COALESCE(enabled,1)=1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0)));
     let live = json!({ "online": up, "total": all });
     // 3.82: each tier's locations (the servers tagged for it in the panel): flag and Persian name
-    let locs: serde_json::Map<String, Value> = crate::access::TIERS.iter().map(|t| (t.as_str().to_string(),
-        Value::Array(crate::api::tier_locations(&app, *t).into_iter().map(|(cc, f, n)| json!({ "cc": cc, "flag": f, "fa": n })).collect()))).collect();
+    let locs: serde_json::Map<String, Value> = crate::access::TIERS
+        .iter()
+        .map(|t| {
+            (
+                t.as_str().to_string(),
+                Value::Array(
+                    crate::api::tier_locations(&app, *t)
+                        .into_iter()
+                        .map(|(cc, f, n)| json!({ "cc": cc, "flag": f, "fa": n }))
+                        .collect(),
+                ),
+            )
+        })
+        .collect();
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "sales": on, "plans": plans, "custom": crate::shop::custom_json(&app.db), "live": live, "locs": locs }))).into_response()
 }
 
 /// POST /tg/api/buy {pid} or {svc, gb, days, users} (+ renew: <account>, name): the bot shows that plan and the
 /// payment methods in the customer's chat
 async fn buy(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
+    let (tg, b) = match change(&app, &h, &raw) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales are off");
     }
     let renew = int(&b, "renew");
     // a renewal names one of the buyer's own accounts (anyone else's is refused, never renewed) and stays in its tier
     let own = if renew > 0 {
-        match account(&app, tg, renew) { Ok(u) => Some(u), Err(r) => return r }
+        match account(&app, tg, renew) {
+            Ok(u) => Some(u),
+            Err(r) => return r,
+        }
     } else {
         None
     };
     let pid = if int(&b, "pid") > 0 {
-        let svc: Option<String> = match app.db.with(|c| rusqlite::OptionalExtension::optional(
-            c.query_row("SELECT COALESCE(service,'vip') FROM plans WHERE id=?1 AND active=1", [int(&b, "pid")], |r| r.get(0)))) {
+        let svc: Option<String> = match app.db.with(|c| {
+            rusqlite::OptionalExtension::optional(c.query_row(
+                "SELECT COALESCE(service,'vip') FROM plans WHERE id=?1 AND active=1",
+                [int(&b, "pid")],
+                |r| r.get(0),
+            ))
+        }) {
             Ok(x) => x,
             Err(e) => {
                 eprintln!("miniapp: plan not read: {}", e);
                 return fail(StatusCode::SERVICE_UNAVAILABLE, "try again");
             }
         };
-        let Some(svc) = svc else { return fail(StatusCode::NOT_FOUND, "plan") };
-        if own.as_ref().is_some_and(|u| !crate::bot::renews_with(u, &svc)) {
-            return fail(StatusCode::CONFLICT, "a renewal stays in its tier; use the upgrade");
+        let Some(svc) = svc else {
+            return fail(StatusCode::NOT_FOUND, "plan");
+        };
+        if own
+            .as_ref()
+            .is_some_and(|u| !crate::bot::renews_with(u, &svc))
+        {
+            return fail(
+                StatusCode::CONFLICT,
+                "a renewal stays in its tier; use the upgrade",
+            );
         }
         int(&b, "pid")
     } else {
-        let svc = Some(field(&b, "svc")).filter(|s| !s.is_empty()).unwrap_or_else(|| "vip".into());
-        if own.as_ref().is_some_and(|u| !crate::bot::renews_with(u, &svc)) {
-            return fail(StatusCode::CONFLICT, "a renewal stays in its tier; use the upgrade");
+        let svc = Some(field(&b, "svc"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "vip".into());
+        if own
+            .as_ref()
+            .is_some_and(|u| !crate::bot::renews_with(u, &svc))
+        {
+            return fail(
+                StatusCode::CONFLICT,
+                "a renewal stays in its tier; use the upgrade",
+            );
         }
-        match crate::shop::custom_plan(&app.db, &svc, int(&b, "gb"), int(&b, "days"), int(&b, "users").max(1)) {
+        match crate::shop::custom_plan(
+            &app.db,
+            &svc,
+            int(&b, "gb"),
+            int(&b, "days"),
+            int(&b, "users").max(1),
+        ) {
             Ok(id) => id,
             Err(e) => return fail(StatusCode::BAD_REQUEST, &e),
         }
     };
-    let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
+    let Some(bot) = crate::bot::running() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off");
+    };
     // the same gates as the bot's buttons: the required channel, and a config name before a new account
     if !bot.mini_gate(tg).await {
         return fail(StatusCode::FORBIDDEN, "join the channel");
@@ -948,11 +1537,20 @@ async fn buy(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
 /// higher tier. The price and the trade-in credit are computed here (`crate::upgrade`); a body that carries a price of
 /// its own is refused. The bot shows the invoice and the payment methods in the chat.
 async fn upgrade(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let (tg, b) = match change(&app, &h, &raw) { Ok(x) => x, Err(r) => return r };
-    if ["price", "payable", "credit", "toman", "amount"].iter().any(|k| b.get(*k).is_some()) {
+    let (tg, b) = match change(&app, &h, &raw) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if ["price", "payable", "credit", "toman", "amount"]
+        .iter()
+        .any(|k| b.get(*k).is_some())
+    {
         return fail(StatusCode::BAD_REQUEST, "the price is set by the panel");
     }
-    let u = match account(&app, tg, int(&b, "uid")) { Ok(u) => u, Err(r) => return r };
+    let u = match account(&app, tg, int(&b, "uid")) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales are off");
     }
@@ -960,7 +1558,9 @@ async fn upgrade(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Respon
     if let Err(e) = crate::upgrade::quote(&app.db, &u, plan, now()) {
         return fail(StatusCode::CONFLICT, &format!("not upgradable: {}", e));
     }
-    let Some(bot) = crate::bot::running() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off") };
+    let Some(bot) = crate::bot::running() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "the bot is off");
+    };
     match bot.start_upgrade(tg, u.id, plan).await {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
         Ok(false) => undelivered(),
@@ -978,18 +1578,70 @@ mod tests {
         let app = crate::test_app();
         let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443"}"#;
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('de','DE','https://x','198.51.100.8','t','custom',?1,1)", &[&info]).unwrap();
-        let mk = |name: &str, svc: &str| app.db.create_user(name, 10.0, 30, 1, &app.db.service_protocols(svc), "", "", 0).unwrap();
+        let mk = |name: &str, svc: &str| {
+            app.db
+                .create_user(name, 10.0, 30, 1, &app.db.service_protocols(svc), "", "", 0)
+                .unwrap()
+        };
         let (b, p, v) = (mk("bas", "basic"), mk("pro", "pro"), mk("vip", "vip"));
         let j = |u: &User| account_json(&app, u);
         let (jb, jp, jv) = (j(&b), j(&p), j(&v));
-        assert!(!jb["v2link"].as_str().unwrap().is_empty() && jb["code"] == "" && jb["amz"] == false && jb["show"]["v2"] == true, "{}", jb);
-        assert!(jp["v2link"] == "" && jp["code"] == "" && jp["links"].is_null() && jp["amz"] == true && jp["show"]["wg"] == true && jp["hy2"] == false, "{}", jp);
-        assert!(jp["page"].as_str().unwrap().contains("/sub/h/") && !jp["page"].as_str().unwrap().contains(&p.sub_code()), "{}", jp);
-        assert!(jv["v2link"] == "" && jv["code"] == v.sub_code().as_str() && jv["amz"] == false && jv["links"].is_null() && jv["show"]["code"] == true, "{}", jv);
-        assert_eq!((jb["tier_name"].as_str(), jp["tier_name"].as_str(), jv["tier_name"].as_str()), (Some("V2Ray"), Some("آمنزیا و وایرگارد"), Some("Kanki VPN")));
-        app.db.exec("UPDATE users SET protocols='xray,hy2,awg,wg', strict=0 WHERE id=?1", &[&p.id]).unwrap();
+        assert!(
+            !jb["v2link"].as_str().unwrap().is_empty()
+                && jb["code"] == ""
+                && jb["amz"] == false
+                && jb["show"]["v2"] == true,
+            "{}",
+            jb
+        );
+        assert!(
+            jp["v2link"] == ""
+                && jp["code"] == ""
+                && jp["links"].is_null()
+                && jp["amz"] == true
+                && jp["show"]["wg"] == true
+                && jp["hy2"] == false,
+            "{}",
+            jp
+        );
+        assert!(
+            jp["page"].as_str().unwrap().contains("/sub/h/")
+                && !jp["page"].as_str().unwrap().contains(&p.sub_code()),
+            "{}",
+            jp
+        );
+        assert!(
+            jv["v2link"] == ""
+                && jv["code"] == v.sub_code().as_str()
+                && jv["amz"] == false
+                && jv["links"].is_null()
+                && jv["show"]["code"] == true,
+            "{}",
+            jv
+        );
+        assert_eq!(
+            (
+                jb["tier_name"].as_str(),
+                jp["tier_name"].as_str(),
+                jv["tier_name"].as_str()
+            ),
+            (Some("V2Ray"), Some("آمنزیا و وایرگارد"), Some("Kanki VPN"))
+        );
+        app.db
+            .exec(
+                "UPDATE users SET protocols='xray,hy2,awg,wg', strict=0 WHERE id=?1",
+                &[&p.id],
+            )
+            .unwrap();
         let old = j(&app.db.user(p.id).unwrap());
-        assert!(!old["v2link"].as_str().unwrap().is_empty() && old["amz"] == true && old["code"] == "" && old["strict"] == false, "{}", old);
+        assert!(
+            !old["v2link"].as_str().unwrap().is_empty()
+                && old["amz"] == true
+                && old["code"] == ""
+                && old["strict"] == false,
+            "{}",
+            old
+        );
     }
 
     use super::*;
@@ -997,7 +1649,10 @@ mod tests {
     #[tokio::test]
     async fn the_page_goes_gzipped_with_an_etag_and_an_unchanged_one_is_not_sent_again() {
         let mut h = HeaderMap::new();
-        h.insert(header::ACCEPT_ENCODING, "gzip, deflate, br".parse().unwrap());
+        h.insert(
+            header::ACCEPT_ENCODING,
+            "gzip, deflate, br".parse().unwrap(),
+        );
         let r = page(h.clone()).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
@@ -1005,13 +1660,22 @@ mod tests {
         let tag = r.headers()[header::ETAG].to_str().unwrap().to_string();
         let body = axum::body::to_bytes(r.into_body(), 1 << 22).await.unwrap();
         let mut plain = String::new();
-        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut plain).unwrap();
-        assert!(plain.starts_with("<!doctype html>") && plain.len() > body.len() * 2, "{} → {}", plain.len(), body.len());
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut plain)
+            .unwrap();
+        assert!(
+            plain.starts_with("<!doctype html>") && plain.len() > body.len() * 2,
+            "{} → {}",
+            plain.len(),
+            body.len()
+        );
         // the same tag again: 304 and no body
         h.insert(header::IF_NONE_MATCH, tag.parse().unwrap());
         let r = page(h.clone()).await;
         assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
-        assert!(axum::body::to_bytes(r.into_body(), 1024).await.unwrap().is_empty());
+        assert!(axum::body::to_bytes(r.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty());
         // another tag (an older page) and no gzip: the whole page, plain
         let mut h = HeaderMap::new();
         h.insert(header::IF_NONE_MATCH, "\"0000\"".parse().unwrap());
@@ -1022,17 +1686,37 @@ mod tests {
 
     /// init data signed the way Telegram signs it
     fn signed(token: &str, fields: &[(&str, &str)]) -> String {
-        let mut f: Vec<(String, String)> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let mut f: Vec<(String, String)> = fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         f.sort();
-        let check = f.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("\n");
+        let check = f
+            .iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect::<Vec<_>>()
+            .join("\n");
         let mut m = Hmac::<Sha256>::new_from_slice(b"WebAppData").unwrap();
         m.update(token.as_bytes());
         let secret = m.finalize().into_bytes();
         let mut m = Hmac::<Sha256>::new_from_slice(&secret).unwrap();
         m.update(check.as_bytes());
         let hash = hex::encode(m.finalize().into_bytes());
-        let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect::<String>();
-        let mut out: Vec<String> = fields.iter().map(|(k, v)| format!("{}={}", k, enc(v))).collect();
+        let enc = |s: &str| {
+            s.bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{:02X}", b)
+                    }
+                })
+                .collect::<String>()
+        };
+        let mut out: Vec<String> = fields
+            .iter()
+            .map(|(k, v)| format!("{}={}", k, enc(v)))
+            .collect();
         out.push(format!("hash={}", hash));
         out.join("&")
     }
@@ -1046,31 +1730,80 @@ mod tests {
         let tok = "123456:ABC-test";
         app.db.set("bot_token", tok);
         app.db.set("bot_admins", "500");
-        app.db.create_user("buyer1", 10.0, 30, 1, "", "", "order #1", 700).unwrap();
-        app.db.create_user("auto-test", 0.3, 1, 1, "", "", "trial", 701).unwrap();
-        let init = |id: i64| signed(tok, &[("user", &format!(r#"{{"id":{}}}"#, id)), ("auth_date", &now().to_string())]);
+        app.db
+            .create_user("buyer1", 10.0, 30, 1, "", "", "order #1", 700)
+            .unwrap();
+        app.db
+            .create_user("auto-test", 0.3, 1, 1, "", "", "trial", 701)
+            .unwrap();
+        let init = |id: i64| {
+            signed(
+                tok,
+                &[
+                    ("user", &format!(r#"{{"id":{}}}"#, id)),
+                    ("auth_date", &now().to_string()),
+                ],
+            )
+        };
         let call = |id: i64, m: &str, b: Option<Value>| {
             let app = app.clone();
             let init = init(id);
             let m = m.to_string();
             async move {
-                let mut r = axum::http::Request::builder().method(m.as_str()).uri("/tg/api/admin/gift").header("x-tg-init", init);
-                if b.is_some() { r = r.header("content-type", "application/json"); }
-                let r = r.body(axum::body::Body::from(b.map(|x| x.to_string()).unwrap_or_default())).unwrap();
+                let mut r = axum::http::Request::builder()
+                    .method(m.as_str())
+                    .uri("/tg/api/admin/gift")
+                    .header("x-tg-init", init);
+                if b.is_some() {
+                    r = r.header("content-type", "application/json");
+                }
+                let r = r
+                    .body(axum::body::Body::from(
+                        b.map(|x| x.to_string()).unwrap_or_default(),
+                    ))
+                    .unwrap();
                 let res = crate::api::master_router(app).oneshot(r).await.unwrap();
                 let st = res.status().as_u16();
-                let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null);
+                let v: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(res.into_body(), 1 << 20)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap_or(Value::Null);
                 (st, v)
             }
         };
         assert_eq!(call(501, "GET", None).await.0, 403);
-        assert_eq!(call(501, "POST", Some(json!({"to": "active", "days": 2, "gb": 0, "nonce": "abcdefgh1"}))).await.0, 403);
+        assert_eq!(
+            call(
+                501,
+                "POST",
+                Some(json!({"to": "active", "days": 2, "gb": 0, "nonce": "abcdefgh1"}))
+            )
+            .await
+            .0,
+            403
+        );
         let (st, v) = call(500, "GET", None).await;
         assert_eq!(st, 200, "{}", v);
-        let names: Vec<&str> = v["accounts"].as_array().unwrap().iter().filter_map(|a| a["name"].as_str()).collect();
+        let names: Vec<&str> = v["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["name"].as_str())
+            .collect();
         assert_eq!(names, vec!["buyer1"], "no trials in the list");
         // no running bot here: nothing is given (the gift tells each customer, so it needs the bot)
-        assert_eq!(call(500, "POST", Some(json!({"to": "active", "days": 2, "gb": 0, "nonce": "abcdefgh2"}))).await.0, 503);
+        assert_eq!(
+            call(
+                500,
+                "POST",
+                Some(json!({"to": "active", "days": 2, "gb": 0, "nonce": "abcdefgh2"}))
+            )
+            .await
+            .0,
+            503
+        );
     }
 
     /// The admin mini app reaches only the bot's own panel routes, only for the sales bot's admins, and only the bot's
@@ -1083,24 +1816,59 @@ mod tests {
         app.db.set("bot_token", tok);
         app.db.set("bot_admins", "500");
         app.db.set("panel_name", "Mine");
-        let init = |id: i64| signed(tok, &[("user", &format!(r#"{{"id":{}}}"#, id)), ("auth_date", &now().to_string())]);
+        let init = |id: i64| {
+            signed(
+                tok,
+                &[
+                    ("user", &format!(r#"{{"id":{}}}"#, id)),
+                    ("auth_date", &now().to_string()),
+                ],
+            )
+        };
         let call = |id: i64, b: Value| {
             let app = app.clone();
             let init = init(id);
             async move {
-                let r = axum::http::Request::builder().method("POST").uri("/tg/api/admin/panel").header("x-tg-init", init)
+                let r = axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/tg/api/admin/panel")
+                    .header("x-tg-init", init)
                     .header("x-tg-nonce", crate::util::rand_token(24))
-                    .header("content-type", "application/json").body(axum::body::Body::from(b.to_string())).unwrap();
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(b.to_string()))
+                    .unwrap();
                 let res = crate::api::master_router(app).oneshot(r).await.unwrap();
                 let st = res.status().as_u16();
-                let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null);
+                let v: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(res.into_body(), 1 << 20)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap_or(Value::Null);
                 (st, v)
             }
         };
         // a customer, or a route outside the bot's
-        assert_eq!(call(501, json!({"method": "GET", "path": "/api/settings"})).await.0, 403);
-        for (m, p) in [("GET", "/api/users"), ("POST", "/api/nodes"), ("PUT", "/api/plans/../users/1"), ("GET", "/api/bot/watch"), ("DELETE", "/api/bot")] {
-            assert_eq!(call(500, json!({"method": m, "path": p})).await.0, 403, "{} {}", m, p);
+        assert_eq!(
+            call(501, json!({"method": "GET", "path": "/api/settings"}))
+                .await
+                .0,
+            403
+        );
+        for (m, p) in [
+            ("GET", "/api/users"),
+            ("POST", "/api/nodes"),
+            ("PUT", "/api/plans/../users/1"),
+            ("GET", "/api/bot/watch"),
+            ("DELETE", "/api/bot"),
+        ] {
+            assert_eq!(
+                call(500, json!({"method": m, "path": p})).await.0,
+                403,
+                "{} {}",
+                m,
+                p
+            );
         }
         // the bot's settings only: read and written; a panel setting is neither shown nor changed
         let (st, v) = call(500, json!({"method": "PUT", "path": "/api/settings", "body": {"trial_mb": "300", "panel_name": "Hacked", "update_repo": "evil/x"}})).await;
@@ -1108,7 +1876,12 @@ mod tests {
         assert_eq!(app.db.get("trial_mb"), "300");
         assert_eq!(app.db.get("panel_name"), "Mine");
         // the same path with a query or other tricks: refused (the filter compares the whole path)
-        for p in ["/api/settings?a=1", "/api/settings#x", "/api//settings", "/api/settings/"] {
+        for p in [
+            "/api/settings?a=1",
+            "/api/settings#x",
+            "/api//settings",
+            "/api/settings/",
+        ] {
             let (st, _) = call(500, json!({"method": "PUT", "path": p, "body": {"panel_name": "Hacked", "sub_base": "https://evil"}})).await;
             assert!(st == 403 || st == 404 || st == 405, "{} {}", p, st);
             let (_, v) = call(500, json!({"method": "GET", "path": p})).await;
@@ -1117,18 +1890,49 @@ mod tests {
         assert_eq!(app.db.get("panel_name"), "Mine");
         // the bot's in-process keys are not a login session (the update source stays a login's)
         let mut h = HeaderMap::new();
-        h.insert("authorization", format!("Bearer {}", crate::auth::internal_token()).parse().unwrap());
+        h.insert(
+            "authorization",
+            format!("Bearer {}", crate::auth::internal_token())
+                .parse()
+                .unwrap(),
+        );
         assert!(crate::auth::check_session(&app, &h).is_err());
-        h.insert("authorization", format!("Bearer {}", crate::auth::internal_read_token()).parse().unwrap());
+        h.insert(
+            "authorization",
+            format!("Bearer {}", crate::auth::internal_read_token())
+                .parse()
+                .unwrap(),
+        );
         assert!(crate::auth::check_session(&app, &h).is_err());
-        let r = axum::http::Request::builder().method("PUT").uri("/api/settings").header("authorization", format!("Bearer {}", crate::auth::internal_read_token()))
-            .header("content-type", "application/json").body(axum::body::Body::from(r#"{"panel_name":"Hacked"}"#)).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status().as_u16(), 401);
+        let r = axum::http::Request::builder()
+            .method("PUT")
+            .uri("/api/settings")
+            .header(
+                "authorization",
+                format!("Bearer {}", crate::auth::internal_read_token()),
+            )
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"panel_name":"Hacked"}"#))
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            401
+        );
         assert_eq!(app.db.get("panel_name"), "Mine");
         // the overview tab (its numbers need users:read; only this one route of the bridge reads users)
         let (st, v) = call(500, json!({"method": "GET", "path": "/api/overview"})).await;
         assert_eq!(st, 200, "{}", v);
-        assert_eq!(call(500, json!({"method": "GET", "path": "/api/users/1"})).await.0, 403);
+        assert_eq!(
+            call(500, json!({"method": "GET", "path": "/api/users/1"}))
+                .await
+                .0,
+            403
+        );
         let (_, v) = call(500, json!({"method": "GET", "path": "/api/settings"})).await;
         assert_eq!(v["trial_mb"], "300");
         assert!(v.get("panel_name").is_none() && v.get("dns").is_none());
@@ -1138,57 +1942,135 @@ mod tests {
         let id = l[0]["id"].as_i64().unwrap();
         assert_eq!(call(500, json!({"method": "PUT", "path": format!("/api/plans/{}", id), "body": {"gb": 70, "conns": 2, "badge": "🔥", "old_toman": 130000}})).await.0, 200);
         let (_, l) = call(500, json!({"method": "GET", "path": "/api/plans"})).await;
-        assert_eq!((l[0]["gb"].as_f64(), l[0]["conns"].as_i64(), l[0]["badge"].as_str(), l[0]["old_toman"].as_i64()), (Some(70.0), Some(2), Some("🔥"), Some(130000)));
+        assert_eq!(
+            (
+                l[0]["gb"].as_f64(),
+                l[0]["conns"].as_i64(),
+                l[0]["badge"].as_str(),
+                l[0]["old_toman"].as_i64()
+            ),
+            (Some(70.0), Some(2), Some("🔥"), Some(130000))
+        );
         // the shop's price list: a wrong one is refused and changes nothing; a good one is kept whole; the plans come from it
         let (st, _) = call(500, json!({"method": "PUT", "path": "/api/settings", "body": {"pricing": r#"{"margin":500}"#, "trial_mb": "400"}})).await;
         assert_eq!((st, app.db.get("trial_mb").as_str()), (400, "300"));
         let (st, _) = call(500, json!({"method": "PUT", "path": "/api/settings", "body": {"pricing": r#"{"services":{"vip":{"base":60000}}}"#, "game_protocols": "awg,xray"}})).await;
         assert_eq!(st, 200);
-        assert_eq!((crate::shop::pricing(&app.db).vip.base, crate::shop::pricing(&app.db).vip.user), (60000.0, 25000.0));
+        assert_eq!(
+            (
+                crate::shop::pricing(&app.db).vip.base,
+                crate::shop::pricing(&app.db).vip.user
+            ),
+            (60000.0, 25000.0)
+        );
         assert_eq!(app.db.get("game_protocols"), "awg");
-        let (st, v) = call(500, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await;
+        let (st, v) = call(
+            500,
+            json!({"method": "POST", "path": "/api/plans/standard", "body": {}}),
+        )
+        .await;
         assert_eq!((st, v["added"].as_i64()), (200, Some(12)));
-        assert_eq!(call(501, json!({"method": "POST", "path": "/api/plans/standard", "body": {}})).await.0, 403);
+        assert_eq!(
+            call(
+                501,
+                json!({"method": "POST", "path": "/api/plans/standard", "body": {}})
+            )
+            .await
+            .0,
+            403
+        );
         // discount codes
         assert_eq!(call(500, json!({"method": "POST", "path": "/api/discounts", "body": {"code": "off20", "percent": 20, "uses": 5}})).await.0, 200);
         let (_, d) = call(500, json!({"method": "GET", "path": "/api/discounts"})).await;
         assert!(d.to_string().contains("OFF20"), "{}", d);
         // the inside key is not a way in from outside: a direct call with any other bearer is refused
-        let r = axum::http::Request::builder().uri("/api/settings").header("authorization", "Bearer x").body(axum::body::Body::empty()).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status().as_u16(), 401);
+        let r = axum::http::Request::builder()
+            .uri("/api/settings")
+            .header("authorization", "Bearer x")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            401
+        );
     }
 
     #[test]
     fn only_init_data_signed_with_this_bot_token_names_a_customer() {
         let tok = "123456:ABC-test";
         let user = r#"{"id":777000111,"first_name":"علی","username":"ali_k"}"#;
-        let init = signed(tok, &[("query_id", "AAH"), ("user", user), ("auth_date", "1000000")]);
+        let init = signed(
+            tok,
+            &[
+                ("query_id", "AAH"),
+                ("user", user),
+                ("auth_date", "1000000"),
+            ],
+        );
         assert_eq!(verify(tok, &init, 1000100, INIT_MAX_AGE), Some(777000111));
         // another bot's token, a changed user, an old one, nothing
         assert_eq!(verify("999:other", &init, 1000100, INIT_MAX_AGE), None);
-        assert_eq!(verify(tok, &init.replace("777000111", "777000112"), 1000100, INIT_MAX_AGE), None);
-        assert_eq!(verify(tok, &init, 1000000 + INIT_MAX_AGE + 1, INIT_MAX_AGE), None);
+        assert_eq!(
+            verify(
+                tok,
+                &init.replace("777000111", "777000112"),
+                1000100,
+                INIT_MAX_AGE
+            ),
+            None
+        );
+        assert_eq!(
+            verify(tok, &init, 1000000 + INIT_MAX_AGE + 1, INIT_MAX_AGE),
+            None
+        );
         assert_eq!(verify(tok, "", 1000100, INIT_MAX_AGE), None);
         assert_eq!(verify("", &init, 1000100, INIT_MAX_AGE), None);
-        assert_eq!(verify(tok, &init.replace("&hash=", "&hash=00"), 1000100, INIT_MAX_AGE), None);
+        assert_eq!(
+            verify(
+                tok,
+                &init.replace("&hash=", "&hash=00"),
+                1000100,
+                INIT_MAX_AGE
+            ),
+            None
+        );
     }
 
     #[test]
     fn the_mini_app_opens_on_the_panel_domain_even_with_the_iran_relay_on() {
-        let dir = std::env::temp_dir().join(format!("kanki-mini-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-mini-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        let env: HashMap<String, String> = [("DOMAIN".to_string(), "panel.example.com".to_string())].into();
+        let env: HashMap<String, String> =
+            [("DOMAIN".to_string(), "panel.example.com".to_string())].into();
         let app = App {
             db,
             env,
-            hy2_allowed: std::sync::Mutex::new(HashMap::new()), limits: std::sync::Mutex::new(HashMap::new()), reported: std::sync::Mutex::new(HashMap::new()),
-            login_fails: std::sync::Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: std::sync::atomic::AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: std::sync::Mutex::new(HashMap::new()),
+            hy2_allowed: std::sync::Mutex::new(HashMap::new()),
+            limits: std::sync::Mutex::new(HashMap::new()),
+            reported: std::sync::Mutex::new(HashMap::new()),
+            login_fails: std::sync::Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: std::sync::atomic::AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: std::sync::Mutex::new(HashMap::new()),
         };
-        app.db.set("sub_iran", r#"{"server":"ir1","domain":"sub.iran.example","port":2053,"ready":true}"#);
+        app.db.set(
+            "sub_iran",
+            r#"{"server":"ir1","domain":"sub.iran.example","port":2053,"ready":true}"#,
+        );
         // the subscription links still go through the Iran relay, the mini app does not
-        assert_eq!(crate::api::sub_origin(&app), "https://sub.iran.example:2053");
+        assert_eq!(
+            crate::api::sub_origin(&app),
+            "https://sub.iran.example:2053"
+        );
         assert_eq!(url(&app), "https://panel.example.com/tg/");
         app.db.set("sub_domain", "sub.example.com");
         assert_eq!(url(&app), "https://sub.example.com/tg/");
@@ -1196,36 +2078,79 @@ mod tests {
 
     #[test]
     fn every_link_comes_after_the_subscription_link() {
-        let dir = std::env::temp_dir().join(format!("kanki-links-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-links-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
-        let env: HashMap<String, String> = [("DOMAIN".to_string(), "panel.example.com".to_string())].into();
+        let env: HashMap<String, String> =
+            [("DOMAIN".to_string(), "panel.example.com".to_string())].into();
         let app = App {
             db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
             env,
-            hy2_allowed: std::sync::Mutex::new(HashMap::new()), limits: std::sync::Mutex::new(HashMap::new()), reported: std::sync::Mutex::new(HashMap::new()),
-            login_fails: std::sync::Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: std::sync::atomic::AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: std::sync::Mutex::new(HashMap::new()),
+            hy2_allowed: std::sync::Mutex::new(HashMap::new()),
+            limits: std::sync::Mutex::new(HashMap::new()),
+            reported: std::sync::Mutex::new(HashMap::new()),
+            login_fails: std::sync::Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: std::sync::atomic::AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: std::sync::Mutex::new(HashMap::new()),
         };
         let info = json!({"hy2_port": "8443"});
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('local','GERMANY','de1.example.net','','',?1,1)", &[&info.to_string()]).unwrap();
-        let u = app.db.create_user("mahtab87", 10.0, 30, 1, "hy2", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("mahtab87", 10.0, 30, 1, "hy2", "", "", 0)
+            .unwrap();
         let t = crate::api::links_text(&app, &u).expect("a Hysteria2 user has links");
         let lines: Vec<&str> = t.lines().collect();
         // hashed (3.65): the code itself is never in the link
-        assert_eq!(lines[0], format!("https://panel.example.com/sub/h/{}/v2", crate::sublink::hash_of(&app, &u)));
+        assert_eq!(
+            lines[0],
+            format!(
+                "https://panel.example.com/sub/h/{}/v2",
+                crate::sublink::hash_of(&app, &u)
+            )
+        );
         assert!(!lines[0].contains(&u.code));
-        assert!(lines.len() >= 2 && lines[1..].iter().all(|l| l.starts_with("hysteria2://")), "{}", t);
+        assert!(
+            lines.len() >= 2 && lines[1..].iter().all(|l| l.starts_with("hysteria2://")),
+            "{}",
+            t
+        );
         // the same links the subscription itself holds, so the copied configs and the subscription agree
-        assert_eq!(lines[1..].to_vec(), crate::api::v2_links(&app, &u).iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        assert_eq!(
+            lines[1..].to_vec(),
+            crate::api::v2_links(&app, &u)
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+        );
         // a standard link every V2Box / v2rayNG reads: the password, host:port, a slash, no empty "?", the name
-        assert!(lines[1].starts_with(&format!("hysteria2://{}@", crate::creds::hy2_pass(&u))) && lines[1].ends_with(":8443/#GERMANY") && !lines[1].contains('?'), "{}", t);
+        assert!(
+            lines[1].starts_with(&format!("hysteria2://{}@", crate::creds::hy2_pass(&u)))
+                && lines[1].ends_with(":8443/#GERMANY")
+                && !lines[1].contains('?'),
+            "{}",
+            t
+        );
         // a WireGuard-only account has no such link: no button, no file
-        let w = app.db.create_user("sara12", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+        let w = app
+            .db
+            .create_user("sara12", 10.0, 30, 1, "wg", "", "", 0)
+            .unwrap();
         assert!(crate::api::links_text(&app, &w).is_none());
     }
 
     /// One request to the mini app's API: (status, JSON)
-    async fn hit(app: &Arc<App>, m: &str, uri: &str, init: Option<&str>, nonce: Option<&str>, body: Option<Value>) -> (u16, Value) {
+    async fn hit(
+        app: &Arc<App>,
+        m: &str,
+        uri: &str,
+        init: Option<&str>,
+        nonce: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
         use tower::ServiceExt;
         let mut r = axum::http::Request::builder().method(m).uri(uri);
         if let Some(i) = init {
@@ -1237,10 +2162,22 @@ mod tests {
         if body.is_some() {
             r = r.header("content-type", "application/json");
         }
-        let r = r.body(axum::body::Body::from(body.map(|b| b.to_string()).unwrap_or_default())).unwrap();
-        let res = crate::api::master_router(app.clone()).oneshot(r).await.unwrap();
+        let r = r
+            .body(axum::body::Body::from(
+                body.map(|b| b.to_string()).unwrap_or_default(),
+            ))
+            .unwrap();
+        let res = crate::api::master_router(app.clone())
+            .oneshot(r)
+            .await
+            .unwrap();
         let st = res.status().as_u16();
-        let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null);
+        let v: Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+        )
+        .unwrap_or(Value::Null);
         (st, v)
     }
 
@@ -1252,24 +2189,94 @@ mod tests {
         let tok = "123456:SALES-test";
         app.db.set("bot_token", tok);
         app.db.set("bot_admins", "500");
-        let init = |id: i64| signed(tok, &[("user", &format!(r#"{{"id":{}}}"#, id)), ("auth_date", &now().to_string())]);
+        let init = |id: i64| {
+            signed(
+                tok,
+                &[
+                    ("user", &format!(r#"{{"id":{}}}"#, id)),
+                    ("auth_date", &now().to_string()),
+                ],
+            )
+        };
         let (me, adm) = (init(700), init(500));
         // a V2Ray (basic) account: no WireGuard files, no AmneziaVPN backup
-        let basic = app.db.create_user("basic1", 10.0, 30, 1, "xray", "", "order #1", 700).unwrap();
-        app.db.exec("UPDATE users SET tier='basic', strict=1 WHERE id=?1", &[&basic.id]).unwrap();
+        let basic = app
+            .db
+            .create_user("basic1", 10.0, 30, 1, "xray", "", "order #1", 700)
+            .unwrap();
+        app.db
+            .exec(
+                "UPDATE users SET tier='basic', strict=1 WHERE id=?1",
+                &[&basic.id],
+            )
+            .unwrap();
         let n = || crate::util::rand_token(24);
         for what in ["amz:i", "cfg:w", "cfg:a:TR"] {
-            let (st, v) = hit(&app, "POST", "/tg/api/send", Some(&me), Some(&n()), Some(json!({"uid": basic.id, "what": what}))).await;
+            let (st, v) = hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                Some(&n()),
+                Some(json!({"uid": basic.id, "what": what})),
+            )
+            .await;
             assert_eq!(st, 403, "{} {}", what, v);
         }
-        assert_eq!(hit(&app, "POST", "/tg/api/file", Some(&me), Some(&n()), Some(json!({"uid": basic.id, "p": "i"}))).await.0, 403);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/file",
+                Some(&me),
+                Some(&n()),
+                Some(json!({"uid": basic.id, "p": "i"}))
+            )
+            .await
+            .0,
+            403
+        );
         // a pro account that ran out: nothing either
-        let pro = app.db.create_user("pro1", 10.0, 30, 1, "wg,awg", "", "order #2", 700).unwrap();
-        app.db.exec("UPDATE users SET tier='pro', strict=1, expires_at=?1 WHERE id=?2", &[&(now() - 10), &pro.id]).unwrap();
+        let pro = app
+            .db
+            .create_user("pro1", 10.0, 30, 1, "wg,awg", "", "order #2", 700)
+            .unwrap();
+        app.db
+            .exec(
+                "UPDATE users SET tier='pro', strict=1, expires_at=?1 WHERE id=?2",
+                &[&(now() - 10), &pro.id],
+            )
+            .unwrap();
         for what in ["amz:i", "cfg:w"] {
-            assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some(&n()), Some(json!({"uid": pro.id, "what": what}))).await.0, 403, "{}", what);
+            assert_eq!(
+                hit(
+                    &app,
+                    "POST",
+                    "/tg/api/send",
+                    Some(&me),
+                    Some(&n()),
+                    Some(json!({"uid": pro.id, "what": what}))
+                )
+                .await
+                .0,
+                403,
+                "{}",
+                what
+            );
         }
-        assert_eq!(hit(&app, "POST", "/tg/api/file", Some(&me), Some(&n()), Some(json!({"uid": pro.id, "p": "i"}))).await.0, 403);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/file",
+                Some(&me),
+                Some(&n()),
+                Some(json!({"uid": pro.id, "p": "i"}))
+            )
+            .await
+            .0,
+            403
+        );
         // the page's links are the hashed form
         let (_, v) = hit(&app, "GET", "/tg/api/me", Some(&me), None, None).await;
         for a in v["accounts"].as_array().unwrap() {
@@ -1277,13 +2284,63 @@ mod tests {
         }
         assert_eq!(v["admin"].as_bool(), Some(false));
         // the admin's chat tools: GET is no route, a POST needs a one-time nonce
-        assert_eq!(hit(&app, "GET", "/tg/api/admin/preview", Some(&adm), None, None).await.0, 405);
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/preview", Some(&adm), None, Some(json!({}))).await.0, 400);
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/ask", Some(&me), Some(&n()), Some(json!({"key": "buy"}))).await.0, 403);
+        assert_eq!(
+            hit(&app, "GET", "/tg/api/admin/preview", Some(&adm), None, None)
+                .await
+                .0,
+            405
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/preview",
+                Some(&adm),
+                None,
+                Some(json!({}))
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/ask",
+                Some(&me),
+                Some(&n()),
+                Some(json!({"key": "buy"}))
+            )
+            .await
+            .0,
+            403
+        );
         let once = n();
-        let first = hit(&app, "POST", "/tg/api/admin/ask", Some(&adm), Some(&once), Some(json!({"key": "buy"}))).await.0;
+        let first = hit(
+            &app,
+            "POST",
+            "/tg/api/admin/ask",
+            Some(&adm),
+            Some(&once),
+            Some(json!({"key": "buy"})),
+        )
+        .await
+        .0;
         assert_eq!(first, 503, "no running bot here");
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/ask", Some(&adm), Some(&once), Some(json!({"key": "buy"}))).await.0, 409);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/ask",
+                Some(&adm),
+                Some(&once),
+                Some(json!({"key": "buy"}))
+            )
+            .await
+            .0,
+            409
+        );
     }
 
     #[test]
@@ -1304,62 +2361,361 @@ mod tests {
         app.db.set("bot_admins", "500");
         app.db.set("mon_admins", "600");
         app.db.set("sales_on", "1");
-        let mine = app.db.create_user("owner1", 10.0, 30, 1, "wg,awg", "", "order #1", 700).unwrap();
-        let theirs = app.db.create_user("other1", 10.0, 30, 1, "wg,awg", "", "order #2", 701).unwrap();
-        let init = |tok: &str, id: i64| signed(tok, &[("user", &format!(r#"{{"id":{}}}"#, id)), ("auth_date", &now().to_string())]);
+        let mine = app
+            .db
+            .create_user("owner1", 10.0, 30, 1, "wg,awg", "", "order #1", 700)
+            .unwrap();
+        let theirs = app
+            .db
+            .create_user("other1", 10.0, 30, 1, "wg,awg", "", "order #2", 701)
+            .unwrap();
+        let init = |tok: &str, id: i64| {
+            signed(
+                tok,
+                &[
+                    ("user", &format!(r#"{{"id":{}}}"#, id)),
+                    ("auth_date", &now().to_string()),
+                ],
+            )
+        };
         let me = init(sales, 700);
         // no init data, or init data in the URL (old style): not a customer
-        assert_eq!(hit(&app, "GET", "/tg/api/me", None, None, None).await.0, 401);
-        assert_eq!(hit(&app, "GET", &format!("/tg/api/me?init={}", pct_enc(&me)), None, None, None).await.0, 401);
-        assert_eq!(hit(&app, "GET", "/tg/api/me", Some(&me), None, None).await.0, 200);
+        assert_eq!(
+            hit(&app, "GET", "/tg/api/me", None, None, None).await.0,
+            401
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                &format!("/tg/api/me?init={}", pct_enc(&me)),
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            hit(&app, "GET", "/tg/api/me", Some(&me), None, None)
+                .await
+                .0,
+            200
+        );
         // the report bot's init data never names a customer, even for the same Telegram id
-        assert_eq!(hit(&app, "GET", "/tg/api/me", Some(&init(report, 700)), None, None).await.0, 401);
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&init(report, 700)), Some("n0000000000000000001"), Some(json!({"uid": mine.id, "what": "cfg:w"}))).await.0, 401);
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/me",
+                Some(&init(report, 700)),
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&init(report, 700)),
+                Some("n0000000000000000001"),
+                Some(json!({"uid": mine.id, "what": "cfg:w"}))
+            )
+            .await
+            .0,
+            401
+        );
         // an old init data (over an hour) is refused
-        let old = signed(sales, &[("user", r#"{"id":700}"#), ("auth_date", &(now() - INIT_MAX_AGE - 5).to_string())]);
-        assert_eq!(hit(&app, "GET", "/tg/api/me", Some(&old), None, None).await.0, 401);
+        let old = signed(
+            sales,
+            &[
+                ("user", r#"{"id":700}"#),
+                ("auth_date", &(now() - INIT_MAX_AGE - 5).to_string()),
+            ],
+        );
+        assert_eq!(
+            hit(&app, "GET", "/tg/api/me", Some(&old), None, None)
+                .await
+                .0,
+            401
+        );
         // the changing routes are POST only
-        for p in ["/tg/api/buy", "/tg/api/trial", "/tg/api/send", "/tg/api/upgrade"] {
-            assert_eq!(hit(&app, "GET", &format!("{}?uid={}&what=cfg:w&pid=1", p, mine.id), Some(&me), None, None).await.0, 405, "{}", p);
+        for p in [
+            "/tg/api/buy",
+            "/tg/api/trial",
+            "/tg/api/send",
+            "/tg/api/upgrade",
+        ] {
+            assert_eq!(
+                hit(
+                    &app,
+                    "GET",
+                    &format!("{}?uid={}&what=cfg:w&pid=1", p, mine.id),
+                    Some(&me),
+                    None,
+                    None
+                )
+                .await
+                .0,
+                405,
+                "{}",
+                p
+            );
         }
         // without a nonce, with a bad one, and the same one twice
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), None, Some(json!({"uid": mine.id, "what": "zz"}))).await.0, 400);
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("short"), Some(json!({"uid": mine.id, "what": "zz"}))).await.0, 400);
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("nonce-aaaaaaaaaaaa-1"), Some(json!({"uid": mine.id, "what": "zz"}))).await.0, 400);
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("nonce-aaaaaaaaaaaa-1"), Some(json!({"uid": mine.id, "what": "zz"}))).await.0, 409);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                None,
+                Some(json!({"uid": mine.id, "what": "zz"}))
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                Some("short"),
+                Some(json!({"uid": mine.id, "what": "zz"}))
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-1"),
+                Some(json!({"uid": mine.id, "what": "zz"}))
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-1"),
+                Some(json!({"uid": mine.id, "what": "zz"}))
+            )
+            .await
+            .0,
+            409
+        );
         // another customer's account: «not found» on every route (IDOR)
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("nonce-aaaaaaaaaaaa-2"), Some(json!({"uid": theirs.id, "what": "cfg:w"}))).await.0, 404);
-        assert_eq!(hit(&app, "POST", "/tg/api/file", Some(&me), Some("nonce-aaaaaaaaaaaa-3"), Some(json!({"uid": theirs.id, "p": "a"}))).await.0, 404);
-        assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-aaaaaaaaaaaa-4"), Some(json!({"uid": theirs.id}))).await.0, 404);
-        assert_eq!(hit(&app, "POST", "/tg/api/buy", Some(&me), Some("nonce-aaaaaaaaaaaa-5"), Some(json!({"pid": 999999, "renew": theirs.id}))).await.0, 404);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-2"),
+                Some(json!({"uid": theirs.id, "what": "cfg:w"}))
+            )
+            .await
+            .0,
+            404
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/file",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-3"),
+                Some(json!({"uid": theirs.id, "p": "a"}))
+            )
+            .await
+            .0,
+            404
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/upgrade",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-4"),
+                Some(json!({"uid": theirs.id}))
+            )
+            .await
+            .0,
+            404
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/buy",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-5"),
+                Some(json!({"pid": 999999, "renew": theirs.id}))
+            )
+            .await
+            .0,
+            404
+        );
         // 3.78: the upgrade never takes a price from the page, and offers only higher tiers' plans
         crate::shop::curated_once(&app.db);
-        let basic = app.db.create_user("basic1", 30.0, 20, 1, "xray,hy2", "", "", 700).unwrap();
-        let plan = |svc: &str| -> i64 { app.db.with(|c| c.query_row("SELECT id FROM plans WHERE active=1 AND service=?1 ORDER BY toman DESC LIMIT 1", [svc], |r| r.get(0)).unwrap()) };
+        let basic = app
+            .db
+            .create_user("basic1", 30.0, 20, 1, "xray,hy2", "", "", 700)
+            .unwrap();
+        let plan = |svc: &str| -> i64 {
+            app.db.with(|c| c.query_row("SELECT id FROM plans WHERE active=1 AND service=?1 ORDER BY toman DESC LIMIT 1", [svc], |r| r.get(0)).unwrap())
+        };
         for (i, k) in ["price", "payable", "credit", "toman"].iter().enumerate() {
             let mut b = json!({"uid": basic.id, "plan": plan("vip")});
             b[*k] = json!(1000);
-            assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some(&format!("nonce-upg-aaaaaaaa-{}", i)), Some(b)).await.0, 400, "{}", k);
+            assert_eq!(
+                hit(
+                    &app,
+                    "POST",
+                    "/tg/api/upgrade",
+                    Some(&me),
+                    Some(&format!("nonce-upg-aaaaaaaa-{}", i)),
+                    Some(b)
+                )
+                .await
+                .0,
+                400,
+                "{}",
+                k
+            );
         }
-        assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-upg-bbbbbbbb-1"), Some(json!({"uid": basic.id, "plan": plan("basic")}))).await.0, 409);
-        assert_eq!(hit(&app, "POST", "/tg/api/upgrade", Some(&me), Some("nonce-upg-bbbbbbbb-2"), Some(json!({"uid": theirs.id, "plan": plan("vip")}))).await.0, 404);
-        assert_eq!(app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE category LIKE 'upgrade:%'", [], |r| r.get::<_, i64>(0)).unwrap()), 0);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/upgrade",
+                Some(&me),
+                Some("nonce-upg-bbbbbbbb-1"),
+                Some(json!({"uid": basic.id, "plan": plan("basic")}))
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/upgrade",
+                Some(&me),
+                Some("nonce-upg-bbbbbbbb-2"),
+                Some(json!({"uid": theirs.id, "plan": plan("vip")}))
+            )
+            .await
+            .0,
+            404
+        );
+        assert_eq!(
+            app.db.with(|c| c
+                .query_row(
+                    "SELECT COUNT(*) FROM plans WHERE category LIKE 'upgrade:%'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap()),
+            0
+        );
         // 3.85: a renewal stays in its account's tier (a listed or a custom plan of another tier is an upgrade)
         assert_eq!(basic.tier(), crate::access::Tier::Basic);
-        let plans_before: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get(0)).unwrap());
-        assert_eq!(hit(&app, "POST", "/tg/api/buy", Some(&me), Some("nonce-rnw-aaaaaaaa-1"), Some(json!({"pid": plan("vip"), "renew": basic.id}))).await.0, 409);
-        assert_eq!(hit(&app, "POST", "/tg/api/buy", Some(&me), Some("nonce-rnw-aaaaaaaa-2"), Some(json!({"svc": "vip", "gb": 50, "days": 30, "users": 1, "renew": basic.id}))).await.0, 409);
-        assert_eq!(app.db.with(|c| c.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get::<_, i64>(0)).unwrap()), plans_before, "no custom plan is made for a refused renewal");
+        let plans_before: i64 = app.db.with(|c| {
+            c.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get(0))
+                .unwrap()
+        });
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/buy",
+                Some(&me),
+                Some("nonce-rnw-aaaaaaaa-1"),
+                Some(json!({"pid": plan("vip"), "renew": basic.id}))
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/buy",
+                Some(&me),
+                Some("nonce-rnw-aaaaaaaa-2"),
+                Some(json!({"svc": "vip", "gb": 50, "days": 30, "users": 1, "renew": basic.id}))
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            app.db.with(|c| c
+                .query_row("SELECT COUNT(*) FROM plans", [], |r| r.get::<_, i64>(0))
+                .unwrap()),
+            plans_before,
+            "no custom plan is made for a refused renewal"
+        );
         // the account's upgrades as the page sees them: the higher plans with the panel's own prices
         let (st, v) = hit(&app, "GET", "/tg/api/me", Some(&me), None, None).await;
-        let acc = v["accounts"].as_array().or(v["list"].as_array()).and_then(|l| l.iter().find(|a| a["id"] == basic.id).cloned()).unwrap_or_else(|| panic!("{}", v));
+        let acc = v["accounts"]
+            .as_array()
+            .or(v["list"].as_array())
+            .and_then(|l| l.iter().find(|a| a["id"] == basic.id).cloned())
+            .unwrap_or_else(|| panic!("{}", v));
         assert_eq!((st, acc["tier"].as_str()), (200, Some("basic")));
         let ups = acc["upgrade"]["plans"].as_array().unwrap();
         assert_eq!(ups.len(), 8);
-        assert!(ups.iter().all(|q| q["tier"] != "basic" && q["payable"].as_i64() == Some(q["price"].as_i64().unwrap() - q["credit"].as_i64().unwrap())));
+        assert!(ups.iter().all(|q| q["tier"] != "basic"
+            && q["payable"].as_i64()
+                == Some(q["price"].as_i64().unwrap() - q["credit"].as_i64().unwrap())));
         // a body that is not an object, or too big
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("nonce-aaaaaaaaaaaa-6"), Some(json!([1, 2]))).await.0, 400);
-        assert_eq!(hit(&app, "POST", "/tg/api/send", Some(&me), Some("nonce-aaaaaaaaaaaa-7"), Some(json!({"x": "y".repeat(20_000)}))).await.0, 413);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-6"),
+                Some(json!([1, 2]))
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/send",
+                Some(&me),
+                Some("nonce-aaaaaaaaaaaa-7"),
+                Some(json!({"x": "y".repeat(20_000)}))
+            )
+            .await
+            .0,
+            413
+        );
     }
 
     /// 3.70: the AmneziaVPN backup is fetched with a one-time ticket of the caller's own account
@@ -1368,28 +2724,127 @@ mod tests {
         let app = crate::test_app();
         let tok = "123456:SALES-test";
         app.db.set("bot_token", tok);
-        let mine = app.db.create_user("owner2", 10.0, 30, 1, "wg,awg", "", "order #1", 710).unwrap();
-        let me = signed(tok, &[("user", r#"{"id":710}"#), ("auth_date", &now().to_string())]);
+        let mine = app
+            .db
+            .create_user("owner2", 10.0, 30, 1, "wg,awg", "", "order #1", 710)
+            .unwrap();
+        let me = signed(
+            tok,
+            &[("user", r#"{"id":710}"#), ("auth_date", &now().to_string())],
+        );
         // the old URL with the init data in it: refused
-        assert_eq!(hit(&app, "GET", &format!("/tg/api/file?uid={}&p=a&init={}", mine.id, pct_enc(&me)), None, None, None).await.0, 401);
-        let (st, v) = hit(&app, "POST", "/tg/api/file", Some(&me), Some("ticket-aaaaaaaaaaaa-1"), Some(json!({"uid": mine.id, "p": "a"}))).await;
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                &format!("/tg/api/file?uid={}&p=a&init={}", mine.id, pct_enc(&me)),
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        let (st, v) = hit(
+            &app,
+            "POST",
+            "/tg/api/file",
+            Some(&me),
+            Some("ticket-aaaaaaaaaaaa-1"),
+            Some(json!({"uid": mine.id, "p": "a"})),
+        )
+        .await;
         assert_eq!(st, 200, "{}", v);
         let url = v["url"].as_str().unwrap().to_string();
         let t = url.split("t=").nth(1).unwrap().to_string();
         assert!(!url.contains(&mine.code) && t.len() >= 20);
         // the first use takes it (no config on this test panel: 404, but the ticket is used), the second is refused
-        let first = hit(&app, "GET", &format!("/tg/api/file?t={}", t), None, None, None).await.0;
+        let first = hit(
+            &app,
+            "GET",
+            &format!("/tg/api/file?t={}", t),
+            None,
+            None,
+            None,
+        )
+        .await
+        .0;
         assert!(first == 200 || first == 404, "{}", first);
-        assert_eq!(hit(&app, "GET", &format!("/tg/api/file?t={}", t), None, None, None).await.0, 401);
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                &format!("/tg/api/file?t={}", t),
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
         // a made-up or expired ticket
-        assert_eq!(hit(&app, "GET", "/tg/api/file?t=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", None, None, None).await.0, 401);
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/file?t=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
         app.db.with(|c| c.execute("INSERT INTO tg_tickets(token,tg_id,uid,p,exp) VALUES('BBBBBBBBBBBBBBBBBBBBBBBB',710,?1,'a',?2)", rusqlite::params![mine.id, now() - 1])).unwrap();
-        assert_eq!(hit(&app, "GET", "/tg/api/file?t=BBBBBBBBBBBBBBBBBBBBBBBB", None, None, None).await.0, 401);
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/file?t=BBBBBBBBBBBBBBBBBBBBBBBB",
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
         // a ticket of an account that changed hands meanwhile gives nothing
-        let (_, v) = hit(&app, "POST", "/tg/api/file", Some(&me), Some("ticket-aaaaaaaaaaaa-2"), Some(json!({"uid": mine.id, "p": "a"}))).await;
-        let t = v["url"].as_str().unwrap().split("t=").nth(1).unwrap().to_string();
-        app.db.exec("UPDATE users SET tg_id=999 WHERE id=?1", &[&mine.id]).unwrap();
-        assert_eq!(hit(&app, "GET", &format!("/tg/api/file?t={}", t), None, None, None).await.0, 404);
+        let (_, v) = hit(
+            &app,
+            "POST",
+            "/tg/api/file",
+            Some(&me),
+            Some("ticket-aaaaaaaaaaaa-2"),
+            Some(json!({"uid": mine.id, "p": "a"})),
+        )
+        .await;
+        let t = v["url"]
+            .as_str()
+            .unwrap()
+            .split("t=")
+            .nth(1)
+            .unwrap()
+            .to_string();
+        app.db
+            .exec("UPDATE users SET tg_id=999 WHERE id=?1", &[&mine.id])
+            .unwrap();
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                &format!("/tg/api/file?t={}", t),
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            404
+        );
     }
 
     /// 3.70: an admin route checks the numeric id against the list of the bot that SIGNED the page, and the bridge
@@ -1402,36 +2857,216 @@ mod tests {
         app.db.set("mon_token", report);
         app.db.set("bot_admins", "500, x, -1");
         app.db.set("mon_admins", "600");
-        let init = |tok: &str, id: i64| signed(tok, &[("user", &format!(r#"{{"id":{}}}"#, id)), ("auth_date", &now().to_string())]);
+        let init = |tok: &str, id: i64| {
+            signed(
+                tok,
+                &[
+                    ("user", &format!(r#"{{"id":{}}}"#, id)),
+                    ("auth_date", &now().to_string()),
+                ],
+            )
+        };
         // the report bot's admin reads the paths page; the sales bot's admin signed by the report bot does not
-        assert_eq!(hit(&app, "GET", "/tg/api/admin/paths", Some(&init(report, 600)), None, None).await.0, 200);
-        assert_eq!(hit(&app, "GET", "/tg/api/admin/paths", Some(&init(report, 500)), None, None).await.0, 403);
-        assert_eq!(hit(&app, "GET", "/tg/api/admin/paths", Some(&init(sales, 600)), None, None).await.0, 403);
-        assert_eq!(hit(&app, "GET", "/tg/api/admin/paths", Some(&init(sales, -1)), None, None).await.0, 403);
-        let (_, v) = hit(&app, "GET", "/tg/api/admin/whoami", Some(&init(report, 600)), None, None).await;
-        assert_eq!((v["admin"].as_bool(), v["sales"].as_bool()), (Some(true), Some(false)));
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/admin/paths",
+                Some(&init(report, 600)),
+                None,
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/admin/paths",
+                Some(&init(report, 500)),
+                None,
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/admin/paths",
+                Some(&init(sales, 600)),
+                None,
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/admin/paths",
+                Some(&init(sales, -1)),
+                None,
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        let (_, v) = hit(
+            &app,
+            "GET",
+            "/tg/api/admin/whoami",
+            Some(&init(report, 600)),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            (v["admin"].as_bool(), v["sales"].as_bool()),
+            (Some(true), Some(false))
+        );
         // the sales bot's own routes: never from the report bot, even for an id in both lists
         app.db.set("mon_admins", "600,500");
-        assert_eq!(hit(&app, "GET", "/tg/api/admin/gift", Some(&init(report, 500)), None, None).await.0, 403);
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/panel", Some(&init(report, 500)), Some("bridge-aaaaaaaaaaa-1"), Some(json!({"method": "GET", "path": "/api/plans"}))).await.0, 403);
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/buttons", Some(&init(report, 600)), Some("bridge-aaaaaaaaaaa-2"), Some(json!({"buttons": {}}))).await.0, 403);
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/admin/gift",
+                Some(&init(report, 500)),
+                None,
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/panel",
+                Some(&init(report, 500)),
+                Some("bridge-aaaaaaaaaaa-1"),
+                Some(json!({"method": "GET", "path": "/api/plans"}))
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/buttons",
+                Some(&init(report, 600)),
+                Some("bridge-aaaaaaaaaaa-2"),
+                Some(json!({"buttons": {}}))
+            )
+            .await
+            .0,
+            403
+        );
         // a change through the bridge needs its one-time nonce
         let a = init(sales, 500);
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/panel", Some(&a), None, Some(json!({"method": "PUT", "path": "/api/settings", "body": {"trial_mb": "200"}}))).await.0, 400);
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/panel", Some(&a), Some("bridge-aaaaaaaaaaa-3"), Some(json!({"method": "PUT", "path": "/api/settings", "body": {"trial_mb": "200"}}))).await.0, 200);
-        assert_eq!(hit(&app, "POST", "/tg/api/admin/panel", Some(&a), Some("bridge-aaaaaaaaaaa-3"), Some(json!({"method": "PUT", "path": "/api/settings", "body": {"trial_mb": "250"}}))).await.0, 409);
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/panel",
+                Some(&a),
+                None,
+                Some(
+                    json!({"method": "PUT", "path": "/api/settings", "body": {"trial_mb": "200"}})
+                )
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/panel",
+                Some(&a),
+                Some("bridge-aaaaaaaaaaa-3"),
+                Some(
+                    json!({"method": "PUT", "path": "/api/settings", "body": {"trial_mb": "200"}})
+                )
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            hit(
+                &app,
+                "POST",
+                "/tg/api/admin/panel",
+                Some(&a),
+                Some("bridge-aaaaaaaaaaa-3"),
+                Some(
+                    json!({"method": "PUT", "path": "/api/settings", "body": {"trial_mb": "250"}})
+                )
+            )
+            .await
+            .0,
+            409
+        );
         assert_eq!(app.db.get("trial_mb"), "200");
         // encoded or traversing paths never reach a route
-        for p in ["/api/plans/%2e%2e/users", "/api/plans/..%2fusers", "/api/plans/1/../../users", "/api/plans/1%2F..%2F..%2Fusers", "/api/discounts/a/b",
-                  "/api/plans/\\..\\users", "/api/plans/1?x", "/api/settings%00", "/api/plans/1.json"] {
-            assert!(!bridge_ok("DELETE", p) && !bridge_ok("PUT", p) && !bridge_ok("GET", p), "{}", p);
+        for p in [
+            "/api/plans/%2e%2e/users",
+            "/api/plans/..%2fusers",
+            "/api/plans/1/../../users",
+            "/api/plans/1%2F..%2F..%2Fusers",
+            "/api/discounts/a/b",
+            "/api/plans/\\..\\users",
+            "/api/plans/1?x",
+            "/api/settings%00",
+            "/api/plans/1.json",
+        ] {
+            assert!(
+                !bridge_ok("DELETE", p) && !bridge_ok("PUT", p) && !bridge_ok("GET", p),
+                "{}",
+                p
+            );
         }
-        assert!(bridge_ok("DELETE", "/api/plans/12") && bridge_ok("DELETE", "/api/discounts/OFF20"));
+        assert!(
+            bridge_ok("DELETE", "/api/plans/12") && bridge_ok("DELETE", "/api/discounts/OFF20")
+        );
         // an emoji id is digits only
-        assert_eq!(hit(&app, "GET", "/tg/api/admin/emoji/..%2f..%2fetc", Some(&a), None, None).await.0, 400);
+        assert_eq!(
+            hit(
+                &app,
+                "GET",
+                "/tg/api/admin/emoji/..%2f..%2fetc",
+                Some(&a),
+                None,
+                None
+            )
+            .await
+            .0,
+            400
+        );
     }
 
     fn pct_enc(s: &str) -> String {
-        s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{:02X}", b) }).collect()
+        s.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    (b as char).to_string()
+                } else {
+                    format!("%{:02X}", b)
+                }
+            })
+            .collect()
     }
 }

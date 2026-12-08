@@ -21,7 +21,11 @@ pub struct Kept(Mutex<std::collections::HashMap<&'static str, String>>);
 #[derive(Default)]
 pub struct Memo(Mutex<std::collections::HashMap<&'static str, MemoEntry>>);
 
-type MemoEntry = (std::time::Instant, (i64, i64), std::sync::Arc<dyn std::any::Any + Send + Sync>);
+type MemoEntry = (
+    std::time::Instant,
+    (i64, i64),
+    std::sync::Arc<dyn std::any::Any + Send + Sync>,
+);
 
 /// Serialises picking a free user number + inserting it (and freeing one).
 static SLOT: Mutex<()> = Mutex::new(());
@@ -38,7 +42,11 @@ fn clamp_days(days: i64) -> i64 {
 
 /// GB as given; not-a-number or negative is 0, and no more than a million GB
 fn clamp_gb(gb: f64) -> f64 {
-    if gb.is_finite() { gb.clamp(0.0, 1_000_000.0) } else { 0.0 }
+    if gb.is_finite() {
+        gb.clamp(0.0, 1_000_000.0)
+    } else {
+        0.0
+    }
 }
 
 /// log rows kept while running (the same bounds as at start)
@@ -54,7 +62,12 @@ pub fn peer_ip(base: &str, user_id: i64) -> Option<String> {
         return None;
     }
     if user_id < 62500 {
-        return Some(format!("{}.{}.{}", base, (user_id / 250) % 250, user_id % 250 + 2));
+        return Some(format!(
+            "{}.{}.{}",
+            base,
+            (user_id / 250) % 250,
+            user_id % 250 + 2
+        ));
     }
     let k = user_id - 62500;
     let (third, fourth) = (250 + k / 254, k % 254 + 1);
@@ -119,7 +132,8 @@ impl User {
     /// The account's tier: the stored one, or (a row from before tiers, or one written without it) the
     /// tier its protocols make
     pub fn tier(&self) -> crate::access::Tier {
-        crate::access::Tier::parse(&self.tier_raw).unwrap_or_else(|| tier_of_protocols(&self.protocols))
+        crate::access::Tier::parse(&self.tier_raw)
+            .unwrap_or_else(|| tier_of_protocols(&self.protocols))
     }
 
     pub fn sub_code(&self) -> String {
@@ -162,7 +176,12 @@ impl User {
     /// The lowest tier whose cores cover the account's protocols (3.78): 'vip' with Kanki DNS (or no
     /// protocol at all, as before), 'pro' with WireGuard or AmneziaWG, else 'basic' (only Xray / Hysteria2)
     pub fn service(&self) -> &'static str {
-        let ps: Vec<&str> = self.protocols.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+        let ps: Vec<&str> = self
+            .protocols
+            .split(',')
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+            .collect();
         if ps.is_empty() || ps.iter().any(|p| !crate::access::PRO_PROTOS.contains(p)) {
             "vip"
         } else if ps.iter().any(|p| matches!(*p, "wg" | "awg")) {
@@ -176,20 +195,34 @@ impl User {
     /// files (pro) · the Kanki app's code (vip), never another tier's. An account from before keeps exactly what
     /// 3.81 showed it (the V2Ray link for every tier, the backup and files from PRO up, the code for VIP).
     pub fn shows_v2(&self) -> bool {
-        if self.combo_trial() { return true; }
-        if self.strict { self.tier() == crate::access::Tier::Basic } else { true }
+        if self.combo_trial() {
+            return true;
+        }
+        if self.strict {
+            self.tier() == crate::access::Tier::Basic
+        } else {
+            true
+        }
     }
 
     pub fn shows_wg(&self) -> bool {
-        if self.combo_trial() { return true; }
-        if self.strict { self.tier() == crate::access::Tier::Pro } else { self.tier() != crate::access::Tier::Basic }
+        if self.combo_trial() {
+            return true;
+        }
+        if self.strict {
+            self.tier() == crate::access::Tier::Pro
+        } else {
+            self.tier() != crate::access::Tier::Basic
+        }
     }
 
     /// 3.82: the bot's free trial: one account with both services the bot sells, V2Ray and AmneziaWG / WireGuard,
     /// so the customer tries both and buys the one that suits them (the VIP trial is the Kanki app's own)
     pub fn combo_trial(&self) -> bool {
-        self.notes == "trial" && self.tier() != crate::access::Tier::Vip
-            && (self.has_proto("xray") || self.has_proto("hy2")) && (self.has_proto("wg") || self.has_proto("awg"))
+        self.notes == "trial"
+            && self.tier() != crate::access::Tier::Vip
+            && (self.has_proto("xray") || self.has_proto("hy2"))
+            && (self.has_proto("wg") || self.has_proto("awg"))
     }
 
     pub fn shows_code(&self) -> bool {
@@ -199,9 +232,16 @@ impl User {
     /// May this account get `proto`? A strict account only its strict tier's protocols, an older one its tier's
     pub fn fits(&self, proto: &str) -> bool {
         if self.combo_trial() {
-            return crate::access::Tier::Basic.strict_protocols().contains(&proto) || crate::access::Tier::Pro.strict_protocols().contains(&proto);
+            return crate::access::Tier::Basic
+                .strict_protocols()
+                .contains(&proto)
+                || crate::access::Tier::Pro.strict_protocols().contains(&proto);
         }
-        if self.strict { self.tier().strict_protocols().contains(&proto) } else { self.tier().allows(proto) }
+        if self.strict {
+            self.tier().strict_protocols().contains(&proto)
+        } else {
+            self.tier().allows(proto)
+        }
     }
 
     pub fn explicit_nodes(&self) -> bool {
@@ -215,7 +255,8 @@ impl User {
             self.nodes.split(',').any(|x| x.trim() == n.id)
         } else if self.combo_trial() {
             // the two-service trial lands on the servers of both tiers it tries
-            n.accept_all && (n.takes(crate::access::Tier::Basic) || n.takes(crate::access::Tier::Pro))
+            n.accept_all
+                && (n.takes(crate::access::Tier::Basic) || n.takes(crate::access::Tier::Pro))
         } else {
             n.accept_all && n.takes(self.tier())
         }
@@ -254,7 +295,10 @@ impl Node {
             name: r.get(1)?,
             address: r.get(2)?,
             endpoint: r.get(3)?,
-            token: crate::secrets::opened(crate::secrets::NODE_TOKEN, &r.get::<_, Option<String>>(4)?.unwrap_or_default()),
+            token: crate::secrets::opened(
+                crate::secrets::NODE_TOKEN,
+                &r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            ),
             enabled: r.get::<_, i64>(5)? == 1,
             online: r.get::<_, i64>(6)? == 1,
             last_sync: r.get(7)?,
@@ -314,7 +358,11 @@ pub const CODE_DIGITS: usize = 39;
 
 /// The protocol list with `p` added or removed; None when it is already that way.
 pub(crate) fn toggle_proto(list: &str, p: &str, add: bool) -> Option<String> {
-    let mut v: Vec<&str> = list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let mut v: Vec<&str> = list
+        .split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
     if v.contains(&p) == add {
         return None;
     }
@@ -331,7 +379,10 @@ const NODE_COLS: &str = "id,name,address,endpoint,token,enabled,online,last_sync
 
 /// The tier an account's protocol list makes: what the plans' services gave (`User::service`)
 pub fn tier_of_protocols(protocols: &str) -> crate::access::Tier {
-    let u = User { protocols: protocols.to_string(), ..User::default() };
+    let u = User {
+        protocols: protocols.to_string(),
+        ..User::default()
+    };
     crate::access::Tier::of_service(u.service())
 }
 
@@ -340,7 +391,10 @@ pub fn tier_of_protocols(protocols: &str) -> crate::access::Tier {
 /// the row before it (tamper evidence)
 fn migrate_hardening(c: &Connection) -> rusqlite::Result<()> {
     add_column(c, "api_tokens", "expires", "INTEGER NOT NULL DEFAULT 0")?;
-    c.execute("UPDATE api_tokens SET expires=?1 WHERE expires=0", [crate::util::now() + 90 * 86400])?;
+    c.execute(
+        "UPDATE api_tokens SET expires=?1 WHERE expires=0",
+        [crate::util::now() + 90 * 86400],
+    )?;
     add_column(c, "audit", "chain", "TEXT NOT NULL DEFAULT ''")?;
     add_column(c, "audit", "detail", "TEXT NOT NULL DEFAULT ''")?;
     // 3.69: accounts made from now on get keyed credentials; every row there is now keeps the old ones (0)
@@ -365,19 +419,27 @@ fn migrate_phase3(c: &Connection) -> rusqlite::Result<()> {
     // payments already used by a paid order (its id is the last word of its ref)
     let paid: Vec<(i64, String, String, i64)> = {
         let mut st = tx.prepare("SELECT id, method, COALESCE(ref,''), COALESCE(created,0) FROM orders WHERE method IN ('ton','stars') AND status IN ('paid','done','pending','approved','error')")?;
-        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         v
     };
     for (oid, method, rf, at) in paid {
         let w: Vec<&str> = rf.split_whitespace().collect();
         if w.len() >= 3 {
-            tx.execute("INSERT OR IGNORE INTO pay_tx(id, method, oid, at) VALUES(?1, ?2, ?3, ?4)", params![w[w.len() - 1], method, oid, at])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO pay_tx(id, method, oid, at) VALUES(?1, ?2, ?3, ?4)",
+                params![w[w.len() - 1], method, oid, at],
+            )?;
         }
     }
     tx.execute("UPDATE users SET tier='vip' WHERE tier='combo'", [])?;
     let rows: Vec<(i64, String, String)> = {
-        let mut st = tx.prepare("SELECT id, COALESCE(protocols,''), COALESCE(tier,'') FROM users")?;
-        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st =
+            tx.prepare("SELECT id, COALESCE(protocols,''), COALESCE(tier,'') FROM users")?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         v
     };
     for (id, protos, tier) in rows {
@@ -386,42 +448,92 @@ fn migrate_phase3(c: &Connection) -> rusqlite::Result<()> {
         let t = crate::access::Tier::parse(&tier).unwrap_or_else(|| tier_of_protocols(&protos));
         // a stored tier is kept when the list holds nothing but retired cores (they name no core to keep);
         // an account with no stored tier still gets the one its old cores made (nobody loses a tier)
-        let live = protos.split(',').map(|x| x.trim()).any(|x| !x.is_empty() && !RETIRED_CORES.contains(&x));
-        let next = if live { t.max(tier_of_protocols(&protos)) } else { t };
+        let live = protos
+            .split(',')
+            .map(|x| x.trim())
+            .any(|x| !x.is_empty() && !RETIRED_CORES.contains(&x));
+        let next = if live {
+            t.max(tier_of_protocols(&protos))
+        } else {
+            t
+        };
         if next.as_str() != tier {
-            tx.execute("UPDATE users SET tier=?1 WHERE id=?2", params![next.as_str(), id])?;
+            tx.execute(
+                "UPDATE users SET tier=?1 WHERE id=?2",
+                params![next.as_str(), id],
+            )?;
         }
     }
     // 3.71: the pages refresh every 15 s by default; a panel still on the old defaults (5 or 10 s) moves to 15 once
-    if tx.query_row("SELECT 1 FROM settings WHERE k='mig_371_refresh'", [], |_| Ok(())).optional()?.is_none() {
-        tx.execute("UPDATE settings SET v='15' WHERE k='refresh' AND v IN ('5','10')", [])?;
-        tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('mig_371_refresh','1')", [])?;
+    if tx
+        .query_row(
+            "SELECT 1 FROM settings WHERE k='mig_371_refresh'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_none()
+    {
+        tx.execute(
+            "UPDATE settings SET v='15' WHERE k='refresh' AND v IN ('5','10')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k,v) VALUES('mig_371_refresh','1')",
+            [],
+        )?;
     }
-    let done: bool = tx.query_row("SELECT 1 FROM settings WHERE k='mig_370_awg_keep'", [], |_| Ok(())).optional()?.is_some();
+    let done: bool = tx
+        .query_row(
+            "SELECT 1 FROM settings WHERE k='mig_370_awg_keep'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
     if !done {
         let off: std::collections::HashMap<String, Vec<String>> = tx
-            .query_row("SELECT v FROM settings WHERE k='core_off'", [], |r| r.get::<_, String>(0))
+            .query_row("SELECT v FROM settings WHERE k='core_off'", [], |r| {
+                r.get::<_, String>(0)
+            })
             .optional()?
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
         let ids: Vec<String> = {
             let mut st = tx.prepare("SELECT id FROM nodes WHERE role='antifilter'")?;
-            let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let v = st
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             v
         };
-        let keep: Vec<String> = ids.into_iter().filter(|id| !off.get(id).is_some_and(|l| l.iter().any(|c| c == "awg"))).collect();
-        let v = serde_json::to_string(&keep).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-        tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('antifilter_awg_keep', ?1)", [v])?;
-        tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('mig_370_awg_keep','1')", [])?;
+        let keep: Vec<String> = ids
+            .into_iter()
+            .filter(|id| !off.get(id).is_some_and(|l| l.iter().any(|c| c == "awg")))
+            .collect();
+        let v = serde_json::to_string(&keep)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k,v) VALUES('antifilter_awg_keep', ?1)",
+            [v],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k,v) VALUES('mig_370_awg_keep','1')",
+            [],
+        )?;
     }
     tx.commit()
 }
 
 fn add_column(c: &Connection, table: &str, col: &str, decl: &str) -> rusqlite::Result<()> {
     let mut st = c.prepare(&format!("PRAGMA table_info({})", table))?;
-    let have = st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<String>>>()?;
+    let have = st
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
     if !have.iter().any(|n| n == col) {
-        c.execute(&format!("ALTER TABLE {} ADD COLUMN {} {}", table, col, decl), [])?;
+        c.execute(
+            &format!("ALTER TABLE {} ADD COLUMN {} {}", table, col, decl),
+            [],
+        )?;
     }
     Ok(())
 }
@@ -433,22 +545,45 @@ fn migrate_access(c: &Connection) -> rusqlite::Result<()> {
     add_column(c, "users", "tier", "TEXT NOT NULL DEFAULT ''")?;
     c.execute("UPDATE nodes SET role='hybrid' WHERE role IS NULL OR role NOT IN ('gaming','antifilter','hybrid','panel','iran')", [])?;
     // once: a tier set later (by an admin, a sale, an upgrade) is never recomputed from the protocols again
-    if c.query_row("SELECT 1 FROM settings WHERE k='mig_364_access'", [], |_| Ok(())).optional()?.is_some() {
+    if c.query_row(
+        "SELECT 1 FROM settings WHERE k='mig_364_access'",
+        [],
+        |_| Ok(()),
+    )
+    .optional()?
+    .is_some()
+    {
         return Ok(());
     }
     let tx = c.unchecked_transaction()?;
     let rows: Vec<(i64, String)> = {
         let mut st = tx.prepare("SELECT id, protocols FROM users WHERE tier IS NULL OR tier NOT IN ('v2ray','gaming','game','combo','basic','pro','vip')")?;
-        let v = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let v = st
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         v
     };
     for (id, protos) in rows {
-        tx.execute("UPDATE users SET tier=?1 WHERE id=?2", params![tier_of_protocols(&protos).as_str(), id])?;
+        tx.execute(
+            "UPDATE users SET tier=?1 WHERE id=?2",
+            params![tier_of_protocols(&protos).as_str(), id],
+        )?;
     }
     // 3.65: the emergency chat is gone; its settings (the message signing key, the admin password hash,
     // its certificate and key) are not kept
-    tx.execute(r"DELETE FROM settings WHERE k LIKE 'emer\_%' ESCAPE '\'", [])?;
-    tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('mig_364_access','1')", [])?;
+    tx.execute(
+        r"DELETE FROM settings WHERE k LIKE 'emer\_%' ESCAPE '\'",
+        [],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO settings(k,v) VALUES('mig_364_access','1')",
+        [],
+    )?;
     tx.commit()
 }
 
@@ -508,10 +643,23 @@ fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
     }
     // v2.9.4: a trial is a user whose note is "trial"; an old trial that was extended / renewed kept that note:
     // cleared once on those accounts (they are customers now and must never be removed)
-    if c.query_row("SELECT 1 FROM settings WHERE k='mig_trial_notes'", [], |_| Ok(())).optional()?.is_none() {
+    if c.query_row(
+        "SELECT 1 FROM settings WHERE k='mig_trial_notes'",
+        [],
+        |_| Ok(()),
+    )
+    .optional()?
+    .is_none()
+    {
         let tx = c.unchecked_transaction()?;
-        tx.execute("UPDATE users SET notes='' WHERE notes='trial' AND UPPER(username) NOT LIKE '%-TEST'", [])?;
-        tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('mig_trial_notes','1')", [])?;
+        tx.execute(
+            "UPDATE users SET notes='' WHERE notes='trial' AND UPPER(username) NOT LIKE '%-TEST'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k,v) VALUES('mig_trial_notes','1')",
+            [],
+        )?;
         tx.commit()?;
     }
     Ok(())
@@ -546,9 +694,19 @@ fn migrate_app(c: &Connection) -> rusqlite::Result<()> {
     // is spent by the purchase that used it; a TON order holds its discount code's use until it is paid or dropped
     add_column(c, "app_orders", "dev", "TEXT NOT NULL DEFAULT ''")?;
     add_column(c, "app_orders", "offer_dev", "TEXT NOT NULL DEFAULT ''")?;
-    add_column(c, "app_orders", "reveal_until", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(
+        c,
+        "app_orders",
+        "reveal_until",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     add_column(c, "app_intents", "offer_dev", "TEXT NOT NULL DEFAULT ''")?;
-    add_column(c, "app_intents", "reveal_until", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(
+        c,
+        "app_intents",
+        "reveal_until",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     add_column(c, "app_trials", "offer_used", "INTEGER NOT NULL DEFAULT 0")?;
     // 3.85: when a hidden plan row (a custom purchase, an upgrade invoice) was made, and an upgrade invoice's quote:
     // until when its credit holds and what was left of the account when it was priced
@@ -578,18 +736,31 @@ fn migrate_app_tables(c: &Connection) -> rusqlite::Result<()> {
 /// whose bidi broke in Telegram) are renamed once to Persian-first titles («30 گیگ · 30 روزه · 1 کاربر»).
 fn migrate_strict(c: &Connection) -> rusqlite::Result<()> {
     let mut st = c.prepare("PRAGMA table_info(users)")?;
-    let have = st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<String>>>()?;
+    let have = st
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
     drop(st);
     let tx = c.unchecked_transaction()?;
     if !have.iter().any(|n| n == "strict") {
-        tx.execute("ALTER TABLE users ADD COLUMN strict INTEGER NOT NULL DEFAULT 1", [])?;
+        tx.execute(
+            "ALTER TABLE users ADD COLUMN strict INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
         tx.execute("UPDATE users SET strict=0", [])?;
     }
-    let done: Option<String> = tx.query_row("SELECT v FROM settings WHERE k='plan_names_v382'", [], |r| r.get(0)).optional()?;
+    let done: Option<String> = tx
+        .query_row(
+            "SELECT v FROM settings WHERE k='plan_names_v382'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
     if done.as_deref() != Some("1") {
         let rows: Vec<(i64, String)> = {
             let mut st = tx.prepare("SELECT id, COALESCE(name,'') FROM plans")?;
-            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+            let v = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
             v
         };
         for (id, name) in rows {
@@ -597,7 +768,10 @@ fn migrate_strict(c: &Connection) -> rusqlite::Result<()> {
                 tx.execute("UPDATE plans SET name=?1 WHERE id=?2", params![clean, id])?;
             }
         }
-        tx.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('plan_names_v382','1')", [])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k,v) VALUES('plan_names_v382','1')",
+            [],
+        )?;
     }
     tx.commit()
 }
@@ -607,10 +781,16 @@ pub fn clean_plan_name(name: &str) -> Option<String> {
     const WORDS: &[&str] = &["BASIC", "PRO", "VIP", "V2Ray", "Basic", "Pro", "Vip"];
     let n = name.trim();
     for w in WORDS {
-        if let Some(rest) = n.strip_prefix(&format!("{} · ", w)).filter(|r| r.contains(" گیگ")) {
+        if let Some(rest) = n
+            .strip_prefix(&format!("{} · ", w))
+            .filter(|r| r.contains(" گیگ"))
+        {
             return Some(rest.to_string());
         }
-        if let Some(rest) = n.strip_prefix(&format!("دلخواه {} · ", w)).filter(|r| r.contains(" گیگ")) {
+        if let Some(rest) = n
+            .strip_prefix(&format!("دلخواه {} · ", w))
+            .filter(|r| r.contains(" گیگ"))
+        {
             return Some(format!("دلخواه {}", rest));
         }
     }
@@ -621,13 +801,27 @@ pub fn clean_plan_name(name: &str) -> Option<String> {
 /// exists, so nobody moves); plans sell `basic` / `pro` / `vip` (the old names `v2ray` / `game` renamed in place, the
 /// orders keep their plans); the «new user» default tier follows. The accounts' tiers are renamed by `migrate_phase3`.
 fn migrate_tiers(c: &Connection) -> rusqlite::Result<()> {
-    add_column(c, "nodes", "allowed_tiers", "TEXT NOT NULL DEFAULT 'basic,pro,vip'")?;
+    add_column(
+        c,
+        "nodes",
+        "allowed_tiers",
+        "TEXT NOT NULL DEFAULT 'basic,pro,vip'",
+    )?;
     let tx = c.unchecked_transaction()?;
     tx.execute("UPDATE nodes SET allowed_tiers='basic,pro,vip' WHERE allowed_tiers IS NULL OR TRIM(allowed_tiers)=''", [])?;
     tx.execute("UPDATE plans SET service='basic' WHERE service='v2ray'", [])?;
-    tx.execute("UPDATE plans SET service='pro' WHERE service IN ('game','gaming')", [])?;
-    tx.execute("UPDATE settings SET v='basic' WHERE k='default_tier' AND v='v2ray'", [])?;
-    tx.execute("UPDATE settings SET v='pro' WHERE k='default_tier' AND v IN ('gaming','game')", [])?;
+    tx.execute(
+        "UPDATE plans SET service='pro' WHERE service IN ('game','gaming')",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE settings SET v='basic' WHERE k='default_tier' AND v='v2ray'",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE settings SET v='pro' WHERE k='default_tier' AND v IN ('gaming','game')",
+        [],
+    )?;
     tx.commit()
 }
 
@@ -637,8 +831,11 @@ impl Db {
     pub fn try_open(path: &str) -> Result<Db, String> {
         let c = Connection::open(path).map_err(|e| format!("database {}: {}", path, e))?;
         // before anything else: another process (a CLI command, the backup) may hold the write lock right now
-        c.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| format!("database {}: busy timeout: {}", path, e))?;
-        let step = |what: &str, r: rusqlite::Result<()>| r.map_err(|e| format!("database {}: {}: {}", path, what, e));
+        c.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| format!("database {}: busy timeout: {}", path, e))?;
+        let step = |what: &str, r: rusqlite::Result<()>| {
+            r.map_err(|e| format!("database {}: {}: {}", path, what, e))
+        };
         let tables = c.execute_batch(
             "PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, code TEXT,
@@ -672,10 +869,22 @@ impl Db {
         step("columns before 3.64", migrate_columns(&c))?;
         step("server roles and user tiers", migrate_access(&c))?;
         step("token expiry and audit chain (3.68)", migrate_hardening(&c))?;
-        step("payment ledger, mini app nonces, vip tier (3.70)", migrate_phase3(&c))?;
-        step("app trials, app orders, toman handover (3.77)", migrate_app(&c))?;
-        step("basic / pro / vip tiers and server tier tags (3.78)", migrate_tiers(&c))?;
-        step("strict tiers and clean plan names (3.82)", migrate_strict(&c))?;
+        step(
+            "payment ledger, mini app nonces, vip tier (3.70)",
+            migrate_phase3(&c),
+        )?;
+        step(
+            "app trials, app orders, toman handover (3.77)",
+            migrate_app(&c),
+        )?;
+        step(
+            "basic / pro / vip tiers and server tier tags (3.78)",
+            migrate_tiers(&c),
+        )?;
+        step(
+            "strict tiers and clean plan names (3.82)",
+            migrate_strict(&c),
+        )?;
         step("indexes (3.85)", migrate_indexes(&c))?;
         // keep logs bounded
         trim_logs(&c);
@@ -700,7 +909,10 @@ impl Db {
         }
         match self.retire_cores() {
             Ok(()) => self.set("mig_385_cores", "1"),
-            Err(e) => eprintln!("db: retiring old cores failed (retried on the next start): {}", e),
+            Err(e) => eprintln!(
+                "db: retiring old cores failed (retried on the next start): {}",
+                e
+            ),
         }
     }
 
@@ -708,7 +920,11 @@ impl Db {
         let retired = |p: &str| RETIRED_CORES.contains(&p);
         let clean = |v: &str| -> (String, bool) {
             let had = v.split(',').any(|x| retired(x.trim()));
-            let l: Vec<&str> = v.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && !retired(x)).collect();
+            let l: Vec<&str> = v
+                .split(',')
+                .map(|x| x.trim())
+                .filter(|x| !x.is_empty() && !retired(x))
+                .collect();
             (l.join(","), had)
         };
         for u in self.users() {
@@ -722,8 +938,13 @@ impl Db {
             self.exec("UPDATE users SET protocols=?1 WHERE id=?2", &[&now, &u.id])?;
         }
         let keys: Vec<String> = self.with(|c| -> Result<Vec<String>, String> {
-            let mut st = c.prepare("SELECT k FROM settings WHERE k LIKE '%\\_protocols' ESCAPE '\\'").map_err(|e| e.to_string())?;
-            let v = st.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<String>>>();
+            let mut st = c
+                .prepare("SELECT k FROM settings WHERE k LIKE '%\\_protocols' ESCAPE '\\'")
+                .map_err(|e| e.to_string())?;
+            let v = st
+                .query_map([], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .collect::<rusqlite::Result<Vec<String>>>();
             v.map_err(|e| e.to_string())
         })?;
         for k in keys {
@@ -770,26 +991,51 @@ impl Db {
             last.insert(uid, svc);
         }
         for u in &users {
-            if !matches!(last.get(&u.id).map(|s| s.as_str()), Some("v2ray" | "basic")) || u.service() == "basic" {
+            if !matches!(last.get(&u.id).map(|s| s.as_str()), Some("v2ray" | "basic"))
+                || u.service() == "basic"
+            {
                 continue;
             }
-            let list: Vec<String> = v2.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-            if let Err(e) = self.exec("UPDATE users SET protocols=?1 WHERE id=?2", &[&list.join(","), &u.id]) {
-                eprintln!("db: services of user {} not fixed (retried on the next start): {}", u.id, e);
+            let list: Vec<String> = v2
+                .split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect();
+            if let Err(e) = self.exec(
+                "UPDATE users SET protocols=?1 WHERE id=?2",
+                &[&list.join(","), &u.id],
+            ) {
+                eprintln!(
+                    "db: services of user {} not fixed (retried on the next start): {}",
+                    u.id, e
+                );
                 return;
             }
         }
         // a user's own server list without the servers that serve nobody (VPN off); none left = all servers
-        let serving: Vec<String> = self.nodes().into_iter().filter(|n| n.enabled).map(|n| n.id).collect();
+        let serving: Vec<String> = self
+            .nodes()
+            .into_iter()
+            .filter(|n| n.enabled)
+            .map(|n| n.id)
+            .collect();
         for u in &users {
             if u.nodes.trim().is_empty() {
                 continue;
             }
-            let kept: Vec<&str> = u.nodes.split(',').map(|x| x.trim()).filter(|x| serving.iter().any(|s| s == x)).collect();
+            let kept: Vec<&str> = u
+                .nodes
+                .split(',')
+                .map(|x| x.trim())
+                .filter(|x| serving.iter().any(|s| s == x))
+                .collect();
             let now = kept.join(",");
             if now != u.nodes {
                 if let Err(e) = self.exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&now, &u.id]) {
-                    eprintln!("db: servers of user {} not fixed (retried on the next start): {}", u.id, e);
+                    eprintln!(
+                        "db: servers of user {} not fixed (retried on the next start): {}",
+                        u.id, e
+                    );
                     return;
                 }
             }
@@ -814,27 +1060,42 @@ impl Db {
     }
 
     /// Every row of `sql` mapped by `f`; Err on the first one that cannot be read (never a silently shorter list)
-    pub fn rows<T>(&self, sql: &str, p: impl rusqlite::Params, f: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>) -> Result<Vec<T>, String> {
+    pub fn rows<T>(
+        &self,
+        sql: &str,
+        p: impl rusqlite::Params,
+        f: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String> {
         self.with(|c| -> rusqlite::Result<Vec<T>> {
             let mut s = c.prepare(sql)?;
             let v = s.query_map(p, f)?.collect::<rusqlite::Result<Vec<T>>>();
             v
-        }).map_err(|e| e.to_string())
+        })
+        .map_err(|e| e.to_string())
     }
 
     /// The stamp of the database's content: rows changed on this connection, and `data_version` (bumped by
     /// another connection's commit)
     fn stamp(&self) -> (i64, i64) {
         self.with(|c| {
-            let n: i64 = c.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap_or(-1);
-            let v: i64 = c.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap_or(-1);
+            let n: i64 = c
+                .query_row("SELECT total_changes()", [], |r| r.get(0))
+                .unwrap_or(-1);
+            let v: i64 = c
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .unwrap_or(-1);
             (n, v)
         })
     }
 
     /// `f()` kept under `key` for at most `ttl` while the database is unchanged (see `Memo`). `f` may read the
     /// database; it must not be called while a `with` closure of this database is running.
-    pub fn memo<T: Clone + Send + Sync + 'static>(&self, key: &'static str, ttl: std::time::Duration, f: impl FnOnce() -> T) -> T {
+    pub fn memo<T: Clone + Send + Sync + 'static>(
+        &self,
+        key: &'static str,
+        ttl: std::time::Duration,
+        f: impl FnOnce() -> T,
+    ) -> T {
         let st = self.stamp();
         if st.0 >= 0 && st.1 >= 0 {
             let g = self.1 .0.lock().unwrap_or_else(|e| e.into_inner());
@@ -849,7 +1110,14 @@ impl Db {
         let v = f();
         // computed from what the database held at `st`; a write made meanwhile changes the stamp, so the
         // stored copy is not used again
-        self.1 .0.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (std::time::Instant::now(), st, std::sync::Arc::new(v.clone())));
+        self.1 .0.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            key,
+            (
+                std::time::Instant::now(),
+                st,
+                std::sync::Arc::new(v.clone()),
+            ),
+        );
         v
     }
 
@@ -873,7 +1141,10 @@ impl Db {
     /// Runs `f` inside one `BEGIN IMMEDIATE` transaction (the write lock is taken first, so another process on
     /// the same file waits instead of reading half a change): committed when `f` returns Ok, rolled back on Err.
     /// `f` must use only the connection it is given (calling `self.with` inside would wait on itself).
-    pub fn immediate<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    pub fn immediate<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
         /// Rolls the transaction back when `f` panics: the connection (its lock is taken back after a panic) is
         /// never left inside a transaction that a later `BEGIN` would fail on or a later write would join
         struct Open<'a>(&'a Connection, bool);
@@ -887,7 +1158,8 @@ impl Db {
             }
         }
         let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        c.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+        c.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
         let mut open = Open(&c, false);
         let r = f(&c);
         // from here the result decides (commit or roll back) below
@@ -897,12 +1169,14 @@ impl Db {
                 Ok(()) => Ok(v),
                 Err(e) => {
                     let msg = e.to_string();
-                    c.execute_batch("ROLLBACK").map_err(|r| format!("{}; rollback: {}", msg, r))?;
+                    c.execute_batch("ROLLBACK")
+                        .map_err(|r| format!("{}; rollback: {}", msg, r))?;
                     Err(msg)
                 }
             },
             Err(e) => {
-                c.execute_batch("ROLLBACK").map_err(|r| format!("{}; rollback: {}", e, r))?;
+                c.execute_batch("ROLLBACK")
+                    .map_err(|r| format!("{}; rollback: {}", e, r))?;
                 Err(e)
             }
         }
@@ -915,14 +1189,26 @@ impl Db {
     pub fn service_protocols(&self, service: &str) -> String {
         let basic = {
             let v = self.get("v2ray_protocols");
-            let ok: Vec<&str> = v.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "xray" | "hy2")).collect();
-            if ok.contains(&"xray") { ok.join(",") } else { "xray".into() }
+            let ok: Vec<&str> = v
+                .split(',')
+                .map(|x| x.trim())
+                .filter(|x| matches!(*x, "xray" | "hy2"))
+                .collect();
+            if ok.contains(&"xray") {
+                ok.join(",")
+            } else {
+                "xray".into()
+            }
         };
         match crate::access::Tier::of_service(service) {
             crate::access::Tier::Basic => basic,
             crate::access::Tier::Pro => {
                 let v = self.get("game_protocols");
-                let mut ok: Vec<&str> = v.split(',').map(|x| x.trim()).filter(|x| matches!(*x, "wg" | "awg")).collect();
+                let mut ok: Vec<&str> = v
+                    .split(',')
+                    .map(|x| x.trim())
+                    .filter(|x| matches!(*x, "wg" | "awg"))
+                    .collect();
                 if ok.is_empty() {
                     ok = vec!["awg", "wg"];
                 }
@@ -935,24 +1221,47 @@ impl Db {
 
     /// The value stored under `k` exactly as it is in the database (still sealed), None when there is none
     pub fn stored(&self, k: &str) -> Result<Option<String>, String> {
-        self.with(|c| c.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| r.get::<_, String>(0)).optional()).map_err(|e| e.to_string())
+        self.with(|c| {
+            c.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+        })
+        .map_err(|e| e.to_string())
     }
 
     pub fn get(&self, k: &str) -> String {
         self.with(|c| {
-            c.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| r.get::<_, String>(0))
-                .optional()
-                .ok()
-                .flatten()
-                .map(|v| if crate::secrets::sealed_setting(k) { crate::secrets::opened(k, &v) } else { v })
-                .unwrap_or_else(|| default_setting(k).to_string())
+            c.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .map(|v| {
+                if crate::secrets::sealed_setting(k) {
+                    crate::secrets::opened(k, &v)
+                } else {
+                    v
+                }
+            })
+            .unwrap_or_else(|| default_setting(k).to_string())
         })
     }
 
     pub fn set(&self, k: &str, v: &str) {
         // 3.68: secrets are stored sealed (secrets.rs); everything else as it is
-        let stored = if crate::secrets::sealed_setting(k) { crate::secrets::seal(k, v) } else { v.to_string() };
-        let r = self.with(|c| c.execute("INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, stored]));
+        let stored = if crate::secrets::sealed_setting(k) {
+            crate::secrets::seal(k, v)
+        } else {
+            v.to_string()
+        };
+        let r = self.with(|c| {
+            c.execute(
+                "INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                params![k, stored],
+            )
+        });
         if let Err(e) = r {
             eprintln!("db: setting {} not saved: {}", k, e);
         }
@@ -966,14 +1275,22 @@ impl Db {
             let tx = c.unchecked_transaction()?;
             let mut n = 0;
             for k in crate::secrets::SEALED_SETTINGS {
-                let v: Option<String> = tx.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| r.get(0)).optional()?;
+                let v: Option<String> = tx
+                    .query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
                 if let Some(v) = v.filter(|v| !v.is_empty() && !is_sealed(k, v)) {
-                    tx.execute("UPDATE settings SET v=?1 WHERE k=?2", params![seal(k, &v), k])?;
+                    tx.execute(
+                        "UPDATE settings SET v=?1 WHERE k=?2",
+                        params![seal(k, &v), k],
+                    )?;
                     n += 1;
                 }
             }
             let rows: Vec<(i64, String, String)> = {
-                let mut st = tx.prepare("SELECT rowid, COALESCE(privkey,''), COALESCE(psk,'') FROM peers")?;
+                let mut st =
+                    tx.prepare("SELECT rowid, COALESCE(privkey,''), COALESCE(psk,'') FROM peers")?;
                 let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 it.collect::<rusqlite::Result<_>>()?
             };
@@ -985,18 +1302,34 @@ impl Db {
                 if spk && spsk {
                     continue;
                 }
-                let pk = if spk || pk.is_empty() { pk.clone() } else { seal(&lp, pk) };
-                let psk = if spsk || psk.is_empty() { psk.clone() } else { seal(&ls, psk) };
-                tx.execute("UPDATE peers SET privkey=?1, psk=?2 WHERE rowid=?3", params![pk, psk, id])?;
+                let pk = if spk || pk.is_empty() {
+                    pk.clone()
+                } else {
+                    seal(&lp, pk)
+                };
+                let psk = if spsk || psk.is_empty() {
+                    psk.clone()
+                } else {
+                    seal(&ls, psk)
+                };
+                tx.execute(
+                    "UPDATE peers SET privkey=?1, psk=?2 WHERE rowid=?3",
+                    params![pk, psk, id],
+                )?;
                 p += 1;
             }
             let nodes: Vec<(String, String)> = {
-                let mut st = tx.prepare("SELECT id, COALESCE(token,'') FROM nodes WHERE COALESCE(token,'')<>''")?;
+                let mut st = tx.prepare(
+                    "SELECT id, COALESCE(token,'') FROM nodes WHERE COALESCE(token,'')<>''",
+                )?;
                 let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 it.collect::<rusqlite::Result<_>>()?
             };
             for (id, tok) in nodes.iter().filter(|(_, t)| !is_sealed(NODE_TOKEN, t)) {
-                tx.execute("UPDATE nodes SET token=?1 WHERE id=?2", params![seal(NODE_TOKEN, tok), id])?;
+                tx.execute(
+                    "UPDATE nodes SET token=?1 WHERE id=?2",
+                    params![seal(NODE_TOKEN, tok), id],
+                )?;
                 n += 1;
             }
             tx.commit()?;
@@ -1004,8 +1337,14 @@ impl Db {
         });
         match r {
             Ok((0, 0)) => {}
-            Ok((s, p)) => eprintln!("secrets: {} settings and server tokens and {} peer keys sealed at rest", s, p),
-            Err(e) => eprintln!("secrets: sealing the stored secrets failed (nothing changed): {}", e),
+            Ok((s, p)) => eprintln!(
+                "secrets: {} settings and server tokens and {} peer keys sealed at rest",
+                s, p
+            ),
+            Err(e) => eprintln!(
+                "secrets: sealing the stored secrets failed (nothing changed): {}",
+                e
+            ),
         }
     }
 
@@ -1022,7 +1361,10 @@ impl Db {
     /// and reads as none
     fn users_where(&self, cond: &str, p: &[&dyn rusqlite::ToSql]) -> Vec<User> {
         let r = self.with(|c| -> rusqlite::Result<Vec<User>> {
-            let mut s = c.prepare(&format!("SELECT {} FROM users WHERE {} ORDER BY id DESC", USER_COLS, cond))?;
+            let mut s = c.prepare(&format!(
+                "SELECT {} FROM users WHERE {} ORDER BY id DESC",
+                USER_COLS, cond
+            ))?;
             let v = s.query_map(p, User::from_row)?.collect();
             v
         });
@@ -1042,8 +1384,13 @@ impl Db {
     pub fn proto_all(&self, proto: &str, add: bool) -> Result<usize, String> {
         self.immediate(|c| {
             let users: Vec<User> = {
-                let mut s = c.prepare(&format!("SELECT {} FROM users", USER_COLS)).map_err(|e| e.to_string())?;
-                let v = s.query_map([], User::from_row).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<User>>>();
+                let mut s = c
+                    .prepare(&format!("SELECT {} FROM users", USER_COLS))
+                    .map_err(|e| e.to_string())?;
+                let v = s
+                    .query_map([], User::from_row)
+                    .map_err(|e| e.to_string())?
+                    .collect::<rusqlite::Result<Vec<User>>>();
                 v.map_err(|e| e.to_string())?
             };
             let mut changed = 0;
@@ -1051,8 +1398,14 @@ impl Db {
                 if add && !u.fits(proto) {
                     continue;
                 }
-                let Some(list) = toggle_proto(&u.protocols, proto, add) else { continue };
-                c.execute("UPDATE users SET protocols=?1 WHERE id=?2", params![list, u.id]).map_err(|e| e.to_string())?;
+                let Some(list) = toggle_proto(&u.protocols, proto, add) else {
+                    continue;
+                };
+                c.execute(
+                    "UPDATE users SET protocols=?1 WHERE id=?2",
+                    params![list, u.id],
+                )
+                .map_err(|e| e.to_string())?;
                 changed += 1;
             }
             Ok(changed)
@@ -1123,14 +1476,31 @@ impl Db {
     /// (a free trial); "pick:<name>" gives that name, or name2, name3… when it is taken.
     /// The user's id is always the lowest free number, so the numbers of deleted users are used again.
     #[allow(clippy::too_many_arguments)]
-    pub fn create_user(&self, username: &str, limit_gb: f64, days: i64, max_conn: i64, protocols: &str, nodes: &str, notes: &str, tg_id: i64) -> Result<User, String> {
+    pub fn create_user(
+        &self,
+        username: &str,
+        limit_gb: f64,
+        days: i64,
+        max_conn: i64,
+        protocols: &str,
+        nodes: &str,
+        notes: &str,
+        tg_id: i64,
+    ) -> Result<User, String> {
         let _g = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        self.with(|c| txn::create_user(c, username, limit_gb, days, max_conn, protocols, nodes, notes, tg_id))
+        self.with(|c| {
+            txn::create_user(
+                c, username, limit_gb, days, max_conn, protocols, nodes, notes, tg_id,
+            )
+        })
     }
 
     /// Accounts made in ONE transaction while no other account takes a number: `f` makes them (`txn::create_user`
     /// and whatever else each needs); an error in any of them makes none.
-    pub fn create_users<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    pub fn create_users<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
         let _g = SLOT.lock().unwrap_or_else(|e| e.into_inner());
         self.immediate(f)
     }
@@ -1186,8 +1556,13 @@ impl Db {
     pub fn delete_node(&self, id: &str) -> Result<(), String> {
         let _drain = DRAIN.lock().unwrap_or_else(|e| e.into_inner());
         self.immediate(|c| {
-            for sql in ["DELETE FROM nodes WHERE id=?1", "DELETE FROM peers WHERE node_id=?1", "DELETE FROM settings WHERE k='drain_keep:'||?1"] {
-                c.execute(sql, [id]).map_err(|e| format!("{}: {}", sql, e))?;
+            for sql in [
+                "DELETE FROM nodes WHERE id=?1",
+                "DELETE FROM peers WHERE node_id=?1",
+                "DELETE FROM settings WHERE k='drain_keep:'||?1",
+            ] {
+                c.execute(sql, [id])
+                    .map_err(|e| format!("{}: {}", sql, e))?;
             }
             Ok(())
         })
@@ -1196,7 +1571,10 @@ impl Db {
     // ---------------- نودها
     pub fn nodes(&self) -> Vec<Node> {
         let r = self.with(|c| -> rusqlite::Result<Vec<Node>> {
-            let mut s = c.prepare(&format!("SELECT {} FROM nodes ORDER BY id='local' DESC, name", NODE_COLS))?;
+            let mut s = c.prepare(&format!(
+                "SELECT {} FROM nodes ORDER BY id='local' DESC, name",
+                NODE_COLS
+            ))?;
             let v = s.query_map([], Node::from_row)?.collect();
             v
         });
@@ -1207,7 +1585,14 @@ impl Db {
     }
 
     pub fn node(&self, id: &str) -> Option<Node> {
-        let r = self.with(|c| c.query_row(&format!("SELECT {} FROM nodes WHERE id=?1", NODE_COLS), params![id], Node::from_row).optional());
+        let r = self.with(|c| {
+            c.query_row(
+                &format!("SELECT {} FROM nodes WHERE id=?1", NODE_COLS),
+                params![id],
+                Node::from_row,
+            )
+            .optional()
+        });
         r.unwrap_or_else(|e| {
             eprintln!("db: reading server {}: {}", id, e);
             None
@@ -1227,8 +1612,16 @@ impl Db {
         if let Ok(v) = serde_json::from_str::<Vec<i64>>(&saved) {
             return Some(v.into_iter().collect());
         }
-        let ids: Vec<i64> = self.users().iter().filter(|u| u.on(n)).map(|u| u.id).collect();
-        self.set(&key, &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()));
+        let ids: Vec<i64> = self
+            .users()
+            .iter()
+            .filter(|u| u.on(n))
+            .map(|u| u.id)
+            .collect();
+        self.set(
+            &key,
+            &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+        );
         Some(ids.into_iter().collect())
     }
 
@@ -1250,9 +1643,16 @@ impl Db {
 
     /// Does this node serve this user? Assigned to it (`User::on`), and on a drained node only users
     /// assigned by name or already there when it was drained. Every core and the links use this.
-    pub fn serves(&self, u: &User, n: &Node, keep: Option<&std::collections::HashSet<i64>>) -> bool {
+    pub fn serves(
+        &self,
+        u: &User,
+        n: &Node,
+        keep: Option<&std::collections::HashSet<i64>>,
+    ) -> bool {
         // a panel or Iran-entry server never carries VPN users (3.70)
-        n.role().serves_users() && u.on(n) && (u.explicit_nodes() || keep.is_none_or(|k| k.contains(&u.id)))
+        n.role().serves_users()
+            && u.on(n)
+            && (u.explicit_nodes() || keep.is_none_or(|k| k.contains(&u.id)))
     }
 
     // ---------------- پیرها
@@ -1290,7 +1690,10 @@ impl Db {
         let psk = crate::wg::genpsk()?;
         let base = if proto == "awg" { "10.67" } else { "10.66" };
         let Some(ip) = peer_ip(base, user_id) else {
-            eprintln!("{}: user {} has no free address left in {}.0.0/16 (user numbers up to 64023 fit)", proto, user_id, base);
+            eprintln!(
+                "{}: user {} has no free address left in {}.0.0/16 (user numbers up to 64023 fit)",
+                proto, user_id, base
+            );
             return None;
         };
         if let Err(e) = self.exec(
@@ -1307,7 +1710,11 @@ impl Db {
 /// the new limit when `add` GB is added: on top of what was used when the account is unlimited or over its
 /// limit, else on top of the limit
 fn added_limit(u: &User, add: f64) -> f64 {
-    if u.limit_gb <= 0.0 || u.over_quota() { u.used_gb() + add } else { u.limit_gb + add }
+    if u.limit_gb <= 0.0 || u.over_quota() {
+        u.used_gb() + add
+    } else {
+        u.limit_gb + add
+    }
 }
 
 /// The account changes that must happen inside one transaction with other rows (an order, a discount, a claim):
@@ -1316,25 +1723,43 @@ pub mod txn {
     use super::*;
 
     pub fn user(c: &Connection, id: i64) -> Option<User> {
-        c.query_row(&format!("SELECT {} FROM users WHERE id=?1", USER_COLS), params![id], User::from_row).optional().ok().flatten()
+        c.query_row(
+            &format!("SELECT {} FROM users WHERE id=?1", USER_COLS),
+            params![id],
+            User::from_row,
+        )
+        .optional()
+        .ok()
+        .flatten()
     }
 
     pub fn name_taken(c: &Connection, name: &str, except: i64) -> bool {
-        c.query_row("SELECT COUNT(*) FROM users WHERE UPPER(username)=UPPER(?1) AND id<>?2", params![name, except], |r| r.get::<_, i64>(0)).unwrap_or(1) > 0
+        c.query_row(
+            "SELECT COUNT(*) FROM users WHERE UPPER(username)=UPPER(?1) AND id<>?2",
+            params![name, except],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(1)
+            > 0
     }
 
     /// Lowest free user number: id n is unused and no user is called USERn / USERn-TEST.
     pub fn next_slot(c: &Connection) -> i64 {
         let mut rows: Vec<(i64, String)> = vec![];
         if let Ok(mut st) = c.prepare("SELECT id, username FROM users") {
-            if let Ok(it) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+            if let Ok(it) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            {
                 rows.extend(it.flatten());
             }
         }
         let ids: std::collections::HashSet<i64> = rows.iter().map(|x| x.0).collect();
-        let names: std::collections::HashSet<String> = rows.iter().map(|x| x.1.to_uppercase()).collect();
+        let names: std::collections::HashSet<String> =
+            rows.iter().map(|x| x.1.to_uppercase()).collect();
         let mut n = 1i64;
-        while ids.contains(&n) || names.contains(&format!("USER{}", n)) || names.contains(&format!("USER{}-TEST", n)) {
+        while ids.contains(&n)
+            || names.contains(&format!("USER{}", n))
+            || names.contains(&format!("USER{}-TEST", n))
+        {
             n += 1;
         }
         n
@@ -1347,17 +1772,35 @@ pub mod txn {
         }
         for i in 2..10_000 {
             let suf = i.to_string();
-            let cand = format!("{}{}", base.chars().take(12 - suf.len()).collect::<String>(), suf);
+            let cand = format!(
+                "{}{}",
+                base.chars().take(12 - suf.len()).collect::<String>(),
+                suf
+            );
             if !name_taken(c, &cand, 0) {
                 return cand;
             }
         }
-        format!("{}{}", base.chars().take(6).collect::<String>(), crate::util::rand_digits(6))
+        format!(
+            "{}{}",
+            base.chars().take(6).collect::<String>(),
+            crate::util::rand_digits(6)
+        )
     }
 
     /// See `Db::create_user`. The tier is the one the protocols make (the caller sets another one when it sells one).
     #[allow(clippy::too_many_arguments)]
-    pub fn create_user(c: &Connection, username: &str, limit_gb: f64, days: i64, max_conn: i64, protocols: &str, nodes: &str, notes: &str, tg_id: i64) -> Result<User, String> {
+    pub fn create_user(
+        c: &Connection,
+        username: &str,
+        limit_gb: f64,
+        days: i64,
+        max_conn: i64,
+        protocols: &str,
+        nodes: &str,
+        notes: &str,
+        tg_id: i64,
+    ) -> Result<User, String> {
         // 3.69: 39 digits = more than 128 bits (19 gave 63)
         let code = crate::util::rand_digits(CODE_DIGITS);
         let (days, limit_gb, max_conn) = (clamp_days(days), clamp_gb(limit_gb), max_conn.max(0));
@@ -1388,17 +1831,41 @@ pub mod txn {
     pub fn extend(c: &Connection, id: i64, days: i64, add_gb: f64) -> Result<(), String> {
         let u = user(c, id).ok_or("user not found")?;
         let (days, add_gb) = (clamp_days(days), clamp_gb(add_gb));
-        let base = if u.expires_at > now() { u.expires_at } else { now() };
-        let exp = if days > 0 { base.saturating_add(days * 86400) } else { u.expires_at };
-        let lim = if add_gb > 0.0 { added_limit(&u, add_gb) } else { u.limit_gb };
-        c.execute("UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3", params![exp, lim, id]).map_err(|e| e.to_string())?;
+        let base = if u.expires_at > now() {
+            u.expires_at
+        } else {
+            now()
+        };
+        let exp = if days > 0 {
+            base.saturating_add(days * 86400)
+        } else {
+            u.expires_at
+        };
+        let lim = if add_gb > 0.0 {
+            added_limit(&u, add_gb)
+        } else {
+            u.limit_gb
+        };
+        c.execute(
+            "UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3",
+            params![exp, lim, id],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     /// A new link for the account: a new code (keyed credentials from now on), its WireGuard keys and its device
     /// list start again, and the app shows the old code to nobody any more
     pub fn regen(c: &Connection, id: i64) -> Result<(), String> {
-        let n = c.execute("UPDATE users SET code=?1, cred=?2 WHERE id=?3", params![crate::util::rand_digits(CODE_DIGITS), crate::creds::KEYED, id])
+        let n = c
+            .execute(
+                "UPDATE users SET code=?1, cred=?2 WHERE id=?3",
+                params![
+                    crate::util::rand_digits(CODE_DIGITS),
+                    crate::creds::KEYED,
+                    id
+                ],
+            )
             .map_err(|e| e.to_string())?;
         if n != 1 {
             return Err("user not found".into());
@@ -1410,7 +1877,8 @@ pub mod txn {
             "UPDATE app_intents SET reveal_until=0 WHERE uid=?1 OR target=?1",
             "UPDATE app_orders SET reveal_until=0 WHERE user_id=?1 OR target=?1",
         ] {
-            c.execute(sql, [id]).map_err(|e| format!("{}: {}", sql, e))?;
+            c.execute(sql, [id])
+                .map_err(|e| format!("{}: {}", sql, e))?;
         }
         Ok(())
     }
@@ -1440,8 +1908,13 @@ pub mod txn {
         }
         // its number goes to the next new user: that one must not inherit a place on a drained server
         let keys: Vec<(String, String)> = {
-            let mut s = c.prepare("SELECT k,v FROM settings WHERE k LIKE 'drain\\_keep:%' ESCAPE '\\'").map_err(|e| e.to_string())?;
-            let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<_>>>();
+            let mut s = c
+                .prepare("SELECT k,v FROM settings WHERE k LIKE 'drain\\_keep:%' ESCAPE '\\'")
+                .map_err(|e| e.to_string())?;
+            let v = s
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<rusqlite::Result<Vec<_>>>();
             v.map_err(|e| e.to_string())?
         };
         for (k, v) in keys {
@@ -1449,7 +1922,8 @@ pub mod txn {
                 if ids.contains(&id) {
                     ids.retain(|x| *x != id);
                     let v = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
-                    c.execute("UPDATE settings SET v=?1 WHERE k=?2", params![v, k]).map_err(|e| e.to_string())?;
+                    c.execute("UPDATE settings SET v=?1 WHERE k=?2", params![v, k])
+                        .map_err(|e| e.to_string())?;
                 }
             }
         }
@@ -1458,13 +1932,27 @@ pub mod txn {
 
     /// See `Db::promote_trial`
     pub fn promote_trial(c: &Connection, id: i64) -> Result<(), String> {
-        c.execute("UPDATE users SET notes='' WHERE id=?1 AND notes='trial'", [id]).map_err(|e| e.to_string())?;
+        c.execute(
+            "UPDATE users SET notes='' WHERE id=?1 AND notes='trial'",
+            [id],
+        )
+        .map_err(|e| e.to_string())?;
         if let Some(u) = user(c, id) {
             let up = u.username.to_uppercase();
             if let Some(base) = up.strip_suffix("-TEST") {
-                let taken: i64 = c.query_row("SELECT COUNT(*) FROM users WHERE UPPER(username)=?1", [base], |r| r.get(0)).map_err(|e| e.to_string())?;
+                let taken: i64 = c
+                    .query_row(
+                        "SELECT COUNT(*) FROM users WHERE UPPER(username)=?1",
+                        [base],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
                 if base.starts_with("USER") && taken == 0 {
-                    c.execute("UPDATE users SET username=?1 WHERE id=?2", params![base, id]).map_err(|e| e.to_string())?;
+                    c.execute(
+                        "UPDATE users SET username=?1 WHERE id=?2",
+                        params![base, id],
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
         }
@@ -1475,37 +1963,77 @@ pub mod txn {
     pub fn renew_plan(c: &Connection, id: i64, days: i64, gb: f64) -> Result<(), String> {
         let u = user(c, id).ok_or("user not found")?;
         let (days, gb) = (clamp_days(days), clamp_gb(gb));
-        let base = if u.expires_at > now() { u.expires_at } else { now() };
-        let exp = if days > 0 { base.saturating_add(days * 86400) } else { 0 };
+        let base = if u.expires_at > now() {
+            u.expires_at
+        } else {
+            now()
+        };
+        let exp = if days > 0 {
+            base.saturating_add(days * 86400)
+        } else {
+            0
+        };
         let lim = if gb > 0.0 { added_limit(&u, gb) } else { 0.0 };
-        c.execute("UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3", params![exp, lim, id]).map(|_| ()).map_err(|e| e.to_string())
+        c.execute(
+            "UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3",
+            params![exp, lim, id],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
     /// See `Db::gift`
     pub fn gift(c: &Connection, id: i64, days: i64, add_gb: f64) -> Result<bool, String> {
         let u = user(c, id).ok_or("user not found")?;
         let (days, add_gb) = (clamp_days(days), clamp_gb(add_gb));
-        let exp = if days > 0 && u.expires_at > 0 { u.expires_at.max(now()).saturating_add(days * 86400) } else { u.expires_at };
+        let exp = if days > 0 && u.expires_at > 0 {
+            u.expires_at.max(now()).saturating_add(days * 86400)
+        } else {
+            u.expires_at
+        };
         let lim = if add_gb > 0.0 && u.limit_gb > 0.0 {
-            if u.over_quota() { u.used_gb() + add_gb } else { u.limit_gb + add_gb }
+            if u.over_quota() {
+                u.used_gb() + add_gb
+            } else {
+                u.limit_gb + add_gb
+            }
         } else {
             u.limit_gb
         };
         if exp == u.expires_at && lim == u.limit_gb {
             return Ok(false);
         }
-        c.execute("UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3", params![exp, lim, id]).map(|_| true).map_err(|e| e.to_string())
+        c.execute(
+            "UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3",
+            params![exp, lim, id],
+        )
+        .map(|_| true)
+        .map_err(|e| e.to_string())
     }
 
     /// In-place upgrade of account `id` to tier `to` (only v2ray/gaming -> vip): the protocols `add` join what it
     /// has, the tier changes; its id, subscription code, credentials, volume, usage and end date stay exactly.
-    pub fn upgrade_tier(c: &Connection, id: i64, to: crate::access::Tier, add: &str) -> Result<User, String> {
+    pub fn upgrade_tier(
+        c: &Connection,
+        id: i64,
+        to: crate::access::Tier,
+        add: &str,
+    ) -> Result<User, String> {
         let u = user(c, id).ok_or("user not found")?;
         let from = u.tier();
         if !from.upgrades_to(to) {
-            return Err(format!("an account of tier {} cannot be upgraded to {}", from.as_str(), to.as_str()));
+            return Err(format!(
+                "an account of tier {} cannot be upgraded to {}",
+                from.as_str(),
+                to.as_str()
+            ));
         }
-        let mut list: Vec<String> = u.protocols.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        let mut list: Vec<String> = u
+            .protocols
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
         for p in add.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
             if !list.iter().any(|x| x == p) {
                 list.push(p.to_string());
@@ -1516,7 +2044,11 @@ pub mod txn {
             ps = to.strict_protocols().join(",");
         }
         // only from the tier read above: two upgrades at once change it once (3.82: as a strict account)
-        let n = c.execute("UPDATE users SET protocols=?1, tier=?2, strict=1 WHERE id=?3 AND tier=?4", params![ps, to.as_str(), id, u.tier_raw])
+        let n = c
+            .execute(
+                "UPDATE users SET protocols=?1, tier=?2, strict=1 WHERE id=?3 AND tier=?4",
+                params![ps, to.as_str(), id, u.tier_raw],
+            )
             .map_err(|e| e.to_string())?;
         if n != 1 {
             return Err("the account changed meanwhile".into());
@@ -1530,9 +2062,12 @@ pub mod txn {
         if id.trim().is_empty() {
             return Err("empty payment id".into());
         }
-        c.execute("INSERT OR IGNORE INTO pay_tx(id, method, oid, at) VALUES(?1, ?2, ?3, ?4)", params![id.trim(), method, oid, now()])
-            .map(|n| n == 1)
-            .map_err(|e| e.to_string())
+        c.execute(
+            "INSERT OR IGNORE INTO pay_tx(id, method, oid, at) VALUES(?1, ?2, ?3, ?4)",
+            params![id.trim(), method, oid, now()],
+        )
+        .map(|n| n == 1)
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -1546,7 +2081,6 @@ fn trim_logs(c: &Connection) {
         }
     }
 }
-
 
 /// Cores that no longer exist: stripped from every account and protocol list once (`retire_cores_once`)
 const RETIRED_CORES: &[&str] = &["mtun", "kping", "kmix"];
@@ -1627,22 +2161,56 @@ mod tests {
             INSERT INTO users(username, protocols) VALUES('oldpro','xray,hy2,awg,wg'),('oldvip','xray,hy2,awg,wg,dns');
             INSERT INTO plans(name) VALUES('BASIC · 30 گیگ · 30 روزه · 1 کاربر'),('دلخواه VIP · 25 گیگ · 30 روزه'),('Std'),('PRO · 40 گیگ · 30 روزه · 1 کاربر'),('VIP Gold');").unwrap();
         migrate_strict(&c).unwrap();
-        let strict = |name: &str| c.query_row("SELECT strict FROM users WHERE username=?1", [name], |r| r.get::<_, i64>(0)).unwrap();
+        let strict = |name: &str| {
+            c.query_row("SELECT strict FROM users WHERE username=?1", [name], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
         assert_eq!((strict("oldpro"), strict("oldvip")), (0, 0));
-        c.execute("INSERT INTO users(username, protocols) VALUES('newpro','awg,wg')", []).unwrap();
+        c.execute(
+            "INSERT INTO users(username, protocols) VALUES('newpro','awg,wg')",
+            [],
+        )
+        .unwrap();
         assert_eq!(strict("newpro"), 1);
-        let names: Vec<String> = c.prepare("SELECT name FROM plans ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
-        assert_eq!(names, vec!["30 گیگ · 30 روزه · 1 کاربر", "دلخواه 25 گیگ · 30 روزه", "Std", "40 گیگ · 30 روزه · 1 کاربر", "VIP Gold"]);
+        let names: Vec<String> = c
+            .prepare("SELECT name FROM plans ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "30 گیگ · 30 روزه · 1 کاربر",
+                "دلخواه 25 گیگ · 30 روزه",
+                "Std",
+                "40 گیگ · 30 روزه · 1 کاربر",
+                "VIP Gold"
+            ]
+        );
         // once: a name the admin writes later in the old shape stays, and a second run changes no account
-        c.execute("UPDATE plans SET name='BASIC · 99 گیگ · 30 روزه · 1 کاربر' WHERE id=3", []).unwrap();
+        c.execute(
+            "UPDATE plans SET name='BASIC · 99 گیگ · 30 روزه · 1 کاربر' WHERE id=3",
+            [],
+        )
+        .unwrap();
         migrate_strict(&c).unwrap();
-        assert_eq!(c.query_row("SELECT name FROM plans WHERE id=3", [], |r| r.get::<_, String>(0)).unwrap(), "BASIC · 99 گیگ · 30 روزه · 1 کاربر");
+        assert_eq!(
+            c.query_row("SELECT name FROM plans WHERE id=3", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "BASIC · 99 گیگ · 30 روزه · 1 کاربر"
+        );
         assert_eq!((strict("oldpro"), strict("newpro")), (0, 1));
         assert_eq!(clean_plan_name("30 گیگ · 30 روزه · 1 کاربر"), None);
     }
 
     fn temp_db() -> (std::path::PathBuf, Db) {
-        let dir = std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(dir.join("kanki.db").to_str().unwrap());
         (dir, db)
@@ -1671,29 +2239,62 @@ mod tests {
     fn an_old_database_moves_to_the_three_tiers_without_losing_anything() {
         let (dir, db) = temp_db();
         db.exec("INSERT INTO plans(name,days,gb,toman,service) VALUES('v',30,10,1000,'v2ray'),('g',30,10,2000,'game'),('x',30,10,3000,'vip')", &[]).unwrap();
-        db.exec("INSERT INTO orders(tg_id,plan_id,kind,status,created) VALUES(1,2,'new','done',0)", &[]).unwrap();
+        db.exec(
+            "INSERT INTO orders(tg_id,plan_id,kind,status,created) VALUES(1,2,'new','done',0)",
+            &[],
+        )
+        .unwrap();
         db.exec("INSERT INTO nodes(id,name,address,endpoint,token) VALUES('n1','DE','https://x','','t')", &[]).unwrap();
         db.exec("UPDATE nodes SET allowed_tiers=''", &[]).unwrap();
         db.set("default_tier", "gaming");
-        let g = db.create_user("oldg", 10.0, 30, 1, "awg,wg,dns", "", "", 0).unwrap();
-        let v = db.create_user("oldv", 10.0, 30, 1, "xray,hy2,awg", "", "", 0).unwrap();
-        db.exec("UPDATE users SET tier='gaming' WHERE id=?1", &[&g.id]).unwrap();
-        db.exec("UPDATE users SET tier='v2ray' WHERE id=?1", &[&v.id]).unwrap();
+        let g = db
+            .create_user("oldg", 10.0, 30, 1, "awg,wg,dns", "", "", 0)
+            .unwrap();
+        let v = db
+            .create_user("oldv", 10.0, 30, 1, "xray,hy2,awg", "", "", 0)
+            .unwrap();
+        db.exec("UPDATE users SET tier='gaming' WHERE id=?1", &[&g.id])
+            .unwrap();
+        db.exec("UPDATE users SET tier='v2ray' WHERE id=?1", &[&v.id])
+            .unwrap();
         drop(db);
         let db = Db::open(dir.join("kanki.db").to_str().unwrap());
-        let svc: Vec<String> = db.with(|c| { let mut s = c.prepare("SELECT service FROM plans ORDER BY id").unwrap(); let v = s.query_map([], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect(); v });
+        let svc: Vec<String> = db.with(|c| {
+            let mut s = c.prepare("SELECT service FROM plans ORDER BY id").unwrap();
+            let v = s
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .filter_map(|x| x.ok())
+                .collect();
+            v
+        });
         assert_eq!(svc, vec!["basic", "pro", "vip"]);
-        let plan_of_order: i64 = db.with(|c| c.query_row("SELECT plan_id FROM orders", [], |r| r.get(0)).unwrap());
+        let plan_of_order: i64 = db.with(|c| {
+            c.query_row("SELECT plan_id FROM orders", [], |r| r.get(0))
+                .unwrap()
+        });
         assert_eq!(plan_of_order, 2);
         assert_eq!(db.get("default_tier"), "pro");
         assert_eq!(db.node("n1").unwrap().allowed_tiers, "basic,pro,vip");
         let (g2, v2) = (db.user(g.id).unwrap(), db.user(v.id).unwrap());
-        assert_eq!((g2.tier_raw.as_str(), g2.protocols.as_str()), ("vip", "awg,wg,dns"));
-        assert_eq!((v2.tier_raw.as_str(), v2.protocols.as_str()), ("pro", "xray,hy2,awg"));
+        assert_eq!(
+            (g2.tier_raw.as_str(), g2.protocols.as_str()),
+            ("vip", "awg,wg,dns")
+        );
+        assert_eq!(
+            (v2.tier_raw.as_str(), v2.protocols.as_str()),
+            ("pro", "xray,hy2,awg")
+        );
         // opening it again changes nothing more
         drop(db);
         let db = Db::open(dir.join("kanki.db").to_str().unwrap());
-        assert_eq!((db.user(g.id).unwrap().tier_raw, db.user(v.id).unwrap().tier_raw), ("vip".to_string(), "pro".to_string()));
+        assert_eq!(
+            (
+                db.user(g.id).unwrap().tier_raw,
+                db.user(v.id).unwrap().tier_raw
+            ),
+            ("vip".to_string(), "pro".to_string())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1701,8 +2302,17 @@ mod tests {
     fn plan_services() {
         let (dir, db) = temp_db();
         // a plan made before 3.26 sells the full service
-        db.exec("INSERT INTO plans(name,days,gb,toman) VALUES('old',30,10,1000)", &[]).unwrap();
-        let s: String = db.with(|c| c.query_row("SELECT service FROM plans WHERE name='old'", [], |r| r.get(0)).unwrap());
+        db.exec(
+            "INSERT INTO plans(name,days,gb,toman) VALUES('old',30,10,1000)",
+            &[],
+        )
+        .unwrap();
+        let s: String = db.with(|c| {
+            c.query_row("SELECT service FROM plans WHERE name='old'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        });
         assert_eq!(s, "vip");
         // 3.70: vip is every core, whatever the «New user» defaults say
         assert_eq!(db.service_protocols("vip"), "xray,hy2,awg,wg,dns");
@@ -1714,8 +2324,13 @@ mod tests {
         db.set("v2ray_protocols", "wg");
         assert_eq!(db.service_protocols("basic"), "xray");
         db.set("v2ray_protocols", "xray,hy2");
-        let u = db.create_user("v2u", 10.0, 30, 1, "xray", "", "", 0).unwrap();
-        assert_eq!((u.service(), u.tier()), ("basic", crate::access::Tier::Basic));
+        let u = db
+            .create_user("v2u", 10.0, 30, 1, "xray", "", "", 0)
+            .unwrap();
+        assert_eq!(
+            (u.service(), u.tier()),
+            ("basic", crate::access::Tier::Basic)
+        );
         let u = db.create_user("hy", 10.0, 30, 1, "hy2", "", "", 0).unwrap();
         assert_eq!(u.service(), "basic");
         // 3.82: pro = the admin's WireGuard / AmneziaWG choice only (no V2Ray); never Kanki DNS
@@ -1725,16 +2340,24 @@ mod tests {
         assert_eq!(db.service_protocols("pro"), "awg");
         db.set("game_protocols", "dns");
         assert_eq!(db.service_protocols("pro"), "awg,wg");
-        let u = db.create_user("gm", 10.0, 30, 1, "wg,awg", "", "", 0).unwrap();
+        let u = db
+            .create_user("gm", 10.0, 30, 1, "wg,awg", "", "", 0)
+            .unwrap();
         assert_eq!(u.service(), "pro");
-        let u = db.create_user("gm2", 10.0, 30, 1, "xray,hy2,awg", "", "", 0).unwrap();
+        let u = db
+            .create_user("gm2", 10.0, 30, 1, "xray,hy2,awg", "", "", 0)
+            .unwrap();
         assert_eq!(u.service(), "pro");
         // Kanki DNS makes vip, and so does nothing at all (as before)
-        let u = db.create_user("vipu", 10.0, 30, 1, "wg,awg,hy2,dns,xray", "", "", 0).unwrap();
+        let u = db
+            .create_user("vipu", 10.0, 30, 1, "wg,awg,hy2,dns,xray", "", "", 0)
+            .unwrap();
         assert_eq!(u.service(), "vip");
         let u = db.create_user("none", 10.0, 30, 1, "", "", "", 0).unwrap();
         assert_eq!(u.service(), "vip");
-        let u = db.create_user("dn", 10.0, 30, 1, "xray,dns", "", "", 0).unwrap();
+        let u = db
+            .create_user("dn", 10.0, 30, 1, "xray,dns", "", "", 0)
+            .unwrap();
         assert_eq!(u.service(), "vip");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1744,7 +2367,11 @@ mod tests {
         let (dir, db) = temp_db();
         // unlimited volume, limited plan: the plan's GB on top of what was used
         let u = db.create_user("a", 0.0, 30, 1, "wg", "", "", 0).unwrap();
-        db.exec("UPDATE users SET used_bytes=?1 WHERE id=?2", &[&(50i64 * 1024 * 1024 * 1024), &u.id]).unwrap();
+        db.exec(
+            "UPDATE users SET used_bytes=?1 WHERE id=?2",
+            &[&(50i64 * 1024 * 1024 * 1024), &u.id],
+        )
+        .unwrap();
         db.renew_plan(u.id, 30, 20.0).unwrap();
         let v = db.user(u.id).unwrap();
         assert!((v.limit_gb - (v.used_gb() + 20.0)).abs() < 0.01 && !v.over_quota());
@@ -1773,11 +2400,20 @@ mod tests {
         }
         db.delete_user(u.id).unwrap();
         let left: Vec<(String, i64)> = db.with(|c| {
-            let mut s = c.prepare("SELECT status, target FROM orders ORDER BY id").unwrap();
-            let v: Vec<(String, i64)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect();
+            let mut s = c
+                .prepare("SELECT status, target FROM orders ORDER BY id")
+                .unwrap();
+            let v: Vec<(String, i64)> = s
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .flatten()
+                .collect();
             v
         });
-        let want: Vec<(String, i64)> = ["pending", "waiting", "error", "done"].iter().map(|s| (s.to_string(), 0)).collect();
+        let want: Vec<(String, i64)> = ["pending", "waiting", "error", "done"]
+            .iter()
+            .map(|s| (s.to_string(), 0))
+            .collect();
         assert_eq!(left, want);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1802,17 +2438,36 @@ mod tests {
         db.exec("CREATE TRIGGER no_trials BEFORE UPDATE ON app_trials BEGIN SELECT RAISE(ABORT, 'refused'); END", &[]).unwrap();
         assert!(db.delete_user(u.id).is_err());
         assert!(db.user(u.id).is_some());
-        assert_eq!(db.count("SELECT COUNT(*) FROM tg_tickets") + db.count("SELECT COUNT(*) FROM claims") + db.count("SELECT COUNT(*) FROM devices"), 3);
+        assert_eq!(
+            db.count("SELECT COUNT(*) FROM tg_tickets")
+                + db.count("SELECT COUNT(*) FROM claims")
+                + db.count("SELECT COUNT(*) FROM devices"),
+            3
+        );
         assert_eq!(db.get("drain_keep:n1"), format!("[{},99]", u.id));
         db.exec("DROP TRIGGER no_trials", &[]).unwrap();
         // then all of it at once
         db.delete_user(u.id).unwrap();
         assert!(db.user(u.id).is_none());
-        assert_eq!(db.count("SELECT COUNT(*) FROM tg_tickets") + db.count("SELECT COUNT(*) FROM claims") + db.count("SELECT COUNT(*) FROM devices"), 0);
-        assert_eq!(db.count("SELECT COUNT(*) FROM app_intents WHERE uid<>0 OR target<>0"), 0);
-        assert_eq!(db.count("SELECT COUNT(*) FROM app_orders WHERE user_id<>0 OR target<>0"), 0);
+        assert_eq!(
+            db.count("SELECT COUNT(*) FROM tg_tickets")
+                + db.count("SELECT COUNT(*) FROM claims")
+                + db.count("SELECT COUNT(*) FROM devices"),
+            0
+        );
+        assert_eq!(
+            db.count("SELECT COUNT(*) FROM app_intents WHERE uid<>0 OR target<>0"),
+            0
+        );
+        assert_eq!(
+            db.count("SELECT COUNT(*) FROM app_orders WHERE user_id<>0 OR target<>0"),
+            0
+        );
         // the device keeps its used trial, the payment row stays
-        assert_eq!(db.count("SELECT COUNT(*) FROM app_trials WHERE device_hash='d1' AND user_id=0"), 1);
+        assert_eq!(
+            db.count("SELECT COUNT(*) FROM app_trials WHERE device_hash='d1' AND user_id=0"),
+            1
+        );
         assert_eq!(db.count("SELECT COUNT(*) FROM app_orders"), 1);
         assert_eq!(db.get("drain_keep:n1"), "[99]");
         let again = db.create_user("b", 1.0, 30, 1, "wg", "", "", 0).unwrap();
@@ -1827,14 +2482,19 @@ mod tests {
         let u = db.create_user("a", 1.0, 30, 1, "wg", "", "", 0).unwrap();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             db.immediate(|c| -> Result<(), String> {
-                c.execute("UPDATE users SET limit_gb=99 WHERE id=?1", [u.id]).map_err(|e| e.to_string())?;
+                c.execute("UPDATE users SET limit_gb=99 WHERE id=?1", [u.id])
+                    .map_err(|e| e.to_string())?;
                 panic!("in the middle of a change");
             })
         }));
         assert!(r.is_err());
         // the half change is gone and the next transaction opens normally
         assert_eq!(db.user(u.id).unwrap().limit_gb, 1.0);
-        db.immediate(|c| c.execute("UPDATE users SET limit_gb=2 WHERE id=?1", [u.id]).map_err(|e| e.to_string())).unwrap();
+        db.immediate(|c| {
+            c.execute("UPDATE users SET limit_gb=2 WHERE id=?1", [u.id])
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
         assert_eq!(db.user(u.id).unwrap().limit_gb, 2.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1855,7 +2515,9 @@ mod tests {
         }
         assert_eq!(db.user(u.id).unwrap().limit_gb, 26.0);
         assert!(db.extend(9999, 1, 1.0).is_err());
-        let w = db.create_user("w", f64::NAN, 30, -5, "wg", "", "", 0).unwrap();
+        let w = db
+            .create_user("w", f64::NAN, 30, -5, "wg", "", "", 0)
+            .unwrap();
         assert_eq!((w.limit_gb, w.max_conn), (0.0, 0));
         let h = db.create_user("h", 1e12, 30, 1, "wg", "", "", 0).unwrap();
         assert_eq!(h.limit_gb, 1_000_000.0);
@@ -1868,14 +2530,28 @@ mod tests {
         let u = db.create_user("a", 1.0, 30, 1, "xray", "", "", 5).unwrap();
         // the first open sets the tiers and marks it done; an account the admin made vip stays vip on a restart
         assert_eq!(db.get("mig_364_access"), "1");
-        db.exec("UPDATE users SET tier='vip' WHERE id=?1", &[&u.id]).unwrap();
+        db.exec("UPDATE users SET tier='vip' WHERE id=?1", &[&u.id])
+            .unwrap();
         drop(db);
         let db = Db::open(dir.join("kanki.db").to_str().unwrap());
         assert_eq!(db.user(u.id).unwrap().tier_raw, "vip");
         assert_eq!(db.users_of_tg(5).len(), 1);
         assert!(db.users_of_tg(6).is_empty());
-        for ix in ["users_code", "users_tg", "orders_tg_target_status", "orders_target_status"] {
-            assert_eq!(db.count(&format!("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='{}'", ix)), 1, "{}", ix);
+        for ix in [
+            "users_code",
+            "users_tg",
+            "orders_tg_target_status",
+            "orders_target_status",
+        ] {
+            assert_eq!(
+                db.count(&format!(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='{}'",
+                    ix
+                )),
+                1,
+                "{}",
+                ix
+            );
         }
         assert!(Db::try_open(dir.join("no/such/dir/kanki.db").to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1904,41 +2580,86 @@ mod tests {
     /// and every setting; an account left with none gets its tier's list; it runs once and survives a reopen
     #[test]
     fn retired_cores_are_gone_from_accounts_and_settings() {
-        let dir = std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("kanki.db");
         let only;
         {
             let db = Db::open(path.to_str().unwrap());
-            db.create_user("a", 1.0, 30, 1, "wg,mtun", "", "", 0).unwrap();
-            db.create_user("b", 1.0, 30, 1, "xray,kmix,kping,awg", "", "", 0).unwrap();
+            db.create_user("a", 1.0, 30, 1, "wg,mtun", "", "", 0)
+                .unwrap();
+            db.create_user("b", 1.0, 30, 1, "xray,kmix,kping,awg", "", "", 0)
+                .unwrap();
             db.create_user("c", 1.0, 30, 1, "xray", "", "", 0).unwrap();
             only = db.create_user("d", 1.0, 30, 1, "kmix", "", "", 0).unwrap();
-            db.exec("UPDATE users SET tier='pro' WHERE id=?1", &[&only.id]).unwrap();
-            db.exec("UPDATE users SET tier='pro' WHERE username='c'", &[]).unwrap();
+            db.exec("UPDATE users SET tier='pro' WHERE id=?1", &[&only.id])
+                .unwrap();
+            db.exec("UPDATE users SET tier='pro' WHERE username='c'", &[])
+                .unwrap();
             db.set("default_protocols", "wg,awg,hy2,kmix,mtun");
             db.set("game_protocols", "wg,awg,kmix");
             db.set("vip_protocols", "kmix,dns");
-            for k in ["kping_cfg", "mtun_cfg", "kmix_port", "kmix_secret", "kmix_nodes", "kmix_on"] {
+            for k in [
+                "kping_cfg",
+                "mtun_cfg",
+                "kmix_port",
+                "kmix_secret",
+                "kmix_nodes",
+                "kmix_on",
+            ] {
                 db.set(k, "x");
             }
             db.set("mig_385_cores", "");
         }
         let db = Db::open(path.to_str().unwrap());
-        let mut protos: Vec<(String, String)> = db.users().iter().map(|u| (u.username.clone(), u.protocols.clone())).collect();
+        let mut protos: Vec<(String, String)> = db
+            .users()
+            .iter()
+            .map(|u| (u.username.clone(), u.protocols.clone()))
+            .collect();
         protos.sort();
         assert_eq!(
             protos,
-            vec![("a".into(), "wg".into()), ("b".into(), "xray,awg".into()), ("c".into(), "xray".into()), ("d".into(), "wg,awg".into())]
+            vec![
+                ("a".into(), "wg".into()),
+                ("b".into(), "xray,awg".into()),
+                ("c".into(), "xray".into()),
+                ("d".into(), "wg,awg".into())
+            ]
         );
-        assert_eq!((db.get("default_protocols"), db.get("game_protocols"), db.get("vip_protocols")), ("wg,awg,hy2".into(), "wg,awg".into(), "dns".into()));
+        assert_eq!(
+            (
+                db.get("default_protocols"),
+                db.get("game_protocols"),
+                db.get("vip_protocols")
+            ),
+            ("wg,awg,hy2".into(), "wg,awg".into(), "dns".into())
+        );
         // the stored tier survives a restart: a list of only the old gaming core lifts nobody to VIP, and a PRO
         // account whose list is only Xray is not cut back to basic
-        let tiers: Vec<(String, String)> = db.users().iter().filter(|u| u.username == "c" || u.username == "d").map(|u| (u.username.clone(), u.tier_raw.clone())).collect();
+        let tiers: Vec<(String, String)> = db
+            .users()
+            .iter()
+            .filter(|u| u.username == "c" || u.username == "d")
+            .map(|u| (u.username.clone(), u.tier_raw.clone()))
+            .collect();
         assert_eq!(tiers.len(), 2);
         assert!(tiers.iter().all(|(_, t)| t == "pro"), "{:?}", tiers);
-        for k in ["kping_cfg", "mtun_cfg", "kmix_port", "kmix_secret", "kmix_nodes", "kmix_on"] {
-            assert_eq!(db.count(&format!("SELECT COUNT(*) FROM settings WHERE k='{}'", k)), 0, "{}", k);
+        for k in [
+            "kping_cfg",
+            "mtun_cfg",
+            "kmix_port",
+            "kmix_secret",
+            "kmix_nodes",
+            "kmix_on",
+        ] {
+            assert_eq!(
+                db.count(&format!("SELECT COUNT(*) FROM settings WHERE k='{}'", k)),
+                0,
+                "{}",
+                k
+            );
         }
         assert_eq!(db.get("mig_385_cores"), "1");
         // a second open finds nothing to do and changes nothing
@@ -1951,23 +2672,37 @@ mod tests {
 
     #[test]
     fn mixplus_is_cleaned_out() {
-        let dir = std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("kanki.db");
         {
             let db = Db::open(path.to_str().unwrap());
-            db.create_user("a", 1.0, 30, 1, "wg,kgame,dns", "", "", 0).unwrap();
+            db.create_user("a", 1.0, 30, 1, "wg,kgame,dns", "", "", 0)
+                .unwrap();
             db.create_user("b", 1.0, 30, 1, "kgame", "", "", 0).unwrap();
-            db.create_user("c", 1.0, 30, 1, "awg,khq", "", "", 0).unwrap();
+            db.create_user("c", 1.0, 30, 1, "awg,khq", "", "", 0)
+                .unwrap();
             db.set("default_protocols", "wg,awg,kgame");
             db.set("kgame_cfg", "{}");
             db.set("kc_door", "x");
         }
         // the cleanup runs when the database is opened again (on the next start)
         let db = Db::open(path.to_str().unwrap());
-        let mut protos: Vec<(String, String)> = db.users().iter().map(|u| (u.username.clone(), u.protocols.clone())).collect();
+        let mut protos: Vec<(String, String)> = db
+            .users()
+            .iter()
+            .map(|u| (u.username.clone(), u.protocols.clone()))
+            .collect();
         protos.sort();
-        assert_eq!(protos, vec![("a".into(), "wg,dns".into()), ("b".into(), "".into()), ("c".into(), "awg".into())]);
+        assert_eq!(
+            protos,
+            vec![
+                ("a".into(), "wg,dns".into()),
+                ("b".into(), "".into()),
+                ("c".into(), "awg".into())
+            ]
+        );
         assert_eq!(db.get("default_protocols"), "wg,awg");
         assert_eq!(db.get("kgame_cfg"), "");
         assert_eq!(db.get("kc_door"), "");

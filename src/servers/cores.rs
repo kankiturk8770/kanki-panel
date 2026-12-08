@@ -25,7 +25,10 @@ fn edit() -> MutexGuard<'static, ()> {
 }
 
 fn save(app: &App, m: &HashMap<String, Vec<String>>) {
-    app.db.set("core_off", &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()));
+    app.db.set(
+        "core_off",
+        &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()),
+    );
 }
 
 /// The cores off on node `nid`: the ones switched off, and the ones its role does not run
@@ -88,7 +91,10 @@ pub fn set(app: &App, nid: &str, core: &str, off: bool) -> Result<(), String> {
 pub fn all_off(app: &App, nid: &str) {
     let _edit = edit();
     let mut m = load(app);
-    m.insert(nid.to_string(), CORES.iter().map(|c| c.0.to_string()).collect());
+    m.insert(
+        nid.to_string(),
+        CORES.iter().map(|c| c.0.to_string()).collect(),
+    );
     save(app, &m);
 }
 
@@ -115,11 +121,13 @@ fn port_of(core: &str, conf: &str) -> Option<u16> {
 
 /// `ListenPort = 51820 # moved` -> 51820
 fn listen_port(t: &str) -> Option<u16> {
-    t.lines().find_map(|l| {
-        let l = l.split('#').next().unwrap_or("").trim();
-        l.strip_prefix("ListenPort").map(|r| r.trim_start_matches([' ', '\t', '=']).trim().parse().ok())
-    })
-    .flatten()
+    t.lines()
+        .find_map(|l| {
+            let l = l.split('#').next().unwrap_or("").trim();
+            l.strip_prefix("ListenPort")
+                .map(|r| r.trim_start_matches([' ', '\t', '=']).trim().parse().ok())
+        })
+        .flatten()
 }
 
 fn systemctl(args: &[&str]) -> bool {
@@ -130,10 +138,15 @@ fn systemctl(args: &[&str]) -> bool {
 /// unreadable file means none (as before the panel ever sent one)
 pub fn switched_off() -> std::collections::BTreeSet<String> {
     match std::fs::read_to_string(LAST) {
-        Ok(t) => serde_json::from_str::<Vec<String>>(&t).map(|v| v.into_iter().collect()).unwrap_or_else(|e| {
-            eprintln!("cores: {} is not readable ({}); treating every core as on", LAST, e);
-            Default::default()
-        }),
+        Ok(t) => serde_json::from_str::<Vec<String>>(&t)
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "cores: {} is not readable ({}); treating every core as on",
+                    LAST, e
+                );
+                Default::default()
+            }),
         Err(_) => Default::default(),
     }
 }
@@ -141,8 +154,15 @@ pub fn switched_off() -> std::collections::BTreeSet<String> {
 /// Applies the panel's list on this server. Only what changed since the last list is touched, so a
 /// service stopped by hand (Dashboard > Services) is not started again by every sync. Blocking.
 pub fn apply(off: &[String]) {
-    let last: Vec<String> = std::fs::read_to_string(LAST).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let mut want: Vec<String> = off.iter().filter(|c| CORES.iter().any(|x| x.0 == c.as_str())).cloned().collect();
+    let last: Vec<String> = std::fs::read_to_string(LAST)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let mut want: Vec<String> = off
+        .iter()
+        .filter(|c| CORES.iter().any(|x| x.0 == c.as_str()))
+        .cloned()
+        .collect();
     want.sort();
     want.dedup();
     if want == last {
@@ -152,7 +172,10 @@ pub fn apply(off: &[String]) {
     // here, so the next sync tries it again
     let mut applied = last.clone();
     for (core, unit, conf) in CORES {
-        let (now_off, was_off) = (want.iter().any(|c| c == core), last.iter().any(|c| c == core));
+        let (now_off, was_off) = (
+            want.iter().any(|c| c == core),
+            last.iter().any(|c| c == core),
+        );
         if now_off == was_off {
             continue;
         }
@@ -187,7 +210,11 @@ pub fn apply(off: &[String]) {
         if ok {
             record(&mut applied, core, now_off);
         } else {
-            eprintln!("{}: could not be switched {} (trying again on the next sync)", core, if now_off { "off" } else { "on" });
+            eprintln!(
+                "{}: could not be switched {} (trying again on the next sync)",
+                core,
+                if now_off { "off" } else { "on" }
+            );
         }
     }
     if let Err(e) = std::fs::create_dir_all("/var/lib/kanki") {
@@ -218,15 +245,22 @@ mod tests {
     use std::sync::{atomic::AtomicI64, Arc, Mutex};
 
     fn app() -> Arc<crate::App> {
-        let dir = std::env::temp_dir().join(format!("kanki-cores-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-cores-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
         Arc::new(crate::App {
             db,
             env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         })
     }
 
@@ -247,9 +281,16 @@ mod tests {
         // a node from before: nothing stored, every core on
         assert!(!super::is_off(&a, "old", "wg") && !super::is_off(&a, "old", "hy2"));
         super::all_off(&a, "new");
-        assert!(super::is_off(&a, "new", "wg") && super::is_off(&a, "new", "awg") && super::is_off(&a, "new", "hy2"));
+        assert!(
+            super::is_off(&a, "new", "wg")
+                && super::is_off(&a, "new", "awg")
+                && super::is_off(&a, "new", "hy2")
+        );
         super::set(&a, "new", "awg", false).unwrap();
-        assert_eq!(super::off_list(&a, "new"), vec!["hy2".to_string(), "wg".to_string()]);
+        assert_eq!(
+            super::off_list(&a, "new"),
+            vec!["hy2".to_string(), "wg".to_string()]
+        );
         assert!(super::set(&a, "new", "dns", true).is_err());
         super::forget(&a, "new");
         assert!(super::off_list(&a, "new").is_empty());
@@ -261,21 +302,40 @@ mod tests {
         let hs: Vec<_> = (0..12)
             .map(|i| {
                 let a = a.clone();
-                std::thread::spawn(move || super::set(&a, &format!("n{}", i % 4), ["wg", "awg", "hy2"][i / 4], true).unwrap())
+                std::thread::spawn(move || {
+                    super::set(
+                        &a,
+                        &format!("n{}", i % 4),
+                        ["wg", "awg", "hy2"][i / 4],
+                        true,
+                    )
+                    .unwrap()
+                })
             })
             .collect();
         for h in hs {
             h.join().unwrap();
         }
         for n in 0..4 {
-            assert_eq!(super::load(&a)[&format!("n{}", n)].len(), 3, "a switch was lost: {:?}", super::load(&a));
+            assert_eq!(
+                super::load(&a)[&format!("n{}", n)].len(),
+                3,
+                "a switch was lost: {:?}",
+                super::load(&a)
+            );
         }
     }
 
     #[test]
     fn the_port_is_read_past_comments() {
-        assert_eq!(super::listen_port("[Interface]\nListenPort = 51820   # moved by Kanki\n"), Some(51820));
-        assert_eq!(super::listen_port("# ListenPort = 1\nListenPort=51821\n"), Some(51821));
+        assert_eq!(
+            super::listen_port("[Interface]\nListenPort = 51820   # moved by Kanki\n"),
+            Some(51820)
+        );
+        assert_eq!(
+            super::listen_port("# ListenPort = 1\nListenPort=51821\n"),
+            Some(51821)
+        );
         assert_eq!(super::listen_port("ListenPort = x\n"), None);
     }
 }

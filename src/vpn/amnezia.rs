@@ -11,12 +11,19 @@
 use serde_json::{json, Map, Value};
 
 /// The platforms a backup is made for: (code in buttons and URLs, AppPlatform value, name to show)
-pub const PLATFORMS: [(&str, &str, &str); 3] = [("i", "iOS", "iPhone"), ("a", "Android", "Android"), ("w", "Windows", "Windows")];
+pub const PLATFORMS: [(&str, &str, &str); 3] = [
+    ("i", "iOS", "iPhone"),
+    ("a", "Android", "Android"),
+    ("w", "Windows", "Windows"),
+];
 
 /// AppPlatform of a platform code ("i", "a", "w") or name (any case); None for anything else
 pub fn platform(code: &str) -> Option<&'static str> {
     let c = code.trim().to_lowercase();
-    PLATFORMS.iter().find(|p| p.0 == c || p.1.to_lowercase() == c || p.2.to_lowercase() == c).map(|p| p.1)
+    PLATFORMS
+        .iter()
+        .find(|p| p.0 == c || p.1.to_lowercase() == c || p.2.to_lowercase() == c)
+        .map(|p| p.1)
 }
 
 /// The flag of a country code ("TR" -> 🇹🇷); empty for anything that is not two letters
@@ -25,14 +32,25 @@ pub fn flag(cc: &str) -> String {
     if c.len() != 2 || !c.chars().all(|x| x.is_ascii_uppercase()) {
         return String::new();
     }
-    c.chars().filter_map(|x| char::from_u32(0x1F1E6 + (x as u32 - 'A' as u32))).collect()
+    c.chars()
+        .filter_map(|x| char::from_u32(0x1F1E6 + (x as u32 - 'A' as u32)))
+        .collect()
 }
 
 /// The AmneziaWG keys the panel writes (the app copies every one it finds into last_config)
-const AWG_KEYS: [&str; 16] = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"];
+const AWG_KEYS: [&str; 16] = [
+    "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4",
+    "I5",
+];
 
 /// The keys of a .conf's `[Peer]` section; every other key belongs to `[Interface]`
-const PEER_KEYS: [&str; 5] = ["PublicKey", "PresharedKey", "Endpoint", "AllowedIPs", "PersistentKeepalive"];
+const PEER_KEYS: [&str; 5] = [
+    "PublicKey",
+    "PresharedKey",
+    "Endpoint",
+    "AllowedIPs",
+    "PersistentKeepalive",
+];
 
 /// key = value lines of a .conf, as one map (the app reads them that way). 3.85: checked first: one `[Interface]`
 /// and one `[Peer]`, each key in its own section and only once, comments dropped. None for anything else (a second
@@ -92,14 +110,24 @@ fn uuid4() -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{:02x}", x)).collect();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 /// The link schemes AmneziaVPN reads as Xray (its import: vless, vmess, trojan, ss without a plugin; checked
 /// against the app's source, client/core/controllers/selfhosted/importController.cpp). Hysteria2 is not one.
 fn xray_link(conf: &str) -> bool {
     let c = conf.trim();
-    ["vless://", "vmess://", "trojan://"].iter().any(|p| c.starts_with(p)) || (c.starts_with("ss://") && !c.contains("plugin="))
+    ["vless://", "vmess://", "trojan://"]
+        .iter()
+        .any(|p| c.starts_with(p))
+        || (c.starts_with("ss://") && !c.contains("plugin="))
 }
 
 /// An Xray link as the app keeps it after importing one: the whole client config (a socks inbound on
@@ -107,14 +135,21 @@ fn xray_link(conf: &str) -> bool {
 /// of its Xray container ("amnezia-ssxray" for Shadowsocks)
 fn xray_server(link: &str, description: &str) -> Option<Value> {
     let out = crate::xray::panel::link_outbound(link).ok()?;
-    let host = out["settings"]["vnext"][0]["address"].as_str().or(out["settings"]["servers"][0]["address"].as_str())?.to_string();
+    let host = out["settings"]["vnext"][0]["address"]
+        .as_str()
+        .or(out["settings"]["servers"][0]["address"].as_str())?
+        .to_string();
     let config = json!({
         "log": { "loglevel": "error" },
         "inbounds": [{ "listen": "127.0.0.1", "port": 10808, "protocol": "socks", "settings": { "udp": true } }],
         "outbounds": [out],
     });
     let ss = link.trim().starts_with("ss://");
-    let (container, key) = if ss { ("amnezia-ssxray", "ssxray") } else { ("amnezia-xray", "xray") };
+    let (container, key) = if ss {
+        ("amnezia-ssxray", "ssxray")
+    } else {
+        ("amnezia-xray", "xray")
+    };
     Some(json!({
         "containers": [{
             "container": container,
@@ -131,19 +166,31 @@ fn xray_server(link: &str, description: &str) -> Option<Value> {
 pub fn server(conf: &str, description: &str) -> Option<Value> {
     // 3.85: a link is one line (a URL in a comment of a WireGuard config made it count as a link)
     if !conf.trim().contains('\n') && conf.trim().contains("://") {
-        return if xray_link(conf) { xray_server(conf, description) } else { None };
+        return if xray_link(conf) {
+            xray_server(conf, description)
+        } else {
+            None
+        };
     }
     let m = conf_map(conf)?;
     let (priv_key, addr, pub_key) = (s(&m, "PrivateKey"), s(&m, "Address"), s(&m, "PublicKey"));
     let psk = s(&m, "PresharedKey");
-    if !crate::wg::wg_key(priv_key) || addr.is_empty() || !crate::wg::wg_key(pub_key) || !(psk.is_empty() || crate::wg::wg_key(psk)) {
+    if !crate::wg::wg_key(priv_key)
+        || addr.is_empty()
+        || !crate::wg::wg_key(pub_key)
+        || !(psk.is_empty() || crate::wg::wg_key(psk))
+    {
         return None;
     }
     // Endpoint = host:port, or [v6]:port
     let (host, port) = endpoint(s(&m, "Endpoint"))?;
     let port = port.to_string();
     let awg = AWG_KEYS.iter().any(|k| !s(&m, k).is_empty());
-    let (proto, container) = if awg { ("awg", "amnezia-awg") } else { ("wireguard", "amnezia-wireguard") };
+    let (proto, container) = if awg {
+        ("awg", "amnezia-awg")
+    } else {
+        ("wireguard", "amnezia-wireguard")
+    };
 
     let mut last = Map::new();
     last.insert("config".into(), json!(conf));
@@ -156,16 +203,27 @@ pub fn server(conf: &str, description: &str) -> Option<Value> {
     }
     last.insert("server_pub_key".into(), json!(pub_key));
     if !s(&m, "PersistentKeepalive").is_empty() {
-        last.insert("persistent_keep_alive".into(), json!(s(&m, "PersistentKeepalive")));
+        last.insert(
+            "persistent_keep_alive".into(),
+            json!(s(&m, "PersistentKeepalive")),
+        );
     }
-    let allowed: Vec<&str> = s(&m, "AllowedIPs").split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let allowed: Vec<&str> = s(&m, "AllowedIPs")
+        .split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
     last.insert("allowed_ips".into(), json!(allowed));
     for k in AWG_KEYS {
         if !s(&m, k).is_empty() {
             last.insert(k.into(), json!(s(&m, k)));
         }
     }
-    let mtu = match s(&m, "MTU") { "" if awg => "1280", "" => "1376", x => x };
+    let mtu = match s(&m, "MTU") {
+        "" if awg => "1280",
+        "" => "1376",
+        x => x,
+    };
     last.insert("mtu".into(), json!(mtu));
 
     let mut entry = json!({
@@ -184,7 +242,11 @@ pub fn server(conf: &str, description: &str) -> Option<Value> {
         "storageServerId": uuid4(),
     });
     // DNS = a, b: the app keeps the first two
-    let dns: Vec<&str> = s(&m, "DNS").split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let dns: Vec<&str> = s(&m, "DNS")
+        .split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
     if dns.len() >= 2 {
         entry["dns1"] = json!(dns[0]);
         entry["dns2"] = json!(dns[1]);
@@ -195,7 +257,10 @@ pub fn server(conf: &str, description: &str) -> Option<Value> {
 /// The whole backup file for one platform ("iOS", "Android", "Windows"); the first server is the default.
 /// None when no config could be read.
 pub fn backup(configs: &[(String, String)], platform: &str) -> Option<String> {
-    let servers: Vec<Value> = configs.iter().filter_map(|(name, conf)| server(conf, name)).collect();
+    let servers: Vec<Value> = configs
+        .iter()
+        .filter_map(|(name, conf)| server(conf, name))
+        .collect();
     let first = servers.first()?["storageServerId"].clone();
     let mut cfg = json!({
         "AppPlatform": platform,
@@ -218,7 +283,11 @@ pub fn backup(configs: &[(String, String)], platform: &str) -> Option<String> {
 
 /// The file name: the config name of the user, then .backup (the app lists only that extension)
 pub fn file_name(who: &str) -> String {
-    let w: String = who.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(32).collect();
+    let w: String = who
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
     format!("{}.backup", if w.is_empty() { "kanki" } else { &w })
 }
 
@@ -231,7 +300,12 @@ mod tests {
 
     fn servers_of(b: &str) -> (Value, Vec<Value>) {
         let v: Value = serde_json::from_str(b).unwrap();
-        let list: Vec<Value> = serde_json::from_str(v["Servers/serversList"].as_str().expect("the list is a string")).unwrap();
+        let list: Vec<Value> = serde_json::from_str(
+            v["Servers/serversList"]
+                .as_str()
+                .expect("the list is a string"),
+        )
+        .unwrap();
         (v, list)
     }
 
@@ -243,13 +317,34 @@ mod tests {
             ("🇹🇷 AmneziaWG · TR".to_string(), AWG.to_string()),
             ("🇹🇷 VLESS · TR".to_string(), vless.to_string()),
             ("🇩🇪 SS · DE".to_string(), ss.to_string()),
-            ("hy2".to_string(), "hysteria2://pass@nl.example.com:443?sni=x#NL".to_string()),
-            ("ss plugin".to_string(), "ss://YWVzLTI1Ni1nY206cGFzcw@de.example.com:8388?plugin=v2ray-plugin#X".to_string()),
+            (
+                "hy2".to_string(),
+                "hysteria2://pass@nl.example.com:443?sni=x#NL".to_string(),
+            ),
+            (
+                "ss plugin".to_string(),
+                "ss://YWVzLTI1Ni1nY206cGFzcw@de.example.com:8388?plugin=v2ray-plugin#X".to_string(),
+            ),
         ];
         let (_, list) = servers_of(&backup(&cfgs, "iOS").unwrap());
-        assert_eq!(list.len(), 3, "Hysteria2 and Shadowsocks with a plugin are not in it");
+        assert_eq!(
+            list.len(),
+            3,
+            "Hysteria2 and Shadowsocks with a plugin are not in it"
+        );
         let x = &list[1];
-        assert_eq!((x["defaultContainer"].as_str(), x["hostName"].as_str(), x["description"].as_str()), (Some("amnezia-xray"), Some("tr.example.com"), Some("🇹🇷 VLESS · TR")));
+        assert_eq!(
+            (
+                x["defaultContainer"].as_str(),
+                x["hostName"].as_str(),
+                x["description"].as_str()
+            ),
+            (
+                Some("amnezia-xray"),
+                Some("tr.example.com"),
+                Some("🇹🇷 VLESS · TR")
+            )
+        );
         let c = &x["containers"][0];
         assert_eq!(c["container"], "amnezia-xray");
         assert_eq!(c["xray"]["isThirdPartyConfig"], true);
@@ -259,8 +354,14 @@ mod tests {
         let o = &cfg["outbounds"][0];
         assert_eq!(o["protocol"], "vless");
         assert_eq!(o["streamSettings"]["security"], "reality");
-        assert_eq!(o["streamSettings"]["realitySettings"]["publicKey"], "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
-        assert_eq!(o["settings"]["vnext"][0]["users"][0]["flow"], "xtls-rprx-vision");
+        assert_eq!(
+            o["streamSettings"]["realitySettings"]["publicKey"],
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+        assert_eq!(
+            o["settings"]["vnext"][0]["users"][0]["flow"],
+            "xtls-rprx-vision"
+        );
         assert_eq!(list[2]["defaultContainer"], "amnezia-ssxray");
         assert_eq!(list[2]["containers"][0]["container"], "amnezia-ssxray");
         assert!(list[2]["containers"][0]["ssxray"]["last_config"].is_string());
@@ -274,24 +375,37 @@ mod tests {
         assert_eq!(c["container"], "amnezia-awg");
         assert_eq!(c["awg"]["isThirdPartyConfig"], true);
         assert_eq!(c["awg"]["port"], "51821");
-        let last: Value = serde_json::from_str(c["awg"]["last_config"].as_str().expect("last_config is a string")).unwrap();
+        let last: Value = serde_json::from_str(
+            c["awg"]["last_config"]
+                .as_str()
+                .expect("last_config is a string"),
+        )
+        .unwrap();
         assert_eq!(last["config"], AWG);
         assert_eq!(last["hostName"], "de1.example.net");
         assert_eq!(last["port"], 51821);
         assert_eq!(last["client_ip"], "10.8.0.5/32");
-        assert_eq!(last["psk_key"], "cHNra2V5cHNra2V5cHNra2V5cHNra2V5cHNra2V5MDA=");
+        assert_eq!(
+            last["psk_key"],
+            "cHNra2V5cHNra2V5cHNra2V5cHNra2V5cHNra2V5MDA="
+        );
         assert_eq!(last["H1"], "1234");
         assert_eq!(last["I1"], "<r 2><b 0x8580>");
         assert_eq!(last["mtu"], "1380");
         assert_eq!(last["allowed_ips"], json!(["0.0.0.0/0", "::/0"]));
-        assert_eq!((s["dns1"].as_str(), s["dns2"].as_str()), (Some("1.1.1.1"), Some("8.8.8.8")));
+        assert_eq!(
+            (s["dns1"].as_str(), s["dns2"].as_str()),
+            (Some("1.1.1.1"), Some("8.8.8.8"))
+        );
     }
 
     #[test]
     fn a_config_that_is_not_one_interface_and_one_peer_is_left_out() {
         assert!(server(AWG, "x").is_some() && server(WG, "x").is_some());
         let two_peers = format!("{}\n[Peer]\nPublicKey = cHVibGlja2V5cHVibGlja2V5cHVibGlja2V5cHViMDE=\nEndpoint = 1.2.3.4:5\n", WG);
-        let out_of_place = WG.replace("Address = 10.9.0.5/32\n", "").replace("AllowedIPs", "Address = 10.9.0.5/32\nAllowedIPs");
+        let out_of_place = WG
+            .replace("Address = 10.9.0.5/32\n", "")
+            .replace("AllowedIPs", "Address = 10.9.0.5/32\nAllowedIPs");
         let twice = WG.replace("DNS = 1.1.1.1", "DNS = 1.1.1.1\nDNS = 9.9.9.9");
         let short_key = WG.replace("d2dwdWJ3Z3B1YndncHVid2dwdWJ3Z3B1YndncHViMDA=", "d2dwdWI=");
         let line_in_key = WG.replace("PublicKey = ", "PublicKey = \nEndpoint = 6.6.6.6:1\n");
@@ -311,7 +425,12 @@ mod tests {
         assert!(server(&format!("# from https://panel.example.com/x\n{}", WG), "x").is_some());
         // a comment is not a value
         let commented = WG.replace("DNS = 1.1.1.1", "DNS = 1.1.1.1 # cloudflare\n# MTU = 9000");
-        let last: Value = serde_json::from_str(server(&commented, "x").unwrap()["containers"][0]["wireguard"]["last_config"].as_str().unwrap()).unwrap();
+        let last: Value = serde_json::from_str(
+            server(&commented, "x").unwrap()["containers"][0]["wireguard"]["last_config"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(last["mtu"], "1376");
     }
 
@@ -319,7 +438,12 @@ mod tests {
     fn a_plain_wireguard_config_stays_wireguard() {
         let s = server(WG, "FINLAND").unwrap();
         assert_eq!(s["containers"][0]["container"], "amnezia-wireguard");
-        let last: Value = serde_json::from_str(s["containers"][0]["wireguard"]["last_config"].as_str().unwrap()).unwrap();
+        let last: Value = serde_json::from_str(
+            s["containers"][0]["wireguard"]["last_config"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(last["hostName"], "2001:db8::1");
         assert_eq!(last["mtu"], "1376");
         assert!(last.get("psk_key").is_none());
@@ -328,7 +452,11 @@ mod tests {
 
     #[test]
     fn a_backup_holds_every_server_once_with_its_own_id() {
-        let cfgs = vec![("GERMANY".to_string(), AWG.to_string()), ("bad".to_string(), "nothing".to_string()), ("FINLAND".to_string(), WG.to_string())];
+        let cfgs = vec![
+            ("GERMANY".to_string(), AWG.to_string()),
+            ("bad".to_string(), "nothing".to_string()),
+            ("FINLAND".to_string(), WG.to_string()),
+        ];
         let (v, list) = servers_of(&backup(&cfgs, "iOS").unwrap());
         assert_eq!(v["AppPlatform"], "iOS");
         assert!(v.get("Conf/appsRouteMode").is_none());
@@ -359,14 +487,24 @@ mod tests {
 
     fn test_app() -> std::sync::Arc<crate::App> {
         use std::sync::{atomic::AtomicI64, Mutex};
-        let dir = std::env::temp_dir().join(format!("kanki-amnezia-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-amnezia-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         std::sync::Arc::new(crate::App {
             db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
-            env: std::collections::HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(Default::default()), limits: Mutex::new(Default::default()), reported: Mutex::new(Default::default()),
-            login_fails: Mutex::new(Default::default()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(Default::default()),
+            env: std::collections::HashMap::from([(
+                "DOMAIN".to_string(),
+                "fi.example.com".to_string(),
+            )]),
+            hy2_allowed: Mutex::new(Default::default()),
+            limits: Mutex::new(Default::default()),
+            reported: Mutex::new(Default::default()),
+            login_fails: Mutex::new(Default::default()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(Default::default()),
         })
     }
 
@@ -375,14 +513,22 @@ mod tests {
         let app = test_app();
         let info = json!({"awg_pub": "c2VydmVycHVic2VydmVycHVic2VydmVycHVic2VydjA=", "awg_port": "51821", "awg": [["Jc", "4"], ["Jmin", "40"], ["H1", "1234"]]});
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('local','GERMANY','de1.example.net','','',?1,1)", &[&info.to_string()]).unwrap();
-        app.db.set("exit_geo", &json!({ "local": { "ip": "9.9.9.1", "cc": "TR" } }).to_string());
-        let u = app.db.create_user("mahtab87", 10.0, 30, 1, "awg", "", "", 0).unwrap();
+        app.db.set(
+            "exit_geo",
+            &json!({ "local": { "ip": "9.9.9.1", "cc": "TR" } }).to_string(),
+        );
+        let u = app
+            .db
+            .create_user("mahtab87", 10.0, 30, 1, "awg", "", "", 0)
+            .unwrap();
         // the key the panel made for this user on this server (made here: the test machine has no `wg`)
         app.db.exec("INSERT INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,'local','awg','dXNlcnByaXZ1c2VycHJpdnVzZXJwcml2dXNlcnByaXY=','dXNlcnB1YnVzZXJwdWJ1c2VycHVidXNlcnB1YnVzZXI=','cHNra2V5cHNra2V5cHNra2V5cHNra2V5cHNra2V5MDA=','10.67.0.3')", &[&u.id]).unwrap();
         let cfgs = crate::api::amnezia_configs(&app, &u).await;
         assert_eq!(cfgs.len(), 1, "{:?}", cfgs);
         let local = app.db.node("local").unwrap();
-        let (file, conf) = crate::api::bot_config(&app, &u, &local, "amneziawg", false).await.unwrap();
+        let (file, conf) = crate::api::bot_config(&app, &u, &local, "amneziawg", false)
+            .await
+            .unwrap();
         assert_eq!(cfgs[0].1, conf);
         // 3.77: a short, visual name in the app and a readable file name without an address
         assert_eq!(cfgs[0].0, "🇹🇷 AWG");
@@ -390,12 +536,23 @@ mod tests {
         let (v, list) = servers_of(&backup(&cfgs, "Windows").unwrap());
         assert_eq!(v["AppPlatform"], "Windows");
         assert_eq!(list[0]["defaultContainer"], "amnezia-awg");
-        let last: Value = serde_json::from_str(list[0]["containers"][0]["awg"]["last_config"].as_str().unwrap()).unwrap();
+        let last: Value = serde_json::from_str(
+            list[0]["containers"][0]["awg"]["last_config"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(last["config"], conf);
-        assert_eq!(last["server_pub_key"], "c2VydmVycHVic2VydmVycHVic2VydmVycHVic2VydjA=");
+        assert_eq!(
+            last["server_pub_key"],
+            "c2VydmVycHVic2VydmVycHVic2VydmVycHVic2VydjA="
+        );
         assert_eq!(last["Jc"], "4");
         // a user without WireGuard / AmneziaWG gets no file
-        let h = app.db.create_user("sara12", 10.0, 30, 1, "hy2", "", "", 0).unwrap();
+        let h = app
+            .db
+            .create_user("sara12", 10.0, 30, 1, "hy2", "", "", 0)
+            .unwrap();
         assert!(backup(&crate::api::amnezia_configs(&app, &h).await, "iOS").is_none());
     }
 }

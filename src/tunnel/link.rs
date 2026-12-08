@@ -60,7 +60,11 @@ fn record_pad(len: usize) -> usize {
 
 impl Cipher {
     fn new(k: &[u8], pad: bool) -> Self {
-        Cipher { aead: ChaCha20Poly1305::new(Key::from_slice(k)), n: 0, pad }
+        Cipher {
+            aead: ChaCha20Poly1305::new(Key::from_slice(k)),
+            n: 0,
+            pad,
+        }
     }
     /// plain record -> what gets sealed (with real length and filler when padding is on)
     fn pack(&self, pt: &[u8]) -> Vec<u8> {
@@ -97,11 +101,15 @@ impl Cipher {
     }
     fn seal(&mut self, pt: &[u8]) -> Vec<u8> {
         let n = self.nonce();
-        self.aead.encrypt(Nonce::from_slice(&n), pt).unwrap_or_default()
+        self.aead
+            .encrypt(Nonce::from_slice(&n), pt)
+            .unwrap_or_default()
     }
     fn open(&mut self, ct: &[u8]) -> Res<Vec<u8>> {
         let n = self.nonce();
-        self.aead.decrypt(Nonce::from_slice(&n), ct).map_err(|_| "bad record (wrong token or damaged data)".into())
+        self.aead
+            .decrypt(Nonce::from_slice(&n), ct)
+            .map_err(|_| "bad record (wrong token or damaged data)".into())
     }
 }
 
@@ -268,14 +276,29 @@ impl Rx {
 
 /// Runs the key exchange on a raw connection. `client` = the side that dialed. `pad` = padded
 /// records (both sides must agree: the engine turns it on for `hq`, `h2` and `dual`).
-pub async fn handshake(raw: Raw, token: &str, client: bool, pad: bool) -> Res<(Tx, Rx, super::dgram::Keys)> {
-    match tokio::time::timeout(Duration::from_secs(12), handshake_inner(raw, token, client, pad)).await {
+pub async fn handshake(
+    raw: Raw,
+    token: &str,
+    client: bool,
+    pad: bool,
+) -> Res<(Tx, Rx, super::dgram::Keys)> {
+    match tokio::time::timeout(
+        Duration::from_secs(12),
+        handshake_inner(raw, token, client, pad),
+    )
+    .await
+    {
         Ok(r) => r,
         Err(_) => Err("handshake timeout".into()),
     }
 }
 
-async fn handshake_inner(mut raw: Raw, token: &str, client: bool, pad: bool) -> Res<(Tx, Rx, super::dgram::Keys)> {
+async fn handshake_inner(
+    mut raw: Raw,
+    token: &str,
+    client: bool,
+    pad: bool,
+) -> Res<(Tx, Rx, super::dgram::Keys)> {
     let secret = x25519_dalek::EphemeralSecret::random_from_rng(rand::rngs::OsRng);
     let public = x25519_dalek::PublicKey::from(&secret);
     let mut mine = [0u8; 48];
@@ -297,10 +320,17 @@ async fn handshake_inner(mut raw: Raw, token: &str, client: bool, pad: bool) -> 
     if !shared.was_contributory() {
         return Err("the other side sent a weak key".into());
     }
-    let (hc, hs) = if client { (&mine[..], &theirs[..]) } else { (&theirs[..], &mine[..]) };
+    let (hc, hs) = if client {
+        (&mine[..], &theirs[..])
+    } else {
+        (&theirs[..], &mine[..])
+    };
     let (c2s, s2c) = derive(token, shared.as_bytes(), hc, hs)?;
     let (txk, rxk) = if client { (c2s, s2c) } else { (s2c, c2s) };
-    let lane = super::dgram::Keys { tx: super::dgram::derive(&txk), rx: super::dgram::derive(&rxk) };
+    let lane = super::dgram::Keys {
+        tx: super::dgram::derive(&txk),
+        rx: super::dgram::derive(&rxk),
+    };
     let (mut tx, mut rx) = raw.split(Cipher::new(&txk, pad), Cipher::new(&rxk, pad));
     if client {
         tx.send(b"KT1").await?;
@@ -328,7 +358,15 @@ fn tune(s: &TcpStream) {
 
 /// A close that failed because the link was already gone says nothing; anything else is logged
 fn log_close(e: &str) {
-    let gone = ["closed", "reset", "broken pipe", "not connected", "AlreadyClosed"].iter().any(|x| e.contains(x));
+    let gone = [
+        "closed",
+        "reset",
+        "broken pipe",
+        "not connected",
+        "AlreadyClosed",
+    ]
+    .iter()
+    .any(|x| e.contains(x));
     if !gone {
         eprintln!("tunnel link: closing: {}", e);
     }
@@ -338,7 +376,11 @@ fn log_close(e: &str) {
 /// 64 KB), and the default limit (64 MiB) would let a stranger who has not proven anything yet
 /// make the server buffer that much per connection.
 pub(super) fn ws_config() -> WebSocketConfig {
-    WebSocketConfig { max_message_size: Some(1 << 20), max_frame_size: Some(1 << 20), ..Default::default() }
+    WebSocketConfig {
+        max_message_size: Some(1 << 20),
+        max_frame_size: Some(1 << 20),
+        ..Default::default()
+    }
 }
 
 /// A TCP stream whose first bytes leave in many tiny segments (2 to 9 bytes each, random).
@@ -355,18 +397,29 @@ pub struct FragIo {
 
 impl FragIo {
     pub fn new(inner: TcpStream, first_bytes: usize) -> FragIo {
-        FragIo { inner, left: first_bytes }
+        FragIo {
+            inner,
+            left: first_bytes,
+        }
     }
 }
 
 impl AsyncRead for FragIo {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_read(cx, buf)
     }
 }
 
 impl AsyncWrite for FragIo {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         if self.left > 0 && !buf.is_empty() {
             let chunk = 2 + (rand::random::<u32>() % 8) as usize;
             let n = buf.len().min(chunk).min(self.left);
@@ -394,8 +447,14 @@ impl AsyncWrite for FragIo {
 /// this certificate.
 pub(crate) fn random_cert_name() -> String {
     const DOMAINS: &[&str] = &[
-        "cdn.cloudflare.net", "edge.microsoft.com", "static.apple.com", "ssl.gstatic.com",
-        "cdn.jsdelivr.net", "update.googleapis.com", "eu-central-1.amazonaws.com", "fastly.net",
+        "cdn.cloudflare.net",
+        "edge.microsoft.com",
+        "static.apple.com",
+        "ssl.gstatic.com",
+        "cdn.jsdelivr.net",
+        "update.googleapis.com",
+        "eu-central-1.amazonaws.com",
+        "fastly.net",
     ];
     let mut r = [0u8; 6];
     for b in &mut r {
@@ -412,20 +471,38 @@ pub(super) fn frag_bytes() -> usize {
 
 /// Connects to `remote` and returns the TCP stream (10 s limit), with TCP_NODELAY on.
 pub(super) async fn tcp_connect(remote: &str) -> Res<TcpStream> {
-    let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(remote)).await.map_err(|_| "connect timeout")??;
+    let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(remote))
+        .await
+        .map_err(|_| "connect timeout")??;
     tune(&tcp);
     Ok(tcp)
 }
 
 /// TLS client handshake over a fresh TCP stream (12 s limit); with `frag` the ClientHello leaves
 /// in tiny pieces.
-pub(super) async fn tls_connect(connector: &tokio_rustls::TlsConnector, sni: &str, tcp: TcpStream, frag: bool) -> Res<BoxIo> {
+pub(super) async fn tls_connect(
+    connector: &tokio_rustls::TlsConnector,
+    sni: &str,
+    tcp: TcpStream,
+    frag: bool,
+) -> Res<BoxIo> {
     let name = server_name(sni)?;
     let limit = Duration::from_secs(12);
     let io: BoxIo = if frag {
-        Box::new(tokio::time::timeout(limit, connector.connect(name, FragIo::new(tcp, frag_bytes()))).await.map_err(|_| "tls timeout")??)
+        Box::new(
+            tokio::time::timeout(
+                limit,
+                connector.connect(name, FragIo::new(tcp, frag_bytes())),
+            )
+            .await
+            .map_err(|_| "tls timeout")??,
+        )
     } else {
-        Box::new(tokio::time::timeout(limit, connector.connect(name, tcp)).await.map_err(|_| "tls timeout")??)
+        Box::new(
+            tokio::time::timeout(limit, connector.connect(name, tcp))
+                .await
+                .map_err(|_| "tls timeout")??,
+        )
     };
     Ok(io)
 }
@@ -443,7 +520,16 @@ pub(super) async fn tls_connect(connector: &tokio_rustls::TlsConnector, sni: &st
 /// `hq` is QUIC under a masking layer (see `salamander.rs`); `h2` is WebSocket over HTTP/2 over
 /// TLS 1.3 (see `h2ws.rs`); `dual` tries `hq` first and falls back to `h2` (see `dual.rs`).
 #[allow(clippy::too_many_arguments)]
-pub async fn dial(transport: &str, remote: &str, sni: &str, host_header: &str, path: &str, token: &str, frag: bool, gopt: super::game::GameOpts) -> Res<Raw> {
+pub async fn dial(
+    transport: &str,
+    remote: &str,
+    sni: &str,
+    host_header: &str,
+    path: &str,
+    token: &str,
+    frag: bool,
+    gopt: super::game::GameOpts,
+) -> Res<Raw> {
     let (path, req_host, sni_name) = request_parts(remote, sni, host_header, path);
     match transport {
         // UDP-based transports do not start from a TCP connection
@@ -456,7 +542,9 @@ pub async fn dial(transport: &str, remote: &str, sni: &str, host_header: &str, p
         "faketcp" => return super::faketcp::dial_faketcp(remote, token).await,
         "hq" => return super::hq::dial(remote, sni, token).await,
         "h2" => return super::h2ws::dial(remote, &sni_name, &req_host, &path, frag).await,
-        "dual" => return super::dual::dial(remote, sni, &sni_name, &req_host, &path, token, frag).await,
+        "dual" => {
+            return super::dual::dial(remote, sni, &sni_name, &req_host, &path, token, frag).await
+        }
         _ => {}
     }
     let tcp = tcp_connect(remote).await?;
@@ -469,14 +557,26 @@ pub async fn dial(transport: &str, remote: &str, sni: &str, host_header: &str, p
             // SNI spoof: the TLS hello carries `sni`; with `frag` it leaves in tiny pieces. The
             // cipher suites are listed in Chrome's order so the hello is less different from a
             // browser's (a plain rustls hello is itself a recognisable fingerprint).
-            let io = tls_connect(&tls_connector_with(&[b"http/1.1"], true), &sni_name, tcp, frag).await?;
+            let io = tls_connect(
+                &tls_connector_with(&[b"http/1.1"], true),
+                &sni_name,
+                tcp,
+                frag,
+            )
+            .await?;
             ws_upgrade(&req_host, &path, io).await
         }
         "cdn" => {
             // the Host header is the CDN domain; when it is not set, it follows the SNI
             // only http/1.1: the WebSocket upgrade below is HTTP/1.1, and an edge that picks h2
             // would not understand it
-            let io = tls_connect(&tls_connector_with(&[b"http/1.1"], true), &sni_name, tcp, frag).await?;
+            let io = tls_connect(
+                &tls_connector_with(&[b"http/1.1"], true),
+                &sni_name,
+                tcp,
+                frag,
+            )
+            .await?;
             ws_upgrade(&req_host, &path, io).await
         }
         _ => Ok(Raw::Stream(Box::new(tcp))),
@@ -492,23 +592,58 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_millis(500);
 
 async fn ws_upgrade(req_host: &str, path: &str, io: BoxIo) -> Res<Raw> {
     let url = format!("ws://{}{}", req_host, path);
-    let (ws, _) = tokio::time::timeout(UPGRADE_TIMEOUT, tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(ws_config())))
-        .await
-        .map_err(|_| "the server did not answer the WebSocket request")??;
+    let (ws, _) = tokio::time::timeout(
+        UPGRADE_TIMEOUT,
+        tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(ws_config())),
+    )
+    .await
+    .map_err(|_| "the server did not answer the WebSocket request")??;
     Ok(Raw::Ws(ws))
 }
 
 /// (path, HTTP Host, TLS name) of a dial. The path always starts with "/". The TLS name is the
 /// SNI that was written, else the address. The HTTP Host is the one written, else the TLS name;
 /// when a list was typed into the field only its first name is used.
-pub(super) fn request_parts(remote: &str, sni: &str, host_header: &str, path: &str) -> (String, String, String) {
-    let host = remote.rsplit_once(':').map(|x| x.0).unwrap_or(remote).trim_matches(|c| c == '[' || c == ']').to_string();
-    let sni_name = if sni.is_empty() { host.clone() } else { sni.to_string() };
-    let path = if path.is_empty() { "/".to_string() } else if path.starts_with('/') { path.to_string() } else { format!("/{}", path) };
-    let req_host = if host_header.trim().is_empty() { sni_name.clone() } else { host_header.trim().to_string() };
-    let req_host = req_host.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).find(|x| !x.is_empty()).unwrap_or(&host).to_string();
+pub(super) fn request_parts(
+    remote: &str,
+    sni: &str,
+    host_header: &str,
+    path: &str,
+) -> (String, String, String) {
+    let host = remote
+        .rsplit_once(':')
+        .map(|x| x.0)
+        .unwrap_or(remote)
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_string();
+    let sni_name = if sni.is_empty() {
+        host.clone()
+    } else {
+        sni.to_string()
+    };
+    let path = if path.is_empty() {
+        "/".to_string()
+    } else if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{}", path)
+    };
+    let req_host = if host_header.trim().is_empty() {
+        sni_name.clone()
+    } else {
+        host_header.trim().to_string()
+    };
+    let req_host = req_host
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .find(|x| !x.is_empty())
+        .unwrap_or(&host)
+        .to_string();
     // an IPv6 address in a URL and a Host header is written in brackets
-    let req_host = if req_host.parse::<std::net::Ipv6Addr>().is_ok() { format!("[{}]", req_host) } else { req_host };
+    let req_host = if req_host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{}]", req_host)
+    } else {
+        req_host
+    };
     (path, req_host, sni_name)
 }
 
@@ -569,7 +704,14 @@ impl Listener {
     /// Binds the right kind of listener for the transport on `0.0.0.0:port`.
     /// (`dual` binds both UDP and TCP on that port number; `faketcp` listens for raw TCP packets
     /// and needs no real TCP socket.)
-    pub async fn bind(transport: &str, port: u16, cert: &str, key: &str, token: &str, gopt: super::game::GameOpts) -> Res<Listener> {
+    pub async fn bind(
+        transport: &str,
+        port: u16,
+        cert: &str,
+        key: &str,
+        token: &str,
+        gopt: super::game::GameOpts,
+    ) -> Res<Listener> {
         let (tx, rx) = tokio::sync::mpsc::channel::<(Raw, String)>(64);
         let sem = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING));
         let mut bag = Bag::default();
@@ -589,7 +731,11 @@ impl Listener {
                 bag.merge(serve_tcp("h2", port, Some(tls), tx, sem).await?);
             }
             _ => {
-                let tls = if transport == "wss" { Some(Arc::new(tls_acceptor(cert, key)?)) } else { None };
+                let tls = if transport == "wss" {
+                    Some(Arc::new(tls_acceptor(cert, key)?))
+                } else {
+                    None
+                };
                 bag.merge(serve_tcp(transport, port, tls, tx, sem).await?);
             }
         }
@@ -599,12 +745,21 @@ impl Listener {
     /// Waits for the next connection that is ready for the token handshake, and returns it with
     /// the peer's address.
     pub async fn accept(&mut self) -> Res<(Raw, String)> {
-        self.rx.recv().await.ok_or_else(|| "the listener stopped".into())
+        self.rx
+            .recv()
+            .await
+            .ok_or_else(|| "the listener stopped".into())
     }
 }
 
 /// TCP accept loop of a transport (`tcp`, `tcpmux`, `ws`, `cdn`, `wss`, `h2`).
-async fn serve_tcp(transport: &str, port: u16, tls: Option<Arc<tokio_rustls::TlsAcceptor>>, out: Inbox, sem: Arc<tokio::sync::Semaphore>) -> Res<Bag> {
+async fn serve_tcp(
+    transport: &str,
+    port: u16,
+    tls: Option<Arc<tokio_rustls::TlsAcceptor>>,
+    out: Inbox,
+    sem: Arc<tokio::sync::Semaphore>,
+) -> Res<Bag> {
     let l = TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     let transport = transport.to_string();
     let task = tokio::spawn(async move {
@@ -635,30 +790,52 @@ async fn serve_tcp(transport: &str, port: u16, tls: Option<Arc<tokio_rustls::Tls
                 if let Ok(raw) = accept_tcp(&transport, tcp, tls.as_deref()).await {
                     // the engine stopped taking links (the listener is going away): this one is dropped
                     if let Err(e) = out.send((raw, peer)).await {
-                        eprintln!("tunnel link: a link from {} came as the listener stopped", (e.0).1);
+                        eprintln!(
+                            "tunnel link: a link from {} came as the listener stopped",
+                            (e.0).1
+                        );
                     }
                 }
             });
         }
     });
-    Ok(Bag { tasks: vec![task], endpoints: vec![] })
+    Ok(Bag {
+        tasks: vec![task],
+        endpoints: vec![],
+    })
 }
 
 /// Turns an accepted TCP connection into a raw connection for the transport.
-pub async fn accept_tcp(transport: &str, tcp: TcpStream, tls: Option<&tokio_rustls::TlsAcceptor>) -> Res<Raw> {
+pub async fn accept_tcp(
+    transport: &str,
+    tcp: TcpStream,
+    tls: Option<&tokio_rustls::TlsAcceptor>,
+) -> Res<Raw> {
     tune(&tcp);
     match transport {
         // `cdn`: the CDN terminates TLS and talks plain WebSocket to this origin
         "ws" | "cdn" => {
             let io: BoxIo = Box::new(tcp);
-            let ws = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::accept_async_with_config(io, Some(ws_config()))).await.map_err(|_| "ws timeout")??;
+            let ws = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio_tungstenite::accept_async_with_config(io, Some(ws_config())),
+            )
+            .await
+            .map_err(|_| "ws timeout")??;
             Ok(Raw::Ws(ws))
         }
         "wss" => {
             let acc = tls.ok_or("no TLS certificate")?;
-            let t = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp)).await.map_err(|_| "tls timeout")??;
+            let t = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp))
+                .await
+                .map_err(|_| "tls timeout")??;
             let io: BoxIo = Box::new(t);
-            let ws = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::accept_async_with_config(io, Some(ws_config()))).await.map_err(|_| "ws timeout")??;
+            let ws = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio_tungstenite::accept_async_with_config(io, Some(ws_config())),
+            )
+            .await
+            .map_err(|_| "ws timeout")??;
             Ok(Raw::Ws(ws))
         }
         _ => Ok(Raw::Stream(Box::new(tcp))),
@@ -672,7 +849,8 @@ pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 }
 
 pub(super) fn server_name(s: &str) -> Res<rustls::pki_types::ServerName<'static>> {
-    rustls::pki_types::ServerName::try_from(s.to_string()).map_err(|_| format!("bad server name: {}", s).into())
+    rustls::pki_types::ServerName::try_from(s.to_string())
+        .map_err(|_| format!("bad server name: {}", s).into())
 }
 
 /// A TLS acceptor with a self-signed certificate (the token handshake inside proves each side),
@@ -683,11 +861,20 @@ pub fn tls_acceptor(cert_file: &str, key_file: &str) -> Res<tokio_rustls::TlsAcc
 
 /// Same, with the ALPN protocols the server offers (in order of preference) and, with
 /// `tls13_only`, nothing older than TLS 1.3.
-pub(crate) fn tls_acceptor_with(cert_file: &str, key_file: &str, alpn: &[&[u8]], tls13_only: bool) -> Res<tokio_rustls::TlsAcceptor> {
+pub(crate) fn tls_acceptor_with(
+    cert_file: &str,
+    key_file: &str,
+    alpn: &[&[u8]],
+    tls13_only: bool,
+) -> Res<tokio_rustls::TlsAcceptor> {
     let (certs, key) = if !cert_file.is_empty() && !key_file.is_empty() {
         let c = std::fs::read(cert_file)?;
         let k = std::fs::read(key_file)?;
-        let certs: Vec<rustls::pki_types::CertificateDer<'static>> = pem_blocks(&c).into_iter().filter(|(l, _)| l == "CERTIFICATE").map(|(_, d)| rustls::pki_types::CertificateDer::from(d)).collect();
+        let certs: Vec<rustls::pki_types::CertificateDer<'static>> = pem_blocks(&c)
+            .into_iter()
+            .filter(|(l, _)| l == "CERTIFICATE")
+            .map(|(_, d)| rustls::pki_types::CertificateDer::from(d))
+            .collect();
         let key = pem_key(&k).ok_or("no private key (PKCS#8, EC or RSA) in the key file")?;
         if certs.is_empty() {
             return Err("no certificate in the certificate file".into());
@@ -696,11 +883,17 @@ pub(crate) fn tls_acceptor_with(cert_file: &str, key_file: &str, alpn: &[&[u8]],
     } else {
         let ck = rcgen::generate_simple_self_signed(vec![random_cert_name()])?;
         let cert = rustls::pki_types::CertificateDer::from(ck.cert.der().to_vec());
-        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()));
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()),
+        );
         (vec![cert], key)
     };
     let builder = rustls::ServerConfig::builder_with_provider(provider());
-    let builder = if tls13_only { builder.with_protocol_versions(&[&rustls::version::TLS13])? } else { builder.with_safe_default_protocol_versions()? };
+    let builder = if tls13_only {
+        builder.with_protocol_versions(&[&rustls::version::TLS13])?
+    } else {
+        builder.with_safe_default_protocol_versions()?
+    };
     let mut cfg = builder.with_no_client_auth().with_single_cert(certs, key)?;
     cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
@@ -713,7 +906,10 @@ fn pem_blocks(data: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut cur: Option<(String, String)> = None;
     for line in text.lines() {
         let l = line.trim();
-        if let Some(label) = l.strip_prefix("-----BEGIN ").and_then(|x| x.strip_suffix("-----")) {
+        if let Some(label) = l
+            .strip_prefix("-----BEGIN ")
+            .and_then(|x| x.strip_suffix("-----"))
+        {
             cur = Some((label.trim().to_string(), String::new()));
         } else if l.starts_with("-----END") {
             if let Some((label, b)) = cur.take() {
@@ -731,13 +927,17 @@ fn pem_blocks(data: &[u8]) -> Vec<(String, Vec<u8>)> {
 /// The first private key of a PEM file, of the kind its label says: "PRIVATE KEY" is PKCS#8, "EC PRIVATE KEY"
 /// is SEC1 and "RSA PRIVATE KEY" PKCS#1 (an EC or RSA key read as PKCS#8 is refused by rustls)
 fn pem_key(data: &[u8]) -> Option<rustls::pki_types::PrivateKeyDer<'static>> {
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
-    pem_blocks(data).into_iter().find_map(|(label, d)| match label.as_str() {
-        "PRIVATE KEY" => Some(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(d))),
-        "EC PRIVATE KEY" => Some(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(d))),
-        "RSA PRIVATE KEY" => Some(PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(d))),
-        _ => None,
-    })
+    use rustls::pki_types::{
+        PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+    };
+    pem_blocks(data)
+        .into_iter()
+        .find_map(|(label, d)| match label.as_str() {
+            "PRIVATE KEY" => Some(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(d))),
+            "EC PRIVATE KEY" => Some(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(d))),
+            "RSA PRIVATE KEY" => Some(PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(d))),
+            _ => None,
+        })
 }
 
 pub(crate) fn b64decode(s: &str) -> Option<Vec<u8>> {
@@ -824,7 +1024,12 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
     fn verify_tls13_signature(
         &self,
@@ -832,7 +1037,12 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
@@ -863,7 +1073,9 @@ mod link_tests {
     /// 3.85: a server that takes the connection and never answers the upgrade does not hold the dial
     #[tokio::test]
     async fn a_silent_server_does_not_hold_a_websocket_dial() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = l.local_addr().expect("addr");
         let hold = tokio::spawn(async move {
             let (s, _) = l.accept().await.expect("accept");
@@ -871,7 +1083,17 @@ mod link_tests {
             drop(s);
         });
         let t = std::time::Instant::now();
-        let r = dial("ws", &addr.to_string(), "", "", "/", "t", false, Default::default()).await;
+        let r = dial(
+            "ws",
+            &addr.to_string(),
+            "",
+            "",
+            "/",
+            "t",
+            false,
+            Default::default(),
+        )
+        .await;
         assert!(r.is_err());
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
         hold.abort();
@@ -888,10 +1110,20 @@ mod link_tests {
     /// 3.85: the key kind follows the PEM label (an EC or RSA key was read as PKCS#8 and refused)
     #[test]
     fn the_key_kind_follows_the_label() {
-        let pem = |label: &str| format!("-----BEGIN {l}-----\nAQID\n-----END {l}-----\n", l = label);
-        assert!(matches!(pem_key(pem("PRIVATE KEY").as_bytes()), Some(rustls::pki_types::PrivateKeyDer::Pkcs8(_))));
-        assert!(matches!(pem_key(pem("EC PRIVATE KEY").as_bytes()), Some(rustls::pki_types::PrivateKeyDer::Sec1(_))));
-        assert!(matches!(pem_key(pem("RSA PRIVATE KEY").as_bytes()), Some(rustls::pki_types::PrivateKeyDer::Pkcs1(_))));
+        let pem =
+            |label: &str| format!("-----BEGIN {l}-----\nAQID\n-----END {l}-----\n", l = label);
+        assert!(matches!(
+            pem_key(pem("PRIVATE KEY").as_bytes()),
+            Some(rustls::pki_types::PrivateKeyDer::Pkcs8(_))
+        ));
+        assert!(matches!(
+            pem_key(pem("EC PRIVATE KEY").as_bytes()),
+            Some(rustls::pki_types::PrivateKeyDer::Sec1(_))
+        ));
+        assert!(matches!(
+            pem_key(pem("RSA PRIVATE KEY").as_bytes()),
+            Some(rustls::pki_types::PrivateKeyDer::Pkcs1(_))
+        ));
         assert!(pem_key(pem("ENCRYPTED PRIVATE KEY").as_bytes()).is_none());
         assert!(pem_key(pem("CERTIFICATE").as_bytes()).is_none());
         // a real key and certificate make an acceptor

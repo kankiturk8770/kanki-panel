@@ -96,7 +96,8 @@ impl Spec {
 
 impl Spec {
     pub fn listens(&self) -> bool {
-        (self.role == "entry" && self.mode != "direct") || (self.role == "exit" && self.mode == "direct")
+        (self.role == "entry" && self.mode != "direct")
+            || (self.role == "exit" && self.mode == "direct")
     }
     /// records carry random padding (both ends decide this from the transport name)
     fn padded(&self) -> bool {
@@ -110,11 +111,19 @@ impl Spec {
     }
     fn bind_host(&self) -> String {
         let b = self.bind.trim();
-        if b.is_empty() { "0.0.0.0".into() } else { b.to_string() }
+        if b.is_empty() {
+            "0.0.0.0".into()
+        } else {
+            b.to_string()
+        }
     }
     fn target_host(&self) -> String {
         let t = self.target.trim();
-        if t.is_empty() { "127.0.0.1".into() } else { t.to_string() }
+        if t.is_empty() {
+            "127.0.0.1".into()
+        } else {
+            t.to_string()
+        }
     }
 }
 
@@ -244,7 +253,10 @@ impl State {
         self.error.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     fn drop_dead(&self) {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s.is_alive());
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|s| s.is_alive());
     }
     fn pick(&self, key: usize) -> Option<Arc<Session>> {
         let v = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -258,7 +270,11 @@ impl State {
     fn pick_lane(&self, key: usize, udp: bool) -> Option<Arc<Session>> {
         let now = now_ms();
         let recent = |t: &AtomicU64| now.saturating_sub(t.load(Ordering::Relaxed)) < LANE_HOLD_MS;
-        let split = if udp { self.shared.streams.load(Ordering::Relaxed) > 0 || recent(&self.last_tcp) } else { recent(&self.last_udp) };
+        let split = if udp {
+            self.shared.streams.load(Ordering::Relaxed) > 0 || recent(&self.last_tcp)
+        } else {
+            recent(&self.last_udp)
+        };
         let v = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let alive: Vec<&Arc<Session>> = v.iter().filter(|s| s.is_alive()).collect();
         if alive.is_empty() {
@@ -290,7 +306,10 @@ impl Running {
             // the exit only dials what this tunnel forwards
             let host = spec.target_host();
             let mut allow = HashSet::new();
-            for (_, b) in parse_ports(&spec.tcp).into_iter().chain(parse_ports(&spec.udp)) {
+            for (_, b) in parse_ports(&spec.tcp)
+                .into_iter()
+                .chain(parse_ports(&spec.udp))
+            {
                 allow.insert(host_port(&host, b));
             }
             *shared.allowed.lock().unwrap_or_else(|e| e.into_inner()) = allow;
@@ -312,7 +331,10 @@ impl Running {
             // raw network ping, no tunnel: the entry pings the exit directly (ICMP). Fully isolated
             // from the link/mux engine; the exit side does nothing. Never carries user traffic.
             if spec.role == "entry" {
-                tasks.push(tokio::spawn(baseline_task(spec.remote.clone(), state.clone())));
+                tasks.push(tokio::spawn(baseline_task(
+                    spec.remote.clone(),
+                    state.clone(),
+                )));
             }
             return Running { spec, state, tasks };
         }
@@ -326,10 +348,20 @@ impl Running {
         if spec.role == "entry" {
             let host = spec.target_host();
             for (a, b) in parse_ports(&spec.tcp) {
-                tasks.push(tokio::spawn(user_tcp(spec.bind_host(), a, host_port(&host, b), state.clone())));
+                tasks.push(tokio::spawn(user_tcp(
+                    spec.bind_host(),
+                    a,
+                    host_port(&host, b),
+                    state.clone(),
+                )));
             }
             for (a, b) in parse_ports(&spec.udp) {
-                tasks.push(tokio::spawn(user_udp(spec.bind_host(), a, host_port(&host, b), state.clone())));
+                tasks.push(tokio::spawn(user_udp(
+                    spec.bind_host(),
+                    a,
+                    host_port(&host, b),
+                    state.clone(),
+                )));
             }
         }
         if spec.probe && spec.role == "entry" {
@@ -346,13 +378,22 @@ impl Running {
             t.abort();
         }
         {
-            let mut v = self.state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut v = self
+                .state
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             self.state.stopped.store(true, Ordering::Release);
             for s in v.drain(..) {
                 s.kill();
             }
         }
-        self.state.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.state
+            .shared
+            .udp_back
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         for t in self.tasks {
             if let Err(e) = t.await {
                 if !e.is_cancelled() {
@@ -366,30 +407,59 @@ impl Running {
     #[cfg(test)]
     pub async fn quality_now(&self) -> Option<serde_json::Value> {
         let s = self.state.pick(0)?;
-        super::probe::udp_quality(&s, &self.state.shared, QUALITY_FLOW).await.ok()
+        super::probe::udp_quality(&s, &self.state.shared, QUALITY_FLOW)
+            .await
+            .ok()
     }
 
     pub fn status(&self) -> Status {
-        let v = self.state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let v = self
+            .state
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let alive: Vec<&Arc<Session>> = v.iter().filter(|s| s.is_alive()).collect();
-        let rtts: Vec<u64> = alive.iter().map(|s| s.rtt_ms.load(Ordering::Relaxed)).filter(|r| *r > 0).collect();
+        let rtts: Vec<u64> = alive
+            .iter()
+            .map(|s| s.rtt_ms.load(Ordering::Relaxed))
+            .filter(|r| *r > 0)
+            .collect();
         let sh = &self.state.shared;
         Status {
             id: self.spec.id.clone(),
             role: self.spec.role.clone(),
             links: alive.len(),
             want: self.spec.links() as usize,
-            rtt_ms: if rtts.is_empty() { 0 } else { rtts.iter().sum::<u64>() / rtts.len() as u64 },
+            rtt_ms: if rtts.is_empty() {
+                0
+            } else {
+                rtts.iter().sum::<u64>() / rtts.len() as u64
+            },
             rx_bytes: sh.rx_bytes.load(Ordering::Relaxed),
             tx_bytes: sh.tx_bytes.load(Ordering::Relaxed),
             streams: sh.streams.load(Ordering::Relaxed),
             udp_flows: sh.udp_back.lock().unwrap_or_else(|e| e.into_inner()).len(),
-            error: self.state.error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            error: self
+                .state
+                .error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             since: alive.iter().map(|s| s.since).min().unwrap_or(0) / 1000,
             transport: self.spec.transport.clone(),
             listening: self.spec.listens(),
-            probe: self.state.probe.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            quality: self.state.quality.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            probe: self
+                .state
+                .probe
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            quality: self
+                .state
+                .quality
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             lanes: alive.iter().filter(|s| s.lane_on()).count(),
         }
     }
@@ -397,7 +467,13 @@ impl Running {
 
 /// `hs_permit`: on the listening side, one of the limited places for handshakes in progress; it is
 /// given back as soon as the handshake is over (a link that lives on does not hold it).
-async fn run_link(spec: &Spec, state: &Arc<State>, raw: link::Raw, client: bool, hs_permit: Option<tokio::sync::OwnedSemaphorePermit>) -> Res<()> {
+async fn run_link(
+    spec: &Spec,
+    state: &Arc<State>,
+    raw: link::Raw,
+    client: bool,
+    hs_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Res<()> {
     let port = raw.port();
     let hs = link::handshake(raw, &spec.token, client, spec.padded()).await;
     drop(hs_permit);
@@ -426,7 +502,16 @@ async fn listen_loop(spec: Spec, state: Arc<State>) {
 /// Binds the tunnel's port and takes links until accepting fails
 async fn accept_loop(spec: &Arc<Spec>, state: &Arc<State>, hs_slots: &Arc<tokio::sync::Semaphore>) {
     let mut l = loop {
-        match link::Listener::bind(&spec.transport, spec.port, &spec.cert, &spec.key, &spec.token, spec.game_opts()).await {
+        match link::Listener::bind(
+            &spec.transport,
+            spec.port,
+            &spec.cert,
+            &spec.key,
+            &spec.token,
+            spec.game_opts(),
+        )
+        .await
+        {
             Ok(l) => break l,
             Err(e) => {
                 state.set_err(format!("cannot listen on port {}: {}", spec.port, e));
@@ -457,7 +542,10 @@ async fn accept_loop(spec: &Arc<Spec>, state: &Arc<State>, hs_slots: &Arc<tokio:
             if let Err(e) = run_link(&spec, &state, raw, false, Some(permit)).await {
                 // wrong tokens from scanners are not worth showing; real failures are
                 let m = e.to_string();
-                if !m.contains("bad record") && !m.contains("bad hello") && !m.contains("handshake timeout") {
+                if !m.contains("bad record")
+                    && !m.contains("bad hello")
+                    && !m.contains("handshake timeout")
+                {
                     state.set_err(format!("{}: {}", peer, m));
                 }
             }
@@ -467,7 +555,11 @@ async fn accept_loop(spec: &Arc<Spec>, state: &Arc<State>, hs_slots: &Arc<tokio:
 
 /// "a, b;c d" -> ["a", "b", "c", "d"]
 fn split_list(s: &str) -> Vec<String> {
-    s.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()
+    s.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .map(|x| x.to_string())
+        .collect()
 }
 
 async fn dial_loop(spec: Spec, state: Arc<State>, n: u32) {
@@ -475,23 +567,57 @@ async fn dial_loop(spec: Spec, state: Arc<State>, n: u32) {
     tokio::time::sleep(Duration::from_millis(150 * n as u64)).await;
     // several edge addresses (cdn) and TLS names (wss / quic / cdn): every link starts on a different
     // one, and a link that fails moves to the next combination. A link that worked keeps its address.
-    let remotes = if spec.transport == "cdn" { split_list(&spec.remote) } else { vec![] };
-    let snis = if matches!(spec.transport.as_str(), "cdn" | "wss" | "quic" | "hq" | "h2" | "dual") { split_list(&spec.sni) } else { vec![] };
+    let remotes = if spec.transport == "cdn" {
+        split_list(&spec.remote)
+    } else {
+        vec![]
+    };
+    let snis = if matches!(
+        spec.transport.as_str(),
+        "cdn" | "wss" | "quic" | "hq" | "h2" | "dual"
+    ) {
+        split_list(&spec.sni)
+    } else {
+        vec![]
+    };
     // the HTTP Host header may list several names too (cdn / wss / ws): a failed link tries the next
-    let hosts = if matches!(spec.transport.as_str(), "cdn" | "wss" | "ws") { split_list(&spec.host) } else { vec![] };
+    let hosts = if matches!(spec.transport.as_str(), "cdn" | "wss" | "ws") {
+        split_list(&spec.host)
+    } else {
+        vec![]
+    };
     let mut attempt = n as usize;
     let mut wait = 1u64;
     loop {
         let t0 = now_ms();
-        let remote = if remotes.is_empty() { spec.remote.clone() } else { remotes[attempt % remotes.len()].clone() };
+        let remote = if remotes.is_empty() {
+            spec.remote.clone()
+        } else {
+            remotes[attempt % remotes.len()].clone()
+        };
         let sni = if snis.is_empty() {
             spec.sni.clone()
         } else {
             let step = attempt / remotes.len().max(1);
             snis[step % snis.len()].clone()
         };
-        let host = if hosts.is_empty() { spec.host.clone() } else { hosts[(attempt / (remotes.len().max(1) * snis.len().max(1))) % hosts.len()].clone() };
-        match link::dial(&spec.transport, &remote, &sni, &host, &spec.path, &spec.token, spec.frag, spec.game_opts()).await {
+        let host = if hosts.is_empty() {
+            spec.host.clone()
+        } else {
+            hosts[(attempt / (remotes.len().max(1) * snis.len().max(1))) % hosts.len()].clone()
+        };
+        match link::dial(
+            &spec.transport,
+            &remote,
+            &sni,
+            &host,
+            &spec.path,
+            &spec.token,
+            spec.frag,
+            spec.game_opts(),
+        )
+        .await
+        {
             Ok(raw) => match run_link(&spec, &state, raw, true, None).await {
                 Ok(()) => {}
                 Err(e) => state.set_err(e),
@@ -528,7 +654,9 @@ async fn user_tcp(bind: String, port: u16, target: String, state: Arc<State>) {
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_USER_TCP));
     loop {
         // a free place first: past the limit, new connections wait in the kernel's backlog
-        let Ok(slot) = slots.clone().acquire_owned().await else { return };
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
         let Ok((user, _)) = l.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
@@ -612,7 +740,11 @@ async fn user_udp(bind: String, port: u16, target: String, state: Arc<State>) {
                 // evict the idlest eighth when it is full (in a batch, so a flood does not cost
                 // a scan of the whole table per packet)
                 if flows.len() >= MAX_UDP_FLOWS {
-                    let mut back = state.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut back = state
+                        .shared
+                        .udp_back
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     for a in super::mux::oldest_eighth(flows.iter().map(|(a, f)| (*a, f.1))) {
                         if let Some((fid, _)) = flows.remove(&a) {
                             back.remove(&fid);
@@ -624,7 +756,12 @@ async fn user_udp(bind: String, port: u16, target: String, state: Arc<State>) {
                 id
             }
         };
-        state.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (sock.clone(), from, now));
+        state
+            .shared
+            .udp_back
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, (sock.clone(), from, now));
         // one flow stays on one link, so its packets keep their order
         state.last_udp.store(now, Ordering::Relaxed);
         if let Some(s) = state.pick_lane(id as usize, true) {
@@ -640,11 +777,18 @@ static PROBE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Raw base ping between the two servers: no tunnel at all, the entry ICMP-pings the exit host.
 /// Shows the network's own latency so one can see how much each tunnel adds on top.
 async fn baseline_task(remote: String, state: Arc<State>) {
-    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({"done": false, "stage": "testing"}));
-    let host = remote.trim().trim_start_matches('[').trim_end_matches(']').to_string();
+    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(serde_json::json!({"done": false, "stage": "testing"}));
+    let host = remote
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
     let r = match tokio::task::spawn_blocking(move || baseline_ping(&host)).await {
         Ok(v) => v,
-        Err(e) => serde_json::json!({"done": true, "failed": true, "baseline": true, "error": format!("baseline test failed: {}", e)}),
+        Err(e) => {
+            serde_json::json!({"done": true, "failed": true, "baseline": true, "error": format!("baseline test failed: {}", e)})
+        }
     };
     *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }
@@ -653,13 +797,23 @@ fn baseline_ping(host: &str) -> serde_json::Value {
     use serde_json::json;
     // host is an IP or domain; ping runs without a shell, but keep it to safe characters anyway (3.85: and never
     // an option: no leading '-', and `--` before it)
-    if host.is_empty() || host.starts_with('-') || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".:-_".contains(c)) {
+    if host.is_empty()
+        || host.starts_with('-')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".:-_".contains(c))
+    {
         return json!({"done": true, "failed": true, "baseline": true, "error": "the exit server has no address set"});
     }
     let v6 = host.contains(':');
-    let out = match std::process::Command::new("ping").args(["-n", "-c", "6", "-w", "10", "--", host]).output() {
+    let out = match std::process::Command::new("ping")
+        .args(["-n", "-c", "6", "-w", "10", "--", host])
+        .output()
+    {
         Ok(o) => o,
-        Err(_) => return json!({"done": true, "failed": true, "baseline": true, "error": "ping is not installed on the entry server (apt install -y iputils-ping)"}),
+        Err(_) => {
+            return json!({"done": true, "failed": true, "baseline": true, "error": "ping is not installed on the entry server (apt install -y iputils-ping)"})
+        }
     };
     let text = String::from_utf8_lossy(&out.stdout);
     match parse_ping(&text) {
@@ -668,8 +822,26 @@ fn baseline_ping(host: &str) -> serde_json::Value {
             // where nothing tells it so, and then only small packets (ping, the handshake) get through
             let mtu = path_mtu(v6, |payload| {
                 let n = payload.to_string();
-                std::process::Command::new("ping").args(["-n", "-M", "do", "-s", n.as_str(), "-c", "2", "-w", "3", "--", host]).output()
-                    .map(|o| parse_ping(&String::from_utf8_lossy(&o.stdout)).is_some_and(|(_, l)| l < 100.0)).unwrap_or(false)
+                std::process::Command::new("ping")
+                    .args([
+                        "-n",
+                        "-M",
+                        "do",
+                        "-s",
+                        n.as_str(),
+                        "-c",
+                        "2",
+                        "-w",
+                        "3",
+                        "--",
+                        host,
+                    ])
+                    .output()
+                    .map(|o| {
+                        parse_ping(&String::from_utf8_lossy(&o.stdout))
+                            .is_some_and(|(_, l)| l < 100.0)
+                    })
+                    .unwrap_or(false)
             });
             json!({"done": true, "baseline": true, "ping_ms": (ms * 10.0).round() / 10.0, "loss": loss, "path_mtu": mtu})
         }
@@ -693,7 +865,11 @@ pub fn path_mtu(v6: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
     // lo passes, hi does not
     while hi - lo > 8 {
         let mid = lo + (hi - lo) / 2;
-        if fits(mid) { lo = mid } else { hi = mid }
+        if fits(mid) {
+            lo = mid
+        } else {
+            hi = mid
+        }
     }
     Some(lo + hdr)
 }
@@ -701,12 +877,16 @@ pub fn path_mtu(v6: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
 /// (avg RTT ms, packet-loss %) from `ping` output, or None when nothing came back.
 fn parse_ping(text: &str) -> Option<(f64, f64)> {
     // "rtt min/avg/max/mdev = 1.1/2.2/3.3/0.4 ms" -> the avg (second number)
-    let avg = text.lines().find(|l| l.contains("min/avg/max"))
+    let avg = text
+        .lines()
+        .find(|l| l.contains("min/avg/max"))
         .and_then(|l| l.split('=').nth(1))
         .and_then(|s| s.trim().split('/').nth(1))
         .and_then(|s| s.trim().parse::<f64>().ok())?;
     // "6 packets transmitted, 6 received, 0% packet loss"
-    let loss = text.lines().find(|l| l.contains("packet loss"))
+    let loss = text
+        .lines()
+        .find(|l| l.contains("packet loss"))
         .and_then(|l| l.split(',').find(|p| p.contains("packet loss")))
         .and_then(|p| p.trim().split('%').next())
         .and_then(|s| s.trim().parse::<f64>().ok())
@@ -729,14 +909,17 @@ async fn quality_task(state: Arc<State>) {
     loop {
         // measured on the UDP lane: the link the games use
         let r = match state.pick_lane(0, true) {
-            Some(s) => tokio::time::timeout(Duration::from_secs(5), super::probe::udp_quality(&s, &state.shared, QUALITY_FLOW))
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .map(|mut v| {
-                    v["at"] = serde_json::json!(crate::util::now());
-                    v
-                }),
+            Some(s) => tokio::time::timeout(
+                Duration::from_secs(5),
+                super::probe::udp_quality(&s, &state.shared, QUALITY_FLOW),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .map(|mut v| {
+                v["at"] = serde_json::json!(crate::util::now());
+                v
+            }),
             None => None,
         };
         *state.quality.lock().unwrap_or_else(|e| e.into_inner()) = r;
@@ -745,7 +928,8 @@ async fn quality_task(state: Arc<State>) {
 }
 
 async fn probe_task(state: Arc<State>) {
-    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({"done": false, "stage": "connecting"}));
+    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(serde_json::json!({"done": false, "stage": "connecting"}));
     // wait up to 20 s for the first link (the agents fetch their list every 5 s)
     let mut sess = None;
     for _ in 0..100 {
@@ -756,14 +940,22 @@ async fn probe_task(state: Arc<State>) {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let Some(s) = sess else {
-        let e = state.error.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({"done": true, "failed": true,
-            "error": if e.is_empty() { "no connection (is the test port open in the firewall?)".to_string() } else { e }}));
+        let e = state
+            .error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(
+            serde_json::json!({"done": true, "failed": true,
+            "error": if e.is_empty() { "no connection (is the test port open in the firewall?)".to_string() } else { e }}),
+        );
         return;
     };
-    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({"done": false, "stage": "waiting"}));
+    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(serde_json::json!({"done": false, "stage": "waiting"}));
     let _g = PROBE_LOCK.lock().await;
-    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::json!({"done": false, "stage": "testing"}));
+    *state.probe.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(serde_json::json!({"done": false, "stage": "testing"}));
     let r = super::probe::measure(s, state.shared.clone()).await;
     *state.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }
@@ -775,7 +967,9 @@ pub struct Manager {
 
 impl Default for Manager {
     fn default() -> Self {
-        Manager { running: tokio::sync::Mutex::new(HashMap::new()) }
+        Manager {
+            running: tokio::sync::Mutex::new(HashMap::new()),
+        }
     }
 }
 
@@ -794,7 +988,9 @@ impl Manager {
         let mut run = self.running.lock().await;
         let keys: Vec<String> = run.keys().cloned().collect();
         for k in keys {
-            let keep = specs.iter().any(|s| s.id == k && run.get(&k).map(|r| &r.spec == s).unwrap_or(false));
+            let keep = specs
+                .iter()
+                .any(|s| s.id == k && run.get(&k).map(|r| &r.spec == s).unwrap_or(false));
             if !keep {
                 if let Some(r) = run.remove(&k) {
                     eprintln!("tunnel {}: stopped", k);
@@ -806,21 +1002,46 @@ impl Manager {
             if s.id.is_empty() || run.contains_key(&s.id) {
                 continue;
             }
-            eprintln!("tunnel {} ({}): starting as {} over {}", s.name, s.id, s.role, s.transport);
+            eprintln!(
+                "tunnel {} ({}): starting as {} over {}",
+                s.name, s.id, s.role, s.transport
+            );
             run.insert(s.id.clone(), Running::start(s));
         }
     }
 
     pub async fn statuses(&self) -> Vec<Status> {
-        let mut v: Vec<Status> = self.running.lock().await.values().map(|r| r.status()).collect();
-        v.extend(tokio::task::spawn_blocking(super::awg::statuses).await.unwrap_or_default());
-        v.extend(tokio::task::spawn_blocking(super::hy2t::statuses).await.unwrap_or_default());
+        let mut v: Vec<Status> = self
+            .running
+            .lock()
+            .await
+            .values()
+            .map(|r| r.status())
+            .collect();
+        v.extend(
+            tokio::task::spawn_blocking(super::awg::statuses)
+                .await
+                .unwrap_or_default(),
+        );
+        v.extend(
+            tokio::task::spawn_blocking(super::hy2t::statuses)
+                .await
+                .unwrap_or_default(),
+        );
         // 3.85: kfwd reads iptables counters: off the async workers like the others
-        v.extend(tokio::task::spawn_blocking(super::kfwd::statuses).await.unwrap_or_else(|e| {
-            eprintln!("tunnel: kfwd statuses: {}", e);
-            vec![]
-        }));
-        v.extend(tokio::task::spawn_blocking(super::kup::statuses).await.unwrap_or_default());
+        v.extend(
+            tokio::task::spawn_blocking(super::kfwd::statuses)
+                .await
+                .unwrap_or_else(|e| {
+                    eprintln!("tunnel: kfwd statuses: {}", e);
+                    vec![]
+                }),
+        );
+        v.extend(
+            tokio::task::spawn_blocking(super::kup::statuses)
+                .await
+                .unwrap_or_default(),
+        );
         v
     }
 }

@@ -64,7 +64,10 @@ fn edit() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn store(app: &App, m: &HashMap<String, Opt>) {
-    app.db.set(KEY, &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()));
+    app.db.set(
+        KEY,
+        &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()),
+    );
 }
 
 /// { name } from the Servers page, checked: the name of the tunnel configs in the app (the address comes from
@@ -74,7 +77,10 @@ pub fn check(b: &Value) -> Result<Opt, String> {
     if name.chars().count() > 40 || name.chars().any(|c| c.is_control() || "<>\"".contains(c)) {
         return Err("tunnel name: up to 40 letters, no < > \"".into());
     }
-    Ok(Opt { name, ..Default::default() })
+    Ok(Opt {
+        name,
+        ..Default::default()
+    })
 }
 
 /// { core, host } from an older page: a core no longer has an address of its own (3.61), so nothing is kept
@@ -110,7 +116,10 @@ pub fn forget(app: &App, key: &str) {
 /// A domain or IP: ':' only inside a real IPv6 address (bare or in [ ]), so "host:port" is refused
 pub fn valid_host(h: &str) -> bool {
     if h.contains(':') || h.contains('[') || h.contains(']') {
-        let ip = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(h);
+        let ip = h
+            .strip_prefix('[')
+            .and_then(|x| x.strip_suffix(']'))
+            .unwrap_or(h);
         return ip.parse::<std::net::Ipv6Addr>().is_ok();
     }
     if h.parse::<std::net::Ipv4Addr>().is_ok() {
@@ -121,8 +130,15 @@ pub fn valid_host(h: &str) -> bool {
     let labels: Vec<&str> = h.split('.').collect();
     !h.is_empty()
         && h.len() <= 253
-        && labels.iter().all(|l| (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
-        && !labels.last().is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit()))
+        && labels.iter().all(|l| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        && !labels
+            .last()
+            .is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit()))
 }
 
 /// The tunnel server id of a VPN node ("local" for the panel server; "" = it has no agent)
@@ -130,13 +146,21 @@ pub fn sid_of_node(app: &App, nid: &str) -> String {
     if nid == "local" {
         return "local".into();
     }
-    crate::tunnel::panel::servers(app).into_iter().find(|s| s.node == nid).map(|s| s.id).unwrap_or_default()
+    crate::tunnel::panel::servers(app)
+        .into_iter()
+        .find(|s| s.node == nid)
+        .map(|s| s.id)
+        .unwrap_or_default()
 }
 
 /// The Servers page key of a VPN node
 pub fn key_of_node(app: &App, nid: &str) -> String {
     let sid = sid_of_node(app, nid);
-    if sid.is_empty() { format!("node:{}", nid) } else { sid }
+    if sid.is_empty() {
+        format!("node:{}", nid)
+    } else {
+        sid
+    }
 }
 
 /// A server's tunnel: where its second configs connect
@@ -152,7 +176,9 @@ impl Twin {
         if self.sid.is_empty() {
             return port;
         }
-        crate::tunnel::panel::port_entry_at(app, &self.sid, port, tcp, &self.host).map(|x| x.1).unwrap_or(port)
+        crate::tunnel::panel::port_entry_at(app, &self.sid, port, tcp, &self.host)
+            .map(|x| x.1)
+            .unwrap_or(port)
     }
 
     /// The port on the Iran address for `port`, only when the tunnel really brings it here. None = this
@@ -172,7 +198,11 @@ impl Twin {
 
     /// host:port, an IPv6 address in brackets
     pub fn addr(&self, port: u16) -> String {
-        if self.host.contains(':') && !self.host.starts_with('[') { format!("[{}]:{}", self.host, port) } else { format!("{}:{}", self.host, port) }
+        if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]:{}", self.host, port)
+        } else {
+            format!("{}:{}", self.host, port)
+        }
     }
 }
 
@@ -186,7 +216,10 @@ fn make(app: &App, sid: &str, port: Option<u16>, tcp: Option<bool>) -> Option<Tw
     if host.is_empty() {
         return None;
     }
-    Some(Twin { host, sid: sid.to_string() })
+    Some(Twin {
+        host,
+        sid: sid.to_string(),
+    })
 }
 
 /// The Iran address of a server's second configs: the first server of the tunnel that brings `port` here (the
@@ -228,7 +261,6 @@ pub fn named(server_name: &str, set: &str) -> String {
     }
 }
 
-
 /// The tunnel of one core of a VPN server: the Iran server that carries its port. None = none, or no tunnel
 /// carries this core's port (no second config that would lead nowhere).
 pub fn of_node_core(app: &App, n: &Node, core: &str) -> Option<Twin> {
@@ -249,7 +281,10 @@ pub fn core_port(n: &Node, core: &str) -> Option<u16> {
         _ => return None,
     };
     let i = crate::api::node_info(n);
-    i[k].as_str().and_then(|s| s.trim().parse::<u16>().ok()).or_else(|| i[k].as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0)
+    i[k].as_str()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .or_else(|| i[k].as_u64().and_then(|p| u16::try_from(p).ok()))
+        .filter(|p| *p > 0)
 }
 
 /// The tunnel of an Xray inbound by its server's tunnel server id: the Iran server that carries its port
@@ -264,7 +299,10 @@ pub fn name_of_node(app: &App, n: &Node) -> Option<String> {
     if sid.is_empty() || crate::tunnel::panel::entry_host(app, &sid).is_empty() {
         return None;
     }
-    let set = all(app).remove(&key_of_node(app, &n.id)).map(|o| o.name).unwrap_or_default();
+    let set = all(app)
+        .remove(&key_of_node(app, &n.id))
+        .map(|o| o.name)
+        .unwrap_or_default();
     Some(named(&n.name, &set))
 }
 
@@ -272,15 +310,25 @@ pub fn name_of_node(app: &App, n: &Node) -> Option<String> {
 /// (found from the tunnels) and the port it gets there
 pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
     let o = all(app).get(key).cloned().unwrap_or_default();
-    let sid = if key.starts_with("node:") { String::new() } else { key.to_string() };
-    let auto = if sid.is_empty() { String::new() } else { crate::tunnel::panel::entry_host(app, &sid) };
+    let sid = if key.starts_with("node:") {
+        String::new()
+    } else {
+        key.to_string()
+    };
+    let auto = if sid.is_empty() {
+        String::new()
+    } else {
+        crate::tunnel::panel::entry_host(app, &sid)
+    };
     let mut ports: Vec<Value> = vec![];
     // where the server's own (main) configs point: its own address, or an Iran entry ("tunnel")
     let mut main_via = "direct";
     let row = |proto: String, core: &str, port: u16, tcp: bool| -> Option<Value> {
         let tw = make(app, &sid, Some(port), Some(tcp))?;
         let via = tw.carried(app, port, tcp);
-        Some(json!({ "proto": proto, "core": core, "host": tw.host, "port": port, "via": via.unwrap_or(port), "tcp": tcp, "carried": via.is_some(), "auto": true }))
+        Some(
+            json!({ "proto": proto, "core": core, "host": tw.host, "port": port, "via": via.unwrap_or(port), "tcp": tcp, "carried": via.is_some(), "auto": true }),
+        )
     };
     if let Some(n) = nid.and_then(|id| app.db.node(id)) {
         if crate::direct::through_tunnel(app, &n) {
@@ -288,7 +336,11 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
         }
         for c in ["wg", "awg", "hy2"] {
             if let Some(port) = core_port(&n, c) {
-                let p = match c { "wg" => "WireGuard", "awg" => "AmneziaWG", _ => "Hysteria2" };
+                let p = match c {
+                    "wg" => "WireGuard",
+                    "awg" => "AmneziaWG",
+                    _ => "Hysteria2",
+                };
                 ports.extend(row(p.to_string(), c, port, false));
             }
         }
@@ -296,8 +348,18 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
     if !sid.is_empty() {
         let x = crate::xray::panel::settings(app);
         // an inbound linked through a CDN gets no tunnel copy (`link_tunnel` gives none: its links use the CDN)
-        for ib in x.inbounds.iter().filter(|ib| ib.enabled && ib.server == sid && ib.link_host.trim().is_empty() && ib.link_port == 0 && ib.cdn_address.trim().is_empty()) {
-            let name = if ib.remark.is_empty() { format!("Xray {}", ib.protocol) } else { format!("Xray {}", ib.remark) };
+        for ib in x.inbounds.iter().filter(|ib| {
+            ib.enabled
+                && ib.server == sid
+                && ib.link_host.trim().is_empty()
+                && ib.link_port == 0
+                && ib.cdn_address.trim().is_empty()
+        }) {
+            let name = if ib.remark.is_empty() {
+                format!("Xray {}", ib.protocol)
+            } else {
+                format!("Xray {}", ib.remark)
+            };
             ports.extend(row(name, "xray", ib.port, ib.network != "kcp"));
         }
     }
@@ -376,8 +438,12 @@ mod tests {
         // the Servers page shows the same, and names the copies
         let v = super::info(&app, "s-tr", Some("tr"));
         let ports = v["ports"].as_array().unwrap();
-        assert!(ports.iter().any(|p| p["core"] == "wg" && p["host"] == "ir2.example.com"));
-        assert!(ports.iter().any(|p| p["core"] == "hy2" && p["host"] == "ir4.example.com"));
+        assert!(ports
+            .iter()
+            .any(|p| p["core"] == "wg" && p["host"] == "ir2.example.com"));
+        assert!(ports
+            .iter()
+            .any(|p| p["core"] == "hy2" && p["host"] == "ir4.example.com"));
         // Hysteria2's port is carried by no tunnel now: no second config that would never connect
         let list = json!([{ "id": "a", "name": "a", "entry": "ir2", "exit": "s-tr", "transport": "game", "enabled": true, "udp": ["51820", "51821"] }]);
         app.db.set("tun_list", &list.to_string());
@@ -388,9 +454,15 @@ mod tests {
 
     #[test]
     fn ipv6_gets_brackets() {
-        let t = Twin { host: "2001:db8::1".into(), sid: String::new() };
+        let t = Twin {
+            host: "2001:db8::1".into(),
+            sid: String::new(),
+        };
         assert_eq!(t.addr(443), "[2001:db8::1]:443");
-        let t = Twin { host: "ir.example.com".into(), sid: String::new() };
+        let t = Twin {
+            host: "ir.example.com".into(),
+            sid: String::new(),
+        };
         assert_eq!(t.addr(443), "ir.example.com:443");
     }
 }

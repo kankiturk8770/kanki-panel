@@ -15,14 +15,14 @@ pub mod fec;
 pub mod game;
 #[path = "transport/h2ws.rs"]
 pub mod h2ws;
+#[path = "transport/hq.rs"]
+pub mod hq;
 #[path = "transport/hy2t.rs"]
 pub mod hy2t;
 #[path = "transport/kfwd.rs"]
 pub mod kfwd;
 #[path = "transport/kup.rs"]
 pub mod kup;
-#[path = "transport/hq.rs"]
-pub mod hq;
 pub mod link;
 pub mod meter;
 #[path = "transport/mux.rs"]

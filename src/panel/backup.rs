@@ -32,19 +32,26 @@ const FILES: &[&str] = &[
 fn private_dir(path: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())
 }
 
 /// The data folder of kanki.env, for the installer's commands that run without the panel's `App`
 fn env_data_dir() -> String {
-    crate::util::load_env(crate::ENV_PATH).get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into())
+    crate::util::load_env(crate::ENV_PATH)
+        .get("DATA_DIR")
+        .cloned()
+        .unwrap_or_else(|| "/var/lib/kanki".into())
 }
 
 /// 3.68: backup and restore work inside `<data>/tmp` (0700), never the shared /tmp
 fn work_dir(data: &str) -> String {
     let d = format!("{}/tmp", data);
     if let Err(e) = crate::util::private_dir(&d) {
-        eprintln!("backup: {} could not be made ({}); using the system temp folder", d, e);
+        eprintln!(
+            "backup: {} could not be made ({}); using the system temp folder",
+            d, e
+        );
         return std::env::temp_dir().to_string_lossy().to_string();
     }
     d
@@ -94,9 +101,15 @@ const LE_PARTS: &[&str] = &["archive", "live", "renewal", "accounts"];
 /// kept). The names of the items made, for tar.
 fn extra_into(dir: &str) -> Vec<&'static str> {
     let mut items = vec![];
-    let live = std::fs::read_dir(format!("{}/live", LE_DIR)).map(|r| r.flatten().any(|e| e.path().is_dir())).unwrap_or(false);
+    let live = std::fs::read_dir(format!("{}/live", LE_DIR))
+        .map(|r| r.flatten().any(|e| e.path().is_dir()))
+        .unwrap_or(false);
     if live {
-        let parts: Vec<String> = LE_PARTS.iter().filter(|p| std::path::Path::new(&format!("{}/{}", LE_DIR, p)).is_dir()).map(|p| format!("letsencrypt/{}", p)).collect();
+        let parts: Vec<String> = LE_PARTS
+            .iter()
+            .filter(|p| std::path::Path::new(&format!("{}/{}", LE_DIR, p)).is_dir())
+            .map(|p| format!("letsencrypt/{}", p))
+            .collect();
         let tgz = format!("{}/letsencrypt.tgz", dir);
         let mut args: Vec<&str> = vec!["-czf", &tgz, "-C", "/etc"];
         args.extend(parts.iter().map(|s| s.as_str()));
@@ -119,7 +132,10 @@ pub fn restore_extra(x: &str) -> Vec<String> {
 fn restore_extra_to(x: &str, le_dir: &str) -> Vec<String> {
     let mut done = vec![];
     let tgz = format!("{}/letsencrypt.tgz", x);
-    if std::fs::symlink_metadata(&tgz).map(|m| m.is_file()).unwrap_or(false) {
+    if std::fs::symlink_metadata(&tgz)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
         match le_restore(&tgz, le_dir) {
             Ok(n) if n > 0 => done.push(format!("{} certificates", n)),
             Ok(_) => {}
@@ -131,7 +147,12 @@ fn restore_extra_to(x: &str, le_dir: &str) -> Vec<String> {
 
 /// a file or folder name certbot makes (a domain, `cert1.pem`, an account id): no path tricks
 fn le_name(s: &str) -> bool {
-    !s.is_empty() && s != "." && s != ".." && s.len() <= 255 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c))
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.len() <= 255
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c))
 }
 
 /// Copies the plain files of `src` into `dst`, folder by folder (no links), each name checked
@@ -165,30 +186,55 @@ fn le_restore(tgz: &str, le_dir: &str) -> Result<usize, String> {
         let dst = std::path::Path::new(le_dir);
         let mut n = 0;
         let live = src.join("live");
-        for e in std::fs::read_dir(&live).map_err(|e| e.to_string())?.flatten() {
+        for e in std::fs::read_dir(&live)
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
             let d = e.file_name().to_string_lossy().to_string();
-            if !le_name(&d) || !crate::certbot::valid_domain(&d) || !std::fs::symlink_metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false) {
+            if !le_name(&d)
+                || !crate::certbot::valid_domain(&d)
+                || !std::fs::symlink_metadata(e.path())
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false)
+            {
                 continue;
             }
             if dst.join("live").join(&d).exists() {
                 continue;
             }
             let arch = src.join("archive").join(&d);
-            if !std::fs::symlink_metadata(&arch).map(|m| m.is_dir()).unwrap_or(false) {
+            if !std::fs::symlink_metadata(&arch)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
                 continue;
             }
             // each live link must name a file of this domain's own archive
             let mut links = vec![];
-            for l in std::fs::read_dir(e.path()).map_err(|e| e.to_string())?.flatten() {
+            for l in std::fs::read_dir(e.path())
+                .map_err(|e| e.to_string())?
+                .flatten()
+            {
                 let name = l.file_name().to_string_lossy().to_string();
-                let Ok(t) = std::fs::read_link(l.path()) else { continue };
+                let Ok(t) = std::fs::read_link(l.path()) else {
+                    continue;
+                };
                 let t = t.to_string_lossy().to_string();
-                let Some(file) = t.strip_prefix(&format!("../../archive/{}/", d)) else { continue };
-                if le_name(&name) && le_name(file) && std::fs::symlink_metadata(arch.join(file)).map(|m| m.is_file()).unwrap_or(false) {
+                let Some(file) = t.strip_prefix(&format!("../../archive/{}/", d)) else {
+                    continue;
+                };
+                if le_name(&name)
+                    && le_name(file)
+                    && std::fs::symlink_metadata(arch.join(file))
+                        .map(|m| m.is_file())
+                        .unwrap_or(false)
+                {
                     links.push((name, t));
                 }
             }
-            if !links.iter().any(|l| l.0 == "fullchain.pem") || !links.iter().any(|l| l.0 == "privkey.pem") {
+            if !links.iter().any(|l| l.0 == "fullchain.pem")
+                || !links.iter().any(|l| l.0 == "privkey.pem")
+            {
                 continue;
             }
             copy_tree(&arch, &dst.join("archive").join(&d), 0).map_err(|e| e.to_string())?;
@@ -198,7 +244,10 @@ fn le_restore(tgz: &str, le_dir: &str) -> Result<usize, String> {
                 let _ = std::os::unix::fs::symlink(&t, ld.join(&name));
             }
             let conf = src.join("renewal").join(format!("{}.conf", d));
-            if std::fs::symlink_metadata(&conf).map(|m| m.is_file()).unwrap_or(false) {
+            if std::fs::symlink_metadata(&conf)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+            {
                 let _ = std::fs::create_dir_all(dst.join("renewal"));
                 let _ = std::fs::copy(&conf, dst.join("renewal").join(format!("{}.conf", d)));
             }
@@ -209,7 +258,14 @@ fn le_restore(tgz: &str, le_dir: &str) -> Result<usize, String> {
             copy_tree(&acc, &dst.join("accounts"), 0).map_err(|e| e.to_string())?;
         }
         // the private keys stay readable by root only
-        let _ = Command::new("chmod").args(["-R", "go-rwx", &format!("{}/archive", le_dir), &format!("{}/accounts", le_dir)]).output();
+        let _ = Command::new("chmod")
+            .args([
+                "-R",
+                "go-rwx",
+                &format!("{}/archive", le_dir),
+                &format!("{}/accounts", le_dir),
+            ])
+            .output();
         Ok(n)
     })();
     let _ = std::fs::remove_dir_all(&tmp);
@@ -231,16 +287,20 @@ pub fn db_snapshot(app: &App) -> Option<Vec<u8>> {
     }
     let path = format!("{}/snap.db", dir);
     // the path is made here from fixed parts and a random token (letters and digits): nothing to quote
-    let ok = app.db.with(|c| c.execute(&format!("VACUUM INTO '{}'", path), [])).is_ok();
+    let ok = app
+        .db
+        .with(|c| c.execute(&format!("VACUUM INTO '{}'", path), []))
+        .is_ok();
     // 3.68: the copy carries its secrets opened, so it restores on a server with another master key (the archive
     // has its own protection; the restored panel seals them again at its first start)
-    let ok = ok && match crate::secrets::plain_copy(&path) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("backup: the snapshot's secrets could not be opened: {}", e);
-            false
-        }
-    };
+    let ok = ok
+        && match crate::secrets::plain_copy(&path) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("backup: the snapshot's secrets could not be opened: {}", e);
+                false
+            }
+        };
     let b = if ok { std::fs::read(&path).ok() } else { None };
     if let Err(e) = crate::util::shred_remove(&path) {
         eprintln!("backup: the snapshot could not be wiped: {}", e);
@@ -261,7 +321,11 @@ fn run(cmd: &str, args: &[&str], pass: Option<&str>) -> Result<(), String> {
     if o.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&o.stderr).trim().chars().take(300).collect())
+        Err(String::from_utf8_lossy(&o.stderr)
+            .trim()
+            .chars()
+            .take(300)
+            .collect())
     }
 }
 
@@ -298,11 +362,15 @@ pub fn make_archive(app: &App, pass: &str) -> Result<(Vec<u8>, String), String> 
 /// Plain files directly in `src` copied to `dst` (no links, no folders): the app files and the node
 /// certificate pins are flat folders, and nothing else may come out of a backup.
 fn copy_flat(src: &str, dst: &str) -> usize {
-    let Ok(rd) = std::fs::read_dir(src) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(src) else {
+        return 0;
+    };
     let _ = std::fs::create_dir_all(dst);
     let mut n = 0;
     for e in rd.flatten() {
-        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else {
+            continue;
+        };
         let name = e.file_name().to_string_lossy().to_string();
         if !m.is_file() || name.starts_with('.') || name.contains('/') {
             continue;
@@ -330,7 +398,11 @@ fn meta(app: &App, apps: usize) -> Value {
 
 /// `with_apps`: also the app install files uploaded in the panel (a download and a move take them;
 /// the nightly Telegram backup does not, a bot cannot send files over 50 MB).
-pub fn make_archive_with(app: &App, pass: &str, with_apps: bool) -> Result<(Vec<u8>, String), String> {
+pub fn make_archive_with(
+    app: &App,
+    pass: &str,
+    with_apps: bool,
+) -> Result<(Vec<u8>, String), String> {
     if pass.is_empty() {
         return Err("no backup passphrase: a backup is never made unencrypted".into());
     }
@@ -345,7 +417,8 @@ pub fn make_archive_with(app: &App, pass: &str, with_apps: bool) -> Result<(Vec<
                 let dst = format!("{}/files{}", dir, f);
                 let body = std::fs::read(f).map_err(|e| format!("{}: {}", f, e))?;
                 if let Some(parent) = std::path::Path::new(&dst).parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("{}: {}", parent.display(), e))?;
                 }
                 write_private_bytes(&dst, &body).map_err(|e| format!("{}: {}", dst, e))?;
             }
@@ -354,9 +427,14 @@ pub fn make_archive_with(app: &App, pass: &str, with_apps: bool) -> Result<(Vec<
         // the certificates of nodes with a self-signed one, as first seen: the new server keeps
         // trusting exactly those
         let pins = copy_flat(&format!("{}/nodepins", data), &format!("{}/nodepins", dir));
-        let apps = if with_apps { copy_flat(&format!("{}/apps", data), &format!("{}/apps", dir)) } else { 0 };
+        let apps = if with_apps {
+            copy_flat(&format!("{}/apps", data), &format!("{}/apps", dir))
+        } else {
+            0
+        };
         let extra = extra_into(&dir);
-        std::fs::write(format!("{}/meta.json", dir), meta(app, apps).to_string()).map_err(|e| e.to_string())?;
+        std::fs::write(format!("{}/meta.json", dir), meta(app, apps).to_string())
+            .map_err(|e| e.to_string())?;
         let tgz = format!("{}/out.tar.gz", dir);
         // a panel without a self-signed node has no nodepins folder, and tar fails on a missing item
         let mut items = vec!["kanki.db", "files", "meta.json"];
@@ -376,7 +454,10 @@ pub fn make_archive_with(app: &App, pass: &str, with_apps: bool) -> Result<(Vec<
         if let Err(e) = crate::util::shred_remove(&tgz) {
             eprintln!("backup: the plain archive could not be wiped: {}", e);
         }
-        Ok((crate::bkcrypt::seal(&plain, pass)?, format!("{}.kbk", name_base)))
+        Ok((
+            crate::bkcrypt::seal(&plain, pass)?,
+            format!("{}.kbk", name_base),
+        ))
     })();
     // the plain database and the keys copied for the archive are wiped, not only unlinked
     shred_dir(&dir);
@@ -388,7 +469,11 @@ pub fn make_archive_with(app: &App, pass: &str, with_apps: bool) -> Result<(Vec<
 pub fn unpack_file(file: &str, dir: &str, pass: &str) -> Result<usize, String> {
     let data = std::fs::read(file).map_err(|e| format!("{}: {}", file, e))?;
     private_dir(dir)?;
-    if std::fs::read_dir(dir).map_err(|e| e.to_string())?.next().is_some() {
+    if std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .next()
+        .is_some()
+    {
         return Err(format!("{} is not empty", dir));
     }
     let tgz = if crate::bkcrypt::is_sealed(&data) {
@@ -397,10 +482,30 @@ pub fn unpack_file(file: &str, dir: &str, pass: &str) -> Result<usize, String> {
         let w = format!("{}/kanki-un-{}", work_dir(&env_data_dir()), rand_token(12));
         private_dir(&w)?;
         let (enc, out) = (format!("{}/in.kbk", w), format!("{}/in.tgz", w));
-        let r = std::fs::write(&enc, &data).map_err(|e| e.to_string()).and_then(|_| {
-            run("openssl", &["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-in", &enc, "-out", &out, "-pass", "env:KANKI_BK_PASS"], Some(pass))
+        let r = std::fs::write(&enc, &data)
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                run(
+                    "openssl",
+                    &[
+                        "enc",
+                        "-d",
+                        "-aes-256-cbc",
+                        "-pbkdf2",
+                        "-iter",
+                        "200000",
+                        "-in",
+                        &enc,
+                        "-out",
+                        &out,
+                        "-pass",
+                        "env:KANKI_BK_PASS",
+                    ],
+                    Some(pass),
+                )
                 .map_err(|_| "wrong passphrase or damaged file".to_string())
-        }).and_then(|_| std::fs::read(&out).map_err(|e| e.to_string()));
+            })
+            .and_then(|_| std::fs::read(&out).map_err(|e| e.to_string()));
         if let Err(e) = std::fs::remove_dir_all(&w) {
             eprintln!("backup: {} could not be removed: {}", w, e);
         }
@@ -450,8 +555,25 @@ pub fn restore(app: &App, data: &[u8], pass: &str, full: bool) -> Result<Restore
                 }
                 let enc = format!("{}/in.kbk", dir);
                 write_private_bytes(&enc, data).map_err(|e| e.to_string())?;
-                run("openssl", &["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-in", &enc, "-out", &tgz, "-pass", "env:KANKI_BK_PASS"], Some(pass))
-                    .map_err(|_| "wrong passphrase or damaged file".to_string())?;
+                run(
+                    "openssl",
+                    &[
+                        "enc",
+                        "-d",
+                        "-aes-256-cbc",
+                        "-pbkdf2",
+                        "-iter",
+                        "200000",
+                        "-in",
+                        &enc,
+                        "-out",
+                        &tgz,
+                        "-pass",
+                        "env:KANKI_BK_PASS",
+                    ],
+                    Some(pass),
+                )
+                .map_err(|_| "wrong passphrase or damaged file".to_string())?;
             } else if data.len() > 2 && data[0] == 0x1f && data[1] == 0x8b {
                 write_private_bytes(&tgz, data).map_err(|e| e.to_string())?;
             } else {
@@ -461,7 +583,10 @@ pub fn restore(app: &App, data: &[u8], pass: &str, full: bool) -> Result<Restore
             let packed = std::fs::read(&tgz).map_err(|e| e.to_string())?;
             crate::bkcrypt::unpack(&packed, std::path::Path::new(&x), false)?;
             dbfile = format!("{}/kanki.db", x);
-            meta = std::fs::read_to_string(format!("{}/meta.json", x)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            meta = std::fs::read_to_string(format!("{}/meta.json", x))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null);
             unpacked = true;
         }
         // the database is checked whole and made ready BEFORE anything of this server is touched: a damaged
@@ -476,7 +601,11 @@ pub fn restore(app: &App, data: &[u8], pass: &str, full: bool) -> Result<Restore
         // on the restored one
         std::fs::rename(&tmp, format!("{}/{}", ddir, PENDING)).map_err(|e| e.to_string())?;
         crate::util::sync_path(&ddir).map_err(|e| e.to_string())?;
-        let mut message = if full { "database + server files restored".to_string() } else { "database restored".to_string() };
+        let mut message = if full {
+            "database + server files restored".to_string()
+        } else {
+            "database restored".to_string()
+        };
         if !extra.is_empty() {
             message.push_str(&format!(" ({})", extra.join(", ")));
         }
@@ -501,10 +630,19 @@ fn prepare_db(dbfile: &str, tmp: &str) -> Result<(), String> {
         return Err("database in backup is invalid".to_string());
     }
     {
-        let c = rusqlite::Connection::open_with_flags(dbfile, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| "database in backup is invalid".to_string())?;
-        let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(|_| "database in backup is damaged".to_string())?;
+        let c = rusqlite::Connection::open_with_flags(
+            dbfile,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|_| "database in backup is invalid".to_string())?;
+        let check: String = c
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .map_err(|_| "database in backup is damaged".to_string())?;
         if check != "ok" {
-            return Err(format!("database in backup is damaged ({})", check.chars().take(80).collect::<String>()));
+            return Err(format!(
+                "database in backup is damaged ({})",
+                check.chars().take(80).collect::<String>()
+            ));
         }
         let ok: Result<i64, _> = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0));
         let ok2: Result<i64, _> = c.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0));
@@ -515,12 +653,15 @@ fn prepare_db(dbfile: &str, tmp: &str) -> Result<(), String> {
     write_private_bytes(tmp, &head).map_err(|e| e.to_string())?;
     // a backup taken by a move was made with the panel frozen: the restored panel must run
     {
-        let c = rusqlite::Connection::open(tmp).map_err(|e| format!("the restored database cannot be opened: {}", e))?;
+        let c = rusqlite::Connection::open(tmp)
+            .map_err(|e| format!("the restored database cannot be opened: {}", e))?;
         c.execute("DELETE FROM settings WHERE k IN ('mig_frozen','mig_token','mig_pass','mig_cmd','mig_exp','mig_fetched')", [])
             .map_err(|e| format!("the restored database cannot be unfrozen: {}", e))?;
         // one file, no log beside it: what the next start opens is all there is
-        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).map_err(|e| format!("the restored database: {}", e))?;
-        c.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(())).map_err(|e| format!("the restored database: {}", e))?;
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(|e| format!("the restored database: {}", e))?;
+        c.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
+            .map_err(|e| format!("the restored database: {}", e))?;
     }
     for f in [format!("{}-wal", tmp), format!("{}-shm", tmp)] {
         crate::sys::remove(std::path::Path::new(&f));
@@ -533,7 +674,9 @@ fn prepare_db(dbfile: &str, tmp: &str) -> Result<(), String> {
 fn put_server_files(x: &str, ddir: &str, extra: &mut Vec<String>) -> Result<(), String> {
     for f in FILES {
         let src = format!("{}/files{}", x, f);
-        let is_plain = std::fs::symlink_metadata(&src).map(|m| m.is_file()).unwrap_or(false);
+        let is_plain = std::fs::symlink_metadata(&src)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
         if !is_plain {
             continue;
         }
@@ -545,13 +688,19 @@ fn put_server_files(x: &str, ddir: &str, extra: &mut Vec<String>) -> Result<(), 
         let data = std::fs::read(&src).map_err(|e| format!("{}: {}", f, e))?;
         let keep = {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(f).ok().map(|m| m.permissions().mode() & 0o7777)
+            std::fs::metadata(f)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o7777)
         };
         write_private_bytes(f, &data).map_err(|e| format!("{}: {}", f, e))?;
         if *f == "/etc/hysteria/config.yaml" {
             crate::util::service_readable(f, "hysteria").map_err(|e| format!("{}: {}", f, e))?;
         } else if f.starts_with("/etc/kanki/tls/") || *f == "/etc/kanki/repo" {
-            let mode = keep.unwrap_or(if *f == "/etc/kanki/repo" { 0o644 } else { 0o640 });
+            let mode = keep.unwrap_or(if *f == "/etc/kanki/repo" {
+                0o644
+            } else {
+                0o640
+            });
             crate::util::chmod_if_present(f, mode).map_err(|e| format!("{}: {}", f, e))?;
         }
     }
@@ -608,23 +757,34 @@ fn mark_restored_in(path: &str, old_ip: &str) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{}: {}", path, e)),
     };
-    let mut lines: Vec<String> = t.lines().filter(|l| !l.starts_with("MOVED_FROM=") && !l.starts_with("RESTORED_AT=")).map(|l| l.to_string()).collect();
+    let mut lines: Vec<String> = t
+        .lines()
+        .filter(|l| !l.starts_with("MOVED_FROM=") && !l.starts_with("RESTORED_AT="))
+        .map(|l| l.to_string())
+        .collect();
     match old_ip.parse::<std::net::IpAddr>() {
         Ok(ip) => lines.push(format!("MOVED_FROM={}", ip)),
         Err(_) if old_ip.is_empty() => {}
-        Err(_) => eprintln!("restore: the backup names no IP address as its server ({:?}): not taken", old_ip.chars().take(60).collect::<String>()),
+        Err(_) => eprintln!(
+            "restore: the backup names no IP address as its server ({:?}): not taken",
+            old_ip.chars().take(60).collect::<String>()
+        ),
     }
     lines.push(format!("RESTORED_AT={}", now()));
-    crate::util::write_private(path, &(lines.join("\n") + "\n")).map_err(|e| format!("{}: {}", path, e))
+    crate::util::write_private(path, &(lines.join("\n") + "\n"))
+        .map_err(|e| format!("{}: {}", path, e))
 }
 
 const CADDYFILE: &str = "/etc/caddy/Caddyfile";
-const VPN_CONFS: &[&str] = &["/etc/wireguard/wg0.conf", "/etc/amnezia/amneziawg/awg0.conf"];
+const VPN_CONFS: &[&str] = &[
+    "/etc/wireguard/wg0.conf",
+    "/etc/amnezia/amneziawg/awg0.conf",
+];
 
 /// Every `reverse_proxy 127.0.0.1:<port>` of a Caddyfile sent to `port`.
 fn set_proxy_port(cf: &str, port: &str) -> String {
-    cf.lines().map(|l| {
-        match l.find("reverse_proxy 127.0.0.1:") {
+    cf.lines()
+        .map(|l| match l.find("reverse_proxy 127.0.0.1:") {
             Some(i) => {
                 let head = &l[..i + "reverse_proxy 127.0.0.1:".len()];
                 let rest = &l[head.len()..];
@@ -632,8 +792,10 @@ fn set_proxy_port(cf: &str, port: &str) -> String {
                 format!("{}{}{}", head, port, tail)
             }
             None => l.to_string(),
-        }
-    }).collect::<Vec<_>>().join("\n") + if cf.ends_with('\n') { "\n" } else { "" }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + if cf.ends_with('\n') { "\n" } else { "" }
 }
 
 /// The network card in the NAT rules of a VPN config (`-o <card> -j MASQUERADE`) set to `eth`.
@@ -658,7 +820,11 @@ fn set_masq_iface(conf: &str, eth: &str) -> String {
 
 /// The network card of the default route.
 fn default_iface() -> String {
-    for l in std::fs::read_to_string("/proc/net/route").unwrap_or_default().lines().skip(1) {
+    for l in std::fs::read_to_string("/proc/net/route")
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+    {
         let f: Vec<&str> = l.split_whitespace().collect();
         if f.len() > 1 && f[1] == "00000000" {
             return f[0].to_string();
@@ -714,7 +880,11 @@ fn restart_services() {
         sc(&["restart", "awg-quick@awg0"]);
     }
     let env = crate::util::load_env(crate::ENV_PATH);
-    if env.get("HY2_PORT").map(|s| s.trim().is_empty()).unwrap_or(true) {
+    if env
+        .get("HY2_PORT")
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true)
+    {
         sc(&["disable", "--now", "hysteria-server"]);
     } else {
         sc(&["restart", "hysteria-server"]);
@@ -728,7 +898,10 @@ pub fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/backup", get(backup_legacy).post(backup_download))
         // a backup file can be big; only a signed-in admin gets that far (see auth::middleware)
-        .route("/api/restore", post(restore_upload).layer(DefaultBodyLimit::max(128 * 1024 * 1024)))
+        .route(
+            "/api/restore",
+            post(restore_upload).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
+        )
         .route("/api/restore/check", get(restore_check))
         .route("/api/tgbackup", get(tgb_get).put(tgb_put))
         .route("/api/tgbackup/test", post(tgb_test))
@@ -763,18 +936,28 @@ pub fn clean_db(app: &App) -> Value {
         }
     }
     // peers of users that no longer exist
-    let peers = match app.db.exec("DELETE FROM peers WHERE user_id NOT IN (SELECT id FROM users)", &[]) {
+    let peers = match app.db.exec(
+        "DELETE FROM peers WHERE user_id NOT IN (SELECT id FROM users)",
+        &[],
+    ) {
         Ok(x) => x as i64,
         Err(e) => {
             eprintln!("cleanup: peers of removed users: {}", e);
             0
         }
     };
-    let before = std::fs::metadata(db_path(app)).map(|m| m.len()).unwrap_or(0);
-    if let Err(e) = app.db.with(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;")) {
+    let before = std::fs::metadata(db_path(app))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if let Err(e) = app
+        .db
+        .with(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA optimize;"))
+    {
         eprintln!("cleanup: the database was not compacted: {}", e);
     }
-    let after = std::fs::metadata(db_path(app)).map(|m| m.len()).unwrap_or(0);
+    let after = std::fs::metadata(db_path(app))
+        .map(|m| m.len())
+        .unwrap_or(0);
     app.db.set("db_cleaned", &t.to_string());
     json!({"trials": trials.len(), "logins": logins, "audit": audit, "sessions": sessions, "orders": orders, "peers": peers, "before": before, "after": after})
 }
@@ -784,12 +967,17 @@ fn db_path(app: &App) -> String {
 }
 
 async fn db_clean(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = crate::auth::check_session(&app, &h) { return r; } // 3.68: a login session only, never an API token
-    // VACUUM can take seconds on a big database: not on an async worker
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    } // 3.68: a login session only, never an API token
+      // VACUUM can take seconds on a big database: not on an async worker
     let a = app.clone();
     match tokio::task::spawn_blocking(move || clean_db(&a)).await {
         Ok(r) => Json(json!({"ok": true, "result": r})).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the cleanup stopped: {}", e)),
+        Err(e) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("the cleanup stopped: {}", e),
+        ),
     }
 }
 
@@ -819,11 +1007,18 @@ pub fn backup_pass_res(app: &App) -> Result<String, String> {
         }
         return Ok(p);
     }
-    let p = if old.is_empty() { rand_token(32) } else { old.clone() };
+    let p = if old.is_empty() {
+        rand_token(32)
+    } else {
+        old.clone()
+    };
     crate::bkcrypt::write_pass(&file, &p)?;
     if !old.is_empty() {
         app.db.set("tgb_pass", "");
-        eprintln!("backup: the backup passphrase moved out of the database into {}", file);
+        eprintln!(
+            "backup: the backup passphrase moved out of the database into {}",
+            file
+        );
     }
     Ok(p)
 }
@@ -839,27 +1034,45 @@ fn set_backup_pass(app: &App, p: &str) -> Result<(), String> {
 
 fn file_response(bytes: Vec<u8>, name: &str) -> Response {
     (
-        [(header::CONTENT_TYPE, "application/octet-stream".to_string()),
-         (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", name))],
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", name),
+            ),
+        ],
         bytes,
-    ).into_response()
+    )
+        .into_response()
 }
 
 /// Old API: it handed out the database (every secret opened) unencrypted. 3.69: gone; `POST /api/backup` gives
 /// the sealed archive.
 async fn backup_legacy(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = crate::auth::check_session(&app, &h) { return r; }
-    err(StatusCode::GONE, "the unencrypted backup is gone: POST /api/backup gives the encrypted one")
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    }
+    err(
+        StatusCode::GONE,
+        "the unencrypted backup is gone: POST /api/backup gives the encrypted one",
+    )
 }
 
 async fn backup_download(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = crate::auth::check_session(&app, &h) { return r; } // 3.68: a login session only, never an API token
-    // empty = the panel's own backup passphrase, so a download is never left unencrypted
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    } // 3.68: a login session only, never an API token
+      // empty = the panel's own backup passphrase, so a download is never left unencrypted
     let mut pass = b["passphrase"].as_str().unwrap_or("").to_string();
     if pass.is_empty() {
         pass = match backup_pass_res(&app) {
             Ok(p) => p,
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the backup passphrase: {}", e)),
+            Err(e) => {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("the backup passphrase: {}", e),
+                )
+            }
         };
     } else if let Err(e) = crate::bkcrypt::check_new_pass(&pass) {
         return err(StatusCode::BAD_REQUEST, &e);
@@ -891,13 +1104,18 @@ async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) -> Response {
         return r;
     }
     // a restore replaces every account, key and server file: the password again, as for the security settings
-    if let Err(r) = crate::auth::step_up(&app, &h, &json!({ "current": header_password(&h) })).await {
+    if let Err(r) = crate::auth::step_up(&app, &h, &json!({ "current": header_password(&h) })).await
+    {
         return r;
     }
     let Ok(_one) = RESTORING.try_lock() else {
         return err(StatusCode::CONFLICT, "a restore is already running");
     };
-    let mut pass = h.get("x-passphrase").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let mut pass = h
+        .get("x-passphrase")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     if pass.is_empty() {
         pass = backup_pass(&app);
     }
@@ -913,7 +1131,11 @@ async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) -> Response {
                 // made on another server (this one's IP is unknown when it could not look it up: the
                 // backup's IP is taken as the old server's; on the same server that only empties
                 // addresses that are found again by themselves)
-                let moved = if !old.is_empty() && old != here { old } else { String::new() };
+                let moved = if !old.is_empty() && old != here {
+                    old
+                } else {
+                    String::new()
+                };
                 let fixed = tokio::task::spawn_blocking(move || {
                     if let Err(e) = mark_restored(&moved) {
                         eprintln!("restore: {}", e);
@@ -922,7 +1144,10 @@ async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) -> Response {
                 })
                 .await;
                 if let Err(e) = fixed {
-                    eprintln!("restore: the server files were not set to this server: {}", e);
+                    eprintln!(
+                        "restore: the server files were not set to this server: {}",
+                        e
+                    );
                 }
                 tokio::spawn(async {
                     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
@@ -974,7 +1199,11 @@ async fn restore_check(State(app): St, h: HeaderMap) -> Response {
 // ---------------------------------------------------------------- Telegram auto backup
 fn tgb_token(app: &App) -> String {
     let t = app.db.get("tgb_token");
-    if t.is_empty() { crate::bot::bot_token(app) } else { t }
+    if t.is_empty() {
+        crate::bot::bot_token(app)
+    } else {
+        t
+    }
 }
 
 async fn tgb_get(State(app): St, h: HeaderMap) -> Response {
@@ -996,21 +1225,39 @@ async fn tgb_get(State(app): St, h: HeaderMap) -> Response {
 async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "backup");
     // everything is checked before anything is written
-    let token = b["token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let token = b["token"]
+        .as_str()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
     if token.is_some_and(|t| !crate::admin::valid_bot_token(t)) {
-        return err(StatusCode::BAD_REQUEST, "This is not a bot token (BotFather gives 123456:ABC...)");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "This is not a bot token (BotFather gives 123456:ABC...)",
+        );
     }
     let chat = b["chat"].as_str().map(|s| s.trim());
     if chat.is_some_and(|c| !c.is_empty() && !valid_chat(c)) {
         return err(StatusCode::BAD_REQUEST, "Chat ID: a number (or @channel)");
     }
-    let hours = b["hours"].as_i64().or_else(|| b["hours"].as_str().and_then(|s| s.parse().ok()));
+    let hours = b["hours"]
+        .as_i64()
+        .or_else(|| b["hours"].as_str().and_then(|s| s.parse().ok()));
     let pass = b["pass"].as_str().filter(|s| !s.is_empty());
     if pass.is_some_and(|p| p.chars().count() < crate::bkcrypt::PASS_MIN) {
-        return err(StatusCode::BAD_REQUEST, &format!("the backup passphrase needs at least {} characters", crate::bkcrypt::PASS_MIN));
+        return err(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "the backup passphrase needs at least {} characters",
+                crate::bkcrypt::PASS_MIN
+            ),
+        );
     }
     let at = match b["at"].as_str() {
-        Some(at) => match at.split_once(':').and_then(|(h, m)| Some((h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?))).filter(|(h, m)| *h < 24 && *m < 60) {
+        Some(at) => match at
+            .split_once(':')
+            .and_then(|(h, m)| Some((h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?)))
+            .filter(|(h, m)| *h < 24 && *m < 60)
+        {
             Some((h, m)) => Some(format!("{:02}:{:02}", h, m)),
             None => return err(StatusCode::BAD_REQUEST, "time must look like 03:00"),
         },
@@ -1018,7 +1265,8 @@ async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     };
     // where every backup goes (another bot, another chat) and the key of every later backup: a login session
     // and the password again
-    let redirects = token.is_some_and(|t| t != app.db.get("tgb_token")) || chat.is_some_and(|c| c != app.db.get("tgb_chat"));
+    let redirects = token.is_some_and(|t| t != app.db.get("tgb_token"))
+        || chat.is_some_and(|c| c != app.db.get("tgb_chat"));
     if redirects || pass.is_some() {
         if let Err(r) = crate::auth::check_session(&app, &h) {
             return r;
@@ -1045,7 +1293,8 @@ async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
         app.db.set("tgb_on", if on { "1" } else { "0" });
     }
     if let Some(m) = b["mode"].as_str() {
-        app.db.set("tgb_mode", if m == "hours" { "hours" } else { "nightly" });
+        app.db
+            .set("tgb_mode", if m == "hours" { "hours" } else { "nightly" });
     }
     if let Some(at) = at {
         app.db.set("tgb_at", &at);
@@ -1056,7 +1305,9 @@ async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
 /// A Telegram chat id (a number, negative for groups) or a public @channel name
 fn valid_chat(c: &str) -> bool {
     c.parse::<i64>().is_ok_and(|x| x != 0)
-        || c.strip_prefix('@').is_some_and(|n| (5..=32).contains(&n.len()) && n.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'_'))
+        || c.strip_prefix('@').is_some_and(|n| {
+            (5..=32).contains(&n.len()) && n.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'_')
+        })
 }
 
 /// The backup passphrase, shown once on purpose: a login session and the admin's password again (step-up)
@@ -1068,27 +1319,47 @@ async fn tgb_reveal(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
         return r;
     }
     match backup_pass_res(&app) {
-        Ok(p) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "pass": p }))).into_response(),
+        Ok(p) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "pass": p })),
+        )
+            .into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
 }
 
 async fn tg_call(app: &App, token: &str, method: &str, body: Value) -> Option<Value> {
-    let r = app.http.post(format!("https://api.telegram.org/bot{}/{}", token, method)).json(&body).timeout(std::time::Duration::from_secs(20)).send().await.ok()?;
+    let r = app
+        .http
+        .post(format!("https://api.telegram.org/bot{}/{}", token, method))
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .ok()?;
     let b = crate::util::body_capped(r, 4 << 20).await.ok()?;
     let v: Value = serde_json::from_slice(&b).ok()?;
-    if v["ok"].as_bool() == Some(true) { Some(v["result"].clone()) } else { None }
+    if v["ok"].as_bool() == Some(true) {
+        Some(v["result"].clone())
+    } else {
+        None
+    }
 }
 
 /// The newest private chat with one of the bot admins among the bot's updates. Anyone can write to
 /// the bot, so a group or a stranger's chat is never taken (backups and alerts would go there).
 fn admin_chat(ups: &[Value], admins: &str) -> Option<String> {
-    let admins: Vec<&str> = admins.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let admins: Vec<&str> = admins
+        .split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
     ups.iter().rev().find_map(|u| {
         let c = &u["message"]["chat"];
         let id = c["id"].as_i64()?.to_string();
         let from = u["message"]["from"]["id"].as_i64()?.to_string();
-        (c["type"].as_str() == Some("private") && from == id && admins.contains(&id.as_str())).then_some(id)
+        (c["type"].as_str() == Some("private") && from == id && admins.contains(&id.as_str()))
+            .then_some(id)
     })
 }
 
@@ -1099,27 +1370,48 @@ async fn tgb_test(State(app): St, h: HeaderMap) -> Response {
         return err(StatusCode::BAD_REQUEST, "set a bot token first");
     }
     let Some(me) = tg_call(&app, &token, "getMe", json!({})).await else {
-        return err(StatusCode::BAD_GATEWAY, "token invalid or Telegram unreachable");
+        return err(
+            StatusCode::BAD_GATEWAY,
+            "token invalid or Telegram unreachable",
+        );
     };
     let mut chat = app.db.get("tgb_chat");
     if chat.is_empty() {
         // the sales bot long-polls its own token, so only probe updates on a dedicated token
-        if !app.db.get("tgb_token").is_empty() && app.db.get("tgb_token") != crate::bot::bot_token(&app) {
-            if let Some(Value::Array(ups)) = tg_call(&app, &token, "getUpdates", json!({"limit": 50})).await {
+        if !app.db.get("tgb_token").is_empty()
+            && app.db.get("tgb_token") != crate::bot::bot_token(&app)
+        {
+            if let Some(Value::Array(ups)) =
+                tg_call(&app, &token, "getUpdates", json!({"limit": 50})).await
+            {
                 if let Some(id) = admin_chat(&ups, &crate::bot::bot_admins_raw(&app)) {
                     chat = id;
                 }
             }
         }
         if chat.is_empty() {
-            chat = crate::bot::bot_admins_raw(&app).split(',').next().unwrap_or("").trim().to_string();
+            chat = crate::bot::bot_admins_raw(&app)
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
         }
         if chat.is_empty() {
-            return err(StatusCode::BAD_REQUEST, "send /start to the bot from a bot admin's account first, or fill Chat ID");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "send /start to the bot from a bot admin's account first, or fill Chat ID",
+            );
         }
         app.db.set("tgb_chat", &chat);
     }
-    let sent = tg_call(&app, &token, "sendMessage", json!({"chat_id": chat, "text": "✅ Kanki Panel backup channel connected"})).await;
+    let sent = tg_call(
+        &app,
+        &token,
+        "sendMessage",
+        json!({"chat_id": chat, "text": "✅ Kanki Panel backup channel connected"}),
+    )
+    .await;
     Json(json!({"ok": sent.is_some(), "bot": me["username"], "chat": chat})).into_response()
 }
 
@@ -1131,7 +1423,17 @@ pub async fn tell_admin(app: &App, text: &str) {
     }
     let token = tgb_token(app);
     let chat = app.db.get("tgb_chat");
-    if !token.is_empty() && !chat.is_empty() && tg_call(app, &token, "sendMessage", json!({"chat_id": chat, "text": text})).await.is_none() {
+    if !token.is_empty()
+        && !chat.is_empty()
+        && tg_call(
+            app,
+            &token,
+            "sendMessage",
+            json!({"chat_id": chat, "text": text}),
+        )
+        .await
+        .is_none()
+    {
         eprintln!("backup: the admin was not told (Telegram did not take the message)");
     }
 }
@@ -1146,23 +1448,43 @@ pub async fn send_backup(app: &Arc<App>) -> Result<(), String> {
     let pass = backup_pass(app);
     // VACUUM, tar and the sealing take seconds: on a blocking thread, never an async worker
     let a = app.clone();
-    let (c, archive) = tokio::task::spawn_blocking(move || (clean_db(&a), make_archive(&a, &pass))).await.map_err(|e| format!("the backup stopped: {}", e))?;
+    let (c, archive) = tokio::task::spawn_blocking(move || (clean_db(&a), make_archive(&a, &pass)))
+        .await
+        .map_err(|e| format!("the backup stopped: {}", e))?;
     let (bytes, name) = archive?;
     let users = app.db.count("SELECT COUNT(*) FROM users");
     let caption = format!(
         "💾 {} · بکاپ پنل\n🕒 {}\n👤 {} کاربر · 🗄 {} KB\n🔐 رمزنگاری‌شده (رمز بکاپ در پنل > بکاپ)",
-        app.db.get("panel_name"), crate::util::iso(now()), users, c["after"].as_u64().unwrap_or(0) / 1024
+        app.db.get("panel_name"),
+        crate::util::iso(now()),
+        users,
+        c["after"].as_u64().unwrap_or(0) / 1024
     );
     let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
-    let form = reqwest::multipart::Form::new().text("chat_id", chat).text("caption", caption).part("document", part);
-    let r = app.http.post(format!("https://api.telegram.org/bot{}/sendDocument", token)).multipart(form)
-        .timeout(std::time::Duration::from_secs(180)).send().await.map_err(|e| e.without_url().to_string())?;
+    let form = reqwest::multipart::Form::new()
+        .text("chat_id", chat)
+        .text("caption", caption)
+        .part("document", part);
+    let r = app
+        .http
+        .post(format!(
+            "https://api.telegram.org/bot{}/sendDocument",
+            token
+        ))
+        .multipart(form)
+        .timeout(std::time::Duration::from_secs(180))
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
     // without the address: it holds the bot token
     let v: Value = r.json().await.map_err(|e| e.without_url().to_string())?;
     if v["ok"].as_bool() == Some(true) {
         Ok(())
     } else {
-        Err(v["description"].as_str().unwrap_or("telegram error").to_string())
+        Err(v["description"]
+            .as_str()
+            .unwrap_or("telegram error")
+            .to_string())
     }
 }
 
@@ -1178,12 +1500,22 @@ async fn tgb_send(State(app): St, h: HeaderMap) -> Response {
 
 fn record(app: &App, r: &Result<(), String>) {
     app.db.set("tgb_last", &now().to_string());
-    app.db.set("tgb_status", &match r { Ok(_) => "ok".to_string(), Err(e) => format!("error: {}", e) });
+    app.db.set(
+        "tgb_status",
+        &match r {
+            Ok(_) => "ok".to_string(),
+            Err(e) => format!("error: {}", e),
+        },
+    );
 }
 
 fn tgb_at(app: &App) -> String {
     let a = app.db.get("tgb_at");
-    if a.is_empty() { "03:00".into() } else { a }
+    if a.is_empty() {
+        "03:00".into()
+    } else {
+        a
+    }
 }
 
 /// Iran time (UTC+3:30, no daylight saving) — "nightly" means the admin's night.
@@ -1207,7 +1539,10 @@ pub async fn telegram_loop(app: Arc<App>) {
             let local = t + TZ_OFFSET;
             let day = local / 86400;
             let minute = (local % 86400) / 60;
-            let (h, m) = tgb_at(&app).split_once(':').map(|(h, m)| (h.parse::<i64>().unwrap_or(3), m.parse::<i64>().unwrap_or(0))).unwrap_or((3, 0));
+            let (h, m) = tgb_at(&app)
+                .split_once(':')
+                .map(|(h, m)| (h.parse::<i64>().unwrap_or(3), m.parse::<i64>().unwrap_or(0)))
+                .unwrap_or((3, 0));
             let done: i64 = app.db.get("tgb_day").parse().unwrap_or(-1);
             if done == day || minute < h * 60 + m {
                 continue;
@@ -1222,11 +1557,20 @@ pub async fn telegram_loop(app: Arc<App>) {
         record(&app, &r);
         // the day counts as done once its backup went out (a failed one is tried again an hour later)
         if r.is_ok() && app.db.get("tgb_mode") != "hours" {
-            app.db.set("tgb_day", &((now() + TZ_OFFSET) / 86400).to_string());
+            app.db
+                .set("tgb_day", &((now() + TZ_OFFSET) / 86400).to_string());
         }
         if let Err(e) = &r {
             // a failed nightly backup was only written on the Backup page; tell the admin too
-            tell_admin(&app, &format!("⚠️ {} · بکاپ پنل ساخته نشد\n{}", app.db.get("panel_name"), e)).await;
+            tell_admin(
+                &app,
+                &format!(
+                    "⚠️ {} · بکاپ پنل ساخته نشد\n{}",
+                    app.db.get("panel_name"),
+                    e
+                ),
+            )
+            .await;
         }
     }
 }
@@ -1239,27 +1583,43 @@ mod archive_tests {
 
     #[test]
     fn a_panel_without_nodepins_still_backs_up() {
-        let dir = std::env::temp_dir().join(format!("kanki-bk-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-bk-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
         let app = Arc::new(App {
             db,
-            env: HashMap::from([("DATA_DIR".to_string(), dir.to_string_lossy().to_string()), ("BACKUP_PASS_FILE".to_string(), dir.join("backup.pass").to_string_lossy().to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            env: HashMap::from([
+                ("DATA_DIR".to_string(), dir.to_string_lossy().to_string()),
+                (
+                    "BACKUP_PASS_FILE".to_string(),
+                    dir.join("backup.pass").to_string_lossy().to_string(),
+                ),
+            ]),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         });
         assert!(!dir.join("nodepins").exists());
         // 3.69: never without a passphrase
         assert!(super::make_archive(&app, "").is_err());
-        let (bytes, name) = super::make_archive(&app, "a-long-enough-pass").expect("backup without nodepins");
+        let (bytes, name) =
+            super::make_archive(&app, "a-long-enough-pass").expect("backup without nodepins");
         assert!(name.ends_with(".kbk") && crate::bkcrypt::is_sealed(&bytes));
         // with a pin it is taken along
         std::fs::create_dir_all(dir.join("nodepins")).unwrap();
         std::fs::write(dir.join("nodepins/a.pin"), "x").unwrap();
         assert!(super::make_archive(&app, "a-long-enough-pass").is_ok());
         // nothing is left in the work folder (the plain archive and the snapshot are gone)
-        let left: Vec<_> = std::fs::read_dir(dir.join("tmp")).map(|r| r.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+        let left: Vec<_> = std::fs::read_dir(dir.join("tmp"))
+            .map(|r| r.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
         assert!(left.is_empty(), "{:?}", left);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1303,7 +1663,11 @@ mod tests {
     }
 
     fn tmpdir(tag: &str) -> String {
-        let d = std::env::temp_dir().join(format!("kanki-bk-test-{}-{}", tag, crate::util::rand_token(8)));
+        let d = std::env::temp_dir().join(format!(
+            "kanki-bk-test-{}-{}",
+            tag,
+            crate::util::rand_token(8)
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d.to_string_lossy().to_string()
     }
@@ -1316,8 +1680,16 @@ mod tests {
         std::fs::create_dir_all(format!("{}/renewal", le)).unwrap();
         std::fs::create_dir_all(format!("{}/accounts/acme/x", le)).unwrap();
         for n in ["cert", "chain", "fullchain", "privkey"] {
-            std::fs::write(format!("{}/archive/{}/{}1.pem", le, d, n), format!("{} {}", d, n)).unwrap();
-            let target = if n == "privkey" { link.to_string() } else { format!("../../archive/{}/{}1.pem", d, n) };
+            std::fs::write(
+                format!("{}/archive/{}/{}1.pem", le, d, n),
+                format!("{} {}", d, n),
+            )
+            .unwrap();
+            let target = if n == "privkey" {
+                link.to_string()
+            } else {
+                format!("../../archive/{}/{}1.pem", d, n)
+            };
             std::os::unix::fs::symlink(target, format!("{}/live/{}/{}.pem", le, d, n)).unwrap();
         }
         std::fs::write(format!("{}/renewal/{}.conf", le, d), "version = 2").unwrap();
@@ -1327,27 +1699,54 @@ mod tests {
     #[test]
     fn certificates_come_back_and_bad_links_do_not() {
         let src = tmpdir("le-src");
-        le_tree(&src, "xr.example.com", "../../archive/xr.example.com/privkey1.pem");
+        le_tree(
+            &src,
+            "xr.example.com",
+            "../../archive/xr.example.com/privkey1.pem",
+        );
         // a link that leaves its own archive: that domain is left out
         le_tree(&src, "evil.example.com", "/etc/shadow");
-        le_tree(&src, "bad.example.com", "../../archive/xr.example.com/privkey1.pem");
+        le_tree(
+            &src,
+            "bad.example.com",
+            "../../archive/xr.example.com/privkey1.pem",
+        );
         let tgz = format!("{}/le.tgz", src);
         super::run("tar", &["-czf", &tgz, "-C", &src, "letsencrypt"], None).unwrap();
         let dst = tmpdir("le-dst");
         // a certificate this machine already has stays as it is
         std::fs::create_dir_all(format!("{}/live/keep.example.com", dst)).unwrap();
-        le_tree(&src, "keep.example.com", "../../archive/keep.example.com/privkey1.pem");
+        le_tree(
+            &src,
+            "keep.example.com",
+            "../../archive/keep.example.com/privkey1.pem",
+        );
         super::run("tar", &["-czf", &tgz, "-C", &src, "letsencrypt"], None).unwrap();
         assert_eq!(super::le_restore(&tgz, &dst).unwrap(), 1);
-        let key = std::fs::read_to_string(format!("{}/live/xr.example.com/privkey.pem", dst)).unwrap();
+        let key =
+            std::fs::read_to_string(format!("{}/live/xr.example.com/privkey.pem", dst)).unwrap();
         assert_eq!(key, "xr.example.com privkey");
-        assert_eq!(std::fs::read_link(format!("{}/live/xr.example.com/fullchain.pem", dst)).unwrap().to_string_lossy(), "../../archive/xr.example.com/fullchain1.pem");
+        assert_eq!(
+            std::fs::read_link(format!("{}/live/xr.example.com/fullchain.pem", dst))
+                .unwrap()
+                .to_string_lossy(),
+            "../../archive/xr.example.com/fullchain1.pem"
+        );
         assert!(std::path::Path::new(&format!("{}/renewal/xr.example.com.conf", dst)).exists());
-        assert!(std::path::Path::new(&format!("{}/accounts/acme/x/private_key.json", dst)).exists());
+        assert!(
+            std::path::Path::new(&format!("{}/accounts/acme/x/private_key.json", dst)).exists()
+        );
         for d in ["evil.example.com", "bad.example.com"] {
-            assert!(!std::path::Path::new(&format!("{}/live/{}", dst, d)).exists(), "{}", d);
+            assert!(
+                !std::path::Path::new(&format!("{}/live/{}", dst, d)).exists(),
+                "{}",
+                d
+            );
         }
-        assert!(std::fs::read_dir(format!("{}/live/keep.example.com", dst)).unwrap().next().is_none());
+        assert!(std::fs::read_dir(format!("{}/live/keep.example.com", dst))
+            .unwrap()
+            .next()
+            .is_none());
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
     }
@@ -1357,7 +1756,8 @@ mod tests {
         let x = tmpdir("chat-x");
         std::fs::create_dir_all(format!("{}/emergency", x)).unwrap();
         let c = rusqlite::Connection::open(format!("{}/emergency/chat.db", x)).unwrap();
-        c.execute_batch("CREATE TABLE m(t TEXT); INSERT INTO m VALUES('from the backup');").unwrap();
+        c.execute_batch("CREATE TABLE m(t TEXT); INSERT INTO m VALUES('from the backup');")
+            .unwrap();
         drop(c);
         let here = tmpdir("chat-here");
         let le = format!("{}/le", here);
@@ -1371,21 +1771,31 @@ mod tests {
     fn a_restored_database_waits_for_the_next_start() {
         let d = tmpdir("pending");
         let c = rusqlite::Connection::open(format!("{}/kanki.db", d)).unwrap();
-        c.execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('old');").unwrap();
+        c.execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES('old');")
+            .unwrap();
         drop(c);
         std::fs::write(format!("{}/kanki.db-wal", d), "a log of the old database").unwrap();
         let n = rusqlite::Connection::open(format!("{}/{}", d, super::PENDING)).unwrap();
-        n.execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE t(v TEXT); INSERT INTO t VALUES('restored');").unwrap();
+        n.execute_batch(
+            "PRAGMA journal_mode=DELETE; CREATE TABLE t(v TEXT); INSERT INTO t VALUES('restored');",
+        )
+        .unwrap();
         drop(n);
         super::take_pending(&d);
         assert!(!std::path::Path::new(&format!("{}/{}", d, super::PENDING)).exists());
         assert!(!std::path::Path::new(&format!("{}/kanki.db-wal", d)).exists());
-        let v: String = rusqlite::Connection::open(format!("{}/kanki.db", d)).unwrap().query_row("SELECT v FROM t", [], |r| r.get(0)).unwrap();
+        let v: String = rusqlite::Connection::open(format!("{}/kanki.db", d))
+            .unwrap()
+            .query_row("SELECT v FROM t", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, "restored");
         // a broken file waiting there is thrown away, the database stays
         std::fs::write(format!("{}/{}", d, super::PENDING), "junk").unwrap();
         super::take_pending(&d);
-        let v: String = rusqlite::Connection::open(format!("{}/kanki.db", d)).unwrap().query_row("SELECT v FROM t", [], |r| r.get(0)).unwrap();
+        let v: String = rusqlite::Connection::open(format!("{}/kanki.db", d))
+            .unwrap()
+            .query_row("SELECT v FROM t", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, "restored");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1397,12 +1807,29 @@ mod pass_tests {
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
-    async fn call(app: &std::sync::Arc<crate::App>, auth: &str, m: Method, uri: &str, body: Value) -> (StatusCode, Value) {
-        let r = Request::builder().method(m).uri(uri).header("authorization", format!("Bearer {}", auth)).header("content-type", "application/json")
-            .header("x-forwarded-for", "203.0.113.60").body(axum::body::Body::from(body.to_string())).unwrap();
-        let res = crate::api::master_router(app.clone()).oneshot(r).await.unwrap();
+    async fn call(
+        app: &std::sync::Arc<crate::App>,
+        auth: &str,
+        m: Method,
+        uri: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let r = Request::builder()
+            .method(m)
+            .uri(uri)
+            .header("authorization", format!("Bearer {}", auth))
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "203.0.113.60")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let res = crate::api::master_router(app.clone())
+            .oneshot(r)
+            .await
+            .unwrap();
         let st = res.status();
-        let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let b = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
         (st, serde_json::from_slice(&b).unwrap_or(Value::Null))
     }
 
@@ -1412,33 +1839,132 @@ mod pass_tests {
     async fn the_backup_passphrase_stays_out_of_the_database_and_out_of_gets() {
         let app = crate::test_app();
         app.db.set("admin_user", "admin");
-        app.db.set("admin_pass", &crate::util::hash_password("the-right-password"));
+        app.db.set(
+            "admin_pass",
+            &crate::util::hash_password("the-right-password"),
+        );
         // a panel from before kept it in the settings: it moves to the file, the same value
         app.db.set("tgb_pass", "old-pass-from-before");
         let t = crate::auth::test_session(&app);
         let (st, v) = call(&app, &t, Method::GET, "/api/tgbackup", Value::Null).await;
         assert_eq!(st, StatusCode::OK);
-        assert!(v.get("pass").is_none() && v["pass_set"] == json!(true), "{}", v);
+        assert!(
+            v.get("pass").is_none() && v["pass_set"] == json!(true),
+            "{}",
+            v
+        );
         assert_eq!(app.db.get("tgb_pass"), "");
         let file = crate::bkcrypt::pass_file(&app.env);
-        assert_eq!(crate::bkcrypt::read_pass(&file).unwrap().as_deref(), Some("old-pass-from-before"));
+        assert_eq!(
+            crate::bkcrypt::read_pass(&file).unwrap().as_deref(),
+            Some("old-pass-from-before")
+        );
         // shown only with the password
-        assert_eq!(call(&app, &t, Method::POST, "/api/tgbackup/reveal", json!({})).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&app, &t, Method::POST, "/api/tgbackup/reveal", json!({"current": "wrong-password"})).await.0, StatusCode::FORBIDDEN);
-        let (st, v) = call(&app, &t, Method::POST, "/api/tgbackup/reveal", json!({"current": "the-right-password"})).await;
-        assert_eq!((st, v["pass"].as_str()), (StatusCode::OK, Some("old-pass-from-before")));
+        assert_eq!(
+            call(&app, &t, Method::POST, "/api/tgbackup/reveal", json!({}))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                &app,
+                &t,
+                Method::POST,
+                "/api/tgbackup/reveal",
+                json!({"current": "wrong-password"})
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        let (st, v) = call(
+            &app,
+            &t,
+            Method::POST,
+            "/api/tgbackup/reveal",
+            json!({"current": "the-right-password"}),
+        )
+        .await;
+        assert_eq!(
+            (st, v["pass"].as_str()),
+            (StatusCode::OK, Some("old-pass-from-before"))
+        );
         // a stranger gets nothing
-        assert_eq!(call(&app, "not-a-session", Method::POST, "/api/tgbackup/reveal", json!({"current": "the-right-password"})).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            call(
+                &app,
+                "not-a-session",
+                Method::POST,
+                "/api/tgbackup/reveal",
+                json!({"current": "the-right-password"})
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
         // a new one: 12 characters and the password again
-        assert_eq!(call(&app, &t, Method::PUT, "/api/tgbackup", json!({"pass": "a-new-long-pass", "current": "wrong-password"})).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&app, &t, Method::PUT, "/api/tgbackup", json!({"pass": "short-pass", "current": "the-right-password"})).await.0, StatusCode::BAD_REQUEST);
-        assert_eq!(call(&app, &t, Method::PUT, "/api/tgbackup", json!({"pass": "a-new-long-pass", "current": "the-right-password"})).await.0, StatusCode::OK);
-        assert_eq!(crate::bkcrypt::read_pass(&file).unwrap().as_deref(), Some("a-new-long-pass"));
+        assert_eq!(
+            call(
+                &app,
+                &t,
+                Method::PUT,
+                "/api/tgbackup",
+                json!({"pass": "a-new-long-pass", "current": "wrong-password"})
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                &app,
+                &t,
+                Method::PUT,
+                "/api/tgbackup",
+                json!({"pass": "short-pass", "current": "the-right-password"})
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(
+                &app,
+                &t,
+                Method::PUT,
+                "/api/tgbackup",
+                json!({"pass": "a-new-long-pass", "current": "the-right-password"})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            crate::bkcrypt::read_pass(&file).unwrap().as_deref(),
+            Some("a-new-long-pass")
+        );
         assert_eq!(app.db.get("tgb_pass"), "");
         // the unencrypted database download is gone
-        assert_eq!(call(&app, &t, Method::GET, "/api/backup", Value::Null).await.0, StatusCode::GONE);
+        assert_eq!(
+            call(&app, &t, Method::GET, "/api/backup", Value::Null)
+                .await
+                .0,
+            StatusCode::GONE
+        );
         // a download with a passphrase of its own needs 12 characters too
-        assert_eq!(call(&app, &t, Method::POST, "/api/backup", json!({"passphrase": "short"})).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            call(
+                &app,
+                &t,
+                Method::POST,
+                "/api/backup",
+                json!({"passphrase": "short"})
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
     }
 }
 
@@ -1461,7 +1987,10 @@ mod restore_safety_tests {
         std::fs::write(&bad, b"SQLite format 3\0this is not a database at all, only its header and junk ......................................").unwrap();
         let tmp = format!("{}/restore.db", d);
         assert!(prepare_db(&bad, &tmp).is_err());
-        assert!(!std::path::Path::new(&tmp).exists(), "nothing written for a damaged backup");
+        assert!(
+            !std::path::Path::new(&tmp).exists(),
+            "nothing written for a damaged backup"
+        );
         let good = format!("{}/good.db", d);
         {
             let db = crate::db::Db::open(&good);
@@ -1470,13 +1999,28 @@ mod restore_safety_tests {
             db.set("panel_name", "Kept");
         }
         prepare_db(&good, &tmp).unwrap();
-        assert_eq!(std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert!(!std::path::Path::new(&format!("{}-wal", tmp)).exists());
         let c = rusqlite::Connection::open(&tmp).unwrap();
-        let frozen: i64 = c.query_row("SELECT COUNT(*) FROM settings WHERE k IN ('mig_frozen','mig_pass')", [], |r| r.get(0)).unwrap();
-        let name: String = c.query_row("SELECT v FROM settings WHERE k='panel_name'", [], |r| r.get(0)).unwrap();
+        let frozen: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE k IN ('mig_frozen','mig_pass')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let name: String = c
+            .query_row("SELECT v FROM settings WHERE k='panel_name'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert_eq!((frozen, name.as_str()), (0, "Kept"));
-        let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        let mode: String = c
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mode, "delete");
     }
 
@@ -1488,9 +2032,16 @@ mod restore_safety_tests {
         std::fs::write(&env, "DOMAIN=a.example.com\nMOVED_FROM=9.9.9.9\n").unwrap();
         mark_restored_in(&env, "1.2.3.4\nPANEL_BIND=0.0.0.0").unwrap();
         let t = std::fs::read_to_string(&env).unwrap();
-        assert!(!t.contains("MOVED_FROM") && !t.contains("PANEL_BIND") && t.contains("RESTORED_AT=") && t.contains("DOMAIN=a.example.com"));
+        assert!(
+            !t.contains("MOVED_FROM")
+                && !t.contains("PANEL_BIND")
+                && t.contains("RESTORED_AT=")
+                && t.contains("DOMAIN=a.example.com")
+        );
         mark_restored_in(&env, "5.6.7.8").unwrap();
-        assert!(std::fs::read_to_string(&env).unwrap().contains("MOVED_FROM=5.6.7.8\n"));
+        assert!(std::fs::read_to_string(&env)
+            .unwrap()
+            .contains("MOVED_FROM=5.6.7.8\n"));
     }
 
     /// a waiting file that is not a database is dropped; the live database stays
@@ -1504,7 +2055,10 @@ mod restore_safety_tests {
         assert_eq!(std::fs::read(format!("{}/kanki.db", d)).unwrap(), b"live");
         std::fs::write(format!("{}/{}", d, PENDING), b"SQLite format 3\0rest").unwrap();
         take_pending(&d);
-        assert_eq!(std::fs::read(format!("{}/kanki.db", d)).unwrap(), b"SQLite format 3\0rest");
+        assert_eq!(
+            std::fs::read(format!("{}/kanki.db", d)).unwrap(),
+            b"SQLite format 3\0rest"
+        );
     }
 
     /// where the backups go is checked first and needs the password again; a bad field changes nothing
@@ -1512,24 +2066,66 @@ mod restore_safety_tests {
     async fn the_backup_target_is_checked_and_needs_the_password() {
         use tower::ServiceExt;
         let app = crate::test_app();
-        app.db.set("admin_pass", &crate::util::hash_password("the-right-password"));
+        app.db.set(
+            "admin_pass",
+            &crate::util::hash_password("the-right-password"),
+        );
         let t = crate::auth::test_session(&app);
         let put = |b: Value| {
-            let r = axum::http::Request::builder().method("PUT").uri("/api/tgbackup").header("authorization", format!("Bearer {}", t))
-                .header("content-type", "application/json").header("x-forwarded-for", "203.0.113.74").body(axum::body::Body::from(b.to_string())).unwrap();
+            let r = axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/tgbackup")
+                .header("authorization", format!("Bearer {}", t))
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", "203.0.113.74")
+                .body(axum::body::Body::from(b.to_string()))
+                .unwrap();
             crate::api::master_router(app.clone()).oneshot(r)
         };
         let hours = app.db.get("tgb_hours");
-        assert_eq!(put(json!({ "chat": "12; rm", "hours": 5 })).await.unwrap().status(), StatusCode::BAD_REQUEST);
-        assert_eq!(put(json!({ "token": "nope", "hours": 5 })).await.unwrap().status(), StatusCode::BAD_REQUEST);
-        assert_eq!(put(json!({ "at": "25:00", "hours": 5 })).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            put(json!({ "chat": "12; rm", "hours": 5 }))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put(json!({ "token": "nope", "hours": 5 }))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put(json!({ "at": "25:00", "hours": 5 }))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
         assert_eq!(app.db.get("tgb_hours"), hours);
-        assert_eq!(put(json!({ "chat": "123456" })).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            put(json!({ "chat": "123456" })).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
         assert_eq!(app.db.get("tgb_chat"), "");
-        assert_eq!(put(json!({ "chat": "123456", "current": "the-right-password" })).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            put(json!({ "chat": "123456", "current": "the-right-password" }))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
         assert_eq!(app.db.get("tgb_chat"), "123456");
         // the same chat again (the page sends every field): no password needed
-        assert_eq!(put(json!({ "chat": "123456", "hours": 6 })).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            put(json!({ "chat": "123456", "hours": 6 }))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
         assert_eq!(app.db.get("tgb_hours"), "6");
     }
 }

@@ -8,7 +8,8 @@ use tower::ServiceExt;
 
 /// A node that answers nothing (its syncs fail at once), with every VPN core reported installed
 fn add_node(app: &App, id: &str) {
-    let info = r#"{"wg_pub":"k","wg_port":"51820","awg_pub":"k","awg_port":"51821","hy2_port":"8443"}"#;
+    let info =
+        r#"{"wg_pub":"k","wg_port":"51820","awg_pub":"k","awg_port":"51821","hy2_port":"8443"}"#;
     app.db
         .exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info) VALUES(?1,?1,'https://127.0.0.1:9','','t','panel',?2)", &[&id, &info])
         .unwrap();
@@ -22,21 +23,43 @@ fn token(app: &App, scopes: &str) -> String {
     format!("Bearer {}", t)
 }
 
-async fn call(app: &Arc<App>, m: Method, uri: &str, auth: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
-    let mut r = Request::builder().method(m).uri(uri).header("content-type", "application/json");
+async fn call(
+    app: &Arc<App>,
+    m: Method,
+    uri: &str,
+    auth: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut r = Request::builder()
+        .method(m)
+        .uri(uri)
+        .header("content-type", "application/json");
     if let Some(a) = auth {
         r = r.header("authorization", a);
     }
     let b = body.map(|v| v.to_string()).unwrap_or_default();
-    let res = crate::api::master_router(app.clone()).oneshot(r.body(axum::body::Body::from(b)).unwrap()).await.unwrap();
+    let res = crate::api::master_router(app.clone())
+        .oneshot(r.body(axum::body::Body::from(b)).unwrap())
+        .await
+        .unwrap();
     let st = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
     (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 fn user(app: &App, name: &str, protos: &str, tier: Tier) -> i64 {
-    let u = app.db.create_user(name, 10.0, 30, 1, protos, "", "", 0).unwrap();
-    app.db.exec("UPDATE users SET tier=?1 WHERE id=?2", &[&tier.as_str(), &u.id]).unwrap();
+    let u = app
+        .db
+        .create_user(name, 10.0, 30, 1, protos, "", "", 0)
+        .unwrap();
+    app.db
+        .exec(
+            "UPDATE users SET tier=?1 WHERE id=?2",
+            &[&tier.as_str(), &u.id],
+        )
+        .unwrap();
     u.id
 }
 
@@ -45,21 +68,54 @@ async fn the_role_api_refuses_strangers_and_bad_input() {
     let app = crate::test_app();
     add_node(&app, "n1");
     let path = "/api/servers/node:n1/role";
-    let (st, _) = call(&app, Method::POST, path, None, Some(json!({"role": "gaming"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        path,
+        None,
+        Some(json!({"role": "gaming"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let weak = token(&app, "users:read");
-    let (st, _) = call(&app, Method::POST, path, Some(&weak), Some(json!({"role": "gaming"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        path,
+        Some(&weak),
+        Some(json!({"role": "gaming"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let admin = token(&app, "nodes");
-    for bad in [json!({"role": "root"}), json!({}), json!({"role": 7}), json!({"role": "gaming' OR '1'='1"})] {
+    for bad in [
+        json!({"role": "root"}),
+        json!({}),
+        json!({"role": 7}),
+        json!({"role": "gaming' OR '1'='1"}),
+    ] {
         let (st, _) = call(&app, Method::POST, path, Some(&admin), Some(bad.clone())).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{}", bad);
     }
-    let (st, _) = call(&app, Method::POST, "/api/servers/node:ghost/role", Some(&admin), Some(json!({"role": "gaming"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/node:ghost/role",
+        Some(&admin),
+        Some(json!({"role": "gaming"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     // nothing above changed the role
     assert_eq!(crate::access::node_role(&app, "n1"), Role::Hybrid);
-    let (st, v) = call(&app, Method::POST, path, Some(&admin), Some(json!({"role": "gaming"}))).await;
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        path,
+        Some(&admin),
+        Some(json!({"role": "gaming"})),
+    )
+    .await;
     assert_eq!((st, v["role"].as_str()), (StatusCode::OK, Some("gaming")));
 }
 
@@ -70,13 +126,36 @@ async fn a_role_switches_off_what_it_does_not_run_and_hybrid_gives_it_back() {
     let admin = token(&app, "nodes");
     let set_role = |r: &'static str| {
         let (app, admin) = (app.clone(), admin.clone());
-        async move { call(&app, Method::POST, "/api/servers/node:n1/role", Some(&admin), Some(json!({ "role": r }))).await.0 }
+        async move {
+            call(
+                &app,
+                Method::POST,
+                "/api/servers/node:n1/role",
+                Some(&admin),
+                Some(json!({ "role": r })),
+            )
+            .await
+            .0
+        }
     };
     let core = |c: &'static str, on: bool| {
         let (app, admin) = (app.clone(), admin.clone());
-        async move { call(&app, Method::POST, "/api/servers/node:n1/core", Some(&admin), Some(json!({ "core": c, "on": on }))).await.0 }
+        async move {
+            call(
+                &app,
+                Method::POST,
+                "/api/servers/node:n1/core",
+                Some(&admin),
+                Some(json!({ "core": c, "on": on })),
+            )
+            .await
+            .0
+        }
     };
-    let u = app.db.user(user(&app, "mixed", "wg,awg,hy2,dns", Tier::Vip)).unwrap();
+    let u = app
+        .db
+        .user(user(&app, "mixed", "wg,awg,hy2,dns", Tier::Vip))
+        .unwrap();
     let n = || app.db.node("n1").unwrap();
     assert!(crate::api::node_protos(&app, &u, &n()).contains(&"hysteria2"));
 
@@ -87,11 +166,18 @@ async fn a_role_switches_off_what_it_does_not_run_and_hybrid_gives_it_back() {
     assert_eq!(core("awg", true).await, StatusCode::OK);
     assert_eq!(core("wg", true).await, StatusCode::OK);
     let p = crate::api::node_protos(&app, &u, &n());
-    assert!(!p.contains(&"hysteria2") && p.contains(&"amneziawg"), "{:?}", p);
+    assert!(
+        !p.contains(&"hysteria2") && p.contains(&"amneziawg"),
+        "{:?}",
+        p
+    );
     // the admin's own switch is not touched by the role (switching a core off is always allowed)
     assert_eq!(core("hy2", false).await, StatusCode::OK);
     assert_eq!(core("hy2", true).await, StatusCode::CONFLICT);
-    assert!(crate::cores::load(&app).get("n1").map(|l| l.contains(&"hy2".to_string())).unwrap_or(false));
+    assert!(crate::cores::load(&app)
+        .get("n1")
+        .map(|l| l.contains(&"hy2".to_string()))
+        .unwrap_or(false));
 
     // antifilter: WireGuard and AmneziaWG off (3.70: AmneziaWG is a gaming core)
     assert_eq!(set_role("antifilter").await, StatusCode::OK);
@@ -111,39 +197,76 @@ async fn xray_and_dns_follow_the_role_of_their_machine() {
     add_node(&app, "local");
     add_node(&app, "n2");
     let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer { id: "a2".into(), name: "NL".into(), node: "n2".into(), ..Default::default() });
+    list.push(crate::tunnel::panel::TServer {
+        id: "a2".into(),
+        name: "NL".into(),
+        node: "n2".into(),
+        ..Default::default()
+    });
     crate::tunnel::panel::save_servers(&app, &list);
     assert_eq!(crate::access::server_role(&app, "a2"), Role::Hybrid);
     let admin = token(&app, "nodes");
     let xs = crate::xray::panel::XraySettings {
         on: true,
-        servers: vec![crate::xray::panel::XServer { server: "local".into(), address: "203.0.113.9".into(), ..Default::default() }],
+        servers: vec![crate::xray::panel::XServer {
+            server: "local".into(),
+            address: "203.0.113.9".into(),
+            ..Default::default()
+        }],
         inbounds: vec![crate::xray::panel::Inbound {
-            id: "ib1".into(), enabled: true, server: "local".into(), protocol: "vless".into(), port: 2096, network: "ws".into(),
-            security: "none".into(), path: "/w".into(), ..Default::default()
+            id: "ib1".into(),
+            enabled: true,
+            server: "local".into(),
+            protocol: "vless".into(),
+            port: 2096,
+            network: "ws".into(),
+            security: "none".into(),
+            path: "/w".into(),
+            ..Default::default()
         }],
         secret: "s".into(),
         ..Default::default()
     };
     app.db.set("xray_cfg", &serde_json::to_string(&xs).unwrap());
-    let u = app.db.user(user(&app, "xr", "xray,hy2", Tier::Basic)).unwrap();
+    let u = app
+        .db
+        .user(user(&app, "xr", "xray,hy2", Tier::Basic))
+        .unwrap();
     assert!(crate::xray::panel::cfg_for(&app, "local").is_some());
     assert_eq!(crate::xray::panel::user_links(&app, &u).len(), 1);
 
-    app.db.exec("UPDATE nodes SET role='gaming' WHERE id='local'", &[]).unwrap();
+    app.db
+        .exec("UPDATE nodes SET role='gaming' WHERE id='local'", &[])
+        .unwrap();
     // a gaming machine runs no Xray: no config, no links, no new Xray server or inbound on it
     assert!(crate::xray::panel::cfg_for(&app, "local").is_none());
     assert!(crate::xray::panel::user_links(&app, &u).is_empty());
-    let (st, _) = call(&app, Method::POST, "/api/xray/servers", Some(&admin), Some(json!({"server": "local", "address": "203.0.113.9"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/xray/servers",
+        Some(&admin),
+        Some(json!({"server": "local", "address": "203.0.113.9"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT);
     let (st, _) = call(&app, Method::POST, "/api/xray/inbounds", Some(&admin),
         Some(json!({"server": "local", "protocol": "vless", "port": 2097, "network": "ws", "security": "none", "enabled": true}))).await;
     assert_eq!(st, StatusCode::CONFLICT);
 
     // an antifilter machine runs no Kanki DNS (its agent server is found through its VPN node)
-    app.db.exec("UPDATE nodes SET role='antifilter' WHERE id='n2'", &[]).unwrap();
+    app.db
+        .exec("UPDATE nodes SET role='antifilter' WHERE id='n2'", &[])
+        .unwrap();
     assert_eq!(crate::access::server_role(&app, "a2"), Role::Antifilter);
-    let (st, _) = call(&app, Method::POST, "/api/dns/servers", Some(&admin), Some(json!({"server": "a2", "role": "exit"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/dns/servers",
+        Some(&admin),
+        Some(json!({"server": "a2", "role": "exit"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert!(crate::dns::panel::cfg_for(&app, "a2").is_none());
 }
@@ -154,36 +277,106 @@ async fn give_everyone_only_reaches_the_tiers_that_have_the_core() {
     let v2 = user(&app, "vtwo", "xray,hy2", Tier::Basic);
     let gm = user(&app, "gamer", "wg,awg", Tier::Pro);
     let co = user(&app, "combo", "hy2", Tier::Vip);
-    let (st, _) = call(&app, Method::POST, "/api/protocols/wg/assign-all", None, None).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/protocols/wg/assign-all",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let weak = token(&app, "users:read");
-    let (st, _) = call(&app, Method::POST, "/api/protocols/wg/assign-all", Some(&weak), None).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/protocols/wg/assign-all",
+        Some(&weak),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let admin = token(&app, "users:write");
     let has = |id: i64, p: &str| app.db.user(id).unwrap().has_proto(p);
 
     // 3.78: Kanki DNS is VIP only; WireGuard is PRO and VIP; 3.82: Xray is V2Ray and VIP, never PRO
-    let (st, v) = call(&app, Method::POST, "/api/protocols/dns/assign-all", Some(&admin), None).await;
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        "/api/protocols/dns/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert_eq!((st, v["changed"].as_i64()), (StatusCode::OK, Some(1)));
     assert!(!has(v2, "dns") && !has(gm, "dns") && has(co, "dns"));
-    call(&app, Method::POST, "/api/protocols/wg/assign-all", Some(&admin), None).await;
+    call(
+        &app,
+        Method::POST,
+        "/api/protocols/wg/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert!(!has(v2, "wg") && has(gm, "wg") && has(co, "wg"));
-    call(&app, Method::POST, "/api/protocols/xray/assign-all", Some(&admin), None).await;
+    call(
+        &app,
+        Method::POST,
+        "/api/protocols/xray/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert!(has(v2, "xray") && !has(gm, "xray") && has(co, "xray"));
     // a core that does not exist (the retired gaming core among them) is refused
-    let (st, _) = call(&app, Method::POST, "/api/protocols/kmix/assign-all", Some(&admin), None).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/protocols/kmix/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // 3.70: a core outside the tier cannot be ticked on one account by hand either; the tier stays
-    let (st, v) = call(&app, Method::PUT, &format!("/api/users/{}", v2), Some(&admin), Some(json!({"protocols": "xray,hy2,wg"}))).await;
+    let (st, v) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/users/{}", v2),
+        Some(&admin),
+        Some(json!({"protocols": "xray,hy2,wg"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{}", v);
     assert!(!has(v2, "wg") && app.db.user(v2).unwrap().tier() == Tier::Basic);
-    call(&app, Method::POST, "/api/protocols/awg/assign-all", Some(&admin), None).await;
+    call(
+        &app,
+        Method::POST,
+        "/api/protocols/awg/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert!(!has(v2, "awg"));
     // a bad tier is refused, a good one is kept
-    let (st, _) = call(&app, Method::PUT, &format!("/api/users/{}", gm), Some(&admin), Some(json!({"tier": "admin"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/users/{}", gm),
+        Some(&admin),
+        Some(json!({"tier": "admin"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = call(&app, Method::PUT, &format!("/api/users/{}", gm), Some(&admin), Some(json!({"tier": ["combo"]}))).await;
+    let (st, _) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/users/{}", gm),
+        Some(&admin),
+        Some(json!({"tier": ["combo"]})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(app.db.user(gm).unwrap().tier(), Tier::Pro);
 }
@@ -203,28 +396,79 @@ async fn concurrent_give_everyone_never_crosses_a_tier() {
         for p in ["wg", "awg", "xray", "hy2", "dns"] {
             let (app, admin) = (app.clone(), admin.clone());
             tasks.push(tokio::spawn(async move {
-                let act = if round % 2 == 0 { "assign-all" } else { "unassign-all" };
-                call(&app, Method::POST, &format!("/api/protocols/{}/{}", p, act), Some(&admin), None).await.0
+                let act = if round % 2 == 0 {
+                    "assign-all"
+                } else {
+                    "unassign-all"
+                };
+                call(
+                    &app,
+                    Method::POST,
+                    &format!("/api/protocols/{}/{}", p, act),
+                    Some(&admin),
+                    None,
+                )
+                .await
+                .0
             }));
         }
         // edits of single users at the same time
         let (app2, admin2) = (app.clone(), admin.clone());
-        tasks.push(tokio::spawn(async move { call(&app2, Method::PUT, &format!("/api/users/{}", id), Some(&admin2), Some(json!({"notes": "busy"}))).await.0 }));
+        tasks.push(tokio::spawn(async move {
+            call(
+                &app2,
+                Method::PUT,
+                &format!("/api/users/{}", id),
+                Some(&admin2),
+                Some(json!({"notes": "busy"})),
+            )
+            .await
+            .0
+        }));
     }
     for t in tasks {
         assert_eq!(t.await.unwrap(), StatusCode::OK);
     }
-    call(&app, Method::POST, "/api/protocols/wg/assign-all", Some(&admin), None).await;
-    call(&app, Method::POST, "/api/protocols/xray/assign-all", Some(&admin), None).await;
+    call(
+        &app,
+        Method::POST,
+        "/api/protocols/wg/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
+    call(
+        &app,
+        Method::POST,
+        "/api/protocols/xray/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
     for id in &v2s {
         let u = app.db.user(*id).unwrap();
-        assert!(["wg", "awg", "dns"].iter().all(|p| !u.has_proto(p)), "{}: {}", u.username, u.protocols);
+        assert!(
+            ["wg", "awg", "dns"].iter().all(|p| !u.has_proto(p)),
+            "{}: {}",
+            u.username,
+            u.protocols
+        );
         assert_eq!(u.tier(), Tier::Basic);
     }
     for id in &gms {
         let u = app.db.user(*id).unwrap();
-        assert!(["dns"].iter().all(|p| !u.has_proto(p)), "{}: {}", u.username, u.protocols);
-        assert!(u.has_proto("wg") && !u.has_proto("xray") && !u.has_proto("hy2"), "{}: {}", u.username, u.protocols);
+        assert!(
+            ["dns"].iter().all(|p| !u.has_proto(p)),
+            "{}: {}",
+            u.username,
+            u.protocols
+        );
+        assert!(
+            u.has_proto("wg") && !u.has_proto("xray") && !u.has_proto("hy2"),
+            "{}: {}",
+            u.username,
+            u.protocols
+        );
         assert_eq!(u.tier(), Tier::Pro);
     }
 }
@@ -234,38 +478,123 @@ async fn new_users_take_the_protocols_of_their_tier() {
     let app = crate::test_app();
     let admin = token(&app, "users:write");
     // 3.78: the tiers by their names, and by the names before 3.78
-    let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "vonly", "tier": "v2ray"}))).await;
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "vonly", "tier": "v2ray"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", v);
-    assert_eq!((v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (Some("xray,hy2"), Some("basic")));
-    let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "gonly", "tier": "pro"}))).await;
-    assert_eq!((st, v[0]["protocols"].as_str(), v[0]["tier"].as_str()), (StatusCode::OK, Some("awg,wg"), Some("pro")));
+    assert_eq!(
+        (v[0]["protocols"].as_str(), v[0]["tier"].as_str()),
+        (Some("xray,hy2"), Some("basic"))
+    );
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "gonly", "tier": "pro"})),
+    )
+    .await;
+    assert_eq!(
+        (st, v[0]["protocols"].as_str(), v[0]["tier"].as_str()),
+        (StatusCode::OK, Some("awg,wg"), Some("pro"))
+    );
     // 3.82: a new PRO account with V2Ray typed in is refused (PRO is AmneziaWG + WireGuard only)
-    let (st, _) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "gxray", "tier": "pro", "protocols": "xray,awg"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "gxray", "tier": "pro", "protocols": "xray,awg"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     // the form's Active / Disabled switch: made disabled
-    let (st, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "waits", "tier": "basic", "enabled": false}))).await;
-    assert_eq!((st, v[0]["enabled"].as_bool()), (StatusCode::OK, Some(false)));
-    app.db.exec("DELETE FROM users WHERE username='waits'", &[]).unwrap();
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "waits", "tier": "basic", "enabled": false})),
+    )
+    .await;
+    assert_eq!(
+        (st, v[0]["enabled"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
+    app.db
+        .exec("DELETE FROM users WHERE username='waits'", &[])
+        .unwrap();
     // no tier: the «New user» default tier with exactly its cores; the old default list never adds a core
     app.db.set("default_protocols", "wg,awg,hy2,xray,dns");
-    let (_, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "plain"}))).await;
-    assert_eq!((v[0]["tier"].as_str(), v[0]["protocols"].as_str()), (Some("vip"), Some("xray,hy2,awg,wg,dns")));
+    let (_, v) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "plain"})),
+    )
+    .await;
+    assert_eq!(
+        (v[0]["tier"].as_str(), v[0]["protocols"].as_str()),
+        (Some("vip"), Some("xray,hy2,awg,wg,dns"))
+    );
     app.db.set("default_tier", "v2ray");
-    let (_, v) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "plain2"}))).await;
-    assert_eq!((v[0]["tier"].as_str(), v[0]["protocols"].as_str()), (Some("basic"), Some("xray,hy2")));
+    let (_, v) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "plain2"})),
+    )
+    .await;
+    assert_eq!(
+        (v[0]["tier"].as_str(), v[0]["protocols"].as_str()),
+        (Some("basic"), Some("xray,hy2"))
+    );
     // 3.82: Xray is V2Ray and VIP; a PRO account has none (the «Xray users» count leaves «gonly» out)
-    let xray_users = app.db.users().iter().filter(|u| u.has_proto("xray")).count();
+    let xray_users = app
+        .db
+        .users()
+        .iter()
+        .filter(|u| u.has_proto("xray"))
+        .count();
     assert_eq!(xray_users, 3);
     // cores outside the tier are refused, nothing is made
     let before = app.db.users().len();
-    let (st, _) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "mixed2", "tier": "pro", "protocols": ["wg", "dns"]}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "mixed2", "tier": "pro", "protocols": ["wg", "dns"]})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(app.db.users().len(), before);
     // the setting takes only a known tier
-    let (st, _) = call(&app, Method::PUT, "/api/settings", Some(&token(&app, "settings")), Some(json!({"default_tier": "everything"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&token(&app, "settings")),
+        Some(json!({"default_tier": "everything"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let before = app.db.users().len();
-    let (st, _) = call(&app, Method::POST, "/api/users", Some(&admin), Some(json!({"username": "bad", "tier": "everything"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin),
+        Some(json!({"username": "bad", "tier": "everything"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(app.db.users().len(), before);
 }
@@ -297,10 +626,20 @@ fn an_old_database_gets_roles_and_tiers_without_losing_a_service() {
         v.sort_by(|a, b| a.username.cmp(&b.username));
         v
     };
-    let tiers = |db: &crate::db::Db| by_name(db).iter().map(|u| (u.username.clone(), u.tier_raw.clone())).collect::<Vec<_>>();
+    let tiers = |db: &crate::db::Db| {
+        by_name(db)
+            .iter()
+            .map(|u| (u.username.clone(), u.tier_raw.clone()))
+            .collect::<Vec<_>>()
+    };
     let db = crate::db::Db::open(path.to_str().unwrap());
     // 3.78: xray / hy2 only = basic; an account with a core beyond PRO = vip (nobody loses a tier); nothing = vip
-    let want = vec![("a".to_string(), "basic".to_string()), ("b".into(), "vip".into()), ("c".into(), "vip".into()), ("d".into(), "vip".into())];
+    let want = vec![
+        ("a".to_string(), "basic".to_string()),
+        ("b".into(), "vip".into()),
+        ("c".into(), "vip".into()),
+        ("d".into(), "vip".into()),
+    ];
     assert_eq!(tiers(&db), want);
     assert_eq!(db.node("n1").unwrap().role(), Role::Hybrid);
     // the emergency chat's secrets are gone (3.65); other settings stay
@@ -308,8 +647,15 @@ fn an_old_database_gets_roles_and_tiers_without_losing_a_service() {
     assert_eq!(db.get("emer_admin"), "");
     assert_eq!(db.get("emerald"), "kept");
     // 3.85: the retired gaming core is gone from every account, the rest is kept; a second start changes nothing
-    assert_eq!(by_name(&db).iter().map(|u| u.protocols.clone()).collect::<Vec<_>>(), vec!["xray,hy2", "wg,awg", "wg,awg,hy2,dns", ""]);
-    db.exec("UPDATE users SET tier='combo' WHERE username='a'", &[]).unwrap();
+    assert_eq!(
+        by_name(&db)
+            .iter()
+            .map(|u| u.protocols.clone())
+            .collect::<Vec<_>>(),
+        vec!["xray,hy2", "wg,awg", "wg,awg,hy2,dns", ""]
+    );
+    db.exec("UPDATE users SET tier='combo' WHERE username='a'", &[])
+        .unwrap();
     drop(db);
     let db = crate::db::Db::open(path.to_str().unwrap());
     assert_eq!(by_name(&db)[0].tier(), Tier::Vip);
@@ -317,25 +663,50 @@ fn an_old_database_gets_roles_and_tiers_without_losing_a_service() {
 
 /// GET `uri`: status, headers, body
 async fn get_raw(app: &Arc<App>, uri: &str) -> (StatusCode, axum::http::HeaderMap, String) {
-    let r = Request::get(uri).header("user-agent", "v2rayNG/1.9").body(axum::body::Body::empty()).unwrap();
-    let res = crate::api::master_router(app.clone()).oneshot(r).await.unwrap();
+    let r = Request::get(uri)
+        .header("user-agent", "v2rayNG/1.9")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = crate::api::master_router(app.clone())
+        .oneshot(r)
+        .await
+        .unwrap();
     let (st, h) = (res.status(), res.headers().clone());
-    let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let b = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
     (st, h, String::from_utf8_lossy(&b).to_string())
 }
 
 fn lines_of(body: &str) -> Vec<String> {
     let raw = crate::tunnel::link::b64decode(body.trim()).unwrap_or_default();
-    String::from_utf8(raw).unwrap().lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect()
+    String::from_utf8(raw)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.to_string())
+        .collect()
 }
 
 fn with_xray(app: &App) {
     let xs = crate::xray::panel::XraySettings {
         on: true,
-        servers: vec![crate::xray::panel::XServer { server: "local".into(), address: "203.0.113.9".into(), ..Default::default() }],
+        servers: vec![crate::xray::panel::XServer {
+            server: "local".into(),
+            address: "203.0.113.9".into(),
+            ..Default::default()
+        }],
         inbounds: vec![crate::xray::panel::Inbound {
-            id: "ib1".into(), remark: "DE".into(), enabled: true, server: "local".into(), protocol: "vless".into(), port: 2096,
-            network: "ws".into(), security: "none".into(), path: "/w".into(), ..Default::default()
+            id: "ib1".into(),
+            remark: "DE".into(),
+            enabled: true,
+            server: "local".into(),
+            protocol: "vless".into(),
+            port: 2096,
+            network: "ws".into(),
+            security: "none".into(),
+            path: "/w".into(),
+            ..Default::default()
         }],
         secret: "s".into(),
         ..Default::default()
@@ -349,17 +720,44 @@ async fn the_sub_link_starts_with_the_live_status_and_keeps_the_app_headers() {
     with_xray(&app);
     app.db.set("panel_name", "Test Panel");
     let id = user(&app, "nima", "xray,hy2", Tier::Basic);
-    app.db.exec("UPDATE users SET used_bytes=?1 WHERE id=?2", &[&(4_831_838_208i64), &id]).unwrap(); // 4.5 GB
+    app.db
+        .exec(
+            "UPDATE users SET used_bytes=?1 WHERE id=?2",
+            &[&(4_831_838_208i64), &id],
+        )
+        .unwrap(); // 4.5 GB
     let u = app.db.user(id).unwrap();
     let (st, h, body) = get_raw(&app, &format!("/sub/{}/v2", u.sub_code())).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(h["subscription-userinfo"], format!("upload=0; download=4831838208; total=10737418240; expire={}", u.expires_at).as_str());
-    let title = h["profile-title"].to_str().unwrap().strip_prefix("base64:").unwrap().to_string();
-    assert_eq!(String::from_utf8(crate::tunnel::link::b64decode(&title).unwrap()).unwrap(), "Test Panel · nima");
+    assert_eq!(
+        h["subscription-userinfo"],
+        format!(
+            "upload=0; download=4831838208; total=10737418240; expire={}",
+            u.expires_at
+        )
+        .as_str()
+    );
+    let title = h["profile-title"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("base64:")
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        String::from_utf8(crate::tunnel::link::b64decode(&title).unwrap()).unwrap(),
+        "Test Panel · nima"
+    );
     let lines = lines_of(&body);
     assert_eq!(lines.len(), 2, "{:?}", lines);
-    assert!(lines[0].starts_with("vless://00000000-0000-0000-0000-000000000000@127.0.0.1:1?"), "{}", lines[0]);
-    assert_eq!(crate::util::pct_decode(lines[0].rsplit_once('#').unwrap().1), "📊 5.50 GB left · ⏳ 30 days");
+    assert!(
+        lines[0].starts_with("vless://00000000-0000-0000-0000-000000000000@127.0.0.1:1?"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(
+        crate::util::pct_decode(lines[0].rsplit_once('#').unwrap().1),
+        "📊 5.50 GB left · ⏳ 30 days"
+    );
     assert!(lines[1].contains("@203.0.113.9:2096"), "{}", lines[1]);
     // the other base64 subscriptions start with it too
     for p in ["xray", "raw"] {
@@ -371,7 +769,10 @@ async fn the_sub_link_starts_with_the_live_status_and_keeps_the_app_headers() {
     assert_eq!(st, StatusCode::OK);
     assert!(h.contains_key("subscription-userinfo"));
     let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v[0]["outbounds"][0]["settings"]["vnext"][0]["address"], "203.0.113.9");
+    assert_eq!(
+        v[0]["outbounds"][0]["settings"]["vnext"][0]["address"],
+        "203.0.113.9"
+    );
 }
 
 #[tokio::test]
@@ -379,13 +780,18 @@ async fn the_sub_link_shows_only_what_the_account_has() {
     let app = crate::test_app();
     with_xray(&app);
     // gaming only: no Xray, no Hysteria2, so no status entry and no line at all
-    let g = app.db.user(user(&app, "gamer", "wg,awg", Tier::Pro)).unwrap();
+    let g = app
+        .db
+        .user(user(&app, "gamer", "wg,awg", Tier::Pro))
+        .unwrap();
     let (st, _, body) = get_raw(&app, &format!("/sub/{}/v2", g.sub_code())).await;
     assert_eq!(st, StatusCode::OK);
     assert!(lines_of(&body).is_empty(), "{:?}", lines_of(&body));
     // a frozen account: only the status entry (it says why), no working config
     let f = user(&app, "frozen", "xray", Tier::Basic);
-    app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&f]).unwrap();
+    app.db
+        .exec("UPDATE users SET enabled=0 WHERE id=?1", &[&f])
+        .unwrap();
     let f = app.db.user(f).unwrap();
     let (_, _, body) = get_raw(&app, &format!("/sub/{}/v2", f.sub_code())).await;
     let l = lines_of(&body);
@@ -393,8 +799,16 @@ async fn the_sub_link_shows_only_what_the_account_has() {
     assert!(crate::util::pct_decode(l[0].rsplit_once('#').unwrap().1).starts_with("⛔ Disabled"));
     // no limits: infinity, not zero
     let free = user(&app, "free", "xray", Tier::Basic);
-    app.db.exec("UPDATE users SET limit_gb=0, expires_at=0 WHERE id=?1", &[&free]).unwrap();
-    assert_eq!(crate::api::status_name(&app.db.user(free).unwrap(), crate::util::now()), "📊 ∞ left · ⏳ ∞ days");
+    app.db
+        .exec(
+            "UPDATE users SET limit_gb=0, expires_at=0 WHERE id=?1",
+            &[&free],
+        )
+        .unwrap();
+    assert_eq!(
+        crate::api::status_name(&app.db.user(free).unwrap(), crate::util::now()),
+        "📊 ∞ left · ⏳ ∞ days"
+    );
     // a wrong code or another user's number with this code: nothing
     let (st, _, _) = get_raw(&app, &format!("/sub/kanki-{}-{}/v2", g.id, f.code)).await;
     assert_ne!(st, StatusCode::OK);
@@ -408,62 +822,151 @@ async fn one_switch_per_core_on_each_server() {
     add_node(&app, "local");
     add_node(&app, "n2");
     let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer { id: "a2".into(), name: "NL".into(), node: "n2".into(), ..Default::default() });
+    list.push(crate::tunnel::panel::TServer {
+        id: "a2".into(),
+        name: "NL".into(),
+        node: "n2".into(),
+        ..Default::default()
+    });
     crate::tunnel::panel::save_servers(&app, &list);
     let admin = token(&app, "nodes");
     let set = |key: &'static str, b: Value| {
         let (app, admin) = (app.clone(), admin.clone());
-        async move { call(&app, Method::POST, &format!("/api/servers/{}/cores", key), Some(&admin), Some(b)).await }
+        async move {
+            call(
+                &app,
+                Method::POST,
+                &format!("/api/servers/{}/cores", key),
+                Some(&admin),
+                Some(b),
+            )
+            .await
+        }
     };
     // strangers and bad input change nothing
-    let (st, _) = call(&app, Method::POST, "/api/servers/a2/cores", None, Some(json!({"wg": false}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/a2/cores",
+        None,
+        Some(json!({"wg": false})),
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let weak = token(&app, "users:write");
-    let (st, _) = call(&app, Method::POST, "/api/servers/a2/cores", Some(&weak), Some(json!({"wg": false}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/a2/cores",
+        Some(&weak),
+        Some(json!({"wg": false})),
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    for bad in [json!({"wg": "yes"}), json!({"openvpn": true}), json!([true]), json!({"wg": 1})] {
-        assert_eq!(set("a2", bad.clone()).await.0, StatusCode::BAD_REQUEST, "{}", bad);
+    for bad in [
+        json!({"wg": "yes"}),
+        json!({"openvpn": true}),
+        json!([true]),
+        json!({"wg": 1}),
+    ] {
+        assert_eq!(
+            set("a2", bad.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            bad
+        );
     }
-    assert_eq!(set("ghost", json!({"wg": true})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        set("ghost", json!({"wg": true})).await.0,
+        StatusCode::NOT_FOUND
+    );
     // every core on a hybrid server: Xray and DNS get their entries with nothing typed
-    let (st, v) = set("a2", json!({"wg": true, "awg": true, "dns": true, "xray": true, "hy2": true})).await;
+    let (st, v) = set(
+        "a2",
+        json!({"wg": true, "awg": true, "dns": true, "xray": true, "hy2": true}),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", v);
     for c in ["wg", "awg", "dns", "xray", "hy2"] {
         assert_eq!(v["state"]["cores"][c]["on"], true, "{}: {}", c, v);
     }
-    assert!(crate::xray::panel::has_server(&app, "a2") && crate::dns::panel::has_server(&app, "a2"));
+    assert!(
+        crate::xray::panel::has_server(&app, "a2") && crate::dns::panel::has_server(&app, "a2")
+    );
     // Xray off keeps its server entry and inbounds; it just stops (no config for the agent)
     let mut xs = crate::xray::panel::settings(&app);
     xs.on = true;
-    xs.inbounds.push(crate::xray::panel::Inbound { id: "i2".into(), enabled: true, server: "a2".into(), protocol: "vless".into(), port: 2096, network: "ws".into(), security: "none".into(), ..Default::default() });
+    xs.inbounds.push(crate::xray::panel::Inbound {
+        id: "i2".into(),
+        enabled: true,
+        server: "a2".into(),
+        protocol: "vless".into(),
+        port: 2096,
+        network: "ws".into(),
+        security: "none".into(),
+        ..Default::default()
+    });
     app.db.set("xray_cfg", &serde_json::to_string(&xs).unwrap());
     assert!(crate::xray::panel::cfg_for(&app, "a2").is_some());
     let (st, v) = set("a2", json!({"xray": false, "dns": false, "hy2": false})).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!((v["state"]["cores"]["xray"]["on"].as_bool(), v["state"]["cores"]["hy2"]["on"].as_bool()), (Some(false), Some(false)));
-    assert!(crate::xray::panel::cfg_for(&app, "a2").is_none() && crate::dns::panel::cfg_for(&app, "a2").is_none());
+    assert_eq!(
+        (
+            v["state"]["cores"]["xray"]["on"].as_bool(),
+            v["state"]["cores"]["hy2"]["on"].as_bool()
+        ),
+        (Some(false), Some(false))
+    );
+    assert!(
+        crate::xray::panel::cfg_for(&app, "a2").is_none()
+            && crate::dns::panel::cfg_for(&app, "a2").is_none()
+    );
     assert_eq!(crate::xray::panel::settings(&app).inbounds.len(), 1);
     assert!(crate::cores::is_off(&app, "n2", "hy2"));
     let (_, v) = set("a2", json!({"xray": true})).await;
     assert_eq!(v["state"]["cores"]["xray"]["on"], true);
     assert!(crate::xray::panel::cfg_for(&app, "a2").is_some());
     // a role still has the last word: nothing changes when one asked core is not allowed
-    app.db.exec("UPDATE nodes SET role='gaming' WHERE id='n2'", &[]).unwrap();
+    app.db
+        .exec("UPDATE nodes SET role='gaming' WHERE id='n2'", &[])
+        .unwrap();
     let (st, _) = set("a2", json!({"wg": false, "hy2": true})).await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert!(!crate::cores::is_off(&app, "n2", "wg"));
     // a server without its VPN part (3.65): a VPN core switched on installs it, which needs its agent
     // connected; this one never reported, so it is refused and nothing is asked
     let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer { id: "a3".into(), name: "IR".into(), ..Default::default() });
+    list.push(crate::tunnel::panel::TServer {
+        id: "a3".into(),
+        name: "IR".into(),
+        ..Default::default()
+    });
     crate::tunnel::panel::save_servers(&app, &list);
     assert_eq!(set("a3", json!({"wg": true})).await.0, StatusCode::CONFLICT);
     assert_eq!(set("a3", json!({"xray": true})).await.0, StatusCode::OK);
     // the servers list carries every switch
     let (_, l) = call(&app, Method::GET, "/api/servers", Some(&admin), None).await;
-    let a3 = l["servers"].as_array().unwrap().iter().find(|s| s["key"] == "a3").unwrap().clone();
-    assert_eq!((a3["switches"]["cores"]["xray"]["on"].as_bool(), a3["switches"]["cores"]["wg"]["can"].as_bool()), (Some(true), Some(true)));
-    assert_eq!((a3["switches"]["cores"]["wg"]["on"].as_bool(), a3["switches"]["vpn_part"].as_bool()), (Some(false), Some(false)));
+    let a3 = l["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "a3")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (
+            a3["switches"]["cores"]["xray"]["on"].as_bool(),
+            a3["switches"]["cores"]["wg"]["can"].as_bool()
+        ),
+        (Some(true), Some(true))
+    );
+    assert_eq!(
+        (
+            a3["switches"]["cores"]["wg"]["on"].as_bool(),
+            a3["switches"]["vpn_part"].as_bool()
+        ),
+        (Some(false), Some(false))
+    );
 }
 
 /// 3.65: a server inside Iran without its VPN part has the same six switches as one abroad: a VPN core
@@ -472,19 +975,48 @@ async fn one_switch_per_core_on_each_server() {
 async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     let app = crate::test_app();
     let mut list = crate::tunnel::panel::servers(&app);
-    list.push(crate::tunnel::panel::TServer { id: "ir65".into(), name: "Tehran".into(), loc: "iran".into(), token: "t".repeat(40), ..Default::default() });
+    list.push(crate::tunnel::panel::TServer {
+        id: "ir65".into(),
+        name: "Tehran".into(),
+        loc: "iran".into(),
+        token: "t".repeat(40),
+        ..Default::default()
+    });
     crate::tunnel::panel::save_servers(&app, &list);
     let admin = token(&app, "nodes");
     // strangers and a weak token change nothing
-    let (st, _) = call(&app, Method::POST, "/api/servers/ir65/cores", None, Some(json!({"wg": true}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/ir65/cores",
+        None,
+        Some(json!({"wg": true})),
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let weak = token(&app, "users:write");
-    let (st, _) = call(&app, Method::POST, "/api/servers/ir65/cores", Some(&weak), Some(json!({"wg": true}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/ir65/cores",
+        Some(&weak),
+        Some(json!({"wg": true})),
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     // the agent is not connected: refused, nothing asked
-    let (st, _) = call(&app, Method::POST, "/api/servers/ir65/cores", Some(&admin), Some(json!({"wg": true}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/ir65/cores",
+        Some(&admin),
+        Some(json!({"wg": true})),
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT);
-    assert!(crate::tunnel::panel::servers(&app).iter().any(|s| s.id == "ir65" && s.join.is_empty() && s.cores.is_empty()));
+    assert!(crate::tunnel::panel::servers(&app)
+        .iter()
+        .any(|s| s.id == "ir65" && s.join.is_empty() && s.cores.is_empty()));
     // every switch can be flipped, the VPN ones too
     let st0 = crate::servers::cores_state(&app, "ir65");
     for c in ["wg", "awg", "dns", "xray", "hy2"] {
@@ -493,33 +1025,85 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     crate::tunnel::panel::test_seen("ir65", crate::VERSION);
     // two switches flipped at the same time: both are asked for, one install
     let (a, b) = tokio::join!(
-        call(&app, Method::POST, "/api/servers/ir65/cores", Some(&admin), Some(json!({"wg": true}))),
-        call(&app, Method::POST, "/api/servers/ir65/cores", Some(&admin), Some(json!({"hy2": true}))),
+        call(
+            &app,
+            Method::POST,
+            "/api/servers/ir65/cores",
+            Some(&admin),
+            Some(json!({"wg": true}))
+        ),
+        call(
+            &app,
+            Method::POST,
+            "/api/servers/ir65/cores",
+            Some(&admin),
+            Some(json!({"hy2": true}))
+        ),
     );
-    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK), "{} {}", a.1, b.1);
-    let s = crate::tunnel::panel::servers(&app).into_iter().find(|s| s.id == "ir65").unwrap();
+    assert_eq!(
+        (a.0, b.0),
+        (StatusCode::OK, StatusCode::OK),
+        "{} {}",
+        a.1,
+        b.1
+    );
+    let s = crate::tunnel::panel::servers(&app)
+        .into_iter()
+        .find(|s| s.id == "ir65")
+        .unwrap();
     assert_eq!(s.cores, vec!["wg".to_string(), "hy2".to_string()]);
-    assert!(s.vpn && s.setup_at > 0 && s.join.len() == 40 && s.ports.len() == crate::servers::PROTOS.len());
+    assert!(
+        s.vpn
+            && s.setup_at > 0
+            && s.join.len() == 40
+            && s.ports.len() == crate::servers::PROTOS.len()
+    );
     let st1 = crate::servers::cores_state(&app, "ir65");
-    assert_eq!((st1["installing"].as_bool(), st1["cores"]["wg"]["on"].as_bool(), st1["cores"]["awg"]["on"].as_bool()), (Some(true), Some(true), Some(false)));
+    assert_eq!(
+        (
+            st1["installing"].as_bool(),
+            st1["cores"]["wg"]["on"].as_bool(),
+            st1["cores"]["awg"]["on"].as_bool()
+        ),
+        (Some(true), Some(true), Some(false))
+    );
     // one switched off again before it joins: it does not start
-    let (st, _) = call(&app, Method::POST, "/api/servers/ir65/cores", Some(&admin), Some(json!({"wg": false}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/ir65/cores",
+        Some(&admin),
+        Some(json!({"wg": false})),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
-    let s = crate::tunnel::panel::servers(&app).into_iter().find(|s| s.id == "ir65").unwrap();
+    let s = crate::tunnel::panel::servers(&app)
+        .into_iter()
+        .find(|s| s.id == "ir65")
+        .unwrap();
     assert_eq!(s.cores, vec!["hy2".to_string()]);
     // the same join token: the running install was not asked twice
     assert_eq!(s.join.len(), 40);
 }
 
 /// GET `uri` with extra headers: status, headers, body
-async fn get_with(app: &Arc<App>, uri: &str, hs: &[(&str, &str)]) -> (StatusCode, axum::http::HeaderMap, String) {
+async fn get_with(
+    app: &Arc<App>,
+    uri: &str,
+    hs: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, String) {
     let mut r = Request::get(uri).header("user-agent", "v2rayNG/1.9");
     for (k, v) in hs {
         r = r.header(*k, *v);
     }
-    let res = crate::api::master_router(app.clone()).oneshot(r.body(axum::body::Body::empty()).unwrap()).await.unwrap();
+    let res = crate::api::master_router(app.clone())
+        .oneshot(r.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
     let (st, h) = (res.status(), res.headers().clone());
-    let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let b = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
     (st, h, String::from_utf8_lossy(&b).to_string())
 }
 
@@ -536,15 +1120,28 @@ async fn the_subscription_works_without_its_code_in_the_url() {
     assert_eq!(st, StatusCode::OK);
     // the link the panel gives: no code in it, the same lines
     let link = crate::api::v2_sub_link(&app, &u);
-    assert!(!link.contains(&u.code) && link.contains("/sub/h/"), "{}", link);
+    assert!(
+        !link.contains(&u.code) && link.contains("/sub/h/"),
+        "{}",
+        link
+    );
     let path = &link[link.find("/sub/h/").unwrap()..];
     let (st, h, body) = get_raw(&app, path).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(lines_of(&body), lines_of(&by_code));
-    assert_eq!((h["cache-control"].to_str().unwrap(), h["referrer-policy"].to_str().unwrap()), ("no-store", "no-referrer"));
+    assert_eq!(
+        (
+            h["cache-control"].to_str().unwrap(),
+            h["referrer-policy"].to_str().unwrap()
+        ),
+        ("no-store", "no-referrer")
+    );
     assert!(h.contains_key("subscription-userinfo"));
     // the code in a header, nothing in the URL
-    for hs in [[("x-kanki-sub", u.sub_code())], [("authorization", format!("Bearer {}", u.sub_code()))]] {
+    for hs in [
+        [("x-kanki-sub", u.sub_code())],
+        [("authorization", format!("Bearer {}", u.sub_code()))],
+    ] {
         let (st, _, body) = get_with(&app, "/sub/me/v2", &[(hs[0].0, hs[0].1.as_str())]).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(lines_of(&body), lines_of(&by_code));
@@ -561,14 +1158,25 @@ async fn the_subscription_works_without_its_code_in_the_url() {
         (format!("/sub/h/{}/v2", &oh[..39]), vec![]),
         (format!("{}/admin", path.trim_end_matches("/v2")), vec![]),
         ("/sub/me/v2".to_string(), vec![]),
-        ("/sub/me/v2".to_string(), vec![("x-kanki-sub", wrong_code.as_str())]),
-        ("/sub/me/v2".to_string(), vec![("x-kanki-sub", "kanki-1-x/../../api")]),
+        (
+            "/sub/me/v2".to_string(),
+            vec![("x-kanki-sub", wrong_code.as_str())],
+        ),
+        (
+            "/sub/me/v2".to_string(),
+            vec![("x-kanki-sub", "kanki-1-x/../../api")],
+        ),
     ] {
         let (st, _, _) = get_with(&app, &uri, &hs).await;
         assert_eq!(st, StatusCode::NOT_FOUND, "{} {:?}", uri, hs);
     }
     // a new code: the old hashed link stops at once
-    app.db.exec("UPDATE users SET code='9999999999999999999' WHERE id=?1", &[&id]).unwrap();
+    app.db
+        .exec(
+            "UPDATE users SET code='9999999999999999999' WHERE id=?1",
+            &[&id],
+        )
+        .unwrap();
     let (st, _, _) = get_raw(&app, path).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
@@ -581,7 +1189,12 @@ async fn the_four_xray_presets_save_and_the_fragment_reaches_the_clients() {
     let app = crate::test_app();
     let xs = crate::xray::panel::XraySettings {
         on: true,
-        servers: vec![crate::xray::panel::XServer { server: "local".into(), address: "srv.example.net".into(), ssl: true, ..Default::default() }],
+        servers: vec![crate::xray::panel::XServer {
+            server: "local".into(),
+            address: "srv.example.net".into(),
+            ssl: true,
+            ..Default::default()
+        }],
         secret: "s".into(),
         ..Default::default()
     };
@@ -595,23 +1208,57 @@ async fn the_four_xray_presets_save_and_the_fragment_reaches_the_clients() {
         json!({"remark": "trojan-pro", "enabled": true, "server": "local", "protocol": "trojan", "port": 21446, "network": "grpc", "security": "tls", "acme": true, "service": "tg", "fp": "chrome", "fragment": true}),
     ];
     // a stranger and a weak token cannot add one
-    let (st, _) = call(&app, Method::POST, "/api/xray/inbounds", None, Some(presets[2].clone())).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/xray/inbounds",
+        None,
+        Some(presets[2].clone()),
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     // REALITY without its target is refused (the window marks the two fields); with them it is taken
-    let (st, v) = call(&app, Method::POST, "/api/xray/inbounds", Some(&admin), Some(presets[0].clone())).await;
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        "/api/xray/inbounds",
+        Some(&admin),
+        Some(presets[0].clone()),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{}", v);
     let mut reality = presets[0].clone();
     reality["dest"] = json!("target.example.org:443");
     reality["names"] = json!("target.example.org");
     reality["fragment"] = json!(true);
-    for b in [reality, presets[1].clone(), presets[2].clone(), presets[3].clone()] {
-        let (st, v) = call(&app, Method::POST, "/api/xray/inbounds", Some(&admin), Some(b.clone())).await;
+    for b in [
+        reality,
+        presets[1].clone(),
+        presets[2].clone(),
+        presets[3].clone(),
+    ] {
+        let (st, v) = call(
+            &app,
+            Method::POST,
+            "/api/xray/inbounds",
+            Some(&admin),
+            Some(b.clone()),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK, "{}: {}", b["remark"], v);
     }
     let s = crate::xray::panel::settings(&app);
     let by = |r: &str| s.inbounds.iter().find(|i| i.remark == r).cloned().unwrap();
     let r = by("reality");
-    assert_eq!((r.flow.as_str(), r.fp.as_str(), r.network.as_str(), r.fragment), ("xtls-rprx-vision", "chrome", "tcp", false));
+    assert_eq!(
+        (
+            r.flow.as_str(),
+            r.fp.as_str(),
+            r.network.as_str(),
+            r.fragment
+        ),
+        ("xtls-rprx-vision", "chrome", "tcp", false)
+    );
     assert!(!r.private.is_empty() && !r.public.is_empty() && !r.short_ids.is_empty());
     let c = by("cdn");
     assert!(c.acme && c.network == "xhttp" && c.security == "tls");
@@ -623,22 +1270,67 @@ async fn the_four_xray_presets_save_and_the_fragment_reaches_the_clients() {
     let id = user(&app, "presetuser", "xray", Tier::Basic);
     let u = app.db.user(id).unwrap();
     let links = crate::xray::panel::user_links(&app, &u);
-    let tl = links.iter().find(|l| l.1.starts_with("trojan://")).map(|l| l.1.clone()).unwrap_or_else(|| panic!("{:?}", links));
-    assert!(tl.contains("fragment=tlshello,100-200,10-20") && tl.contains("type=grpc") && tl.contains("security=tls"), "{}", tl);
-    assert!(links.iter().filter(|l| !l.1.starts_with("trojan://")).all(|l| !l.1.contains("fragment=")), "{:?}", links);
-    let rl = links.iter().find(|l| l.1.contains("security=reality")).map(|l| l.1.clone()).unwrap();
-    assert!(rl.contains("flow=xtls-rprx-vision") && rl.contains("fp=chrome"), "{}", rl);
+    let tl = links
+        .iter()
+        .find(|l| l.1.starts_with("trojan://"))
+        .map(|l| l.1.clone())
+        .unwrap_or_else(|| panic!("{:?}", links));
+    assert!(
+        tl.contains("fragment=tlshello,100-200,10-20")
+            && tl.contains("type=grpc")
+            && tl.contains("security=tls"),
+        "{}",
+        tl
+    );
+    assert!(
+        links
+            .iter()
+            .filter(|l| !l.1.starts_with("trojan://"))
+            .all(|l| !l.1.contains("fragment=")),
+        "{:?}",
+        links
+    );
+    let rl = links
+        .iter()
+        .find(|l| l.1.contains("security=reality"))
+        .map(|l| l.1.clone())
+        .unwrap();
+    assert!(
+        rl.contains("flow=xtls-rprx-vision") && rl.contains("fp=chrome"),
+        "{}",
+        rl
+    );
     let cfg = crate::xray::panel::client_config(&app, "t", &tl).unwrap();
     let outs = cfg["outbounds"].as_array().unwrap();
-    let frag = outs.iter().find(|o| o["tag"] == "fragment").expect("a fragment outbound");
-    assert_eq!(frag["settings"]["fragment"], json!({"packets": "tlshello", "length": "100-200", "interval": "10-20"}));
-    assert_eq!(outs[0]["streamSettings"]["sockopt"]["dialerProxy"], "fragment");
+    let frag = outs
+        .iter()
+        .find(|o| o["tag"] == "fragment")
+        .expect("a fragment outbound");
+    assert_eq!(
+        frag["settings"]["fragment"],
+        json!({"packets": "tlshello", "length": "100-200", "interval": "10-20"})
+    );
+    assert_eq!(
+        outs[0]["streamSettings"]["sockopt"]["dialerProxy"],
+        "fragment"
+    );
     // a link without it gets no fragment outbound; a malformed fragment is not copied into a config
     let plain = crate::xray::panel::client_config(&app, "r", &rl).unwrap();
-    assert!(plain["outbounds"].as_array().unwrap().iter().all(|o| o["tag"] != "fragment"));
-    let bad = tl.replace("fragment=tlshello,100-200,10-20", "fragment=tlshello,1;rm,1");
+    assert!(plain["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["tag"] != "fragment"));
+    let bad = tl.replace(
+        "fragment=tlshello,100-200,10-20",
+        "fragment=tlshello,1;rm,1",
+    );
     let c2 = crate::xray::panel::client_config(&app, "b", &bad).unwrap();
-    assert!(c2["outbounds"].as_array().unwrap().iter().all(|o| o["tag"] != "fragment"));
+    assert!(c2["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["tag"] != "fragment"));
 }
 
 /// 3.70: a 3.69 database moves to the three-plan model without anyone losing a core or a code: `combo` becomes
@@ -651,26 +1343,45 @@ fn a_369_database_keeps_every_user_and_payment() {
     let path = dir.join("kanki.db");
     let codes: Vec<(String, String, String)> = {
         let db = crate::db::Db::open(path.to_str().unwrap());
-        let a = db.create_user("olda", 10.0, 30, 1, "wg,awg,hy2,dns", "", "", 0).unwrap();
-        let b = db.create_user("oldb", 10.0, 30, 1, "xray,hy2,wg", "", "", 0).unwrap();
-        let c = db.create_user("oldc", 10.0, 30, 1, "dns,wg", "", "", 0).unwrap();
+        let a = db
+            .create_user("olda", 10.0, 30, 1, "wg,awg,hy2,dns", "", "", 0)
+            .unwrap();
+        let b = db
+            .create_user("oldb", 10.0, 30, 1, "xray,hy2,wg", "", "", 0)
+            .unwrap();
+        let c = db
+            .create_user("oldc", 10.0, 30, 1, "dns,wg", "", "", 0)
+            .unwrap();
         // as 3.69 left them: «combo», a v2ray tier with WireGuard ticked by hand, gaming
-        db.exec("UPDATE users SET tier='combo' WHERE id=?1", &[&a.id]).unwrap();
-        db.exec("UPDATE users SET tier='v2ray' WHERE id=?1", &[&b.id]).unwrap();
-        db.exec("UPDATE users SET tier='gaming' WHERE id=?1", &[&c.id]).unwrap();
+        db.exec("UPDATE users SET tier='combo' WHERE id=?1", &[&a.id])
+            .unwrap();
+        db.exec("UPDATE users SET tier='v2ray' WHERE id=?1", &[&b.id])
+            .unwrap();
+        db.exec("UPDATE users SET tier='gaming' WHERE id=?1", &[&c.id])
+            .unwrap();
         db.exec("INSERT INTO nodes(id,name,address,endpoint,token,role) VALUES('af1','AF','https://x','','t','antifilter'),('af2','AF2','https://y','','t','antifilter')", &[]).unwrap();
         db.set("core_off", r#"{"af2":["awg"]}"#);
         db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,created) VALUES(1,1,'new',0,'ton','1','done','KANKI-1-AB 100 HASHONE',1),(1,1,'new',0,'stars','1','done','n 5 CHARGE1',1),(1,1,'new',0,'ton','1','waiting','KANKI-3-AB 100',1)", &[]).unwrap();
-        db.exec("DELETE FROM settings WHERE k='mig_370_awg_keep'", &[]).unwrap();
+        db.exec("DELETE FROM settings WHERE k='mig_370_awg_keep'", &[])
+            .unwrap();
         db.with(|c| c.execute("DELETE FROM pay_tx", [])).unwrap();
-        vec![a, b, c].into_iter().map(|u| (u.username, u.code, u.protocols)).collect()
+        vec![a, b, c]
+            .into_iter()
+            .map(|u| (u.username, u.code, u.protocols))
+            .collect()
     };
     let db = crate::db::Db::open(path.to_str().unwrap());
     let by = |n: &str| db.users().into_iter().find(|u| u.username == n).unwrap();
     for (name, code, protos) in &codes {
         let u = by(name);
         assert_eq!((&u.code, &u.protocols), (code, protos), "{}", name);
-        assert!(u.protocols.split(',').all(|p| u.tier().allows(p)), "{}: {} {}", name, u.tier_raw, u.protocols);
+        assert!(
+            u.protocols.split(',').all(|p| u.tier().allows(p)),
+            "{}: {} {}",
+            name,
+            u.tier_raw,
+            u.protocols
+        );
     }
     // 3.78: the stored tier, renamed, never below the tier the protocols make: a v2ray account with WireGuard is pro,
     // a gaming one with Kanki DNS is vip (nobody loses a core they have)
@@ -681,14 +1392,23 @@ fn a_369_database_keeps_every_user_and_payment() {
     assert_eq!(keep, vec!["af1".to_string()]);
     let used: Vec<String> = db.with(|c| {
         let mut s = c.prepare("SELECT id FROM pay_tx ORDER BY id").unwrap();
-        let v: Vec<String> = s.query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+        let v: Vec<String> = s
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
         v
     });
     assert_eq!(used, vec!["CHARGE1".to_string(), "HASHONE".to_string()]);
     // opening again changes nothing
     drop(db);
     let db = crate::db::Db::open(path.to_str().unwrap());
-    assert_eq!(db.with(|c| c.query_row("SELECT COUNT(*) FROM pay_tx", [], |r| r.get::<_, i64>(0)).unwrap()), 2);
+    assert_eq!(
+        db.with(|c| c
+            .query_row("SELECT COUNT(*) FROM pay_tx", [], |r| r.get::<_, i64>(0))
+            .unwrap()),
+        2
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -702,21 +1422,59 @@ async fn panel_and_iran_servers_carry_no_vpn_user() {
     add_node(&app, "af1");
     app.db.exec("UPDATE nodes SET accept_all=1", &[]).unwrap();
     let admin = token(&app, "nodes");
-    let u = app.db.user(user(&app, "vipu", "xray,hy2,awg,wg,dns", Tier::Vip)).unwrap();
+    let u = app
+        .db
+        .user(user(&app, "vipu", "xray,hy2,awg,wg,dns", Tier::Vip))
+        .unwrap();
     let set = |id: &'static str, r: &'static str| {
         let (app, admin) = (app.clone(), admin.clone());
-        async move { call(&app, Method::POST, &format!("/api/servers/node:{}/role", id), Some(&admin), Some(json!({"role": r}))).await.0 }
+        async move {
+            call(
+                &app,
+                Method::POST,
+                &format!("/api/servers/node:{}/role", id),
+                Some(&admin),
+                Some(json!({"role": r})),
+            )
+            .await
+            .0
+        }
     };
     // unauthenticated, and a role a server cannot have
-    assert_eq!(call(&app, Method::POST, "/api/servers/node:ir1/role", None, Some(json!({"role": "iran"}))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/api/servers/node:ir1/role",
+            None,
+            Some(json!({"role": "iran"}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(set("ir1", "panel").await, StatusCode::BAD_REQUEST);
     assert_eq!(set("ir1", "iran").await, StatusCode::OK);
     assert_eq!(set("local", "panel").await, StatusCode::OK);
-    let nodes: Vec<String> = crate::api::user_nodes(&app, &u).into_iter().map(|n| n.id).collect();
-    assert!(!nodes.contains(&"ir1".to_string()) && !nodes.contains(&"local".to_string()), "{:?}", nodes);
+    let nodes: Vec<String> = crate::api::user_nodes(&app, &u)
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    assert!(
+        !nodes.contains(&"ir1".to_string()) && !nodes.contains(&"local".to_string()),
+        "{:?}",
+        nodes
+    );
     for nid in ["ir1", "local"] {
         let off = crate::cores::off_list(&app, nid);
-        assert!(["wg", "awg", "hy2"].iter().all(|c| off.contains(&c.to_string())), "{} {:?}", nid, off);
+        assert!(
+            ["wg", "awg", "hy2"]
+                .iter()
+                .all(|c| off.contains(&c.to_string())),
+            "{} {:?}",
+            nid,
+            off
+        );
     }
     // an antifilter server that ran AmneziaWG before 3.70 keeps it; another one does not get it
     app.db.set("antifilter_awg_keep", r#"["af1"]"#);
@@ -724,7 +1482,14 @@ async fn panel_and_iran_servers_carry_no_vpn_user() {
     assert!(!crate::cores::off_list(&app, "af1").contains(&"awg".to_string()));
     app.db.set("antifilter_awg_keep", "[]");
     assert!(crate::cores::off_list(&app, "af1").contains(&"awg".to_string()));
-    let (st, _) = call(&app, Method::POST, "/api/servers/node:af1/core", Some(&admin), Some(json!({"core": "awg", "on": true}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/node:af1/core",
+        Some(&admin),
+        Some(json!({"core": "awg", "on": true})),
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT);
 }
 
@@ -733,36 +1498,145 @@ async fn panel_and_iran_servers_carry_no_vpn_user() {
 async fn the_panel_upgrades_an_account_in_place() {
     let app = crate::test_app();
     let g = user(&app, "gup", "awg,wg,dns", Tier::Pro);
-    app.db.exec("UPDATE users SET used_bytes=12345 WHERE id=?1", &[&g]).unwrap();
+    app.db
+        .exec("UPDATE users SET used_bytes=12345 WHERE id=?1", &[&g])
+        .unwrap();
     let before = app.db.user(g).unwrap();
-    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", g), None, None).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", g), Some(&token(&app, "users:read")), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("/api/users/{}/upgrade", g),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("/api/users/{}/upgrade", g),
+            Some(&token(&app, "users:read")),
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let admin = token(&app, "users:write");
-    let (st, v) = call(&app, Method::POST, &format!("/api/users/{}/upgrade", g), Some(&admin), Some(json!({"tier": "vip"}))).await;
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        &format!("/api/users/{}/upgrade", g),
+        Some(&admin),
+        Some(json!({"tier": "vip"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", v);
     let u = app.db.user(g).unwrap();
-    assert_eq!((u.id, &u.code, u.limit_gb, u.used_bytes, u.expires_at, u.cred), (before.id, &before.code, before.limit_gb, before.used_bytes, before.expires_at, before.cred));
-    assert_eq!((u.tier(), u.protocols.as_str()), (Tier::Vip, "awg,wg,dns,xray,hy2"));
+    assert_eq!(
+        (
+            u.id,
+            &u.code,
+            u.limit_gb,
+            u.used_bytes,
+            u.expires_at,
+            u.cred
+        ),
+        (
+            before.id,
+            &before.code,
+            before.limit_gb,
+            before.used_bytes,
+            before.expires_at,
+            before.cred
+        )
+    );
+    assert_eq!(
+        (u.tier(), u.protocols.as_str()),
+        (Tier::Vip, "awg,wg,dns,xray,hy2")
+    );
     // again, the same tier or a lower one: refused, nothing changes
-    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", g), Some(&admin), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("/api/users/{}/upgrade", g),
+            Some(&admin),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
     let v2 = user(&app, "vup", "xray,hy2", Tier::Basic);
-    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "basic"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("/api/users/{}/upgrade", v2),
+            Some(&admin),
+            Some(json!({"tier": "basic"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(app.db.user(v2).unwrap().tier(), Tier::Basic);
     // 3.78: basic → pro in place; 3.82: as a strict PRO account (AmneziaWG + WireGuard, no V2Ray); pro → basic is refused
-    let (st, _) = call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "pro"}))).await;
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        &format!("/api/users/{}/upgrade", v2),
+        Some(&admin),
+        Some(json!({"tier": "pro"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!((app.db.user(v2).unwrap().tier(), app.db.user(v2).unwrap().protocols), (Tier::Pro, "awg,wg".to_string()));
-    assert_eq!(call(&app, Method::POST, &format!("/api/users/{}/upgrade", v2), Some(&admin), Some(json!({"tier": "basic"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        (
+            app.db.user(v2).unwrap().tier(),
+            app.db.user(v2).unwrap().protocols
+        ),
+        (Tier::Pro, "awg,wg".to_string())
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            &format!("/api/users/{}/upgrade", v2),
+            Some(&admin),
+            Some(json!({"tier": "basic"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
     // two upgrades at once: one changes it
     let v3 = user(&app, "vup3", "xray", Tier::Basic);
     let mut tasks = vec![];
     for _ in 0..6 {
         let (app, admin) = (app.clone(), admin.clone());
-        tasks.push(tokio::spawn(async move { call(&app, Method::POST, &format!("/api/users/{}/upgrade", v3), Some(&admin), None).await.0 }));
+        tasks.push(tokio::spawn(async move {
+            call(
+                &app,
+                Method::POST,
+                &format!("/api/users/{}/upgrade", v3),
+                Some(&admin),
+                None,
+            )
+            .await
+            .0
+        }));
     }
     let mut ok = 0;
     for t in tasks {
-        if t.await.unwrap() == StatusCode::OK { ok += 1; }
+        if t.await.unwrap() == StatusCode::OK {
+            ok += 1;
+        }
     }
     assert_eq!(ok, 1);
     assert_eq!(app.db.user(v3).unwrap().tier(), Tier::Vip);
@@ -775,16 +1649,40 @@ async fn inbound_names_are_unique_and_vision_is_only_where_it_works() {
     let app = crate::test_app();
     let xs = crate::xray::panel::XraySettings {
         on: true,
-        servers: vec![crate::xray::panel::XServer { server: "local".into(), address: "srv.example.net".into(), ..Default::default() }],
+        servers: vec![crate::xray::panel::XServer {
+            server: "local".into(),
+            address: "srv.example.net".into(),
+            ..Default::default()
+        }],
         secret: "s".into(),
         ..Default::default()
     };
     app.db.set("xray_cfg", &serde_json::to_string(&xs).unwrap());
-    assert_eq!(call(&app, Method::POST, "/api/xray/inbounds", None, Some(json!({}))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/api/xray/inbounds",
+            None,
+            Some(json!({}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
     let admin = token(&app, "nodes");
     let mk = |b: Value| {
         let (app, admin) = (app.clone(), admin.clone());
-        async move { call(&app, Method::POST, "/api/xray/inbounds", Some(&admin), Some(b)).await }
+        async move {
+            call(
+                &app,
+                Method::POST,
+                "/api/xray/inbounds",
+                Some(&admin),
+                Some(b),
+            )
+            .await
+        }
     };
     let (st, v) = mk(json!({"server": "local", "protocol": "vless", "network": "ws", "security": "none", "port": 21001, "flow": "xtls-rprx-vision", "remark": "KANKI-XRAY"})).await;
     assert_eq!(st, StatusCode::OK, "{}", v);
@@ -797,7 +1695,10 @@ async fn inbound_names_are_unique_and_vision_is_only_where_it_works() {
     let s = crate::xray::panel::settings(&app);
     let by_port = |p: u16| s.inbounds.iter().find(|i| i.port == p).unwrap().clone();
     assert_eq!(by_port(21001).remark, "KANKI-XRAY");
-    assert!(by_port(21001).flow.is_empty(), "a WS inbound keeps no Vision flow");
+    assert!(
+        by_port(21001).flow.is_empty(),
+        "a WS inbound keeps no Vision flow"
+    );
     assert_eq!(by_port(21002).remark, "kanki-xray-2");
     assert_eq!(by_port(21003).remark, "TROJAN-GRPC");
     assert_eq!(by_port(21004).remark, "TROJAN-GRPC-2");
@@ -806,7 +1707,15 @@ async fn inbound_names_are_unique_and_vision_is_only_where_it_works() {
     again["port"] = json!(21003);
     let (st, _) = mk(again).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(crate::xray::panel::settings(&app).inbounds.iter().find(|i| i.port == 21003).unwrap().remark, "TROJAN-GRPC");
+    assert_eq!(
+        crate::xray::panel::settings(&app)
+            .inbounds
+            .iter()
+            .find(|i| i.port == 21003)
+            .unwrap()
+            .remark,
+        "TROJAN-GRPC"
+    );
 }
 
 /// 3.71/3.72: the Audit tab's source (`GET /api/security`): only an admin reads it; it gives the last 100 changes newest
@@ -815,10 +1724,32 @@ async fn inbound_names_are_unique_and_vision_is_only_where_it_works() {
 #[tokio::test]
 async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
     let app = crate::test_app();
-    assert_eq!(call(&app, Method::GET, "/api/security", None, None).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&app, Method::GET, "/api/security", Some(&token(&app, "users:read")), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&app, Method::GET, "/api/security", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            "/api/security",
+            Some(&token(&app, "users:read")),
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     for i in 0..120 {
-        crate::auth::audit(&app, "admin", "POST", &format!("/api/users/{}", i), 200, "203.0.113.1", "");
+        crate::auth::audit(
+            &app,
+            "admin",
+            "POST",
+            &format!("/api/users/{}", i),
+            200,
+            "203.0.113.1",
+            "",
+        );
     }
     for i in 0..60 {
         app.db.exec("INSERT INTO login_log(ts,username,ip,method,ok) VALUES(?1,'admin','203.0.113.2','password',?2)", &[&(1_000 + i as i64), &((i % 2) as i64)]).unwrap();
@@ -830,7 +1761,9 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
     assert_eq!(au.len(), 100);
     // newest first: the last change written leads (the GET itself is a read, never a row)
     assert_eq!(au[0]["path"], "/api/users/119");
-    assert!(au.iter().all(|x| x["method"] == "POST" && x["status"] == 200));
+    assert!(au
+        .iter()
+        .all(|x| x["method"] == "POST" && x["status"] == 200));
     let lg = v["logins"].as_array().unwrap();
     assert_eq!(lg.len(), 50);
     assert_eq!(lg[0]["ts"], 1_059);
@@ -838,22 +1771,73 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
     assert_eq!(v["audit_intact"], true);
     assert_eq!(v["allow_plain_http_kdns"], true);
     // a row changed in the middle: the tab says so
-    let mid: i64 = app.db.with(|c| c.query_row("SELECT id FROM audit ORDER BY id LIMIT 1 OFFSET 50", [], |r| r.get(0)).unwrap());
-    app.db.exec("UPDATE audit SET path='/api/nothing' WHERE id=?1", &[&mid]).unwrap();
+    let mid: i64 = app.db.with(|c| {
+        c.query_row(
+            "SELECT id FROM audit ORDER BY id LIMIT 1 OFFSET 50",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    app.db
+        .exec("UPDATE audit SET path='/api/nothing' WHERE id=?1", &[&mid])
+        .unwrap();
     let (_, v) = call(&app, Method::GET, "/api/security", Some(&admin), None).await;
     assert_eq!(v["audit_intact"], false);
 
     // Kanki DNS: one server, one user with DNS; plain HTTP open by default, then closed by the admin
     app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
-    let u = app.db.user(user(&app, "dnsuser", "awg,wg,dns", Tier::Pro)).unwrap();
-    let reg = |app: &Arc<App>| crate::dns::panel::sub_info(app, &app.db.user(u.id).unwrap())["servers"][0]["register_http"].as_str().unwrap_or("").to_string();
+    let u = app
+        .db
+        .user(user(&app, "dnsuser", "awg,wg,dns", Tier::Pro))
+        .unwrap();
+    let reg = |app: &Arc<App>| {
+        crate::dns::panel::sub_info(app, &app.db.user(u.id).unwrap())["servers"][0]["register_http"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
     assert!(reg(&app).starts_with("http://198.51.100.9/kdns/r/"));
-    assert_eq!(crate::dns::panel::cfg_for(&app, "local").unwrap().0.plain_register, Some(true));
-    assert_eq!(call(&app, Method::PUT, "/api/settings", Some(&token(&app, "users:read")), Some(json!({"allow_plain_http_kdns": "0"}))).await.0, StatusCode::FORBIDDEN);
-    let (st, _) = call(&app, Method::PUT, "/api/settings", Some(&token(&app, "settings")), Some(json!({"allow_plain_http_kdns": false}))).await;
+    assert_eq!(
+        crate::dns::panel::cfg_for(&app, "local")
+            .unwrap()
+            .0
+            .plain_register,
+        Some(true)
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::PUT,
+            "/api/settings",
+            Some(&token(&app, "users:read")),
+            Some(json!({"allow_plain_http_kdns": "0"}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, _) = call(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&token(&app, "settings")),
+        Some(json!({"allow_plain_http_kdns": false})),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(reg(&app), "", "no plain-HTTP address is handed out any more");
-    assert_eq!(crate::dns::panel::cfg_for(&app, "local").unwrap().0.plain_register, Some(false));
+    assert_eq!(
+        reg(&app),
+        "",
+        "no plain-HTTP address is handed out any more"
+    );
+    assert_eq!(
+        crate::dns::panel::cfg_for(&app, "local")
+            .unwrap()
+            .0
+            .plain_register,
+        Some(false)
+    );
     let (_, v) = call(&app, Method::GET, "/api/security", Some(&admin), None).await;
     assert_eq!(v["allow_plain_http_kdns"], false);
 }
@@ -861,11 +1845,20 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
 #[test]
 fn a_plan_with_dns_says_when_the_panel_has_no_dns_server_to_give() {
     let app = crate::test_app();
-    let vip = app.db.user(user(&app, "vipdns", "xray,hy2,awg,wg,dns", Tier::Vip)).unwrap();
-    let plain = app.db.user(user(&app, "nodns", "xray", Tier::Basic)).unwrap();
+    let vip = app
+        .db
+        .user(user(&app, "vipdns", "xray,hy2,awg,wg,dns", Tier::Vip))
+        .unwrap();
+    let plain = app
+        .db
+        .user(user(&app, "nodns", "xray", Tier::Basic))
+        .unwrap();
     // the DNS core off: the VIP plan is told DNS is unavailable (not «no DNS in your plan»)
     app.db.set("dns_cfg", &json!({"on": false, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
-    assert_eq!(crate::dns::panel::sub_info(&app, &vip), json!({"unavailable": true, "servers": []}));
+    assert_eq!(
+        crate::dns::panel::sub_info(&app, &vip),
+        json!({"unavailable": true, "servers": []})
+    );
     assert_eq!(crate::dns::panel::sub_info(&app, &plain), Value::Null);
     // on, but the only server is hidden: still nothing to give
     app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9", "hidden": true}]}).to_string());
@@ -877,19 +1870,39 @@ fn a_plan_with_dns_says_when_the_panel_has_no_dns_server_to_give() {
     crate::access::set_agent_off(&app, "local", "dns", false).unwrap();
     // a working server: the plan gets it
     let v = crate::dns::panel::sub_info(&app, &vip);
-    assert!(v.get("unavailable").is_none() && v["servers"][0]["ip"] == "198.51.100.9", "{}", v);
+    assert!(
+        v.get("unavailable").is_none() && v["servers"][0]["ip"] == "198.51.100.9",
+        "{}",
+        v
+    );
     // 3.77.5: plain-HTTP registration closed and no SSL: the server refuses every phone, so it is not handed out
     app.db.set("allow_plain_http_kdns", "0");
-    assert_eq!(crate::dns::panel::sub_info(&app, &vip)["unavailable"], true, "a server nobody can register on is no server");
+    assert_eq!(
+        crate::dns::panel::sub_info(&app, &vip)["unavailable"],
+        true,
+        "a server nobody can register on is no server"
+    );
     // with a certificate for its name the phones register over HTTPS again
     app.db.set("dns_cfg", &json!({"on": true, "base": "dns.example.test", "cert": "PEM", "key": "KEY", "servers": [{"server": "local", "role": "exit", "label": "de", "ip": "198.51.100.9"}]}).to_string());
     let v = crate::dns::panel::sub_info(&app, &vip);
-    assert!(v["servers"][0]["register"].as_str().unwrap_or("").starts_with("https://de.dns.example.test/r/"), "{}", v);
+    assert!(
+        v["servers"][0]["register"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("https://de.dns.example.test/r/"),
+        "{}",
+        v
+    );
     assert_eq!(v["servers"][0]["register_http"], "");
     app.db.set("allow_plain_http_kdns", "1");
     // a disabled account never gets DNS addresses, even while they exist
-    app.db.exec("UPDATE users SET enabled=0 WHERE id=?1", &[&vip.id]).unwrap();
-    assert_eq!(crate::dns::panel::sub_info(&app, &app.db.user(vip.id).unwrap()), Value::Null);
+    app.db
+        .exec("UPDATE users SET enabled=0 WHERE id=?1", &[&vip.id])
+        .unwrap();
+    assert_eq!(
+        crate::dns::panel::sub_info(&app, &app.db.user(vip.id).unwrap()),
+        Value::Null
+    );
 }
 
 /// 3.78: what each tier is delivered, and which servers it lands on. BASIC: the V2Ray link only (no AmneziaVPN
@@ -901,35 +1914,96 @@ async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
     let app = crate::test_app();
     let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443"}"#;
     app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('de','DE','https://x','198.51.100.8','t','custom',?1,1),('vp','VIP-DE','https://y','198.51.100.9','t','custom',?1,1)", &[&info]).unwrap();
-    app.db.exec("UPDATE nodes SET allowed_tiers='vip' WHERE id='vp'", &[]).unwrap();
-    let mk = |name: &str, t: Tier| { let id = user(&app, name, &app.db.service_protocols(t.as_str()), t); app.db.user(id).unwrap() };
-    let (b, p, v) = (mk("basicu", Tier::Basic), mk("prou", Tier::Pro), mk("vipu", Tier::Vip));
-    let ids = |u: &crate::db::User| crate::api::user_nodes(&app, u).into_iter().map(|n| n.id).collect::<Vec<_>>();
+    app.db
+        .exec("UPDATE nodes SET allowed_tiers='vip' WHERE id='vp'", &[])
+        .unwrap();
+    let mk = |name: &str, t: Tier| {
+        let id = user(&app, name, &app.db.service_protocols(t.as_str()), t);
+        app.db.user(id).unwrap()
+    };
+    let (b, p, v) = (
+        mk("basicu", Tier::Basic),
+        mk("prou", Tier::Pro),
+        mk("vipu", Tier::Vip),
+    );
+    let ids = |u: &crate::db::User| {
+        crate::api::user_nodes(&app, u)
+            .into_iter()
+            .map(|n| n.id)
+            .collect::<Vec<_>>()
+    };
     // the VIP-only server takes only VIP; an explicit list (the admin's own choice) wins over the tags
-    assert_eq!((ids(&b), ids(&p), ids(&v)), (vec!["de".to_string()], vec!["de".to_string()], vec!["de".to_string(), "vp".to_string()]));
-    app.db.exec("UPDATE users SET nodes='vp' WHERE id=?1", &[&b.id]).unwrap();
+    assert_eq!(
+        (ids(&b), ids(&p), ids(&v)),
+        (
+            vec!["de".to_string()],
+            vec!["de".to_string()],
+            vec!["de".to_string(), "vp".to_string()]
+        )
+    );
+    app.db
+        .exec("UPDATE users SET nodes='vp' WHERE id=?1", &[&b.id])
+        .unwrap();
     assert_eq!(ids(&app.db.user(b.id).unwrap()), vec!["vp".to_string()]);
-    app.db.exec("UPDATE users SET nodes='' WHERE id=?1", &[&b.id]).unwrap();
+    app.db
+        .exec("UPDATE users SET nodes='' WHERE id=?1", &[&b.id])
+        .unwrap();
     // protocols per server: BASIC Hysteria2 only, PRO + AmneziaWG, VIP both
     let de = app.db.node("de").unwrap();
     assert_eq!(crate::api::node_protos(&app, &b, &de), vec!["hysteria2"]);
     assert_eq!(crate::api::node_protos(&app, &p, &de), vec!["amneziawg"]);
-    assert_eq!(crate::api::node_protos(&app, &v, &de), vec!["amneziawg", "hysteria2"]);
+    assert_eq!(
+        crate::api::node_protos(&app, &v, &de),
+        vec!["amneziawg", "hysteria2"]
+    );
     // 3.82: the browser page: V2Ray only the V2Ray tab; PRO only the AmneziaVPN backup and the files; VIP only the app
-    let sec = |u: &crate::db::User| { let d = crate::api::web_data(&app, u); (d["sections"]["v2ray"].as_bool(), d["sections"]["amnezia"].as_bool(), d["sections"]["wg"].as_bool(), d["wg"].as_array().map(|a| a.len()).unwrap_or(0), d["code"].as_str().unwrap_or("").is_empty()) };
+    let sec = |u: &crate::db::User| {
+        let d = crate::api::web_data(&app, u);
+        (
+            d["sections"]["v2ray"].as_bool(),
+            d["sections"]["amnezia"].as_bool(),
+            d["sections"]["wg"].as_bool(),
+            d["wg"].as_array().map(|a| a.len()).unwrap_or(0),
+            d["code"].as_str().unwrap_or("").is_empty(),
+        )
+    };
     assert_eq!(sec(&b), (Some(true), Some(false), Some(false), 0, true));
     assert_eq!(sec(&p), (Some(false), Some(true), Some(true), 1, true));
     assert_eq!(sec(&v), (Some(false), Some(false), Some(false), 0, false));
     // the AmneziaVPN backup: nothing for BASIC (its download answers 404); PRO and VIP have it (the sections above)
     assert!(crate::api::amnezia_configs(&app, &b).await.is_empty());
-    let (st, _) = call(&app, Method::GET, &format!("/sub/{}/amnezia/a", b.sub_code()), None, None).await;
+    let (st, _) = call(
+        &app,
+        Method::GET,
+        &format!("/sub/{}/amnezia/a", b.sub_code()),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     // a BASIC account can never be given a core of a higher tier, by hand or by «give everyone»
     let admin = token(&app, "users:write");
-    let (st, _) = call(&app, Method::PUT, &format!("/api/users/{}", b.id), Some(&admin), Some(json!({"protocols": ["xray", "hy2", "awg"]}))).await;
+    let (st, _) = call(
+        &app,
+        Method::PUT,
+        &format!("/api/users/{}", b.id),
+        Some(&admin),
+        Some(json!({"protocols": ["xray", "hy2", "awg"]})),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    call(&app, Method::POST, "/api/protocols/dns/assign-all", Some(&admin), None).await;
-    assert!(!app.db.user(p.id).unwrap().has_proto("dns") && !app.db.user(b.id).unwrap().has_proto("dns"));
+    call(
+        &app,
+        Method::POST,
+        "/api/protocols/dns/assign-all",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert!(
+        !app.db.user(p.id).unwrap().has_proto("dns")
+            && !app.db.user(b.id).unwrap().has_proto("dns")
+    );
 }
 
 /// 3.78: a server's tier tags from the panel: only an admin with the servers scope, one tier at least, only known
@@ -938,21 +2012,96 @@ async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
 async fn a_servers_tier_tags_are_checked_and_saved() {
     let app = crate::test_app();
     app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token) VALUES('n1','DE','https://x','','t')", &[]).unwrap();
-    assert_eq!(app.db.node("n1").unwrap().allowed_tiers, "basic,pro,vip", "every tier by default");
+    assert_eq!(
+        app.db.node("n1").unwrap().allowed_tiers,
+        "basic,pro,vip",
+        "every tier by default"
+    );
     let url = "/api/servers/node:n1/tiers";
-    assert_eq!(call(&app, Method::POST, url, None, Some(json!({"tiers": ["vip"]}))).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&app, Method::POST, url, Some(&token(&app, "users:write")), Some(json!({"tiers": ["vip"]}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            url,
+            None,
+            Some(json!({"tiers": ["vip"]}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            url,
+            Some(&token(&app, "users:write")),
+            Some(json!({"tiers": ["vip"]}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let admin = token(&app, "nodes");
-    for bad in [json!({"tiers": []}), json!({"tiers": ["gold"]}), json!({"tiers": "vip"}), json!({"tiers": [1]}), json!({"tiers": ["vip", "pro", "basic", "vip"]}), json!({})] {
-        assert_eq!(call(&app, Method::POST, url, Some(&admin), Some(bad.clone())).await.0, StatusCode::BAD_REQUEST, "{}", bad);
+    for bad in [
+        json!({"tiers": []}),
+        json!({"tiers": ["gold"]}),
+        json!({"tiers": "vip"}),
+        json!({"tiers": [1]}),
+        json!({"tiers": ["vip", "pro", "basic", "vip"]}),
+        json!({}),
+    ] {
+        assert_eq!(
+            call(&app, Method::POST, url, Some(&admin), Some(bad.clone()))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            bad
+        );
     }
-    assert_eq!(app.db.node("n1").unwrap().allowed_tiers, "basic,pro,vip", "a refused change changes nothing");
-    let (st, v) = call(&app, Method::POST, url, Some(&admin), Some(json!({"tiers": ["vip", "PRO", "vip"]}))).await;
-    assert_eq!((st, v["allowed_tiers"].clone()), (StatusCode::OK, json!(["pro", "vip"])));
-    assert_eq!(app.db.node("n1").unwrap().tiers(), vec![Tier::Pro, Tier::Vip]);
+    assert_eq!(
+        app.db.node("n1").unwrap().allowed_tiers,
+        "basic,pro,vip",
+        "a refused change changes nothing"
+    );
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        url,
+        Some(&admin),
+        Some(json!({"tiers": ["vip", "PRO", "vip"]})),
+    )
+    .await;
+    assert_eq!(
+        (st, v["allowed_tiers"].clone()),
+        (StatusCode::OK, json!(["pro", "vip"]))
+    );
+    assert_eq!(
+        app.db.node("n1").unwrap().tiers(),
+        vec![Tier::Pro, Tier::Vip]
+    );
     let (_, l) = call(&app, Method::GET, "/api/nodes", Some(&admin), None).await;
-    assert_eq!(l.as_array().unwrap().iter().find(|n| n["id"] == "n1").unwrap()["allowed_tiers"], json!(["pro", "vip"]));
-    assert_eq!(call(&app, Method::POST, "/api/servers/node:nope/tiers", Some(&admin), Some(json!({"tiers": ["vip"]}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        l.as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "n1")
+            .unwrap()["allowed_tiers"],
+        json!(["pro", "vip"])
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/api/servers/node:nope/tiers",
+            Some(&admin),
+            Some(json!({"tiers": ["vip"]}))
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 /// 3.85: a bulk change checks its whole request first: a bad id or action changes nobody; a weak token is refused
@@ -963,9 +2112,31 @@ async fn a_bulk_change_is_checked_before_anyone_changes() {
     let b = user(&app, "b", "wg", Tier::Vip);
     let enabled = |id: i64| app.db.user(id).unwrap().enabled;
     let path = "/api/bulk/users";
-    assert_eq!(call(&app, Method::POST, path, None, Some(json!({"ids": [a], "action": "disable"}))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            path,
+            None,
+            Some(json!({"ids": [a], "action": "disable"}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
     let weak = token(&app, "users:read");
-    assert_eq!(call(&app, Method::POST, path, Some(&weak), Some(json!({"ids": [a], "action": "disable"}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            path,
+            Some(&weak),
+            Some(json!({"ids": [a], "action": "disable"}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let w = token(&app, "users:write");
     for bad in [
         json!({"ids": [a, b], "action": "drop table"}),
@@ -981,12 +2152,26 @@ async fn a_bulk_change_is_checked_before_anyone_changes() {
     }
     assert!(enabled(a) && enabled(b), "a refused request changed nobody");
     // a repeated id is changed once (a toggle twice would undo itself)
-    let (st, v) = call(&app, Method::POST, path, Some(&w), Some(json!({"ids": [a, a, b], "action": "toggle"}))).await;
+    let (st, v) = call(
+        &app,
+        Method::POST,
+        path,
+        Some(&w),
+        Some(json!({"ids": [a, a, b], "action": "toggle"})),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["count"], 2);
     assert!(!enabled(a) && !enabled(b));
     // an id that is no user is reported, the others still change
-    let (_, v) = call(&app, Method::POST, path, Some(&w), Some(json!({"ids": [a, 999_999], "action": "enable"}))).await;
+    let (_, v) = call(
+        &app,
+        Method::POST,
+        path,
+        Some(&w),
+        Some(json!({"ids": [a, 999_999], "action": "enable"})),
+    )
+    .await;
     assert!(enabled(a));
     assert_eq!(v["users"].as_array().map(|x| x.len()), Some(1));
 }

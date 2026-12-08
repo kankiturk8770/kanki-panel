@@ -67,10 +67,27 @@ impl Refusal {
     }
 }
 
-fn mac(secret: &str, ts: i64, nonce: &str, method: &str, path: &str, body: &[u8]) -> Option<HmacSha256> {
+fn mac(
+    secret: &str,
+    ts: i64,
+    nonce: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Option<HmacSha256> {
     let mut m = HmacSha256::new_from_slice(secret.as_bytes()).ok()?;
     let bh = hex::encode(Sha256::digest(body));
-    m.update(format!("kanki-sig-v1\n{}\n{}\n{}\n{}\n{}", ts, nonce, method.to_ascii_uppercase(), path, bh).as_bytes());
+    m.update(
+        format!(
+            "kanki-sig-v1\n{}\n{}\n{}\n{}\n{}",
+            ts,
+            nonce,
+            method.to_ascii_uppercase(),
+            path,
+            bh
+        )
+        .as_bytes(),
+    );
     Some(m)
 }
 
@@ -85,18 +102,36 @@ pub fn new_nonce() -> String {
 }
 
 /// `headers` with a nonce made beforehand (a sealed body is bound to it before it is signed)
-pub fn headers_with(secret: &str, nonce: &str, method: &str, path: &str, body: &[u8]) -> Vec<(&'static str, String)> {
+pub fn headers_with(
+    secret: &str,
+    nonce: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Vec<(&'static str, String)> {
     let nonce = nonce.to_string();
     let ts = crate::util::now();
-    let sig = mac(secret, ts, &nonce, method, path, body).map(|m| hex::encode(m.finalize().into_bytes())).unwrap_or_default();
+    let sig = mac(secret, ts, &nonce, method, path, body)
+        .map(|m| hex::encode(m.finalize().into_bytes()))
+        .unwrap_or_default();
     vec![(TS, ts.to_string()), (NONCE, nonce), (SIG, sig)]
 }
 
 /// Adds the headers to a reqwest request, and gives the request's nonce (to check the signed answer with,
 /// `verify_reply`)
-pub fn sign_nonce(rb: reqwest::RequestBuilder, secret: &str, method: &str, path: &str, body: &[u8]) -> (reqwest::RequestBuilder, String) {
+pub fn sign_nonce(
+    rb: reqwest::RequestBuilder,
+    secret: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (reqwest::RequestBuilder, String) {
     let hs = headers(secret, method, path, body);
-    let nonce = hs.iter().find(|(k, _)| *k == NONCE).map(|(_, v)| v.clone()).unwrap_or_default();
+    let nonce = hs
+        .iter()
+        .find(|(k, _)| *k == NONCE)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
     (hs.into_iter().fold(rb, |rb, (k, v)| rb.header(k, v)), nonce)
 }
 
@@ -114,9 +149,16 @@ fn reply_mac(secret: &str, ts: i64, nonce: &str, status: u16, body: &[u8]) -> Op
 }
 
 /// The two headers of an answer to the request with `nonce`
-pub fn reply_headers(secret: &str, nonce: &str, status: u16, body: &[u8]) -> Vec<(&'static str, String)> {
+pub fn reply_headers(
+    secret: &str,
+    nonce: &str,
+    status: u16,
+    body: &[u8],
+) -> Vec<(&'static str, String)> {
     let ts = crate::util::now();
-    let sig = reply_mac(secret, ts, nonce, status, body).map(|m| hex::encode(m.finalize().into_bytes())).unwrap_or_default();
+    let sig = reply_mac(secret, ts, nonce, status, body)
+        .map(|m| hex::encode(m.finalize().into_bytes()))
+        .unwrap_or_default();
     vec![(RTS, ts.to_string()), (RSIG, sig)]
 }
 
@@ -126,15 +168,28 @@ pub fn reply_signed(h: &reqwest::header::HeaderMap) -> bool {
 }
 
 /// Checks an answer to the request with `nonce` (its status and body as received)
-pub fn verify_reply(secret: &str, nonce: &str, h: &reqwest::header::HeaderMap, status: u16, body: &[u8], now: i64) -> Result<(), Refusal> {
+pub fn verify_reply(
+    secret: &str,
+    nonce: &str,
+    h: &reqwest::header::HeaderMap,
+    status: u16,
+    body: &[u8],
+    now: i64,
+) -> Result<(), Refusal> {
     if !reply_signed(h) {
         return Err(Refusal::Unsigned);
     }
     if secret.is_empty() || nonce.is_empty() {
         return Err(Refusal::BadSignature);
     }
-    let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string());
-    let (Some(ts), Some(sig)) = (get(RTS), get(RSIG)) else { return Err(Refusal::Malformed) };
+    let get = |k: &str| {
+        h.get(k)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+    };
+    let (Some(ts), Some(sig)) = (get(RTS), get(RSIG)) else {
+        return Err(Refusal::Malformed);
+    };
     let ts: i64 = ts.parse().map_err(|_| Refusal::Malformed)?;
     let sig = hex::decode(&sig).map_err(|_| Refusal::Malformed)?;
     if sig.len() != 32 {
@@ -162,7 +217,10 @@ fn floor_file() -> &'static Mutex<Option<(String, i64)>> {
 /// At start (before any request is taken): the floor is now, or the newest time taken by the program before
 /// (kept in `path`), whichever is later; it is written back at once
 pub fn init_floor(path: &str) {
-    let f = floor_from(crate::util::now(), &std::fs::read_to_string(path).unwrap_or_default());
+    let f = floor_from(
+        crate::util::now(),
+        &std::fs::read_to_string(path).unwrap_or_default(),
+    );
     floor_cell().get_or_init(|| std::sync::atomic::AtomicI64::new(f));
     if let Err(e) = crate::util::write_private(path, &f.to_string()) {
         eprintln!("sign: {} could not be written: {}", path, e);
@@ -172,12 +230,20 @@ pub fn init_floor(path: &str) {
 
 /// The floor at a start at `now`, with what the file kept (a time; anything else counts as nothing)
 fn floor_from(now: i64, kept: &str) -> i64 {
-    now.max(kept.trim().parse::<i64>().ok().filter(|t| *t > 0 && *t < now + 10 * 365 * 86400).unwrap_or(0))
+    now.max(
+        kept.trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|t| *t > 0 && *t < now + 10 * 365 * 86400)
+            .unwrap_or(0),
+    )
 }
 
 /// Requests made before this time are refused (the start time when `init_floor` was not called)
 pub fn floor() -> i64 {
-    floor_cell().get_or_init(|| std::sync::atomic::AtomicI64::new(crate::util::now())).load(std::sync::atomic::Ordering::Relaxed)
+    floor_cell()
+        .get_or_init(|| std::sync::atomic::AtomicI64::new(crate::util::now()))
+        .load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A request of time `ts` was taken: the file keeps the newest one (written at most every 30 s)
@@ -199,20 +265,35 @@ pub fn is_signed(h: &axum::http::HeaderMap) -> bool {
 }
 
 /// Checks a request against `secret` at time `now`; a good one is remembered so it cannot come again
-pub fn verify(secret: &str, h: &axum::http::HeaderMap, method: &str, path: &str, body: &[u8], now: i64) -> Result<(), Refusal> {
+pub fn verify(
+    secret: &str,
+    h: &axum::http::HeaderMap,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    now: i64,
+) -> Result<(), Refusal> {
     if !is_signed(h) {
         return Err(Refusal::Unsigned);
     }
     if secret.is_empty() {
         return Err(Refusal::BadSignature);
     }
-    let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string());
-    let (Some(ts), Some(nonce), Some(sig)) = (get(TS), get(NONCE), get(SIG)) else { return Err(Refusal::Malformed) };
+    let get = |k: &str| {
+        h.get(k)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+    };
+    let (Some(ts), Some(nonce), Some(sig)) = (get(TS), get(NONCE), get(SIG)) else {
+        return Err(Refusal::Malformed);
+    };
     let ts: i64 = ts.parse().map_err(|_| Refusal::Malformed)?;
     if nonce.len() != 32 || !nonce.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(Refusal::Malformed);
     }
-    let Ok(sig) = hex::decode(&sig) else { return Err(Refusal::Malformed) };
+    let Ok(sig) = hex::decode(&sig) else {
+        return Err(Refusal::Malformed);
+    };
     if sig.len() != 32 {
         return Err(Refusal::Malformed);
     }
@@ -226,7 +307,11 @@ pub fn verify(secret: &str, h: &axum::http::HeaderMap, method: &str, path: &str,
     if ts < floor() {
         return Err(Refusal::BeforeStart);
     }
-    if !seen().lock().unwrap_or_else(|e| e.into_inner()).remember(&nonce.to_ascii_lowercase(), ts, now) {
+    if !seen().lock().unwrap_or_else(|e| e.into_inner()).remember(
+        &nonce.to_ascii_lowercase(),
+        ts,
+        now,
+    ) {
         return Err(Refusal::Replayed);
     }
     // a time ahead of our clock (inside the skew) is kept as now: a sender's fast clock must not raise the floor
@@ -248,7 +333,10 @@ struct Seen {
 
 impl Seen {
     const fn new() -> Seen {
-        Seen { at: None, order: VecDeque::new() }
+        Seen {
+            at: None,
+            order: VecDeque::new(),
+        }
     }
 
     /// false when `nonce` was already used inside the window
@@ -287,7 +375,9 @@ fn seen() -> &'static Mutex<Seen> {
 /// open a replay of it), nor can the two kinds of nonce be played against each other.
 pub(crate) fn remember_relay(nonce: &str, ts: i64, now: i64) -> bool {
     static S: Mutex<Seen> = Mutex::new(Seen::new());
-    S.lock().unwrap_or_else(|e| e.into_inner()).remember(nonce, ts, now)
+    S.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remember(nonce, ts, now)
 }
 
 /// 3.85.2: the header that says a body is sealed (`seal_body`)
@@ -306,7 +396,14 @@ pub enum Way {
 fn body_key(secret: &str, way: Way) -> Option<chacha20poly1305::Key> {
     let hk = hkdf::Hkdf::<Sha256>::new(Some(b"kanki-agent-body-v1"), secret.as_bytes());
     let mut k = [0u8; 32];
-    hk.expand(match way { Way::Request => b"request".as_slice(), Way::Reply => b"reply".as_slice() }, &mut k).ok()?;
+    hk.expand(
+        match way {
+            Way::Request => b"request".as_slice(),
+            Way::Reply => b"reply".as_slice(),
+        },
+        &mut k,
+    )
+    .ok()?;
     Some(k.into())
 }
 
@@ -322,7 +419,16 @@ pub fn seal_body(secret: &str, way: Way, nonce: &str, plain: &[u8]) -> Option<Ve
     let c = chacha20poly1305::ChaCha20Poly1305::new(&body_key(secret, way)?);
     let iv: [u8; 12] = rand::random();
     let mut out = iv.to_vec();
-    out.extend(c.encrypt(chacha20poly1305::Nonce::from_slice(&iv), Payload { msg: plain, aad: nonce.as_bytes() }).ok()?);
+    out.extend(
+        c.encrypt(
+            chacha20poly1305::Nonce::from_slice(&iv),
+            Payload {
+                msg: plain,
+                aad: nonce.as_bytes(),
+            },
+        )
+        .ok()?,
+    );
     Some(out)
 }
 
@@ -333,7 +439,14 @@ pub fn open_body(secret: &str, way: Way, nonce: &str, sealed: &[u8]) -> Option<V
         return None;
     }
     let c = chacha20poly1305::ChaCha20Poly1305::new(&body_key(secret, way)?);
-    c.decrypt(chacha20poly1305::Nonce::from_slice(&sealed[..12]), Payload { msg: &sealed[12..], aad: nonce.as_bytes() }).ok()
+    c.decrypt(
+        chacha20poly1305::Nonce::from_slice(&sealed[..12]),
+        Payload {
+            msg: &sealed[12..],
+            aad: nonce.as_bytes(),
+        },
+    )
+    .ok()
 }
 
 #[cfg(test)]
@@ -351,11 +464,36 @@ mod tests {
 
     #[test]
     fn a_signed_request_passes_once() {
-        let h = hm(&headers("secret-1", "POST", "/agent/sync", b"{\"users\":[]}"));
+        let h = hm(&headers(
+            "secret-1",
+            "POST",
+            "/agent/sync",
+            b"{\"users\":[]}",
+        ));
         let now = crate::util::now();
-        assert_eq!(verify("secret-1", &h, "POST", "/agent/sync", b"{\"users\":[]}", now), Ok(()));
+        assert_eq!(
+            verify(
+                "secret-1",
+                &h,
+                "POST",
+                "/agent/sync",
+                b"{\"users\":[]}",
+                now
+            ),
+            Ok(())
+        );
         // the same request again (captured and sent back): refused
-        assert_eq!(verify("secret-1", &h, "POST", "/agent/sync", b"{\"users\":[]}", now), Err(Refusal::Replayed));
+        assert_eq!(
+            verify(
+                "secret-1",
+                &h,
+                "POST",
+                "/agent/sync",
+                b"{\"users\":[]}",
+                now
+            ),
+            Err(Refusal::Replayed)
+        );
     }
 
     #[test]
@@ -363,25 +501,58 @@ mod tests {
         let now = crate::util::now();
         let body = b"{\"a\":1}";
         let mk = || hm(&headers("k", "POST", "/agent/ports", body));
-        assert_eq!(verify("k", &HeaderMap::new(), "POST", "/agent/ports", body, now), Err(Refusal::Unsigned));
-        assert_eq!(verify("other", &mk(), "POST", "/agent/ports", body, now), Err(Refusal::BadSignature));
-        assert_eq!(verify("k", &mk(), "POST", "/agent/remove", body, now), Err(Refusal::BadSignature));
-        assert_eq!(verify("k", &mk(), "GET", "/agent/ports", body, now), Err(Refusal::BadSignature));
-        assert_eq!(verify("k", &mk(), "POST", "/agent/ports", b"{\"a\":2}", now), Err(Refusal::BadSignature));
-        assert_eq!(verify("", &mk(), "POST", "/agent/ports", body, now), Err(Refusal::BadSignature));
+        assert_eq!(
+            verify("k", &HeaderMap::new(), "POST", "/agent/ports", body, now),
+            Err(Refusal::Unsigned)
+        );
+        assert_eq!(
+            verify("other", &mk(), "POST", "/agent/ports", body, now),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify("k", &mk(), "POST", "/agent/remove", body, now),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify("k", &mk(), "GET", "/agent/ports", body, now),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify("k", &mk(), "POST", "/agent/ports", b"{\"a\":2}", now),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify("", &mk(), "POST", "/agent/ports", body, now),
+            Err(Refusal::BadSignature)
+        );
         // too old, too far ahead
-        assert_eq!(verify("k", &mk(), "POST", "/agent/ports", body, now + MAX_SKEW + 5), Err(Refusal::Expired));
-        assert_eq!(verify("k", &mk(), "POST", "/agent/ports", body, now - MAX_SKEW - 5), Err(Refusal::Expired));
+        assert_eq!(
+            verify("k", &mk(), "POST", "/agent/ports", body, now + MAX_SKEW + 5),
+            Err(Refusal::Expired)
+        );
+        assert_eq!(
+            verify("k", &mk(), "POST", "/agent/ports", body, now - MAX_SKEW - 5),
+            Err(Refusal::Expired)
+        );
         // broken headers
         let mut h = mk();
         h.insert(SIG, "zz".parse().unwrap());
-        assert_eq!(verify("k", &h, "POST", "/agent/ports", body, now), Err(Refusal::Malformed));
+        assert_eq!(
+            verify("k", &h, "POST", "/agent/ports", body, now),
+            Err(Refusal::Malformed)
+        );
         let mut h = mk();
         h.remove(NONCE);
-        assert_eq!(verify("k", &h, "POST", "/agent/ports", body, now), Err(Refusal::Malformed));
+        assert_eq!(
+            verify("k", &h, "POST", "/agent/ports", body, now),
+            Err(Refusal::Malformed)
+        );
         let mut h = mk();
         h.insert(TS, "soon".parse().unwrap());
-        assert_eq!(verify("k", &h, "POST", "/agent/ports", body, now), Err(Refusal::Malformed));
+        assert_eq!(
+            verify("k", &h, "POST", "/agent/ports", body, now),
+            Err(Refusal::Malformed)
+        );
     }
 
     #[test]
@@ -390,9 +561,17 @@ mod tests {
         let f = floor();
         let ts = f - 10;
         let nonce = hex::encode(rand::random::<[u8; 16]>());
-        let sig = hex::encode(mac("k3", ts, &nonce, "POST", "/agent/sync", b"").unwrap().finalize().into_bytes());
+        let sig = hex::encode(
+            mac("k3", ts, &nonce, "POST", "/agent/sync", b"")
+                .unwrap()
+                .finalize()
+                .into_bytes(),
+        );
         let h = hm(&[(TS, ts.to_string()), (NONCE, nonce), (SIG, sig)]);
-        assert_eq!(verify("k3", &h, "POST", "/agent/sync", b"", f), Err(Refusal::BeforeStart));
+        assert_eq!(
+            verify("k3", &h, "POST", "/agent/sync", b"", f),
+            Err(Refusal::BeforeStart)
+        );
         // the answer: bound to the request's nonce, its status and its body
         let n = hex::encode(rand::random::<[u8; 16]>());
         let mut rh = reqwest::header::HeaderMap::new();
@@ -400,15 +579,36 @@ mod tests {
             rh.insert(k, v.parse().unwrap());
         }
         let now = crate::util::now();
-        assert_eq!(verify_reply("k3", &n, &rh, 200, b"{\"ok\":true}", now), Ok(()));
-        assert_eq!(verify_reply("k3", &n, &rh, 200, b"{\"ok\":false}", now), Err(Refusal::BadSignature));
-        assert_eq!(verify_reply("k3", &n, &rh, 500, b"{\"ok\":true}", now), Err(Refusal::BadSignature));
+        assert_eq!(
+            verify_reply("k3", &n, &rh, 200, b"{\"ok\":true}", now),
+            Ok(())
+        );
+        assert_eq!(
+            verify_reply("k3", &n, &rh, 200, b"{\"ok\":false}", now),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify_reply("k3", &n, &rh, 500, b"{\"ok\":true}", now),
+            Err(Refusal::BadSignature)
+        );
         // the same answer played back to another request
         let other = hex::encode(rand::random::<[u8; 16]>());
-        assert_eq!(verify_reply("k3", &other, &rh, 200, b"{\"ok\":true}", now), Err(Refusal::BadSignature));
-        assert_eq!(verify_reply("other-key", &n, &rh, 200, b"{\"ok\":true}", now), Err(Refusal::BadSignature));
-        assert_eq!(verify_reply("k3", &n, &rh, 200, b"{\"ok\":true}", now + MAX_SKEW + 5), Err(Refusal::Expired));
-        assert_eq!(verify_reply("k3", &n, &reqwest::header::HeaderMap::new(), 200, b"", now), Err(Refusal::Unsigned));
+        assert_eq!(
+            verify_reply("k3", &other, &rh, 200, b"{\"ok\":true}", now),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify_reply("other-key", &n, &rh, 200, b"{\"ok\":true}", now),
+            Err(Refusal::BadSignature)
+        );
+        assert_eq!(
+            verify_reply("k3", &n, &rh, 200, b"{\"ok\":true}", now + MAX_SKEW + 5),
+            Err(Refusal::Expired)
+        );
+        assert_eq!(
+            verify_reply("k3", &n, &reqwest::header::HeaderMap::new(), 200, b"", now),
+            Err(Refusal::Unsigned)
+        );
     }
 
     #[test]
@@ -431,20 +631,50 @@ mod tests {
         // the same nonce in the relay's table does not use up (or block) a server's request, and the other way round
         assert!(remember_relay(&n, now, now));
         assert!(!remember_relay(&n, now, now));
-        let h = hm(&[(TS, now.to_string()), (NONCE, n.clone()), (SIG, mac("s", now, &n, "GET", "/x", b"").map(|m| hex::encode(m.finalize().into_bytes())).unwrap())]);
+        let h = hm(&[
+            (TS, now.to_string()),
+            (NONCE, n.clone()),
+            (
+                SIG,
+                mac("s", now, &n, "GET", "/x", b"")
+                    .map(|m| hex::encode(m.finalize().into_bytes()))
+                    .unwrap(),
+            ),
+        ]);
         assert_eq!(verify("s", &h, "GET", "/x", b"", now), Ok(()));
-        assert_eq!(verify("s", &h, "GET", "/x", b"", now), Err(Refusal::Replayed));
+        assert_eq!(
+            verify("s", &h, "GET", "/x", b"", now),
+            Err(Refusal::Replayed)
+        );
         // a flood of relay nonces does not push a server's nonce out of its table
         for _ in 0..2000 {
-            assert!(remember_relay(&hex::encode(rand::random::<[u8; 16]>()), now, now));
+            assert!(remember_relay(
+                &hex::encode(rand::random::<[u8; 16]>()),
+                now,
+                now
+            ));
         }
-        assert_eq!(verify("s", &h, "GET", "/x", b"", now), Err(Refusal::Replayed));
+        assert_eq!(
+            verify("s", &h, "GET", "/x", b"", now),
+            Err(Refusal::Replayed)
+        );
         // the window holds at its edges and never overflows on extreme times
         assert!(in_window(now - MAX_SKEW, now) && in_window(now + MAX_SKEW, now));
         assert!(!in_window(now - MAX_SKEW - 1, now) && !in_window(now + MAX_SKEW + 1, now));
-        assert!(!in_window(i64::MIN, i64::MAX) && !in_window(i64::MAX, i64::MIN) && !in_window(i64::MIN, now));
-        let far = hm(&[(TS, i64::MIN.to_string()), (NONCE, n.clone()), (SIG, "00".repeat(32))]);
-        assert_eq!(verify("s", &far, "GET", "/x", b"", now), Err(Refusal::Expired));
+        assert!(
+            !in_window(i64::MIN, i64::MAX)
+                && !in_window(i64::MAX, i64::MIN)
+                && !in_window(i64::MIN, now)
+        );
+        let far = hm(&[
+            (TS, i64::MIN.to_string()),
+            (NONCE, n.clone()),
+            (SIG, "00".repeat(32)),
+        ]);
+        assert_eq!(
+            verify("s", &far, "GET", "/x", b"", now),
+            Err(Refusal::Expired)
+        );
     }
 
     #[test]

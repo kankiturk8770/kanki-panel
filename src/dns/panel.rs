@@ -136,7 +136,10 @@ fn save(app: &App, s: &mut DnsSettings) {
 
 fn catalog() -> &'static Value {
     static C: OnceLock<Value> = OnceLock::new();
-    C.get_or_init(|| serde_json::from_str(include_str!("../../assets/dns/services.json")).unwrap_or(json!({"services": [], "sections": []})))
+    C.get_or_init(|| {
+        serde_json::from_str(include_str!("../../assets/dns/services.json"))
+            .unwrap_or(json!({"services": [], "sections": []}))
+    })
 }
 
 /// Every routed name under the current settings.
@@ -154,18 +157,38 @@ pub fn domains(s: &DnsSettings) -> Vec<String> {
                 !s.off.contains(&id)
             };
             if on {
-                out.extend(g["domains"].as_array().into_iter().flatten().filter_map(|d| d.as_str()).map(|d| d.to_string()));
+                out.extend(
+                    g["domains"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|d| d.as_str())
+                        .map(|d| d.to_string()),
+                );
             }
         }
     }
-    out.extend(s.custom.iter().map(|d| d.trim().trim_matches('.').to_ascii_lowercase()).filter(|d| valid_name(d)));
+    out.extend(
+        s.custom
+            .iter()
+            .map(|d| d.trim().trim_matches('.').to_ascii_lowercase())
+            .filter(|d| valid_name(d)),
+    );
     out.sort();
     out.dedup();
     out
 }
 
 fn valid_name(d: &str) -> bool {
-    !d.is_empty() && d.len() <= 253 && d.contains('.') && d.split('.').all(|l| !l.is_empty() && l.len() <= 63 && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+    !d.is_empty()
+        && d.len() <= 253
+        && d.contains('.')
+        && d.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        })
 }
 
 pub fn host_of(s: &DnsSettings, srv: &DnsSrv) -> String {
@@ -175,7 +198,11 @@ pub fn host_of(s: &DnsSettings, srv: &DnsSrv) -> String {
     if s.base.trim().is_empty() || srv.label.trim().is_empty() {
         String::new()
     } else {
-        format!("{}.{}", srv.label.trim().to_ascii_lowercase(), s.base.trim().trim_matches('.').to_ascii_lowercase())
+        format!(
+            "{}.{}",
+            srv.label.trim().to_ascii_lowercase(),
+            s.base.trim().trim_matches('.').to_ascii_lowercase()
+        )
     }
 }
 
@@ -183,7 +210,9 @@ pub fn answer_ip(srv: &DnsSrv) -> String {
     if !srv.ip.trim().is_empty() {
         return srv.ip.trim().to_string();
     }
-    crate::tunnel::panel::seen_ip(&srv.server).filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok()).unwrap_or_default()
+    crate::tunnel::panel::seen_ip(&srv.server)
+        .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+        .unwrap_or_default()
 }
 
 fn relay_key(s: &DnsSettings, exit: &str) -> String {
@@ -201,7 +230,11 @@ fn dns_users(app: &App, kicks: &HashMap<String, u64>) -> Vec<DnsUser> {
             id: u.id,
             name: u.username.clone(),
             token: user_token(&u.code),
-            max_ips: if limit_on { u.max_conn.max(0) as u32 } else { 0 },
+            max_ips: if limit_on {
+                u.max_conn.max(0) as u32
+            } else {
+                0
+            },
             epoch: kicks.get(&u.id.to_string()).copied().unwrap_or(0),
         })
         .collect()
@@ -227,7 +260,12 @@ pub fn explain(s: &DnsSettings, name: &str) -> Option<(String, String, String, b
         for svc in catalog()["services"].as_array().into_iter().flatten() {
             let sk = svc["key"].as_str().unwrap_or("");
             for g in svc["groups"].as_array().into_iter().flatten() {
-                if g["domains"].as_array().into_iter().flatten().any(|d| d.as_str() == Some(p.as_str())) {
+                if g["domains"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|d| d.as_str() == Some(p.as_str()))
+                {
                     let id = format!("{}/{}", sk, g["key"].as_str().unwrap_or(""));
                     let on = if g["locked"].as_bool() == Some(true) {
                         false
@@ -236,11 +274,19 @@ pub fn explain(s: &DnsSettings, name: &str) -> Option<(String, String, String, b
                     } else {
                         !s.off.contains(&id)
                     };
-                    return Some((svc["label"].as_str().unwrap_or(sk).to_string(), g["label"].as_str().unwrap_or("").to_string(), id, on));
+                    return Some((
+                        svc["label"].as_str().unwrap_or(sk).to_string(),
+                        g["label"].as_str().unwrap_or("").to_string(),
+                        id,
+                        on,
+                    ));
                 }
             }
         }
-        if s.custom.iter().any(|c| c.trim().trim_matches('.').eq_ignore_ascii_case(p)) {
+        if s.custom
+            .iter()
+            .any(|c| c.trim().trim_matches('.').eq_ignore_ascii_case(p))
+        {
             return Some((String::new(), String::new(), "custom".into(), true));
         }
     }
@@ -256,7 +302,12 @@ pub fn cfg_for(app: &App, sid: &str) -> Option<(DnsCfg, String)> {
     }
     let srv = s.servers.iter().find(|x| x.server == sid)?;
     let relay = srv.role == "relay";
-    if relay && !s.servers.iter().any(|x| x.server == srv.exit && x.role == "exit") {
+    if relay
+        && !s
+            .servers
+            .iter()
+            .any(|x| x.server == srv.exit && x.role == "exit")
+    {
         return None;
     }
     let has_relays = s.servers.iter().any(|x| x.role == "relay" && x.exit == sid);
@@ -276,8 +327,18 @@ pub fn cfg_for(app: &App, sid: &str) -> Option<(DnsCfg, String)> {
         https_port: 443,
         http_port: 80,
         intake_port: if !relay && has_relays { INTAKE_PORT } else { 0 },
-        exit_addr: if relay { format!("127.0.0.1:{}", RELAY_LOCAL_PORT) } else { String::new() },
-        relay_key: if relay { relay_key(&s, &srv.exit) } else if has_relays { relay_key(&s, sid) } else { String::new() },
+        exit_addr: if relay {
+            format!("127.0.0.1:{}", RELAY_LOCAL_PORT)
+        } else {
+            String::new()
+        },
+        relay_key: if relay {
+            relay_key(&s, &srv.exit)
+        } else if has_relays {
+            relay_key(&s, sid)
+        } else {
+            String::new()
+        },
         ip_hours: s.ip_hours,
         plain_register: Some(app.db.get("allow_plain_http_kdns") != "0"),
     };
@@ -316,11 +377,19 @@ fn relay_spec_id(r: &DnsSrv) -> String {
 /// Is the relay's tunnel to its exit up: Some(true/false) once both servers reported in the last 20 s, None before
 pub fn relay_up(r: &DnsSrv) -> Option<bool> {
     let t = now();
-    let fresh = |sid: &str| crate::tunnel::panel::agent_seen(sid).map(|x| t - x.0 < 20).unwrap_or(false);
+    let fresh = |sid: &str| {
+        crate::tunnel::panel::agent_seen(sid)
+            .map(|x| t - x.0 < 20)
+            .unwrap_or(false)
+    };
     if !fresh(&r.server) || !fresh(&r.exit) {
         return None;
     }
-    let links = |sid: &str| crate::tunnel::panel::status_of(sid, &relay_spec_id(r)).map(|s| s.links).unwrap_or(0);
+    let links = |sid: &str| {
+        crate::tunnel::panel::status_of(sid, &relay_spec_id(r))
+            .map(|s| s.links)
+            .unwrap_or(0)
+    };
     Some(links(&r.server) > 0 && links(&r.exit) > 0)
 }
 
@@ -331,7 +400,11 @@ fn relay_down_since() -> &'static Mutex<HashMap<String, i64>> {
 
 /// Has relay `r`'s tunnel been down at least `secs` seconds (both servers reporting)?
 fn relay_down_for(r: &DnsSrv, secs: i64) -> bool {
-    relay_down_since().lock().unwrap_or_else(|e| e.into_inner()).get(&r.server).is_some_and(|since| now() - since >= secs)
+    relay_down_since()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&r.server)
+        .is_some_and(|since| now() - since >= secs)
 }
 
 /// Every few seconds (the panel's tunnel loop): note which relay tunnels are down, and move an automatic one that
@@ -346,8 +419,16 @@ pub fn relay_tick(app: &App) {
     let list = crate::tunnel::panel::tunnels(app);
     let mut changed = false;
     let mut ds = relay_down_since().lock().unwrap_or_else(|e| e.into_inner());
-    ds.retain(|k, _| s.servers.iter().any(|r| r.role == "relay" && &r.server == k));
-    for r in s.servers.iter_mut().filter(|r| r.role == "relay" && !r.exit.is_empty() && r.exit != r.server) {
+    ds.retain(|k, _| {
+        s.servers
+            .iter()
+            .any(|r| r.role == "relay" && &r.server == k)
+    });
+    for r in s
+        .servers
+        .iter_mut()
+        .filter(|r| r.role == "relay" && !r.exit.is_empty() && r.exit != r.server)
+    {
         if relay_up(r) != Some(false) {
             ds.remove(&r.server);
             continue;
@@ -356,7 +437,11 @@ pub fn relay_tick(app: &App) {
         if !relay_auto(r) || t - since < RELAY_AFTER || t - r.switched < RELAY_AFTER {
             continue;
         }
-        let ver = |sid: &str| crate::tunnel::panel::agent_seen(sid).map(|x| x.1).unwrap_or_default();
+        let ver = |sid: &str| {
+            crate::tunnel::panel::agent_seen(sid)
+                .map(|x| x.1)
+                .unwrap_or_default()
+        };
         let cur = relay_transport(r);
         let me = crate::tunnel::panel::Tunnel {
             id: relay_spec_id(r),
@@ -364,18 +449,28 @@ pub fn relay_tick(app: &App) {
             exit: r.exit.clone(),
             mode: "reverse".into(),
             transport: cur.clone(),
-            port: if r.tunnel_port == 0 { 8446 } else { r.tunnel_port },
+            port: if r.tunnel_port == 0 {
+                8446
+            } else {
+                r.tunnel_port
+            },
             tcp: vec![format!("{}:{}", RELAY_LOCAL_PORT, INTAKE_PORT)],
             enabled: true,
             ..Default::default()
         };
-        let start = RELAY_ORDER.iter().position(|x| *x == cur).map(|i| i + 1).unwrap_or(0);
-        let next = (0..RELAY_ORDER.len()).map(|k| RELAY_ORDER[(start + k) % RELAY_ORDER.len()]).find(|tr| {
-            *tr != cur
-                && crate::tunnel::panel::agent_knows(&ver(&r.server), tr)
-                && crate::tunnel::panel::agent_knows(&ver(&r.exit), tr)
-                && !crate::tunnel::panel::rotate_clash(app, &list, &me, tr)
-        });
+        let start = RELAY_ORDER
+            .iter()
+            .position(|x| *x == cur)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let next = (0..RELAY_ORDER.len())
+            .map(|k| RELAY_ORDER[(start + k) % RELAY_ORDER.len()])
+            .find(|tr| {
+                *tr != cur
+                    && crate::tunnel::panel::agent_knows(&ver(&r.server), tr)
+                    && crate::tunnel::panel::agent_knows(&ver(&r.exit), tr)
+                    && !crate::tunnel::panel::rotate_clash(app, &list, &me, tr)
+            });
         let Some(next) = next else { continue };
         r.switch_note = format!("{} → {}", cur, next);
         r.cur = next.to_string();
@@ -396,14 +491,26 @@ pub fn relay_specs(app: &App, sid: &str) -> Vec<Spec> {
         return vec![];
     }
     let mut out = vec![];
-    for r in s.servers.iter().filter(|x| x.role == "relay" && !x.exit.is_empty() && x.exit != x.server) {
+    for r in s
+        .servers
+        .iter()
+        .filter(|x| x.role == "relay" && !x.exit.is_empty() && x.exit != x.server)
+    {
         if r.server != sid && r.exit != sid {
             continue;
         }
         let role = if r.server == sid { "entry" } else { "exit" };
-        let port = if r.tunnel_port == 0 { 8446 } else { r.tunnel_port };
+        let port = if r.tunnel_port == 0 {
+            8446
+        } else {
+            r.tunnel_port
+        };
         // reverse: the relay (entry, inside Iran) listens, the exit dials it
-        let remote = if role == "exit" { crate::tunnel::panel::dial_addr(app, &r.server, port) } else { String::new() };
+        let remote = if role == "exit" {
+            crate::tunnel::panel::dial_addr(app, &r.server, port)
+        } else {
+            String::new()
+        };
         out.push(Spec {
             id: format!("dns~{}", r.server),
             name: "Kanki DNS relay".into(),
@@ -412,7 +519,8 @@ pub fn relay_specs(app: &App, sid: &str) -> Vec<Spec> {
             transport: relay_transport(r),
             port,
             remote,
-            token: sha256_hex(&format!("kanki-dns-tunnel|{}|{}", s.secret, r.server))[..40].to_string(),
+            token: sha256_hex(&format!("kanki-dns-tunnel|{}|{}", s.secret, r.server))[..40]
+                .to_string(),
             conns: 4,
             path: "/".into(),
             tcp: vec![format!("{}:{}", RELAY_LOCAL_PORT, INTAKE_PORT)],
@@ -434,7 +542,10 @@ fn last_status() -> &'static Mutex<HashMap<String, (i64, Value)>> {
 /// The DNS status an agent reported: counts the bytes used since its last report.
 pub fn ingest(app: &App, sid: &str, st: &Value) {
     if st.is_null() {
-        last_status().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+        last_status()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sid);
         return;
     }
     let mut kept = st.clone();
@@ -443,7 +554,10 @@ pub fn ingest(app: &App, sid: &str, st: &Value) {
             qlog_ingest(sid, &q);
         }
     }
-    last_status().lock().unwrap_or_else(|e| e.into_inner()).insert(sid.to_string(), (now(), kept));
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(sid.to_string(), (now(), kept));
     count_usage(app, &format!("dns_prev_{}", sid), st);
 }
 
@@ -477,10 +591,20 @@ fn qstore() -> &'static Mutex<QStore> {
 fn qlog_ingest(sid: &str, q: &Value) {
     let run = q["run"].as_str().unwrap_or("").to_string();
     let mut st = qstore().lock().unwrap_or_else(|e| e.into_inner());
-    let after = st.seen.get(sid).filter(|x| x.0 == run).map(|x| x.1).unwrap_or(0);
+    let after = st
+        .seen
+        .get(sid)
+        .filter(|x| x.0 == run)
+        .map(|x| x.1)
+        .unwrap_or(0);
     let mut last = after;
     // a report carries at most what a server keeps (its own bound): more is not believed
-    for x in q["items"].as_array().into_iter().flatten().take(super::engine::QLOG_KEEP) {
+    for x in q["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(super::engine::QLOG_KEEP)
+    {
         let seq = x[0].as_u64().unwrap_or(0);
         if seq <= after {
             continue;
@@ -525,10 +649,22 @@ fn service_labels() -> &'static HashMap<String, String> {
         let mut m = HashMap::new();
         for svc in catalog()["services"].as_array().into_iter().flatten() {
             let sl = svc["label"].as_str().unwrap_or("");
-            let multi = svc["groups"].as_array().map(|g| g.len() > 1).unwrap_or(false);
+            let multi = svc["groups"]
+                .as_array()
+                .map(|g| g.len() > 1)
+                .unwrap_or(false);
             for g in svc["groups"].as_array().into_iter().flatten() {
-                let label = if multi { format!("{} · {}", sl, g["label"].as_str().unwrap_or("")) } else { sl.to_string() };
-                for d in g["domains"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
+                let label = if multi {
+                    format!("{} · {}", sl, g["label"].as_str().unwrap_or(""))
+                } else {
+                    sl.to_string()
+                };
+                for d in g["domains"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| d.as_str())
+                {
                     m.entry(d.to_string()).or_insert_with(|| label.clone());
                 }
             }
@@ -553,16 +689,34 @@ struct LogQuery {
 /// The words of a log search: `a|b|c` finds a name holding any of them (3.85: the PUBG view asks for its 13 words
 /// in one request). None for a search too long to be one.
 fn log_terms(q: &str) -> Option<Vec<String>> {
-    let v: Vec<String> = q.split('|').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
+    let v: Vec<String> = q
+        .split('|')
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
     (v.len() <= 32 && v.iter().all(|t| t.len() <= 64)).then_some(v)
 }
 
-async fn get_log(State(app): St, h: HeaderMap, axum::extract::Query(f): axum::extract::Query<LogQuery>) -> Response {
+async fn get_log(
+    State(app): St,
+    h: HeaderMap,
+    axum::extract::Query(f): axum::extract::Query<LogQuery>,
+) -> Response {
     guard!(app, h, "nodes");
     let names = crate::tunnel::panel::server_names(&app);
-    let users: HashMap<i64, String> = app.db.users().into_iter().map(|u| (u.id, u.username)).collect();
+    let users: HashMap<i64, String> = app
+        .db
+        .users()
+        .into_iter()
+        .map(|u| (u.id, u.username))
+        .collect();
     let labels = service_labels();
-    let Some(terms) = log_terms(&f.q) else { return err(StatusCode::BAD_REQUEST, "q: at most 32 words of up to 64 characters, split by |") };
+    let Some(terms) = log_terms(&f.q) else {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "q: at most 32 words of up to 64 characters, split by |",
+        );
+    };
     let limit = if f.limit == 0 { 500 } else { f.limit.min(5000) };
     let st = qstore().lock().unwrap_or_else(|e| e.into_inner());
     let total = st.items.len();
@@ -575,12 +729,22 @@ async fn get_log(State(app): St, h: HeaderMap, axum::extract::Query(f): axum::ex
                 _ => true,
             }
     };
-    let label = |r: &str| if r.is_empty() { String::new() } else { labels.get(r).cloned().unwrap_or_else(|| "custom".into()) };
-    let mut groups: HashMap<&str, (u64, &str, i64, std::collections::BTreeSet<i64>)> = HashMap::new();
+    let label = |r: &str| {
+        if r.is_empty() {
+            String::new()
+        } else {
+            labels.get(r).cloned().unwrap_or_else(|| "custom".into())
+        }
+    };
+    let mut groups: HashMap<&str, (u64, &str, i64, std::collections::BTreeSet<i64>)> =
+        HashMap::new();
     let mut matched = 0usize;
     for e in st.items.iter().filter(keep) {
         matched += 1;
-        let g = groups.entry(e.name.as_str()).or_insert((0, e.routed.as_str(), 0, Default::default()));
+        let g =
+            groups
+                .entry(e.name.as_str())
+                .or_insert((0, e.routed.as_str(), 0, Default::default()));
         g.0 += 1;
         g.2 = g.2.max(e.ts);
         g.3.insert(e.uid);
@@ -618,7 +782,11 @@ async fn get_log(State(app): St, h: HeaderMap, axum::extract::Query(f): axum::ex
 
 async fn clear_log(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
-    qstore().lock().unwrap_or_else(|e| e.into_inner()).items.clear();
+    qstore()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .items
+        .clear();
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -630,8 +798,12 @@ async fn clear_log(State(app): St, h: HeaderMap) -> Response {
 pub fn count_usage(app: &App, key: &str, st: &Value) {
     static L: Mutex<()> = Mutex::new(());
     let _one = L.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(run) = st["run"].as_str() else { return };
-    let Some(users) = st["users"].as_object() else { return };
+    let Some(run) = st["run"].as_str() else {
+        return;
+    };
+    let Some(users) = st["users"].as_object() else {
+        return;
+    };
     let prev: Value = serde_json::from_str(&app.db.get(key)).unwrap_or(json!({}));
     let same = prev["run"].as_str() == Some(run);
     let mut cur = serde_json::Map::new();
@@ -639,8 +811,16 @@ pub fn count_usage(app: &App, key: &str, st: &Value) {
     let mut adds: Vec<(i64, i64)> = vec![];
     for (uid, v) in users {
         let bytes = v[0].as_i64().unwrap_or(0).max(0);
-        let before = if same { prev["users"][uid].as_i64().unwrap_or(0) } else { 0 };
-        let delta = if bytes >= before { bytes - before } else { bytes };
+        let before = if same {
+            prev["users"][uid].as_i64().unwrap_or(0)
+        } else {
+            0
+        };
+        let delta = if bytes >= before {
+            bytes - before
+        } else {
+            bytes
+        };
         cur.insert(uid.clone(), json!(bytes));
         if delta > 0 {
             changed = true;
@@ -656,13 +836,24 @@ pub fn count_usage(app: &App, key: &str, st: &Value) {
     let t = now();
     let written = app.db.immediate(|c| {
         for (id, delta) in &adds {
-            c.execute("UPDATE users SET used_bytes=used_bytes+?1, last_seen=?2 WHERE id=?3", rusqlite::params![delta, t, id]).map_err(|e| e.to_string())?;
+            c.execute(
+                "UPDATE users SET used_bytes=used_bytes+?1, last_seen=?2 WHERE id=?3",
+                rusqlite::params![delta, t, id],
+            )
+            .map_err(|e| e.to_string())?;
         }
-        c.execute("INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v", rusqlite::params![key, cursor]).map_err(|e| e.to_string())?;
+        c.execute(
+            "INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            rusqlite::params![key, cursor],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     });
     if let Err(e) = written {
-        eprintln!("traffic of {}: not counted (the next report counts it): {}", key, e);
+        eprintln!(
+            "traffic of {}: not counted (the next report counts it): {}",
+            key, e
+        );
         return;
     }
     // bytes used past a limit are told about once they are counted
@@ -670,7 +861,18 @@ pub fn count_usage(app: &App, key: &str, st: &Value) {
         if let Some(u) = app.db.user(id).filter(|u| !u.active()) {
             // «xray_prev_<server>» → «<server> · xray»
             let src = key.splitn(3, '_').collect::<Vec<_>>();
-            let src = if src.len() == 3 { format!("{} · {}", crate::tunnel::panel::server_names(app).get(src[2]).cloned().unwrap_or_else(|| src[2].to_string()), src[0]) } else { key.to_string() };
+            let src = if src.len() == 3 {
+                format!(
+                    "{} · {}",
+                    crate::tunnel::panel::server_names(app)
+                        .get(src[2])
+                        .cloned()
+                        .unwrap_or_else(|| src[2].to_string()),
+                    src[0]
+                )
+            } else {
+                key.to_string()
+            };
             crate::sync::note_after_limit(app, &u, &src, delta);
         }
     }
@@ -685,7 +887,12 @@ fn deliverable<'a>(app: &App, s: &'a DnsSettings) -> Vec<&'a DnsSrv> {
     s.servers
         .iter()
         .filter(|x| !x.hidden && runs(&x.server))
-        .filter(|x| x.role != "relay" || s.servers.iter().any(|e| e.server == x.exit && e.role == "exit" && runs(&e.server)))
+        .filter(|x| {
+            x.role != "relay"
+                || s.servers
+                    .iter()
+                    .any(|e| e.server == x.exit && e.role == "exit" && runs(&e.server))
+        })
         // 3.77.5: a relay whose tunnel to its exit is down would answer routed names with its own address and then
         // have nowhere to carry them: the apps use the exit until it is back
         .filter(|x| x.role != "relay" || !relay_down_for(x, RELAY_HIDE_AFTER))
@@ -715,7 +922,12 @@ pub fn register_way(app: &App, s: &DnsSettings, x: &DnsSrv) -> RegWay {
 }
 
 fn ssl_ok(sid: &str) -> bool {
-    last_status().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|v| v.1["ssl"].as_bool() == Some(true)).unwrap_or(false)
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|v| v.1["ssl"].as_bool() == Some(true))
+        .unwrap_or(false)
 }
 
 /// What a subscriber's app needs to use DNS (Null when the user has no DNS). 3.77.3: a plan with DNS while the panel
@@ -771,12 +983,19 @@ fn repairs() -> &'static Mutex<std::collections::HashSet<String>> {
 
 /// Was a repair asked for this server? (asked once: reading it clears it)
 pub fn take_repair(sid: &str) -> bool {
-    repairs().lock().unwrap_or_else(|e| e.into_inner()).remove(sid)
+    repairs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid)
 }
 
 /// Seconds since the server last reported (None = never since the panel started)
 fn report_age(sid: &str) -> Option<i64> {
-    last_status().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|(at, _)| now() - *at)
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|(at, _)| now() - *at)
 }
 
 async fn repair_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -786,11 +1005,18 @@ async fn repair_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
         return err(StatusCode::NOT_FOUND, "this server is not an DNS server");
     }
     if cfg_for(&app, &id).is_none() {
-        return err(StatusCode::BAD_REQUEST, "nothing runs on this server: Kanki DNS is off, or this relay has no exit server");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "nothing runs on this server: Kanki DNS is off, or this relay has no exit server",
+        );
     }
-    repairs().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
+    repairs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.clone());
     let age = report_age(&id);
-    Json(json!({ "ok": true, "waiting": age.map(|a| a > 60).unwrap_or(true), "age": age })).into_response()
+    Json(json!({ "ok": true, "waiting": age.map(|a| a > 60).unwrap_or(true), "age": age }))
+        .into_response()
 }
 
 pub fn router() -> Router<Arc<App>> {
@@ -803,15 +1029,26 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/dns/users/:id/kick", post(kick_user))
         .route("/api/dns/log", get(get_log).delete(clear_log))
         .route("/api/dns/check", post(check_name))
-        .route("/assets/dns-icons.json", get(|| async {
-            ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=86400")], include_str!("../../assets/dns/icons.json"))
-        }))
+        .route(
+            "/assets/dns-icons.json",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (header::CACHE_CONTROL, "public, max-age=86400"),
+                    ],
+                    include_str!("../../assets/dns/icons.json"),
+                )
+            }),
+        )
 }
 
 fn cert_info(pem: &str) -> Value {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::CertificateDer;
-    let n = CertificateDer::pem_slice_iter(pem.as_bytes()).filter(|c| c.is_ok()).count();
+    let n = CertificateDer::pem_slice_iter(pem.as_bytes())
+        .filter(|c| c.is_ok())
+        .count();
     json!({ "present": n > 0, "certs": n })
 }
 
@@ -819,7 +1056,10 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
     let s = settings(&app);
     let names = crate::tunnel::panel::server_names(&app);
-    let st = last_status().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let st = last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let servers: Vec<Value> = s
         .servers
         .iter()
@@ -861,8 +1101,19 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
 
 fn str_list(v: &Value) -> Option<Vec<String>> {
     match v {
-        Value::Array(a) => Some(a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()),
-        Value::String(t) => Some(t.split(|c: char| c == ',' || c.is_whitespace()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()),
+        Value::Array(a) => Some(
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect(),
+        ),
+        Value::String(t) => Some(
+            t.split(|c: char| c == ',' || c.is_whitespace())
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -870,12 +1121,21 @@ fn str_list(v: &Value) -> Option<Vec<String>> {
 /// An upstream resolver the servers may ask: an address abroad, never this machine or nowhere (a loopback or
 /// unspecified address made the DNS server ask itself)
 fn valid_upstream(x: &str) -> bool {
-    let ip = x.parse::<std::net::SocketAddr>().map(|a| a.ip()).or_else(|_| x.parse::<std::net::IpAddr>());
-    let port_ok = x.parse::<std::net::SocketAddr>().map(|a| a.port() > 0).unwrap_or(true);
+    let ip = x
+        .parse::<std::net::SocketAddr>()
+        .map(|a| a.ip())
+        .or_else(|_| x.parse::<std::net::IpAddr>());
+    let port_ok = x
+        .parse::<std::net::SocketAddr>()
+        .map(|a| a.port() > 0)
+        .unwrap_or(true);
     match ip {
         Ok(ip) => {
             let ip = match ip {
-                std::net::IpAddr::V6(v) => v.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(std::net::IpAddr::V6(v)),
+                std::net::IpAddr::V6(v) => v
+                    .to_ipv4_mapped()
+                    .map(std::net::IpAddr::V4)
+                    .unwrap_or(std::net::IpAddr::V6(v)),
                 v => v,
             };
             port_ok && !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()
@@ -885,7 +1145,13 @@ fn valid_upstream(x: &str) -> bool {
 }
 
 /// the ports Kanki DNS listens on, on every DNS server
-const DNS_PORTS: [(u16, bool); 5] = [(53, true), (53, false), (853, false), (443, false), (80, false)];
+const DNS_PORTS: [(u16, bool); 5] = [
+    (53, true),
+    (53, false),
+    (853, false),
+    (443, false),
+    (80, false),
+];
 
 /// 3.85: what else on server `x.server` would hold a port its DNS (and, for a relay, its tunnel to the exit) needs:
 /// an Xray inbound there, a tunnel there, or (for the tunnel's port, as the server last said) another program
@@ -899,24 +1165,47 @@ fn port_clash(app: &App, x: &DnsSrv) -> Option<String> {
         .filter(|(sid, _, _)| *sid == x.server)
         .map(|(_, p, udp)| (p, udp))
         .collect();
-    let xray_on = |p: u16| xr.inbounds.iter().find(|i| i.enabled && i.server == x.server && i.port == p).map(|i| i.remark.clone());
+    let xray_on = |p: u16| {
+        xr.inbounds
+            .iter()
+            .find(|i| i.enabled && i.server == x.server && i.port == p)
+            .map(|i| i.remark.clone())
+    };
     for (p, udp) in DNS_PORTS {
         if let Some(r) = xray_on(p) {
-            return Some(format!("port {} on this server is used by the Xray inbound {}", p, r));
+            return Some(format!(
+                "port {} on this server is used by the Xray inbound {}",
+                p, r
+            ));
         }
         if on_server.contains(&(p, udp)) {
-            return Some(format!("{} port {} on this server is used by a tunnel", if udp { "UDP" } else { "TCP" }, p));
+            return Some(format!(
+                "{} port {} on this server is used by a tunnel",
+                if udp { "UDP" } else { "TCP" },
+                p
+            ));
         }
     }
     if x.role != "relay" {
         return None;
     }
-    let port = if x.tunnel_port == 0 { 8446 } else { x.tunnel_port };
-    if DNS_PORTS.iter().any(|(p, _)| *p == port) || port == INTAKE_PORT || port == RELAY_LOCAL_PORT {
-        return Some(format!("port {} is one of Kanki DNS's own ports: pick another tunnel port", port));
+    let port = if x.tunnel_port == 0 {
+        8446
+    } else {
+        x.tunnel_port
+    };
+    if DNS_PORTS.iter().any(|(p, _)| *p == port) || port == INTAKE_PORT || port == RELAY_LOCAL_PORT
+    {
+        return Some(format!(
+            "port {} is one of Kanki DNS's own ports: pick another tunnel port",
+            port
+        ));
     }
     if let Some(r) = xray_on(port) {
-        return Some(format!("port {} on this server is used by the Xray inbound {}", port, r));
+        return Some(format!(
+            "port {} on this server is used by the Xray inbound {}",
+            port, r
+        ));
     }
     let tr = relay_transport(x);
     let me = crate::tunnel::panel::Tunnel {
@@ -930,12 +1219,18 @@ fn port_clash(app: &App, x: &DnsSrv) -> Option<String> {
         enabled: true,
         ..Default::default()
     };
-    let others: Vec<crate::tunnel::panel::Tunnel> = tunnels.into_iter().filter(|t| t.id != me.id).collect();
+    let others: Vec<crate::tunnel::panel::Tunnel> =
+        tunnels.into_iter().filter(|t| t.id != me.id).collect();
     if let Some(e) = crate::tunnel::panel::clash_with(&others, &me) {
         return Some(e);
     }
     let (tcp, udp) = crate::tunnel::panel::port_protos(&tr);
-    [(tcp, false), (udp, true)].into_iter().filter(|(on, _)| *on).find_map(|(_, u)| crate::tunnel::panel::port_busy(app, &x.server, port, u, &["kanki-tunnel.service"]))
+    [(tcp, false), (udp, true)]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .find_map(|(_, u)| {
+            crate::tunnel::panel::port_busy(app, &x.server, port, u, &["kanki-tunnel.service"])
+        })
 }
 
 async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
@@ -948,7 +1243,10 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
     if let Some(v) = b["base"].as_str() {
         let v = v.trim().trim_matches('.').to_ascii_lowercase();
         if !v.is_empty() && !valid_name(&v) {
-            return err(StatusCode::BAD_REQUEST, "the DNS domain is not a valid name (like dns.example.com)");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "the DNS domain is not a valid name (like dns.example.com)",
+            );
         }
         s.base = v;
     }
@@ -965,9 +1263,15 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
         s.opt = v;
     }
     if let Some(v) = str_list(&b["custom"]) {
-        let bad: Vec<&String> = v.iter().filter(|d| !valid_name(&d.trim_matches('.').to_ascii_lowercase())).collect();
+        let bad: Vec<&String> = v
+            .iter()
+            .filter(|d| !valid_name(&d.trim_matches('.').to_ascii_lowercase()))
+            .collect();
         if let Some(d) = bad.first() {
-            return err(StatusCode::BAD_REQUEST, &format!("not a domain name: {}", d));
+            return err(
+                StatusCode::BAD_REQUEST,
+                &format!("not a domain name: {}", d),
+            );
         }
         s.custom = v;
     }
@@ -978,7 +1282,11 @@ async fn put_settings(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
         let cert = b["cert"].as_str().unwrap_or("").trim().to_string();
         let key = b["key"].as_str().unwrap_or("").trim().to_string();
         if !cert.is_empty() || !key.is_empty() {
-            let test = DnsCfg { cert: cert.clone(), key: key.clone(), ..Default::default() };
+            let test = DnsCfg {
+                cert: cert.clone(),
+                key: key.clone(),
+                ..Default::default()
+            };
             if let Err(e) = super::engine::check_tls(&test) {
                 return err(StatusCode::BAD_REQUEST, &format!("certificate: {}", e));
             }
@@ -995,7 +1303,10 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     let sid = b["server"].as_str().unwrap_or("").trim().to_string();
     let names = crate::tunnel::panel::server_names(&app);
     if !names.contains_key(&sid) {
-        return err(StatusCode::BAD_REQUEST, "pick a server (add it first with its one-line install command)");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "pick a server (add it first with its one-line install command)",
+        );
     }
     let role = crate::access::server_role(&app, &sid);
     if !role.allows("dns") {
@@ -1003,31 +1314,54 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     }
     let _edit = edit();
     let mut s = settings(&app);
-    let mut x = s.servers.iter().find(|x| x.server == sid).cloned().unwrap_or(DnsSrv { server: sid.clone(), ..Default::default() });
+    let mut x = s
+        .servers
+        .iter()
+        .find(|x| x.server == sid)
+        .cloned()
+        .unwrap_or(DnsSrv {
+            server: sid.clone(),
+            ..Default::default()
+        });
     if let Some(r) = b["role"].as_str() {
-        x.role = if r == "relay" { "relay".into() } else { "exit".into() };
+        x.role = if r == "relay" {
+            "relay".into()
+        } else {
+            "exit".into()
+        };
     }
     if x.role.is_empty() {
         x.role = "exit".into();
     }
     if let Some(v) = b["label"].as_str() {
         let v = v.trim().to_ascii_lowercase();
-        if !v.is_empty() && !(v.len() <= 20 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
-            return err(StatusCode::BAD_REQUEST, "the server label is letters, digits and '-' (like de or ir1)");
+        if !v.is_empty()
+            && !(v.len() <= 20 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "the server label is letters, digits and '-' (like de or ir1)",
+            );
         }
         x.label = v;
     }
     if let Some(v) = b["domain"].as_str() {
         let v = v.trim().trim_matches('.').to_ascii_lowercase();
         if !v.is_empty() && !valid_name(&v) {
-            return err(StatusCode::BAD_REQUEST, "the server's domain is not a valid name (like de.dns.example.com)");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "the server's domain is not a valid name (like de.dns.example.com)",
+            );
         }
         x.domain = v;
     }
     if let Some(v) = b["ip"].as_str() {
         let v = v.trim().to_string();
         if !v.is_empty() && v.parse::<std::net::Ipv4Addr>().is_err() {
-            return err(StatusCode::BAD_REQUEST, "the answer address is an IPv4 address");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "the answer address is an IPv4 address",
+            );
         }
         x.ip = v;
     }
@@ -1039,12 +1373,24 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
         // 3.85: only the transports a relay tunnel can run (the ones the automatic order tries), and only one both
         // agents know
         if v != "auto" && !RELAY_ORDER.contains(&v.as_str()) {
-            return err(StatusCode::BAD_REQUEST, &format!("transport: auto, or one of {}", RELAY_ORDER.join(", ")));
+            return err(
+                StatusCode::BAD_REQUEST,
+                &format!("transport: auto, or one of {}", RELAY_ORDER.join(", ")),
+            );
         }
         if v != "auto" {
-            let ver = |sid: &str| crate::tunnel::panel::agent_seen(sid).map(|x| x.1).unwrap_or_default();
-            let exit = b["exit"].as_str().map(|e| e.trim().to_string()).unwrap_or_else(|| x.exit.clone());
-            if !crate::tunnel::panel::agent_knows(&ver(&sid), &v) || (!exit.is_empty() && !crate::tunnel::panel::agent_knows(&ver(&exit), &v)) {
+            let ver = |sid: &str| {
+                crate::tunnel::panel::agent_seen(sid)
+                    .map(|x| x.1)
+                    .unwrap_or_default()
+            };
+            let exit = b["exit"]
+                .as_str()
+                .map(|e| e.trim().to_string())
+                .unwrap_or_else(|| x.exit.clone());
+            if !crate::tunnel::panel::agent_knows(&ver(&sid), &v)
+                || (!exit.is_empty() && !crate::tunnel::panel::agent_knows(&ver(&exit), &v))
+            {
                 return err(StatusCode::CONFLICT, &format!("the agent of this server or of its exit does not run {} yet: update it, or pick auto", v));
             }
         }
@@ -1059,7 +1405,12 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     if let Some(v) = b["tunnel_port"].as_u64() {
         match u16::try_from(v) {
             Ok(p) => x.tunnel_port = p,
-            Err(_) => return err(StatusCode::BAD_REQUEST, "the tunnel port is 1-65535 (0 = automatic)"),
+            Err(_) => {
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    "the tunnel port is 1-65535 (0 = automatic)",
+                )
+            }
         }
     }
     if let Some(v) = b["note"].as_str() {
@@ -1068,22 +1419,52 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     if let Some(v) = b["hidden"].as_bool() {
         x.hidden = v;
     }
-    if x.role == "relay" && (x.exit.is_empty() || x.exit == x.server || !s.servers.iter().any(|e| e.server == x.exit && e.role == "exit")) {
-        return err(StatusCode::BAD_REQUEST, "a relay needs an exit DNS server (abroad) to carry its connections");
+    if x.role == "relay"
+        && (x.exit.is_empty()
+            || x.exit == x.server
+            || !s
+                .servers
+                .iter()
+                .any(|e| e.server == x.exit && e.role == "exit"))
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "a relay needs an exit DNS server (abroad) to carry its connections",
+        );
     }
     if x.label.is_empty() {
         x.label = format!("s{}", s.servers.len() + 1);
     }
-    if s.servers.iter().any(|o| o.server != x.server && o.label == x.label) {
-        return err(StatusCode::BAD_REQUEST, "another DNS server already has this label");
+    if s.servers
+        .iter()
+        .any(|o| o.server != x.server && o.label == x.label)
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "another DNS server already has this label",
+        );
     }
     // an exit with relays cannot become a relay itself
-    if x.role == "relay" && s.servers.iter().any(|o| o.role == "relay" && o.exit == x.server) {
-        return err(StatusCode::BAD_REQUEST, "other relays use this server as their exit");
+    if x.role == "relay"
+        && s.servers
+            .iter()
+            .any(|o| o.role == "relay" && o.exit == x.server)
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "other relays use this server as their exit",
+        );
     }
     let host = host_of(&s, &x);
-    if !host.is_empty() && s.servers.iter().any(|o| o.server != x.server && host_of(&s, o) == host) {
-        return err(StatusCode::BAD_REQUEST, "another DNS server already has this name");
+    if !host.is_empty()
+        && s.servers
+            .iter()
+            .any(|o| o.server != x.server && host_of(&s, o) == host)
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "another DNS server already has this name",
+        );
     }
     if let Some(e) = port_clash(&app, &x) {
         return err(StatusCode::CONFLICT, &e);
@@ -1098,8 +1479,14 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
 
 /// What the panel keeps in memory about a DNS server that left: its last status, its queries, its relay's down time
 fn forget_memory(sid: &str) {
-    last_status().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
-    relay_down_since().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid);
+    relay_down_since()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid);
     let mut q = qstore().lock().unwrap_or_else(|e| e.into_inner());
     q.seen.remove(sid);
     q.items.retain(|e| e.sid != sid);
@@ -1111,7 +1498,10 @@ async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
         let _edit = edit();
         let mut s = settings(&app);
         if s.servers.iter().any(|o| o.role == "relay" && o.exit == id) {
-            return err(StatusCode::BAD_REQUEST, "remove the relays that use this exit first");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "remove the relays that use this exit first",
+            );
         }
         s.servers.retain(|o| o.server != id);
         save(&app, &mut s);
@@ -1139,7 +1529,12 @@ pub(crate) fn ensure_exit(app: &App, sid: &str) -> Result<(), String> {
         }
         n += 1;
     };
-    let x = DnsSrv { server: sid.to_string(), role: "exit".into(), label, ..Default::default() };
+    let x = DnsSrv {
+        server: sid.to_string(),
+        role: "exit".into(),
+        label,
+        ..Default::default()
+    };
     if let Some(e) = port_clash(app, &x) {
         return Err(e);
     }
@@ -1160,7 +1555,12 @@ pub(crate) fn forget_server(app: &App, id: &str) {
         let _edit = edit();
         let mut s = settings(app);
         let n = s.servers.len();
-        let gone: Vec<String> = s.servers.iter().filter(|o| o.server == id || (o.role == "relay" && o.exit == id)).map(|o| o.server.clone()).collect();
+        let gone: Vec<String> = s
+            .servers
+            .iter()
+            .filter(|o| o.server == id || (o.role == "relay" && o.exit == id))
+            .map(|o| o.server.clone())
+            .collect();
         s.servers.retain(|o| !gone.contains(&o.server));
         if s.servers.len() != n {
             save(app, &mut s);
@@ -1178,7 +1578,10 @@ pub(crate) fn forget_server(app: &App, id: &str) {
 async fn get_users(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
     let names = crate::tunnel::panel::server_names(&app);
-    let st = last_status().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let st = last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let users: Vec<Value> = app
         .db
         .users()
@@ -1223,11 +1626,20 @@ async fn check_name(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     let s = settings(&app);
     let raw = b["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
     // a pasted address: keep only the host
-    let name = raw.trim_start_matches("https://").trim_start_matches("http://").split(['/', ':', '?']).next().unwrap_or("").trim_matches('.').to_string();
+    let name = raw
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split(['/', ':', '?'])
+        .next()
+        .unwrap_or("")
+        .trim_matches('.')
+        .to_string();
     if !valid_name(&name) {
         return err(StatusCode::BAD_REQUEST, "not a domain name");
     }
-    let routed = domains(&s).iter().any(|d| name == *d || name.ends_with(&format!(".{}", d)));
+    let routed = domains(&s)
+        .iter()
+        .any(|d| name == *d || name.ends_with(&format!(".{}", d)));
     let why = explain(&s, &name);
     Json(json!({
         "name": name, "routed": routed,
@@ -1235,7 +1647,6 @@ async fn check_name(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     }))
     .into_response()
 }
-
 
 #[cfg(test)]
 mod qlog_tests {
@@ -1254,7 +1665,10 @@ mod qlog_tests {
     /// 3.85: one search carries many words, any of which matches; an oversized one is refused
     #[test]
     fn a_log_search_holds_many_words() {
-        assert_eq!(log_terms(" PUBG | igamecj ||"), Some(vec!["pubg".to_string(), "igamecj".to_string()]));
+        assert_eq!(
+            log_terms(" PUBG | igamecj ||"),
+            Some(vec!["pubg".to_string(), "igamecj".to_string()])
+        );
         assert_eq!(log_terms(""), Some(vec![]));
         assert_eq!(log_terms(&"a|".repeat(33)), None);
         assert_eq!(log_terms(&"x".repeat(65)), None);
@@ -1267,7 +1681,14 @@ mod relay_tests {
 
     #[test]
     fn an_automatic_relay_runs_the_transport_the_panel_picked_and_a_fixed_one_its_own() {
-        let r = |transport: &str, cur: &str| DnsSrv { server: "ir".into(), role: "relay".into(), exit: "de".into(), transport: transport.into(), cur: cur.into(), ..Default::default() };
+        let r = |transport: &str, cur: &str| DnsSrv {
+            server: "ir".into(),
+            role: "relay".into(),
+            exit: "de".into(),
+            transport: transport.into(),
+            cur: cur.into(),
+            ..Default::default()
+        };
         // the old default (tcpmux) and an empty choice are automatic: a working relay stays on tcpmux
         assert_eq!(relay_transport(&r("", "")), "tcpmux");
         // 3.85: tcpmux chosen by hand is fixed (a stored old default became "auto" once, `settings`)
@@ -1289,10 +1710,26 @@ mod hardening_tests {
 
     #[test]
     fn upstreams_are_never_this_machine() {
-        for ok in ["1.1.1.1", "8.8.8.8:53", "[2606:4700::1111]:53", "2001:4860:4860::8888"] {
+        for ok in [
+            "1.1.1.1",
+            "8.8.8.8:53",
+            "[2606:4700::1111]:53",
+            "2001:4860:4860::8888",
+        ] {
             assert!(valid_upstream(ok), "{}", ok);
         }
-        for bad in ["127.0.0.1", "127.0.0.53:53", "0.0.0.0", "::1", "[::]:53", "::ffff:127.0.0.1", "1.1.1.1:0", "224.0.0.1", "dns.google", ""] {
+        for bad in [
+            "127.0.0.1",
+            "127.0.0.53:53",
+            "0.0.0.0",
+            "::1",
+            "[::]:53",
+            "::ffff:127.0.0.1",
+            "1.1.1.1:0",
+            "224.0.0.1",
+            "dns.google",
+            "",
+        ] {
             assert!(!valid_upstream(bad), "{}", bad);
         }
     }
@@ -1315,12 +1752,21 @@ mod hardening_tests {
     #[test]
     fn usage_is_counted_once_and_all_or_nothing() {
         let app = crate::test_app();
-        let u = app.db.create_user("count", 10.0, 30, 0, "dns", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("count", 10.0, 30, 0, "dns", "", "", 0)
+            .unwrap();
         let hs: Vec<_> = (1..=20)
             .map(|i| {
                 let app = app.clone();
                 let id = u.id.to_string();
-                std::thread::spawn(move || count_usage(&app, "dns_prev_s1", &json!({ "run": "r", "users": { id: [i * 100] } })))
+                std::thread::spawn(move || {
+                    count_usage(
+                        &app,
+                        "dns_prev_s1",
+                        &json!({ "run": "r", "users": { id: [i * 100] } }),
+                    )
+                })
             })
             .collect();
         for h in hs {
@@ -1333,20 +1779,38 @@ mod hardening_tests {
         assert_eq!(cursor["run"], "r");
         // the same report again adds nothing
         let before = app.db.user(u.id).unwrap().used_bytes;
-        count_usage(&app, "dns_prev_s1", &json!({ "run": "r", "users": { u.id.to_string(): [cursor["users"][u.id.to_string()].as_i64().unwrap()] } }));
+        count_usage(
+            &app,
+            "dns_prev_s1",
+            &json!({ "run": "r", "users": { u.id.to_string(): [cursor["users"][u.id.to_string()].as_i64().unwrap()] } }),
+        );
         assert_eq!(app.db.user(u.id).unwrap().used_bytes, before);
         // a write that fails half way (the users table is gone): the cursor does not move either
-        app.db.exec("ALTER TABLE users RENAME TO users_gone", &[]).unwrap();
-        count_usage(&app, "dns_prev_s1", &json!({ "run": "r", "users": { u.id.to_string(): [999_999] } }));
-        app.db.exec("ALTER TABLE users_gone RENAME TO users", &[]).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&app.db.get("dns_prev_s1")).unwrap(), cursor);
+        app.db
+            .exec("ALTER TABLE users RENAME TO users_gone", &[])
+            .unwrap();
+        count_usage(
+            &app,
+            "dns_prev_s1",
+            &json!({ "run": "r", "users": { u.id.to_string(): [999_999] } }),
+        );
+        app.db
+            .exec("ALTER TABLE users_gone RENAME TO users", &[])
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&app.db.get("dns_prev_s1")).unwrap(),
+            cursor
+        );
         assert_eq!(app.db.user(u.id).unwrap().used_bytes, before);
     }
 
     #[test]
     fn kicks_come_from_the_settings_given() {
         let app = crate::test_app();
-        let u = app.db.create_user("kick", 10.0, 30, 2, "dns", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("kick", 10.0, 30, 2, "dns", "", "", 0)
+            .unwrap();
         let kicks: HashMap<String, u64> = [(u.id.to_string(), 4)].into_iter().collect();
         let users = dns_users(&app, &kicks);
         let me = users.iter().find(|x| x.id == u.id).unwrap();
@@ -1356,8 +1820,14 @@ mod hardening_tests {
 
     #[test]
     fn a_server_that_leaves_is_forgotten_in_memory() {
-        qlog_ingest("gone-srv", &json!({ "run": "r", "items": [[1, 1, 1, "a.example", 1, ""]] }));
-        last_status().lock().unwrap().insert("gone-srv".into(), (1, json!({})));
+        qlog_ingest(
+            "gone-srv",
+            &json!({ "run": "r", "items": [[1, 1, 1, "a.example", 1, ""]] }),
+        );
+        last_status()
+            .lock()
+            .unwrap()
+            .insert("gone-srv".into(), (1, json!({})));
         forget_memory("gone-srv");
         assert!(!last_status().lock().unwrap().contains_key("gone-srv"));
         let q = qstore().lock().unwrap();

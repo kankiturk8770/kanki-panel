@@ -27,7 +27,10 @@ fn icons_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn store_icons(db: &Db, m: &HashMap<String, String>) {
-    let o: serde_json::Map<String, Value> = m.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+    let o: serde_json::Map<String, Value> = m
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+        .collect();
     db.set("btn_icons", &Value::Object(o).to_string());
 }
 
@@ -67,28 +70,54 @@ pub fn style_key(k: &str) -> Option<&'static str> {
 /// "🛒 خرید اشتراک" → "خرید اشتراک": the plain emoji (or symbol) a button starts with, when a premium one takes its place
 pub fn without_lead_emoji(t: &str) -> String {
     match t.trim().split_once(' ') {
-        Some((first, rest)) if !first.is_empty() && !first.chars().any(|c| c.is_alphanumeric()) && !rest.trim().is_empty() => rest.trim().to_string(),
+        Some((first, rest))
+            if !first.is_empty()
+                && !first.chars().any(|c| c.is_alphanumeric())
+                && !rest.trim().is_empty() =>
+        {
+            rest.trim().to_string()
+        }
         _ => t.to_string(),
     }
 }
 
 /// The first custom (premium) emoji of a message: its id and its place in the text (UTF-16 offset, length)
 pub fn first_custom(m: &Value) -> Option<(String, usize, usize)> {
-    let ents = m["entities"].as_array().or_else(|| m["caption_entities"].as_array())?;
-    ents.iter().find(|e| e["type"] == "custom_emoji").and_then(|e| {
-        let id = e["custom_emoji_id"].as_str()?.to_string();
-        Some((id, e["offset"].as_u64()? as usize, e["length"].as_u64()? as usize))
-    })
+    let ents = m["entities"]
+        .as_array()
+        .or_else(|| m["caption_entities"].as_array())?;
+    ents.iter()
+        .find(|e| e["type"] == "custom_emoji")
+        .and_then(|e| {
+            let id = e["custom_emoji_id"].as_str()?.to_string();
+            Some((
+                id,
+                e["offset"].as_u64()? as usize,
+                e["length"].as_u64()? as usize,
+            ))
+        })
 }
 
 /// The admin's text with its premium emoji kept: each custom emoji becomes <tg-emoji emoji-id="…">x</tg-emoji>
 /// (the bot sends HTML). Telegram counts entity offsets in UTF-16 units.
 pub fn keep_custom_emoji(text: &str, m: &Value) -> String {
-    let Some(ents) = m["entities"].as_array() else { return text.to_string() };
-    let mut ce: Vec<(usize, usize, String)> = ents.iter().filter(|e| e["type"] == "custom_emoji").filter_map(|e| {
-        let id = e["custom_emoji_id"].as_str()?;
-        valid_id(id).then(|| (e["offset"].as_u64().unwrap_or(0) as usize, e["length"].as_u64().unwrap_or(0) as usize, id.to_string()))
-    }).collect();
+    let Some(ents) = m["entities"].as_array() else {
+        return text.to_string();
+    };
+    let mut ce: Vec<(usize, usize, String)> = ents
+        .iter()
+        .filter(|e| e["type"] == "custom_emoji")
+        .filter_map(|e| {
+            let id = e["custom_emoji_id"].as_str()?;
+            valid_id(id).then(|| {
+                (
+                    e["offset"].as_u64().unwrap_or(0) as usize,
+                    e["length"].as_u64().unwrap_or(0) as usize,
+                    id.to_string(),
+                )
+            })
+        })
+        .collect();
     if ce.is_empty() {
         return text.to_string();
     }
@@ -101,7 +130,11 @@ pub fn keep_custom_emoji(text: &str, m: &Value) -> String {
             continue;
         }
         out.push_str(&String::from_utf16_lossy(&u[at..off]));
-        out.push_str(&format!("<tg-emoji emoji-id=\"{}\">{}</tg-emoji>", id, String::from_utf16_lossy(&u[off..off + len])));
+        out.push_str(&format!(
+            "<tg-emoji emoji-id=\"{}\">{}</tg-emoji>",
+            id,
+            String::from_utf16_lossy(&u[off..off + len])
+        ));
         at = off + len;
     }
     out.push_str(&String::from_utf16_lossy(&u[at..]));
@@ -128,7 +161,9 @@ pub fn list(app: &App) -> Value {
 /// Saves {key: {text, icon, style, hidden}} from the panel; anything not a known button or value is refused
 pub fn save(app: &App, b: &Value) -> Result<(), String> {
     let db = &app.db;
-    let Some(m) = b["buttons"].as_object() else { return Err("no buttons".into()) };
+    let Some(m) = b["buttons"].as_object() else {
+        return Err("no buttons".into());
+    };
     // check everything first: nothing is half saved
     for (k, v) in m {
         if !crate::bot::BTNS.iter().any(|x| x.0 == k) {
@@ -145,7 +180,9 @@ pub fn save(app: &App, b: &Value) -> Result<(), String> {
             }
         }
         if let Some(s) = v["style"].as_str() {
-            if !["", "success", "primary", "danger", "none"].contains(&s) || (!s.is_empty() && style_key(k).is_none()) {
+            if !["", "success", "primary", "danger", "none"].contains(&s)
+                || (!s.is_empty() && style_key(k).is_none())
+            {
                 return Err("bad colour".into());
             }
         }
@@ -157,7 +194,11 @@ pub fn save(app: &App, b: &Value) -> Result<(), String> {
             db.set(&format!("btn_{}", k), t.trim());
         }
         if let Some(i) = v["icon"].as_str() {
-            if i.is_empty() { ic.remove(k); } else { ic.insert(k.clone(), i.to_string()); }
+            if i.is_empty() {
+                ic.remove(k);
+            } else {
+                ic.insert(k.clone(), i.to_string());
+            }
         }
         if let (Some(s), Some(sk)) = (v["style"].as_str(), style_key(k)) {
             db.set(&format!("bst_{}", sk), s);
@@ -177,7 +218,8 @@ const EMOJI_MAX: usize = 512 * 1024;
 
 /// The picture of a premium emoji for the panel's preview: its still thumbnail (WebP), read once from Telegram
 pub async fn emoji_image(app: &App, id: &str) -> Option<(Vec<u8>, &'static str)> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (Vec<u8>, &'static str)>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (Vec<u8>, &'static str)>>> =
+        std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(x) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
         return Some(x.clone());
@@ -191,21 +233,36 @@ pub async fn emoji_image(app: &App, id: &str) -> Option<(Vec<u8>, &'static str)>
     }
     let api = |m: &str| format!("https://api.telegram.org/bot{}/{}", tok, m);
     let call = |m: &str, body: Value| {
-        let r = app.http.post(api(m)).json(&body).timeout(std::time::Duration::from_secs(15)).send();
-        async move { let v: Value = r.await.ok()?.json().await.ok()?; (v["ok"] == true).then(|| v["result"].clone()) }
+        let r = app
+            .http
+            .post(api(m))
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(15))
+            .send();
+        async move {
+            let v: Value = r.await.ok()?.json().await.ok()?;
+            (v["ok"] == true).then(|| v["result"].clone())
+        }
     };
     let st = call("getCustomEmojiStickers", json!({"custom_emoji_ids": [id]})).await?;
     let s = st.as_array()?.first()?.clone();
     // a still sticker is a WebP itself; animated (.tgs) and video ones have a WebP thumbnail
     let (fid, kind) = match s["thumbnail"]["file_id"].as_str() {
         Some(t) => (t.to_string(), "image/webp"),
-        None if s["is_animated"] == false && s["is_video"] == false => (s["file_id"].as_str()?.to_string(), "image/webp"),
+        None if s["is_animated"] == false && s["is_video"] == false => {
+            (s["file_id"].as_str()?.to_string(), "image/webp")
+        }
         None => return None,
     };
     let f = call("getFile", json!({"file_id": fid})).await?;
     let path = f["file_path"].as_str()?;
-    let r = app.http.get(format!("https://api.telegram.org/file/bot{}/{}", tok, path)).timeout(std::time::Duration::from_secs(15))
-        .send().await.ok()?;
+    let r = app
+        .http
+        .get(format!("https://api.telegram.org/file/bot{}/{}", tok, path))
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .ok()?;
     if !r.status().is_success() {
         return None;
     }
@@ -236,10 +293,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kanki-icons-{}", crate::util::rand_token(8)));
         assert!(std::fs::create_dir_all(&dir).is_ok());
         let db = std::sync::Arc::new(Db::open(&dir.join("t.db").to_string_lossy()));
-        let hs: Vec<_> = (0..16).map(|i| {
-            let db = db.clone();
-            std::thread::spawn(move || set_icon(&db, &format!("k{}", i), Some(&format!("5368324170671{:06}", i))))
-        }).collect();
+        let hs: Vec<_> = (0..16)
+            .map(|i| {
+                let db = db.clone();
+                std::thread::spawn(move || {
+                    set_icon(
+                        &db,
+                        &format!("k{}", i),
+                        Some(&format!("5368324170671{:06}", i)),
+                    )
+                })
+            })
+            .collect();
         for h in hs {
             assert!(h.join().is_ok());
         }
@@ -266,7 +331,10 @@ mod tests {
     fn premium_emoji_in_a_text_are_kept() {
         // "سلام 🔥 خوش آمدی": 🔥 is two UTF-16 units at offset 5
         let m = json!({"entities": [{"type": "custom_emoji", "offset": 5, "length": 2, "custom_emoji_id": "5368324170671202286"}]});
-        assert_eq!(keep_custom_emoji("سلام 🔥 خوش آمدی", &m), "سلام <tg-emoji emoji-id=\"5368324170671202286\">🔥</tg-emoji> خوش آمدی");
+        assert_eq!(
+            keep_custom_emoji("سلام 🔥 خوش آمدی", &m),
+            "سلام <tg-emoji emoji-id=\"5368324170671202286\">🔥</tg-emoji> خوش آمدی"
+        );
         // no custom emoji: the same text
         assert_eq!(keep_custom_emoji("سلام", &json!({})), "سلام");
         // a bad id or a place outside the text is left out

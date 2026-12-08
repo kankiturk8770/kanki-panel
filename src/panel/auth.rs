@@ -14,10 +14,21 @@ use std::sync::Arc;
 
 type St = State<Arc<App>>;
 
-pub const SCOPES: &[&str] = &["users:read", "users:write", "nodes", "settings", "backup", "admin"];
+pub const SCOPES: &[&str] = &[
+    "users:read",
+    "users:write",
+    "nodes",
+    "settings",
+    "backup",
+    "admin",
+];
 
 pub fn deny() -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))).into_response()
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"error": "unauthorized"})),
+    )
+        .into_response()
 }
 
 fn bad(msg: &str) -> Response {
@@ -33,7 +44,10 @@ pub const ADMIN_HEADER: &str = "x-kanki-admin";
 const SESSION_IDLE_MIN: i64 = 120;
 
 fn bearer(h: &HeaderMap) -> String {
-    let t = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let t = h
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     let t = t.trim_start_matches("Bearer ").trim().to_string();
     if !t.is_empty() {
         return t;
@@ -46,29 +60,53 @@ fn bearer(h: &HeaderMap) -> String {
 
 /// One cookie's value
 fn cookie(h: &HeaderMap, name: &str) -> Option<String> {
-    h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
-        let (k, v) = kv.trim().split_once('=')?;
-        (k == name && !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric())).then(|| v.to_string())
-    })
+    h.get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| {
+            let (k, v) = kv.trim().split_once('=')?;
+            (k == name
+                && !v.is_empty()
+                && v.len() <= 128
+                && v.bytes().all(|c| c.is_ascii_alphanumeric()))
+            .then(|| v.to_string())
+        })
 }
 
 /// `Set-Cookie` of a session (`max_age` 0 = remove it)
 fn session_cookie(token: &str, max_age: i64) -> String {
-    format!("{}={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", SESSION_COOKIE, token, max_age)
+    format!(
+        "{}={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}",
+        SESSION_COOKIE, token, max_age
+    )
 }
 
 fn idle_limit(app: &App) -> i64 {
-    app.db.get("session_idle_min").parse::<i64>().unwrap_or(SESSION_IDLE_MIN).clamp(5, 24 * 60) * 60
+    app.db
+        .get("session_idle_min")
+        .parse::<i64>()
+        .unwrap_or(SESSION_IDLE_MIN)
+        .clamp(5, 24 * 60)
+        * 60
 }
 
 pub fn admin_user(app: &App) -> String {
     let u = app.db.get("admin_user");
-    if u.is_empty() { app.env.get("ADMIN_USER").cloned().unwrap_or_default() } else { u }
+    if u.is_empty() {
+        app.env.get("ADMIN_USER").cloned().unwrap_or_default()
+    } else {
+        u
+    }
 }
 
 pub fn admin_pass_hash(app: &App) -> String {
     let p = app.db.get("admin_pass");
-    if p.is_empty() { app.env.get("ADMIN_PASS").cloned().unwrap_or_default() } else { p }
+    if p.is_empty() {
+        app.env.get("ADMIN_PASS").cloned().unwrap_or_default()
+    } else {
+        p
+    }
 }
 
 /// Who is calling: Some((actor, scopes)) — sessions get every scope.
@@ -103,7 +141,10 @@ fn identify_with(app: &App, h: &HeaderMap, touch: bool) -> Option<(String, Vec<S
     if util::ct_eq(&t, internal_token()) {
         // the bot's settings, and reading the overview numbers (the bridge in `miniapp::bridge_ok` only lets
         // through its fixed list of routes, of which `/api/overview` is the only one under users:read)
-        return Some(("bot-admin".into(), vec!["settings".into(), "users:read".into()]));
+        return Some((
+            "bot-admin".into(),
+            vec!["settings".into(), "users:read".into()],
+        ));
     }
     if util::ct_eq(&t, internal_read_token()) {
         return Some(("report-bot".into(), vec!["admin".into()]));
@@ -122,27 +163,40 @@ fn identify_with(app: &App, h: &HeaderMap, touch: bool) -> Option<(String, Vec<S
     });
     if let Some((id, user)) = sess {
         if touch {
-            let _ = app.db.exec("UPDATE sessions SET last_seen=?1 WHERE id=?2", &[&now(), &id]);
+            let _ = app.db.exec(
+                "UPDATE sessions SET last_seen=?1 WHERE id=?2",
+                &[&now(), &id],
+            );
         }
         return Some((user, vec!["admin".into()]));
     }
     let tok: Option<(i64, String, String)> = app.db.with(|c| {
-        c.query_row("SELECT id, name, scopes FROM api_tokens WHERE hash=?1 AND expires>?2", rusqlite::params![hash, now()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        c.query_row(
+            "SELECT id, name, scopes FROM api_tokens WHERE hash=?1 AND expires>?2",
+            rusqlite::params![hash, now()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .ok()
     });
     if let Some((id, name, scopes)) = tok {
         if touch {
-            let _ = app.db.exec("UPDATE api_tokens SET last_used=?1 WHERE id=?2", &[&now(), &id]);
+            let _ = app.db.exec(
+                "UPDATE api_tokens SET last_used=?1 WHERE id=?2",
+                &[&now(), &id],
+            );
         }
-        return Some((format!("token:{}", name), scopes.split(',').map(|s| s.trim().to_string()).collect()));
+        return Some((
+            format!("token:{}", name),
+            scopes.split(',').map(|s| s.trim().to_string()).collect(),
+        ));
     }
     None
 }
 
 pub fn has_scope(scopes: &[String], need: &str) -> bool {
-    scopes.iter().any(|s| s == "admin" || s == need || (need == "users:read" && s == "users:write"))
+    scopes
+        .iter()
+        .any(|s| s == "admin" || s == need || (need == "users:read" && s == "users:write"))
 }
 
 /// Route guard: Ok(actor) or a 401/403 response
@@ -204,7 +258,11 @@ fn session_gate(app: &App, h: &HeaderMap, gate: bool) -> Result<String, Response
             }
             Ok(actor)
         }
-        Some(_) => Err((StatusCode::FORBIDDEN, Json(json!({"error": "login session required"}))).into_response()),
+        Some(_) => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "login session required"})),
+        )
+            .into_response()),
         None => Err(deny()),
     }
 }
@@ -224,7 +282,10 @@ macro_rules! guard {
 /// panel's port straight (a `PANEL_BIND` other than 127.0.0.1) could otherwise name any address, pass the IP
 /// allowlist and the login limit, or claim 127.0.0.1, which the limits leave alone.
 fn trust_proxy_only(req: &mut Request) {
-    let peer = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
     if let Some(ip) = peer {
         if !ip.is_loopback() {
             if let Ok(v) = header::HeaderValue::from_str(&ip.to_string()) {
@@ -236,7 +297,11 @@ fn trust_proxy_only(req: &mut Request) {
 
 fn is_admin_surface(path: &str) -> bool {
     // 3.77: the Kanki app's own API is for every customer's phone, never behind the admin's address list
-    (path.starts_with("/api/") && !path.starts_with("/api/config/") && !path.starts_with("/api/app/")) || path == "/admin" || path.starts_with("/admin/")
+    (path.starts_with("/api/")
+        && !path.starts_with("/api/config/")
+        && !path.starts_with("/api/app/"))
+        || path == "/admin"
+        || path.starts_with("/admin/")
 }
 
 /// A path the Iran relay may carry a client's signed address to: one it forwards, never the login or the admin surface
@@ -258,20 +323,31 @@ pub fn ip_allowed(app: &App, ip: &str) -> bool {
 
 pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Response {
     // the panel is being moved to a new server: what changes here would be lost there
-    if crate::migrate::frozen() && crate::migrate::refused_while_moving(req.method(), req.uri().path()) {
+    if crate::migrate::frozen()
+        && crate::migrate::refused_while_moving(req.method(), req.uri().path())
+    {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "the panel is moving to a new server: changes wait until the move is done or cancelled (Backup › Move)"}))).into_response();
     }
     // a call from inside (the bot's admin mini app, already checked there): no address of its own to check
     if is_internal(req.headers()) {
         // the report bot only reads
-        if util::ct_eq(&bearer(req.headers()), internal_read_token()) && req.method() != Method::GET {
+        if util::ct_eq(&bearer(req.headers()), internal_read_token()) && req.method() != Method::GET
+        {
             return deny();
         }
         // 3.68: what the bot's admin mini app changes is in the audit too
         let (method, path) = (req.method().clone(), req.uri().path().to_string());
         let res = next.run(req).await;
         if method != Method::GET {
-            audit(&app, "bot-admin", method.as_str(), &path, res.status().as_u16() as i64, "internal", "");
+            audit(
+                &app,
+                "bot-admin",
+                method.as_str(),
+                &path,
+                res.status().as_u16() as i64,
+                "internal",
+                "",
+            );
         }
         return res;
     }
@@ -280,12 +356,26 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     // that does not check out is dropped and the request is taken like any other.
     // Only the paths the relay forwards take it: the login and the admin surface never do (the relay never carries
     // them), so a relay header there is refused outright.
-    let target = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+    let target = req
+        .uri()
+        .path_and_query()
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_default();
     let has_relay = req.headers().contains_key(crate::subiran::RELAY_HEADER);
     if has_relay && !relay_path(req.uri().path(), &target) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
-    let relayed = if has_relay { crate::subiran::verified_client(&app, req.headers(), req.method().as_str(), &target, util::now()) } else { None };
+    let relayed = if has_relay {
+        crate::subiran::verified_client(
+            &app,
+            req.headers(),
+            req.method().as_str(),
+            &target,
+            util::now(),
+        )
+    } else {
+        None
+    };
     req.headers_mut().remove(crate::subiran::RELAY_HEADER);
     match relayed.and_then(|ip| header::HeaderValue::from_str(&ip).ok()) {
         Some(v) => {
@@ -294,7 +384,11 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
         None => trust_proxy_only(&mut req),
     }
     let path = req.uri().path().to_string();
-    if let Some(host) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()) {
+    if let Some(host) = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+    {
         crate::subdomain::note_agent_host(&app, host, &path);
     }
     let method = req.method().clone();
@@ -304,9 +398,17 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     }
     // the restore (128 MiB) and app (200 MiB) uploads, and any other big body: not a byte is read for someone who
     // is not signed in (3.68: the app upload and every body over 1 MiB too)
-    let big = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).map(|n| n > 1 << 20).unwrap_or(false)
+    let big = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|n| n > 1 << 20)
+        .unwrap_or(false)
         || req.headers().get(header::TRANSFER_ENCODING).is_some();
-    let upload = path == "/api/restore" || (path == "/api/apps" && req.method() == Method::POST) || (big && path.starts_with("/api/") && path != "/api/login");
+    let upload = path == "/api/restore"
+        || (path == "/api/apps" && req.method() == Method::POST)
+        || (big && path.starts_with("/api/") && path != "/api/login");
     if upload && identify_with(&app, req.headers(), false).is_none() {
         return deny();
     }
@@ -329,35 +431,72 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     }
     // HTTPS only: Caddy says when a request came to it over plain http
     let sub = crate::limit::is_sub_path(&path);
-    let plain = req.headers().get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|v| v.eq_ignore_ascii_case("http")).unwrap_or(false);
+    let plain = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("http"))
+        .unwrap_or(false);
     // 3.68: every API, the Telegram mini app's API, the move and the join paths too
-    let https_only = sub || path.starts_with("/api/") || path.starts_with("/tg/api/") || path.starts_with("/move/") || path.starts_with("/join/");
+    let https_only = sub
+        || path.starts_with("/api/")
+        || path.starts_with("/tg/api/")
+        || path.starts_with("/move/")
+        || path.starts_with("/join/");
     if plain && https_only {
         return (StatusCode::FORBIDDEN, "HTTPS only").into_response();
     }
     // spam and guessing: the login, and the subscription paths (an address that keeps asking for unknown codes waits)
     use crate::limit::{hit, over, LOGIN, SUB, SUB_MISS};
     if path == "/api/login" && !hit("login", &ip, LOGIN.0, LOGIN.1) {
-        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many requests, wait a minute"}))).into_response();
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too many requests, wait a minute"})),
+        )
+            .into_response();
     }
     // 3.68: no address is exempt (a caller without a proxy header was taken for "this machine" and never limited)
     let limited = sub;
     if let Some((name, max, win)) = crate::limit::public_path_limit(&path) {
         if !hit(name, &ip, max, win) {
-            return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")], "too many requests").into_response();
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "60")],
+                "too many requests",
+            )
+                .into_response();
         }
     }
-    if limited && (over("sub_miss", &ip, SUB_MISS.0, SUB_MISS.1) || !hit("sub", &ip, SUB.0, SUB.1)) {
-        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")], "too many requests").into_response();
+    if limited && (over("sub_miss", &ip, SUB_MISS.0, SUB_MISS.1) || !hit("sub", &ip, SUB.0, SUB.1))
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            "too many requests",
+        )
+            .into_response();
     }
     // the Kanki app's API is not the admin's (a flood of phones must not push the admin's rows out of the audit)
-    let audited = (path.starts_with("/api/") && method != Method::GET && path != "/api/login" && !path.starts_with("/api/config/") && !path.starts_with("/api/app/"))
+    let audited = (path.starts_with("/api/")
+        && method != Method::GET
+        && path != "/api/login"
+        && !path.starts_with("/api/config/")
+        && !path.starts_with("/api/app/"))
         || sensitive_read(&method, &path)
         || path.starts_with("/move/")
         || (path.starts_with("/join/") && method != Method::GET);
-    let actor = if audited { identify_with(&app, req.headers(), false).map(|a| a.0) } else { None };
+    let actor = if audited {
+        identify_with(&app, req.headers(), false).map(|a| a.0)
+    } else {
+        None
+    };
     let res = next.run(req).await;
-    if limited && res.headers().get("x-kanki-reason").is_some_and(|v| v == "unknown") {
+    if limited
+        && res
+            .headers()
+            .get("x-kanki-reason")
+            .is_some_and(|v| v == "unknown")
+    {
         hit("sub_miss", &ip, SUB_MISS.0, SUB_MISS.1);
     }
     if audited {
@@ -379,19 +518,39 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
 /// install command)
 fn sensitive_read(m: &Method, path: &str) -> bool {
     *m == Method::GET
-        && (path == "/api/backup" || path.ends_with("/awgconf/entry") || path.ends_with("/awgconf/exit") || path.contains("/awgconf/") || path.contains("/hy2conf/")
+        && (path == "/api/backup"
+            || path.ends_with("/awgconf/entry")
+            || path.ends_with("/awgconf/exit")
+            || path.contains("/awgconf/")
+            || path.contains("/hy2conf/")
             || (path.starts_with("/api/servers/") && path.ends_with("/command")))
 }
 
 /// One audit row, chained to the one before it: `chain` = sha256(chain of the last row | this row's fields), so
 /// a row changed or removed in the middle shows (3.68). The last chain is read and the row written under the
 /// database lock, so two requests never build on the same row.
-pub fn audit(app: &App, actor: &str, method: &str, path: &str, status: i64, ip: &str, detail: &str) {
+pub fn audit(
+    app: &App,
+    actor: &str,
+    method: &str,
+    path: &str,
+    status: i64,
+    ip: &str,
+    detail: &str,
+) {
     audit_db(&app.db, actor, method, path, status, ip, detail);
 }
 
 /// `audit` on a bare database (the command line, before the panel runs)
-pub fn audit_db(db: &crate::db::Db, actor: &str, method: &str, path: &str, status: i64, ip: &str, detail: &str) {
+pub fn audit_db(
+    db: &crate::db::Db,
+    actor: &str,
+    method: &str,
+    path: &str,
+    status: i64,
+    ip: &str,
+    detail: &str,
+) {
     let r: rusqlite::Result<()> = db.with(|c| {
         let prev: String = c.query_row("SELECT chain FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional()?.unwrap_or_default();
         let ts = now();
@@ -409,20 +568,59 @@ pub fn audit_db(db: &crate::db::Db, actor: &str, method: &str, path: &str, statu
 }
 
 #[allow(clippy::too_many_arguments)]
-fn audit_link(prev: &str, ts: i64, actor: &str, method: &str, path: &str, status: i64, ip: &str, detail: &str) -> String {
-    sha256_hex(&format!("{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", prev, ts, actor, method, path, status, ip, detail))
+fn audit_link(
+    prev: &str,
+    ts: i64,
+    actor: &str,
+    method: &str,
+    path: &str,
+    status: i64,
+    ip: &str,
+    detail: &str,
+) -> String {
+    sha256_hex(&format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        prev, ts, actor, method, path, status, ip, detail
+    ))
 }
 
 /// The id of the first audit row whose chain does not follow from the row before it (None = intact). Rows
 /// written before 3.68 (no chain) and the oldest kept row (its parent was trimmed) start the check.
 /// A log that cannot be read is not called intact: the error is the answer.
 pub fn audit_broken(app: &App) -> Result<Option<i64>, String> {
-    type Row = (i64, i64, String, String, String, i64, String, String, String);
-    let rows: Vec<Row> = app.db.with(|c| -> rusqlite::Result<Vec<Row>> {
-        let mut st = c.prepare("SELECT id,ts,actor,method,path,status,ip,detail,chain FROM audit ORDER BY id")?;
-        let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?;
-        it.collect()
-    }).map_err(|e| format!("the audit log cannot be read: {}", e))?;
+    type Row = (
+        i64,
+        i64,
+        String,
+        String,
+        String,
+        i64,
+        String,
+        String,
+        String,
+    );
+    let rows: Vec<Row> = app
+        .db
+        .with(|c| -> rusqlite::Result<Vec<Row>> {
+            let mut st = c.prepare(
+                "SELECT id,ts,actor,method,path,status,ip,detail,chain FROM audit ORDER BY id",
+            )?;
+            let it = st.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            })?;
+            it.collect()
+        })
+        .map_err(|e| format!("the audit log cannot be read: {}", e))?;
     let mut prev: Option<String> = None;
     for (id, ts, actor, method, path, status, ip, detail, chain) in rows {
         if chain.is_empty() {
@@ -494,7 +692,8 @@ fn count_fail(m: &mut std::collections::HashMap<String, (u32, i64)>, ip: &str) {
 /// PBKDF2; `undo_fail` takes it back when the password was right.
 fn begin_try(app: &App, ip: &str) -> bool {
     let mut m = app.login_fails.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(m.get(&util::limit_key(ip)), Some((n, t)) if *n >= MAX_FAILS && now() - *t < FAIL_WINDOW) {
+    if matches!(m.get(&util::limit_key(ip)), Some((n, t)) if *n >= MAX_FAILS && now() - *t < FAIL_WINDOW)
+    {
         return false;
     }
     count_fail(&mut m, ip);
@@ -520,9 +719,13 @@ const PASSWORD_CHECKS: usize = 2;
 async fn password_ok(stored: &str, pass: &str) -> bool {
     static GATE: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
     let gate = GATE.get_or_init(|| tokio::sync::Semaphore::new(PASSWORD_CHECKS));
-    let Ok(_permit) = gate.acquire().await else { return false };
+    let Ok(_permit) = gate.acquire().await else {
+        return false;
+    };
     let (st, pw) = (stored.to_string(), pass.to_string());
-    tokio::task::spawn_blocking(move || util::check_password(&st, &pw)).await.unwrap_or(false)
+    tokio::task::spawn_blocking(move || util::check_password(&st, &pw))
+        .await
+        .unwrap_or(false)
 }
 
 /// Wrong 2FA codes from everywhere together (3.68): after 10 in 10 minutes no code is checked until the window
@@ -541,7 +744,9 @@ fn totp_failed() {
 fn totp_fresh(app: &App, secret: &str, code: &str) -> bool {
     static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _g = L.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(step) = util::totp_step(secret, code, now()) else { return false };
+    let Some(step) = util::totp_step(secret, code, now()) else {
+        return false;
+    };
     let last: u64 = app.db.get("totp_last_step").parse().unwrap_or(0);
     if !step_is_new(step, last) {
         return false;
@@ -563,7 +768,11 @@ pub fn reserved_admin_name(u: &str) -> bool {
 async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let ip = client_ip(&h);
     if !begin_try(&app, &ip) {
-        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many attempts, try again in an hour"}))).into_response();
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too many attempts, try again in an hour"})),
+        )
+            .into_response();
     }
     let u = b["username"].as_str().unwrap_or("").trim().to_string();
     let p = b["password"].as_str().unwrap_or("");
@@ -574,16 +783,30 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         // already counted as wrong by begin_try
         log_login(&app, &u, &ip, "password", false);
         tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "invalid username or password"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "invalid username or password"})),
+        )
+            .into_response();
     }
     undo_fail(&app, &ip);
     if app.db.on("totp_on") {
         let otp = b["otp"].as_str().unwrap_or("");
         if otp.is_empty() {
-            return (StatusCode::UNAUTHORIZED, Json(json!({"error": "2FA code required", "need_otp": true}))).into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "2FA code required", "need_otp": true})),
+            )
+                .into_response();
         }
         if totp_locked() {
-            return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many wrong 2FA codes, wait 10 minutes", "need_otp": true}))).into_response();
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(
+                    json!({"error": "too many wrong 2FA codes, wait 10 minutes", "need_otp": true}),
+                ),
+            )
+                .into_response();
         }
         if !totp_fresh(&app, &app.db.get("totp_secret"), otp) {
             fail(&app, &ip);
@@ -591,7 +814,11 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
             log_login(&app, &u, &ip, "totp", false);
             // the same wait as a wrong password: the answer time tells nothing
             tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-            return (StatusCode::UNAUTHORIZED, Json(json!({"error": "wrong 2FA code", "need_otp": true}))).into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "wrong 2FA code", "need_otp": true})),
+            )
+                .into_response();
         }
     }
     // an old hash (salted SHA-256, or fewer PBKDF2 rounds) is rewritten with today's rounds
@@ -602,9 +829,17 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
             Err(e) => eprintln!("login: the password hash could not be upgraded: {}", e),
         }
     }
-    app.login_fails.lock().unwrap_or_else(|e| e.into_inner()).remove(&util::limit_key(&ip));
+    app.login_fails
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&util::limit_key(&ip));
     let t = rand_token(48);
-    let hours: i64 = app.db.get("session_hours").parse::<i64>().unwrap_or(24).clamp(1, 24 * 90);
+    let hours: i64 = app
+        .db
+        .get("session_hours")
+        .parse::<i64>()
+        .unwrap_or(24)
+        .clamp(1, 24 * 90);
     let id = rand_token(8).to_lowercase();
     // a session that was not saved is no login: the token would be refused at once
     if let Err(e) = app.db.exec(
@@ -614,26 +849,54 @@ async fn login(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         eprintln!("login: the session was not saved: {}", e);
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "the session could not be saved"}))).into_response();
     }
-    if let Err(e) = app.db.exec("DELETE FROM sessions WHERE expires<?1 OR last_seen<?2", &[&now(), &(now() - idle_limit(&app))]) {
+    if let Err(e) = app.db.exec(
+        "DELETE FROM sessions WHERE expires<?1 OR last_seen<?2",
+        &[&now(), &(now() - idle_limit(&app))],
+    ) {
         eprintln!("login: old sessions not removed: {}", e);
     }
-    log_login(&app, &u, &ip, if app.db.on("totp_on") { "password+2fa" } else { "password" }, true);
+    log_login(
+        &app,
+        &u,
+        &ip,
+        if app.db.on("totp_on") {
+            "password+2fa"
+        } else {
+            "password"
+        },
+        true,
+    );
     // 3.68: the admin page gets the session as an HttpOnly cookie only; a script that logs in on purpose
     // (`X-Kanki-Token-Login: 1`) still gets it in the answer
     let cookie = session_cookie(&t, hours * 3600);
-    let body = if h.get("x-kanki-token-login").and_then(|v| v.to_str().ok()) == Some("1") { json!({ "ok": true, "token": t }) } else { json!({ "ok": true }) };
+    let body = if h.get("x-kanki-token-login").and_then(|v| v.to_str().ok()) == Some("1") {
+        json!({ "ok": true, "token": t })
+    } else {
+        json!({ "ok": true })
+    };
     ([(header::SET_COOKIE, cookie)], Json(body)).into_response()
 }
 
 async fn logout(State(app): St, h: HeaderMap) -> Response {
     let t = bearer(&h);
     if !t.is_empty() {
-        if let Err(e) = app.db.exec("DELETE FROM sessions WHERE hash=?1", &[&sha256_hex(&t)]) {
+        if let Err(e) = app
+            .db
+            .exec("DELETE FROM sessions WHERE hash=?1", &[&sha256_hex(&t)])
+        {
             eprintln!("logout: the session was not removed: {}", e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "the session could not be ended"}))).into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "the session could not be ended"})),
+            )
+                .into_response();
         }
     }
-    ([(header::SET_COOKIE, session_cookie("", 0))], Json(json!({"ok": true}))).into_response()
+    (
+        [(header::SET_COOKIE, session_cookie("", 0))],
+        Json(json!({"ok": true})),
+    )
+        .into_response()
 }
 
 pub fn ui_settings(app: &App) -> Value {
@@ -647,24 +910,36 @@ pub fn ui_settings(app: &App) -> Value {
 }
 
 async fn me(State(app): St, h: HeaderMap) -> Response {
-    let actor = match check_open(&app, &h, "users:read") { Ok(a) => a, Err(r) => return r };
+    let actor = match check_open(&app, &h, "users:read") {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let mut v = ui_settings(&app);
     v["user"] = json!(actor);
     v["need_2fa"] = json!(app.db.on("force_2fa") && !app.db.on("totp_on"));
     v["totp_on"] = json!(app.db.on("totp_on"));
     v["force_2fa"] = json!(app.db.on("force_2fa"));
     v["default_protocols"] = json!(app.db.get("default_protocols"));
-    v["default_tier"] = json!(crate::access::Tier::parse(&app.db.get("default_tier")).unwrap_or(crate::access::Tier::Vip).as_str());
+    v["default_tier"] = json!(crate::access::Tier::parse(&app.db.get("default_tier"))
+        .unwrap_or(crate::access::Tier::Vip)
+        .as_str());
     Json(v).into_response()
 }
 
 fn current_session_id(app: &App, h: &HeaderMap) -> String {
     let hash = sha256_hex(&bearer(h));
-    app.db.with(|c| c.query_row("SELECT id FROM sessions WHERE hash=?1", [hash], |r| r.get::<_, String>(0)).unwrap_or_default())
+    app.db.with(|c| {
+        c.query_row("SELECT id FROM sessions WHERE hash=?1", [hash], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap_or_default()
+    })
 }
 
 async fn security_get(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = check_open(&app, &h, "admin") { return r; }
+    if let Err(r) = check_open(&app, &h, "admin") {
+        return r;
+    }
     let cur = current_session_id(&app, &h);
     let read = app.db.with(|c| -> rusqlite::Result<(Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>)> {
         let mut s = c.prepare("SELECT id,username,ip,ua,created,last_seen,expires FROM sessions WHERE expires>?1 ORDER BY last_seen DESC")?;
@@ -691,10 +966,24 @@ async fn security_get(State(app): St, h: HeaderMap) -> Response {
     });
     let (sessions, tokens, logins, audit) = match read {
         Ok(x) => x,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("the security data cannot be read: {}", e)}))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("the security data cannot be read: {}", e)})),
+            )
+                .into_response()
+        }
     };
     let key = app.db.get("api_key");
-    let masked = if key.is_empty() { String::new() } else if key.starts_with("h:") { app.db.get("api_key_hint") } else if key.len() > 8 { format!("{}…{}", &key[..4], &key[key.len() - 4..]) } else { String::new() };
+    let masked = if key.is_empty() {
+        String::new()
+    } else if key.starts_with("h:") {
+        app.db.get("api_key_hint")
+    } else if key.len() > 8 {
+        format!("{}…{}", &key[..4], &key[key.len() - 4..])
+    } else {
+        String::new()
+    };
     Json(json!({
         "admin_user": admin_user(&app), "totp_on": app.db.on("totp_on"), "force_2fa": app.db.on("force_2fa"),
         "ip_allow": app.db.get("ip_allow"), "ip_deny": app.db.get("ip_deny"), "session_hours": app.db.get("session_hours"),
@@ -722,7 +1011,11 @@ const TOTP_PENDING_SECS: i64 = 600;
 pub(crate) async fn step_up(app: &App, h: &HeaderMap, b: &Value) -> Result<(), Response> {
     let ip = client_ip(h);
     if !begin_try(app, &ip) {
-        return Err((StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many attempts, try again in an hour"}))).into_response());
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too many attempts, try again in an hour"})),
+        )
+            .into_response());
     }
     if !password_ok(&admin_pass_hash(app), b["current"].as_str().unwrap_or("")).await {
         log_login(app, &admin_user(app), &ip, "step-up", false);
@@ -733,11 +1026,17 @@ pub(crate) async fn step_up(app: &App, h: &HeaderMap, b: &Value) -> Result<(), R
 }
 
 async fn change_password(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
     // the same lock as the login: a stolen session cannot guess the password here either
     let ip = client_ip(&h);
     if !begin_try(&app, &ip) {
-        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many attempts, try again in an hour"}))).into_response();
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too many attempts, try again in an hour"})),
+        )
+            .into_response();
     }
     let cur = b["current"].as_str().unwrap_or("");
     if !password_ok(&admin_pass_hash(&app), cur).await {
@@ -748,7 +1047,10 @@ async fn change_password(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> 
     let user = b["username"].as_str().unwrap_or("").trim();
     let pass = b["password"].as_str().unwrap_or("");
     if pass.chars().count() < MIN_PASSWORD {
-        return bad(&format!("password must be at least {} characters", MIN_PASSWORD));
+        return bad(&format!(
+            "password must be at least {} characters",
+            MIN_PASSWORD
+        ));
     }
     if reserved_admin_name(user) {
         return bad("this username is reserved, pick another");
@@ -776,11 +1078,21 @@ async fn change_password(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> 
 }
 
 async fn policy(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
-    if let Err(r) = step_up(&app, &h, &b).await { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
+    if let Err(r) = step_up(&app, &h, &b).await {
+        return r;
+    }
     // a field left out keeps its value; a list is addresses or networks, every entry
-    let allow = b["ip_allow"].as_str().map(|s| s.trim().to_string()).unwrap_or_else(|| app.db.get("ip_allow"));
-    let deny_l = b["ip_deny"].as_str().map(|s| s.trim().to_string()).unwrap_or_else(|| app.db.get("ip_deny"));
+    let allow = b["ip_allow"]
+        .as_str()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| app.db.get("ip_allow"));
+    let deny_l = b["ip_deny"]
+        .as_str()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| app.db.get("ip_deny"));
     for (name, l) in [("allow list", &allow), ("deny list", &deny_l)] {
         if let Err(e) = util::valid_cidr_list(l) {
             return bad(&format!("{}: {}", name, e));
@@ -794,9 +1106,15 @@ async fn policy(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response 
     if !deny_l.is_empty() && util::in_any(&ip, &deny_l) {
         return bad(&format!("your current IP {} is in the deny list", ip));
     }
-    let hours = b["session_hours"].as_i64().or_else(|| b["session_hours"].as_str().and_then(|s| s.parse().ok()))
-        .or_else(|| app.db.get("session_hours").parse().ok()).unwrap_or(24).clamp(1, 24 * 90);
-    let force = b["force_2fa"].as_bool().unwrap_or_else(|| app.db.on("force_2fa"));
+    let hours = b["session_hours"]
+        .as_i64()
+        .or_else(|| b["session_hours"].as_str().and_then(|s| s.parse().ok()))
+        .or_else(|| app.db.get("session_hours").parse().ok())
+        .unwrap_or(24)
+        .clamp(1, 24 * 90);
+    let force = b["force_2fa"]
+        .as_bool()
+        .unwrap_or_else(|| app.db.on("force_2fa"));
     if force && !app.db.on("totp_on") {
         return bad("enable 2FA first, then you can enforce it");
     }
@@ -808,7 +1126,9 @@ async fn policy(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response 
 }
 
 async fn regen_key(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
     (StatusCode::GONE, Json(json!({"error": "the full-access API key was removed in 3.68: make an API token with only the scopes it needs (Security › API tokens)"}))).into_response()
 }
 
@@ -816,7 +1136,14 @@ async fn regen_key(State(app): St, h: HeaderMap) -> Response {
 /// database (a backup) does not hand out a key that works on the panel. Only its two ends are kept to show.
 pub fn set_legacy_key(db: &crate::db::Db, k: &str) {
     db.set("api_key", &format!("h:{}", sha256_hex(k)));
-    db.set("api_key_hint", &if k.len() > 8 { format!("{}…{}", &k[..4], &k[k.len() - 4..]) } else { String::new() });
+    db.set(
+        "api_key_hint",
+        &if k.len() > 8 {
+            format!("{}…{}", &k[..4], &k[k.len() - 4..])
+        } else {
+            String::new()
+        },
+    );
 }
 
 /// A signed-in admin session for the tests: its bearer token
@@ -858,9 +1185,13 @@ pub fn legacy_key_start(db: &crate::db::Db) {
 }
 
 async fn totp_setup(State(app): St, h: HeaderMap, b: Option<Json<Value>>) -> Response {
-    if let Err(r) = check_session_open(&app, &h) { return r; }
+    if let Err(r) = check_session_open(&app, &h) {
+        return r;
+    }
     let b = b.map(|x| x.0).unwrap_or(Value::Null);
-    if let Err(r) = step_up(&app, &h, &b).await { return r; }
+    if let Err(r) = step_up(&app, &h, &b).await {
+        return r;
+    }
     // a new secret only after the current one is turned off with its own code
     if app.db.on("totp_on") {
         return bad("2FA is already on; turn it off with its code first");
@@ -869,12 +1200,20 @@ async fn totp_setup(State(app): St, h: HeaderMap, b: Option<Json<Value>>) -> Res
     app.db.set("totp_pending", &secret);
     app.db.set("totp_pending_at", &now().to_string());
     let label = format!("{}:{}", app.db.get("panel_name"), admin_user(&app));
-    let uri = format!("otpauth://totp/{}?secret={}&issuer={}&digits=6&period=30", util::pct(&label), secret, util::pct(&app.db.get("panel_name")));
-    Json(json!({"secret": secret, "uri": uri, "qr": util::qr_svg(&uri).unwrap_or_default()})).into_response()
+    let uri = format!(
+        "otpauth://totp/{}?secret={}&issuer={}&digits=6&period=30",
+        util::pct(&label),
+        secret,
+        util::pct(&app.db.get("panel_name"))
+    );
+    Json(json!({"secret": secret, "uri": uri, "qr": util::qr_svg(&uri).unwrap_or_default()}))
+        .into_response()
 }
 
 async fn totp_enable(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = check_session_open(&app, &h) { return r; }
+    if let Err(r) = check_session_open(&app, &h) {
+        return r;
+    }
     if app.db.on("totp_on") {
         return bad("2FA is already on; turn it off with its code first");
     }
@@ -889,7 +1228,11 @@ async fn totp_enable(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
         return bad("the setup took longer than 10 minutes: start it again");
     }
     if totp_locked() {
-        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many wrong 2FA codes, wait 10 minutes"}))).into_response();
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too many wrong 2FA codes, wait 10 minutes"})),
+        )
+            .into_response();
     }
     // the code that turns 2FA on is used up (its 30-second step cannot log in afterwards)
     if !totp_fresh(&app, &pending, b["code"].as_str().unwrap_or("")) {
@@ -904,15 +1247,29 @@ async fn totp_enable(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
 }
 
 async fn totp_disable(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
     if app.db.on("force_2fa") {
         return bad("2FA is enforced by policy; turn enforcement off first");
     }
-    if let Err(r) = step_up(&app, &h, &b).await { return r; }
-    if totp_locked() {
-        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many wrong 2FA codes, wait 10 minutes"}))).into_response();
+    if let Err(r) = step_up(&app, &h, &b).await {
+        return r;
     }
-    if app.db.on("totp_on") && !totp_fresh(&app, &app.db.get("totp_secret"), b["code"].as_str().unwrap_or("")) {
+    if totp_locked() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too many wrong 2FA codes, wait 10 minutes"})),
+        )
+            .into_response();
+    }
+    if app.db.on("totp_on")
+        && !totp_fresh(
+            &app,
+            &app.db.get("totp_secret"),
+            b["code"].as_str().unwrap_or(""),
+        )
+    {
         totp_failed();
         return bad("wrong code");
     }
@@ -922,28 +1279,43 @@ async fn totp_disable(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
 }
 
 async fn revoke_others(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
     let cur = current_session_id(&app, &h);
     let _ = app.db.exec("DELETE FROM sessions WHERE id<>?1", &[&cur]);
     Json(json!({"ok": true})).into_response()
 }
 
 async fn revoke_session(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
     let _ = app.db.exec("DELETE FROM sessions WHERE id=?1", &[&id]);
     Json(json!({"ok": true})).into_response()
 }
 
 async fn token_create(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
-    if let Err(r) = step_up(&app, &h, &b).await { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
+    if let Err(r) = step_up(&app, &h, &b).await {
+        return r;
+    }
     let name = b["name"].as_str().unwrap_or("").trim().to_string();
     if name.is_empty() {
         return bad("name required");
     }
-    let scopes: Vec<String> = b["scopes"].as_array().map(|a| {
-        a.iter().filter_map(|x| x.as_str()).filter(|s| SCOPES.contains(s)).map(|s| s.to_string()).collect()
-    }).unwrap_or_default();
+    let scopes: Vec<String> = b["scopes"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|s| SCOPES.contains(s))
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
     if scopes.is_empty() {
         return bad("pick at least one scope");
     }
@@ -957,7 +1329,14 @@ async fn token_create(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
     let prefix: String = t.chars().take(8).collect();
     let r = app.db.exec(
         "INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES(?1,?2,?3,?4,?5,?6)",
-        &[&name, &sha256_hex(&t), &prefix, &scopes.join(","), &now(), &expires],
+        &[
+            &name,
+            &sha256_hex(&t),
+            &prefix,
+            &scopes.join(","),
+            &now(),
+            &expires,
+        ],
     );
     match r {
         Ok(_) => Json(json!({"token": t, "expires": expires})).into_response(),
@@ -966,7 +1345,9 @@ async fn token_create(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
 }
 
 async fn token_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
-    if let Err(r) = check_session(&app, &h) { return r; }
+    if let Err(r) = check_session(&app, &h) {
+        return r;
+    }
     let _ = app.db.exec("DELETE FROM api_tokens WHERE id=?1", &[&id]);
     Json(json!({"ok": true})).into_response()
 }
@@ -980,12 +1361,21 @@ mod tests {
         let app = crate::test_app();
         app.db.set("api_key", "plainlegacykey0123456789");
         legacy_key_start(&app.db);
-        assert!(app.db.get("api_key").starts_with("h:") && !app.db.get("api_key").contains("plainlegacy"));
+        assert!(
+            app.db.get("api_key").starts_with("h:")
+                && !app.db.get("api_key").contains("plainlegacy")
+        );
         let mut h = HeaderMap::new();
         // 3.68: the old full-access key opens nothing any more, as its plain text or its hash
-        h.insert("authorization", "Bearer plainlegacykey0123456789".parse().unwrap());
+        h.insert(
+            "authorization",
+            "Bearer plainlegacykey0123456789".parse().unwrap(),
+        );
         assert!(identify_with(&app, &h, false).is_none());
-        h.insert("authorization", format!("Bearer {}", app.db.get("api_key")).parse().unwrap());
+        h.insert(
+            "authorization",
+            format!("Bearer {}", app.db.get("api_key")).parse().unwrap(),
+        );
         assert!(identify_with(&app, &h, false).is_none());
         // a start again leaves the hash as it is
         let k = app.db.get("api_key");
@@ -997,11 +1387,28 @@ mod tests {
     fn the_audit_chain_shows_a_changed_row() {
         let app = crate::test_app();
         for i in 0..5 {
-            audit(&app, "admin", "POST", &format!("/api/users/{}", i), 200, "203.0.113.1", "");
+            audit(
+                &app,
+                "admin",
+                "POST",
+                &format!("/api/users/{}", i),
+                200,
+                "203.0.113.1",
+                "",
+            );
         }
         assert_eq!(audit_broken(&app), Ok(None));
-        let mid: i64 = app.db.with(|c| c.query_row("SELECT id FROM audit ORDER BY id LIMIT 1 OFFSET 2", [], |r| r.get(0)).unwrap());
-        app.db.exec("UPDATE audit SET actor='someone-else' WHERE id=?1", &[&mid]).unwrap();
+        let mid: i64 = app.db.with(|c| {
+            c.query_row(
+                "SELECT id FROM audit ORDER BY id LIMIT 1 OFFSET 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
+        app.db
+            .exec("UPDATE audit SET actor='someone-else' WHERE id=?1", &[&mid])
+            .unwrap();
         assert_eq!(audit_broken(&app), Ok(Some(mid)));
     }
 
@@ -1010,36 +1417,100 @@ mod tests {
     async fn strangers_cannot_fill_the_audit() {
         use tower::ServiceExt;
         let app = crate::test_app();
-        let count = || app.db.with(|c| c.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get::<_, i64>(0)).unwrap());
+        let count = || {
+            app.db.with(|c| {
+                c.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            })
+        };
         for _ in 0..20 {
-            let r = Request::post("/api/users").header("content-type", "application/json").header("x-forwarded-for", "198.51.100.7")
-                .body(axum::body::Body::from("{}")).unwrap();
-            let res = crate::api::master_router(app.clone()).oneshot(r).await.unwrap();
+            let r = Request::post("/api/users")
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", "198.51.100.7")
+                .body(axum::body::Body::from("{}"))
+                .unwrap();
+            let res = crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap();
             assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         }
         assert_eq!(count(), 0);
         // and a stranger's big upload is refused before its body is read
-        let r = Request::post("/api/apps").header("content-length", "209715200").header("x-forwarded-for", "198.51.100.7")
-            .body(axum::body::Body::empty()).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let r = Request::post("/api/apps")
+            .header("content-length", "209715200")
+            .header("x-forwarded-for", "198.51.100.7")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
         // the restore (128 MiB): a stranger, and an API token, are refused before a byte is read
-        let r = Request::post("/api/restore").header("content-length", "134217728").header("x-forwarded-for", "198.51.100.7")
-            .body(axum::body::Body::empty()).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let r = Request::post("/api/restore")
+            .header("content-length", "134217728")
+            .header("x-forwarded-for", "198.51.100.7")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
         let tok = "kk-restore-token-0123456789abcdef";
         app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES('t',?1,'kk',?2,?3,?4)", &[&sha256_hex(tok), &"admin", &now(), &(now() + 3600)]).unwrap();
-        let r = Request::post("/api/restore").header("content-length", "134217728").header("authorization", format!("Bearer {}", tok))
-            .header("x-forwarded-for", "198.51.100.7").body(axum::body::Body::empty()).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::FORBIDDEN);
+        let r = Request::post("/api/restore")
+            .header("content-length", "134217728")
+            .header("authorization", format!("Bearer {}", tok))
+            .header("x-forwarded-for", "198.51.100.7")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
         // a token without the settings scope gets no app upload read either
         let utok = "kk-users-token-0123456789abcdef";
         app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES('u',?1,'kk',?2,?3,?4)", &[&sha256_hex(utok), &"users", &now(), &(now() + 3600)]).unwrap();
-        let r = Request::post("/api/apps").header("content-length", "209715200").header("authorization", format!("Bearer {}", utok))
-            .header("x-forwarded-for", "198.51.100.7").body(axum::body::Body::empty()).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::FORBIDDEN);
-        let r = Request::get("/api/users").header("x-forwarded-proto", "http").header("x-forwarded-for", "198.51.100.7")
-            .body(axum::body::Body::empty()).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::FORBIDDEN, "plain http to the API");
+        let r = Request::post("/api/apps")
+            .header("content-length", "209715200")
+            .header("authorization", format!("Bearer {}", utok))
+            .header("x-forwarded-for", "198.51.100.7")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let r = Request::get("/api/users")
+            .header("x-forwarded-proto", "http")
+            .header("x-forwarded-for", "198.51.100.7")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "plain http to the API"
+        );
     }
 
     /// A stolen session is not enough for the security settings: the password again (step-up); and «2FA
@@ -1049,54 +1520,152 @@ mod tests {
         use tower::ServiceExt;
         let app = crate::test_app();
         app.db.set("admin_user", "admin");
-        app.db.set("admin_pass", &util::hash_password("the-right-password"));
+        app.db
+            .set("admin_pass", &util::hash_password("the-right-password"));
         let t = test_session(&app);
         let call = |m: Method, uri: &'static str, body: Value| {
             let (app, t) = (app.clone(), t.clone());
             async move {
-                let r = Request::builder().method(m).uri(uri).header("authorization", format!("Bearer {}", t)).header("content-type", "application/json")
-                    .header("x-forwarded-for", "203.0.113.50").body(axum::body::Body::from(body.to_string())).unwrap();
-                crate::api::master_router(app).oneshot(r).await.unwrap().status()
+                let r = Request::builder()
+                    .method(m)
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {}", t))
+                    .header("content-type", "application/json")
+                    .header("x-forwarded-for", "203.0.113.50")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap();
+                crate::api::master_router(app)
+                    .oneshot(r)
+                    .await
+                    .unwrap()
+                    .status()
             }
         };
         let pol = json!({"ip_allow": "", "ip_deny": "", "session_hours": 24, "force_2fa": false});
-        assert_eq!(call(Method::POST, "/api/security/policy", pol.clone()).await, StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(Method::POST, "/api/security/policy", pol.clone()).await,
+            StatusCode::FORBIDDEN
+        );
         let mut wrong = pol.clone();
         wrong["current"] = json!("wrong-password");
-        assert_eq!(call(Method::POST, "/api/security/policy", wrong).await, StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(Method::POST, "/api/security/policy", wrong).await,
+            StatusCode::FORBIDDEN
+        );
         let mut ok = pol.clone();
         ok["current"] = json!("the-right-password");
-        assert_eq!(call(Method::POST, "/api/security/policy", ok).await, StatusCode::OK);
+        assert_eq!(
+            call(Method::POST, "/api/security/policy", ok).await,
+            StatusCode::OK
+        );
         // «2FA required» while 2FA is off (a restore, an old database): the session must turn it on first
         app.db.set("force_2fa", "1");
         // 2FA is not on yet: an ordinary admin call is refused, setting up 2FA is not
-        assert_eq!(call(Method::GET, "/api/users", Value::Null).await, StatusCode::FORBIDDEN);
-        assert_eq!(call(Method::POST, "/api/security/2fa/setup", json!({"current": "the-right-password"})).await, StatusCode::OK);
+        assert_eq!(
+            call(Method::GET, "/api/users", Value::Null).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                Method::POST,
+                "/api/security/2fa/setup",
+                json!({"current": "the-right-password"})
+            )
+            .await,
+            StatusCode::OK
+        );
         // the pending secret ends after 10 minutes
-        app.db.set("totp_pending_at", &(now() - TOTP_PENDING_SECS - 1).to_string());
-        assert_eq!(call(Method::POST, "/api/security/2fa/enable", json!({"code": "000000"})).await, StatusCode::BAD_REQUEST);
+        app.db.set(
+            "totp_pending_at",
+            &(now() - TOTP_PENDING_SECS - 1).to_string(),
+        );
+        assert_eq!(
+            call(
+                Method::POST,
+                "/api/security/2fa/enable",
+                json!({"code": "000000"})
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
         assert_eq!(app.db.get("totp_pending"), "");
         // session-only actions wait for 2FA too (only its setup is open)
         let short = json!({"current": "the-right-password", "password": "short-pass1"});
-        assert_eq!(call(Method::POST, "/api/security/password", short.clone()).await, StatusCode::FORBIDDEN);
-        assert_eq!(call(Method::DELETE, "/api/bot", Value::Null).await, StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(Method::POST, "/api/security/password", short.clone()).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(Method::DELETE, "/api/bot", Value::Null).await,
+            StatusCode::FORBIDDEN
+        );
         app.db.set("force_2fa", "0");
         // a too short password is refused
-        assert_eq!(call(Method::POST, "/api/security/password", short).await, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            call(Method::POST, "/api/security/password", short).await,
+            StatusCode::BAD_REQUEST
+        );
         // the IP lists are addresses or networks; a field left out keeps its value
         app.db.set("session_hours", "48");
-        assert_eq!(call(Method::POST, "/api/security/policy", json!({"current": "the-right-password", "ip_deny": "10.0.0.0/33"})).await, StatusCode::BAD_REQUEST);
-        assert_eq!(call(Method::POST, "/api/security/policy", json!({"current": "the-right-password", "ip_deny": "nonsense"})).await, StatusCode::BAD_REQUEST);
-        assert_eq!(call(Method::POST, "/api/security/policy", json!({"current": "the-right-password", "ip_deny": "10.0.0.0/8, 2001:db8::/32"})).await, StatusCode::OK);
-        assert_eq!((app.db.get("ip_deny"), app.db.get("session_hours")), ("10.0.0.0/8, 2001:db8::/32".into(), "48".into()));
+        assert_eq!(
+            call(
+                Method::POST,
+                "/api/security/policy",
+                json!({"current": "the-right-password", "ip_deny": "10.0.0.0/33"})
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(
+                Method::POST,
+                "/api/security/policy",
+                json!({"current": "the-right-password", "ip_deny": "nonsense"})
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(
+                Method::POST,
+                "/api/security/policy",
+                json!({"current": "the-right-password", "ip_deny": "10.0.0.0/8, 2001:db8::/32"})
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            (app.db.get("ip_deny"), app.db.get("session_hours")),
+            ("10.0.0.0/8, 2001:db8::/32".into(), "48".into())
+        );
         // a relay header on the login or the admin surface is refused; on a relayed path it is allowed
         assert!(!relay_path("/api/login", "/api/login") && !relay_path("/api/users", "/api/users"));
-        assert!(relay_path("/sub/h/abc", "/sub/h/abc") || !crate::subiran::allowed_path("/sub/h/abc"));
-        let r = Request::builder().method(Method::POST).uri("/api/login").header("x-kanki-relay", "1.2.3.4;0;x").header("content-type", "application/json")
-            .header("x-forwarded-for", "203.0.113.51").body(axum::body::Body::from("{}")).unwrap();
-        assert_eq!(crate::api::master_router(app.clone()).oneshot(r).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(
+            relay_path("/sub/h/abc", "/sub/h/abc") || !crate::subiran::allowed_path("/sub/h/abc")
+        );
+        let r = Request::builder()
+            .method(Method::POST)
+            .uri("/api/login")
+            .header("x-kanki-relay", "1.2.3.4;0;x")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "203.0.113.51")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            crate::api::master_router(app.clone())
+                .oneshot(r)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
         // the bots' in-process names cannot be an admin's
-        assert!(reserved_admin_name("bot-admin") && reserved_admin_name("report-bot") && reserved_admin_name("token:x") && !reserved_admin_name("admin"));
+        assert!(
+            reserved_admin_name("bot-admin")
+                && reserved_admin_name("report-bot")
+                && reserved_admin_name("token:x")
+                && !reserved_admin_name("admin")
+        );
     }
 
     /// The admin page's session: an HttpOnly cookie that counts only with the page's own header, and ends after
@@ -1106,29 +1675,75 @@ mod tests {
         use tower::ServiceExt;
         let app = crate::test_app();
         app.db.set("admin_user", "admin");
-        app.db.set("admin_pass", &util::hash_password("the-right-password"));
-        let r = Request::post("/api/login").header("content-type", "application/json").header("x-forwarded-for", "203.0.113.60")
-            .body(axum::body::Body::from(json!({"username": "admin", "password": "the-right-password"}).to_string())).unwrap();
-        let res = crate::api::master_router(app.clone()).oneshot(r).await.unwrap();
+        app.db
+            .set("admin_pass", &util::hash_password("the-right-password"));
+        let r = Request::post("/api/login")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "203.0.113.60")
+            .body(axum::body::Body::from(
+                json!({"username": "admin", "password": "the-right-password"}).to_string(),
+            ))
+            .unwrap();
+        let res = crate::api::master_router(app.clone())
+            .oneshot(r)
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let set = res.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
-        assert!(set.contains("HttpOnly") && set.contains("Secure") && set.contains("SameSite=Strict"), "{}", set);
-        let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
-        assert!(!String::from_utf8_lossy(&body).contains("token"), "the page never sees the session");
-        let tok = set.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+        let set = res
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            set.contains("HttpOnly") && set.contains("Secure") && set.contains("SameSite=Strict"),
+            "{}",
+            set
+        );
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&body).contains("token"),
+            "the page never sees the session"
+        );
+        let tok = set
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1
+            .to_string();
         let me = |admin: bool| {
             let (app, tok) = (app.clone(), tok.clone());
             async move {
-                let mut r = Request::get("/api/me").header("cookie", format!("{}={}", SESSION_COOKIE, tok)).header("x-forwarded-for", "203.0.113.60");
+                let mut r = Request::get("/api/me")
+                    .header("cookie", format!("{}={}", SESSION_COOKIE, tok))
+                    .header("x-forwarded-for", "203.0.113.60");
                 if admin {
                     r = r.header(ADMIN_HEADER, "1");
                 }
-                crate::api::master_router(app).oneshot(r.body(axum::body::Body::empty()).unwrap()).await.unwrap().status()
+                crate::api::master_router(app)
+                    .oneshot(r.body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
             }
         };
         assert_eq!(me(true).await, StatusCode::OK);
-        assert_eq!(me(false).await, StatusCode::UNAUTHORIZED, "a cookie alone (another site's form) is nothing");
-        app.db.exec("UPDATE sessions SET last_seen=?1", &[&(now() - SESSION_IDLE_MIN * 60 - 5)]).unwrap();
+        assert_eq!(
+            me(false).await,
+            StatusCode::UNAUTHORIZED,
+            "a cookie alone (another site's form) is nothing"
+        );
+        app.db
+            .exec(
+                "UPDATE sessions SET last_seen=?1",
+                &[&(now() - SESSION_IDLE_MIN * 60 - 5)],
+            )
+            .unwrap();
         assert_eq!(me(true).await, StatusCode::UNAUTHORIZED, "idle too long");
     }
 
@@ -1153,15 +1768,27 @@ mod tests {
     #[test]
     fn address_headers_count_only_from_this_machine() {
         let peer = |ip: &str| {
-            let mut r = Request::builder().uri("/api/login").header("x-forwarded-for", "127.0.0.1").body(axum::body::Body::empty()).unwrap();
-            r.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(ip.parse().unwrap(), 5000)));
+            let mut r = Request::builder()
+                .uri("/api/login")
+                .header("x-forwarded-for", "127.0.0.1")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            r.extensions_mut()
+                .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+                    ip.parse().unwrap(),
+                    5000,
+                )));
             trust_proxy_only(&mut r);
             client_ip(r.headers())
         };
         assert_eq!(peer("203.0.113.9"), "203.0.113.9");
         assert_eq!(peer("127.0.0.1"), "127.0.0.1");
         // a call from inside the program (no peer): as it is
-        let mut r = Request::builder().uri("/").header("x-forwarded-for", "198.51.100.1").body(axum::body::Body::empty()).unwrap();
+        let mut r = Request::builder()
+            .uri("/")
+            .header("x-forwarded-for", "198.51.100.1")
+            .body(axum::body::Body::empty())
+            .unwrap();
         trust_proxy_only(&mut r);
         assert_eq!(client_ip(r.headers()), "198.51.100.1");
     }

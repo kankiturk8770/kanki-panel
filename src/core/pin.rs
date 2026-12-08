@@ -53,7 +53,11 @@ pub fn parse_pin(text: &str) -> Option<PinState> {
 
 /// `sha256//` and the base64 of 32 bytes
 pub fn valid_spki_pin(p: &str) -> bool {
-    p.strip_prefix("sha256//").and_then(crate::tunnel::link::b64decode).map(|b| b.len() == 32).unwrap_or(false) && p.len() == 52
+    p.strip_prefix("sha256//")
+        .and_then(crate::tunnel::link::b64decode)
+        .map(|b| b.len() == 32)
+        .unwrap_or(false)
+        && p.len() == 52
 }
 
 pub fn pin_text(pin: &str, ca: bool) -> String {
@@ -68,7 +72,8 @@ pub fn preset(pin_file: &Path, pin: &str, ca: bool) -> Result<(), String> {
     if let Some(dir) = pin_file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    crate::util::write_private(&pin_file.to_string_lossy(), &pin_text(pin, ca)).map_err(|e| e.to_string())
+    crate::util::write_private(&pin_file.to_string_lossy(), &pin_text(pin, ca))
+        .map_err(|e| e.to_string())
 }
 
 /// The SubjectPublicKeyInfo of a DER certificate (Certificate → tbsCertificate → its 7th element, after the
@@ -140,33 +145,56 @@ pub struct Pinned {
 /// rather than the pin silently reset to trust-on-first-use, where a MITM's certificate would become the pin.
 fn read_pin(pin_file: &Path) -> Result<Option<PinState>, String> {
     match std::fs::read_to_string(pin_file) {
-        Ok(t) => parse_pin(&t).map(Some).ok_or_else(|| format!("the certificate pin file {} holds no pin", pin_file.display())),
+        Ok(t) => parse_pin(&t).map(Some).ok_or_else(|| {
+            format!(
+                "the certificate pin file {} holds no pin",
+                pin_file.display()
+            )
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("the certificate pin file {} cannot be read: {}", pin_file.display(), e)),
+        Err(e) => Err(format!(
+            "the certificate pin file {} cannot be read: {}",
+            pin_file.display(),
+            e
+        )),
     }
 }
 
 impl Pinned {
     /// Loads the pin file if it exists; otherwise the first certificate seen becomes the pin.
     pub fn load(pin_file: PathBuf) -> Arc<Self> {
-        let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
         Self::with_roots(pin_file, roots)
     }
 
     /// Like `load`, with the given CA roots for the normal check.
     pub fn with_roots(pin_file: PathBuf, roots: rustls::RootCertStore) -> Arc<Self> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let ca = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build().ok();
+        let ca = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .ok();
         // a file that cannot be read now is read again (and refused) at every connection
         let state = read_pin(&pin_file).unwrap_or_else(|e| {
             eprintln!("pin: {}", e);
             None
         });
-        Arc::new(Pinned { state: Mutex::new(state), pin_file, provider, ca })
+        Arc::new(Pinned {
+            state: Mutex::new(state),
+            pin_file,
+            provider,
+            ca,
+        })
     }
 
     fn write_pin(&self, st: &PinState) -> bool {
-        let PinState::Spki { pin, ca } = st else { return false };
+        let PinState::Spki { pin, ca } = st else {
+            return false;
+        };
         if let Some(dir) = self.pin_file.parent() {
             if std::fs::create_dir_all(dir).is_err() {
                 return false;
@@ -181,8 +209,17 @@ impl Pinned {
     }
 
     /// The decision for one certificate: Ok(new state to keep, when it changes) or the refusal
-    fn decide(&self, cur: &Option<PinState>, spki: &str, fp: &str, ca_ok: bool) -> Result<Option<PinState>, String> {
-        let fresh = PinState::Spki { pin: spki.to_string(), ca: ca_ok };
+    fn decide(
+        &self,
+        cur: &Option<PinState>,
+        spki: &str,
+        fp: &str,
+        ca_ok: bool,
+    ) -> Result<Option<PinState>, String> {
+        let fresh = PinState::Spki {
+            pin: spki.to_string(),
+            ca: ca_ok,
+        };
         match cur {
             // trust on first use: the pin and whether the side is CA-checked
             None => Ok(Some(fresh)),
@@ -192,9 +229,21 @@ impl Pinned {
                     Ok(None)
                 } else if *ca && ca_ok {
                     // a renewal (a new key) of a CA-valid certificate
-                    Ok(Some(PinState::Spki { pin: spki.to_string(), ca: true }))
+                    Ok(Some(PinState::Spki {
+                        pin: spki.to_string(),
+                        ca: true,
+                    }))
                 } else {
-                    Err(format!("the server shows key {} but {} is pinned ({})", spki, pin, if *ca { "CA mode" } else { "self-signed mode: a CA-valid certificate with another key is refused too" }))
+                    Err(format!(
+                        "the server shows key {} but {} is pinned ({})",
+                        spki,
+                        pin,
+                        if *ca {
+                            "CA mode"
+                        } else {
+                            "self-signed mode: a CA-valid certificate with another key is refused too"
+                        }
+                    ))
                 }
             }
             Some(PinState::Legacy(old)) => {
@@ -204,9 +253,15 @@ impl Pinned {
                 } else if ca_ok {
                     // before 3.69 every CA-valid certificate re-pinned: kept once for a pin file of before, so an
                     // agent whose panel renewed during the upgrade is not locked out; from now on the key counts
-                    Ok(Some(PinState::Spki { pin: spki.to_string(), ca: true }))
+                    Ok(Some(PinState::Spki {
+                        pin: spki.to_string(),
+                        ca: true,
+                    }))
                 } else {
-                    Err(format!("the server shows certificate {} but {} is pinned", fp, old))
+                    Err(format!(
+                        "the server shows certificate {} but {} is pinned",
+                        fp, old
+                    ))
                 }
             }
         }
@@ -223,11 +278,21 @@ impl rustls::client::danger::ServerCertVerifier for Pinned {
         now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         let fp = Self::fingerprint(end_entity);
-        let spki = spki_pin(end_entity.as_ref()).ok_or_else(|| rustls::Error::General("the server's certificate cannot be read".into()))?;
-        let ca_ok = self.ca.as_ref().is_some_and(|ca| ca.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now).is_ok());
+        let spki = spki_pin(end_entity.as_ref()).ok_or_else(|| {
+            rustls::Error::General("the server's certificate cannot be read".into())
+        })?;
+        let ca_ok = self.ca.as_ref().is_some_and(|ca| {
+            ca.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                .is_ok()
+        });
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // the pin file may have been changed or deleted by hand since it was read
-        let on_disk = read_pin(&self.pin_file).map_err(|e| rustls::Error::General(format!("{}: {} — refusing to connect; fix or delete it", MISMATCH, e)))?;
+        let on_disk = read_pin(&self.pin_file).map_err(|e| {
+            rustls::Error::General(format!(
+                "{}: {} — refusing to connect; fix or delete it",
+                MISMATCH, e
+            ))
+        })?;
         if on_disk != *st {
             *st = on_disk;
         }
@@ -253,7 +318,12 @@ impl rustls::client::danger::ServerCertVerifier for Pinned {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
     fn verify_tls13_signature(
         &self,
@@ -261,10 +331,17 @@ impl rustls::client::danger::ServerCertVerifier for Pinned {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
@@ -285,43 +362,107 @@ impl rustls::client::danger::ServerCertVerifier for Capture {
         ocsp_response: &[u8],
         now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        let ca_ok = self.ca.as_ref().is_some_and(|ca| ca.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now).is_ok());
-        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some((end_entity.as_ref().to_vec(), ca_ok));
+        let ca_ok = self.ca.as_ref().is_some_and(|ca| {
+            ca.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                .is_ok()
+        });
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((end_entity.as_ref().to_vec(), ca_ok));
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
-    fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
 /// The public key pin of the certificate `host:port` shows for the name `host`, and whether a public CA vouches
 /// for it (3.69: the panel puts its own into the join command). `roots`: the CA roots (None = the public ones).
-pub async fn probe(host: &str, port: u16, roots: Option<rustls::RootCertStore>) -> Result<(String, bool), String> {
+pub async fn probe(
+    host: &str,
+    port: u16,
+    roots: Option<rustls::RootCertStore>,
+) -> Result<(String, bool), String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let roots = roots.unwrap_or_else(|| rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() });
-    let ca = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build().ok();
-    let cap = Arc::new(Capture { seen: Mutex::new(None), provider: provider.clone(), ca });
+    let roots = roots.unwrap_or_else(|| rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    });
+    let ca = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .ok();
+    let cap = Arc::new(Capture {
+        seen: Mutex::new(None),
+        provider: provider.clone(),
+        ca,
+    });
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
         .with_custom_certificate_verifier(cap.clone())
         .with_no_client_auth();
-    let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_string()).map_err(|e| e.to_string())?;
+    let name = rustls::pki_types::ServerName::try_from(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string(),
+    )
+    .map_err(|e| e.to_string())?;
     let run = async {
-        let tcp = tokio::net::TcpStream::connect((host.trim_start_matches('[').trim_end_matches(']'), port)).await.map_err(|e| e.to_string())?;
-        tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp).await.map_err(|e| e.to_string())?;
+        let tcp = tokio::net::TcpStream::connect((
+            host.trim_start_matches('[').trim_end_matches(']'),
+            port,
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+        tokio_rustls::TlsConnector::from(Arc::new(cfg))
+            .connect(name, tcp)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok::<(), String>(())
     };
-    tokio::time::timeout(std::time::Duration::from_secs(8), run).await.map_err(|_| "timed out".to_string())??;
-    let seen = cap.seen.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("no certificate")?;
-    Ok((spki_pin(&seen.0).ok_or("the certificate cannot be read")?, seen.1))
+    tokio::time::timeout(std::time::Duration::from_secs(8), run)
+        .await
+        .map_err(|_| "timed out".to_string())??;
+    let seen = cap
+        .seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .ok_or("no certificate")?;
+    Ok((
+        spki_pin(&seen.0).ok_or("the certificate cannot be read")?,
+        seen.1,
+    ))
 }
 
 /// An HTTP client that pins the peer certificate (TOFU) instead of checking a CA. Use it for
@@ -336,12 +477,14 @@ pub const POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(90);
 pub const TCP_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub fn pinned_client(pin_file: &Path, timeout: std::time::Duration) -> reqwest::Client {
-    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .expect("tls versions")
-        .dangerous()
-        .with_custom_certificate_verifier(Pinned::load(pin_file.to_path_buf()))
-        .with_no_client_auth();
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("tls versions")
+    .dangerous()
+    .with_custom_certificate_verifier(Pinned::load(pin_file.to_path_buf()))
+    .with_no_client_auth();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     reqwest::Client::builder()
         .timeout(timeout)
@@ -381,19 +524,31 @@ mod tests {
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("kanki-pin-test-{}-{}", name, std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("kanki-pin-test-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
 
     fn self_signed(host: &str) -> CertificateDer<'static> {
         let k = rcgen::KeyPair::generate().unwrap();
-        rcgen::CertificateParams::new(vec![host.to_string()]).unwrap().self_signed(&k).unwrap().der().clone()
+        rcgen::CertificateParams::new(vec![host.to_string()])
+            .unwrap()
+            .self_signed(&k)
+            .unwrap()
+            .der()
+            .clone()
     }
 
-    fn check(p: &Pinned, cert: &CertificateDer<'static>, chain: &[CertificateDer<'static>], host: &str) -> Result<(), rustls::Error> {
+    fn check(
+        p: &Pinned,
+        cert: &CertificateDer<'static>,
+        chain: &[CertificateDer<'static>],
+        host: &str,
+    ) -> Result<(), rustls::Error> {
         let name = ServerName::try_from(host.to_string()).unwrap();
-        p.verify_server_cert(cert, chain, &name, &[], UnixTime::now()).map(|_| ())
+        p.verify_server_cert(cert, chain, &name, &[], UnixTime::now())
+            .map(|_| ())
     }
 
     struct Ca {
@@ -418,19 +573,28 @@ mod tests {
             let k = rcgen::KeyPair::generate().unwrap();
             let mut p = rcgen::CertificateParams::new(vec![host.to_string()]).unwrap();
             p.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-            p.signed_by(&k, &self.cert, &self.key).unwrap().der().clone()
+            p.signed_by(&k, &self.cert, &self.key)
+                .unwrap()
+                .der()
+                .clone()
         }
     }
 
     #[test]
     fn the_spki_is_read_out_of_the_certificate() {
         let k = rcgen::KeyPair::generate().unwrap();
-        let c = rcgen::CertificateParams::new(vec!["a.example.com".to_string()]).unwrap().self_signed(&k).unwrap();
+        let c = rcgen::CertificateParams::new(vec!["a.example.com".to_string()])
+            .unwrap()
+            .self_signed(&k)
+            .unwrap();
         assert_eq!(spki_der(c.der()), Some(k.public_key_der().as_slice()));
         let pin = spki_pin(c.der()).unwrap();
         assert!(valid_spki_pin(&pin), "{}", pin);
         // the same key in another certificate: the same pin
-        let c2 = rcgen::CertificateParams::new(vec!["b.example.com".to_string()]).unwrap().self_signed(&k).unwrap();
+        let c2 = rcgen::CertificateParams::new(vec!["b.example.com".to_string()])
+            .unwrap()
+            .self_signed(&k)
+            .unwrap();
         assert_eq!(spki_pin(c2.der()), Some(pin));
         assert!(spki_der(b"\x30\x03\x02\x01").is_none());
         assert!(spki_der(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff]).is_none());
@@ -445,13 +609,31 @@ mod tests {
         let p = Pinned::with_roots(file.clone(), ca.roots());
         let first = self_signed("panel.example.com");
         assert!(check(&p, &first, &[], "panel.example.com").is_ok());
-        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: false })));
+        assert_eq!(
+            read_pin(&file),
+            Ok(Some(PinState::Spki {
+                pin: spki_pin(first.as_ref()).unwrap(),
+                ca: false
+            }))
+        );
         // someone got a CA-valid certificate for the name: refused (before 3.69 it became the pin)
         let e = check(&p, &ca.leaf("panel.example.com"), &[], "panel.example.com").unwrap_err();
         assert!(e.to_string().contains(MISMATCH), "{}", e);
-        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: false })));
+        assert_eq!(
+            read_pin(&file),
+            Ok(Some(PinState::Spki {
+                pin: spki_pin(first.as_ref()).unwrap(),
+                ca: false
+            }))
+        );
         // another self-signed one: refused; the pinned one still passes
-        assert!(check(&p, &self_signed("panel.example.com"), &[], "panel.example.com").is_err());
+        assert!(check(
+            &p,
+            &self_signed("panel.example.com"),
+            &[],
+            "panel.example.com"
+        )
+        .is_err());
         assert!(check(&p, &first, &[], "panel.example.com").is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -464,13 +646,31 @@ mod tests {
         let p = Pinned::with_roots(file.clone(), ca.roots());
         let first = ca.leaf("panel.example.com");
         assert!(check(&p, &first, &[], "panel.example.com").is_ok());
-        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(first.as_ref()).unwrap(), ca: true })));
+        assert_eq!(
+            read_pin(&file),
+            Ok(Some(PinState::Spki {
+                pin: spki_pin(first.as_ref()).unwrap(),
+                ca: true
+            }))
+        );
         // certbot renewed with a new key: taken and pinned
         let renewed = ca.leaf("panel.example.com");
         assert!(check(&p, &renewed, &[], "panel.example.com").is_ok());
-        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(renewed.as_ref()).unwrap(), ca: true })));
+        assert_eq!(
+            read_pin(&file),
+            Ok(Some(PinState::Spki {
+                pin: spki_pin(renewed.as_ref()).unwrap(),
+                ca: true
+            }))
+        );
         // a self-signed certificate (not CA-valid) with another key: refused
-        assert!(check(&p, &self_signed("panel.example.com"), &[], "panel.example.com").is_err());
+        assert!(check(
+            &p,
+            &self_signed("panel.example.com"),
+            &[],
+            "panel.example.com"
+        )
+        .is_err());
         // CA-valid but for another name: not CA-valid for this one, so the key must match: refused
         assert!(check(&p, &ca.leaf("evil.example.com"), &[], "panel.example.com").is_err());
         let _ = std::fs::remove_dir_all(&d);
@@ -484,7 +684,13 @@ mod tests {
         preset(&file, &spki_pin(real.as_ref()).unwrap(), false).unwrap();
         let p = Pinned::load(file.clone());
         // a man in the middle at the very first contact: refused (no TOFU any more)
-        assert!(check(&p, &self_signed("panel.example.com"), &[], "panel.example.com").is_err());
+        assert!(check(
+            &p,
+            &self_signed("panel.example.com"),
+            &[],
+            "panel.example.com"
+        )
+        .is_err());
         assert!(check(&p, &real, &[], "panel.example.com").is_ok());
         assert!(preset(&file, "sha256//not-a-pin", false).is_err());
         let _ = std::fs::remove_dir_all(&d);
@@ -498,9 +704,21 @@ mod tests {
         let cert = self_signed("node.example.com");
         std::fs::write(&file, format!("{}\n", Pinned::fingerprint(&cert))).unwrap();
         let p = Pinned::load(file.clone());
-        assert!(check(&p, &self_signed("node.example.com"), &[], "node.example.com").is_err());
+        assert!(check(
+            &p,
+            &self_signed("node.example.com"),
+            &[],
+            "node.example.com"
+        )
+        .is_err());
         assert!(check(&p, &cert, &[], "node.example.com").is_ok());
-        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(cert.as_ref()).unwrap(), ca: false })));
+        assert_eq!(
+            read_pin(&file),
+            Ok(Some(PinState::Spki {
+                pin: spki_pin(cert.as_ref()).unwrap(),
+                ca: false
+            }))
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -515,9 +733,24 @@ mod tests {
         for bad in ["", "garbage\n", "spki:sha256//short\n"] {
             std::fs::write(&file, bad).unwrap();
             let other = self_signed("node.example.com");
-            assert!(check(&p, &other, &[], "node.example.com").unwrap_err().to_string().contains(MISMATCH), "{:?}", bad);
-            assert!(check(&p, &first, &[], "node.example.com").is_err(), "{:?}", bad);
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), bad, "the file is left for the admin");
+            assert!(
+                check(&p, &other, &[], "node.example.com")
+                    .unwrap_err()
+                    .to_string()
+                    .contains(MISMATCH),
+                "{:?}",
+                bad
+            );
+            assert!(
+                check(&p, &first, &[], "node.example.com").is_err(),
+                "{:?}",
+                bad
+            );
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                bad,
+                "the file is left for the admin"
+            );
         }
         // a directory where the file should be: it cannot be read, refused the same way
         std::fs::remove_file(&file).unwrap();
@@ -542,7 +775,13 @@ mod tests {
         // deleting the pin file resets it without a restart
         std::fs::remove_file(&file).unwrap();
         assert!(check(&p, &second, &[], "node.example.com").is_ok());
-        assert_eq!(read_pin(&file), Ok(Some(PinState::Spki { pin: spki_pin(second.as_ref()).unwrap(), ca: false })));
+        assert_eq!(
+            read_pin(&file),
+            Ok(Some(PinState::Spki {
+                pin: spki_pin(second.as_ref()).unwrap(),
+                ca: false
+            }))
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -550,14 +789,19 @@ mod tests {
     async fn reqwest_error_shows_the_mismatch() {
         // a TLS server with a self-signed certificate, and a pin of another one
         let k = rcgen::KeyPair::generate().unwrap();
-        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap().self_signed(&k).unwrap();
-        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(k.serialize_der().into());
-        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
             .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert.der().clone()], key)
+            .self_signed(&k)
             .unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(k.serialize_der().into());
+        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], key)
+        .unwrap();
         let acc = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
@@ -569,9 +813,18 @@ mod tests {
         let d = dir("reqwest");
         std::fs::create_dir_all(&d).unwrap();
         let file = d.join("x.pin");
-        preset(&file, &spki_pin(self_signed("localhost").as_ref()).unwrap(), false).unwrap();
+        preset(
+            &file,
+            &spki_pin(self_signed("localhost").as_ref()).unwrap(),
+            false,
+        )
+        .unwrap();
         let c = pinned_client(&file, std::time::Duration::from_secs(5));
-        let e = c.get(format!("https://localhost:{}/", port)).send().await.unwrap_err();
+        let e = c
+            .get(format!("https://localhost:{}/", port))
+            .send()
+            .await
+            .unwrap_err();
         assert!(mismatch_of(&e).is_some(), "{}", error_text(&e));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -585,8 +838,14 @@ mod tests {
         p.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         let leaf = p.signed_by(&k, &ca.cert, &ca.key).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(k.serialize_der().into());
-        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![leaf.der().clone()], key).unwrap();
+        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], key)
+        .unwrap();
         let acc = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
@@ -599,7 +858,9 @@ mod tests {
         assert_eq!(pin, spki_pin(leaf.der()).unwrap());
         assert!(ca_ok);
         // the same certificate without its CA among the roots: pinned as self-signed
-        let (pin2, ca2) = probe("localhost", port, Some(rustls::RootCertStore::empty())).await.unwrap();
+        let (pin2, ca2) = probe("localhost", port, Some(rustls::RootCertStore::empty()))
+            .await
+            .unwrap();
         assert_eq!((pin2, ca2), (pin, false));
         // nothing listens: an error, not a pin
         assert!(probe("127.0.0.1", 1, None).await.is_err());
@@ -607,9 +868,15 @@ mod tests {
 
     #[test]
     fn mismatch_is_found_in_the_error_chain() {
-        let inner = std::io::Error::new(std::io::ErrorKind::InvalidData, rustls::Error::General(format!("{}: x", MISMATCH)));
+        let inner = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::General(format!("{}: x", MISMATCH)),
+        );
         let outer = std::io::Error::other(inner);
-        assert_eq!(mismatch_of(&outer).as_deref(), Some("certificate pin mismatch: x"));
+        assert_eq!(
+            mismatch_of(&outer).as_deref(),
+            Some("certificate pin mismatch: x")
+        );
         assert!(mismatch_of(&std::io::Error::other("timed out")).is_none());
     }
 }

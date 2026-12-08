@@ -26,7 +26,10 @@ const OTHERS_FRESH: i64 = 120;
 
 /// A VPN server's connections from this sync round (replaces its previous list).
 pub fn set_vpn(node_id: &str, node_name: &str, conns: Vec<(i64, String)>) {
-    vpn().lock().unwrap_or_else(|e| e.into_inner()).insert(node_id.to_string(), (now(), node_name.to_string(), conns));
+    vpn()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(node_id.to_string(), (now(), node_name.to_string(), conns));
 }
 
 /// The Xray devices of this sync round: (user, "x:<server>", protocol, devices)
@@ -37,13 +40,20 @@ fn others() -> &'static Mutex<(i64, Vec<(i64, String, String, i64)>)> {
 
 /// The Xray devices the sync round counted (the VPN servers come through `set_vpn`).
 pub fn set_others(units: &[(i64, String, String, i64)]) {
-    let v = units.iter().filter(|u| u.1.starts_with("x:") || u.1.starts_with("kp:")).cloned().collect();
+    let v = units
+        .iter()
+        .filter(|u| u.1.starts_with("x:") || u.1.starts_with("kp:"))
+        .cloned()
+        .collect();
     *others().lock().unwrap_or_else(|e| e.into_inner()) = (now(), v);
 }
 
 /// A removed server must not keep showing users as connected.
 pub fn forget(node_id: &str) {
-    vpn().lock().unwrap_or_else(|e| e.into_inner()).remove(node_id);
+    vpn()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(node_id);
 }
 
 /// user id -> [(protocol, server)]
@@ -70,12 +80,24 @@ fn build(app: &App) -> UserServers {
     };
     // the fresh reports are copied out first: the database is read with the reports unlocked, so a sync
     // round reporting meanwhile never waits for this
-    let fresh: Vec<(String, VpnSeen)> = vpn().lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, v)| t - v.0 <= VPN_FRESH).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let fresh: Vec<(String, VpnSeen)> = vpn()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, v)| t - v.0 <= VPN_FRESH)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     for (nid, (_, name, conns)) in &fresh {
         // the real exit of the server, and whether its configs go through an Iran tunnel (from how the
         // server is set up: the panel does not see which address a phone used), once per server
-        let cc = crate::exitgeo::fields(app, nid)["exit_cc"].as_str().unwrap_or("").to_string();
-        let tun = app.db.node(nid).is_some_and(|n| crate::direct::through_tunnel(app, &n));
+        let cc = crate::exitgeo::fields(app, nid)["exit_cc"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let tun = app
+            .db
+            .node(nid)
+            .is_some_and(|n| crate::direct::through_tunnel(app, &n));
         for (uid, p) in conns {
             add(*uid, p, name, &cc, tun);
         }
@@ -84,7 +106,11 @@ fn build(app: &App) -> UserServers {
     let name_of = |sid: &str| -> String {
         if sid == "local" {
             // the same name the Xray page shows for the panel server
-            app.env.get("LOCAL_NAME").cloned().filter(|x| !x.is_empty()).unwrap_or_else(|| "Main".into())
+            app.env
+                .get("LOCAL_NAME")
+                .cloned()
+                .filter(|x| !x.is_empty())
+                .unwrap_or_else(|| "Main".into())
         } else {
             names.get(sid).cloned().unwrap_or_else(|| sid.to_string())
         }
@@ -94,10 +120,16 @@ fn build(app: &App) -> UserServers {
         for (uid, node, p, _) in list {
             if let Some(sid) = node.strip_prefix("x:") {
                 // where the Xray server's traffic leaves (its own place, or the server it all goes on to)
-                let cc = crate::exitgeo::fields(app, &crate::exitgeo::xray_key(sid))["exit_cc"].as_str().unwrap_or("").to_string();
+                let cc = crate::exitgeo::fields(app, &crate::exitgeo::xray_key(sid))["exit_cc"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 add(uid, &p, &name_of(sid), &cc, false);
             } else if let Some(sid) = node.strip_prefix("kp:") {
-                let cc = crate::exitgeo::fields(app, sid)["exit_cc"].as_str().unwrap_or("").to_string();
+                let cc = crate::exitgeo::fields(app, sid)["exit_cc"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 add(uid, &p, &name_of(sid), &cc, false);
             }
         }
@@ -120,7 +152,13 @@ pub fn of(app: &App, uid: i64) -> Value {
             *c = (t, m.clone());
         }
     }
-    json!(m.get(&uid).map(|v| v.iter().map(|(p, s, cc, tun)| json!({ "p": p, "s": s, "cc": cc, "t": tun })).collect::<Vec<_>>()).unwrap_or_default())
+    json!(m
+        .get(&uid)
+        .map(|v| v
+            .iter()
+            .map(|(p, s, cc, tun)| json!({ "p": p, "s": s, "cc": cc, "t": tun }))
+            .collect::<Vec<_>>())
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -129,7 +167,11 @@ mod tests {
 
     #[test]
     fn a_server_report_replaces_the_previous_one() {
-        set_vpn("live-test-node", "Germany", vec![(1, "hy2".into()), (2, "wg".into())]);
+        set_vpn(
+            "live-test-node",
+            "Germany",
+            vec![(1, "hy2".into()), (2, "wg".into())],
+        );
         set_vpn("live-test-node", "Germany", vec![(2, "awg".into())]);
         let g = vpn().lock().unwrap_or_else(|e| e.into_inner());
         let (_, name, conns) = g.get("live-test-node").unwrap();
@@ -141,10 +183,26 @@ mod tests {
     #[test]
     fn reports_reach_each_user() {
         let app = crate::test_app();
-        set_vpn("live-test-build", "Sweden", vec![(901, "wg".into()), (902, "hy2".into()), (901, "awg".into())]);
+        set_vpn(
+            "live-test-build",
+            "Sweden",
+            vec![(901, "wg".into()), (902, "hy2".into()), (901, "awg".into())],
+        );
         let m = build(&app);
-        let of = |u: i64| m.get(&u).map(|v| v.iter().map(|(p, s, _, t)| (p.clone(), s.clone(), *t)).collect::<Vec<_>>());
-        assert_eq!(of(901), Some(vec![("awg".into(), "Sweden".into(), false), ("wg".into(), "Sweden".into(), false)]));
+        let of = |u: i64| {
+            m.get(&u).map(|v| {
+                v.iter()
+                    .map(|(p, s, _, t)| (p.clone(), s.clone(), *t))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            of(901),
+            Some(vec![
+                ("awg".into(), "Sweden".into(), false),
+                ("wg".into(), "Sweden".into(), false)
+            ])
+        );
         assert_eq!(of(902), Some(vec![("hy2".into(), "Sweden".into(), false)]));
         forget("live-test-build");
         assert!(!build(&app).contains_key(&902));
@@ -154,6 +212,10 @@ mod tests {
     fn a_removed_server_is_forgotten() {
         set_vpn("live-test-gone", "Finland", vec![(5, "hy2".into())]);
         forget("live-test-gone");
-        assert!(vpn().lock().unwrap_or_else(|e| e.into_inner()).get("live-test-gone").is_none());
+        assert!(vpn()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("live-test-gone")
+            .is_none());
     }
 }

@@ -35,7 +35,13 @@ pub const PASS_FILE: &str = "/etc/kanki/backup.pass";
 fn derive(pass: &str, salt: &[u8], iter: u32) -> Result<[u8; 32], String> {
     let n = std::num::NonZeroU32::new(iter).ok_or("bad iteration count")?;
     let mut k = [0u8; 32];
-    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, n, salt, pass.as_bytes(), &mut k);
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        n,
+        salt,
+        pass.as_bytes(),
+        &mut k,
+    );
     Ok(k)
 }
 
@@ -57,7 +63,15 @@ fn seal_iter(data: &[u8], pass: &str, iter: u32) -> Result<Vec<u8>, String> {
     head.extend_from_slice(&salt);
     head.extend_from_slice(&nonce);
     let c = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    let ct = c.encrypt(Nonce::from_slice(&nonce), Payload { msg: data, aad: &head }).map_err(|_| "encryption failed".to_string())?;
+    let ct = c
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: data,
+                aad: &head,
+            },
+        )
+        .map_err(|_| "encryption failed".to_string())?;
     head.extend_from_slice(&ct);
     Ok(head)
 }
@@ -78,14 +92,24 @@ pub fn open(data: &[u8], pass: &str) -> Result<Vec<u8>, String> {
     let (salt, nonce) = (&data[12..28], &data[28..40]);
     let key = derive(pass, salt, iter)?;
     let c = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    c.decrypt(Nonce::from_slice(nonce), Payload { msg: &data[HEAD..], aad: &data[..HEAD] }).map_err(|_| "wrong passphrase or damaged file".to_string())
+    c.decrypt(
+        Nonce::from_slice(nonce),
+        Payload {
+            msg: &data[HEAD..],
+            aad: &data[..HEAD],
+        },
+    )
+    .map_err(|_| "wrong passphrase or damaged file".to_string())
 }
 
 // ------------------------------------------------------------------ the passphrase, outside the database
 
 /// The file the passphrase is kept in (kanki.env may name another one: `BACKUP_PASS_FILE`)
 pub fn pass_file(env: &std::collections::HashMap<String, String>) -> String {
-    env.get("BACKUP_PASS_FILE").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| PASS_FILE.to_string())
+    env.get("BACKUP_PASS_FILE")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| PASS_FILE.to_string())
 }
 
 pub fn read_pass(file: &str) -> Result<Option<String>, String> {
@@ -107,7 +131,10 @@ pub fn write_pass(file: &str, pass: &str) -> Result<(), String> {
 /// A passphrase the admin chose: 12 to 256 characters, no line break (it is one line of its file)
 pub fn check_new_pass(p: &str) -> Result<(), String> {
     if p.chars().count() < PASS_MIN {
-        return Err(format!("the backup passphrase must be at least {} characters", PASS_MIN));
+        return Err(format!(
+            "the backup passphrase must be at least {} characters",
+            PASS_MIN
+        ));
     }
     if p.len() > 256 || p.contains(['\n', '\r', '\0']) {
         return Err("the backup passphrase must be one line of at most 256 characters".into());
@@ -162,13 +189,19 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
     let mut ar = tar::Archive::new(gz);
     let (mut n, mut total) = (0usize, 0u64);
     let mut buf = vec![0u8; 64 << 10];
-    for e in ar.entries().map_err(|e| format!("archive is damaged: {}", e))? {
+    for e in ar
+        .entries()
+        .map_err(|e| format!("archive is damaged: {}", e))?
+    {
         let mut e = e.map_err(|e| format!("archive is damaged: {}", e))?;
         n += 1;
         if n > MAX_ENTRIES {
             return Err("the archive has too many entries".into());
         }
-        let raw = e.path().map_err(|e| format!("archive is damaged: {}", e))?.into_owned();
+        let raw = e
+            .path()
+            .map_err(|e| format!("archive is damaged: {}", e))?
+            .into_owned();
         let kind = e.header().entry_type();
         let rel = match clean_rel(&raw)? {
             Some(r) => r,
@@ -185,7 +218,11 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         if kind.is_symlink() && links_ok {
-            let target = e.link_name().map_err(|e| e.to_string())?.ok_or("a link without a target")?.into_owned();
+            let target = e
+                .link_name()
+                .map_err(|e| e.to_string())?
+                .ok_or("a link without a target")?
+                .into_owned();
             // a link to an absolute path is left out (its reader skips what has no link)
             if target.is_absolute() {
                 continue;
@@ -197,7 +234,10 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
             continue;
         }
         if !(kind.is_file() || kind == tar::EntryType::Continuous) {
-            return Err(format!("not a plain file in the archive: {}", rel.display()));
+            return Err(format!(
+                "not a plain file in the archive: {}",
+                rel.display()
+            ));
         }
         let size = e.header().size().map_err(|e| e.to_string())?;
         total = total.saturating_add(size);
@@ -206,7 +246,12 @@ pub fn unpack(tgz: &[u8], dest: &Path, links_ok: bool) -> Result<usize, String> 
         }
         // a new file only (an entry twice, or one over a link made just before, is refused)
         // owner only from its first byte (a backup holds every secret of the panel)
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out).map_err(|e| format!("{}: {}", rel.display(), e))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&out)
+            .map_err(|e| format!("{}: {}", rel.display(), e))?;
         let mut left = size;
         while left > 0 {
             let want = buf.len().min(left as usize);
@@ -229,7 +274,10 @@ mod tests {
     #[test]
     fn the_root_folder_entry_is_skipped_and_files_are_private() {
         use std::os::unix::fs::PermissionsExt;
-        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         let mut h = tar::Header::new_gnu();
         h.set_entry_type(tar::EntryType::Directory);
         h.set_path("./").unwrap();
@@ -251,7 +299,8 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("kanki-bkc-{}-{}", tag, crate::util::rand_token(8)));
+        let d =
+            std::env::temp_dir().join(format!("kanki-bkc-{}-{}", tag, crate::util::rand_token(8)));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -289,15 +338,24 @@ mod tests {
         let f = d.join("backup.pass").to_string_lossy().to_string();
         assert_eq!(read_pass(&f).unwrap(), None);
         write_pass(&f, "a-long-enough-pass").unwrap();
-        assert_eq!(read_pass(&f).unwrap().as_deref(), Some("a-long-enough-pass"));
+        assert_eq!(
+            read_pass(&f).unwrap().as_deref(),
+            Some("a-long-enough-pass")
+        );
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A tar.gz built by hand, entry by entry (name, kind, link target, data)
     fn tgz(entries: &[(&str, tar::EntryType, &str, &[u8])]) -> Vec<u8> {
-        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         for (name, kind, link, data) in entries {
             let mut h = tar::Header::new_gnu();
             h.set_entry_type(*kind);
@@ -319,19 +377,39 @@ mod tests {
     #[test]
     fn zip_slip_links_and_devices_are_refused() {
         use tar::EntryType as T;
-        let good = tgz(&[("files/", T::Directory, "", b""), ("kanki.db", T::Regular, "", b"db"), ("files/etc/kanki/kanki.env", T::Regular, "", b"A=1")]);
+        let good = tgz(&[
+            ("files/", T::Directory, "", b""),
+            ("kanki.db", T::Regular, "", b"db"),
+            ("files/etc/kanki/kanki.env", T::Regular, "", b"A=1"),
+        ]);
         let d = tmp("good");
         assert_eq!(unpack(&good, &d, false).unwrap(), 3);
-        assert_eq!(std::fs::read(d.join("files/etc/kanki/kanki.env")).unwrap(), b"A=1");
+        assert_eq!(
+            std::fs::read(d.join("files/etc/kanki/kanki.env")).unwrap(),
+            b"A=1"
+        );
         let _ = std::fs::remove_dir_all(&d);
-        let outside = std::env::temp_dir().join(format!("kanki-bkc-escape-{}", crate::util::rand_token(6)));
+        let outside =
+            std::env::temp_dir().join(format!("kanki-bkc-escape-{}", crate::util::rand_token(6)));
         for (what, bad) in [
             ("dot-dot", tgz(&[("../../escape", T::Regular, "", b"x")])),
-            ("absolute", tgz(&[(outside.to_str().unwrap(), T::Regular, "", b"x")])),
-            ("symlink", tgz(&[("link", T::Symlink, "/etc", b""), ("link/passwd", T::Regular, "", b"x")])),
+            (
+                "absolute",
+                tgz(&[(outside.to_str().unwrap(), T::Regular, "", b"x")]),
+            ),
+            (
+                "symlink",
+                tgz(&[
+                    ("link", T::Symlink, "/etc", b""),
+                    ("link/passwd", T::Regular, "", b"x"),
+                ]),
+            ),
             ("hard link", tgz(&[("h", T::Link, "/etc/shadow", b"")])),
             ("device", tgz(&[("dev", T::Char, "", b"")])),
-            ("twice", tgz(&[("a", T::Regular, "", b"1"), ("a", T::Regular, "", b"2")])),
+            (
+                "twice",
+                tgz(&[("a", T::Regular, "", b"1"), ("a", T::Regular, "", b"2")]),
+            ),
         ] {
             let d = tmp("bad");
             assert!(unpack(&bad, &d, false).is_err(), "{}", what);
@@ -339,14 +417,34 @@ mod tests {
         }
         assert!(!outside.exists());
         // certbot's tree: a relative link is kept as a link, but a file is never written through it
-        let le = tgz(&[("live/a/", T::Directory, "", b""), ("live/a/cert.pem", T::Symlink, "../../archive/a/cert1.pem", b"")]);
+        let le = tgz(&[
+            ("live/a/", T::Directory, "", b""),
+            (
+                "live/a/cert.pem",
+                T::Symlink,
+                "../../archive/a/cert1.pem",
+                b"",
+            ),
+        ]);
         let d = tmp("le");
         assert_eq!(unpack(&le, &d, true).unwrap(), 2);
-        assert!(std::fs::symlink_metadata(d.join("live/a/cert.pem")).unwrap().file_type().is_symlink());
-        let through = tgz(&[("x", T::Symlink, "..", b""), ("x/evil", T::Regular, "", b"x")]);
+        assert!(std::fs::symlink_metadata(d.join("live/a/cert.pem"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let through = tgz(&[
+            ("x", T::Symlink, "..", b""),
+            ("x/evil", T::Regular, "", b"x"),
+        ]);
         assert!(unpack(&through, &d, true).is_err());
-        assert_eq!(unpack(&tgz(&[("abs", T::Symlink, "/etc/passwd", b"")]), &d, true).unwrap(), 1);
-        assert!(std::fs::symlink_metadata(d.join("abs")).is_err(), "an absolute link is left out");
+        assert_eq!(
+            unpack(&tgz(&[("abs", T::Symlink, "/etc/passwd", b"")]), &d, true).unwrap(),
+            1
+        );
+        assert!(
+            std::fs::symlink_metadata(d.join("abs")).is_err(),
+            "an absolute link is left out"
+        );
         let _ = std::fs::remove_dir_all(&d);
         // not a gzip at all
         assert!(unpack(b"not an archive", &tmp("junk"), false).is_err());

@@ -25,7 +25,12 @@ pub const GROQ: Provider = Provider {
     name: "groq",
     base: "https://api.groq.com/openai/v1",
     model: "openai/gpt-oss-120b",
-    fallback: &["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"],
+    fallback: &[
+        "openai/gpt-oss-120b",
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant",
+    ],
 };
 /// Google AI Studio (free tier). Not OpenAI-compatible here: generateContent with an x-goog-api-key header.
 pub const GEMINI: Provider = Provider {
@@ -33,9 +38,19 @@ pub const GEMINI: Provider = Provider {
     base: "https://generativelanguage.googleapis.com/v1beta",
     model: "gemini-flash-latest",
     // free tier: Flash about 20 a day, Flash Lite about 500 a day; Pro and 2.0 have none
-    fallback: &["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+    fallback: &[
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ],
 };
-pub const XAI: Provider = Provider { name: "xai", base: "https://api.x.ai/v1", model: "grok-4", fallback: &["grok-4", "grok-3", "grok-3-mini"] };
+pub const XAI: Provider = Provider {
+    name: "xai",
+    base: "https://api.x.ai/v1",
+    model: "grok-4",
+    fallback: &["grok-4", "grok-3", "grok-3-mini"],
+};
 
 /// The provider of a key: what the admin chose, else told by the key's prefix (Groq: gsk_)
 pub fn provider_of(choice: &str, key: &str) -> &'static Provider {
@@ -72,8 +87,18 @@ pub fn cfg(app: &App) -> AiCfg {
             "gemini" => (!m.starts_with("gemini") && !m.starts_with("gemma")) || m.contains('/'),
             _ => m.starts_with("grok") || m.starts_with("gemini"),
         };
-    let model = if m.is_empty() || foreign { provider.model.to_string() } else { m.to_string() };
-    AiCfg { on: app.db.on("ai_on"), key, model, brief: app.db.get("ai_brief"), provider }
+    let model = if m.is_empty() || foreign {
+        provider.model.to_string()
+    } else {
+        m.to_string()
+    };
+    AiCfg {
+        on: app.db.on("ai_on"),
+        key,
+        model,
+        brief: app.db.get("ai_brief"),
+        provider,
+    }
 }
 
 /// A model name: letters, digits, - _ . :, at most one "/" between two names (like openai/gpt-oss-120b),
@@ -85,7 +110,8 @@ pub fn valid_model(m: &str) -> bool {
         && m.matches('/').count() <= 1
         && !m.starts_with('/')
         && !m.ends_with('/')
-        && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c))
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c))
 }
 
 /// what each post kind is about, told to the model
@@ -127,14 +153,24 @@ End with a short call to action to buy from the Telegram bot. Never mention poli
 - اگر مطمئن نیستی جمله‌ای درست و روشن است، آن را ساده‌تر بنویس یا ننویس.\n\
 - پیش از پایان، متن را یک بار مثل یک ویراستار فارسی بخوان و هر خطا را درست کن."
         .to_string();
-    let mut user = format!("Write one post. Topic: {}.\n\nFacts:\n{}\n", theme(kind), facts);
+    let mut user = format!(
+        "Write one post. Topic: {}.\n\nFacts:\n{}\n",
+        theme(kind),
+        facts
+    );
     if !c.brief.trim().is_empty() {
-        user.push_str(&format!("\nAbout us and how to write (from the channel owner):\n{}\n", c.brief.trim()));
+        user.push_str(&format!(
+            "\nAbout us and how to write (from the channel owner):\n{}\n",
+            c.brief.trim()
+        ));
     }
     if !recent.is_empty() {
         user.push_str("\nRecent posts (do not repeat their opening, wording or structure):\n");
         for r in recent {
-            user.push_str(&format!("---\n{}\n", r.chars().take(300).collect::<String>()));
+            user.push_str(&format!(
+                "---\n{}\n",
+                r.chars().take(300).collect::<String>()
+            ));
         }
     }
     (system, user)
@@ -145,16 +181,24 @@ pub fn tg_html(raw: &str) -> String {
     let mut t = raw.trim().to_string();
     // a model sometimes wraps the post in a code fence or quotes
     if t.starts_with("```") {
-        t = t.trim_start_matches('`').trim_start_matches(|c: char| c.is_ascii_alphabetic()).to_string();
+        t = t
+            .trim_start_matches('`')
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+            .to_string();
         t = t.trim_end_matches('`').to_string();
     }
     let t = t.trim().trim_matches('"').trim();
     // cut to length first: cutting after the tags are balanced could leave one open (room is left for the
     // closing tags the balancing may add: at most MAX_DEPTH of them)
     let t: String = t.chars().take(3500 - MAX_DEPTH * 7).collect();
-    let mut s = t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut s = t
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     for tag in ["b", "i", "u", "s", "code"] {
-        s = s.replace(&format!("&lt;{}&gt;", tag), &format!("<{}>", tag)).replace(&format!("&lt;/{}&gt;", tag), &format!("</{}>", tag));
+        s = s
+            .replace(&format!("&lt;{}&gt;", tag), &format!("<{}>", tag))
+            .replace(&format!("&lt;/{}&gt;", tag), &format!("</{}>", tag));
     }
     // **bold** → <b>bold</b>
     let mut out = String::new();
@@ -184,7 +228,9 @@ fn tag_at(s: &str) -> Option<(&'static str, bool, usize)> {
         Some(r) => (true, r),
         None => (false, s.strip_prefix('<')?),
     };
-    TAGS.iter().find(|t| rest.starts_with(&format!("{}>", t))).map(|t| (*t, close, t.len() + if close { 3 } else { 2 }))
+    TAGS.iter()
+        .find(|t| rest.starts_with(&format!("{}>", t)))
+        .map(|t| (*t, close, t.len() + if close { 3 } else { 2 }))
 }
 
 /// Tags kept only where they nest: a closing tag that does not close the innermost open one is dropped,
@@ -235,7 +281,12 @@ pub fn strip_tags(s: &str) -> String {
         let name = after.strip_prefix('/').unwrap_or(after);
         let end = after.find(['>', '<', '\n']);
         match end {
-            Some(e) if after[e..].starts_with('>') && name.starts_with(|c: char| c.is_ascii_alphabetic()) => rest = &after[e + 1..],
+            Some(e)
+                if after[e..].starts_with('>')
+                    && name.starts_with(|c: char| c.is_ascii_alphabetic()) =>
+            {
+                rest = &after[e + 1..]
+            }
             _ => {
                 out.push('<');
                 rest = after;
@@ -244,7 +295,10 @@ pub fn strip_tags(s: &str) -> String {
     }
     out.push_str(rest);
     // entities last, "&amp;" after the others ("&amp;lt;" is the text "&lt;")
-    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
 }
 
 enum Fail {
@@ -256,7 +310,15 @@ enum Fail {
     Again(String),
 }
 
-async fn call(app: &App, pv: &Provider, key: &str, model: &str, system: &str, user: &str, temp: f64) -> Result<String, Fail> {
+async fn call(
+    app: &App,
+    pv: &Provider,
+    key: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+    temp: f64,
+) -> Result<String, Fail> {
     if pv.name == "gemini" {
         return call_gemini(app, pv, key, model, system, user, temp).await;
     }
@@ -276,10 +338,19 @@ async fn call(app: &App, pv: &Provider, key: &str, model: &str, system: &str, us
         .map_err(|e| Fail::Again(format!("cannot reach {}: {}", pv.name, e.without_url())))?;
     let code = r.status().as_u16();
     let v: Value = r.json().await.unwrap_or(Value::Null);
-    let msg = v["error"]["message"].as_str().or(v["error"].as_str()).or(v["message"].as_str()).unwrap_or("").to_string();
+    let msg = v["error"]["message"]
+        .as_str()
+        .or(v["error"].as_str())
+        .or(v["message"].as_str())
+        .unwrap_or("")
+        .to_string();
     match code {
         200 => {
-            let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string();
+            let text = v["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if text.chars().count() < 40 {
                 return Err(Fail::Again("the AI gave an empty answer".into()));
             }
@@ -290,12 +361,34 @@ async fn call(app: &App, pv: &Provider, key: &str, model: &str, system: &str, us
             if low.contains("model") && !low.contains("key") {
                 Err(Fail::Model(format!("{}: {}", model, msg)))
             } else {
-                Err(Fail::Key(format!("the API key was refused ({}): {}", code, msg)))
+                Err(Fail::Key(format!(
+                    "the API key was refused ({}): {}",
+                    code, msg
+                )))
             }
         }
-        404 => Err(Fail::Model(format!("{}: {}", model, if msg.is_empty() { "model not found".into() } else { msg }))),
-        400 | 422 if msg.to_lowercase().contains("model") => Err(Fail::Model(format!("{}: {}", model, msg))),
-        429 | 500..=599 => Err(Fail::Again(format!("{} answered {}{}", pv.name, code, if msg.is_empty() { String::new() } else { format!(": {}", msg) }))),
+        404 => Err(Fail::Model(format!(
+            "{}: {}",
+            model,
+            if msg.is_empty() {
+                "model not found".into()
+            } else {
+                msg
+            }
+        ))),
+        400 | 422 if msg.to_lowercase().contains("model") => {
+            Err(Fail::Model(format!("{}: {}", model, msg)))
+        }
+        429 | 500..=599 => Err(Fail::Again(format!(
+            "{} answered {}{}",
+            pv.name,
+            code,
+            if msg.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", msg)
+            }
+        ))),
         _ => Err(Fail::Key(format!("{} answered {}: {}", pv.name, code, msg))),
     }
 }
@@ -309,10 +402,15 @@ const EDITOR: &str = "تو ویراستار حرفه‌ای زبان فارسی 
 /// A second pass by the same model as a Persian editor: broken or meaningless sentences fixed. The
 /// first text is kept when the editor fails or changes the post too much (numbers lost, length).
 async fn proofread(app: &App, pv: &Provider, key: &str, model: &str, post: &str) -> String {
-    let Ok(t) = call(app, pv, key, model, EDITOR, post, 0.2).await else { return post.to_string() };
+    let Ok(t) = call(app, pv, key, model, EDITOR, post, 0.2).await else {
+        return post.to_string();
+    };
     // the editor got the post already escaped (&amp; &lt;): undo that before escaping it again
     let fixed = tg_html(&unescape(&t));
-    let (a, b) = (strip_tags(post).chars().count(), strip_tags(&fixed).chars().count());
+    let (a, b) = (
+        strip_tags(post).chars().count(),
+        strip_tags(&fixed).chars().count(),
+    );
     if b * 10 < a * 6 || b * 10 > a * 15 || !keeps_numbers(post, &fixed) {
         return post.to_string();
     }
@@ -321,20 +419,39 @@ async fn proofread(app: &App, pv: &Provider, key: &str, model: &str, post: &str)
 
 /// The three escapes of `tg_html` undone (the tags stay as they are)
 fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// every number of the post (prices, percentages, codes) is still in the edited text
 fn keeps_numbers(old: &str, new: &str) -> bool {
     let digits = |s: &str| -> Vec<String> {
-        let s: String = s.chars().map(|c| match c { '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8), _ => c }).collect();
-        s.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()
+        let s: String = s
+            .chars()
+            .map(|c| match c {
+                '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
+                _ => c,
+            })
+            .collect();
+        s.split(|c: char| !c.is_ascii_digit())
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_string())
+            .collect()
     };
     let n = digits(new);
     digits(old).iter().all(|d| n.contains(d))
 }
 
-async fn call_gemini(app: &App, pv: &Provider, key: &str, model: &str, system: &str, user: &str, temp: f64) -> Result<String, Fail> {
+async fn call_gemini(
+    app: &App,
+    pv: &Provider,
+    key: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+    temp: f64,
+) -> Result<String, Fail> {
     let body = json!({
         "systemInstruction": { "parts": [ { "text": system } ] },
         "contents": [ { "role": "user", "parts": [ { "text": user } ] } ],
@@ -366,36 +483,106 @@ async fn call_gemini(app: &App, pv: &Provider, key: &str, model: &str, system: &
                 .join("");
             let text = text.trim().to_string();
             if text.chars().count() < 40 {
-                let why = v["candidates"][0]["finishReason"].as_str().or(v["promptFeedback"]["blockReason"].as_str()).unwrap_or("");
-                return Err(Fail::Again(format!("Gemini gave an empty answer{}", if why.is_empty() { String::new() } else { format!(" ({})", why) })));
+                let why = v["candidates"][0]["finishReason"]
+                    .as_str()
+                    .or(v["promptFeedback"]["blockReason"].as_str())
+                    .unwrap_or("");
+                return Err(Fail::Again(format!(
+                    "Gemini gave an empty answer{}",
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", why)
+                    }
+                )));
             }
             Ok(text)
         }
-        404 => Err(Fail::Model(format!("{}: {}", model, if msg.is_empty() { "model not found".into() } else { msg }))),
-        400 if status == "INVALID_ARGUMENT" && msg.to_lowercase().contains("api key") => Err(Fail::Key(format!("the API key was refused: {}", msg))),
-        400 if msg.to_lowercase().contains("model") => Err(Fail::Model(format!("{}: {}", model, msg))),
-        401 | 403 => Err(Fail::Key(format!("the API key was refused ({}): {}", code, msg))),
+        404 => Err(Fail::Model(format!(
+            "{}: {}",
+            model,
+            if msg.is_empty() {
+                "model not found".into()
+            } else {
+                msg
+            }
+        ))),
+        400 if status == "INVALID_ARGUMENT" && msg.to_lowercase().contains("api key") => {
+            Err(Fail::Key(format!("the API key was refused: {}", msg)))
+        }
+        400 if msg.to_lowercase().contains("model") => {
+            Err(Fail::Model(format!("{}: {}", model, msg)))
+        }
+        401 | 403 => Err(Fail::Key(format!(
+            "the API key was refused ({}): {}",
+            code, msg
+        ))),
         // a model with no free quota at all: the next one, not another try
-        429 if msg.contains("limit: 0") => Err(Fail::Model(format!("{}: no free quota for this model", model))),
-        429 | 500..=599 => Err(Fail::Again(format!("Gemini answered {}{}", code, if msg.is_empty() { String::new() } else { format!(": {}", msg) }))),
+        429 if msg.contains("limit: 0") => Err(Fail::Model(format!(
+            "{}: no free quota for this model",
+            model
+        ))),
+        429 | 500..=599 => Err(Fail::Again(format!(
+            "Gemini answered {}{}",
+            code,
+            if msg.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", msg)
+            }
+        ))),
         _ => Err(Fail::Key(format!("Gemini answered {}: {}", code, msg))),
     }
 }
 
 /// The text models of a Google AI Studio key
 async fn gemini_models(app: &App, pv: &Provider, key: &str) -> Vec<String> {
-    let Ok(r) = app.http.get(format!("{}/models?pageSize=200", pv.base)).header("x-goog-api-key", key).timeout(Duration::from_secs(20)).send().await else { return vec![] };
+    let Ok(r) = app
+        .http
+        .get(format!("{}/models?pageSize=200", pv.base))
+        .header("x-goog-api-key", key)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+    else {
+        return vec![];
+    };
     let v: Value = r.json().await.unwrap_or(Value::Null);
     let mut m: Vec<String> = v["models"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|x| x["supportedGenerationMethods"].as_array().map(|a| a.iter().any(|s| s == "generateContent")).unwrap_or(false))
-        .filter_map(|x| x["name"].as_str().map(|s| s.trim_start_matches("models/").to_string()))
+        .filter(|x| {
+            x["supportedGenerationMethods"]
+                .as_array()
+                .map(|a| a.iter().any(|s| s == "generateContent"))
+                .unwrap_or(false)
+        })
+        .filter_map(|x| {
+            x["name"]
+                .as_str()
+                .map(|s| s.trim_start_matches("models/").to_string())
+        })
         .filter(|id| {
             let l = id.to_lowercase();
             // Pro and 2.0 have no free quota (a paid key can still name one in the form)
-            l.starts_with("gemini") && !["image", "tts", "audio", "live", "embed", "vision", "robotics", "computer", "pro", "2.0", "1.5", "transcribe"].iter().any(|x| l.contains(x))
+            l.starts_with("gemini")
+                && ![
+                    "image",
+                    "tts",
+                    "audio",
+                    "live",
+                    "embed",
+                    "vision",
+                    "robotics",
+                    "computer",
+                    "pro",
+                    "2.0",
+                    "1.5",
+                    "transcribe",
+                ]
+                .iter()
+                .any(|x| l.contains(x))
         })
         .collect();
     m.sort_by_key(|id| pv.fallback.iter().position(|f| f == id).unwrap_or(99));
@@ -407,7 +594,16 @@ async fn listed_models(app: &App, pv: &Provider, key: &str) -> Vec<String> {
     if pv.name == "gemini" {
         return gemini_models(app, pv, key).await;
     }
-    let Ok(r) = app.http.get(format!("{}/models", pv.base)).bearer_auth(key).timeout(Duration::from_secs(20)).send().await else { return vec![] };
+    let Ok(r) = app
+        .http
+        .get(format!("{}/models", pv.base))
+        .bearer_auth(key)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+    else {
+        return vec![];
+    };
     let v: Value = r.json().await.unwrap_or(Value::Null);
     let mut m: Vec<String> = v["data"]
         .as_array()
@@ -416,7 +612,12 @@ async fn listed_models(app: &App, pv: &Provider, key: &str) -> Vec<String> {
         .filter_map(|x| x["id"].as_str().map(|s| s.to_string()))
         .filter(|id| {
             let l = id.to_lowercase();
-            let text = !["image", "vision", "imagine", "whisper", "tts", "guard", "playai", "orpheus", "distil", "compound", "embed"].iter().any(|x| l.contains(x));
+            let text = ![
+                "image", "vision", "imagine", "whisper", "tts", "guard", "playai", "orpheus",
+                "distil", "compound", "embed",
+            ]
+            .iter()
+            .any(|x| l.contains(x));
             text && (pv.name != "xai" || l.starts_with("grok"))
         })
         .collect();
@@ -476,7 +677,11 @@ async fn write_tries(app: &App, system: &str, user: &str) -> Result<(String, Str
         }
         if !listed {
             listed = true;
-            for m in listed_models(app, c.provider, &key).await.into_iter().chain(c.provider.fallback.iter().map(|s| s.to_string())) {
+            for m in listed_models(app, c.provider, &key)
+                .await
+                .into_iter()
+                .chain(c.provider.fallback.iter().map(|s| s.to_string()))
+            {
                 if !models.contains(&m) {
                     models.push(m);
                 }
@@ -484,7 +689,11 @@ async fn write_tries(app: &App, system: &str, user: &str) -> Result<(String, Str
         }
         i += 1;
     }
-    Err(if last.is_empty() { "the AI did not answer".into() } else { last })
+    Err(if last.is_empty() {
+        "the AI did not answer".into()
+    } else {
+        last
+    })
 }
 
 #[cfg(test)]
@@ -508,7 +717,12 @@ mod tests {
 
     #[test]
     fn a_model_name_cannot_walk_the_url() {
-        for ok in ["openai/gpt-oss-120b", "gemini-flash-latest", "grok-4", "models:x_1.5"] {
+        for ok in [
+            "openai/gpt-oss-120b",
+            "gemini-flash-latest",
+            "grok-4",
+            "models:x_1.5",
+        ] {
             assert!(valid_model(ok), "{}", ok);
         }
         for bad in ["../keys", "a/../b", "a/b/c", "/abs", "x/", "", "a b", "a?b"] {
@@ -532,7 +746,10 @@ mod tests {
 
     #[test]
     fn the_editor_may_not_lose_a_number() {
-        assert!(keeps_numbers("پلن ۳۰ روزه ۱۵۰ هزار", "پلن 30 روزه فقط 150 هزار تومان"));
+        assert!(keeps_numbers(
+            "پلن ۳۰ روزه ۱۵۰ هزار",
+            "پلن 30 روزه فقط 150 هزار تومان"
+        ));
         assert!(!keeps_numbers("کد KANKI20 با ۲۰٪", "کد KANKI با تخفیف"));
     }
 

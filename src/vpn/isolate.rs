@@ -20,14 +20,35 @@ const FWD_CHAIN: &str = "KANKI-ISO-FWD";
 /// The name a chain is built under before it takes the place of the old one
 const NEW_SUFFIX: &str = "-NEW";
 
-const PRIVATE_V4: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"];
-const PRIVATE_V6: &[&str] = &["::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7", "fe80::/10", "ff00::/8"];
+const PRIVATE_V4: &[&str] = &[
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/4",
+];
+const PRIVATE_V6: &[&str] = &[
+    "::/128",
+    "::1/128",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+];
 
 /// The TCP ports users may open on this server through the VPN: 443 and the panel's HTTPS port (their
 /// subscription and account pages)
 pub fn public_https_ports(env: &HashMap<String, String>) -> Vec<u16> {
     let mut v = vec![443u16];
-    if let Some(p) = env.get("HTTPS_PORT").and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0) {
+    if let Some(p) = env
+        .get("HTTPS_PORT")
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+    {
         v.push(p);
     }
     v.sort_unstable();
@@ -40,7 +61,10 @@ pub fn rules(v6: bool, https: &[u16]) -> (Vec<String>, Vec<String>) {
     let c = IN_CHAIN;
     let mut inp = vec![
         format!("-N {}", c),
-        format!("-A {} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT", c),
+        format!(
+            "-A {} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+            c
+        ),
         format!("-A {} -p udp -m udp --dport 53 -j ACCEPT", c),
         format!("-A {} -p tcp -m tcp --dport 53 -j ACCEPT", c),
     ];
@@ -76,23 +100,41 @@ fn renamed(want: &[String], from: &str, to: &str) -> Vec<String> {
 }
 
 pub fn tool_here(t: &str) -> bool {
-    Command::new(t).arg("-V").output().map(|o| o.status.success()).unwrap_or(false)
+    Command::new(t)
+        .arg("-V")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// Runs `t -w <args>`: Err with what it said when it fails
 pub fn run(t: &str, args: &[&str]) -> Result<(), String> {
-    let o = Command::new(t).arg("-w").args(args).output().map_err(|e| format!("{}: {}", t, e))?;
+    let o = Command::new(t)
+        .arg("-w")
+        .args(args)
+        .output()
+        .map_err(|e| format!("{}: {}", t, e))?;
     if o.status.success() {
         Ok(())
     } else {
-        Err(format!("{} {}: {}", t, args.join(" "), String::from_utf8_lossy(&o.stderr).trim()))
+        Err(format!(
+            "{} {}: {}",
+            t,
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        ))
     }
 }
 
 /// `t -S <chain>` (None when there is no such chain)
 pub fn listed(t: &str, chain: &str) -> Option<Vec<String>> {
     let o = Command::new(t).args(["-w", "-S", chain]).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
+    o.status.success().then(|| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect()
+    })
 }
 
 /// One jump from a parent chain: its match (`["-i", "wg0"]`, or nothing for every packet)
@@ -109,7 +151,13 @@ fn jump_line(parent: &str, m: Jump, chain: &str) -> String {
     w.join(" ")
 }
 
-fn jump_args<'a>(op: &'a str, parent: &'a str, m: Jump<'a>, chain: &'a str, at: Option<&'a str>) -> Vec<&'a str> {
+fn jump_args<'a>(
+    op: &'a str,
+    parent: &'a str,
+    m: Jump<'a>,
+    chain: &'a str,
+    at: Option<&'a str>,
+) -> Vec<&'a str> {
     let mut a = vec![op, parent];
     a.extend(at);
     a.extend_from_slice(m);
@@ -120,14 +168,33 @@ fn jump_args<'a>(op: &'a str, parent: &'a str, m: Jump<'a>, chain: &'a str, at: 
 /// What has to change so that `parent` has each jump to `chain` before any rule that is not Kanki's:
 /// (indexes of the jumps to put on top, rule numbers to delete afterwards, highest first). `rules` are
 /// `-S <parent>` lines.
-pub fn top_jump_plan(rules: &[String], parent: &str, chain: &str, jumps: &[Jump]) -> (Vec<usize>, Vec<usize>) {
+pub fn top_jump_plan(
+    rules: &[String],
+    parent: &str,
+    chain: &str,
+    jumps: &[Jump],
+) -> (Vec<usize>, Vec<usize>) {
     let ours: Vec<String> = jumps.iter().map(|m| jump_line(parent, m, chain)).collect();
     let numbered: Vec<&String> = rules.iter().filter(|r| r.starts_with("-A ")).collect();
     // the Kanki rules at the very top (jumps to KANKI-* chains)
-    let head = numbered.iter().take_while(|r| r.split_whitespace().last().is_some_and(|j| j.starts_with("KANKI-"))).count();
-    let add: Vec<usize> = (0..jumps.len()).filter(|i| !numbered[..head].iter().any(|r| **r == ours[*i])).collect();
+    let head = numbered
+        .iter()
+        .take_while(|r| {
+            r.split_whitespace()
+                .last()
+                .is_some_and(|j| j.starts_with("KANKI-"))
+        })
+        .count();
+    let add: Vec<usize> = (0..jumps.len())
+        .filter(|i| !numbered[..head].iter().any(|r| **r == ours[*i]))
+        .collect();
     // after the new ones go in at 1, every rule moves down by add.len(); the copies below the Kanki head go
-    let mut del: Vec<usize> = numbered.iter().enumerate().filter(|(n, r)| *n >= head && ours.contains(r)).map(|(n, _)| n + 1 + add.len()).collect();
+    let mut del: Vec<usize> = numbered
+        .iter()
+        .enumerate()
+        .filter(|(n, r)| *n >= head && ours.contains(r))
+        .map(|(n, _)| n + 1 + add.len())
+        .collect();
     del.sort_unstable_by(|a, b| b.cmp(a));
     (add, del)
 }
@@ -167,7 +234,13 @@ pub fn remove_chain(t: &str, parent: &str, chain: &str, jumps: &[Jump]) -> Resul
 
 /// `chain` holds exactly `want` (`-S` lines, the first `-N <chain>`), rebuilt under a second name and swapped in
 /// when it does not, with its jumps from `parent`
-pub fn ensure_chain(t: &str, parent: &str, chain: &str, want: &[String], jumps: &[Jump]) -> Result<(), String> {
+pub fn ensure_chain(
+    t: &str,
+    parent: &str,
+    chain: &str,
+    want: &[String],
+    jumps: &[Jump],
+) -> Result<(), String> {
     if listed(t, chain).as_deref() == Some(want) {
         return Ok(());
     }
@@ -202,7 +275,9 @@ pub fn apply(env: &HashMap<String, String>) -> Result<(), String> {
         }
         let (inp, fwd) = rules(v6, &https);
         for (parent, chain, want) in [("INPUT", IN_CHAIN, &inp), ("FORWARD", FWD_CHAIN, &fwd)] {
-            if let Err(e) = ensure_chain(t, parent, chain, want, &IFACE_JUMPS).and_then(|_| top_jumps(t, parent, chain, &IFACE_JUMPS)) {
+            if let Err(e) = ensure_chain(t, parent, chain, want, &IFACE_JUMPS)
+                .and_then(|_| top_jumps(t, parent, chain, &IFACE_JUMPS))
+            {
                 errs.push(e);
             }
         }
@@ -220,44 +295,109 @@ mod tests {
 
     #[test]
     fn only_dns_https_ping_and_replies_reach_the_server_the_rest_is_dropped() {
-        let env: HashMap<String, String> = [("PANEL_PORT", "29332"), ("NODE_PORT", "2096"), ("HTTPS_PORT", "2053")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let env: HashMap<String, String> = [
+            ("PANEL_PORT", "29332"),
+            ("NODE_PORT", "2096"),
+            ("HTTPS_PORT", "2053"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
         assert_eq!(public_https_ports(&env), vec![443, 2053]);
         let (inp, fwd) = rules(false, &public_https_ports(&env));
-        assert_eq!(inp[1], "-A KANKI-ISO-IN -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT");
-        assert_eq!(inp.last().map(String::as_str), Some("-A KANKI-ISO-IN -j DROP"));
+        assert_eq!(
+            inp[1],
+            "-A KANKI-ISO-IN -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+        );
+        assert_eq!(
+            inp.last().map(String::as_str),
+            Some("-A KANKI-ISO-IN -j DROP")
+        );
         // nothing but the allowlist is accepted: the panel and agent ports are not named anywhere
-        assert!(!inp.iter().any(|r| r.contains("29332") || r.contains("2096")));
+        assert!(!inp
+            .iter()
+            .any(|r| r.contains("29332") || r.contains("2096")));
         for port in ["53", "443", "2053"] {
-            assert!(inp.iter().any(|r| r.contains(&format!("-p tcp -m tcp --dport {} -j ACCEPT", port))), "{}", port);
+            assert!(
+                inp.iter()
+                    .any(|r| r.contains(&format!("-p tcp -m tcp --dport {} -j ACCEPT", port))),
+                "{}",
+                port
+            );
         }
-        assert!(inp.iter().all(|r| r.starts_with("-N ") || r.ends_with("-j ACCEPT") || r.ends_with("-j DROP")));
-        assert!(fwd.iter().any(|r| r == "-A KANKI-ISO-FWD -d 169.254.0.0/16 -j DROP"));
+        assert!(inp
+            .iter()
+            .all(|r| r.starts_with("-N ") || r.ends_with("-j ACCEPT") || r.ends_with("-j DROP")));
+        assert!(fwd
+            .iter()
+            .any(|r| r == "-A KANKI-ISO-FWD -d 169.254.0.0/16 -j DROP"));
         let (i6, f6) = rules(true, &[443]);
-        assert!(i6.iter().any(|r| r.contains("ipv6-icmp")) && !i6.iter().any(|r| r.contains("-p icmp ")));
+        assert!(
+            i6.iter().any(|r| r.contains("ipv6-icmp"))
+                && !i6.iter().any(|r| r.contains("-p icmp "))
+        );
         for net in ["::/128", "::ffff:0:0/96", "ff00::/8", "fe80::/10"] {
-            assert!(f6.iter().any(|r| r.contains(&format!("-d {} -j DROP", net))), "{}", net);
+            assert!(
+                f6.iter()
+                    .any(|r| r.contains(&format!("-d {} -j DROP", net))),
+                "{}",
+                net
+            );
         }
         assert!(!f6.iter().any(|r| r.contains("10.0.0.0/8")));
         // built under the second name, rule for rule
         let tmp = renamed(&inp, IN_CHAIN, "KANKI-ISO-IN-NEW");
         assert_eq!(tmp.len(), inp.len());
-        assert!(tmp.iter().all(|r| r.split_whitespace().nth(1) == Some("KANKI-ISO-IN-NEW")));
+        assert!(tmp
+            .iter()
+            .all(|r| r.split_whitespace().nth(1) == Some("KANKI-ISO-IN-NEW")));
     }
 
     #[test]
     fn the_jumps_go_on_top_and_their_lower_copies_go() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         // already on top (behind another Kanki jump): nothing to do
-        let ok = s(&["-P INPUT ACCEPT", "-A INPUT -j KANKI-LIMIT", "-A INPUT -i wg0 -j KANKI-ISO-IN", "-A INPUT -i awg0 -j KANKI-ISO-IN", "-A INPUT -j ufw-before-input"]);
-        assert_eq!(top_jump_plan(&ok, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS), (vec![], vec![]));
+        let ok = s(&[
+            "-P INPUT ACCEPT",
+            "-A INPUT -j KANKI-LIMIT",
+            "-A INPUT -i wg0 -j KANKI-ISO-IN",
+            "-A INPUT -i awg0 -j KANKI-ISO-IN",
+            "-A INPUT -j ufw-before-input",
+        ]);
+        assert_eq!(
+            top_jump_plan(&ok, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS),
+            (vec![], vec![])
+        );
         // ufw put its chain in front: both go in again at 1 and the old ones (rules 2 and 3, now 4 and 5) go
-        let moved = s(&["-P INPUT ACCEPT", "-A INPUT -j ufw-before-input", "-A INPUT -i wg0 -j KANKI-ISO-IN", "-A INPUT -i awg0 -j KANKI-ISO-IN"]);
-        assert_eq!(top_jump_plan(&moved, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS), (vec![0, 1], vec![5, 4]));
+        let moved = s(&[
+            "-P INPUT ACCEPT",
+            "-A INPUT -j ufw-before-input",
+            "-A INPUT -i wg0 -j KANKI-ISO-IN",
+            "-A INPUT -i awg0 -j KANKI-ISO-IN",
+        ]);
+        assert_eq!(
+            top_jump_plan(&moved, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS),
+            (vec![0, 1], vec![5, 4])
+        );
         // one missing
-        let half = s(&["-P INPUT ACCEPT", "-A INPUT -i wg0 -j KANKI-ISO-IN", "-A INPUT -j ACCEPT"]);
-        assert_eq!(top_jump_plan(&half, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS), (vec![1], vec![]));
+        let half = s(&[
+            "-P INPUT ACCEPT",
+            "-A INPUT -i wg0 -j KANKI-ISO-IN",
+            "-A INPUT -j ACCEPT",
+        ]);
+        assert_eq!(
+            top_jump_plan(&half, "INPUT", "KANKI-ISO-IN", &IFACE_JUMPS),
+            (vec![1], vec![])
+        );
         // a jump that matches every packet
-        let all = s(&["-P INPUT ACCEPT", "-A INPUT -j ufw-before-input", "-A INPUT -j KANKI-XRAY-CDN"]);
-        assert_eq!(top_jump_plan(&all, "INPUT", "KANKI-XRAY-CDN", &[&[]]), (vec![0], vec![3]));
+        let all = s(&[
+            "-P INPUT ACCEPT",
+            "-A INPUT -j ufw-before-input",
+            "-A INPUT -j KANKI-XRAY-CDN",
+        ]);
+        assert_eq!(
+            top_jump_plan(&all, "INPUT", "KANKI-XRAY-CDN", &[&[]]),
+            (vec![0], vec![3])
+        );
     }
 }

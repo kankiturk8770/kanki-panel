@@ -37,7 +37,11 @@ pub(crate) fn valid_domain(d: &str) -> bool {
         return false;
     }
     d.split('.').all(|l| {
-        !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     })
 }
 
@@ -49,14 +53,24 @@ static LEGACY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// Whether old servers still need the agent paths on the subscription domain (read from the settings)
 pub fn legacy_agents(app: &App) -> bool {
     let now = crate::util::now();
-    let since = app.db.get("sub_domain_legacy_since").trim().parse::<i64>().unwrap_or(0);
+    let since = app
+        .db
+        .get("sub_domain_legacy_since")
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0);
     let since = if since == 0 {
         app.db.set("sub_domain_legacy_since", &now.to_string());
         now
     } else {
         since
     };
-    let seen = app.db.get("sub_domain_agent_seen").trim().parse::<i64>().unwrap_or(0);
+    let seen = app
+        .db
+        .get("sub_domain_agent_seen")
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0);
     now - since.max(seen) < LEGACY_DAYS * 86400
 }
 
@@ -66,29 +80,52 @@ pub fn note_agent_host(app: &App, host: &str, path: &str) {
         return;
     }
     let d = app.db.get("sub_domain");
-    let h = host.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+    let h = host
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if d.is_empty() || h != d.trim().to_ascii_lowercase() {
         return;
     }
     let now = crate::util::now();
-    if now - app.db.get("sub_domain_agent_seen").trim().parse::<i64>().unwrap_or(0) > 3600 {
+    if now
+        - app
+            .db
+            .get("sub_domain_agent_seen")
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0)
+        > 3600
+    {
         app.db.set("sub_domain_agent_seen", &now.to_string());
     }
 }
 
 /// The client downloads the subscription page offers: public on this domain, not an agent's path
-pub const PUBLIC_DL: [&str; 4] = ["/dl/v2rayn-win", "/dl/v2rayng-apk", "/dl/amnezia-win", "/dl/amnezia-apk"];
+pub const PUBLIC_DL: [&str; 4] = [
+    "/dl/v2rayn-win",
+    "/dl/v2rayng-apk",
+    "/dl/amnezia-win",
+    "/dl/amnezia-apk",
+];
 
 /// A path only an old server's agent asks for (3.85: a user downloading a client app kept the legacy agent paths
 /// open on this domain for ever)
 fn agent_path(path: &str) -> bool {
-    (path.starts_with("/tunnel/") || path.starts_with("/join/") || path.starts_with("/dl/")) && !PUBLIC_DL.contains(&path)
+    (path.starts_with("/tunnel/") || path.starts_with("/join/") || path.starts_with("/dl/"))
+        && !PUBLIC_DL.contains(&path)
 }
 
 /// The site of the subscription domain. Only the subscription, config, font and Telegram-shop paths and (3.77.1) the
 /// Kanki app's own API and its return link pass; the Telegram admin API and the admin panel's own assets never (3.68).
 fn block(domain: &str, port: &str) -> String {
-    let legacy = if LEGACY.load(std::sync::atomic::Ordering::Relaxed) { " /tunnel/* /join/* /dl/*" } else { "" };
+    let legacy = if LEGACY.load(std::sync::atomic::Ordering::Relaxed) {
+        " /tunnel/* /join/* /dl/*"
+    } else {
+        ""
+    };
     format!(
         "{b}\n{d} {{\n  @deny path /tg/api/admin/* /assets/panel/*\n  handle @deny {{\n    respond 404\n  }}\n  @pub path /sub/* /api/config/* /assets/* /tg/* /api/app/* /dl/v2rayn-win /dl/v2rayng-apk /dl/amnezia-win /dl/amnezia-apk{l}\n  handle @pub {{\n    reverse_proxy 127.0.0.1:{p}\n  }}\n  handle {{\n    respond 404\n  }}\n  header {{\n    Strict-Transport-Security \"max-age=31536000\"\n    X-Content-Type-Options nosniff\n    Referrer-Policy no-referrer\n    -Server\n  }}\n}}\n{e}\n",
         b = BEGIN, d = domain, p = port, e = END, l = legacy
@@ -136,7 +173,11 @@ fn build(old: &str, domain: Option<&str>, port: &str) -> String {
 /// 80 and 443 for Caddy's certificate and the site (kept by the firewall as this domain's own; closed again
 /// with it unless something else still needs them). Blocking.
 fn firewall(on: bool) {
-    let want = if on { vec![crate::fw::rule(80, false), crate::fw::rule(443, false)] } else { vec![] };
+    let want = if on {
+        vec![crate::fw::rule(80, false), crate::fw::rule(443, false)]
+    } else {
+        vec![]
+    };
     crate::fw::sync("subdomain", want);
 }
 
@@ -170,8 +211,19 @@ async fn wait_tls(domain: &str) -> bool {
 
 fn caddy_error() -> String {
     let (_, out) = crate::sys::run("journalctl", &["-u", "caddy", "-n", "80", "--no-pager"], 20);
-    let l = out.lines().rev().find(|l| l.contains("error")).unwrap_or("").to_string();
-    l.chars().rev().take(320).collect::<Vec<_>>().into_iter().rev().collect()
+    let l = out
+        .lines()
+        .rev()
+        .find(|l| l.contains("error"))
+        .unwrap_or("")
+        .to_string();
+    l.chars()
+        .rev()
+        .take(320)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 /// At start: the subscription domain is set but the Caddyfile has no (or an older) block for it — after
@@ -179,7 +231,14 @@ fn caddy_error() -> String {
 pub fn ensure_on_start(app: &App) {
     LEGACY.store(legacy_agents(app), std::sync::atomic::Ordering::Relaxed);
     let d = app.db.get("sub_domain").trim().to_string();
-    let Some(port) = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { return };
+    let Some(port) = app
+        .env
+        .get("PANEL_PORT")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
     if d.is_empty() || !valid_domain(&d) {
         return;
     }
@@ -188,7 +247,10 @@ pub fn ensure_on_start(app: &App) {
     let old = match std::fs::read_to_string(CADDYFILE) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("subscription domain {}: {} cannot be read: {}", d, CADDYFILE, e);
+            eprintln!(
+                "subscription domain {}: {} cannot be read: {}",
+                d, CADDYFILE, e
+            );
             return;
         }
     };
@@ -216,20 +278,48 @@ async fn status(State(app): St, h: HeaderMap) -> Response {
 
 async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "settings");
-    let raw = b.get("domain").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-    let d = raw.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
-    let port = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let raw = b
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let d = raw
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string();
+    let port = app
+        .env
+        .get("PANEL_PORT")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let Some(port) = port else {
-        return err(StatusCode::BAD_REQUEST, "PANEL_PORT is not set: this works only on the main panel server");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "PANEL_PORT is not set: this works only on the main panel server",
+        );
     };
     if !d.is_empty() {
         if !valid_domain(&d) {
             return err(StatusCode::BAD_REQUEST, "Write a domain like sub.example.ir (English letters; use the punycode form for a Persian domain)");
         }
-        if d == app.env.get("DOMAIN").map(|s| s.trim().to_lowercase()).unwrap_or_default() {
-            return err(StatusCode::BAD_REQUEST, "This is the panel's own domain. Use another domain for the subscription links");
+        if d == app
+            .env
+            .get("DOMAIN")
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default()
+        {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "This is the panel's own domain. Use another domain for the subscription links",
+            );
         }
-        let found = tokio::time::timeout(Duration::from_secs(LOOKUP_SECS), tokio::net::lookup_host((d.as_str(), 443))).await;
+        let found = tokio::time::timeout(
+            Duration::from_secs(LOOKUP_SECS),
+            tokio::net::lookup_host((d.as_str(), 443)),
+        )
+        .await;
         let resolves = match found {
             Ok(Ok(mut it)) => it.next().is_some(),
             _ => false,
@@ -245,15 +335,23 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         Err(_) => return err(StatusCode::BAD_REQUEST, "Caddy is not installed here (no /etc/caddy/Caddyfile). This needs the standard install of the panel"),
     };
     let undo = |old: String| async move {
-        if let Err(e) = tokio::task::spawn_blocking(move || crate::caddy::restore("subscription domain", &old)).await {
-            eprintln!("subscription domain: the old Caddyfile was not put back: {}", e);
+        if let Err(e) =
+            tokio::task::spawn_blocking(move || crate::caddy::restore("subscription domain", &old))
+                .await
+        {
+            eprintln!(
+                "subscription domain: the old Caddyfile was not put back: {}",
+                e
+            );
         }
     };
 
     // empty = remove
     if d.is_empty() {
         let new = build(&old, None, &port);
-        let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
         if let Err(e) = r {
             undo(old).await;
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
@@ -267,7 +365,9 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
 
     LEGACY.store(legacy_agents(&app), std::sync::atomic::Ordering::Relaxed);
     let new = build(&old, Some(&d), &port);
-    let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = r {
         undo(old).await;
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
@@ -277,7 +377,9 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     }
 
     if !wait_tls(&d).await {
-        let detail = tokio::task::spawn_blocking(caddy_error).await.unwrap_or_else(|e| e.to_string());
+        let detail = tokio::task::spawn_blocking(caddy_error)
+            .await
+            .unwrap_or_else(|e| e.to_string());
         undo(old).await;
         // the ports stay as the domain that was there before needs them
         let before = !app.db.get("sub_domain").trim().is_empty();

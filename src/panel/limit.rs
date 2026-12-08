@@ -8,7 +8,10 @@ type Table = Mutex<HashMap<String, (u32, i64)>>;
 
 fn table(name: &'static str) -> &'static Table {
     static T: OnceLock<Mutex<HashMap<&'static str, &'static Table>>> = OnceLock::new();
-    let mut m = T.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut m = T
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     m.entry(name).or_insert_with(|| Box::leak(Box::default()))
 }
 
@@ -42,7 +45,10 @@ pub fn trim(m: &mut HashMap<String, (u32, i64)>, cap: usize, locked: u32, window
         return;
     }
     // unlocked first, each kind oldest first
-    let mut order: Vec<(bool, i64, String)> = m.iter().map(|(k, e)| (e.0 >= locked, e.1, k.clone())).collect();
+    let mut order: Vec<(bool, i64, String)> = m
+        .iter()
+        .map(|(k, e)| (e.0 >= locked, e.1, k.clone()))
+        .collect();
     order.sort_unstable();
     let excess = m.len() - target;
     for (is_locked, _, k) in order.into_iter().take(excess) {
@@ -120,13 +126,34 @@ mod tests {
 
     #[test]
     fn each_public_path_has_its_limit() {
-        assert_eq!(public_path_limit("/sub/kanki-1-x/app/arm64-v8a").map(|x| x.1), Some(5));
-        assert_eq!(public_path_limit("/join/register").map(|x| x.0), Some("join"));
-        assert_eq!(public_path_limit("/dl/kanki-panel").map(|x| x.0), Some("dl"));
-        assert!(public_path_limit("/sub/kanki-1-x").is_none() && public_path_limit("/api/users").is_none());
-        assert_eq!(public_path_limit("/api/app/trial"), Some(("app_trial", 5, 3600)));
-        assert_eq!(public_path_limit("/api/app/orders/abc/status").map(|x| x.0), Some("app_status"));
-        assert_eq!(public_path_limit("/api/app/toman-intent").map(|x| x.0), Some("app_order"));
+        assert_eq!(
+            public_path_limit("/sub/kanki-1-x/app/arm64-v8a").map(|x| x.1),
+            Some(5)
+        );
+        assert_eq!(
+            public_path_limit("/join/register").map(|x| x.0),
+            Some("join")
+        );
+        assert_eq!(
+            public_path_limit("/dl/kanki-panel").map(|x| x.0),
+            Some("dl")
+        );
+        assert!(
+            public_path_limit("/sub/kanki-1-x").is_none()
+                && public_path_limit("/api/users").is_none()
+        );
+        assert_eq!(
+            public_path_limit("/api/app/trial"),
+            Some(("app_trial", 5, 3600))
+        );
+        assert_eq!(
+            public_path_limit("/api/app/orders/abc/status").map(|x| x.0),
+            Some("app_status")
+        );
+        assert_eq!(
+            public_path_limit("/api/app/toman-intent").map(|x| x.0),
+            Some("app_order")
+        );
         for _ in 0..5 {
             assert!(hit("sub_app", "198.51.100.9", 5, 60));
         }
@@ -146,7 +173,9 @@ mod tests {
 
     #[test]
     fn a_full_table_drops_its_older_half() {
-        let mut m: HashMap<String, (u32, i64)> = (0..101).map(|i| (format!("ip{}", i), (1, 1000 + i))).collect();
+        let mut m: HashMap<String, (u32, i64)> = (0..101)
+            .map(|i| (format!("ip{}", i), (1, 1000 + i)))
+            .collect();
         // all still inside the window: the older entries go, the newest stay
         trim(&mut m, 100, 5, 3600, 1200);
         assert_eq!(m.len(), 50);
@@ -160,13 +189,20 @@ mod tests {
     /// 3.85: equal window starts never empty the table, and a locked address survives a flood of new ones
     #[test]
     fn a_flood_neither_wipes_the_table_nor_frees_a_lock() {
-        let mut m: HashMap<String, (u32, i64)> = (0..101).map(|i| (format!("ip{}", i), (1, 1000))).collect();
+        let mut m: HashMap<String, (u32, i64)> =
+            (0..101).map(|i| (format!("ip{}", i), (1, 1000))).collect();
         m.insert("bad".into(), (9, 900));
         trim(&mut m, 100, 5, 3600, 1200);
         assert_eq!(m.len(), 50);
-        assert_eq!(m.get("bad"), Some(&(9, 900)), "the oldest entry, but locked");
+        assert_eq!(
+            m.get("bad"),
+            Some(&(9, 900)),
+            "the oldest entry, but locked"
+        );
         // locked ones alone past the cap: the oldest of them go, down to the cap
-        let mut m: HashMap<String, (u32, i64)> = (0..150).map(|i| (format!("l{}", i), (9, 1000 + i))).collect();
+        let mut m: HashMap<String, (u32, i64)> = (0..150)
+            .map(|i| (format!("l{}", i), (9, 1000 + i)))
+            .collect();
         trim(&mut m, 100, 5, 3600, 1200);
         assert_eq!(m.len(), 100);
         assert!(m.contains_key("l149") && !m.contains_key("l0"));
@@ -185,13 +221,20 @@ mod v6_tests {
     /// IPv4 and IPv4-mapped IPv6 count as the same IPv4 address
     #[test]
     fn a_v6_prefix_is_one_address_for_the_limits() {
-        assert_eq!(crate::util::limit_key("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+        assert_eq!(
+            crate::util::limit_key("2001:db8:1:2:aaaa::1"),
+            "2001:db8:1:2::/64"
+        );
         assert_eq!(crate::util::limit_key("::ffff:1.2.3.4"), "1.2.3.4");
         assert_eq!(crate::util::limit_key("1.2.3.4"), "1.2.3.4");
         assert_eq!(crate::util::limit_key("not-an-ip"), "not-an-ip");
         let n = "v6test";
         for i in 0..3u16 {
-            assert!(super::hit(n, &format!("2001:db8:1:2::{:x}", i + 1), 3, 60), "{}", i);
+            assert!(
+                super::hit(n, &format!("2001:db8:1:2::{:x}", i + 1), 3, 60),
+                "{}",
+                i
+            );
         }
         // the fourth from the same /64, from another address in it: refused
         assert!(!super::hit(n, "2001:db8:1:2:ffff:ffff:ffff:ffff", 3, 60));

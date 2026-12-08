@@ -93,7 +93,11 @@ impl Tier {
 
     /// The protocols of `list` a strict account of this tier may not have
     pub fn strict_outside(self, list: &str) -> Vec<String> {
-        list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && !self.strict_protocols().contains(x)).map(|x| x.to_string()).collect()
+        list.split(',')
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty() && !self.strict_protocols().contains(x))
+            .map(|x| x.to_string())
+            .collect()
     }
 
     /// 0 basic, 1 pro, 2 vip
@@ -141,7 +145,11 @@ impl Tier {
 
     /// The protocols of `list` this tier is not entitled to
     pub fn outside(self, list: &str) -> Vec<String> {
-        list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && !self.allows(x)).map(|x| x.to_string()).collect()
+        list.split(',')
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty() && !self.allows(x))
+            .map(|x| x.to_string())
+            .collect()
     }
 
     /// The tier after buying `other` on top of this one: the higher of the two (the tiers are nested)
@@ -156,7 +164,11 @@ impl Tier {
 
     /// The tiers above this one (what an upgrade may reach)
     pub fn above(self) -> Vec<Tier> {
-        TIERS.iter().copied().filter(|t| self.upgrades_to(*t)).collect()
+        TIERS
+            .iter()
+            .copied()
+            .filter(|t| self.upgrades_to(*t))
+            .collect()
     }
 }
 
@@ -166,14 +178,23 @@ pub fn parse_tiers(s: &str) -> Vec<Tier> {
     let mut v: Vec<Tier> = s.split(',').filter_map(Tier::parse).collect();
     v.sort();
     v.dedup();
-    if v.is_empty() { TIERS.to_vec() } else { v }
+    if v.is_empty() {
+        TIERS.to_vec()
+    } else {
+        v
+    }
 }
 
 /// The stored form of a tier list (sorted, no duplicates); Err for an empty list or an unknown name
 pub fn tiers_str(list: &[String]) -> Result<String, String> {
     let mut v = vec![];
     for x in list {
-        v.push(Tier::parse(x).ok_or_else(|| format!("allowed_tiers: unknown tier {:?} (basic, pro or vip)", x.chars().take(16).collect::<String>()))?);
+        v.push(Tier::parse(x).ok_or_else(|| {
+            format!(
+                "allowed_tiers: unknown tier {:?} (basic, pro or vip)",
+                x.chars().take(16).collect::<String>()
+            )
+        })?);
     }
     v.sort();
     v.dedup();
@@ -242,18 +263,29 @@ impl Role {
 
     /// The cores of `SERVER_CORES` this role does not run
     pub fn denied(self) -> Vec<&'static str> {
-        SERVER_CORES.iter().copied().filter(|c| !self.allows(c)).collect()
+        SERVER_CORES
+            .iter()
+            .copied()
+            .filter(|c| !self.allows(c))
+            .collect()
     }
 
     /// The text of a refused switch
     pub fn refusal(self, core: &str) -> String {
-        format!("this server's role is {}: it does not run {}", self.as_str(), core_name(core))
+        format!(
+            "this server's role is {}: it does not run {}",
+            self.as_str(),
+            core_name(core)
+        )
     }
 }
 
 /// Antifilter servers that ran AmneziaWG before 3.70 and keep it
 fn awg_kept(app: &App, nid: &str) -> bool {
-    serde_json::from_str::<Vec<String>>(&app.db.get("antifilter_awg_keep")).unwrap_or_default().iter().any(|x| x == nid)
+    serde_json::from_str::<Vec<String>>(&app.db.get("antifilter_awg_keep"))
+        .unwrap_or_default()
+        .iter()
+        .any(|x| x == nid)
 }
 
 /// May VPN node `nid` run `core` by its role (with the AmneziaWG kept on old antifilter servers)?
@@ -403,14 +435,29 @@ mod tests {
         std::thread::scope(|sc| {
             for i in 0..16 {
                 let app = &app;
-                sc.spawn(move || set_agent_off(app, &format!("s{}", i), if i % 2 == 0 { "xray" } else { "dns" }, true).unwrap());
+                sc.spawn(move || {
+                    set_agent_off(
+                        app,
+                        &format!("s{}", i),
+                        if i % 2 == 0 { "xray" } else { "dns" },
+                        true,
+                    )
+                    .unwrap()
+                });
             }
         });
         for i in 0..16 {
-            assert_eq!(agent_off(&app, &format!("s{}", i)), vec![if i % 2 == 0 { "xray" } else { "dns" }.to_string()], "s{}", i);
+            assert_eq!(
+                agent_off(&app, &format!("s{}", i)),
+                vec![if i % 2 == 0 { "xray" } else { "dns" }.to_string()],
+                "s{}",
+                i
+            );
         }
         forget_agent(&app, "s3");
-        assert!(agent_off(&app, "s3").is_empty() && agent_off(&app, "s4") == vec!["xray".to_string()]);
+        assert!(
+            agent_off(&app, "s3").is_empty() && agent_off(&app, "s4") == vec!["xray".to_string()]
+        );
         app.db.set("agent_core_off", "{not json");
         assert!(set_agent_off(&app, "s1", "dns", false).is_err());
         forget_agent(&app, "s1");
@@ -420,10 +467,18 @@ mod tests {
     #[test]
     fn roles_split_the_cores_and_hybrid_keeps_everything() {
         for c in ["wg", "awg", "dns"] {
-            assert!(Role::Gaming.allows(c) && !Role::Antifilter.allows(c), "{}", c);
+            assert!(
+                Role::Gaming.allows(c) && !Role::Antifilter.allows(c),
+                "{}",
+                c
+            );
         }
         for c in ["xray", "hy2"] {
-            assert!(Role::Antifilter.allows(c) && !Role::Gaming.allows(c), "{}", c);
+            assert!(
+                Role::Antifilter.allows(c) && !Role::Gaming.allows(c),
+                "{}",
+                c
+            );
         }
         assert!(SERVER_CORES.iter().all(|c| Role::Hybrid.allows(c)));
         assert!(Role::Hybrid.denied().is_empty());
@@ -434,8 +489,16 @@ mod tests {
             assert_eq!(r.denied().len(), SERVER_CORES.len());
             assert!(!r.serves_users());
         }
-        assert!(Role::Gaming.serves_users() && Role::Antifilter.serves_users() && Role::Hybrid.serves_users());
-        assert!(role_fits("local", Role::Panel).is_ok() && role_fits("n2", Role::Panel).is_err() && role_fits("n2", Role::Iran).is_ok());
+        assert!(
+            Role::Gaming.serves_users()
+                && Role::Antifilter.serves_users()
+                && Role::Hybrid.serves_users()
+        );
+        assert!(
+            role_fits("local", Role::Panel).is_ok()
+                && role_fits("n2", Role::Panel).is_err()
+                && role_fits("n2", Role::Iran).is_ok()
+        );
         // a row from before roles, or a value nobody knows, is hybrid; never a role that takes cores away
         assert_eq!(Role::of(""), Role::Hybrid);
         assert_eq!(Role::of("GAMING "), Role::Gaming);
@@ -447,7 +510,11 @@ mod tests {
     fn three_tiers_are_nested_and_go_only_up() {
         assert_eq!(Tier::Basic.protocols(), &["xray", "hy2"]);
         for p in ["wg", "awg"] {
-            assert!(!Tier::Basic.allows(p) && Tier::Pro.allows(p) && Tier::Vip.allows(p), "{}", p);
+            assert!(
+                !Tier::Basic.allows(p) && Tier::Pro.allows(p) && Tier::Vip.allows(p),
+                "{}",
+                p
+            );
         }
         assert!(!Tier::Basic.allows("dns") && !Tier::Pro.allows("dns") && Tier::Vip.allows("dns"));
         for p in ["xray", "hy2"] {
@@ -468,15 +535,26 @@ mod tests {
         assert_eq!(Tier::parse("pro;drop"), None);
         assert_eq!(Tier::of_service(""), Tier::Vip);
         // strictly up only
-        assert!(Tier::Basic.upgrades_to(Tier::Pro) && Tier::Basic.upgrades_to(Tier::Vip) && Tier::Pro.upgrades_to(Tier::Vip));
-        assert!(!Tier::Vip.upgrades_to(Tier::Vip) && !Tier::Pro.upgrades_to(Tier::Basic) && !Tier::Pro.upgrades_to(Tier::Pro));
+        assert!(
+            Tier::Basic.upgrades_to(Tier::Pro)
+                && Tier::Basic.upgrades_to(Tier::Vip)
+                && Tier::Pro.upgrades_to(Tier::Vip)
+        );
+        assert!(
+            !Tier::Vip.upgrades_to(Tier::Vip)
+                && !Tier::Pro.upgrades_to(Tier::Basic)
+                && !Tier::Pro.upgrades_to(Tier::Pro)
+        );
         assert_eq!(Tier::Basic.above(), vec![Tier::Pro, Tier::Vip]);
         assert!(Tier::Vip.above().is_empty());
         // server tags
         assert_eq!(parse_tiers(""), TIERS.to_vec());
         assert_eq!(parse_tiers("vip"), vec![Tier::Vip]);
         assert_eq!(parse_tiers("vip,basic,vip"), vec![Tier::Basic, Tier::Vip]);
-        assert_eq!(tiers_str(&["vip".into(), "pro".into()]).as_deref(), Ok("pro,vip"));
+        assert_eq!(
+            tiers_str(&["vip".into(), "pro".into()]).as_deref(),
+            Ok("pro,vip")
+        );
         assert!(tiers_str(&[]).is_err() && tiers_str(&["gold".into()]).is_err());
     }
 }

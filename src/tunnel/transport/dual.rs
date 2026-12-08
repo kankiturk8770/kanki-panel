@@ -60,7 +60,10 @@ fn mark_bad(remote: &str) {
 }
 
 fn mark_good(remote: &str) {
-    bad().lock().unwrap_or_else(|e| e.into_inner()).remove(remote);
+    bad()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(remote);
 }
 
 /// A spawned task that is stopped when this guard goes away, so the loser of the race (or a dial
@@ -84,13 +87,33 @@ fn flat<T>(r: Result<Res<T>, tokio::task::JoinError>) -> Res<T> {
 /// Dials with `hq` and `h2` as described above. The arguments are those of `link::dial`:
 /// `sni_raw` is the SNI field as typed (used by `hq`), `sni_name`, `req_host` and `path` are the
 /// already-normalised TLS name, HTTP authority and request path (used by `h2`).
-pub async fn dial(remote: &str, sni_raw: &str, sni_name: &str, req_host: &str, path: &str, token: &str, frag: bool) -> Res<Raw> {
-    let (remote_o, sni_name_o, req_host_o, path_o) = (remote.to_string(), sni_name.to_string(), req_host.to_string(), path.to_string());
+pub async fn dial(
+    remote: &str,
+    sni_raw: &str,
+    sni_name: &str,
+    req_host: &str,
+    path: &str,
+    token: &str,
+    frag: bool,
+) -> Res<Raw> {
+    let (remote_o, sni_name_o, req_host_o, path_o) = (
+        remote.to_string(),
+        sni_name.to_string(),
+        req_host.to_string(),
+        path.to_string(),
+    );
 
     // starts the h2 dial in a task of its own (called at most once per `dial`)
     let start_h2 = || {
-        let (r, s, h, p) = (remote_o.clone(), sni_name_o.clone(), req_host_o.clone(), path_o.clone());
-        Guard(tokio::spawn(async move { h2ws::dial(&r, &s, &h, &p, frag).await }))
+        let (r, s, h, p) = (
+            remote_o.clone(),
+            sni_name_o.clone(),
+            req_host_o.clone(),
+            path_o.clone(),
+        );
+        Guard(tokio::spawn(async move {
+            h2ws::dial(&r, &s, &h, &p, frag).await
+        }))
     };
 
     // UDP is known not to work here: do not spend the head start again
@@ -104,8 +127,11 @@ pub async fn dial(remote: &str, sni_raw: &str, sni_name: &str, req_host: &str, p
         return r;
     }
 
-    let (hq_remote, hq_sni, hq_token) = (remote.to_string(), sni_raw.to_string(), token.to_string());
-    let mut hq = Guard(tokio::spawn(async move { hq::dial(&hq_remote, &hq_sni, &hq_token).await }));
+    let (hq_remote, hq_sni, hq_token) =
+        (remote.to_string(), sni_raw.to_string(), token.to_string());
+    let mut hq = Guard(tokio::spawn(async move {
+        hq::dial(&hq_remote, &hq_sni, &hq_token).await
+    }));
 
     // phase 1: hq alone
     // (a timeout means hq is still working on it)
@@ -178,7 +204,10 @@ mod tests {
         assert!(!udp_is_bad(r));
         mark_bad(r);
         assert!(udp_is_bad(r));
-        assert!(!udp_is_bad("203.0.113.10:443"), "another remote is not affected");
+        assert!(
+            !udp_is_bad("203.0.113.10:443"),
+            "another remote is not affected"
+        );
         mark_good(r);
         assert!(!udp_is_bad(r));
     }
@@ -186,8 +215,18 @@ mod tests {
     #[test]
     fn bad_flag_expires() {
         let r = "203.0.113.11:443";
-        bad().lock().unwrap_or_else(|e| e.into_inner()).insert(r.to_string(), Instant::now() - UDP_BAD_FOR - Duration::from_secs(1));
+        bad().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            r.to_string(),
+            Instant::now() - UDP_BAD_FOR - Duration::from_secs(1),
+        );
         assert!(!udp_is_bad(r), "an old mark must not count");
-        assert!(bad().lock().unwrap_or_else(|e| e.into_inner()).get(r).is_none(), "an old mark is removed");
+        assert!(
+            bad()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(r)
+                .is_none(),
+            "an old mark is removed"
+        );
     }
 }

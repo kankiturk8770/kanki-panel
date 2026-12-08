@@ -45,7 +45,9 @@ struct State {
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     static S: OnceLock<Mutex<State>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(State::default())).lock().unwrap_or_else(|e| e.into_inner())
+    S.get_or_init(|| Mutex::new(State::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// The tunnels one owner wants measured now (the list replaces the owner's last one)
@@ -53,7 +55,16 @@ pub fn set_targets(owner: &str, list: Vec<(String, Target)>) {
     let list: HashMap<String, Target> = list.into_iter().filter(|(_, t)| target_ok(t)).collect();
     {
         let mut s = state();
-        let gone: Vec<String> = s.targets.get(owner).map(|m| m.keys().filter(|k| !list.contains_key(*k)).cloned().collect()).unwrap_or_default();
+        let gone: Vec<String> = s
+            .targets
+            .get(owner)
+            .map(|m| {
+                m.keys()
+                    .filter(|k| !list.contains_key(*k))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         for k in gone {
             s.results.remove(&k);
             s.last.remove(&k);
@@ -66,19 +77,37 @@ pub fn set_targets(owner: &str, list: Vec<(String, Target)>) {
 /// The last measurement of a tunnel, if it is fresh (3 minutes)
 pub fn get(tid: &str) -> Option<Value> {
     let now = crate::util::now();
-    state().results.get(tid).filter(|v| v["at"].as_i64().map(|a| now - a < 180).unwrap_or(false)).cloned()
+    state()
+        .results
+        .get(tid)
+        .filter(|v| v["at"].as_i64().map(|a| now - a < 180).unwrap_or(false))
+        .cloned()
 }
 
 /// The ping of a tunnel from its last measurement (0 = unknown or nothing came back)
 pub fn rtt(tid: &str) -> u64 {
-    get(tid).and_then(|v| if v["loss"].as_f64().unwrap_or(100.0) < 100.0 { v["ping"].as_u64() } else { None }).unwrap_or(0)
+    get(tid)
+        .and_then(|v| {
+            if v["loss"].as_f64().unwrap_or(100.0) < 100.0 {
+                v["ping"].as_u64()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
 }
 
 fn target_ok(t: &Target) -> bool {
     match t {
         Target::Udp(a) => a.ip().is_loopback() && a.port() > 0,
         // 3.85: a hyphen inside a name is fine (de.kanki-ping.store), never first (it would read as an option)
-        Target::Ping(h) => !h.is_empty() && h.len() <= 64 && !h.starts_with('-') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == ':' || c == '-'),
+        Target::Ping(h) => {
+            !h.is_empty()
+                && h.len() <= 64
+                && !h.starts_with('-')
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == ':' || c == '-')
+        }
     }
 }
 
@@ -97,7 +126,12 @@ fn start() {
                     .values()
                     .flat_map(|m| m.iter())
                     .filter(|(k, _)| {
-                        let every = if k.starts_with("probe-") && s.results.get(*k).map(|r| r["loss"].as_f64().unwrap_or(100.0) >= 100.0).unwrap_or(true) {
+                        let every = if k.starts_with("probe-")
+                            && s.results
+                                .get(*k)
+                                .map(|r| r["loss"].as_f64().unwrap_or(100.0) >= 100.0)
+                                .unwrap_or(true)
+                        {
                             // a smart-test tunnel: again and again until it answers (its handshake may take a moment)
                             Duration::from_secs(4)
                         } else {
@@ -142,7 +176,12 @@ fn measure(t: &Target) -> Option<Value> {
 /// the times are on a monotonic clock of this run (a clock change in the middle gave wrong or no pings), and an
 /// IPv6 echo is reached from an IPv6 socket
 pub fn udp_series(to: SocketAddr) -> Option<Value> {
-    let sock = UdpSocket::bind(if to.is_ipv6() { "[::1]:0" } else { "127.0.0.1:0" }).ok()?;
+    let sock = UdpSocket::bind(if to.is_ipv6() {
+        "[::1]:0"
+    } else {
+        "127.0.0.1:0"
+    })
+    .ok()?;
     sock.connect(to).ok()?;
     let base = Instant::now();
     let now_ms = || base.elapsed().as_millis() as u64;
@@ -150,7 +189,9 @@ pub fn udp_series(to: SocketAddr) -> Option<Value> {
     let mut buf = [0u8; 256];
     let mut read = |sock: &UdpSocket, got: &mut Vec<Option<u64>>, until: Instant| {
         while Instant::now() < until {
-            let left = until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+            let left = until
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
             if sock.set_read_timeout(Some(left)).is_err() {
                 return;
             }
@@ -180,14 +221,24 @@ pub fn udp_series(to: SocketAddr) -> Option<Value> {
         }
         read(&sock, &mut got, Instant::now() + Duration::from_millis(50));
     }
-    read(&sock, &mut got, Instant::now() + Duration::from_millis(super::probe::LATE_MS));
+    read(
+        &sock,
+        &mut got,
+        Instant::now() + Duration::from_millis(super::probe::LATE_MS),
+    );
     Some(super::probe::summarize(&got))
 }
 
 /// 10 ICMP pings 0.2 s apart; the same shape as a UDP run
 pub fn ping_series(host: &str) -> Option<Value> {
     // 3.85: the whole run ends within 4 s, and the host is never read as an option
-    let o = Command::new("ping").args(["-n", "-q", "-c", "10", "-i", "0.2", "-W", "1", "-w", "4", "--", host]).stdin(Stdio::null()).output().ok()?;
+    let o = Command::new("ping")
+        .args([
+            "-n", "-q", "-c", "10", "-i", "0.2", "-W", "1", "-w", "4", "--", host,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     parse_ping(&String::from_utf8_lossy(&o.stdout))
 }
 
@@ -195,15 +246,37 @@ pub fn ping_series(host: &str) -> Option<Value> {
 pub fn parse_ping(out: &str) -> Option<Value> {
     let line = out.lines().find(|l| l.contains("packets transmitted"))?;
     let sent: u64 = line.split_whitespace().next()?.parse().ok()?;
-    let loss: f64 = line.split(',').find(|p| p.contains("packet loss"))?.trim().split('%').next()?.trim().parse().ok()?;
+    let loss: f64 = line
+        .split(',')
+        .find(|p| p.contains("packet loss"))?
+        .trim()
+        .split('%')
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
     let (avg, max, mdev) = match out.lines().find(|l| l.contains("min/avg/max")) {
         Some(l) => {
-            let v: Vec<f64> = l.split('=').nth(1)?.trim().split(' ').next()?.split('/').filter_map(|x| x.parse().ok()).collect();
-            (v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0), v.get(3).copied().unwrap_or(0.0))
+            let v: Vec<f64> = l
+                .split('=')
+                .nth(1)?
+                .trim()
+                .split(' ')
+                .next()?
+                .split('/')
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            (
+                v.get(1).copied().unwrap_or(0.0),
+                v.get(2).copied().unwrap_or(0.0),
+                v.get(3).copied().unwrap_or(0.0),
+            )
         }
         None => (0.0, 0.0, 0.0),
     };
-    Some(json!({ "n": sent, "loss": (loss * 10.0).round() / 10.0, "ping": avg.round() as u64, "jit": (mdev * 10.0).round() / 10.0, "max": max.round() as u64 }))
+    Some(
+        json!({ "n": sent, "loss": (loss * 10.0).round() / 10.0, "ping": avg.round() as u64, "jit": (mdev * 10.0).round() / 10.0, "max": max.round() as u64 }),
+    )
 }
 
 // ------------------------------------------------------------------ the echo on the exit
@@ -211,7 +284,9 @@ pub fn parse_ping(out: &str) -> Option<Value> {
 /// The echoes `echo_on` started: port -> its stop flag
 fn echoes() -> std::sync::MutexGuard<'static, HashMap<u16, Arc<AtomicBool>>> {
     static E: OnceLock<Mutex<HashMap<u16, Arc<AtomicBool>>>> = OnceLock::new();
-    E.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner())
+    E.get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Answers the measuring packets until `stop` is set (checked every second; the socket goes with the thread)
@@ -223,7 +298,10 @@ fn serve_echo(sock: UdpSocket, stop: Arc<AtomicBool>) -> std::io::Result<()> {
             if let Ok((k, from)) = sock.recv_from(&mut buf) {
                 // only the measuring packets: small, from this machine (udp2raw / hysteria on loopback); an answer
                 // that cannot go is a lost packet for the measuring side
-                if (16..=256).contains(&k) && from.ip().is_loopback() && sock.send_to(&buf[..k], from).is_err() {
+                if (16..=256).contains(&k)
+                    && from.ip().is_loopback()
+                    && sock.send_to(&buf[..k], from).is_err()
+                {
                     continue;
                 }
             }
@@ -267,7 +345,11 @@ pub fn echo_any() -> u16 {
     static P: OnceLock<u16> = OnceLock::new();
     *P.get_or_init(|| {
         let s = UdpSocket::bind("127.0.0.1:0").ok();
-        let p = s.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port()).unwrap_or(0);
+        let p = s
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port())
+            .unwrap_or(0);
         match s.map(|s| serve_echo(s, Arc::new(AtomicBool::new(false)))) {
             Some(Ok(())) => p,
             _ => 0,
@@ -277,7 +359,11 @@ pub fn echo_any() -> u16 {
 
 /// A free UDP port of 127.0.0.1 right now (a local end of a measuring pair)
 pub fn free_local_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").ok().and_then(|s| s.local_addr().ok()).map(|a| a.port()).unwrap_or(0)
+    UdpSocket::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|s| s.local_addr().ok())
+        .map(|a| a.port())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -288,7 +374,16 @@ mod tests {
     fn a_ping_summary_is_read() {
         let ok = "--- 1.2.3.4 ping statistics ---\n10 packets transmitted, 9 received, 10% packet loss, time 1810ms\nrtt min/avg/max/mdev = 40.1/42.3/48.0/1.25 ms\n";
         let v = parse_ping(ok).unwrap();
-        assert_eq!((v["n"].as_u64(), v["loss"].as_f64(), v["ping"].as_u64(), v["jit"].as_f64(), v["max"].as_u64()), (Some(10), Some(10.0), Some(42), Some(1.3), Some(48)));
+        assert_eq!(
+            (
+                v["n"].as_u64(),
+                v["loss"].as_f64(),
+                v["ping"].as_u64(),
+                v["jit"].as_f64(),
+                v["max"].as_u64()
+            ),
+            (Some(10), Some(10.0), Some(42), Some(1.3), Some(48))
+        );
         let dead = "10 packets transmitted, 0 received, 100% packet loss, time 9000ms\n";
         assert_eq!(parse_ping(dead).unwrap()["loss"].as_f64(), Some(100.0));
         assert!(parse_ping("ping: unknown host").is_none());
@@ -322,7 +417,8 @@ mod tests {
     fn a_stopped_echo_frees_its_port_and_one_kept_still_answers() {
         let (a, b) = (free_local_port(), free_local_port());
         assert!(echo_on(a) && echo_on(b));
-        let at = |p: u16| udp_series(SocketAddr::from(([127, 0, 0, 1], p))).map(|v| v["loss"].as_f64());
+        let at =
+            |p: u16| udp_series(SocketAddr::from(([127, 0, 0, 1], p))).map(|v| v["loss"].as_f64());
         assert_eq!(at(a), Some(Some(0.0)));
         echoes_only(&[b]);
         // the thread sees the flag within its 1 s read timeout and drops the socket

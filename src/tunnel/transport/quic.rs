@@ -28,8 +28,16 @@ pub struct QuicIo {
 }
 
 impl QuicIo {
-    pub(super) fn new(send: quinn::SendStream, recv: quinn::RecvStream, conn: quinn::Connection) -> QuicIo {
-        QuicIo { send, recv, _conn: conn }
+    pub(super) fn new(
+        send: quinn::SendStream,
+        recv: quinn::RecvStream,
+        conn: quinn::Connection,
+    ) -> QuicIo {
+        QuicIo {
+            send,
+            recv,
+            _conn: conn,
+        }
     }
 }
 
@@ -42,13 +50,21 @@ impl Drop for QuicIo {
 }
 
 impl AsyncRead for QuicIo {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         AsyncRead::poll_read(Pin::new(&mut self.recv), cx, buf)
     }
 }
 
 impl AsyncWrite for QuicIo {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -92,7 +108,9 @@ pub(crate) fn server_config(transport: Arc<TransportConfig>) -> Res<ServerConfig
     // fingerprint); identity is proven by the token handshake inside
     let ck = rcgen::generate_simple_self_signed(vec![super::link::random_cert_name()])?;
     let cert = rustls::pki_types::CertificateDer::from(ck.cert.der().to_vec());
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()));
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        ck.key_pair.serialize_der(),
+    ));
     let mut tls = rustls::ServerConfig::builder_with_provider(super::link::provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
@@ -134,10 +152,14 @@ const DUP_GAP_MS: u64 = 3;
 pub(super) fn quic_lane(conn: &quinn::Connection) -> Option<Arc<super::dgram::Port>> {
     let max = conn.max_datagram_size()?;
     let (port, end) = super::dgram::Port::pair_twice(max);
-    let super::dgram::RelayEnd { out: mut lane_out, inbox } = end;
+    let super::dgram::RelayEnd {
+        out: mut lane_out,
+        inbox,
+    } = end;
     let c1 = conn.clone();
     // 3.85: the second copies wait in one bounded queue with one task (a task was spawned per payload)
-    let (later_tx, mut later_rx) = tokio::sync::mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(DUP_QUEUE);
+    let (later_tx, mut later_rx) =
+        tokio::sync::mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(DUP_QUEUE);
     let c3 = conn.clone();
     tokio::spawn(async move {
         while let Some((at, w)) = later_rx.recv().await {
@@ -155,7 +177,9 @@ pub(super) fn quic_lane(conn: &quinn::Connection) -> Option<Arc<super::dgram::Po
             if w == last {
                 let at = tokio::time::Instant::now() + Duration::from_millis(DUP_GAP_MS);
                 // a full queue: that copy is not sent (the first one went)
-                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = later_tx.try_send((at, w)) {
+                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) =
+                    later_tx.try_send((at, w))
+                {
                     break;
                 }
                 last.clear();
@@ -171,7 +195,12 @@ pub(super) fn quic_lane(conn: &quinn::Connection) -> Option<Arc<super::dgram::Po
     tokio::spawn(async move {
         while let Ok(b) = c2.read_datagram().await {
             // a full inbox drops the datagram, as UDP would; a closed one ends the pump
-            if super::dgram::looks_like(&b) && matches!(inbox.try_send(b.to_vec()), Err(tokio::sync::mpsc::error::TrySendError::Closed(_))) {
+            if super::dgram::looks_like(&b)
+                && matches!(
+                    inbox.try_send(b.to_vec()),
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_))
+                )
+            {
                 break;
             }
         }
@@ -185,7 +214,10 @@ const DUP_QUEUE: usize = 1024;
 /// One lane datagram out: false when the connection is gone. Too big for the path right now, or datagrams off:
 /// a lost datagram, like on UDP
 fn send_lost_ok(c: &quinn::Connection, w: Vec<u8>) -> bool {
-    !matches!(c.send_datagram(w.into()), Err(quinn::SendDatagramError::ConnectionLost(_)))
+    !matches!(
+        c.send_datagram(w.into()),
+        Err(quinn::SendDatagramError::ConnectionLost(_))
+    )
 }
 
 /// Accepts the connections of a QUIC endpoint (used by `quic` and by `hq`).
@@ -200,7 +232,10 @@ pub(super) fn accept_loop(endpoint: Endpoint, out: Inbox, sem: Arc<Semaphore>) -
             tokio::spawn(serve_conn(incoming, out.clone(), permit));
         }
     });
-    Bag { tasks: vec![task], endpoints: vec![endpoint] }
+    Bag {
+        tasks: vec![task],
+        endpoints: vec![endpoint],
+    }
 }
 
 /// One QUIC connection: finishes its handshake, then hands its one stream to the engine (after swallowing the
@@ -214,16 +249,24 @@ async fn serve_conn(incoming: quinn::Incoming, out: Inbox, permit: OwnedSemaphor
         Ok(Ok(c)) => c,
         _ => return,
     };
-    let (send, mut recv) = match tokio::time::timeout(Duration::from_secs(12), conn.accept_bi()).await {
-        Ok(Ok(x)) => x,
-        _ => {
-            conn.close(0u32.into(), b"bye");
-            return;
-        }
-    };
+    let (send, mut recv) =
+        match tokio::time::timeout(Duration::from_secs(12), conn.accept_bi()).await {
+            Ok(Ok(x)) => x,
+            _ => {
+                conn.close(0u32.into(), b"bye");
+                return;
+            }
+        };
     // swallow the one priming byte the dialer sent to open the stream
     let mut one = [0u8; QUIC_PRIME.len()];
-    if !matches!(tokio::time::timeout(Duration::from_secs(12), AsyncReadExt::read_exact(&mut recv, &mut one)).await, Ok(Ok(_))) {
+    if !matches!(
+        tokio::time::timeout(
+            Duration::from_secs(12),
+            AsyncReadExt::read_exact(&mut recv, &mut one)
+        )
+        .await,
+        Ok(Ok(_))
+    ) {
         conn.close(0u32.into(), b"bye");
         return;
     }
@@ -252,7 +295,9 @@ pub(super) async fn resolve(remote: &str) -> Res<SocketAddr> {
 
 /// Opens the link's stream on a new connection and sends the prime (the stream only truly exists on the peer
 /// once some bytes are sent), in at most 10 s; the connection is closed when that fails
-pub(super) async fn open_primed(conn: &quinn::Connection) -> Res<(quinn::SendStream, quinn::RecvStream)> {
+pub(super) async fn open_primed(
+    conn: &quinn::Connection,
+) -> Res<(quinn::SendStream, quinn::RecvStream)> {
     use tokio::io::AsyncWriteExt;
     let opened = tokio::time::timeout(Duration::from_secs(10), async {
         let (mut send, recv) = conn.open_bi().await?;
@@ -277,14 +322,28 @@ pub(super) async fn open_primed(conn: &quinn::Connection) -> Res<(quinn::SendStr
 /// Dials a QUIC server and opens one bidirectional stream (with the connection's datagram lane).
 pub async fn dial(remote: &str, sni: &str) -> Res<Raw> {
     let addr = resolve(remote).await?;
-    let bind: SocketAddr = if addr.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? };
+    let bind: SocketAddr = if addr.is_ipv6() {
+        "[::]:0".parse()?
+    } else {
+        "0.0.0.0:0".parse()?
+    };
     let mut endpoint = Endpoint::client(bind)?;
     endpoint.set_default_client_config(client_config(transport_config())?);
-    let name = if sni.is_empty() { "www.cloudflare.com" } else { sni };
-    let conn = tokio::time::timeout(Duration::from_secs(12), endpoint.connect(addr, name)?).await.map_err(|_| "quic connect timeout")??;
+    let name = if sni.is_empty() {
+        "www.cloudflare.com"
+    } else {
+        sni
+    };
+    let conn = tokio::time::timeout(Duration::from_secs(12), endpoint.connect(addr, name)?)
+        .await
+        .map_err(|_| "quic connect timeout")??;
     let (send, recv) = open_primed(&conn).await?;
     let lane = quic_lane(&conn);
-    let io: BoxIo = Box::new(QuicIo { send, recv, _conn: conn });
+    let io: BoxIo = Box::new(QuicIo {
+        send,
+        recv,
+        _conn: conn,
+    });
     Ok(match lane {
         Some(p) => Raw::Dg(io, p),
         None => Raw::Stream(io),
@@ -332,9 +391,16 @@ pub async fn serve_kcp(port: u16, token: &str, out: Inbox, sem: Arc<Semaphore>) 
                 drop(stream);
                 continue;
             };
-            let io: BoxIo = Box::new(KcpHeld { stream, _permit: permit });
+            let io: BoxIo = Box::new(KcpHeld {
+                stream,
+                _permit: permit,
+            });
             // the client's datagram lane comes with its stream (`dgram.rs`)
-            let raw = match ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&from) {
+            let raw = match ports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&from)
+            {
                 Some(p) => Raw::Dg(io, p),
                 None => Raw::Stream(io),
             };
@@ -343,7 +409,10 @@ pub async fn serve_kcp(port: u16, token: &str, out: Inbox, sem: Arc<Semaphore>) 
             }
         }
     });
-    Ok(Bag { tasks: vec![task], endpoints: vec![] })
+    Ok(Bag {
+        tasks: vec![task],
+        endpoints: vec![],
+    })
 }
 
 /// A KCP server-side stream that keeps its semaphore permit until it is dropped.
@@ -353,12 +422,20 @@ pub(crate) struct KcpHeld {
 }
 
 impl AsyncRead for KcpHeld {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         AsyncRead::poll_read(Pin::new(&mut self.stream), cx, buf)
     }
 }
 impl AsyncWrite for KcpHeld {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         AsyncWrite::poll_write(Pin::new(&mut self.stream), cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -374,12 +451,21 @@ pub async fn kcp_dial(remote: &str, token: &str) -> Res<Raw> {
     let addr = resolve(remote).await?;
     let obfs = super::obfs::client(addr, token).await?;
     let cfg = kcp_config();
-    let stream = tokio::time::timeout(Duration::from_secs(12), tokio_kcp::KcpStream::connect(&cfg, obfs.local))
-        .await
-        .map_err(|_| "kcp connect timeout")??;
+    let stream = tokio::time::timeout(
+        Duration::from_secs(12),
+        tokio_kcp::KcpStream::connect(&cfg, obfs.local),
+    )
+    .await
+    .map_err(|_| "kcp connect timeout")??;
     // keep the relay alive for the life of the stream
     let port = obfs.port.clone();
-    Ok(Raw::Dg(Box::new(KcpIo { stream, _obfs: obfs }), port))
+    Ok(Raw::Dg(
+        Box::new(KcpIo {
+            stream,
+            _obfs: obfs,
+        }),
+        port,
+    ))
 }
 
 /// A KCP stream that also owns its obfuscation relay.
@@ -389,12 +475,20 @@ pub struct KcpIo {
 }
 
 impl AsyncRead for KcpIo {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         AsyncRead::poll_read(Pin::new(&mut self.stream), cx, buf)
     }
 }
 impl AsyncWrite for KcpIo {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         AsyncWrite::poll_write(Pin::new(&mut self.stream), cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -423,7 +517,10 @@ mod tests {
         let remote = format!("127.0.0.1:{}", port);
         // a link that stays: the slot is taken, then given back once it is proven
         let client = dial(&remote, "").await.expect("dial");
-        let (server, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("in time").expect("link");
+        let (server, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("in time")
+            .expect("link");
         assert_eq!(sem.available_permits(), 0);
         tokio::time::sleep(super::super::link::PROVEN_AFTER + Duration::from_millis(300)).await;
         assert_eq!(sem.available_permits(), 1);
@@ -431,7 +528,10 @@ mod tests {
         // a link the engine drops at once (a failed handshake): the connection closes and the slot comes back
         // well before the 45 s idle timeout
         let client = dial(&remote, "").await.expect("dial");
-        let (server, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("in time").expect("link");
+        let (server, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("in time")
+            .expect("link");
         assert_eq!(sem.available_permits(), 0);
         drop(server);
         let t0 = std::time::Instant::now();
@@ -440,9 +540,13 @@ mod tests {
         }
         assert_eq!(sem.available_permits(), 1);
         // and the client's side sees its connection closed
-        let Raw::Dg(mut io, _) = client else { panic!("a QUIC link has its datagram lane") };
+        let Raw::Dg(mut io, _) = client else {
+            panic!("a QUIC link has its datagram lane")
+        };
         let mut b = [0u8; 1];
-        let r = tokio::time::timeout(Duration::from_secs(5), AsyncReadExt::read(&mut io, &mut b)).await.expect("closed in time");
+        let r = tokio::time::timeout(Duration::from_secs(5), AsyncReadExt::read(&mut io, &mut b))
+            .await
+            .expect("closed in time");
         assert!(matches!(r, Ok(0) | Err(_)));
     }
 }

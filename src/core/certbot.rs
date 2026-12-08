@@ -48,14 +48,20 @@ fn cert_lock() -> Result<CertLock, String> {
     loop {
         // SAFETY: the descriptor belongs to `file`, which outlives this call
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(CertLock { _inner: inner, file });
+            return Ok(CertLock {
+                _inner: inner,
+                file,
+            });
         }
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
             return Err(format!("SSL: the lock of {}: {}", STATE_DIR, e));
         }
         if std::time::Instant::now() >= end {
-            return Err(format!("SSL: another certificate job here did not end within {} s", LOCK_SECS));
+            return Err(format!(
+                "SSL: another certificate job here did not end within {} s",
+                LOCK_SECS
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
@@ -66,7 +72,10 @@ impl Drop for CertLock {
         use std::os::unix::io::AsRawFd;
         // SAFETY: `file` is still open here
         if unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) } != 0 {
-            eprintln!("certbot: the lock could not be released: {}", std::io::Error::last_os_error());
+            eprintln!(
+                "certbot: the lock could not be released: {}",
+                std::io::Error::last_os_error()
+            );
         }
     }
 }
@@ -78,15 +87,22 @@ fn certbot_installed() -> bool {
     }
     eprintln!("certbot: installing ...");
     let env = [("DEBIAN_FRONTEND", "noninteractive")];
-    let install = || crate::sys::run_env("apt-get", &["install", "-y", "-qq", "certbot"], &env, 240);
+    let install =
+        || crate::sys::run_env("apt-get", &["install", "-y", "-qq", "certbot"], &env, 240);
     if !install().0 {
         let (ok, out) = crate::sys::run_env("apt-get", &["update", "-qq"], &env, 240);
         if !ok {
-            eprintln!("certbot: apt-get update failed: {}", crate::sys::last_line(&out));
+            eprintln!(
+                "certbot: apt-get update failed: {}",
+                crate::sys::last_line(&out)
+            );
         }
         let (ok, out) = install();
         if !ok {
-            eprintln!("certbot: apt-get install certbot failed: {}", crate::sys::last_line(&out));
+            eprintln!(
+                "certbot: apt-get install certbot failed: {}",
+                crate::sys::last_line(&out)
+            );
         }
     }
     crate::sys::have("certbot")
@@ -113,10 +129,21 @@ fn certbot_certonly(domain: &str, how: &[String]) -> (bool, String) {
 
 /// The failures in a row of `domain` and the wait they ask for: Err(why) while still waiting
 fn backoff(fail_file: &str) -> Result<(), String> {
-    let Ok(t) = std::fs::read_to_string(fail_file) else { return Ok(()) };
-    let n: u32 = t.lines().next().and_then(|l| l.trim().parse().ok()).unwrap_or(1);
+    let Ok(t) = std::fs::read_to_string(fail_file) else {
+        return Ok(());
+    };
+    let n: u32 = t
+        .lines()
+        .next()
+        .and_then(|l| l.trim().parse().ok())
+        .unwrap_or(1);
     let wait = (600u64 << (n.saturating_sub(1)).min(8)).min(86400);
-    let age = std::fs::metadata(fail_file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|e| e.as_secs()).unwrap_or(u64::MAX);
+    let age = std::fs::metadata(fail_file)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .map(|e| e.as_secs())
+        .unwrap_or(u64::MAX);
     if age < wait {
         return Err(t.lines().skip(1).collect::<Vec<_>>().join(" "));
     }
@@ -125,7 +152,11 @@ fn backoff(fail_file: &str) -> Result<(), String> {
 
 /// One more failure of `domain`, with why
 fn note_fail(fail_file: &str, why: &str) {
-    let n: u32 = std::fs::read_to_string(fail_file).ok().and_then(|t| t.lines().next().and_then(|l| l.trim().parse().ok())).unwrap_or(0) + 1;
+    let n: u32 = std::fs::read_to_string(fail_file)
+        .ok()
+        .and_then(|t| t.lines().next().and_then(|l| l.trim().parse().ok()))
+        .unwrap_or(0)
+        + 1;
     if let Err(e) = std::fs::write(fail_file, format!("{}\n{}", n, why)) {
         eprintln!("certbot: {}: {}", fail_file, e);
     }
@@ -147,7 +178,10 @@ fn write_units(domain: &str, u: &[String]) {
 
 /// (certificate chain, private key) files of a domain
 pub fn files(domain: &str) -> (String, String) {
-    (format!("/etc/letsencrypt/live/{}/fullchain.pem", domain), format!("/etc/letsencrypt/live/{}/privkey.pem", domain))
+    (
+        format!("/etc/letsencrypt/live/{}/fullchain.pem", domain),
+        format!("/etc/letsencrypt/live/{}/privkey.pem", domain),
+    )
 }
 
 pub fn have(domain: &str) -> bool {
@@ -165,7 +199,12 @@ pub fn valid_domain(d: &str) -> bool {
 /// A file Kanki DNS may serve for Let's Encrypt: `/.well-known/acme-challenge/<token>`.
 pub fn challenge(path: &str) -> Option<String> {
     let token = path.strip_prefix("/.well-known/acme-challenge/")?;
-    if token.is_empty() || token.len() > 200 || !token.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+    if token.is_empty()
+        || token.len() > 200
+        || !token
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
         return None;
     }
     std::fs::read_to_string(format!("{}/.well-known/acme-challenge/{}", WEBROOT, token)).ok()
@@ -174,7 +213,10 @@ pub fn challenge(path: &str) -> Option<String> {
 /// a name that is safe inside the hook commands
 fn safe(s: &str) -> bool {
     // never read as an option ("--x.service") by systemctl or docker
-    !s.is_empty() && !s.starts_with('-') && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"@._-:".contains(&c))
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"@._-:".contains(&c))
 }
 
 /// Who listens on TCP port 80 now.
@@ -207,24 +249,44 @@ fn listen_inodes(text: &str, port: u16) -> Vec<String> {
 
 /// is anything listening on TCP port 80?
 pub fn port80_used() -> bool {
-    ["/proc/net/tcp", "/proc/net/tcp6"].iter().any(|f| !listen_inodes(&std::fs::read_to_string(f).unwrap_or_default(), 80).is_empty())
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .any(|f| !listen_inodes(&std::fs::read_to_string(f).unwrap_or_default(), 80).is_empty())
 }
 
 /// (program, pid) of everything listening on TCP port 80 (read from /proc, no tools needed)
 fn holders() -> Vec<(String, u32)> {
     let mut inodes = vec![];
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        inodes.extend(listen_inodes(&std::fs::read_to_string(f).unwrap_or_default(), 80).into_iter().map(|i| format!("socket:[{}]", i)));
+        inodes.extend(
+            listen_inodes(&std::fs::read_to_string(f).unwrap_or_default(), 80)
+                .into_iter()
+                .map(|i| format!("socket:[{}]", i)),
+        );
     }
     let mut v = vec![];
     if inodes.is_empty() {
         return v;
     }
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
-        let Ok(fds) = std::fs::read_dir(format!("/proc/{}/fd", pid)) else { continue };
-        if fds.flatten().any(|fd| std::fs::read_link(fd.path()).map(|l| inodes.iter().any(|i| Path::new(i) == l)).unwrap_or(false)) {
-            v.push((std::fs::read_to_string(format!("/proc/{}/comm", pid)).unwrap_or_default().trim().to_string(), pid));
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{}/fd", pid)) else {
+            continue;
+        };
+        if fds.flatten().any(|fd| {
+            std::fs::read_link(fd.path())
+                .map(|l| inodes.iter().any(|i| Path::new(i) == l))
+                .unwrap_or(false)
+        }) {
+            v.push((
+                std::fs::read_to_string(format!("/proc/{}/comm", pid))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                pid,
+            ));
         }
     }
     v
@@ -234,7 +296,8 @@ fn holders() -> Vec<(String, u32)> {
 fn unit_of(cgroup: &str) -> String {
     cgroup
         .lines()
-        .flat_map(|l| l.split('/')).rfind(|s| s.ends_with(".service") || s.ends_with(".scope"))
+        .flat_map(|l| l.split('/'))
+        .rfind(|s| s.ends_with(".service") || s.ends_with(".scope"))
         .unwrap_or("")
         .to_string()
 }
@@ -243,12 +306,16 @@ fn port80() -> Port80 {
     let mut p = Port80::default();
     let me = own_unit();
     for (name, pid) in holders() {
-        let unit = unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default());
+        let unit =
+            unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default());
         if pid == std::process::id() || (!me.is_empty() && unit == me && me.ends_with(".service")) {
             p.me = true;
         } else if unit == "kanki-dns.service" {
             p.kdns = true;
-        } else if let Some(id) = unit.strip_prefix("docker-").and_then(|s| s.strip_suffix(".scope")) {
+        } else if let Some(id) = unit
+            .strip_prefix("docker-")
+            .and_then(|s| s.strip_suffix(".scope"))
+        {
             // a container on the host network
             p.containers.push(id.chars().take(12).collect());
         } else if unit == "docker.service" || unit == "containerd.service" {
@@ -265,14 +332,26 @@ fn port80() -> Port80 {
         } else if unit.ends_with(".service") && safe(&unit) {
             p.units.push(unit);
         } else {
-            p.other.push(format!("{} (pid {})", if name.is_empty() { "?" } else { &name }, pid));
+            p.other.push(format!(
+                "{} (pid {})",
+                if name.is_empty() { "?" } else { &name },
+                pid
+            ));
         }
     }
     // containers publishing port 80 (also without docker-proxy, when Docker forwards the port itself)
     if crate::sys::have("docker") {
-        let (ok, ids) = crate::sys::run("docker", &["ps", "--filter", "publish=80", "--format", "{{.ID}}"], 20);
+        let (ok, ids) = crate::sys::run(
+            "docker",
+            &["ps", "--filter", "publish=80", "--format", "{{.ID}}"],
+            20,
+        );
         if ok {
-            p.containers.extend(ids.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+            p.containers.extend(
+                ids.lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty()),
+            );
         } else {
             eprintln!("certbot: docker ps failed: {}", crate::sys::last_line(&ids));
         }
@@ -288,7 +367,10 @@ fn port80() -> Port80 {
 /// does the domain have an IPv6 address? (Kanki DNS answers on port 80 over IPv4 only)
 fn has_v6(domain: &str) -> bool {
     use std::net::ToSocketAddrs;
-    (domain, 80).to_socket_addrs().map(|a| a.into_iter().any(|x| x.is_ipv6())).unwrap_or(false)
+    (domain, 80)
+        .to_socket_addrs()
+        .map(|a| a.into_iter().any(|x| x.is_ipv6()))
+        .unwrap_or(false)
 }
 
 /// A program and its arguments
@@ -302,20 +384,54 @@ fn port80_plan(p: &Port80, v6: bool) -> (Vec<String>, Vec<Argv>) {
         // Kanki DNS holds port 80 and answers Let's Encrypt from the webroot: nothing stops
         return (s(&["--webroot", "-w", WEBROOT]), vec![]);
     }
-    let mut units: Vec<&str> = p.units.iter().map(|u| u.as_str()).filter(|u| safe(u)).collect();
+    let mut units: Vec<&str> = p
+        .units
+        .iter()
+        .map(|u| u.as_str())
+        .filter(|u| safe(u))
+        .collect();
     if p.kdns {
         units.push("kanki-dns.service");
     }
-    let containers: Vec<&str> = p.containers.iter().map(|c| c.as_str()).filter(|c| safe(c)).collect();
-    let mut start: Vec<Argv> = units.iter().map(|u| s(&["systemctl", "start", u])).collect();
+    let containers: Vec<&str> = p
+        .containers
+        .iter()
+        .map(|c| c.as_str())
+        .filter(|c| safe(c))
+        .collect();
+    let mut start: Vec<Argv> = units
+        .iter()
+        .map(|u| s(&["systemctl", "start", u]))
+        .collect();
     start.extend(containers.iter().map(|c| s(&["docker", "start", c])));
     let mut how = s(&["--standalone"]);
     if !start.is_empty() {
         // certbot keeps these for its own renewals and runs them through its own shell: only names `safe` lets
         // through (letters, digits, @ . _ - :, never a leading "-") are in them
-        let stop: Vec<String> = units.iter().map(|u| format!("systemctl stop {} || true", u)).chain(containers.iter().map(|c| format!("docker stop {} || true", c))).collect();
-        let back: Vec<String> = units.iter().map(|u| format!("systemctl start {} || true", u)).chain(containers.iter().map(|c| format!("docker start {} || true", c))).collect();
-        how.extend(["--pre-hook".to_string(), stop.join("; "), "--post-hook".to_string(), back.join("; ")]);
+        let stop: Vec<String> = units
+            .iter()
+            .map(|u| format!("systemctl stop {} || true", u))
+            .chain(
+                containers
+                    .iter()
+                    .map(|c| format!("docker stop {} || true", c)),
+            )
+            .collect();
+        let back: Vec<String> = units
+            .iter()
+            .map(|u| format!("systemctl start {} || true", u))
+            .chain(
+                containers
+                    .iter()
+                    .map(|c| format!("docker start {} || true", c)),
+            )
+            .collect();
+        how.extend([
+            "--pre-hook".to_string(),
+            stop.join("; "),
+            "--post-hook".to_string(),
+            back.join("; "),
+        ]);
     }
     (how, start)
 }
@@ -325,7 +441,12 @@ fn units_file(domain: &str) -> String {
 }
 
 fn units(domain: &str) -> Vec<String> {
-    std::fs::read_to_string(units_file(domain)).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| safe(l)).collect()
+    std::fs::read_to_string(units_file(domain))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| safe(l))
+        .collect()
 }
 
 /// certbot's own renewals restart what uses the certificate (read from the state dir at that time)
@@ -334,7 +455,10 @@ fn write_deploy_hook() {
         "#!/bin/sh\n# written by kanki-panel: restart the services that use a renewed certificate\nf={}/$(basename \"$RENEWED_LINEAGE\").units\n[ -f \"$f\" ] || exit 0\nwhile read -r u || [ -n \"$u\" ]; do case \"$u\" in *.service) systemctl restart \"$u\";; esac; done < \"$f\"\nexit 0\n",
         STATE_DIR
     );
-    if std::fs::read_to_string(DEPLOY_HOOK).map(|t| t != script).unwrap_or(true) {
+    if std::fs::read_to_string(DEPLOY_HOOK)
+        .map(|t| t != script)
+        .unwrap_or(true)
+    {
         use std::os::unix::fs::PermissionsExt;
         let res = (|| {
             if let Some(dir) = Path::new(DEPLOY_HOOK).parent() {
@@ -352,15 +476,30 @@ fn write_deploy_hook() {
 /// is the certificate of `domain` close to its end?
 fn expiring(domain: &str) -> bool {
     let secs = (RENEW_DAYS * 86400).to_string();
-    let (_, out) = crate::sys::run("openssl", &["x509", "-checkend", &secs, "-noout", "-in", &files(domain).0], 20);
+    let (_, out) = crate::sys::run(
+        "openssl",
+        &[
+            "x509",
+            "-checkend",
+            &secs,
+            "-noout",
+            "-in",
+            &files(domain).0,
+        ],
+        20,
+    );
     out.contains("will expire") && !out.contains("not expire")
 }
 
 /// "notAfter=Jan  5 12:00:00 2027 GMT" (openssl) -> unix time
 fn parse_end(out: &str) -> Option<i64> {
-    let v = out.lines().find_map(|l| l.trim().strip_prefix("notAfter="))?;
+    let v = out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("notAfter="))?;
     let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
-    chrono::NaiveDateTime::parse_from_str(&v, "%b %d %H:%M:%S %Y GMT").ok().map(|t| t.and_utc().timestamp())
+    chrono::NaiveDateTime::parse_from_str(&v, "%b %d %H:%M:%S %Y GMT")
+        .ok()
+        .map(|t| t.and_utc().timestamp())
 }
 
 /// When the certificate of `domain` ends (unix time), read from the file on disk
@@ -368,7 +507,14 @@ pub fn not_after(domain: &str) -> Option<i64> {
     if !valid_domain(domain) || !have(domain) {
         return None;
     }
-    parse_end(&crate::sys::run("openssl", &["x509", "-enddate", "-noout", "-in", &files(domain).0], 20).1)
+    parse_end(
+        &crate::sys::run(
+            "openssl",
+            &["x509", "-enddate", "-noout", "-in", &files(domain).0],
+            20,
+        )
+        .1,
+    )
 }
 
 /// The reason of the last failed certbot run for `domain` (empty when the last one worked)
@@ -376,7 +522,9 @@ pub fn last_error(domain: &str) -> String {
     if !valid_domain(domain) {
         return String::new();
     }
-    std::fs::read_to_string(format!("{}/{}.fail", STATE_DIR, domain)).map(|t| t.lines().skip(1).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    std::fs::read_to_string(format!("{}/{}.fail", STATE_DIR, domain))
+        .map(|t| t.lines().skip(1).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
 }
 
 /// The certificate is close to its end: get a new one now (certbot's own renewal may have failed; the
@@ -468,14 +616,30 @@ fn webroot_locked(domain: &str) -> Result<(), String> {
     if let Err(e) = std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT)) {
         return fail(format!("SSL: {}: {}", WEBROOT, e));
     }
-    let (ok, out) = certbot_certonly(domain, &["--webroot".to_string(), "-w".to_string(), WEBROOT.to_string()]);
+    let (ok, out) = certbot_certonly(
+        domain,
+        &[
+            "--webroot".to_string(),
+            "-w".to_string(),
+            WEBROOT.to_string(),
+        ],
+    );
     if ok && have(domain) && !expiring(domain) {
         note_ok(domain, &fail_file);
         eprintln!("certbot: {} done (webroot, through the relay)", domain);
         return Ok(());
     }
-    let why = out.lines().rev().find(|l| l.contains("Detail") || l.contains("Problem") || l.contains("Error")).unwrap_or("certbot failed").trim().to_string();
-    fail(format!("SSL for {} on the panel (through the Iran server's port 80) failed: {}", domain, why))
+    let why = out
+        .lines()
+        .rev()
+        .find(|l| l.contains("Detail") || l.contains("Problem") || l.contains("Error"))
+        .unwrap_or("certbot failed")
+        .trim()
+        .to_string();
+    fail(format!(
+        "SSL for {} on the panel (through the Iran server's port 80) failed: {}",
+        domain, why
+    ))
 }
 
 /// Run certbot for `domain` (a new certificate, or a renewal when it is due), with the certificate lock held.
@@ -518,7 +682,11 @@ fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
         match Responder::start() {
             Ok(r) => {
                 responder = Some(r);
-                how = vec!["--webroot".to_string(), "-w".to_string(), WEBROOT.to_string()];
+                how = vec![
+                    "--webroot".to_string(),
+                    "-w".to_string(),
+                    WEBROOT.to_string(),
+                ];
             }
             Err(e) => eprintln!("certbot: {}; certbot --standalone binds port 80 itself", e),
         }
@@ -528,8 +696,17 @@ fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
             return fail(format!("SSL: {}: {}", WEBROOT, e));
         }
     } else if !give_back.is_empty() {
-        let names: Vec<String> = p.units.iter().chain(p.containers.iter()).cloned().chain(p.kdns.then(|| "kanki-dns".to_string())).collect();
-        eprintln!("certbot: port 80 is used by {}: set aside for certbot and given back right after", names.join(", "));
+        let names: Vec<String> = p
+            .units
+            .iter()
+            .chain(p.containers.iter())
+            .cloned()
+            .chain(p.kdns.then(|| "kanki-dns".to_string()))
+            .collect();
+        eprintln!(
+            "certbot: port 80 is used by {}: set aside for certbot and given back right after",
+            names.join(", ")
+        );
     }
     eprintln!("certbot: certificate for {} ...", domain);
     let (ok, out) = certbot_certonly(domain, &how);
@@ -544,7 +721,10 @@ fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
     if ok && have(domain) && !expiring(domain) {
         note_ok(domain, &fail_file);
         // the services that use it (a name without ".service" marks a user inside the agent itself)
-        for u in units(domain).into_iter().filter(|u| u.ends_with(".service") && safe(u)) {
+        for u in units(domain)
+            .into_iter()
+            .filter(|u| u.ends_with(".service") && safe(u))
+        {
             crate::sys::logged("certbot", "systemctl", &["restart", &u], 90);
         }
         eprintln!("certbot: {} done", domain);
@@ -553,7 +733,13 @@ fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
     let why = out
         .lines()
         .rev()
-        .find(|l| l.contains("Detail") || l.contains("Problem") || l.contains("Error") || l.contains("Could not") || l.contains("Another instance"))
+        .find(|l| {
+            l.contains("Detail")
+                || l.contains("Problem")
+                || l.contains("Error")
+                || l.contains("Could not")
+                || l.contains("Another instance")
+        })
         .unwrap_or("certbot failed")
         .trim()
         .to_string();
@@ -565,16 +751,36 @@ fn explain(domain: &str, why: &str, out: &str) -> String {
     let has = |s: &str| out.contains(s);
     let what = if has("Could not bind") || has("Address already in use") {
         let p = port80();
-        let mut v: Vec<String> = p.units.iter().chain(p.containers.iter()).cloned().chain(p.other.iter().cloned()).collect();
+        let mut v: Vec<String> = p
+            .units
+            .iter()
+            .chain(p.containers.iter())
+            .cloned()
+            .chain(p.other.iter().cloned())
+            .collect();
         if p.kdns {
             v.push("kanki-dns".into());
         }
-        format!("port 80 is busy on this server{}", if v.is_empty() { String::new() } else { format!(" ({})", v.join(", ")) })
+        format!(
+            "port 80 is busy on this server{}",
+            if v.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", v.join(", "))
+            }
+        )
     } else if has("NXDOMAIN") || has("No valid IP addresses found") || has("DNS problem") {
         format!("{} has no A record yet (or the DNS change has not spread): point it to this server's IP", domain)
-    } else if has("Timeout during connect") || has("Connection refused") || has("Timeout after connect") || has("connection reset") {
+    } else if has("Timeout during connect")
+        || has("Connection refused")
+        || has("Timeout after connect")
+        || has("connection reset")
+    {
         "Let's Encrypt (outside Iran) could not reach port 80 of this server: the data center or the country's filter blocks port 80 from outside, a firewall of the provider is closed, or the domain points to another IP. Open port 80/TCP in the provider's panel, or switch the domain's record to \"DNS only\" (no CDN) while the certificate is taken".to_string()
-    } else if has("too many certificates") || has("rateLimited") || has("too many failed authorizations") {
+    } else if has("too many certificates")
+        || has("rateLimited")
+        || has("too many failed authorizations")
+    {
         "Let's Encrypt's limit for this domain was reached; wait an hour (or a week for the weekly limit) or use another subdomain".to_string()
     } else if has("Invalid response") || has("unauthorized") || has("403") || has("404") {
         format!("Let's Encrypt reached another server for {}: its A record (or a CDN in front) does not lead to this server", domain)
@@ -631,8 +837,15 @@ impl Drop for Busy {
 fn bind80(port: u16) -> Result<Vec<std::net::TcpListener>, String> {
     let mut v = vec![];
     let mut errs = vec![];
-    for a in [std::net::SocketAddr::from(([0, 0, 0, 0], port)), std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port))] {
-        let sock = match socket2::Socket::new(socket2::Domain::for_address(a), socket2::Type::STREAM, Some(socket2::Protocol::TCP)) {
+    for a in [
+        std::net::SocketAddr::from(([0, 0, 0, 0], port)),
+        std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)),
+    ] {
+        let sock = match socket2::Socket::new(
+            socket2::Domain::for_address(a),
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        ) {
             Ok(s) => s,
             Err(e) => {
                 errs.push(format!("{}: {}", a, e));
@@ -663,7 +876,8 @@ impl Responder {
     /// port 80, with the webroot certbot writes the challenges into
     fn start() -> Result<Responder, String> {
         let r = Self::on(80)?;
-        std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT)).map_err(|e| format!("{}: {}", WEBROOT, e))?;
+        std::fs::create_dir_all(format!("{}/.well-known/acme-challenge", WEBROOT))
+            .map_err(|e| format!("{}: {}", WEBROOT, e))?;
         Ok(r)
     }
 
@@ -710,7 +924,9 @@ fn answer(mut s: std::net::TcpStream) {
     use std::io::{Read, Write};
     // one deadline for the whole request (a read timeout alone restarts with every byte that trickles in)
     let end = std::time::Instant::now() + std::time::Duration::from_secs(RESPONDER_SECS);
-    let set = s.set_nonblocking(false).and_then(|_| s.set_write_timeout(Some(std::time::Duration::from_secs(RESPONDER_SECS))));
+    let set = s
+        .set_nonblocking(false)
+        .and_then(|_| s.set_write_timeout(Some(std::time::Duration::from_secs(RESPONDER_SECS))));
     if set.is_err() {
         return;
     }
@@ -729,7 +945,11 @@ fn answer(mut s: std::net::TcpStream) {
         }
     }
     let head = String::from_utf8_lossy(&buf);
-    let path = head.lines().next().and_then(|l| l.split(' ').nth(1)).unwrap_or("");
+    let path = head
+        .lines()
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap_or("");
     let reply = match challenge(path) {
         Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body),
         None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
@@ -784,13 +1004,25 @@ pub fn forget(domain: &str, unit: &str) {
     crate::sys::remove(Path::new(&format!("{}/{}.fail", STATE_DIR, domain)));
     if Path::new(&ours_file(domain)).exists() {
         if crate::sys::have("certbot")
-            && crate::sys::logged("certbot", "certbot", &["delete", "--cert-name", domain, "--non-interactive"], 60)
+            && crate::sys::logged(
+                "certbot",
+                "certbot",
+                &["delete", "--cert-name", domain, "--non-interactive"],
+                60,
+            )
         {
-            eprintln!("certbot: certificate of {} deleted (nothing uses it any more)", domain);
+            eprintln!(
+                "certbot: certificate of {} deleted (nothing uses it any more)",
+                domain
+            );
         }
         crate::sys::remove(Path::new(&ours_file(domain)));
     }
-    let any_left = std::fs::read_dir(STATE_DIR).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".units"));
+    let any_left = std::fs::read_dir(STATE_DIR)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".units"));
     if !any_left {
         crate::fw::close("acme");
     }
@@ -803,10 +1035,14 @@ pub fn renew_due() {
     if crate::migrate::frozen() {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(STATE_DIR) else { return };
+    let Ok(rd) = std::fs::read_dir(STATE_DIR) else {
+        return;
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let Some(d) = name.strip_suffix(".units") else { continue };
+        let Some(d) = name.strip_suffix(".units") else {
+            continue;
+        };
         if valid_domain(d) && have(d) && expiring(d) {
             if let Err(e) = renew(d) {
                 eprintln!("certbot: renewing {}: {}", d, e);
@@ -854,7 +1090,13 @@ pub struct Taken {
 }
 
 /// services never stopped from the panel, whatever port they hold
-const KEEP: &[&str] = &["ssh.service", "sshd.service", "docker.service", "containerd.service", "systemd-resolved.service"];
+const KEEP: &[&str] = &[
+    "ssh.service",
+    "sshd.service",
+    "docker.service",
+    "containerd.service",
+    "systemd-resolved.service",
+];
 
 /// A listening socket: (inode, port, udp, loopback only)
 type Sock = (String, u16, bool, bool);
@@ -873,7 +1115,10 @@ fn parse_sockets(text: &str, udp: bool) -> Vec<Sock> {
             // 127.x.x.x is stored with its first byte last; ::1 and ::ffff:127.x as below
             let lo = match addr.len() {
                 8 => addr.ends_with("7F"),
-                32 => addr == "00000000000000000000000001000000" || (addr.starts_with("0000000000000000FFFF0000") && addr.ends_with("7F")),
+                32 => {
+                    addr == "00000000000000000000000001000000"
+                        || (addr.starts_with("0000000000000000FFFF0000") && addr.ends_with("7F"))
+                }
                 _ => false,
             };
             Some((f[9].to_string(), port, udp, lo))
@@ -882,10 +1127,15 @@ fn parse_sockets(text: &str, udp: bool) -> Vec<Sock> {
 }
 
 fn sockets() -> Vec<Sock> {
-    [("/proc/net/tcp", false), ("/proc/net/tcp6", false), ("/proc/net/udp", true), ("/proc/net/udp6", true)]
-        .iter()
-        .flat_map(|(f, udp)| parse_sockets(&std::fs::read_to_string(f).unwrap_or_default(), *udp))
-        .collect()
+    [
+        ("/proc/net/tcp", false),
+        ("/proc/net/tcp6", false),
+        ("/proc/net/udp", true),
+        ("/proc/net/udp6", true),
+    ]
+    .iter()
+    .flat_map(|(f, udp)| parse_sockets(&std::fs::read_to_string(f).unwrap_or_default(), *udp))
+    .collect()
 }
 
 /// pid of each of these socket inodes (read from /proc/<pid>/fd)
@@ -895,10 +1145,16 @@ fn owners(inodes: &std::collections::HashSet<String>) -> std::collections::HashM
         return m;
     }
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
-        let Ok(fds) = std::fs::read_dir(format!("/proc/{}/fd", pid)) else { continue };
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{}/fd", pid)) else {
+            continue;
+        };
         for fd in fds.flatten() {
-            let Ok(l) = std::fs::read_link(fd.path()) else { continue };
+            let Ok(l) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
             let l = l.to_string_lossy();
             if let Some(i) = l.strip_prefix("socket:[").and_then(|x| x.strip_suffix(']')) {
                 if inodes.contains(i) {
@@ -920,16 +1176,26 @@ pub fn taken(need: &[(u16, bool)], own: &str) -> Vec<Taken> {
     let inodes = socks.iter().map(|s| s.0.clone()).collect();
     let pid_of = owners(&inodes);
     // (unit, program) of each pid, and every outside port of each unit
-    let mut who: std::collections::HashMap<u32, (String, String)> = std::collections::HashMap::new();
-    let mut unit_ports: std::collections::HashMap<String, Vec<(u16, bool)>> = std::collections::HashMap::new();
+    let mut who: std::collections::HashMap<u32, (String, String)> =
+        std::collections::HashMap::new();
+    let mut unit_ports: std::collections::HashMap<String, Vec<(u16, bool)>> =
+        std::collections::HashMap::new();
     for (inode, port, udp, _) in &socks {
-        let Some(pid) = pid_of.get(inode) else { continue };
+        let Some(pid) = pid_of.get(inode) else {
+            continue;
+        };
         let (unit, _) = who
             .entry(*pid)
             .or_insert_with(|| {
                 (
-                    unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default()),
-                    std::fs::read_to_string(format!("/proc/{}/comm", pid)).unwrap_or_default().trim().to_string(),
+                    unit_of(
+                        &std::fs::read_to_string(format!("/proc/{}/cgroup", pid))
+                            .unwrap_or_default(),
+                    ),
+                    std::fs::read_to_string(format!("/proc/{}/comm", pid))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
                 )
             })
             .clone();
@@ -940,14 +1206,28 @@ pub fn taken(need: &[(u16, bool)], own: &str) -> Vec<Taken> {
         if !need.contains(&(*port, *udp)) {
             continue;
         }
-        let Some(pid) = pid_of.get(inode) else { continue };
+        let Some(pid) = pid_of.get(inode) else {
+            continue;
+        };
         let (unit, prog) = who.get(pid).cloned().unwrap_or_default();
         if !own.is_empty() && unit == own {
             continue;
         }
-        let (free, why) = judge(&unit, unit_ports.get(&unit).map(|v| v.as_slice()).unwrap_or(&[]), need);
+        let (free, why) = judge(
+            &unit,
+            unit_ports.get(&unit).map(|v| v.as_slice()).unwrap_or(&[]),
+            need,
+        );
         let serves = sites_of(&unit);
-        let t = Taken { port: *port, udp: *udp, prog: if prog.is_empty() { "?".into() } else { prog }, unit, free, why, serves };
+        let t = Taken {
+            port: *port,
+            udp: *udp,
+            prog: if prog.is_empty() { "?".into() } else { prog },
+            unit,
+            free,
+            why,
+            serves,
+        };
         if !out.contains(&t) {
             out.push(t);
         }
@@ -960,7 +1240,9 @@ pub fn taken(need: &[(u16, bool)], own: &str) -> Vec<Taken> {
 /// nginx: server_name of the enabled sites)
 fn sites_of(unit: &str) -> Vec<String> {
     match unit {
-        "caddy.service" => caddy_sites(&std::fs::read_to_string("/etc/caddy/Caddyfile").unwrap_or_default()),
+        "caddy.service" => {
+            caddy_sites(&std::fs::read_to_string("/etc/caddy/Caddyfile").unwrap_or_default())
+        }
         "nginx.service" => {
             let mut v: Vec<String> = std::fs::read_dir("/etc/nginx/sites-enabled")
                 .into_iter()
@@ -988,7 +1270,11 @@ fn caddy_sites(text: &str) -> Vec<String> {
         if depth == 0 && t.ends_with('{') {
             let head = t.trim_end_matches('{').trim();
             if !head.is_empty() && !head.starts_with('(') {
-                v.extend(head.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(|s| s.to_string()));
+                v.extend(
+                    head.split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string()),
+                );
             }
         }
         depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
@@ -999,7 +1285,12 @@ fn caddy_sites(text: &str) -> Vec<String> {
 fn nginx_names(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("server_name"))
-        .flat_map(|r| r.trim_end_matches(';').split_whitespace().map(|s| s.trim_end_matches(';').to_string()).collect::<Vec<_>>())
+        .flat_map(|r| {
+            r.trim_end_matches(';')
+                .split_whitespace()
+                .map(|s| s.trim_end_matches(';').to_string())
+                .collect::<Vec<_>>()
+        })
         .filter(|s| !s.is_empty() && s != "_")
         .collect()
 }
@@ -1019,31 +1310,44 @@ fn judge(unit: &str, ports: &[(u16, bool)], need: &[(u16, bool)]) -> (bool, Stri
         return (false, "a system service".into());
     }
     // UDP on a port we need on TCP is the same site (HTTP/3 on 443), not something else it serves
-    let mut other: Vec<String> = ports.iter().filter(|p| !need.contains(p) && !(p.1 && need.contains(&(p.0, false)))).map(|(p, u)| format!("{}/{}", p, if *u { "udp" } else { "tcp" })).collect();
+    let mut other: Vec<String> = ports
+        .iter()
+        .filter(|p| !need.contains(p) && !(p.1 && need.contains(&(p.0, false))))
+        .map(|(p, u)| format!("{}/{}", p, if *u { "udp" } else { "tcp" }))
+        .collect();
     other.sort();
     other.dedup();
     if !other.is_empty() {
-        return (false, format!("it also serves {}: change it by hand", other.join(", ")));
+        return (
+            false,
+            format!("it also serves {}: change it by hand", other.join(", ")),
+        );
     }
     (true, String::new())
 }
 
 /// Does a program that is not Kanki listen on this port from outside? (then its firewall rule stays open)
 pub fn foreign_listener(port: u16, udp: bool) -> bool {
-    let socks: Vec<Sock> = sockets().into_iter().filter(|s| !s.3 && s.1 == port && s.2 == udp).collect();
+    let socks: Vec<Sock> = sockets()
+        .into_iter()
+        .filter(|s| !s.3 && s.1 == port && s.2 == udp)
+        .collect();
     if socks.is_empty() {
         return false;
     }
     let inodes = socks.iter().map(|s| s.0.clone()).collect();
     owners(&inodes).values().any(|pid| {
-        let unit = unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default());
+        let unit =
+            unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default());
         !unit.starts_with("kanki")
     })
 }
 
 /// Does anything listen on this port from outside?
 pub fn listening(port: u16, udp: bool) -> bool {
-    sockets().into_iter().any(|s| !s.3 && s.1 == port && s.2 == udp)
+    sockets()
+        .into_iter()
+        .any(|s| !s.3 && s.1 == port && s.2 == udp)
 }
 
 /// Every port listened on (also 127.0.0.1 only): (port, udp, program, systemd unit), at most every 20 seconds
@@ -1066,8 +1370,13 @@ pub fn listeners() -> Vec<(u16, bool, String, String)> {
     for (inode, port, udp, _) in &socks {
         let (prog, unit) = match pid_of.get(inode) {
             Some(pid) => (
-                std::fs::read_to_string(format!("/proc/{}/comm", pid)).unwrap_or_default().trim().to_string(),
-                unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default()),
+                std::fs::read_to_string(format!("/proc/{}/comm", pid))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                unit_of(
+                    &std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default(),
+                ),
             ),
             // a UDP socket with no process is the kernel's (WireGuard / AmneziaWG)
             None if *udp => ("kernel".to_string(), String::new()),
@@ -1092,8 +1401,13 @@ pub fn public_listeners() -> Vec<(u16, bool, String, String)> {
     for (inode, port, udp, _) in &socks {
         let (prog, unit) = match pid_of.get(inode) {
             Some(pid) => (
-                std::fs::read_to_string(format!("/proc/{}/comm", pid)).unwrap_or_default().trim().to_string(),
-                unit_of(&std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default()),
+                std::fs::read_to_string(format!("/proc/{}/comm", pid))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                unit_of(
+                    &std::fs::read_to_string(format!("/proc/{}/cgroup", pid)).unwrap_or_default(),
+                ),
             ),
             None if *udp => ("kernel".to_string(), String::new()),
             None => ("?".to_string(), String::new()),
@@ -1109,7 +1423,12 @@ pub fn public_listeners() -> Vec<(u16, bool, String, String)> {
 
 /// `listeners` as the agent reports it: [[port, udp, program, unit], ...]
 pub fn listeners_json() -> serde_json::Value {
-    serde_json::Value::Array(listeners().into_iter().map(|(p, u, prog, unit)| serde_json::json!([p, u, prog, unit])).collect())
+    serde_json::Value::Array(
+        listeners()
+            .into_iter()
+            .map(|(p, u, prog, unit)| serde_json::json!([p, u, prog, unit]))
+            .collect(),
+    )
 }
 
 /// The systemd unit this process runs in (kanki-tunnel.service for the agent)
@@ -1121,7 +1440,11 @@ fn own_unit() -> String {
 /// `need` is stopped and disabled (so it does not take them again after a reboot). Returns the ones
 /// stopped. Blocking.
 pub fn free_ports(units: &[String], need: &[(u16, bool)]) -> Vec<String> {
-    let ok: Vec<String> = taken(need, "").into_iter().filter(|t| t.free && units.contains(&t.unit)).map(|t| t.unit).collect();
+    let ok: Vec<String> = taken(need, "")
+        .into_iter()
+        .filter(|t| t.free && units.contains(&t.unit))
+        .map(|t| t.unit)
+        .collect();
     let mut done = vec![];
     for u in ok {
         if done.contains(&u) {
@@ -1139,7 +1462,8 @@ pub fn free_ports(units: &[String], need: &[(u16, bool)]) -> Vec<String> {
 pub fn taken_cached(need: &[(u16, bool)], own: &str) -> Vec<Taken> {
     use std::sync::{Mutex, OnceLock};
     /// service -> (when, the ports asked, the answer)
-    type Cache = std::collections::HashMap<String, (std::time::Instant, Vec<(u16, bool)>, Vec<Taken>)>;
+    type Cache =
+        std::collections::HashMap<String, (std::time::Instant, Vec<(u16, bool)>, Vec<Taken>)>;
     static C: OnceLock<Mutex<Cache>> = OnceLock::new();
     let c = C.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
     if let Some((at, n, v)) = c.lock().unwrap_or_else(|e| e.into_inner()).get(own) {
@@ -1148,7 +1472,10 @@ pub fn taken_cached(need: &[(u16, bool)], own: &str) -> Vec<Taken> {
         }
     }
     let v = taken(need, own);
-    c.lock().unwrap_or_else(|e| e.into_inner()).insert(own.to_string(), (std::time::Instant::now(), need.to_vec(), v.clone()));
+    c.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        own.to_string(),
+        (std::time::Instant::now(), need.to_vec(), v.clone()),
+    );
     v
 }
 
@@ -1168,7 +1495,14 @@ mod tests {
     #[test]
     fn a_name_is_never_an_option() {
         assert!(valid_domain("a-b.example.com"));
-        for d in ["-d.example.com", "--webroot.example.com", "a.-x.com", "a-.example.com", "example", "1.2.3.4"] {
+        for d in [
+            "-d.example.com",
+            "--webroot.example.com",
+            "a.-x.com",
+            "a-.example.com",
+            "example",
+            "1.2.3.4",
+        ] {
             assert!(!valid_domain(d), "{}", d);
         }
     }
@@ -1176,11 +1510,26 @@ mod tests {
     #[test]
     fn listening_sockets_and_loopback() {
         let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 3500007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   991        0 111 1\n   1: 00000000:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 222 1\n   2: 0100A8C0:01BB 0200A8C0:D431 01 00000000:00000000 00:00000000 00000000     0        0 333 1\n";
-        assert_eq!(parse_sockets(tcp, false), vec![("111".to_string(), 53, false, true), ("222".to_string(), 443, false, false)]);
+        assert_eq!(
+            parse_sockets(tcp, false),
+            vec![
+                ("111".to_string(), 53, false, true),
+                ("222".to_string(), 443, false, false)
+            ]
+        );
         let tcp6 = "  sl  local_address remote_address st\n   0: 00000000000000000000000000000000:0050 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 444 1\n   1: 00000000000000000000000001000000:07E3 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 555 1\n";
-        assert_eq!(parse_sockets(tcp6, false), vec![("444".to_string(), 80, false, false), ("555".to_string(), 2019, false, true)]);
+        assert_eq!(
+            parse_sockets(tcp6, false),
+            vec![
+                ("444".to_string(), 80, false, false),
+                ("555".to_string(), 2019, false, true)
+            ]
+        );
         let udp = "  sl  local_address rem_address   st\n   0: 00000000:01BB 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 666 2\n";
-        assert_eq!(parse_sockets(udp, true), vec![("666".to_string(), 443, true, false)]);
+        assert_eq!(
+            parse_sockets(udp, true),
+            vec![("666".to_string(), 443, true, false)]
+        );
     }
 
     #[test]
@@ -1192,7 +1541,10 @@ mod tests {
         let v = taken(&[(port, false)], "");
         assert_eq!(v.len(), 1, "{:?}", v);
         assert_eq!((v[0].port, v[0].udp), (port, false));
-        let me = std::fs::read_to_string("/proc/self/comm").unwrap().trim().to_string();
+        let me = std::fs::read_to_string("/proc/self/comm")
+            .unwrap()
+            .trim()
+            .to_string();
         assert_eq!(v[0].prog, me);
         // nothing on a port that no one holds; 127.0.0.1 only does not count
         let lo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1202,13 +1554,26 @@ mod tests {
     #[test]
     fn sites_a_web_server_serves() {
         let caddy = "{\n  auto_https off\n}\n(common) {\n  header -Server\n}\n# old\ndl.example.net {\n    root * /var/www/dl\n    file_server\n}\nhttps://a.example.com:2053, b.example.com {\n  handle {\n    respond 404\n  }\n}\n";
-        assert_eq!(caddy_sites(caddy), vec!["dl.example.net", "https://a.example.com:2053", "b.example.com"]);
+        assert_eq!(
+            caddy_sites(caddy),
+            vec![
+                "dl.example.net",
+                "https://a.example.com:2053",
+                "b.example.com"
+            ]
+        );
         assert_eq!(nginx_names("server {\n  listen 80;\n  server_name  x.com www.x.com;\n}\nserver { server_name _; }"), vec!["x.com", "www.x.com"]);
     }
 
     #[test]
     fn what_may_be_stopped_for_our_ports() {
-        let need = [(53, true), (53, false), (853, false), (443, false), (80, false)];
+        let need = [
+            (53, true),
+            (53, false),
+            (853, false),
+            (443, false),
+            (80, false),
+        ];
         // Caddy on 80 + 443 (also HTTP/3 on udp 443, its admin on 127.0.0.1 is not counted)
         let caddy = [(80, false), (443, false), (443, true)];
         assert_eq!(judge("caddy.service", &caddy, &need), (true, String::new()));
@@ -1224,8 +1589,14 @@ mod tests {
 
     #[test]
     fn reads_the_end_date_openssl_prints() {
-        assert_eq!(parse_end("notAfter=Jan  5 12:00:00 2027 GMT\n"), Some(1799150400));
-        assert_eq!(parse_end("notAfter=Oct 31 06:37:22 2026 GMT"), Some(1793428642));
+        assert_eq!(
+            parse_end("notAfter=Jan  5 12:00:00 2027 GMT\n"),
+            Some(1799150400)
+        );
+        assert_eq!(
+            parse_end("notAfter=Oct 31 06:37:22 2026 GMT"),
+            Some(1793428642)
+        );
         assert_eq!(parse_end("Could not open file"), None);
     }
 
@@ -1246,43 +1617,100 @@ mod tests {
         assert_eq!(listen_inodes(tcp, 80), vec!["31337"]);
         assert_eq!(listen_inodes(tcp, 8080), vec!["4242"]);
         assert_eq!(unit_of("0::/system.slice/caddy.service\n"), "caddy.service");
-        assert_eq!(unit_of("0::/system.slice/docker-0123456789abcdef.scope\n"), "docker-0123456789abcdef.scope");
-        assert_eq!(unit_of("12:pids:/user.slice/user-0.slice/session-3.scope\n"), "session-3.scope");
+        assert_eq!(
+            unit_of("0::/system.slice/docker-0123456789abcdef.scope\n"),
+            "docker-0123456789abcdef.scope"
+        );
+        assert_eq!(
+            unit_of("12:pids:/user.slice/user-0.slice/session-3.scope\n"),
+            "session-3.scope"
+        );
     }
 
     #[test]
     fn port80_plans() {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
         // only Kanki DNS: webroot, nothing stops
-        let p = Port80 { kdns: true, ..Default::default() };
-        assert_eq!(port80_plan(&p, false), (v(&["--webroot", "-w", WEBROOT]), vec![]));
+        let p = Port80 {
+            kdns: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            port80_plan(&p, false),
+            (v(&["--webroot", "-w", WEBROOT]), vec![])
+        );
         // Kanki DNS but the name has IPv6: stopped for those seconds
         let (how, back) = port80_plan(&p, true);
-        assert_eq!(how, v(&["--standalone", "--pre-hook", "systemctl stop kanki-dns.service || true", "--post-hook", "systemctl start kanki-dns.service || true"]));
+        assert_eq!(
+            how,
+            v(&[
+                "--standalone",
+                "--pre-hook",
+                "systemctl stop kanki-dns.service || true",
+                "--post-hook",
+                "systemctl start kanki-dns.service || true"
+            ])
+        );
         assert_eq!(back, vec![v(&["systemctl", "start", "kanki-dns.service"])]);
         // Caddy and a container: stopped and started again; each hook is one argument, never split by a shell of ours
-        let p = Port80 { units: vec!["caddy.service".into()], containers: vec!["0123456789ab".into()], ..Default::default() };
+        let p = Port80 {
+            units: vec!["caddy.service".into()],
+            containers: vec!["0123456789ab".into()],
+            ..Default::default()
+        };
         let (how, back) = port80_plan(&p, false);
-        assert_eq!(how[2], "systemctl stop caddy.service || true; docker stop 0123456789ab || true");
-        assert_eq!(how[4], "systemctl start caddy.service || true; docker start 0123456789ab || true");
-        assert_eq!(back, vec![v(&["systemctl", "start", "caddy.service"]), v(&["docker", "start", "0123456789ab"])]);
+        assert_eq!(
+            how[2],
+            "systemctl stop caddy.service || true; docker stop 0123456789ab || true"
+        );
+        assert_eq!(
+            how[4],
+            "systemctl start caddy.service || true; docker start 0123456789ab || true"
+        );
+        assert_eq!(
+            back,
+            vec![
+                v(&["systemctl", "start", "caddy.service"]),
+                v(&["docker", "start", "0123456789ab"])
+            ]
+        );
         // a name that would be an option or a command is never in a hook
-        let p = Port80 { units: vec!["--now.service".into(), "a;b.service".into()], ..Default::default() };
+        let p = Port80 {
+            units: vec!["--now.service".into(), "a;b.service".into()],
+            ..Default::default()
+        };
         assert_eq!(port80_plan(&p, false), (v(&["--standalone"]), vec![]));
         // nothing on port 80
-        assert_eq!(port80_plan(&Port80::default(), false), (v(&["--standalone"]), vec![]));
-        assert!(!safe("a$(x).service") && safe("caddy.service") && safe("getty@tty1.service") && !safe("-x.service") && !safe(""));
+        assert_eq!(
+            port80_plan(&Port80::default(), false),
+            (v(&["--standalone"]), vec![])
+        );
+        assert!(
+            !safe("a$(x).service")
+                && safe("caddy.service")
+                && safe("getty@tty1.service")
+                && !safe("-x.service")
+                && !safe("")
+        );
     }
 
     #[test]
     fn the_responder_answers_on_both_families_and_drops_slow_clients() {
         use std::io::{Read, Write};
         // a free port on both families
-        let port = std::net::TcpListener::bind("[::]:0").or_else(|_| std::net::TcpListener::bind("0.0.0.0:0")).unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("[::]:0")
+            .or_else(|_| std::net::TcpListener::bind("0.0.0.0:0"))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let r = Responder::on(port).unwrap();
         for a in ["127.0.0.1", "[::1]"] {
-            let Ok(mut c) = std::net::TcpStream::connect(format!("{}:{}", a, port)) else { continue };
-            c.write_all(b"GET /other HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let Ok(mut c) = std::net::TcpStream::connect(format!("{}:{}", a, port)) else {
+                continue;
+            };
+            c.write_all(b"GET /other HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap();
             let mut out = String::new();
             c.read_to_string(&mut out).unwrap();
             assert!(out.starts_with("HTTP/1.1 404"), "{}: {}", a, out);
@@ -1291,7 +1719,8 @@ mod tests {
         let mut slow = std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).unwrap();
         let t = std::time::Instant::now();
         let mut buf = [0u8; 64];
-        slow.set_read_timeout(Some(std::time::Duration::from_secs(RESPONDER_SECS + 5))).unwrap();
+        slow.set_read_timeout(Some(std::time::Duration::from_secs(RESPONDER_SECS + 5)))
+            .unwrap();
         for _ in 0..(RESPONDER_SECS * 2) {
             if slow.write_all(b"G").is_err() {
                 break;
@@ -1303,11 +1732,17 @@ mod tests {
         }
         let n = slow.read(&mut buf).unwrap_or(0);
         assert_eq!(n, 0, "a half request got an answer");
-        assert!(t.elapsed().as_secs() <= RESPONDER_SECS + 3, "kept {:?}", t.elapsed());
+        assert!(
+            t.elapsed().as_secs() <= RESPONDER_SECS + 3,
+            "kept {:?}",
+            t.elapsed()
+        );
         drop(r);
         // every request is counted out again
         let end = std::time::Instant::now() + std::time::Duration::from_secs(RESPONDER_SECS + 2);
-        while BUSY.load(std::sync::atomic::Ordering::Acquire) != 0 && std::time::Instant::now() < end {
+        while BUSY.load(std::sync::atomic::Ordering::Acquire) != 0
+            && std::time::Instant::now() < end
+        {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(BUSY.load(std::sync::atomic::Ordering::Acquire), 0);

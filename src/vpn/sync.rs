@@ -60,7 +60,12 @@ pub struct SyncResp {
 }
 
 fn loadavg() -> String {
-    std::fs::read_to_string("/proc/loadavg").unwrap_or_default().split_whitespace().take(3).collect::<Vec<_>>().join(" ")
+    std::fs::read_to_string("/proc/loadavg")
+        .unwrap_or_default()
+        .split_whitespace()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// This server's keys, ports and params (used to build client configs)
@@ -86,7 +91,9 @@ pub fn local_info(app: &App) -> Value {
 /// would hold a worker thread (and every request waiting on it) for a moment on each round
 pub async fn local_info_async(app: &Arc<App>) -> Value {
     let a = app.clone();
-    tokio::task::spawn_blocking(move || local_info(&a)).await.unwrap_or_else(|_| json!({}))
+    tokio::task::spawn_blocking(move || local_info(&a))
+        .await
+        .unwrap_or_else(|_| json!({}))
 }
 
 /// Apply on this server
@@ -143,8 +150,8 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
         crate::mtu::apply_ifaces(&mtu);
         r
     })
-        .await
-        .unwrap_or_default();
+    .await
+    .unwrap_or_default();
     let port = app.env.get("HY2_STATS_PORT").cloned().unwrap_or_default();
     let secret = app.env.get("HY2_SECRET").cloned().unwrap_or_default();
     crate::hy2::kick(&port, &secret, &gone).await;
@@ -159,7 +166,11 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     }
     *hy2_caps().lock().unwrap_or_else(|e| e.into_inner()) = req.hy2_cap.clone();
     // disconnect Hysteria2 users who are no longer allowed (expired / over quota / disabled)
-    let mut kick: Vec<String> = hy2_online.keys().filter(|k| !hy2_names.contains(*k)).cloned().collect();
+    let mut kick: Vec<String> = hy2_online
+        .keys()
+        .filter(|k| !hy2_names.contains(*k))
+        .cloned()
+        .collect();
     // more sessions here than the limit leaves for this server: Hysteria can only drop all sessions of
     // a user, and the login check then lets back in no more than allowed
     for (k, c) in hy2_online.iter() {
@@ -178,7 +189,13 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     MIXPLUS_GONE.call_once(|| {
         tokio::task::spawn_blocking(|| crate::fw::close("kcore"));
     });
-    SyncResp { wg: w, awg: a, hy2, hy2_online, now: now() }
+    SyncResp {
+        wg: w,
+        awg: a,
+        hy2,
+        hy2_online,
+        now: now(),
+    }
 }
 
 /// Retired cores: microtun and KPING (3.60) and the removed gaming core (3.85). What they left on a server
@@ -193,25 +210,74 @@ pub fn forget_retired() {
             crate::fw::close(k);
         }
         crate::mtu::forget_iface("mtun0");
-        for f in ["/var/lib/kanki/kping.json", "/var/lib/kanki/kping-node.json"] {
+        for f in [
+            "/var/lib/kanki/kping.json",
+            "/var/lib/kanki/kping-node.json",
+        ] {
             if let Err(e) = crate::hy2::remove_if_present(f) {
                 eprintln!("retire: {}: {}", f, e);
             }
         }
-        for (subnet, iface) in [("10.79.0.0/16", "mtun0"), ("10.80.0.0/16", "mtun0"), ("10.81.0.0/16", "kping0")] {
+        for (subnet, iface) in [
+            ("10.79.0.0/16", "mtun0"),
+            ("10.80.0.0/16", "mtun0"),
+            ("10.81.0.0/16", "kping0"),
+        ] {
             let rules: [&[&str]; 4] = [
-                &["-t", "nat", "POSTROUTING", "-s", subnet, "!", "-o", iface, "-j", "MASQUERADE"],
+                &[
+                    "-t",
+                    "nat",
+                    "POSTROUTING",
+                    "-s",
+                    subnet,
+                    "!",
+                    "-o",
+                    iface,
+                    "-j",
+                    "MASQUERADE",
+                ],
                 &["-t", "filter", "FORWARD", "-i", iface, "-j", "ACCEPT"],
-                &["-t", "filter", "FORWARD", "-o", iface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
-                &["-t", "mangle", "FORWARD", "-o", iface, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"],
+                &[
+                    "-t",
+                    "filter",
+                    "FORWARD",
+                    "-o",
+                    iface,
+                    "-m",
+                    "conntrack",
+                    "--ctstate",
+                    "RELATED,ESTABLISHED",
+                    "-j",
+                    "ACCEPT",
+                ],
+                &[
+                    "-t",
+                    "mangle",
+                    "FORWARD",
+                    "-o",
+                    iface,
+                    "-p",
+                    "tcp",
+                    "--tcp-flags",
+                    "SYN,RST",
+                    "SYN",
+                    "-j",
+                    "TCPMSS",
+                    "--clamp-mss-to-pmtu",
+                ],
             ];
             for r in rules {
                 // the same rule may have been put in twice; take every copy (at most a few)
                 for _ in 0..4 {
                     let mut a: Vec<&str> = vec![r[0], r[1], "-D", r[2]];
                     a.extend(&r[3..]);
-                    let ok = std::process::Command::new("iptables").args(&a).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                        .status().map(|x| x.success()).unwrap_or(false);
+                    let ok = std::process::Command::new("iptables")
+                        .args(&a)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .map(|x| x.success())
+                        .unwrap_or(false);
                     if !ok {
                         break;
                     }
@@ -226,13 +292,22 @@ pub fn forget_retired() {
 fn retire_emergency() {
     const UNIT_FILE: &str = "/etc/systemd/system/kanki-emergency.service";
     if std::path::Path::new(UNIT_FILE).exists() {
-        match std::process::Command::new("systemctl").args(["disable", "--now", "-q", "kanki-emergency.service"]).output() {
-            Ok(o) if !o.status.success() => eprintln!("retire emergency chat: systemctl disable failed ({})", o.status),
+        match std::process::Command::new("systemctl")
+            .args(["disable", "--now", "-q", "kanki-emergency.service"])
+            .output()
+        {
+            Ok(o) if !o.status.success() => eprintln!(
+                "retire emergency chat: systemctl disable failed ({})",
+                o.status
+            ),
             Ok(_) => {}
             Err(e) => eprintln!("retire emergency chat: cannot run systemctl: {}", e),
         }
         remove_logged(UNIT_FILE, false);
-        if let Err(e) = std::process::Command::new("systemctl").arg("daemon-reload").output() {
+        if let Err(e) = std::process::Command::new("systemctl")
+            .arg("daemon-reload")
+            .output()
+        {
             eprintln!("retire emergency chat: cannot reload systemd: {}", e);
         }
     }
@@ -247,13 +322,22 @@ fn retire_gaming_core() {
     const UNIT: &str = "kanki-mix.service";
     const UNIT_FILE: &str = "/etc/systemd/system/kanki-mix.service";
     if std::path::Path::new(UNIT_FILE).exists() {
-        match std::process::Command::new("systemctl").args(["disable", "--now", "-q", UNIT]).output() {
-            Ok(o) if !o.status.success() => eprintln!("retire gaming core: systemctl disable failed ({})", o.status),
+        match std::process::Command::new("systemctl")
+            .args(["disable", "--now", "-q", UNIT])
+            .output()
+        {
+            Ok(o) if !o.status.success() => eprintln!(
+                "retire gaming core: systemctl disable failed ({})",
+                o.status
+            ),
             Ok(_) => {}
             Err(e) => eprintln!("retire gaming core: cannot run systemctl: {}", e),
         }
         remove_logged(UNIT_FILE, false);
-        if let Err(e) = std::process::Command::new("systemctl").arg("daemon-reload").output() {
+        if let Err(e) = std::process::Command::new("systemctl")
+            .arg("daemon-reload")
+            .output()
+        {
             eprintln!("retire gaming core: cannot reload systemd: {}", e);
         }
     }
@@ -264,7 +348,10 @@ fn retire_gaming_core() {
             let mut a: Vec<&str> = vec!["-w", "-t", "nat", "-D"];
             a.extend(rule.split_whitespace().skip(1));
             match std::process::Command::new(ipt).args(&a).output() {
-                Ok(o) if !o.status.success() => eprintln!("retire gaming core: {} could not delete a NAT rule ({})", ipt, o.status),
+                Ok(o) if !o.status.success() => eprintln!(
+                    "retire gaming core: {} could not delete a NAT rule ({})",
+                    ipt, o.status
+                ),
                 Ok(_) => {}
                 Err(e) => eprintln!("retire gaming core: cannot run {}: {}", ipt, e),
             }
@@ -276,10 +363,17 @@ fn retire_gaming_core() {
 /// The NAT PREROUTING rules the retired gaming core left (`-A PREROUTING … kanki-mix-hop …`); none when the
 /// table cannot be read (no iptables, no NAT)
 fn hop_rules(ipt: &str) -> Vec<String> {
-    match std::process::Command::new(ipt).args(["-w", "-t", "nat", "-S", "PREROUTING"]).output() {
+    match std::process::Command::new(ipt)
+        .args(["-w", "-t", "nat", "-S", "PREROUTING"])
+        .output()
+    {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()
-            .filter(|l| l.starts_with("-A PREROUTING ") && l.split_whitespace().any(|w| w.trim_matches('"') == "kanki-mix-hop"))
+            .filter(|l| {
+                l.starts_with("-A PREROUTING ")
+                    && l.split_whitespace()
+                        .any(|w| w.trim_matches('"') == "kanki-mix-hop")
+            })
             .map(|l| l.replace('"', ""))
             .collect(),
         _ => vec![],
@@ -288,7 +382,11 @@ fn hop_rules(ipt: &str) -> Vec<String> {
 
 /// Removes a file or a folder; a missing one is fine, any other failure is logged
 fn remove_logged(path: &str, dir: bool) {
-    let r = if dir { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    let r = if dir {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
     if let Err(e) = r {
         if e.kind() != std::io::ErrorKind::NotFound {
             eprintln!("cannot remove {}: {}", path, e);
@@ -315,7 +413,8 @@ fn hy2_caps() -> &'static Mutex<HashMap<String, i64>> {
 
 /// when each switched-off node was last given its empty user list
 fn off_checked() -> &'static std::sync::Mutex<HashMap<String, i64>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<HashMap<String, i64>>> = std::sync::OnceLock::new();
+    static M: std::sync::OnceLock<std::sync::Mutex<HashMap<String, i64>>> =
+        std::sync::OnceLock::new();
     M.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
@@ -324,8 +423,12 @@ fn off_checked() -> &'static std::sync::Mutex<HashMap<String, i64>> {
 /// connection. A key counts once it moved real data (1 KB) and stays counted while anything moves
 /// (keepalives every 25 s) within `LIVE_FOR` seconds; extra sync rounds a second apart change nothing.
 fn live_peer(uid: i64, node: &str, proto: &str, moved: i64, now: i64) -> bool {
-    static LIVE: std::sync::OnceLock<Mutex<HashMap<(i64, String, String), i64>>> = std::sync::OnceLock::new();
-    let mut live = LIVE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    static LIVE: std::sync::OnceLock<Mutex<HashMap<(i64, String, String), i64>>> =
+        std::sync::OnceLock::new();
+    let mut live = LIVE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let key = (uid, node.to_string(), proto.to_string());
     let was = live.get(&key).copied();
     // a key that was last counted long ago (closed, then opened again) is new: one ping must not make
@@ -337,8 +440,12 @@ fn live_peer(uid: i64, node: &str, proto: &str, moved: i64, now: i64) -> bool {
     }
     // a little data in two rounds in a row (an idle phone's keepalives every 25 s: it never moves 1 KB in
     // one round, so after a panel restart it stayed «0 connections»); a ping moves data in one round only
-    static SMALL: std::sync::OnceLock<Mutex<HashMap<(i64, String, String), i64>>> = std::sync::OnceLock::new();
-    let mut small = SMALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    static SMALL: std::sync::OnceLock<Mutex<HashMap<(i64, String, String), i64>>> =
+        std::sync::OnceLock::new();
+    let mut small = SMALL
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if moved > 0 {
         match small.get(&key).copied() {
             Some(t) if now - t >= 20 && now - t < NEW_AFTER => {
@@ -367,7 +474,8 @@ fn live_peer(uid: i64, node: &str, proto: &str, moved: i64, now: i64) -> bool {
 /// A Hysteria2 session the server reports: it counts once it moved real data
 /// (1 KB) and then for as long as the server keeps it. A ping logs in and leaves without moving data.
 fn sessions() -> &'static Mutex<HashMap<(i64, String, String), i64>> {
-    static S: std::sync::OnceLock<Mutex<HashMap<(i64, String, String), i64>>> = std::sync::OnceLock::new();
+    static S: std::sync::OnceLock<Mutex<HashMap<(i64, String, String), i64>>> =
+        std::sync::OnceLock::new();
     S.get_or_init(Default::default)
 }
 
@@ -390,7 +498,10 @@ fn live_session(uid: i64, node: &str, proto: &str, moved: i64) -> bool {
 
 /// Forget the sessions of `node` that are no longer open there
 fn forget_sessions(node: &str, open: impl Fn(i64, &str) -> bool) {
-    sessions().lock().unwrap_or_else(|e| e.into_inner()).retain(|(u, n, p), _| n != node || open(*u, p));
+    sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(u, n, p), _| n != node || open(*u, p));
 }
 
 /// How long a WireGuard / AmneziaWG key or a Hysteria2 session counts as connected after the last data it moved.
@@ -428,7 +539,14 @@ impl Limits {
     /// One sync round: `units` are the live connections (user, node, protocol, devices) of the nodes in
     /// `answered`; `eps` the addresses of the devices on one WireGuard / AmneziaWG key, oldest first.
     /// True when something was shut, dropped or let in.
-    pub fn round(&mut self, units: &[(i64, String, String, i64)], eps: &HashMap<(i64, String, String), Vec<String>>, answered: &HashSet<String>, max: &HashMap<i64, i64>, now: i64) -> bool {
+    pub fn round(
+        &mut self,
+        units: &[(i64, String, String, i64)],
+        eps: &HashMap<(i64, String, String), Vec<String>>,
+        answered: &HashSet<String>,
+        max: &HashMap<i64, i64>,
+        now: i64,
+    ) -> bool {
         for n in answered {
             self.heard.insert(n.clone(), now);
         }
@@ -438,7 +556,9 @@ impl Limits {
         let heard = &self.heard;
         let mut all: Vec<(i64, String, String, i64)> = vec![];
         let mut at: HashMap<(i64, String, String), usize> = HashMap::new();
-        let kept = self.last.iter().filter(|x| !answered.contains(&x.1) && heard.get(&x.1).is_some_and(|t| now - t < CARRY_FOR));
+        let kept = self.last.iter().filter(|x| {
+            !answered.contains(&x.1) && heard.get(&x.1).is_some_and(|t| now - t < CARRY_FOR)
+        });
         for x in units.iter().chain(kept) {
             // the same user, node and protocol twice (two devices on one config) is that many devices
             match at.get(&(x.0, x.1.clone(), x.2.clone())) {
@@ -450,7 +570,10 @@ impl Limits {
             }
         }
         self.last = all.clone();
-        let live: HashSet<(i64, String, String)> = all.iter().map(|(u, n, p, _)| (*u, n.clone(), p.clone())).collect();
+        let live: HashSet<(i64, String, String)> = all
+            .iter()
+            .map(|(u, n, p, _)| (*u, n.clone(), p.clone()))
+            .collect();
         self.since.retain(|k, _| live.contains(k));
         for k in &live {
             self.since.entry(k.clone()).or_insert(now);
@@ -460,7 +583,11 @@ impl Limits {
         self.blocked.retain(|k, _| live.contains(k));
         let mut per: HashMap<i64, Vec<(i64, String, String, i64)>> = HashMap::new();
         for (u, n, p, c) in all {
-            let t = self.since.get(&(u, n.clone(), p.clone())).copied().unwrap_or(now);
+            let t = self
+                .since
+                .get(&(u, n.clone(), p.clone()))
+                .copied()
+                .unwrap_or(now);
             per.entry(u).or_default().push((t, n, p, c));
         }
         self.open.clear();
@@ -492,7 +619,10 @@ impl Limits {
                         for (i, a) in addrs.iter().enumerate() {
                             let extra = if xray {
                                 let net = crate::xray::panel::ip_net(a);
-                                let k = nets.iter().position(|x| *x == net).unwrap_or_else(|| { nets.push(net); nets.len() - 1 });
+                                let k = nets.iter().position(|x| *x == net).unwrap_or_else(|| {
+                                    nets.push(net);
+                                    nets.len() - 1
+                                });
                                 k >= take as usize
                             } else {
                                 i >= take as usize
@@ -517,7 +647,12 @@ impl Limits {
     /// The users this server and protocol is shut for now
     pub fn shut_on(&self, node: &str, proto: &str) -> Vec<i64> {
         let k = (node.to_string(), proto.to_string());
-        let mut v: Vec<i64> = self.open.iter().filter(|(_, s)| !s.contains_key(&k)).map(|(u, _)| *u).collect();
+        let mut v: Vec<i64> = self
+            .open
+            .iter()
+            .filter(|(_, s)| !s.contains_key(&k))
+            .map(|(u, _)| *u)
+            .collect();
         v.sort();
         v
     }
@@ -529,31 +664,49 @@ impl Limits {
 
     /// Is this server and protocol shut for the user now?
     pub fn is_shut(&self, user: i64, node: &str, proto: &str) -> bool {
-        self.open.get(&user).is_some_and(|s| !s.contains_key(&(node.to_string(), proto.to_string())))
+        self.open
+            .get(&user)
+            .is_some_and(|s| !s.contains_key(&(node.to_string(), proto.to_string())))
     }
 
     /// How many devices the user may have on this server and protocol now (None = no limit reached)
     pub fn allowed(&self, user: i64, node: &str, proto: &str) -> Option<i64> {
-        self.open.get(&user).map(|s| s.get(&(node.to_string(), proto.to_string())).copied().unwrap_or(0))
+        self.open.get(&user).map(|s| {
+            s.get(&(node.to_string(), proto.to_string()))
+                .copied()
+                .unwrap_or(0)
+        })
     }
 
     /// The addresses to drop on a node: "wg 1.2.3.4:5678"
     pub fn blocks_on(&self, node: &str) -> Vec<String> {
-        let mut v: Vec<String> = self.blocked.iter().filter(|(k, _)| k.1 == node && k.2 != "xray").flat_map(|(k, a)| a.iter().map(move |x| format!("{} {}", k.2, x))).collect();
+        let mut v: Vec<String> = self
+            .blocked
+            .iter()
+            .filter(|(k, _)| k.1 == node && k.2 != "xray")
+            .flat_map(|(k, a)| a.iter().map(move |x| format!("{} {}", k.2, x)))
+            .collect();
         v.sort();
         v
     }
 
     /// The devices dropped on a node for a protocol: (user, address)
     pub fn dropped_on(&self, node: &str, proto: &str) -> Vec<(i64, String)> {
-        let mut v: Vec<(i64, String)> = self.blocked.iter().filter(|(k, _)| k.1 == node && k.2 == proto).flat_map(|(k, a)| a.iter().map(move |x| (k.0, x.clone()))).collect();
+        let mut v: Vec<(i64, String)> = self
+            .blocked
+            .iter()
+            .filter(|(k, _)| k.1 == node && k.2 == proto)
+            .flat_map(|(k, a)| a.iter().map(move |x| (k.0, x.clone())))
+            .collect();
         v.sort();
         v
     }
 
     /// Is this device of the user dropped there now?
     pub fn is_dropped(&self, user: i64, node: &str, proto: &str, addr: &str) -> bool {
-        self.blocked.get(&(user, node.to_string(), proto.to_string())).is_some_and(|v| v.iter().any(|x| x == addr))
+        self.blocked
+            .get(&(user, node.to_string(), proto.to_string()))
+            .is_some_and(|v| v.iter().any(|x| x == addr))
     }
 }
 
@@ -567,7 +720,11 @@ pub fn limits() -> &'static Mutex<Limits> {
 pub async fn live_sessions(app: &App, username: &str) -> i64 {
     let port = app.env.get("HY2_STATS_PORT").cloned().unwrap_or_default();
     let secret = app.env.get("HY2_SECRET").cloned().unwrap_or_default();
-    let h = crate::hy2::online(&port, &secret).await.get(username).copied().unwrap_or(0);
+    let h = crate::hy2::online(&port, &secret)
+        .await
+        .get(username)
+        .copied()
+        .unwrap_or(0);
     match crate::hy2::moving_known(username, now()) {
         Some(real) if h > 0 => hy2_devices(h, real),
         _ => h,
@@ -600,8 +757,12 @@ fn grants() -> &'static Mutex<Grants> {
 
 /// One Hysteria2 login at a time per user (the count and the grant go together)
 fn login_lock(user: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static L: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
-    let mut m = L.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    static L: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let mut m = L
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // 3.85: a lock nobody holds or waits on is dropped (the map held every name that ever logged in)
     if m.len() >= 256 {
         m.retain(|_, l| Arc::strong_count(l) > 1);
@@ -611,15 +772,31 @@ fn login_lock(user: &str) -> Arc<tokio::sync::Mutex<()>> {
 
 /// Connection-limit check used by Hysteria2 auth
 pub async fn conn_allowed(app: &App, username: &str) -> bool {
-    let (max, total) = app.limits.lock().unwrap_or_else(|e| e.into_inner()).get(username).copied().unwrap_or((0, 0));
+    let (max, total) = app
+        .limits
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(username)
+        .copied()
+        .unwrap_or((0, 0));
     if max <= 0 {
         return true;
     }
     let lock = login_lock(username);
     let _one = lock.lock().await;
-    let reported = app.reported.lock().unwrap_or_else(|e| e.into_inner()).get(username).copied().unwrap_or(0);
+    let reported = app
+        .reported
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(username)
+        .copied()
+        .unwrap_or(0);
     let elsewhere = (total - reported).max(0);
-    let cap = hy2_caps().lock().unwrap_or_else(|e| e.into_inner()).get(username).copied();
+    let cap = hy2_caps()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(username)
+        .copied();
     let live = live_sessions(app, username).await;
     let t = std::time::Instant::now();
     let mut g = grants().lock().unwrap_or_else(|e| e.into_inner());
@@ -637,7 +814,10 @@ fn desired_for(app: &App, users: &[User], n: &Node) -> (SyncReq, Vec<(i64, Strin
     let has = |k: &str| info[k].as_str().map(|s| !s.is_empty()).unwrap_or(false);
     let off = crate::cores::off_list(app, &n.id);
     let is_off = |c: &str| off.iter().any(|x| x == c);
-    let (wg_on, awg_on) = (has("wg_pub") && !is_off("wg"), has("awg_pub") && !is_off("awg"));
+    let (wg_on, awg_on) = (
+        has("wg_pub") && !is_off("wg"),
+        has("awg_pub") && !is_off("awg"),
+    );
     let limit_on = app.db.get("conn_limit_on") != "0";
     let mut req = SyncReq::default();
     let mut map = vec![];
@@ -645,7 +825,10 @@ fn desired_for(app: &App, users: &[User], n: &Node) -> (SyncReq, Vec<(i64, Strin
     let shut = |u: &User, p: &str| lim.is_shut(u.id, &n.id, p);
     // drain: no new users here, on any core; the users assigned by name or there when it was drained stay
     let keep = app.db.drain_keep(n);
-    let here: Vec<&User> = users.iter().filter(|u| u.active() && app.db.serves(u, n, keep.as_ref())).collect();
+    let here: Vec<&User> = users
+        .iter()
+        .filter(|u| u.active() && app.db.serves(u, n, keep.as_ref()))
+        .collect();
     req.kcore = Some(serde_json::json!({}));
     req.block = lim.blocks_on(&n.id);
     req.off = off.clone();
@@ -656,21 +839,34 @@ fn desired_for(app: &App, users: &[User], n: &Node) -> (SyncReq, Vec<(i64, Strin
                 continue;
             }
             if let Some(p) = app.db.ensure_peer(u.id, &n.id, proto) {
-                let spec = PeerSpec { pubkey: p.pubkey.clone(), psk: p.psk.clone(), ip: p.ip.clone() };
-                if proto == "wg" { req.wg.push(spec) } else { req.awg.push(spec) }
+                let spec = PeerSpec {
+                    pubkey: p.pubkey.clone(),
+                    psk: p.psk.clone(),
+                    ip: p.ip.clone(),
+                };
+                if proto == "wg" {
+                    req.wg.push(spec)
+                } else {
+                    req.awg.push(spec)
+                }
                 map.push((u.id, proto.to_string(), p.pubkey));
             }
         }
         if u.has_proto("hy2") && !is_off("hy2") && !shut(u, "hy2") {
             // the links carry the derived password; a link made before 3.51 carries the code, which the node only
             // gets as a one-way digest (3.85.2: the code itself never leaves the panel)
-            req.hy2.insert(crate::creds::hy2_pass(u), u.username.clone());
-            req.hy2.insert(crate::hy2::code_key(&u.code), u.username.clone());
+            req.hy2
+                .insert(crate::creds::hy2_pass(u), u.username.clone());
+            req.hy2
+                .insert(crate::hy2::code_key(&u.code), u.username.clone());
             if let Some(a) = lim.allowed(u.id, &n.id, "hy2") {
                 req.hy2_cap.insert(u.username.clone(), a);
             }
         }
-        req.limits.insert(u.username.clone(), (if limit_on { u.max_conn } else { 0 }, u.online));
+        req.limits.insert(
+            u.username.clone(),
+            (if limit_on { u.max_conn } else { 0 }, u.online),
+        );
     }
     (req, map)
 }
@@ -695,7 +891,11 @@ pub async fn sync_all(app: &Arc<App>) {
     let mut peer_writes: Vec<PeerWrite> = vec![];
 
     let all_nodes = app.db.nodes();
-    let enabled: HashSet<String> = all_nodes.iter().filter(|n| n.enabled).map(|n| n.id.clone()).collect();
+    let enabled: HashSet<String> = all_nodes
+        .iter()
+        .filter(|n| n.enabled)
+        .map(|n| n.id.clone())
+        .collect();
     // a node whose VPN is switched off serves nobody: its users are taken off (an empty sync), so a
     // relay server keeps its ports free and an old peer cannot keep using it. These run beside the
     // enabled ones, with a short timeout: an unreachable one must not hold the round.
@@ -703,7 +903,11 @@ pub async fn sync_all(app: &Arc<App>) {
     for n in all_nodes.iter().filter(|n| !n.enabled).cloned() {
         // the panel server's own info (version, services, load) stays fresh while its VPN is off too
         if n.id == "local" {
-            db_log(app, "UPDATE nodes SET info=?1 WHERE id='local'", &[&local_info_async(app).await.to_string()]);
+            db_log(
+                app,
+                "UPDATE nodes SET info=?1 WHERE id='local'",
+                &[&local_info_async(app).await.to_string()],
+            );
         }
         // once it is empty (or did not answer), checked again every 5 minutes
         {
@@ -715,16 +919,32 @@ pub async fn sync_all(app: &Arc<App>) {
             g.insert(n.id.clone(), now());
         }
         off_jobs.push(async move {
-            let empty = SyncReq { kcore: Some(serde_json::json!({})), ..Default::default() };
+            let empty = SyncReq {
+                kcore: Some(serde_json::json!({})),
+                ..Default::default()
+            };
             let local = n.id == "local";
             // 3.85: the answer carries the last counters of the users taken off: they are counted too
             let resp = if local {
                 Some(apply_local(app, empty).await)
             } else {
-                tokio::time::timeout(OFF_TIMEOUT, remote_sync(app, &n, &empty)).await.ok().and_then(|r| r.ok())
+                tokio::time::timeout(OFF_TIMEOUT, remote_sync(app, &n, &empty))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
             };
             let ok = resp.is_some();
-            let info = if ok && !local { tokio::time::timeout(OFF_TIMEOUT, remote_info(app, &n.address, &n.token, n.insecure)).await.ok().flatten() } else { None };
+            let info = if ok && !local {
+                tokio::time::timeout(
+                    OFF_TIMEOUT,
+                    remote_info(app, &n.address, &n.token, n.insecure),
+                )
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
             (n, resp, info)
         });
     }
@@ -741,23 +961,46 @@ pub async fn sync_all(app: &Arc<App>) {
         let (req, map) = desired_for(app, &users, &n);
         jobs.push(async move {
             let want = req.wg.len() + req.awg.len();
-            let resp: Result<SyncResp, String> = if local { Ok(apply_local(app, req).await) } else { remote_sync(app, &n, &req).await };
+            let resp: Result<SyncResp, String> = if local {
+                Ok(apply_local(app, req).await)
+            } else {
+                remote_sync(app, &n, &req).await
+            };
             (n, map, want, resp)
         });
     }
-    let (offs, results) = futures_util::future::join(futures_util::future::join_all(off_jobs), futures_util::future::join_all(jobs)).await;
+    let (offs, results) = futures_util::future::join(
+        futures_util::future::join_all(off_jobs),
+        futures_util::future::join_all(jobs),
+    )
+    .await;
     for (n, resp, info) in offs {
         // "off" only once it really took the empty list
         let ok = resp.is_some();
         let state = if ok { "off" } else { "offline" };
-        db_log(app, "UPDATE nodes SET online=?1, sync_state=?2 WHERE id=?3", &[&(ok as i64), &state, &n.id]);
+        db_log(
+            app,
+            "UPDATE nodes SET online=?1, sync_state=?2 WHERE id=?3",
+            &[&(ok as i64), &state, &n.id],
+        );
         if let Some(info) = info {
             crate::srvtraffic::note(app, &format!("n:{}", n.id), &info["stats"]["net"]);
-            db_log(app, "UPDATE nodes SET info=?1, last_sync=?2 WHERE id=?3", &[&info.to_string(), &now(), &n.id]);
+            db_log(
+                app,
+                "UPDATE nodes SET info=?1, last_sync=?2 WHERE id=?3",
+                &[&info.to_string(), &now(), &n.id],
+            );
         }
         if let Some(resp) = resp {
             let before = add_bytes.clone();
-            count_taken_off(app, &n.id, &resp, &HashSet::new(), &mut add_bytes, &mut peer_writes);
+            count_taken_off(
+                app,
+                &n.id,
+                &resp,
+                &HashSet::new(),
+                &mut add_bytes,
+                &mut peer_writes,
+            );
             count_hy2(&resp, &by_name, &mut add_bytes);
             note_sources(&n.name, &[], &before, &add_bytes, &mut by_src);
         }
@@ -771,14 +1014,35 @@ pub async fn sync_all(app: &Arc<App>) {
             Err(e) if e.contains(crate::pin::MISMATCH) => "pin mismatch",
             Err(_) => "offline",
             Ok(r) => {
-                let have = map.iter().filter(|(_, proto, pk)| if proto == "wg" { r.wg.contains_key(pk) } else { r.awg.contains_key(pk) }).count();
-                if have == want { "synced" } else { "mismatch" }
+                let have = map
+                    .iter()
+                    .filter(|(_, proto, pk)| {
+                        if proto == "wg" {
+                            r.wg.contains_key(pk)
+                        } else {
+                            r.awg.contains_key(pk)
+                        }
+                    })
+                    .count();
+                if have == want {
+                    "synced"
+                } else {
+                    "mismatch"
+                }
             }
         };
         if ok {
-            db_log(app, "UPDATE nodes SET online=1, last_sync=?1, sync_state=?2 WHERE id=?3", &[&now(), &state, &n.id]);
+            db_log(
+                app,
+                "UPDATE nodes SET online=1, last_sync=?1, sync_state=?2 WHERE id=?3",
+                &[&now(), &state, &n.id],
+            );
         } else {
-            db_log(app, "UPDATE nodes SET online=0, sync_state=?1 WHERE id=?2", &[&state, &n.id]);
+            db_log(
+                app,
+                "UPDATE nodes SET online=0, sync_state=?1 WHERE id=?2",
+                &[&state, &n.id],
+            );
         }
         if !local && ok {
             // the server's info (CPU, memory, its network counters) is read beside the round, not in it: a
@@ -791,7 +1055,11 @@ pub async fn sync_all(app: &Arc<App>) {
                     let _reading = reading;
                     if let Some(info) = remote_info(&a, &n2.address, &n2.token, n2.insecure).await {
                         crate::srvtraffic::note(&a, &format!("n:{}", n2.id), &info["stats"]["net"]);
-                        db_log(&a, "UPDATE nodes SET info=?1 WHERE id=?2", &[&info.to_string(), &n2.id]);
+                        db_log(
+                            &a,
+                            "UPDATE nodes SET info=?1 WHERE id=?2",
+                            &[&info.to_string(), &n2.id],
+                        );
                     }
                 });
             }
@@ -817,15 +1085,33 @@ pub async fn sync_all(app: &Arc<App>) {
             if let Some(p) = app.db.peer(uid, &n.id, &proto) {
                 moved = peer_delta(st.rx, st.tx, p.rx, p.tx);
                 add_to(&mut add_bytes, uid, moved);
-                peer_writes.push(PeerWrite { uid, node: n.id.clone(), proto: proto.clone(), rx: st.rx.max(0), tx: st.tx.max(0) });
+                peer_writes.push(PeerWrite {
+                    uid,
+                    node: n.id.clone(),
+                    proto: proto.clone(),
+                    rx: st.rx.max(0),
+                    tx: st.tx.max(0),
+                });
             }
-            if st.handshake > 0 && node_now - st.handshake < 180 && live_peer(uid, &n.id, &proto, moved, now()) {
+            if st.handshake > 0
+                && node_now - st.handshake < 180
+                && live_peer(uid, &n.id, &proto, moved, now())
+            {
                 here.push((uid, proto.clone()));
                 // one config on several devices: its address keeps changing between them (a phone that
                 // changes network changes it once)
                 let t = node_now;
-                let active: Vec<String> = st.eps.iter().filter(|e| t - e.last < 30).map(|e| e.at.clone()).collect();
-                let devices = if st.flips >= 3 && active.len() >= 2 { active.len() as i64 } else { 1 };
+                let active: Vec<String> = st
+                    .eps
+                    .iter()
+                    .filter(|e| t - e.last < 30)
+                    .map(|e| e.at.clone())
+                    .collect();
+                let devices = if st.flips >= 3 && active.len() >= 2 {
+                    active.len() as i64
+                } else {
+                    1
+                };
                 if devices > 1 {
                     eps.insert((uid, n.id.clone(), proto.clone()), active);
                 }
@@ -837,7 +1123,12 @@ pub async fn sync_all(app: &Arc<App>) {
         }
         count_hy2(&resp, &by_name, &mut add_bytes);
         // data each user moved here this round, per protocol (a session that never moved data is a ping)
-        let moved = |name: &String| -> i64 { resp.hy2.get(name).map(|(rx, tx)| rx.max(&0).saturating_add(*tx.max(&0))).unwrap_or(0) };
+        let moved = |name: &String| -> i64 {
+            resp.hy2
+                .get(name)
+                .map(|(rx, tx)| rx.max(&0).saturating_add(*tx.max(&0)))
+                .unwrap_or(0)
+        };
         for (name, c) in resp.hy2_online.iter() {
             if let Some(uid) = by_name.get(name) {
                 if *c > 0 && live_session(*uid, &n.id, "hy2", moved(name)) {
@@ -849,14 +1140,36 @@ pub async fn sync_all(app: &Arc<App>) {
             }
         }
         // sessions that ended here are forgotten (a new one has to move data again to count)
-        let open_now: HashSet<(String, &str)> = resp.hy2_online.iter().filter(|x| *x.1 > 0).map(|x| (x.0.clone(), "hy2")).collect();
-        forget_sessions(&n.id, |uid, proto| users.iter().find(|u| u.id == uid).is_some_and(|u| open_now.contains(&(u.username.clone(), proto))));
+        let open_now: HashSet<(String, &str)> = resp
+            .hy2_online
+            .iter()
+            .filter(|x| *x.1 > 0)
+            .map(|x| (x.0.clone(), "hy2"))
+            .collect();
+        forget_sessions(&n.id, |uid, proto| {
+            users
+                .iter()
+                .find(|u| u.id == uid)
+                .is_some_and(|u| open_now.contains(&(u.username.clone(), proto)))
+        });
         note_sources(&n.name, &here, &before, &add_bytes, &mut by_src);
         crate::live::set_vpn(&n.id, &n.name, here);
         answered.insert(n.id.clone());
     }
     let limit_on = app.db.get("conn_limit_on") != "0";
-    let max: HashMap<i64, i64> = users.iter().map(|u| (u.id, if limit_on && u.active() { u.max_conn } else { 0 })).collect();
+    let max: HashMap<i64, i64> = users
+        .iter()
+        .map(|u| {
+            (
+                u.id,
+                if limit_on && u.active() {
+                    u.max_conn
+                } else {
+                    0
+                },
+            )
+        })
+        .collect();
     // Xray counts like the others (its servers report every 5 seconds)
     let (xu, xe, xa) = crate::xray::panel::live_units(now());
     // … and in the account's «connections» too (they were only used for the limit: an Xray user showed 0)
@@ -884,7 +1197,13 @@ pub async fn sync_all(app: &Arc<App>) {
     // (30 seconds of a fast download is hundreds of megabytes)
     let ran_out = users.iter().any(|u| {
         let add = add_bytes.get(&u.id).copied().unwrap_or(0);
-        u.active() && add > 0 && !User { used_bytes: u.used_bytes + add, ..u.clone() }.active()
+        u.active()
+            && add > 0
+            && !User {
+                used_bytes: u.used_bytes + add,
+                ..u.clone()
+            }
+            .active()
     });
     if ran_out {
         crate::api::spawn_sync(app);
@@ -894,11 +1213,14 @@ pub async fn sync_all(app: &Arc<App>) {
         let _one = after_limit_lock();
         let al = app.db.get("after_limit");
         if al.len() > 2 {
-            if let Ok(serde_json::Value::Object(mut m)) = serde_json::from_str::<serde_json::Value>(&al) {
+            if let Ok(serde_json::Value::Object(mut m)) =
+                serde_json::from_str::<serde_json::Value>(&al)
+            {
                 let n = m.len();
                 m.retain(|k, _| users.iter().any(|u| u.id.to_string() == *k && !u.active()));
                 if m.len() != n {
-                    app.db.set("after_limit", &serde_json::Value::Object(m).to_string());
+                    app.db
+                        .set("after_limit", &serde_json::Value::Object(m).to_string());
                 }
             }
         }
@@ -912,7 +1234,11 @@ pub async fn sync_all(app: &Arc<App>) {
             }
         }
         let on = online.get(&u.id).copied().unwrap_or(0);
-        let last = seen.get(&u.id).copied().unwrap_or(u.last_seen).max(u.last_seen);
+        let last = seen
+            .get(&u.id)
+            .copied()
+            .unwrap_or(u.last_seen)
+            .max(u.last_seen);
         if add > 0 || on != u.online || last != u.last_seen {
             user_writes.push((u.id, add, on, last));
         }
@@ -933,7 +1259,11 @@ struct PeerWrite {
 }
 
 /// The peers' counters and the users' traffic (id, bytes added, online, last seen) of one round, all or nothing
-fn save_round(app: &App, peers: &[PeerWrite], users: &[(i64, i64, i64, i64)]) -> Result<(), String> {
+fn save_round(
+    app: &App,
+    peers: &[PeerWrite],
+    users: &[(i64, i64, i64, i64)],
+) -> Result<(), String> {
     if peers.is_empty() && users.is_empty() {
         return Ok(());
     }
@@ -953,7 +1283,11 @@ fn save_round(app: &App, peers: &[PeerWrite], users: &[(i64, i64, i64, i64)]) ->
 /// A write whose failure is logged (node state and info: the next round writes them again)
 fn db_log(app: &App, sql: &str, p: &[&dyn rusqlite::ToSql]) {
     if let Err(e) = app.db.exec(sql, p) {
-        eprintln!("sync: {}: {}", sql.split_whitespace().take(3).collect::<Vec<_>>().join(" "), e);
+        eprintln!(
+            "sync: {}: {}",
+            sql.split_whitespace().take(3).collect::<Vec<_>>().join(" "),
+            e
+        );
     }
 }
 
@@ -962,7 +1296,11 @@ fn db_log(app: &App, sql: &str, p: &[&dyn rusqlite::ToSql]) {
 fn peer_delta(rx: i64, tx: i64, prev_rx: i64, prev_tx: i64) -> i64 {
     let total = rx.max(0).saturating_add(tx.max(0));
     let prev = prev_rx.max(0).saturating_add(prev_tx.max(0));
-    if total >= prev { total - prev } else { total }
+    if total >= prev {
+        total - prev
+    } else {
+        total
+    }
 }
 
 fn add_to(m: &mut HashMap<i64, i64>, uid: i64, b: i64) {
@@ -974,11 +1312,22 @@ fn add_to(m: &mut HashMap<i64, i64>, uid: i64, b: i64) {
 
 /// Traffic of the keys a node reports that are not (or no longer) given to it: taken off this round, their last
 /// counters still count
-fn count_taken_off(app: &App, node: &str, resp: &SyncResp, mine: &HashSet<&str>, add: &mut HashMap<i64, i64>, writes: &mut Vec<PeerWrite>) {
+fn count_taken_off(
+    app: &App,
+    node: &str,
+    resp: &SyncResp,
+    mine: &HashSet<&str>,
+    add: &mut HashMap<i64, i64>,
+    writes: &mut Vec<PeerWrite>,
+) {
     for (proto, stats) in [("wg", &resp.wg), ("awg", &resp.awg)] {
         for (pk, st) in stats.iter().filter(|(k, _)| !mine.contains(k.as_str())) {
             let row: Result<Option<(i64, i64, i64)>, rusqlite::Error> = app.db.with(|c| {
-                rusqlite::OptionalExtension::optional(c.query_row("SELECT user_id,rx,tx FROM peers WHERE node_id=?1 AND proto=?2 AND pubkey=?3", rusqlite::params![node, proto, pk], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))
+                rusqlite::OptionalExtension::optional(c.query_row(
+                    "SELECT user_id,rx,tx FROM peers WHERE node_id=?1 AND proto=?2 AND pubkey=?3",
+                    rusqlite::params![node, proto, pk],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ))
             });
             let (uid, prx, ptx) = match row {
                 Ok(Some(x)) => x,
@@ -991,7 +1340,13 @@ fn count_taken_off(app: &App, node: &str, resp: &SyncResp, mine: &HashSet<&str>,
             let delta = peer_delta(st.rx, st.tx, prx, ptx);
             if delta > 0 {
                 add_to(add, uid, delta);
-                writes.push(PeerWrite { uid, node: node.to_string(), proto: proto.to_string(), rx: st.rx.max(0), tx: st.tx.max(0) });
+                writes.push(PeerWrite {
+                    uid,
+                    node: node.to_string(),
+                    proto: proto.to_string(),
+                    rx: st.rx.max(0),
+                    tx: st.tx.max(0),
+                });
             }
         }
     }
@@ -1007,12 +1362,33 @@ fn count_hy2(resp: &SyncResp, by_name: &HashMap<String, i64>, add: &mut HashMap<
 }
 
 /// Where the bytes a node added this round came from ("server · protocols"), for «after the limit»
-fn note_sources(node: &str, here: &[(i64, String)], before: &HashMap<i64, i64>, add: &HashMap<i64, i64>, by_src: &mut HashMap<i64, Vec<(String, i64)>>) {
+fn note_sources(
+    node: &str,
+    here: &[(i64, String)],
+    before: &HashMap<i64, i64>,
+    add: &HashMap<i64, i64>,
+    by_src: &mut HashMap<i64, Vec<(String, i64)>>,
+) {
     for (uid, b) in add.iter() {
         let d = b.saturating_sub(before.get(uid).copied().unwrap_or(0));
         if d > 0 {
-            let protos: Vec<&str> = here.iter().filter(|x| x.0 == *uid).map(|x| x.1.as_str()).collect();
-            by_src.entry(*uid).or_default().push((format!("{} · {}", node, if protos.is_empty() { "?".to_string() } else { protos.join("+") }), d));
+            let protos: Vec<&str> = here
+                .iter()
+                .filter(|x| x.0 == *uid)
+                .map(|x| x.1.as_str())
+                .collect();
+            by_src.entry(*uid).or_default().push((
+                format!(
+                    "{} · {}",
+                    node,
+                    if protos.is_empty() {
+                        "?".to_string()
+                    } else {
+                        protos.join("+")
+                    }
+                ),
+                d,
+            ));
         }
     }
 }
@@ -1024,11 +1400,16 @@ struct Reading(String);
 impl Reading {
     fn set() -> std::sync::MutexGuard<'static, HashSet<String>> {
         static READING: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
-        READING.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+        READING
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn start(id: &str) -> Option<Reading> {
-        Self::set().insert(id.to_string()).then(|| Reading(id.to_string()))
+        Self::set()
+            .insert(id.to_string())
+            .then(|| Reading(id.to_string()))
     }
 }
 
@@ -1053,7 +1434,8 @@ pub fn note_after_limit(app: &App, u: &User, src: &str, bytes: i64) {
         return;
     }
     let _one = after_limit_lock();
-    let mut all: serde_json::Value = serde_json::from_str(&app.db.get("after_limit")).unwrap_or(serde_json::json!({}));
+    let mut all: serde_json::Value =
+        serde_json::from_str(&app.db.get("after_limit")).unwrap_or(serde_json::json!({}));
     if !all.is_object() {
         all = serde_json::json!({});
     }
@@ -1068,7 +1450,10 @@ pub fn note_after_limit(app: &App, u: &User, src: &str, bytes: i64) {
     // only the users that still exist, at most 500
     if let Some(m) = all.as_object_mut() {
         if m.len() > 500 {
-            let mut v: Vec<(String, i64)> = m.iter().map(|(k, v)| (k.clone(), v["last"].as_i64().unwrap_or(0))).collect();
+            let mut v: Vec<(String, i64)> = m
+                .iter()
+                .map(|(k, v)| (k.clone(), v["last"].as_i64().unwrap_or(0)))
+                .collect();
             v.sort_by_key(|x| x.1);
             for (k, _) in v.iter().take(m.len() - 500) {
                 m.remove(k);
@@ -1076,12 +1461,16 @@ pub fn note_after_limit(app: &App, u: &User, src: &str, bytes: i64) {
         }
     }
     app.db.set("after_limit", &all.to_string());
-    eprintln!("traffic after the limit: user {} ({}) moved {} bytes on {}", u.id, u.username, bytes, src);
+    eprintln!(
+        "traffic after the limit: user {} ({}) moved {} bytes on {}",
+        u.id, u.username, bytes, src
+    );
 }
 
 /// What a user moved after the limit, by source: { "src": { "<server · protocol>": bytes }, "last": time }
 pub fn after_limit_of(app: &App, uid: i64) -> serde_json::Value {
-    let all: serde_json::Value = serde_json::from_str(&app.db.get("after_limit")).unwrap_or(serde_json::json!({}));
+    let all: serde_json::Value =
+        serde_json::from_str(&app.db.get("after_limit")).unwrap_or(serde_json::json!({}));
     all[uid.to_string()].clone()
 }
 
@@ -1111,10 +1500,16 @@ pub const SIGN_FROM: &str = "3.65.0";
 /// version that reads wrong cannot reopen the fallback). 3.85: a node that never reported a version (just
 /// added, its info lost) is not taken for an old one: every install since 3.65 takes signed requests.
 fn node_legacy(app: &App, n: &Node) -> bool {
-    if [n.id.as_str(), n.address.as_str()].iter().any(|k| node_sig(app, k).known()) {
+    if [n.id.as_str(), n.address.as_str()]
+        .iter()
+        .any(|k| node_sig(app, k).known())
+    {
         return false;
     }
-    let v = serde_json::from_str::<Value>(&n.info).ok().and_then(|i| i["version"].as_str().map(|s| s.to_string())).unwrap_or_default();
+    let v = serde_json::from_str::<Value>(&n.info)
+        .ok()
+        .and_then(|i| i["version"].as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
     legacy_version(&v)
 }
 
@@ -1158,7 +1553,10 @@ pub fn node_sig(app: &App, key: &str) -> NodeSig {
         Ok(m) => m.get(key).copied().unwrap_or_default(),
         Err(e) => {
             eprintln!("{}: every node is held to signed requests and answers", e);
-            NodeSig { signed: true, replies: true }
+            NodeSig {
+                signed: true,
+                replies: true,
+            }
         }
     }
 }
@@ -1175,10 +1573,14 @@ fn raise_node_sig(app: &App, key: &str, signed: bool, replies: bool) {
         }
     };
     let cur = m.get(key).copied().unwrap_or_default();
-    let next = NodeSig { signed: cur.signed || signed, replies: cur.replies || replies };
+    let next = NodeSig {
+        signed: cur.signed || signed,
+        replies: cur.replies || replies,
+    };
     if next != cur {
         m.insert(key.to_string(), next);
-        app.db.set("node_sig", &serde_json::to_string(&m).unwrap_or_default());
+        app.db
+            .set("node_sig", &serde_json::to_string(&m).unwrap_or_default());
     }
 }
 
@@ -1195,7 +1597,8 @@ pub fn forget_node_sig(app: &App, keys: &[&str]) {
     let before = m.len();
     m.retain(|k, _| !keys.contains(&k.as_str()));
     if m.len() != before {
-        app.db.set("node_sig", &serde_json::to_string(&m).unwrap_or_default());
+        app.db
+            .set("node_sig", &serde_json::to_string(&m).unwrap_or_default());
     }
 }
 
@@ -1216,7 +1619,18 @@ impl NodeAnswer {
 /// token, as before; a node known to be newer never sees the token. One client per node (kept-alive
 /// connections are reused round after round).
 #[allow(clippy::too_many_arguments)]
-async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool, method: reqwest::Method, path: &str, body: Option<Vec<u8>>, timeout: std::time::Duration, legacy: bool) -> Result<NodeAnswer, String> {
+async fn node_call(
+    app: &App,
+    key: &str,
+    addr: &str,
+    token: &str,
+    insecure: bool,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Vec<u8>>,
+    timeout: std::time::Duration,
+    legacy: bool,
+) -> Result<NodeAnswer, String> {
     let c = app.node_client(key, insecure);
     let url = format!("{}{}", addr.trim_end_matches('/'), path);
     // 3.85.2: over plain http a body is sealed (only for a node that said it opens sealed bodies), and so is its answer
@@ -1226,13 +1640,19 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
         let mut rb = c.request(method.clone(), &url).timeout(timeout);
         if seal && !bare {
             let nonce = crate::sign::new_nonce();
-            let sealed = crate::sign::seal_body(token, crate::sign::Way::Request, &nonce, &raw).ok_or_else(|| format!("{}: the request could not be sealed", addr))?;
+            let sealed = crate::sign::seal_body(token, crate::sign::Way::Request, &nonce, &raw)
+                .ok_or_else(|| format!("{}: the request could not be sealed", addr))?;
             let hs = crate::sign::headers_with(token, &nonce, method.as_str(), path, &sealed);
-            rb = rb.header(reqwest::header::CONTENT_TYPE, "application/json").header(crate::sign::ENC, crate::sign::ENC_V1).body(sealed);
+            rb = rb
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(crate::sign::ENC, crate::sign::ENC_V1)
+                .body(sealed);
             return Ok((hs.into_iter().fold(rb, |rb, (k, v)| rb.header(k, v)), nonce));
         }
         if body.is_some() {
-            rb = rb.header(reqwest::header::CONTENT_TYPE, "application/json").body(raw.clone());
+            rb = rb
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(raw.clone());
         }
         let (mut rb, nonce) = crate::sign::sign_nonce(rb, token, method.as_str(), path, &raw);
         if bare {
@@ -1245,7 +1665,9 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
     let keys = [key, addr];
     // 3.85: only an unsigned refusal from a node that never signed may lead to the bare token (a signed 401 is
     // a real node saying no; a node that ever signed is never asked the old way, whatever `legacy` says)
-    let fallback = legacy && !crate::sign::reply_signed(r.headers()) && !keys.iter().any(|k| node_sig(app, k).known());
+    let fallback = legacy
+        && !crate::sign::reply_signed(r.headers())
+        && !keys.iter().any(|k| node_sig(app, k).known());
     if r.status() == reqwest::StatusCode::UNAUTHORIZED && fallback {
         // a node from before 3.65: the bare token as before (its answer is not signed either)
         let (rb, _) = build(true)?;
@@ -1260,7 +1682,15 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
     // 3.69: the node's answer, signed and bound to this request (a node from 3.69 on): a changed or replayed one is
     // refused; once a node signed, an unsigned answer is refused too
     if crate::sign::reply_signed(&h) {
-        crate::sign::verify_reply(token, &nonce, &h, status.as_u16(), &body, crate::util::now()).map_err(|r| format!("{}: the answer {}", addr, r.text()))?;
+        crate::sign::verify_reply(
+            token,
+            &nonce,
+            &h,
+            status.as_u16(),
+            &body,
+            crate::util::now(),
+        )
+        .map_err(|r| format!("{}: the answer {}", addr, r.text()))?;
         for k in keys {
             raise_node_sig(app, k, status.is_success(), true);
         }
@@ -1268,13 +1698,23 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
             if h.get(crate::sign::ENC).and_then(|v| v.to_str().ok()) != Some(crate::sign::ENC_V1) {
                 return Err(format!("{}: the answer is not sealed", addr));
             }
-            let plain = crate::sign::open_body(token, crate::sign::Way::Reply, &nonce, &body).ok_or_else(|| format!("{}: the sealed answer does not open", addr))?;
-            return Ok(NodeAnswer { status, body: bytes::Bytes::from(plain) });
+            let plain = crate::sign::open_body(token, crate::sign::Way::Reply, &nonce, &body)
+                .ok_or_else(|| format!("{}: the sealed answer does not open", addr))?;
+            return Ok(NodeAnswer {
+                status,
+                body: bytes::Bytes::from(plain),
+            });
         }
     } else if seal {
-        return Err(format!("{}: the answer to a sealed request is not signed: refused", addr));
+        return Err(format!(
+            "{}: the answer to a sealed request is not signed: refused",
+            addr
+        ));
     } else if keys.iter().any(|k| node_sig(app, k).replies) {
-        return Err(format!("{}: the answer is not signed (this node signed before): refused", addr));
+        return Err(format!(
+            "{}: the answer is not signed (this node signed before): refused",
+            addr
+        ));
     } else if status.is_success() {
         // a node of 3.65 – 3.68: it took the signed request; the bare token never goes to it again
         for k in keys {
@@ -1286,18 +1726,34 @@ async fn node_call(app: &App, key: &str, addr: &str, token: &str, insecure: bool
 
 /// A node address over plain http (no TLS)
 fn plain_http(addr: &str) -> bool {
-    addr.trim().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    addr.trim()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
 }
 
 /// Whether the node known under `key` said it opens sealed bodies (`seal` in its info, agents from 3.85.2 on)
 fn node_seals(app: &App, key: &str) -> bool {
-    app.db.node(key).is_some_and(|n| crate::api::node_info(&n)["seal"].as_bool() == Some(true))
+    app.db
+        .node(key)
+        .is_some_and(|n| crate::api::node_info(&n)["seal"].as_bool() == Some(true))
 }
 
 async fn remote_sync(app: &App, n: &Node, req: &SyncReq) -> Result<SyncResp, String> {
     // a sync answers within seconds; the self-signed client's long timeout is for updates
     let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-    let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, "/agent/sync", Some(body), SYNC_TIMEOUT, node_legacy(app, n)).await?;
+    let r = node_call(
+        app,
+        &n.id,
+        &n.address,
+        &n.token,
+        n.insecure,
+        reqwest::Method::POST,
+        "/agent/sync",
+        Some(body),
+        SYNC_TIMEOUT,
+        node_legacy(app, n),
+    )
+    .await?;
     if !r.status.is_success() {
         return Err(format!("the node answered {}", r.status));
     }
@@ -1318,7 +1774,11 @@ pub fn refresh_after_update(app: &Arc<App>, mut nodes: Vec<Node>, want: &str) {
             for n in nodes {
                 match remote_info(&a, &n.address, &n.token, n.insecure).await {
                     Some(info) => {
-                        db_log(&a, "UPDATE nodes SET info=?1, online=1 WHERE id=?2", &[&info.to_string(), &n.id]);
+                        db_log(
+                            &a,
+                            "UPDATE nodes SET info=?1, online=1 WHERE id=?2",
+                            &[&info.to_string(), &n.id],
+                        );
                         if !want.is_empty() && info["version"].as_str() != Some(want.as_str()) {
                             left.push(n);
                         }
@@ -1339,18 +1799,46 @@ pub async fn remote_info(app: &App, addr: &str, token: &str, insecure: bool) -> 
 }
 
 /// `remote_info` with the reason it failed
-pub async fn remote_info_res(app: &App, addr: &str, token: &str, insecure: bool) -> Result<Value, String> {
+pub async fn remote_info_res(
+    app: &App,
+    addr: &str,
+    token: &str,
+    insecure: bool,
+) -> Result<Value, String> {
     probe_info(app, addr, addr, token, insecure).await
 }
 
 /// `remote_info_res` with its certificate pin and signing state kept under `key` (a joining node is first
 /// asked under a one-off key, so the pins of a node already known are not touched before it answered)
-pub async fn probe_info(app: &App, key: &str, addr: &str, token: &str, insecure: bool) -> Result<Value, String> {
+pub async fn probe_info(
+    app: &App,
+    key: &str,
+    addr: &str,
+    token: &str,
+    insecure: bool,
+) -> Result<Value, String> {
     // keyed by address: for a node being added this is also the TOFU first contact. A node the panel
     // already knows as newer never gets the bare token; one being added may still be from before.
     let legacy = !node_sig(app, addr).signed
-        && app.db.nodes().into_iter().find(|n| n.address.trim_end_matches('/') == addr.trim_end_matches('/')).is_some_and(|n| node_legacy(app, &n));
-    let r = node_call(app, key, addr, token, insecure, reqwest::Method::GET, "/agent/info", None, SYNC_TIMEOUT, legacy).await?;
+        && app
+            .db
+            .nodes()
+            .into_iter()
+            .find(|n| n.address.trim_end_matches('/') == addr.trim_end_matches('/'))
+            .is_some_and(|n| node_legacy(app, &n));
+    let r = node_call(
+        app,
+        key,
+        addr,
+        token,
+        insecure,
+        reqwest::Method::GET,
+        "/agent/info",
+        None,
+        SYNC_TIMEOUT,
+        legacy,
+    )
+    .await?;
     if !r.status.is_success() {
         return Err(format!("the node answered {}", r.status));
     }
@@ -1367,11 +1855,28 @@ const INFO_TEXT_MAX: usize = 4096;
 /// to a sane length; nesting deeper than any real info is dropped.
 pub fn clean_info(v: Value, depth: usize) -> Value {
     match v {
-        Value::String(s) => Value::String(s.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | '`')).take(INFO_TEXT_MAX).collect()),
-        Value::Array(a) if depth < INFO_DEPTH => Value::Array(a.into_iter().map(|x| clean_info(x, depth + 1)).collect()),
+        Value::String(s) => Value::String(
+            s.chars()
+                .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | '`'))
+                .take(INFO_TEXT_MAX)
+                .collect(),
+        ),
+        Value::Array(a) if depth < INFO_DEPTH => {
+            Value::Array(a.into_iter().map(|x| clean_info(x, depth + 1)).collect())
+        }
         Value::Object(o) if depth < INFO_DEPTH => Value::Object(
             o.into_iter()
-                .map(|(k, x)| (k.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')).take(64).collect::<String>(), clean_info(x, depth + 1)))
+                .map(|(k, x)| {
+                    (
+                        k.chars()
+                            .filter(|c| {
+                                c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
+                            })
+                            .take(64)
+                            .collect::<String>(),
+                        clean_info(x, depth + 1),
+                    )
+                })
                 .collect(),
         ),
         Value::Array(_) | Value::Object(_) => Value::Null,
@@ -1380,16 +1885,49 @@ pub fn clean_info(v: Value, depth: usize) -> Value {
 }
 
 pub async fn remote_post(app: &App, n: &Node, path: &str) -> Option<Value> {
-    let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, None, std::time::Duration::from_secs(120), node_legacy(app, n)).await;
+    let r = node_call(
+        app,
+        &n.id,
+        &n.address,
+        &n.token,
+        n.insecure,
+        reqwest::Method::POST,
+        path,
+        None,
+        std::time::Duration::from_secs(120),
+        node_legacy(app, n),
+    )
+    .await;
     answer_of(n, path, r)
 }
 
 /// `remote_post` / `remote_post_json` for a server that was deleted from the panel: the same call, but a server that is
 /// gone does not fill the log (the caller decides what a failure means: `api::spawn_node_removal` notes it once)
-pub async fn remote_call_quiet(app: &App, n: &Node, path: &str, body: Option<&Value>) -> Result<Value, String> {
-    let raw = match body { Some(b) => Some(serde_json::to_vec(b).map_err(|e| e.to_string())?), None => None };
+pub async fn remote_call_quiet(
+    app: &App,
+    n: &Node,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let raw = match body {
+        Some(b) => Some(serde_json::to_vec(b).map_err(|e| e.to_string())?),
+        None => None,
+    };
     let wait = std::time::Duration::from_secs(if body.is_some() { 60 } else { 120 });
-    let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, raw, wait, node_legacy(app, n)).await.map_err(|e| e.to_string())?;
+    let r = node_call(
+        app,
+        &n.id,
+        &n.address,
+        &n.token,
+        n.insecure,
+        reqwest::Method::POST,
+        path,
+        raw,
+        wait,
+        node_legacy(app, n),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if !r.status.is_success() {
         return Err(format!("the node answered {}", r.status));
     }
@@ -1404,7 +1942,10 @@ fn answer_of(n: &Node, path: &str, r: Result<NodeAnswer, String>) -> Option<Valu
             eprintln!("node {}: {} answered {}", n.name, path, r.status);
             None
         }
-        Ok(r) => r.json::<Value>().map_err(|e| eprintln!("node {}: {} answered: {}", n.name, path, e)).ok(),
+        Ok(r) => r
+            .json::<Value>()
+            .map_err(|e| eprintln!("node {}: {} answered: {}", n.name, path, e))
+            .ok(),
         Err(e) => {
             eprintln!("node {}: {}: {}", n.name, path, e);
             None
@@ -1414,7 +1955,19 @@ fn answer_of(n: &Node, path: &str, r: Result<NodeAnswer, String>) -> Option<Valu
 
 pub async fn remote_post_json(app: &App, n: &Node, path: &str, body: &Value) -> Option<Value> {
     let raw = serde_json::to_vec(body).ok()?;
-    let r = node_call(app, &n.id, &n.address, &n.token, n.insecure, reqwest::Method::POST, path, Some(raw), std::time::Duration::from_secs(60), node_legacy(app, n)).await;
+    let r = node_call(
+        app,
+        &n.id,
+        &n.address,
+        &n.token,
+        n.insecure,
+        reqwest::Method::POST,
+        path,
+        Some(raw),
+        std::time::Duration::from_secs(60),
+        node_legacy(app, n),
+    )
+    .await;
     answer_of(n, path, r)
 }
 
@@ -1442,7 +1995,13 @@ mod live_tests {
     }
 
     impl Limits {
-        fn round_t(&mut self, units: &[(i64, String, String, i64)], answered: &HashSet<String>, max: &HashMap<i64, i64>, now: i64) -> bool {
+        fn round_t(
+            &mut self,
+            units: &[(i64, String, String, i64)],
+            answered: &HashSet<String>,
+            max: &HashMap<i64, i64>,
+            now: i64,
+        ) -> bool {
             self.round(units, &HashMap::new(), answered, max, now)
         }
     }
@@ -1452,15 +2011,26 @@ mod live_tests {
         let mut l = Limits::default();
         let max: HashMap<i64, i64> = [(1, 1), (2, 2)].into_iter().collect();
         let eps: HashMap<(i64, String, String), Vec<String>> = [
-            ((1, "de".to_string(), "wg".to_string()), vec!["1.1.1.1:1000".to_string(), "2.2.2.2:2000".to_string()]),
-            ((2, "de".to_string(), "wg".to_string()), vec!["3.3.3.3:1".to_string(), "4.4.4.4:2".to_string()]),
-        ].into_iter().collect();
+            (
+                (1, "de".to_string(), "wg".to_string()),
+                vec!["1.1.1.1:1000".to_string(), "2.2.2.2:2000".to_string()],
+            ),
+            (
+                (2, "de".to_string(), "wg".to_string()),
+                vec!["3.3.3.3:1".to_string(), "4.4.4.4:2".to_string()],
+            ),
+        ]
+        .into_iter()
+        .collect();
         let two = |u: i64| (u, "de".to_string(), "wg".to_string(), 2);
         assert!(l.round(&[two(1), two(2)], &eps, &nodes(), &max, 1000));
         // one-connection account: the newer phone is dropped by its address, the first keeps working
         assert_eq!(l.blocks_on("de"), vec!["wg 2.2.2.2:2000".to_string()]);
         // two-connection account: both phones work
-        assert!(!l.blocks_on("de").iter().any(|x| x.contains("3.3.3.3") || x.contains("4.4.4.4")));
+        assert!(!l
+            .blocks_on("de")
+            .iter()
+            .any(|x| x.contains("3.3.3.3") || x.contains("4.4.4.4")));
         // the dropped phone is out of sight now: it stays dropped while the first is connected
         l.round(&[u(1, "de", "wg"), two(2)], &eps, &nodes(), &max, 1030);
         assert_eq!(l.blocks_on("de"), vec!["wg 2.2.2.2:2000".to_string()]);
@@ -1474,25 +2044,59 @@ mod live_tests {
         let mut l = Limits::default();
         let max: HashMap<i64, i64> = [(1, 1)].into_iter().collect();
         let key = (1, "x:ir".to_string(), "xray".to_string());
-        let eps: HashMap<(i64, String, String), Vec<String>> = [(key.clone(), vec!["5.5.5.5".to_string(), "6.6.6.6".to_string()])].into_iter().collect();
+        let eps: HashMap<(i64, String, String), Vec<String>> = [(
+            key.clone(),
+            vec!["5.5.5.5".to_string(), "6.6.6.6".to_string()],
+        )]
+        .into_iter()
+        .collect();
         let nodes: HashSet<String> = ["x:ir".to_string()].into_iter().collect();
-        l.round(&[(1, "x:ir".to_string(), "xray".to_string(), 2)], &eps, &nodes, &max, 1000);
-        assert_eq!(l.dropped_on("x:ir", "xray"), vec![(1, "6.6.6.6".to_string())]);
+        l.round(
+            &[(1, "x:ir".to_string(), "xray".to_string(), 2)],
+            &eps,
+            &nodes,
+            &max,
+            1000,
+        );
+        assert_eq!(
+            l.dropped_on("x:ir", "xray"),
+            vec![(1, "6.6.6.6".to_string())]
+        );
         // 3.77.3: one phone behind a carrier's NAT (many addresses of one pool) is one device: nothing dropped
         let mut l2 = Limits::default();
         let pool: Vec<String> = (1..=11).map(|i| format!("5.120.{}.{}", i, i * 7)).collect();
         assert_eq!(crate::xray::panel::device_nets(&pool), 1);
-        let eps2: HashMap<(i64, String, String), Vec<String>> = [(key.clone(), pool.clone())].into_iter().collect();
-        l2.round(&[(1, "x:ir".to_string(), "xray".to_string(), 1)], &eps2, &nodes, &max, 1000);
+        let eps2: HashMap<(i64, String, String), Vec<String>> =
+            [(key.clone(), pool.clone())].into_iter().collect();
+        l2.round(
+            &[(1, "x:ir".to_string(), "xray".to_string(), 1)],
+            &eps2,
+            &nodes,
+            &max,
+            1000,
+        );
         assert!(l2.dropped_on("x:ir", "xray").is_empty());
         // two networks on a one-device plan: every address of the second network goes, the first stays whole
         let mut both = pool.clone();
         both.extend(["31.7.1.1".to_string(), "31.7.200.9".to_string()]);
-        let eps3: HashMap<(i64, String, String), Vec<String>> = [(key.clone(), both)].into_iter().collect();
+        let eps3: HashMap<(i64, String, String), Vec<String>> =
+            [(key.clone(), both)].into_iter().collect();
         let mut l3 = Limits::default();
-        l3.round(&[(1, "x:ir".to_string(), "xray".to_string(), 2)], &eps3, &nodes, &max, 1000);
-        assert_eq!(l3.dropped_on("x:ir", "xray"), vec![(1, "31.7.1.1".to_string()), (1, "31.7.200.9".to_string())]);
-        assert!(l.is_dropped(1, "x:ir", "xray", "6.6.6.6") && !l.is_dropped(1, "x:ir", "xray", "5.5.5.5"));
+        l3.round(
+            &[(1, "x:ir".to_string(), "xray".to_string(), 2)],
+            &eps3,
+            &nodes,
+            &max,
+            1000,
+        );
+        assert_eq!(
+            l3.dropped_on("x:ir", "xray"),
+            vec![(1, "31.7.1.1".to_string()), (1, "31.7.200.9".to_string())]
+        );
+        assert!(
+            l.is_dropped(1, "x:ir", "xray", "6.6.6.6")
+                && !l.is_dropped(1, "x:ir", "xray", "5.5.5.5")
+        );
         // Xray drops are not firewall rules
         assert!(l.blocks_on("x:ir").is_empty());
     }
@@ -1563,7 +2167,17 @@ mod live_tests {
         let max: HashMap<i64, i64> = [(1, 2), (2, 0)].into_iter().collect();
         l.round_t(&[u(1, "de", "wg")], &nodes(), &max, 1000);
         assert!(!l.is_shut(1, "tr", "hy2"));
-        l.round_t(&[u(1, "de", "wg"), u(1, "tr", "hy2"), u(2, "de", "wg"), u(2, "tr", "wg")], &nodes(), &max, 1030);
+        l.round_t(
+            &[
+                u(1, "de", "wg"),
+                u(1, "tr", "hy2"),
+                u(2, "de", "wg"),
+                u(2, "tr", "wg"),
+            ],
+            &nodes(),
+            &max,
+            1030,
+        );
         assert!(!l.is_shut(1, "de", "wg") && !l.is_shut(1, "tr", "hy2"));
         assert!(l.is_shut(1, "tr", "wg") && l.is_shut(1, "de", "awg"));
         // no limit (0): never shut
@@ -1604,7 +2218,17 @@ mod live_tests {
     fn two_devices_on_one_config_add_up() {
         let mut l = Limits::default();
         let max: HashMap<i64, i64> = [(1, 2), (2, 1)].into_iter().collect();
-        l.round_t(&[u(1, "de", "awg"), u(1, "de", "awg"), u(2, "de", "awg"), u(2, "de", "awg")], &nodes(), &max, 1000);
+        l.round_t(
+            &[
+                u(1, "de", "awg"),
+                u(1, "de", "awg"),
+                u(2, "de", "awg"),
+                u(2, "de", "awg"),
+            ],
+            &nodes(),
+            &max,
+            1000,
+        );
         // a two-device account keeps both, and nothing else is open
         assert_eq!(l.allowed(1, "de", "awg"), Some(2));
         assert!(l.is_shut(1, "tr", "wg"));
@@ -1669,30 +2293,62 @@ mod drain_tests {
         let app = Arc::new(crate::App {
             db,
             env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all) VALUES('n1','DE','https://a','','t',1,'panel',1)", &[]).unwrap();
-        let old = app.db.create_user("old", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
-        app.db.exec("UPDATE nodes SET drain=1 WHERE id='n1'", &[]).unwrap();
+        let old = app
+            .db
+            .create_user("old", 0.0, 30, 1, "hy2", "", "", 0)
+            .unwrap();
+        app.db
+            .exec("UPDATE nodes SET drain=1 WHERE id='n1'", &[])
+            .unwrap();
         let n = app.db.node("n1").unwrap();
         app.db.drain_changed(&n);
-        let new = app.db.create_user("new", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
-        let named = app.db.create_user("named", 0.0, 30, 1, "hy2", "n1", "", 0).unwrap();
+        let new = app
+            .db
+            .create_user("new", 0.0, 30, 1, "hy2", "", "", 0)
+            .unwrap();
+        let named = app
+            .db
+            .create_user("named", 0.0, 30, 1, "hy2", "n1", "", 0)
+            .unwrap();
         // the new one opens its subscription: the drained server is not in it
-        assert!(crate::api::user_nodes(&app, &new).iter().all(|x| x.id != "n1"));
-        assert!(crate::api::user_nodes(&app, &old).iter().any(|x| x.id == "n1"));
+        assert!(crate::api::user_nodes(&app, &new)
+            .iter()
+            .all(|x| x.id != "n1"));
+        assert!(crate::api::user_nodes(&app, &old)
+            .iter()
+            .any(|x| x.id == "n1"));
         let (req, _) = super::desired_for(&app, &app.db.users(), &n);
         let names: Vec<&String> = req.hy2.values().collect();
-        assert!(names.contains(&&old.username) && names.contains(&&named.username) && !names.contains(&&new.username));
+        assert!(
+            names.contains(&&old.username)
+                && names.contains(&&named.username)
+                && !names.contains(&&new.username)
+        );
         // its number goes to the next new user: no place on the drained server comes with it
         app.db.delete_user(old.id).unwrap();
-        let again = app.db.create_user("again", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
+        let again = app
+            .db
+            .create_user("again", 0.0, 30, 1, "hy2", "", "", 0)
+            .unwrap();
         assert_eq!(again.id, old.id);
-        assert!(crate::api::user_nodes(&app, &again).iter().all(|x| x.id != "n1"));
+        assert!(crate::api::user_nodes(&app, &again)
+            .iter()
+            .all(|x| x.id != "n1"));
         // drain off: everyone again
-        app.db.exec("UPDATE nodes SET drain=0 WHERE id='n1'", &[]).unwrap();
+        app.db
+            .exec("UPDATE nodes SET drain=0 WHERE id='n1'", &[])
+            .unwrap();
         let n = app.db.node("n1").unwrap();
         app.db.drain_changed(&n);
         let (req, _) = super::desired_for(&app, &app.db.users(), &n);
@@ -1706,13 +2362,21 @@ mod after_limit_tests {
     #[test]
     fn notes_from_many_threads_at_once_are_all_kept() {
         let app = crate::test_app();
-        let u = app.db.create_user("alrace", 0.5, 1, 1, "wg,xray", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("alrace", 0.5, 1, 1, "wg,xray", "", "", 0)
+            .unwrap();
         let hs: Vec<_> = (0..8)
             .map(|i| {
                 let (a, u) = (app.clone(), u.clone());
                 std::thread::spawn(move || {
                     for _ in 0..25 {
-                        super::note_after_limit(&a, &u, if i % 2 == 0 { "DE · wg" } else { "TR · hy2" }, 10);
+                        super::note_after_limit(
+                            &a,
+                            &u,
+                            if i % 2 == 0 { "DE · wg" } else { "TR · hy2" },
+                            10,
+                        );
                     }
                 })
             })
@@ -1721,10 +2385,16 @@ mod after_limit_tests {
             h.join().unwrap();
         }
         let v = super::after_limit_of(&app, u.id);
-        assert_eq!((v["src"]["DE · wg"].as_i64(), v["src"]["TR · hy2"].as_i64()), (Some(1000), Some(1000)));
+        assert_eq!(
+            (v["src"]["DE · wg"].as_i64(), v["src"]["TR · hy2"].as_i64()),
+            (Some(1000), Some(1000))
+        );
         // a huge count does not wrap around
         super::note_after_limit(&app, &u, "DE · wg", i64::MAX);
-        assert_eq!(super::after_limit_of(&app, u.id)["src"]["DE · wg"].as_i64(), Some(i64::MAX));
+        assert_eq!(
+            super::after_limit_of(&app, u.id)["src"]["DE · wg"].as_i64(),
+            Some(i64::MAX)
+        );
     }
 
     #[test]
@@ -1732,21 +2402,41 @@ mod after_limit_tests {
         use super::{save_round, PeerWrite};
         let app = crate::test_app();
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all) VALUES('n1','DE','https://a','','t',1,'panel',1)", &[]).unwrap();
-        let a = app.db.create_user("rnda", 10.0, 30, 1, "wg", "", "", 0).unwrap();
-        let b = app.db.create_user("rndb", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+        let a = app
+            .db
+            .create_user("rnda", 10.0, 30, 1, "wg", "", "", 0)
+            .unwrap();
+        let b = app
+            .db
+            .create_user("rndb", 10.0, 30, 1, "wg", "", "", 0)
+            .unwrap();
         app.db.exec("INSERT INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,'n1','wg','k','PUBA','p','10.66.0.9')", &[&a.id]).unwrap();
         let peer = || app.db.peer(a.id, "n1", "wg").map(|p| (p.rx, p.tx));
         let used = |id: i64| app.db.user(id).map(|u| u.used_bytes);
-        let writes = vec![PeerWrite { uid: a.id, node: "n1".into(), proto: "wg".into(), rx: 700, tx: 300 }];
+        let writes = vec![PeerWrite {
+            uid: a.id,
+            node: "n1".into(),
+            proto: "wg".into(),
+            rx: 700,
+            tx: 300,
+        }];
         // the second user's write fails: the first one's counters must not move, or its bytes are lost for good
         app.db.exec(&format!("CREATE TRIGGER no_b BEFORE UPDATE ON users WHEN NEW.id={} BEGIN SELECT RAISE(ABORT,'refused'); END", b.id), &[]).unwrap();
         assert!(save_round(&app, &writes, &[(a.id, 1000, 1, 5), (b.id, 50, 1, 5)]).is_err());
         assert_eq!((peer(), used(a.id)), (Some((0, 0)), Some(0)));
         app.db.exec("DROP TRIGGER no_b", &[]).unwrap();
         save_round(&app, &writes, &[(a.id, 1000, 1, 5), (b.id, 50, 1, 5)]).unwrap();
-        assert_eq!((peer(), used(a.id), used(b.id)), (Some((700, 300)), Some(1000), Some(50)));
+        assert_eq!(
+            (peer(), used(a.id), used(b.id)),
+            (Some((700, 300)), Some(1000), Some(50))
+        );
         // the total never wraps past the largest count
-        app.db.exec("UPDATE users SET used_bytes=?1 WHERE id=?2", &[&(i64::MAX - 5), &a.id]).unwrap();
+        app.db
+            .exec(
+                "UPDATE users SET used_bytes=?1 WHERE id=?2",
+                &[&(i64::MAX - 5), &a.id],
+            )
+            .unwrap();
         save_round(&app, &[], &[(a.id, 100, 1, 5)]).unwrap();
         assert_eq!(used(a.id), Some(i64::MAX));
     }
@@ -1785,7 +2475,10 @@ mod after_limit_tests {
     #[test]
     fn data_after_the_end_is_kept_by_source_and_goes_when_renewed() {
         let app = crate::test_app();
-        let u = app.db.create_user("trial1", 0.5, 1, 1, "wg,xray", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("trial1", 0.5, 1, 1, "wg,xray", "", "", 0)
+            .unwrap();
         super::note_after_limit(&app, &u, "Germany · wg", 1000);
         super::note_after_limit(&app, &u, "Germany · wg", 500);
         super::note_after_limit(&app, &u, "Turkey · xray", 0);
@@ -1793,12 +2486,28 @@ mod after_limit_tests {
         assert_eq!(v["src"]["Germany · wg"], 1500);
         assert!(v["src"]["Turkey · xray"].is_null());
         // xray / DNS counters name the server and protocol of their key
-        app.db.exec("UPDATE users SET used_bytes=?1 WHERE id=?2", &[&(1i64 << 30), &u.id]).unwrap();
-        crate::dns::panel::count_usage(&app, "xray_prev_de1", &serde_json::json!({ "run": "r", "users": { u.id.to_string(): [700] } }));
+        app.db
+            .exec(
+                "UPDATE users SET used_bytes=?1 WHERE id=?2",
+                &[&(1i64 << 30), &u.id],
+            )
+            .unwrap();
+        crate::dns::panel::count_usage(
+            &app,
+            "xray_prev_de1",
+            &serde_json::json!({ "run": "r", "users": { u.id.to_string(): [700] } }),
+        );
         assert_eq!(super::after_limit_of(&app, u.id)["src"]["de1 · xray"], 700);
         // an active user's counters are not noted
-        let ok = app.db.create_user("paid1", 50.0, 30, 1, "xray", "", "", 0).unwrap();
-        crate::dns::panel::count_usage(&app, "xray_prev_de1", &serde_json::json!({ "run": "r", "users": { ok.id.to_string(): [700] } }));
+        let ok = app
+            .db
+            .create_user("paid1", 50.0, 30, 1, "xray", "", "", 0)
+            .unwrap();
+        crate::dns::panel::count_usage(
+            &app,
+            "xray_prev_de1",
+            &serde_json::json!({ "run": "r", "users": { ok.id.to_string(): [700] } }),
+        );
         assert!(super::after_limit_of(&app, ok.id).is_null());
     }
 }
@@ -1811,17 +2520,30 @@ mod hy2_code_tests {
     fn a_node_never_gets_the_account_code() {
         let app = crate::test_app();
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all) VALUES('n1','DE','https://a','','t',1,'panel',1)", &[]).unwrap();
-        let u = app.db.create_user("ali", 0.0, 30, 1, "hy2", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("ali", 0.0, 30, 1, "hy2", "", "", 0)
+            .unwrap();
         let n = app.db.node("n1").unwrap();
         let (req, _) = super::desired_for(&app, &app.db.users(), &n);
         let wire = serde_json::to_string(&req).unwrap();
         assert!(!wire.contains(&u.code), "the account code went to the node");
         let pass = crate::creds::hy2_pass(&u);
-        assert_eq!(crate::hy2::allowed_name(&req.hy2, &pass).as_deref(), Some("ali"));
-        assert_eq!(crate::hy2::allowed_name(&req.hy2, &u.code).as_deref(), Some("ali"));
+        assert_eq!(
+            crate::hy2::allowed_name(&req.hy2, &pass).as_deref(),
+            Some("ali")
+        );
+        assert_eq!(
+            crate::hy2::allowed_name(&req.hy2, &u.code).as_deref(),
+            Some("ali")
+        );
         let digest = crate::hy2::code_key(&u.code);
         assert!(req.hy2.contains_key(&digest));
-        for wrong in [digest.as_str(), "", "123456789012345678901234567890123456789"] {
+        for wrong in [
+            digest.as_str(),
+            "",
+            "123456789012345678901234567890123456789",
+        ] {
             assert_eq!(crate::hy2::allowed_name(&req.hy2, wrong), None, "{}", wrong);
         }
     }
@@ -1850,11 +2572,21 @@ mod clean_info_tests {
         assert_eq!(c["services"][0]["key"], json!("panelscriptx()/script"));
         assert_eq!(c["services"][0]["state"], json!("failed"));
         // keys, ports and numbers that make configs are kept as they were
-        assert_eq!((c["hy2_obfs"].clone(), c["wg_port"].clone(), c["stats"]["cpu"].clone()), (json!("abcDEF123+/="), json!(51820), json!(3.5)));
+        assert_eq!(
+            (
+                c["hy2_obfs"].clone(),
+                c["wg_port"].clone(),
+                c["stats"]["cpu"].clone()
+            ),
+            (json!("abcDEF123+/="), json!(51820), json!(3.5))
+        );
         assert_eq!(c["key"], json!("v"));
         assert!(s.len() < 400 && !s.contains("\"x\""), "{}", s);
         // what the panel reads from the database is cleaned too
-        let n = crate::db::Node { info: json!({ "version": "<b>" }).to_string(), ..Default::default() };
+        let n = crate::db::Node {
+            info: json!({ "version": "<b>" }).to_string(),
+            ..Default::default()
+        };
         assert_eq!(crate::api::node_info(&n)["version"], json!("b"));
     }
 }

@@ -45,7 +45,11 @@ pub fn url(app: &App) -> Option<String> {
         return None;
     }
     let p: u16 = app.db.get(PORT_KEY).parse().unwrap_or(443);
-    Some(if p == 443 { format!("https://{}", d) } else { format!("https://{}:{}", d, p) })
+    Some(if p == 443 {
+        format!("https://{}", d)
+    } else {
+        format!("https://{}:{}", d, p)
+    })
 }
 
 /// The request came in through the CDN domain (its Host): the address it came from is a CDN edge, not
@@ -55,8 +59,17 @@ pub fn came_through(app: &App, h: &HeaderMap) -> bool {
     if d.is_empty() {
         return false;
     }
-    let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_lowercase();
-    let name = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(n, _)| n.to_string()).unwrap_or(host);
+    let host = h
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let name = host
+        .rsplit_once(':')
+        .filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit()))
+        .map(|(n, _)| n.to_string())
+        .unwrap_or(host);
     name == d
 }
 
@@ -77,7 +90,10 @@ fn sites(cf: &str) -> Vec<(String, u16, bool)> {
         }
         if depth == 0 && t.ends_with('{') && t != "{" && !t.starts_with('(') {
             let addr = t.trim_end_matches('{').trim().to_string();
-            let port = addr.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(443);
+            let port = addr
+                .rsplit_once(':')
+                .and_then(|(_, p)| p.parse::<u16>().ok())
+                .unwrap_or(443);
             out.push((addr, port, ours));
         }
         depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
@@ -107,7 +123,11 @@ fn main_site(cf: &str) -> Option<(u16, String)> {
         // "panel.example.com:2053 {" at the top level (never the global options or a `(snippet) {`)
         if depth == 0 && port.is_none() && t.ends_with('{') && t != "{" && !t.starts_with('(') {
             let addr = t.trim_end_matches('{').trim();
-            port = Some(addr.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(443));
+            port = Some(
+                addr.rsplit_once(':')
+                    .and_then(|(_, p)| p.parse::<u16>().ok())
+                    .unwrap_or(443),
+            );
             in_main = true;
         } else if in_main && tls.is_none() {
             if let Some(rest) = t.strip_prefix("tls ") {
@@ -168,25 +188,51 @@ fn pick_port(main: u16, cf: &str) -> Option<u16> {
     if CDN_PORTS.contains(&main) {
         return Some(main);
     }
-    let served: Vec<u16> = sites(cf).into_iter().filter(|(_, _, ours)| !ours).map(|(_, p, _)| p).collect();
+    let served: Vec<u16> = sites(cf)
+        .into_iter()
+        .filter(|(_, _, ours)| !ours)
+        .map(|(_, p, _)| p)
+        .collect();
     if let Some(p) = CDN_PORTS.iter().copied().find(|p| served.contains(p)) {
         return Some(p);
     }
-    CDN_PORTS.iter().copied().find(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_ok())
+    CDN_PORTS
+        .iter()
+        .copied()
+        .find(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_ok())
 }
 
 /// The CDN site's port in the firewall (kept as the CDN domain's own; closed again with it unless something else
 /// still needs it). Blocking.
 fn firewall(port: Option<u16>) {
-    crate::fw::sync("cdn", port.map(|p| crate::fw::rule(p, false)).into_iter().collect::<Vec<_>>());
+    crate::fw::sync(
+        "cdn",
+        port.map(|p| crate::fw::rule(p, false))
+            .into_iter()
+            .collect::<Vec<_>>(),
+    );
 }
 
 /// Caddy answers the agents' path for this name on this machine (the panel says 405 to a GET there)
 async fn answers(domain: &str, port: u16) -> bool {
-    let Ok(addr) = format!("127.0.0.1:{}", port).parse::<std::net::SocketAddr>() else { return false };
-    let Ok(c) = reqwest::Client::builder().resolve(domain, addr).danger_accept_invalid_certs(true).no_proxy().timeout(Duration::from_secs(5)).build() else { return false };
+    let Ok(addr) = format!("127.0.0.1:{}", port).parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    let Ok(c) = reqwest::Client::builder()
+        .resolve(domain, addr)
+        .danger_accept_invalid_certs(true)
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return false;
+    };
     for _ in 0..5 {
-        if let Ok(r) = c.get(format!("https://{}:{}/tunnel/agent", domain, port)).send().await {
+        if let Ok(r) = c
+            .get(format!("https://{}:{}/tunnel/agent", domain, port))
+            .send()
+            .await
+        {
             return r.status() == StatusCode::METHOD_NOT_ALLOWED;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -201,7 +247,10 @@ async fn through_cdn(u: &str) -> Option<bool> {
         eprintln!("panel CDN domain: {} not checked: {}", u, e);
         return None;
     }
-    let c = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().ok()?;
+    let c = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .ok()?;
     match c.get(format!("{}/tunnel/agent", u)).send().await {
         Ok(r) => Some(r.status() == StatusCode::METHOD_NOT_ALLOWED),
         Err(_) => Some(false),
@@ -212,7 +261,14 @@ async fn through_cdn(u: &str) -> Option<bool> {
 /// Caddyfile), so it is written again
 pub fn ensure_on_start(app: &App) {
     let d = app.db.get(KEY).trim().to_string();
-    let Some(up) = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { return };
+    let Some(up) = app
+        .env
+        .get("PANEL_PORT")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
     if d.is_empty() || !crate::subdomain::valid_domain(&d) {
         return;
     }
@@ -221,13 +277,24 @@ pub fn ensure_on_start(app: &App) {
     let old = match std::fs::read_to_string(CADDYFILE) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("panel CDN domain {}: {} cannot be read: {}", d, CADDYFILE, e);
+            eprintln!(
+                "panel CDN domain {}: {} cannot be read: {}",
+                d, CADDYFILE, e
+            );
             return;
         }
     };
-    let Some((main, tls)) = main_site(&old) else { return };
+    let Some((main, tls)) = main_site(&old) else {
+        return;
+    };
     let saved: u16 = app.db.get(PORT_KEY).parse().unwrap_or(0);
-    let port = if CDN_PORTS.contains(&main) { main } else if saved > 0 { saved } else { return };
+    let port = if CDN_PORTS.contains(&main) {
+        main
+    } else if saved > 0 {
+        saved
+    } else {
+        return;
+    };
     let new = build(&old, Some(&block(&d, port, &tls, &up)));
     if new == old {
         return;
@@ -253,10 +320,27 @@ async fn status(State(app): St, h: HeaderMap) -> Response {
 
 async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "settings");
-    let raw = b.get("domain").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-    let d = raw.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
-    let Some(up) = app.env.get("PANEL_PORT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-        return err(StatusCode::BAD_REQUEST, "PANEL_PORT is not set: this works only on the main panel server");
+    let raw = b
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let d = raw
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string();
+    let Some(up) = app
+        .env
+        .get("PANEL_PORT")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "PANEL_PORT is not set: this works only on the main panel server",
+        );
     };
     // one change of the Caddyfile at a time (the subscription domain writes it too)
     let _caddy = crate::caddy::lock().lock().await;
@@ -265,13 +349,21 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         Err(_) => return err(StatusCode::BAD_REQUEST, "Caddy is not installed here (no /etc/caddy/Caddyfile). This needs the standard install of the panel"),
     };
     let undo = |old: String| async move {
-        if let Err(e) = tokio::task::spawn_blocking(move || crate::caddy::restore("panel CDN domain", &old)).await {
-            eprintln!("panel CDN domain: the old Caddyfile was not put back: {}", e);
+        if let Err(e) =
+            tokio::task::spawn_blocking(move || crate::caddy::restore("panel CDN domain", &old))
+                .await
+        {
+            eprintln!(
+                "panel CDN domain: the old Caddyfile was not put back: {}",
+                e
+            );
         }
     };
     if d.is_empty() {
         let new = build(&old, None);
-        let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
         if let Err(e) = r {
             undo(old).await;
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
@@ -285,7 +377,11 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if !crate::subdomain::valid_domain(&d) {
         return err(StatusCode::BAD_REQUEST, "Write a domain like cdn.example.com (English letters; use the punycode form for a Persian domain)");
     }
-    let own = app.env.get("DOMAIN").map(|s| s.trim().to_lowercase()).unwrap_or_default();
+    let own = app
+        .env
+        .get("DOMAIN")
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
     if d == own || d == app.db.get("sub_domain").trim().to_lowercase() {
         return err(StatusCode::BAD_REQUEST, "Use a domain of its own for the CDN, not the panel's domain or the subscription domain");
     }
@@ -296,14 +392,19 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         return err(StatusCode::BAD_REQUEST, "None of the CDN's HTTPS ports (443, 2053, 2083, 2087, 2096, 8443) is free on this server");
     };
     let new = build(&old, Some(&block(&d, port, &tls, &up)));
-    let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let r = tokio::task::spawn_blocking(move || crate::caddy::write_and_reload(&new))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = r {
         undo(old).await;
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
     if !answers(&d, port).await {
         undo(old).await;
-        return err(StatusCode::BAD_GATEWAY, "Caddy did not answer for this domain; nothing was changed");
+        return err(
+            StatusCode::BAD_GATEWAY,
+            "Caddy did not answer for this domain; nothing was changed",
+        );
     }
     if let Err(e) = tokio::task::spawn_blocking(move || firewall(Some(port))).await {
         eprintln!("panel CDN domain: firewall: {}", e);
@@ -312,7 +413,8 @@ async fn apply(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     app.db.set(PORT_KEY, &port.to_string());
     let u = url(&app).unwrap_or_default();
     let via = through_cdn(&u).await;
-    Json(json!({ "ok": true, "domain": d, "url": u, "port": port, "through_cdn": via })).into_response()
+    Json(json!({ "ok": true, "domain": d, "url": u, "port": port, "through_cdn": via }))
+        .into_response()
 }
 
 #[cfg(test)]
@@ -325,11 +427,18 @@ mod tests {
     fn the_cdn_site_passes_only_the_agents_and_leaves_the_rest() {
         let (port, tls) = main_site(CF).unwrap();
         assert_eq!(port, 2053);
-        assert_eq!(tls, "/etc/kanki/tls/fullchain.pem /etc/kanki/tls/privkey.pem");
+        assert_eq!(
+            tls,
+            "/etc/kanki/tls/fullchain.pem /etc/kanki/tls/privkey.pem"
+        );
         let b = block("cdn.example.net", port, &tls, "18080");
         let new = build(CF, Some(&b));
         assert!(new.starts_with(CF.trim_end()));
-        assert!(new.contains("cdn.example.net:2053 {") && new.contains("@agent path /tunnel/*") && new.contains("respond 404"));
+        assert!(
+            new.contains("cdn.example.net:2053 {")
+                && new.contains("@agent path /tunnel/*")
+                && new.contains("respond 404")
+        );
         // written again: one block, not two
         assert_eq!(build(&new, Some(&b)), new);
         // taken out: the file as it was
@@ -337,7 +446,8 @@ mod tests {
         // the CDN's ports: the panel's own when it passes, else another
         assert_eq!(pick_port(2053, CF), Some(2053));
         // 443 is Caddy's already (another site): shared by name
-        let shared = "panel.example.com:18443 {\n  tls /a /b\n}\nsite.example.org {\n  respond 200\n}\n";
+        let shared =
+            "panel.example.com:18443 {\n  tls /a /b\n}\nsite.example.org {\n  respond 200\n}\n";
         assert_eq!(pick_port(18443, shared), Some(443));
     }
 
@@ -345,8 +455,17 @@ mod tests {
     #[test]
     fn snippets_are_not_the_main_site() {
         let cf = "{\n  email a@b.c\n}\n(common) {\n  tls /snip/a /snip/b\n  header -Server\n}\npanel.example.com:2053 {\n  import common\n  tls /etc/kanki/tls/f.pem /etc/kanki/tls/k.pem\n}\n";
-        assert_eq!(main_site(cf), Some((2053, "/etc/kanki/tls/f.pem /etc/kanki/tls/k.pem".to_string())));
-        assert_eq!(sites(cf).iter().map(|x| x.1).collect::<Vec<_>>(), vec![2053]);
+        assert_eq!(
+            main_site(cf),
+            Some((
+                2053,
+                "/etc/kanki/tls/f.pem /etc/kanki/tls/k.pem".to_string()
+            ))
+        );
+        assert_eq!(
+            sites(cf).iter().map(|x| x.1).collect::<Vec<_>>(),
+            vec![2053]
+        );
     }
 
     #[test]

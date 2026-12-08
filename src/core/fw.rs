@@ -49,7 +49,14 @@ fn policies_of(text: &str) -> Result<Policies, String> {
     let get = |key: &str| -> Result<String, String> {
         let v = text
             .lines()
-            .filter_map(|l| l.split('#').next()?.trim().strip_prefix(key)?.trim_start().strip_prefix('='))
+            .filter_map(|l| {
+                l.split('#')
+                    .next()?
+                    .trim()
+                    .strip_prefix(key)?
+                    .trim_start()
+                    .strip_prefix('=')
+            })
             .next_back()
             .map(|v| v.trim().trim_matches('"').trim().to_ascii_uppercase())
             .ok_or_else(|| format!("{} is not set in {}", key, UFW_DEFAULTS))?;
@@ -60,11 +67,16 @@ fn policies_of(text: &str) -> Result<Policies, String> {
             _ => Err(format!("{}={} in {} is not a policy", key, v, UFW_DEFAULTS)),
         }
     };
-    Ok(Policies { incoming: get("DEFAULT_INPUT_POLICY")?, outgoing: get("DEFAULT_OUTPUT_POLICY")?, routed: get("DEFAULT_FORWARD_POLICY")? })
+    Ok(Policies {
+        incoming: get("DEFAULT_INPUT_POLICY")?,
+        outgoing: get("DEFAULT_OUTPUT_POLICY")?,
+        routed: get("DEFAULT_FORWARD_POLICY")?,
+    })
 }
 
 fn read_policies() -> Result<Policies, String> {
-    let text = std::fs::read_to_string(UFW_DEFAULTS).map_err(|e| format!("{} cannot be read: {}", UFW_DEFAULTS, e))?;
+    let text = std::fs::read_to_string(UFW_DEFAULTS)
+        .map_err(|e| format!("{} cannot be read: {}", UFW_DEFAULTS, e))?;
     policies_of(&text)
 }
 
@@ -74,7 +86,10 @@ fn undo(by_kanki: bool, prior: Option<&Policies>) -> Result<(), String> {
     if by_kanki {
         let (ok, out) = ufw(&["--force", "disable"]);
         if !ok {
-            return Err(format!("ufw could not be turned off: {}", crate::sys::last_line(&out)));
+            return Err(format!(
+                "ufw could not be turned off: {}",
+                crate::sys::last_line(&out)
+            ));
         }
     }
     let Some(p) = prior else {
@@ -82,10 +97,19 @@ fn undo(by_kanki: bool, prior: Option<&Policies>) -> Result<(), String> {
         // admin's own ufw stays as it is
         return Ok(());
     };
-    for (dir, policy) in [("incoming", &p.incoming), ("outgoing", &p.outgoing), ("routed", &p.routed)] {
+    for (dir, policy) in [
+        ("incoming", &p.incoming),
+        ("outgoing", &p.outgoing),
+        ("routed", &p.routed),
+    ] {
         let (ok, out) = ufw(&["default", policy, dir]);
         if !ok {
-            return Err(format!("\"ufw default {} {}\" failed: {}", policy, dir, crate::sys::last_line(&out)));
+            return Err(format!(
+                "\"ufw default {} {}\" failed: {}",
+                policy,
+                dir,
+                crate::sys::last_line(&out)
+            ));
         }
     }
     Ok(())
@@ -95,7 +119,10 @@ fn undo(by_kanki: bool, prior: Option<&Policies>) -> Result<(), String> {
 const GIVE_UP_SECS: i64 = 24 * 3600;
 
 fn unix_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// rule numbers in `ufw status numbered` for exactly `r` (v4 and v6), highest first (deleting one renumbers
@@ -109,9 +136,12 @@ fn numbered(status: &str, r: &str) -> Vec<u32> {
             let (n, tail) = rest.split_once(']')?;
             let f: Vec<&str> = tail.split_whitespace().filter(|x| *x != "(v6)").collect();
             // 3.85: only an allow from anywhere ("[ 2] 53/udp ALLOW IN Anywhere"), never one limited to a source
-            (f.first() == Some(&r) && f.get(1) == Some(&"ALLOW") && f.get(2) == Some(&"IN") && f.get(3) == Some(&"Anywhere"))
-                .then(|| n.trim().parse().ok())
-                .flatten()
+            (f.first() == Some(&r)
+                && f.get(1) == Some(&"ALLOW")
+                && f.get(2) == Some(&"IN")
+                && f.get(3) == Some(&"Anywhere"))
+            .then(|| n.trim().parse().ok())
+            .flatten()
         })
         .collect();
     v.sort_unstable_by(|a, b| b.cmp(a));
@@ -131,10 +161,19 @@ fn ufw_delete(r: &str) -> bool {
     if !status_rules(&ufw_status()).contains(r) {
         return true;
     }
-    eprintln!("firewall: {} is still listed after deleting it ({}); deleting it by number", r, crate::sys::last_line(&out));
+    eprintln!(
+        "firewall: {} is still listed after deleting it ({}); deleting it by number",
+        r,
+        crate::sys::last_line(&out)
+    );
     let (_, num) = ufw(&["status", "numbered"]);
     for n in numbered(&num, r) {
-        crate::sys::logged("firewall", "ufw", &["--force", "delete", &n.to_string()], UFW_SECS);
+        crate::sys::logged(
+            "firewall",
+            "ufw",
+            &["--force", "delete", &n.to_string()],
+            UFW_SECS,
+        );
     }
     !status_rules(&ufw_status()).contains(r)
 }
@@ -146,10 +185,21 @@ fn kanki_range(r: &str) -> bool {
     if !r.ends_with("/udp") {
         return false;
     }
-    let Some(p) = r.split('/').next().and_then(|p| p.parse::<u16>().ok()) else { return false };
-    [(51820, 52999), (8444, 8499), (30000, 30999), (4000, 4299), (40000, 40999), (42000, 42999), (24300, 24399), (43000, 43999)]
-        .iter()
-        .any(|(a, b)| (*a..=*b).contains(&p))
+    let Some(p) = r.split('/').next().and_then(|p| p.parse::<u16>().ok()) else {
+        return false;
+    };
+    [
+        (51820, 52999),
+        (8444, 8499),
+        (30000, 30999),
+        (4000, 4299),
+        (40000, 40999),
+        (42000, 42999),
+        (24300, 24399),
+        (43000, 43999),
+    ]
+    .iter()
+    .any(|(a, b)| (*a..=*b).contains(&p))
 }
 
 /// The firewall guard of this server
@@ -185,7 +235,10 @@ fn ufw_status() -> String {
     if ok {
         out
     } else {
-        eprintln!("firewall: ufw status failed: {}", crate::sys::last_line(&out));
+        eprintln!(
+            "firewall: ufw status failed: {}",
+            crate::sys::last_line(&out)
+        );
         String::new()
     }
 }
@@ -228,13 +281,19 @@ fn lock() -> &'static Mutex<HashMap<String, Instant>> {
 
 /// "443/tcp" or "4000:4010/udp" (the only forms written into ufw commands)
 pub fn valid_rule(r: &str) -> bool {
-    let Some((ports, proto)) = r.split_once('/') else { return false };
+    let Some((ports, proto)) = r.split_once('/') else {
+        return false;
+    };
     if proto != "tcp" && proto != "udp" {
         return false;
     }
-    let num = |s: &str| s.parse::<u16>().map(|p| p > 0).unwrap_or(false) && s.bytes().all(|c| c.is_ascii_digit());
+    let num = |s: &str| {
+        s.parse::<u16>().map(|p| p > 0).unwrap_or(false) && s.bytes().all(|c| c.is_ascii_digit())
+    };
     match ports.split_once(':') {
-        Some((a, b)) => num(a) && num(b) && a.parse::<u16>().unwrap_or(0) < b.parse::<u16>().unwrap_or(0),
+        Some((a, b)) => {
+            num(a) && num(b) && a.parse::<u16>().unwrap_or(0) < b.parse::<u16>().unwrap_or(0)
+        }
         None => num(ports),
     }
 }
@@ -265,7 +324,10 @@ fn addr_port(a: &str) -> Option<u16> {
 fn sshd_port(line: &str) -> Option<u16> {
     let l = line.split('#').next()?.trim();
     let (k, v) = l.split_once(|c: char| c.is_whitespace() || c == '=')?;
-    let v = v.trim_start_matches(|c: char| c.is_whitespace() || c == '=').split_whitespace().next()?;
+    let v = v
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
+        .split_whitespace()
+        .next()?;
     if k.eq_ignore_ascii_case("port") {
         v.parse().ok().filter(|p| *p > 0)
     } else if k.eq_ignore_ascii_case("listenaddress") {
@@ -279,7 +341,10 @@ fn sshd_port(line: &str) -> Option<u16> {
 /// `2222 (Stream)`
 fn socket_port(line: &str) -> Option<u16> {
     let a = line.split_whitespace().next()?;
-    a.parse().ok().filter(|p: &u16| *p > 0).or_else(|| addr_port(a))
+    a.parse()
+        .ok()
+        .filter(|p: &u16| *p > 0)
+        .or_else(|| addr_port(a))
 }
 
 /// SSH ports: never closed by Kanki, whatever asked for them. What sshd really uses (`sshd -T`: every
@@ -313,9 +378,17 @@ fn forget_ssh_ports() {
 
 fn ssh_ports_now() -> BTreeSet<u16> {
     let mut v: BTreeSet<u16> = [22].into_iter().collect();
-    for f in ["/etc/ssh/sshd_config"].into_iter().map(String::from).chain(
-        std::fs::read_dir("/etc/ssh/sshd_config.d").into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().to_string()),
-    ) {
+    for f in ["/etc/ssh/sshd_config"]
+        .into_iter()
+        .map(String::from)
+        .chain(
+            std::fs::read_dir("/etc/ssh/sshd_config.d")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path().to_string_lossy().to_string()),
+        )
+    {
         match std::fs::read_to_string(&f) {
             Ok(t) => v.extend(t.lines().filter_map(sshd_port)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -331,15 +404,34 @@ fn ssh_ports_now() -> BTreeSet<u16> {
         }
     }
     if crate::sys::have("systemctl") {
-        let (ok, out) = crate::sys::run("systemctl", &["show", "--property=Listen", "--value", "ssh.socket", "sshd.socket"], 15);
+        let (ok, out) = crate::sys::run(
+            "systemctl",
+            &[
+                "show",
+                "--property=Listen",
+                "--value",
+                "ssh.socket",
+                "sshd.socket",
+            ],
+            15,
+        );
         if ok {
             v.extend(out.lines().filter_map(socket_port));
         } else {
-            eprintln!("firewall: the SSH socket units cannot be read: {}", crate::sys::last_line(&out));
+            eprintln!(
+                "firewall: the SSH socket units cannot be read: {}",
+                crate::sys::last_line(&out)
+            );
         }
     }
     for (port, udp, prog, unit) in crate::certbot::public_listeners() {
-        if !udp && (prog == "sshd" || matches!(unit.as_str(), "ssh.service" | "sshd.service" | "ssh.socket" | "sshd.socket")) {
+        if !udp
+            && (prog == "sshd"
+                || matches!(
+                    unit.as_str(),
+                    "ssh.service" | "sshd.service" | "ssh.socket" | "sshd.socket"
+                ))
+        {
             v.insert(port);
         }
     }
@@ -347,7 +439,11 @@ fn ssh_ports_now() -> BTreeSet<u16> {
 }
 
 fn protected(r: &str, ssh: &BTreeSet<u16>) -> bool {
-    r.split('/').next().and_then(|p| p.parse::<u16>().ok()).map(|p| ssh.contains(&p) && r.ends_with("/tcp")).unwrap_or(false)
+    r.split('/')
+        .next()
+        .and_then(|p| p.parse::<u16>().ok())
+        .map(|p| ssh.contains(&p) && r.ends_with("/tcp"))
+        .unwrap_or(false)
 }
 
 /// the last state that was read back fine (kept so a broken fw.json does not forget every owner)
@@ -450,10 +546,19 @@ fn is_active(status: &str) -> bool {
 }
 
 /// The rules to close when `owner` goes from `old` to `want`: the ones nobody else needs any more.
-fn to_close(st: &State, owner: &str, old: &BTreeSet<String>, want: &BTreeSet<String>) -> Vec<String> {
+fn to_close(
+    st: &State,
+    owner: &str,
+    old: &BTreeSet<String>,
+    want: &BTreeSet<String>,
+) -> Vec<String> {
     old.iter()
         .filter(|r| !want.contains(*r))
-        .filter(|r| !st.owners.iter().any(|(o, rs)| o != owner && rs.contains(*r)))
+        .filter(|r| {
+            !st.owners
+                .iter()
+                .any(|(o, rs)| o != owner && rs.contains(*r))
+        })
         .cloned()
         .collect()
 }
@@ -463,14 +568,20 @@ fn to_close(st: &State, owner: &str, old: &BTreeSet<String>, want: &BTreeSet<Str
 /// Kanki listens there). Cheap when nothing changed: safe to call every few seconds. Blocking.
 pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
     let ssh = ssh_ports();
-    let want: BTreeSet<String> = want.into_iter().filter(|r| valid_rule(r) && !protected(r, &ssh)).collect();
+    let want: BTreeSet<String> = want
+        .into_iter()
+        .filter(|r| valid_rule(r) && !protected(r, &ssh))
+        .collect();
     let mut seen = lock().lock().unwrap_or_else(|e| e.into_inner());
     let _file = file_lock();
     let loaded = load_checked();
     let known = loaded.is_some();
     let mut st = loaded.unwrap_or_default();
     let old = st.owners.get(owner).cloned().unwrap_or_default();
-    let recheck = seen.get(owner).map(|t| t.elapsed().as_secs() >= RECHECK_SECS).unwrap_or(true);
+    let recheck = seen
+        .get(owner)
+        .map(|t| t.elapsed().as_secs() >= RECHECK_SECS)
+        .unwrap_or(true);
     if old == want && !recheck {
         return;
     }
@@ -485,7 +596,11 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
         return;
     }
     // a broken state forgot the other owners: open what is wanted, close nothing this time
-    let close = if known { to_close(&st, owner, &old, &want) } else { vec![] };
+    let close = if known {
+        to_close(&st, owner, &old, &want)
+    } else {
+        vec![]
+    };
     if ufw_active() {
         // only the rules ufw does not have yet (one status read, not one command per port)
         let present = status_rules(&ufw_status());
@@ -505,7 +620,10 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
         if ufw_delete(r) {
             eprintln!("firewall: closed {} (no longer used by {})", r, owner);
         } else {
-            eprintln!("firewall: {} could not be closed; it is left as it is (reported as unused)", r);
+            eprintln!(
+                "firewall: {} could not be closed; it is left as it is (reported as unused)",
+                r
+            );
             st.gave_up.insert(r.clone(), unix_now());
         }
         st.opened.remove(r);
@@ -545,8 +663,11 @@ fn allowed_rules(status: &str) -> BTreeSet<String> {
             // "443/tcp ALLOW Anywhere" or "443/tcp (v6) ALLOW Anywhere (v6)"
             let (r, rest) = (f.first()?, &f[1..]);
             let rest: Vec<&&str> = rest.iter().filter(|x| **x != "(v6)").collect();
-            (rest.first().map(|a| **a == "ALLOW") == Some(true) && rest.get(1).map(|a| **a == "Anywhere") == Some(true) && valid_rule(r) && !r.contains(':'))
-                .then(|| r.to_string())
+            (rest.first().map(|a| **a == "ALLOW") == Some(true)
+                && rest.get(1).map(|a| **a == "Anywhere") == Some(true)
+                && valid_rule(r)
+                && !r.contains(':'))
+            .then(|| r.to_string())
         })
         .collect()
 }
@@ -557,7 +678,8 @@ fn status_rules(status: &str) -> BTreeSet<String> {
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().filter(|x| *x != "(v6)").collect();
-            (f.len() >= 3 && f[1] == "ALLOW" && f[2] == "Anywhere" && valid_rule(f[0])).then(|| f[0].to_string())
+            (f.len() >= 3 && f[1] == "ALLOW" && f[2] == "Anywhere" && valid_rule(f[0]))
+                .then(|| f[0].to_string())
         })
         .collect()
 }
@@ -572,10 +694,17 @@ fn hidden_users() -> BTreeSet<String> {
         }
         let (ok, out) = crate::sys::run(tool, &["show", "all", "listen-port"], 15);
         if !ok {
-            eprintln!("firewall: {} show failed: {}", tool, crate::sys::last_line(&out));
+            eprintln!(
+                "firewall: {} show failed: {}",
+                tool,
+                crate::sys::last_line(&out)
+            );
             continue;
         }
-        for p in out.lines().filter_map(|l| l.split_whitespace().last()?.parse::<u16>().ok()) {
+        for p in out
+            .lines()
+            .filter_map(|l| l.split_whitespace().last()?.parse::<u16>().ok())
+        {
             v.insert(rule(p, true));
         }
     }
@@ -590,13 +719,24 @@ fn hidden_users() -> BTreeSet<String> {
             nat.push_str(&out);
             nat.push('\n');
         } else {
-            eprintln!("firewall: {} -t nat -S failed: {}", tool, crate::sys::last_line(&out));
+            eprintln!(
+                "firewall: {} -t nat -S failed: {}",
+                tool,
+                crate::sys::last_line(&out)
+            );
         }
     }
     for l in nat.lines() {
         let f: Vec<&str> = l.split_whitespace().collect();
-        let proto = f.windows(2).find(|w| w[0] == "-p").map(|w| w[1]).unwrap_or("");
-        for w in f.windows(2).filter(|w| w[0] == "--dport" || w[0] == "--to-ports") {
+        let proto = f
+            .windows(2)
+            .find(|w| w[0] == "-p")
+            .map(|w| w[1])
+            .unwrap_or("");
+        for w in f
+            .windows(2)
+            .filter(|w| w[0] == "--dport" || w[0] == "--to-ports")
+        {
             if let Ok(p) = w[1].parse::<u16>() {
                 for pr in ["tcp", "udp"] {
                     if proto.is_empty() || proto == pr {
@@ -616,7 +756,13 @@ const OURS: &[&str] = &["kanki-panel", "caddy", "hysteria", "xray", "sshd"];
 
 /// whether a public listener belongs to Kanki (or SSH)
 fn ours(prog: &str, unit: &str) -> bool {
-    OURS.contains(&prog) || unit.starts_with("kanki") || matches!(unit, "caddy.service" | "hysteria-server.service" | "ssh.service" | "sshd.service") || unit.starts_with("xray")
+    OURS.contains(&prog)
+        || unit.starts_with("kanki")
+        || matches!(
+            unit,
+            "caddy.service" | "hysteria-server.service" | "ssh.service" | "sshd.service"
+        )
+        || unit.starts_with("xray")
 }
 
 /// the `ListenPort` of a WireGuard / AmneziaWG config
@@ -628,7 +774,9 @@ fn conf_port(path: &str) -> Option<u16> {
 fn conf_listen_port(text: &str) -> Option<u16> {
     text.lines().find_map(|l| {
         let (k, v) = l.split('#').next()?.split_once('=')?;
-        (k.trim() == "ListenPort").then(|| v.trim().parse().ok()).flatten()
+        (k.trim() == "ListenPort")
+            .then(|| v.trim().parse().ok())
+            .flatten()
     })
 }
 
@@ -652,7 +800,10 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
     // config file but needs no port. Counting it made the guard open 51820/udp and the unused-rule cleanup close
     // it again on every tick ("firewall: closed unused 51820/udp" every ~64 s).
     let off = crate::cores::switched_off();
-    for (f, what) in [("/etc/wireguard/wg0.conf", "wg"), ("/etc/amnezia/amneziawg/awg0.conf", "awg")] {
+    for (f, what) in [
+        ("/etc/wireguard/wg0.conf", "wg"),
+        ("/etc/amnezia/amneziawg/awg0.conf", "awg"),
+    ] {
         if off.contains(what) {
             continue;
         }
@@ -661,11 +812,19 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
         }
     }
     let env = crate::util::load_env("/etc/kanki/kanki.env");
-    for (k, udp, what) in [("HY2_PORT", true, "hy2"), ("HTTPS_PORT", false, "panel"), ("NODE_PUBLIC_PORT", false, "node")] {
+    for (k, udp, what) in [
+        ("HY2_PORT", true, "hy2"),
+        ("HTTPS_PORT", false, "panel"),
+        ("NODE_PUBLIC_PORT", false, "node"),
+    ] {
         if off.contains(what) {
             continue;
         }
-        if let Some(p) = env.get(k).and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0) {
+        if let Some(p) = env
+            .get(k)
+            .and_then(|p| p.trim().parse::<u16>().ok())
+            .filter(|p| *p > 0)
+        {
             add(rule(p, udp), what);
         }
     }
@@ -673,10 +832,25 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
         // UDP: the kernel's (WireGuard / AmneziaWG) and Kanki's services outside the range the system
         // gives to outgoing sockets (an unconnected client socket looks like a listener there); ports
         // in that range come from the owners' lists
-        let take = if udp { prog == "kernel" || (ours(&prog, &unit) && !(32768..=60999).contains(&port)) } else { ours(&prog, &unit) };
+        let take = if udp {
+            prog == "kernel" || (ours(&prog, &unit) && !(32768..=60999).contains(&port))
+        } else {
+            ours(&prog, &unit)
+        };
         if take {
-            let name = if prog == "kernel" { "kernel".to_string() } else { unit.trim_end_matches(".service").to_string() };
-            add(rule(port, udp), if name.is_empty() { prog.as_str() } else { name.as_str() });
+            let name = if prog == "kernel" {
+                "kernel".to_string()
+            } else {
+                unit.trim_end_matches(".service").to_string()
+            };
+            add(
+                rule(port, udp),
+                if name.is_empty() {
+                    prog.as_str()
+                } else {
+                    name.as_str()
+                },
+            );
         }
     }
     for r in hidden_users() {
@@ -695,10 +869,17 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
 fn added_rules() -> BTreeSet<String> {
     let (ok, out) = ufw(&["show", "added"]);
     if !ok {
-        eprintln!("firewall: ufw show added failed: {}", crate::sys::last_line(&out));
+        eprintln!(
+            "firewall: ufw show added failed: {}",
+            crate::sys::last_line(&out)
+        );
         return BTreeSet::new();
     }
-    out.lines().filter_map(|l| l.trim().strip_prefix("ufw allow ")).map(|r| r.trim().to_string()).filter(|r| valid_rule(r)).collect()
+    out.lines()
+        .filter_map(|l| l.trim().strip_prefix("ufw allow "))
+        .map(|r| r.trim().to_string())
+        .filter(|r| valid_rule(r))
+        .collect()
 }
 
 fn install_ufw() -> bool {
@@ -712,11 +893,17 @@ fn install_ufw() -> bool {
         // an old package list: once more after refreshing it
         let (up, out) = crate::sys::run_env("apt-get", &["update"], &env, 240);
         if !up {
-            eprintln!("firewall: apt-get update failed: {}", crate::sys::last_line(&out));
+            eprintln!(
+                "firewall: apt-get update failed: {}",
+                crate::sys::last_line(&out)
+            );
         }
         let (ok, out) = install();
         if !ok {
-            eprintln!("firewall: ufw could not be installed: {}", crate::sys::last_line(&out));
+            eprintln!(
+                "firewall: ufw could not be installed: {}",
+                crate::sys::last_line(&out)
+            );
         }
     }
     ufw_here()
@@ -738,20 +925,35 @@ fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies), String> {
     let have = added_rules();
     let ssh: Vec<String> = ssh_ports().into_iter().map(|p| rule(p, false)).collect();
     if let Some(r) = ssh.iter().find(|r| !have.contains(*r)) {
-        return Err(format!("SSH ({}) could not be allowed in ufw: not turned on", r));
+        return Err(format!(
+            "SSH ({}) could not be allowed in ufw: not turned on",
+            r
+        ));
     }
     let turn_on = || -> Result<(), String> {
         // forwarding stays open: VPN users and tunnels pass through this server as before
-        for (policy, dir) in [("allow", "outgoing"), ("allow", "routed"), ("deny", "incoming")] {
+        for (policy, dir) in [
+            ("allow", "outgoing"),
+            ("allow", "routed"),
+            ("deny", "incoming"),
+        ] {
             let (ok, out) = ufw(&["default", policy, dir]);
             if !ok {
-                return Err(format!("\"ufw default {} {}\" failed: {}", policy, dir, crate::sys::last_line(&out)));
+                return Err(format!(
+                    "\"ufw default {} {}\" failed: {}",
+                    policy,
+                    dir,
+                    crate::sys::last_line(&out)
+                ));
             }
         }
         if !was {
             let (ok, out) = ufw(&["--force", "enable"]);
             if !ok {
-                return Err(format!("ufw could not be turned on: {}", crate::sys::last_line(&out)));
+                return Err(format!(
+                    "ufw could not be turned on: {}",
+                    crate::sys::last_line(&out)
+                ));
             }
             // ufw keeps its rules in its own chains; ours (VPN NAT and forwarding) stay as they were
             crate::sys::logged("firewall", "ufw", &["reload"], UFW_SECS);
@@ -789,7 +991,12 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
     }
     let mut seen = lock().lock().unwrap_or_else(|e| e.into_inner());
     let _file = file_lock();
-    let Some(mut st) = load_checked() else { return Guard { note: "the firewall state is broken".into(), ..Default::default() } };
+    let Some(mut st) = load_checked() else {
+        return Guard {
+            note: "the firewall state is broken".into(),
+            ..Default::default()
+        };
+    };
     let now = crate::util::now();
     let before = st.guard.clone();
     let prior_before = st.prior.clone();
@@ -801,7 +1008,13 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
                 let need = needed(&st);
                 match enable(&need) {
                     Ok((by, prior)) => {
-                        st.guard = Guard { on: true, by_kanki: by, since: now, confirmed: false, note: String::new() };
+                        st.guard = Guard {
+                            on: true,
+                            by_kanki: by,
+                            since: now,
+                            confirmed: false,
+                            note: String::new(),
+                        };
                         st.prior = Some(prior);
                         // every owner's rules are in ufw now: no early return in `sync` keeps one out
                         seen.clear();
@@ -823,7 +1036,10 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
                 if let Err(e) = undo(false, st.prior.as_ref()) {
                     eprintln!("firewall: ufw was turned off by hand; its default policies could not be put back: {}", e);
                 }
-                st.guard = Guard { note: "ufw was turned off on the server".into(), ..Default::default() };
+                st.guard = Guard {
+                    note: "ufw was turned off on the server".into(),
+                    ..Default::default()
+                };
                 st.prior = None;
             } else if !st.guard.confirmed && confirm {
                 st.guard.confirmed = true;
@@ -831,12 +1047,18 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
             } else if !st.guard.confirmed && now - st.guard.since > GUARD_CONFIRM_SECS {
                 match undo(st.guard.by_kanki, st.prior.as_ref()) {
                     Ok(()) => {
-                        eprintln!("firewall: the panel did not confirm within {} s: rolled back", GUARD_CONFIRM_SECS);
+                        eprintln!(
+                            "firewall: the panel did not confirm within {} s: rolled back",
+                            GUARD_CONFIRM_SECS
+                        );
                         st.guard = Guard { note: "rolled back: the panel did not see this server working with the firewall on".into(), ..Default::default() };
                         st.prior = None;
                     }
                     // still on and unconfirmed: the next round tries again
-                    Err(e) => eprintln!("firewall: the roll back failed, tried again on the next round: {}", e),
+                    Err(e) => eprintln!(
+                        "firewall: the roll back failed, tried again on the next round: {}",
+                        e
+                    ),
                 }
             } else if want == Some(true) {
                 // something new listens or was added since: open it too
@@ -898,7 +1120,11 @@ pub fn report() -> serde_json::Value {
     }
     let mut st = load();
     let mut unused: Vec<String> = vec![];
-    let status = if ufw_here() { ufw_status() } else { String::new() };
+    let status = if ufw_here() {
+        ufw_status()
+    } else {
+        String::new()
+    };
     if is_active(&status) {
         // what an owner or the guard itself needs is never "unused" (the two must not fight over one rule)
         let need = needed(&st);
@@ -909,7 +1135,13 @@ pub fn report() -> serde_json::Value {
             if owned.contains(&r) || protected(&r, &ssh) || hidden.contains(&r) {
                 continue;
             }
-            let (p, udp) = (r.split('/').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(0), r.ends_with("/udp"));
+            let (p, udp) = (
+                r.split('/')
+                    .next()
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .unwrap_or(0),
+                r.ends_with("/udp"),
+            );
             if p == 0 || crate::certbot::listening(p, udp) {
                 continue;
             }
@@ -934,7 +1166,10 @@ pub fn report() -> serde_json::Value {
     }
     let active = ufw_here() && ufw_active();
     // what is open (or would be with the guard on) and what for: the panel's port table of each server
-    let ports: Vec<(String, Vec<String>)> = labeled(&st).into_iter().map(|(r, w)| (r, w.into_iter().collect())).collect();
+    let ports: Vec<(String, Vec<String>)> = labeled(&st)
+        .into_iter()
+        .map(|(r, w)| (r, w.into_iter().collect()))
+        .collect();
     let v = serde_json::json!({ "owners": st.owners, "unused": unused, "guard": st.guard, "active": active, "ufw": ufw_here(), "ports": ports });
     *c.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone()));
     v
@@ -953,7 +1188,11 @@ pub fn close_unused(rules: &[String]) {
         if st.owners.values().any(|v| v.contains(r)) || protected(r, &ssh) || hidden.contains(r) {
             continue;
         }
-        let p = r.split('/').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(0);
+        let p = r
+            .split('/')
+            .next()
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(0);
         if p == 0 || crate::certbot::listening(p, r.ends_with("/udp")) {
             continue;
         }
@@ -961,13 +1200,17 @@ pub fn close_unused(rules: &[String]) {
             eprintln!("firewall: closed unused {}", r);
             closed.push(r.clone());
         } else {
-            eprintln!("firewall: unused {} could not be closed; not retried for a day", r);
+            eprintln!(
+                "firewall: unused {} could not be closed; not retried for a day",
+                r
+            );
             stuck.push(r.clone());
         }
     }
     if !closed.is_empty() || !stuck.is_empty() {
         // closed or not, it is no longer tracked as Kanki's own: the next report does not try it again
-        st.opened.retain(|r| !closed.contains(r) && !stuck.contains(r));
+        st.opened
+            .retain(|r| !closed.contains(r) && !stuck.contains(r));
         for r in &closed {
             st.gave_up.remove(r);
         }
@@ -988,10 +1231,24 @@ mod tests {
     #[test]
     fn every_open_rule_says_what_it_is_for() {
         let mut st = State::default();
-        st.owners.insert("tunnels".into(), ["20000:20002/udp".to_string(), "22/tcp".to_string()].into_iter().collect());
-        st.owners.insert("dns".into(), ["53/udp".to_string(), "bad rule".to_string()].into_iter().collect());
+        st.owners.insert(
+            "tunnels".into(),
+            ["20000:20002/udp".to_string(), "22/tcp".to_string()]
+                .into_iter()
+                .collect(),
+        );
+        st.owners.insert(
+            "dns".into(),
+            ["53/udp".to_string(), "bad rule".to_string()]
+                .into_iter()
+                .collect(),
+        );
         let l = labeled(&st);
-        assert!(l["22/tcp"].contains("ssh") && l["22/tcp"].contains("tunnels"), "{:?}", l);
+        assert!(
+            l["22/tcp"].contains("ssh") && l["22/tcp"].contains("tunnels"),
+            "{:?}",
+            l
+        );
         assert!(l["20000:20002/udp"].contains("tunnels"));
         assert!(l["53/udp"].contains("dns"));
         assert!(!l.contains_key("bad rule"));
@@ -1015,7 +1272,17 @@ mod tests {
         for r in ["443/tcp", "53/udp", "4000:4010/udp"] {
             assert!(valid_rule(r), "{}", r);
         }
-        for r in ["0/tcp", "443", "443/icmp", "4010:4000/udp", "1;rm -rf /", "443/tcp ", "80:80/tcp", "65536/tcp", "+80/tcp"] {
+        for r in [
+            "0/tcp",
+            "443",
+            "443/icmp",
+            "4010:4000/udp",
+            "1;rm -rf /",
+            "443/tcp ",
+            "80:80/tcp",
+            "65536/tcp",
+            "+80/tcp",
+        ] {
             assert!(!valid_rule(r), "{}", r);
         }
         assert_eq!(rule(53, true), "53/udp");
@@ -1024,20 +1291,29 @@ mod tests {
     #[test]
     fn a_port_another_owner_needs_stays_open() {
         let mut st = State::default();
-        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
-        st.owners.insert("dns".into(), set(&["53/udp", "443/tcp", "80/tcp"]));
+        let set = |v: &[&str]| {
+            v.iter()
+                .map(|s| s.to_string())
+                .collect::<BTreeSet<String>>()
+        };
+        st.owners
+            .insert("dns".into(), set(&["53/udp", "443/tcp", "80/tcp"]));
         st.owners.insert("xray".into(), set(&["443/tcp"]));
         let old = st.owners["dns"].clone();
         let mut close = to_close(&st, "dns", &old, &BTreeSet::new());
         close.sort();
         assert_eq!(close, vec!["53/udp".to_string(), "80/tcp".to_string()]);
         // a smaller list closes only what was dropped
-        assert_eq!(to_close(&st, "dns", &old, &set(&["53/udp", "443/tcp"])), vec!["80/tcp".to_string()]);
+        assert_eq!(
+            to_close(&st, "dns", &old, &set(&["53/udp", "443/tcp"])),
+            vec!["80/tcp".to_string()]
+        );
     }
 
     #[test]
     fn a_broken_state_is_not_read_as_empty() {
-        let dir = std::env::temp_dir().join(format!("kanki-fw-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-fw-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("fw.json");
         let f = f.to_str().unwrap();
@@ -1055,10 +1331,19 @@ mod tests {
 
     #[test]
     fn only_kanki_ranges_are_closed_by_themselves() {
-        for r in ["51828/udp", "4002/udp", "40533/udp", "24314/udp", "8447/udp", "30001/udp"] {
+        for r in [
+            "51828/udp",
+            "4002/udp",
+            "40533/udp",
+            "24314/udp",
+            "8447/udp",
+            "30001/udp",
+        ] {
             assert!(kanki_range(r), "{}", r);
         }
-        for r in ["80/tcp", "8770/tcp", "8443/tcp", "22/tcp", "443/tcp", "5000/udp", "x/udp"] {
+        for r in [
+            "80/tcp", "8770/tcp", "8443/tcp", "22/tcp", "443/tcp", "5000/udp", "x/udp",
+        ] {
             assert!(!kanki_range(r), "{}", r);
         }
     }
@@ -1084,12 +1369,26 @@ mod tests {
             assert_eq!(sshd_port(l), want, "{:?}", l);
         }
         // a socket activated sshd (ssh.socket): `systemctl show --property=Listen --value`
-        for (l, want) in [("[::]:2222 (Stream)", Some(2222)), ("0.0.0.0:22 (Stream)", Some(22)), ("2223 (Stream)", Some(2223)), ("", None), ("/run/x.sock (Stream)", None)] {
+        for (l, want) in [
+            ("[::]:2222 (Stream)", Some(2222)),
+            ("0.0.0.0:22 (Stream)", Some(22)),
+            ("2223 (Stream)", Some(2223)),
+            ("", None),
+            ("/run/x.sock (Stream)", None),
+        ] {
             assert_eq!(socket_port(l), want, "{:?}", l);
         }
-        assert_eq!(conf_listen_port("[Interface]\nListenPort = 51820 # moved\n"), Some(51820));
-        assert_eq!(conf_listen_port("# ListenPort = 1\nListenPort=51821\n"), Some(51821));
-        assert!(is_active("Status: active\n") && !is_active("Status: inactive\n") && !is_active(""));
+        assert_eq!(
+            conf_listen_port("[Interface]\nListenPort = 51820 # moved\n"),
+            Some(51820)
+        );
+        assert_eq!(
+            conf_listen_port("# ListenPort = 1\nListenPort=51821\n"),
+            Some(51821)
+        );
+        assert!(
+            is_active("Status: active\n") && !is_active("Status: inactive\n") && !is_active("")
+        );
     }
 
     #[test]
@@ -1104,16 +1403,28 @@ mod tests {
     fn ssh_is_never_closed() {
         let ssh: BTreeSet<u16> = [22, 2222].into_iter().collect();
         assert!(protected("22/tcp", &ssh) && protected("2222/tcp", &ssh));
-        assert!(!protected("22/udp", &ssh) && !protected("443/tcp", &ssh) && !protected("2000:3000/tcp", &ssh));
+        assert!(
+            !protected("22/udp", &ssh)
+                && !protected("443/tcp", &ssh)
+                && !protected("2000:3000/tcp", &ssh)
+        );
     }
 
     #[test]
     fn the_policies_before_the_guard_are_read_for_the_roll_back() {
         let f = "# comment\nIPV6=yes\nDEFAULT_INPUT_POLICY=\"ACCEPT\"\nDEFAULT_OUTPUT_POLICY=\"ACCEPT\"\nDEFAULT_FORWARD_POLICY=\"DROP\"\nDEFAULT_APPLICATION_POLICY=\"SKIP\"\n";
         let p = policies_of(f).unwrap();
-        assert_eq!((p.incoming.as_str(), p.outgoing.as_str(), p.routed.as_str()), ("allow", "allow", "deny"));
+        assert_eq!(
+            (p.incoming.as_str(), p.outgoing.as_str(), p.routed.as_str()),
+            ("allow", "allow", "deny")
+        );
         // the last line wins (as the shell that reads the file does), REJECT is kept
-        assert_eq!(policies_of(&format!("{}DEFAULT_INPUT_POLICY=REJECT\n", f)).unwrap().incoming, "reject");
+        assert_eq!(
+            policies_of(&format!("{}DEFAULT_INPUT_POLICY=REJECT\n", f))
+                .unwrap()
+                .incoming,
+            "reject"
+        );
         // not known: the guard is not turned on (it could not be undone)
         assert!(policies_of("DEFAULT_INPUT_POLICY=\"DROP\"\n").is_err());
         assert!(policies_of(&f.replace("\"DROP\"", "\"QUEUE\"")).is_err());
@@ -1148,9 +1459,27 @@ fn guard_live() {
     // a VPN server forwards; the VPN's own forwarding and NAT (like wg-quick) must survive ufw
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").expect("ip_forward");
     must("iptables", &["-I", "FORWARD", "-i", "kt0", "-j", "ACCEPT"]);
-    must("iptables", &["-t", "nat", "-A", "POSTROUTING", "-s", "10.79.0.0/16", "!", "-o", "kt0", "-j", "MASQUERADE"]);
+    must(
+        "iptables",
+        &[
+            "-t",
+            "nat",
+            "-A",
+            "POSTROUTING",
+            "-s",
+            "10.79.0.0/16",
+            "!",
+            "-o",
+            "kt0",
+            "-j",
+            "MASQUERADE",
+        ],
+    );
     // a tunnel's ports while ufw is still off: only remembered
-    sync("tunnels", vec!["8443/tcp".to_string(), "24300/udp".to_string()]);
+    sync(
+        "tunnels",
+        vec!["8443/tcp".to_string(), "24300/udp".to_string()],
+    );
     let g = guard_tick(Some(true), false);
     assert!(g.on && g.by_kanki && !g.confirmed, "{:?}", g);
     assert!(ufw_active());
@@ -1160,12 +1489,35 @@ fn guard_live() {
     }
     assert!(!added.contains("9999/tcp"), "{:?}", added);
     let (_, verbose) = run("ufw", &["status", "verbose"]);
-    assert!(verbose.contains("deny (incoming)") && verbose.contains("allow (outgoing)") && verbose.contains("allow (routed)"), "{}", verbose);
-    let fwd = run("iptables", &["-S", "FORWARD"]).1 + "\n" + &run("iptables", &["-t", "nat", "-S", "POSTROUTING"]).1;
-    assert!(fwd.contains("-i kt0 -j ACCEPT") && fwd.contains("10.79.0.0/16"), "our rules are gone: {}", fwd);
-    assert_eq!(std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward").unwrap_or_default().trim(), "1", "forwarding was turned off");
+    assert!(
+        verbose.contains("deny (incoming)")
+            && verbose.contains("allow (outgoing)")
+            && verbose.contains("allow (routed)"),
+        "{}",
+        verbose
+    );
+    let fwd = run("iptables", &["-S", "FORWARD"]).1
+        + "\n"
+        + &run("iptables", &["-t", "nat", "-S", "POSTROUTING"]).1;
+    assert!(
+        fwd.contains("-i kt0 -j ACCEPT") && fwd.contains("10.79.0.0/16"),
+        "our rules are gone: {}",
+        fwd
+    );
+    assert_eq!(
+        std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+            .unwrap_or_default()
+            .trim(),
+        "1",
+        "forwarding was turned off"
+    );
     println!("GUARD ON");
-    wait(std::env::var("FW_HOLD").ok().and_then(|s| s.parse().ok()).unwrap_or(8));
+    wait(
+        std::env::var("FW_HOLD")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8),
+    );
     // a tunnel is deleted and another made: its port closes, the new one opens at once (the tunnel
     // stops listening first, as Kanki does: the script stops the stand-in listener)
     for _ in 0..40 {
@@ -1174,11 +1526,23 @@ fn guard_live() {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    sync("tunnels", vec!["24300/udp".to_string(), "9443/tcp".to_string()]);
+    sync(
+        "tunnels",
+        vec!["24300/udp".to_string(), "9443/tcp".to_string()],
+    );
     let added = added_rules();
-    assert!(!added.contains("8443/tcp") && added.contains("9443/tcp"), "{:?}", added);
+    assert!(
+        !added.contains("8443/tcp") && added.contains("9443/tcp"),
+        "{:?}",
+        added
+    );
     println!("TUNNEL PORTS MOVED");
-    wait(std::env::var("FW_HOLD").ok().and_then(|s| s.parse().ok()).unwrap_or(8));
+    wait(
+        std::env::var("FW_HOLD")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8),
+    );
     // the panel never confirms: rolled back by itself
     {
         let _l = file_lock();
@@ -1218,7 +1582,11 @@ fn guard_live() {
     assert_eq!(read_policies().map(|p| p.incoming), Ok("deny".to_string()));
     let g = guard_tick(Some(false), false);
     assert!(!g.on && ufw_active(), "{:?}", g);
-    assert_eq!(read_policies().map(|p| p.incoming), Ok("allow".to_string()), "the admin's open ufw was left closed");
+    assert_eq!(
+        read_policies().map(|p| p.incoming),
+        Ok("allow".to_string()),
+        "the admin's open ufw was left closed"
+    );
     must("ufw", &["--force", "disable"]);
     println!("GUARD LIVE OK");
 }

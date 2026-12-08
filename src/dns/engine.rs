@@ -42,22 +42,40 @@ pub struct Live {
 
 impl Live {
     pub fn new(cfg: DnsCfg) -> Live {
-        let routed = cfg.domains.iter().map(|d| d.trim().trim_matches('.').to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
+        let routed = cfg
+            .domains
+            .iter()
+            .map(|d| d.trim().trim_matches('.').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
         let by_id = cfg.users.iter().map(|u| (u.id, u.clone())).collect();
-        let answer: Vec<Ipv4Addr> = cfg.answer_ip.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        let answer: Vec<Ipv4Addr> = cfg
+            .answer_ip
+            .split(',')
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
         let mut upstreams: Vec<SocketAddr> = cfg
             .upstreams
             .iter()
             .filter_map(|s| {
                 let s = s.trim();
-                s.parse::<SocketAddr>().ok().or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53)))
+                s.parse::<SocketAddr>()
+                    .ok()
+                    .or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53)))
             })
             .collect();
         if upstreams.is_empty() {
             upstreams = vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()];
         }
         let system = system_resolvers(&upstreams, &answer);
-        Live { cfg, routed, by_id, answer, upstreams, system }
+        Live {
+            cfg,
+            routed,
+            by_id,
+            answer,
+            upstreams,
+            system,
+        }
     }
 
     /// Is this name (or one of its parents) a routed service?
@@ -82,7 +100,12 @@ impl Live {
     /// Is this name the server's own (its DoT / DoH name, or `<token>.` that name)?
     fn own(&self, name: &str) -> bool {
         let h = self.cfg.host.as_str();
-        !h.is_empty() && (name == h || name.strip_suffix(h).map(|p| p.ends_with('.')).unwrap_or(false))
+        !h.is_empty()
+            && (name == h
+                || name
+                    .strip_suffix(h)
+                    .map(|p| p.ends_with('.'))
+                    .unwrap_or(false))
     }
 
     /// The first label of `<token>.<host>` (whose token it is, `Engine::token_user` says)
@@ -91,12 +114,17 @@ impl Live {
         if h.is_empty() {
             return None;
         }
-        name.strip_suffix(h)?.strip_suffix('.').filter(|t| !t.is_empty() && !t.contains('.'))
+        name.strip_suffix(h)?
+            .strip_suffix('.')
+            .filter(|t| !t.is_empty() && !t.contains('.'))
     }
 
     /// Does user `uid` still have this token? (a connection opened with it stops when it is changed)
     fn token_still(&self, uid: i64, token: &str) -> bool {
-        self.by_id.get(&uid).is_some_and(|u| !u.token.is_empty() && crate::util::ct_eq(&u.token.to_ascii_lowercase(), &token.to_ascii_lowercase()))
+        self.by_id.get(&uid).is_some_and(|u| {
+            !u.token.is_empty()
+                && crate::util::ct_eq(&u.token.to_ascii_lowercase(), &token.to_ascii_lowercase())
+        })
     }
 }
 
@@ -202,12 +230,25 @@ impl Engine {
         if l.len() >= QLOG_KEEP {
             l.pop_front();
         }
-        l.push_back(QLog { seq, ts: crate::util::now(), uid, name: name.to_string(), qtype, routed: routed.unwrap_or("").to_string() });
+        l.push_back(QLog {
+            seq,
+            ts: crate::util::now(),
+            uid,
+            name: name.to_string(),
+            qtype,
+            routed: routed.unwrap_or("").to_string(),
+        });
     }
 
     /// The logged queries after `seq` (oldest first).
     pub fn qlog_after(&self, seq: u64) -> Vec<QLog> {
-        self.qlog.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|q| q.seq > seq).cloned().collect()
+        self.qlog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|q| q.seq > seq)
+            .cloned()
+            .collect()
     }
 
     pub fn qlog_last(&self) -> u64 {
@@ -217,7 +258,9 @@ impl Engine {
     /// 3.72: may `ip` try a registration now? (fewer than `REG_FAILS` wrong tokens in the last `REG_WINDOW`)
     pub fn reg_allowed(&self, ip: IpAddr) -> bool {
         let g = self.reg_fail.lock().unwrap_or_else(|e| e.into_inner());
-        g.get(&ip).map(|(n, at)| *n < REG_FAILS || at.elapsed() > REG_WINDOW).unwrap_or(true)
+        g.get(&ip)
+            .map(|(n, at)| *n < REG_FAILS || at.elapsed() > REG_WINDOW)
+            .unwrap_or(true)
     }
 
     /// 3.72: a wrong token from `ip` (the table is bounded: old entries go first, all of them past 50 000)
@@ -245,7 +288,10 @@ impl Engine {
         }
         let mut found = None;
         for u in self.live().cfg.users.iter() {
-            if !u.token.is_empty() && crate::util::ct_eq(&u.token.to_ascii_lowercase(), &t) && found.is_none() {
+            if !u.token.is_empty()
+                && crate::util::ct_eq(&u.token.to_ascii_lowercase(), &t)
+                && found.is_none()
+            {
                 found = Some(u.id);
             }
         }
@@ -282,11 +328,21 @@ impl Engine {
         let kicked: HashSet<i64> = old
             .by_id
             .values()
-            .filter(|o| cfg.users.iter().find(|u| u.id == o.id).is_none_or(|u| o.epoch != u.epoch || o.token != u.token))
+            .filter(|o| {
+                cfg.users
+                    .iter()
+                    .find(|u| u.id == o.id)
+                    .is_none_or(|u| o.epoch != u.epoch || o.token != u.token)
+            })
             .map(|o| o.id)
             .collect();
         // 3.85: a smaller address limit applies at once (the newest addresses stay)
-        let limits: HashMap<i64, usize> = cfg.users.iter().filter(|u| u.max_ips > 0).map(|u| (u.id, u.max_ips as usize)).collect();
+        let limits: HashMap<i64, usize> = cfg
+            .users
+            .iter()
+            .filter(|u| u.max_ips > 0)
+            .map(|u| (u.id, u.max_ips as usize))
+            .collect();
         *self.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Live::new(cfg));
         let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         if !kicked.is_empty() {
@@ -323,23 +379,53 @@ impl Engine {
 
     /// The busiest routed names (at most `n`).
     pub fn top(&self, n: usize) -> Vec<(String, u64)> {
-        let mut v: Vec<(String, u64)> = self.top.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let mut v: Vec<(String, u64)> = self
+            .top
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         v.truncate(n);
         v
     }
 
     pub fn stat(&self, uid: i64) -> Arc<UserStat> {
-        self.stats.lock().unwrap_or_else(|e| e.into_inner()).entry(uid).or_default().clone()
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(uid)
+            .or_default()
+            .clone()
     }
 
     pub fn stats_snapshot(&self) -> HashMap<i64, (u64, u64)> {
-        self.stats.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (*k, (v.bytes.load(Ordering::Relaxed), v.queries.load(Ordering::Relaxed)))).collect()
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| {
+                (
+                    *k,
+                    (
+                        v.bytes.load(Ordering::Relaxed),
+                        v.queries.load(Ordering::Relaxed),
+                    ),
+                )
+            })
+            .collect()
     }
 
     pub fn allowed_count(&self) -> usize {
         let now = Instant::now();
-        self.gate.lock().unwrap_or_else(|e| e.into_inner()).ips.values().filter(|x| x.1 > now).count()
+        self.gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ips
+            .values()
+            .filter(|x| x.1 > now)
+            .count()
     }
 
     fn note_err(&self, e: String) {
@@ -368,8 +454,14 @@ impl Engine {
     pub fn allow(&self, ip: IpAddr, uid: i64) {
         let ip = canon(ip);
         let live = self.live();
-        let Some(u) = live.by_id.get(&uid) else { return };
-        let hours = if live.cfg.ip_hours == 0 { 12 } else { live.cfg.ip_hours.min(24 * 30) };
+        let Some(u) = live.by_id.get(&uid) else {
+            return;
+        };
+        let hours = if live.cfg.ip_hours == 0 {
+            12
+        } else {
+            live.cfg.ip_hours.min(24 * 30)
+        };
         let until = Instant::now() + Duration::from_secs(hours * 3600);
         let mut g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         // the address may have belonged to someone else (shared mobile address): it moves
@@ -408,7 +500,10 @@ impl Engine {
             }
             order.retain(|_, q| !q.is_empty());
         }
-        self.rate.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, v| now.duration_since(v.1) < Duration::from_secs(60));
+        self.rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, v| now.duration_since(v.1) < Duration::from_secs(60));
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         c.retain(|_, e| now.duration_since(e.at).as_secs() < e.ttl as u64);
     }
@@ -442,7 +537,9 @@ impl Engine {
 
     /// The reply to one DNS message from user `who` (None = not a subscriber: REFUSED).
     pub async fn answer(&self, req: &[u8], who: Option<i64>) -> Option<Vec<u8>> {
-        let Some(q) = wire::parse_query(req) else { return wire::error_for(req, wire::FORMERR) };
+        let Some(q) = wire::parse_query(req) else {
+            return wire::error_for(req, wire::FORMERR);
+        };
         let live = self.live();
         // the server's own names are answered for everybody (a DoT client resolves them first)
         if live.own(&q.name) {
@@ -457,7 +554,11 @@ impl Engine {
         };
         self.stat(uid).queries.fetch_add(1, Ordering::Relaxed);
         self.q_total.fetch_add(1, Ordering::Relaxed);
-        let by = if q.qclass == 1 && !live.answer.is_empty() { live.routed_by(&q.name) } else { None };
+        let by = if q.qclass == 1 && !live.answer.is_empty() {
+            live.routed_by(&q.name)
+        } else {
+            None
+        };
         self.log_query(uid, &q.name, q.qtype, by);
         if let Some(by) = by {
             if q.qtype == wire::A {
@@ -470,7 +571,9 @@ impl Engine {
             match q.qtype {
                 wire::A => return Some(wire::answer_a(req, &q, &live.answer, 60)),
                 // no IPv6 and no HTTPS/SVCB hints: the client must come to us over IPv4
-                wire::AAAA | wire::HTTPS | wire::SVCB => return Some(wire::empty(req, &q, wire::NOERROR)),
+                wire::AAAA | wire::HTTPS | wire::SVCB => {
+                    return Some(wire::empty(req, &q, wire::NOERROR))
+                }
                 _ => {}
             }
         }
@@ -513,7 +616,14 @@ impl Engine {
                                 c.clear();
                             }
                         }
-                        c.insert(key, CacheEntry { resp: r.clone(), at: Instant::now(), ttl });
+                        c.insert(
+                            key,
+                            CacheEntry {
+                                resp: r.clone(),
+                                at: Instant::now(),
+                                ttl,
+                            },
+                        );
                     }
                 }
                 r
@@ -560,20 +670,33 @@ impl Engine {
 
     /// Is this way worth trying (it has not failed in the last few seconds)?
     fn up(&self, way: &'static str) -> bool {
-        self.down.lock().unwrap_or_else(|e| e.into_inner()).get(way).map(|t| t.elapsed() >= WAY_PAUSE).unwrap_or(true)
+        self.down
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(way)
+            .map(|t| t.elapsed() >= WAY_PAUSE)
+            .unwrap_or(true)
     }
 
     fn mark_down(&self, way: &'static str) {
-        self.down.lock().unwrap_or_else(|e| e.into_inner()).insert(way, Instant::now());
+        self.down
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(way, Instant::now());
     }
 
     /// The IPv4 addresses of a routed name, from the upstream resolvers (never our own answer).
     async fn lookup(&self, name: &str) -> Vec<Ipv4Addr> {
         let live = self.live();
         let req = wire::build_query(rand::random(), name, wire::A);
-        let Some(q) = wire::parse_query(&req) else { return vec![] };
+        let Some(q) = wire::parse_query(&req) else {
+            return vec![];
+        };
         match self.forward(&req, &q, &live).await {
-            Some(r) => wire::a_records(&r).into_iter().filter(|ip| public_v4(*ip) && !live.answer.contains(ip)).collect(),
+            Some(r) => wire::a_records(&r)
+                .into_iter()
+                .filter(|ip| public_v4(*ip) && !live.answer.contains(ip))
+                .collect(),
             None => vec![],
         }
     }
@@ -588,7 +711,15 @@ fn canon(ip: IpAddr) -> IpAddr {
 }
 
 fn public_v4(ip: Ipv4Addr) -> bool {
-    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64 || ip.octets()[0] == 0 || ip.octets()[0] >= 240)
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64
+        || ip.octets()[0] == 0
+        || ip.octets()[0] >= 240)
 }
 
 /// The socket the upstreams are asked from: dual-stack (`[::]`, IPv4 as mapped addresses) so IPv4 and IPv6 upstreams
@@ -602,7 +733,11 @@ struct UpSock {
 impl UpSock {
     fn open() -> Option<UpSock> {
         let dual = (|| {
-            let s = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+            let s = socket2::Socket::new(
+                socket2::Domain::IPV6,
+                socket2::Type::DGRAM,
+                Some(socket2::Protocol::UDP),
+            )?;
             s.set_only_v6(false)?;
             s.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into())?;
             s.set_nonblocking(true)?;
@@ -611,15 +746,21 @@ impl UpSock {
         match dual {
             Ok(sock) => Some(UpSock { sock, dual: true }),
             Err(_) => {
-                let s = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.set_nonblocking(true).map(|_| s)).ok()?;
-                UdpSocket::from_std(s).ok().map(|sock| UpSock { sock, dual: false })
+                let s = std::net::UdpSocket::bind("0.0.0.0:0")
+                    .and_then(|s| s.set_nonblocking(true).map(|_| s))
+                    .ok()?;
+                UdpSocket::from_std(s)
+                    .ok()
+                    .map(|sock| UpSock { sock, dual: false })
             }
         }
     }
 
     async fn send(&self, pkt: &[u8], to: SocketAddr) -> bool {
         let to = match (self.dual, to) {
-            (true, SocketAddr::V4(a)) => SocketAddr::new(IpAddr::V6(a.ip().to_ipv6_mapped()), a.port()),
+            (true, SocketAddr::V4(a)) => {
+                SocketAddr::new(IpAddr::V6(a.ip().to_ipv6_mapped()), a.port())
+            }
             (false, SocketAddr::V6(_)) => return false,
             (_, a) => a,
         };
@@ -653,7 +794,11 @@ async fn upstream(ups: &[SocketAddr], req: &[u8]) -> Option<Vec<u8>> {
             }
             next += 1;
         }
-        let wait = if next < tries { Duration::from_millis(400) } else { deadline.saturating_duration_since(Instant::now()) };
+        let wait = if next < tries {
+            Duration::from_millis(400)
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
         let until = Instant::now() + wait;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -666,7 +811,11 @@ async fn upstream(ups: &[SocketAddr], req: &[u8]) -> Option<Vec<u8>> {
                     if !ups.contains(&from) || !wire::reply_to(r, &pkt) {
                         continue;
                     }
-                    let mut out = if wire::truncated(r) { tcp_query(from, &pkt).await.unwrap_or_else(|| r.to_vec()) } else { r.to_vec() };
+                    let mut out = if wire::truncated(r) {
+                        tcp_query(from, &pkt).await.unwrap_or_else(|| r.to_vec())
+                    } else {
+                        r.to_vec()
+                    };
                     out[0..2].copy_from_slice(&req[0..2]);
                     return Some(out);
                 }
@@ -698,14 +847,19 @@ async fn tcp_query(to: SocketAddr, pkt: &[u8]) -> Option<Vec<u8>> {
         s.read_exact(&mut r).await.ok()?;
         wire::reply_to(&r, pkt).then_some(r)
     };
-    tokio::time::timeout(Duration::from_secs(3), f).await.ok().flatten()
+    tokio::time::timeout(Duration::from_secs(3), f)
+        .await
+        .ok()
+        .flatten()
 }
 
 // ------------------------------------------------------------------ binding
 
 /// Local IPv4 addresses (for when the wildcard address is taken, e.g. by systemd-resolved on 53).
 fn local_v4() -> Vec<Ipv4Addr> {
-    let out = std::process::Command::new("ip").args(["-4", "-o", "addr", "show"]).output();
+    let out = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show"])
+        .output();
     let Ok(o) = out else { return vec![] };
     String::from_utf8_lossy(&o.stdout)
         .lines()
@@ -725,7 +879,11 @@ async fn bind_tcp(port: u16) -> Result<Vec<TcpListener>, String> {
                     v.push(l);
                 }
             }
-            if v.is_empty() { Err(format!("TCP port {} is used by another program", port)) } else { Ok(v) }
+            if v.is_empty() {
+                Err(format!("TCP port {} is used by another program", port))
+            } else {
+                Ok(v)
+            }
         }
         Err(e) => Err(format!("TCP port {}: {}", port, e)),
     }
@@ -741,7 +899,11 @@ async fn bind_udp(port: u16) -> Result<Vec<UdpSocket>, String> {
                     v.push(s);
                 }
             }
-            if v.is_empty() { Err(format!("UDP port {} is used by another program", port)) } else { Ok(v) }
+            if v.is_empty() {
+                Err(format!("UDP port {} is used by another program", port))
+            } else {
+                Ok(v)
+            }
         }
         Err(e) => Err(format!("UDP port {}: {}", port, e)),
     }
@@ -751,7 +913,9 @@ async fn bind_udp(port: u16) -> Result<Vec<UdpSocket>, String> {
 
 pub async fn serve(eng: Arc<Engine>) {
     let cfg = eng.live().cfg.clone();
-    let tls = tls_config(&cfg).map_err(|e| eng.note_err(format!("TLS certificate: {} (DoT and DoH are off)", e))).ok();
+    let tls = tls_config(&cfg)
+        .map_err(|e| eng.note_err(format!("TLS certificate: {} (DoT and DoH are off)", e)))
+        .ok();
     {
         let e = eng.clone();
         tokio::spawn(async move {
@@ -822,11 +986,14 @@ fn tls_config(cfg: &DnsCfg) -> Result<Arc<rustls::ServerConfig>, String> {
     if cfg.cert.trim().is_empty() || cfg.key.trim().is_empty() {
         return Err("no certificate yet".into());
     }
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cfg.cert.as_bytes()).filter_map(|c| c.ok()).collect();
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cfg.cert.as_bytes())
+        .filter_map(|c| c.ok())
+        .collect();
     if certs.is_empty() {
         return Err("no certificate in the PEM".into());
     }
-    let key = PrivateKeyDer::from_pem_slice(cfg.key.as_bytes()).map_err(|e| format!("private key: {:?}", e))?;
+    let key = PrivateKeyDer::from_pem_slice(cfg.key.as_bytes())
+        .map_err(|e| format!("private key: {:?}", e))?;
     let mut c = rustls::ServerConfig::builder_with_provider(crate::tunnel::link::provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
@@ -841,12 +1008,16 @@ async fn udp_loop(eng: Arc<Engine>, sock: Arc<UdpSocket>) {
     let busy = Arc::new(tokio::sync::Semaphore::new(4096));
     let mut buf = vec![0u8; 4096];
     loop {
-        let Ok((n, from)) = sock.recv_from(&mut buf).await else { continue };
+        let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+            continue;
+        };
         let ip = canon(from.ip());
         if !eng.rate_ok(ip) {
             continue;
         }
-        let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
+        let Ok(permit) = busy.clone().try_acquire_owned() else {
+            continue;
+        };
         let pkt = buf[..n].to_vec();
         let (eng, sock) = (eng.clone(), sock.clone());
         tokio::spawn(async move {
@@ -854,7 +1025,9 @@ async fn udp_loop(eng: Arc<Engine>, sock: Arc<UdpSocket>) {
             if let Some(mut r) = eng.answer(&pkt, who).await {
                 // plain UDP without EDNS: 512 bytes, the client retries over TCP
                 if r.len() > 1232 {
-                    let Some(q) = wire::parse_query(&pkt) else { return };
+                    let Some(q) = wire::parse_query(&pkt) else {
+                        return;
+                    };
                     let rc = wire::rcode(&r);
                     r = wire::empty(&pkt, &q, rc);
                     r[2] |= 0x02;
@@ -916,7 +1089,13 @@ async fn accept_loop(eng: Arc<Engine>, l: TcpListener, kind: Kind) {
 
 /// Nodelay and keepalive on a connection (a peer that vanished is let go without a byte being sent)
 fn tune(s: &TcpStream) {
-    let r = s.set_nodelay(true).and_then(|_| socket2::SockRef::from(s).set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEPALIVE).with_interval(Duration::from_secs(15))));
+    let r = s.set_nodelay(true).and_then(|_| {
+        socket2::SockRef::from(s).set_tcp_keepalive(
+            &socket2::TcpKeepalive::new()
+                .with_time(KEEPALIVE)
+                .with_interval(Duration::from_secs(15)),
+        )
+    });
     if let Err(e) = r {
         eprintln!("DNS: socket options: {}", e);
     }
@@ -924,32 +1103,51 @@ fn tune(s: &TcpStream) {
 
 /// Write all of `b`, within `WRITE_WAIT`
 async fn send_all<W: AsyncWrite + Unpin>(w: &mut W, b: &[u8]) -> bool {
-    matches!(tokio::time::timeout(WRITE_WAIT, w.write_all(b)).await, Ok(Ok(())))
+    matches!(
+        tokio::time::timeout(WRITE_WAIT, w.write_all(b)).await,
+        Ok(Ok(()))
+    )
 }
 
 /// One length-prefixed DNS message of a stream: None at the end, when it is too slow, or when its length is not
 /// that of a DNS message (checked before anything is allocated for it)
 async fn read_msg<S: AsyncRead + Unpin>(s: &mut S, idle: Duration) -> Option<Vec<u8>> {
-    let Ok(Ok(len)) = tokio::time::timeout(idle, s.read_u16()).await else { return None };
+    let Ok(Ok(len)) = tokio::time::timeout(idle, s.read_u16()).await else {
+        return None;
+    };
     let len = len as usize;
     if !(12..=wire::MAX_MSG).contains(&len) {
         return None;
     }
     let mut m = vec![0u8; len];
-    matches!(tokio::time::timeout(HELLO_WAIT, s.read_exact(&mut m)).await, Ok(Ok(_))).then_some(m)
+    matches!(
+        tokio::time::timeout(HELLO_WAIT, s.read_exact(&mut m)).await,
+        Ok(Ok(_))
+    )
+    .then_some(m)
 }
 
 /// DNS over a stream: 2-byte length, message, repeated (TCP 53 and DoT). Who asks is worked out again for every
 /// query (3.85: a connection kept the user it started with after the user was removed, kicked or given a new
 /// token): `token` = the DoT name's token, which must still be that user's; else the address must still be allowed.
-async fn dns_stream<S: AsyncRead + AsyncWrite + Unpin>(eng: &Engine, mut s: S, ip: IpAddr, token: Option<(i64, String)>, idle: Duration) {
+async fn dns_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    eng: &Engine,
+    mut s: S,
+    ip: IpAddr,
+    token: Option<(i64, String)>,
+    idle: Duration,
+) {
     loop {
-        let Some(m) = read_msg(&mut s, idle).await else { return };
+        let Some(m) = read_msg(&mut s, idle).await else {
+            return;
+        };
         let who = match &token {
             Some((uid, t)) => eng.live().token_still(*uid, t).then_some(*uid),
             None => eng.who(ip),
         };
-        let Some(r) = eng.answer(&m, who).await else { continue };
+        let Some(r) = eng.answer(&m, who).await else {
+            continue;
+        };
         let mut out = (r.len() as u16).to_be_bytes().to_vec();
         out.extend_from_slice(&r);
         if !send_all(&mut s, &out).await {
@@ -960,8 +1158,15 @@ async fn dns_stream<S: AsyncRead + AsyncWrite + Unpin>(eng: &Engine, mut s: S, i
 
 async fn dot(eng: &Arc<Engine>, s: TcpStream, ip: IpAddr, t: Arc<rustls::ServerConfig>) {
     let acc = tokio_rustls::TlsAcceptor::from(t);
-    let Ok(Ok(tls)) = tokio::time::timeout(HELLO_WAIT, acc.accept(s)).await else { return };
-    let name = tls.get_ref().1.server_name().map(|x| x.to_ascii_lowercase()).unwrap_or_default();
+    let Ok(Ok(tls)) = tokio::time::timeout(HELLO_WAIT, acc.accept(s)).await else {
+        return;
+    };
+    let name = tls
+        .get_ref()
+        .1
+        .server_name()
+        .map(|x| x.to_ascii_lowercase())
+        .unwrap_or_default();
     let label = eng.live().token_of_name(&name).map(|t| t.to_string());
     // a token in the name: through the limit of wrong tokens per address, like a registration
     let token = match label {
@@ -983,7 +1188,11 @@ pub struct Prefixed<S> {
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         if self.pos < self.pre.len() {
             let n = (self.pre.len() - self.pos).min(buf.remaining());
             let p = self.pos;
@@ -996,7 +1205,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
 }
 
 impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         Pin::new(&mut self.inner).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -1051,14 +1264,32 @@ async fn read_head(s: &mut TcpStream) -> Option<(Vec<u8>, String, String)> {
 }
 
 /// Port 443: our own name gets DoH, a routed name of a subscriber is carried on, the rest is closed.
-async fn https(eng: &Arc<Engine>, mut s: TcpStream, ip: IpAddr, tls: Option<Arc<rustls::ServerConfig>>) {
-    let Some((pre, name)) = read_hello(&mut s).await else { return };
+async fn https(
+    eng: &Arc<Engine>,
+    mut s: TcpStream,
+    ip: IpAddr,
+    tls: Option<Arc<rustls::ServerConfig>>,
+) {
+    let Some((pre, name)) = read_hello(&mut s).await else {
+        return;
+    };
     let live = eng.live();
     if live.own(&name) || name.is_empty() {
         let Some(t) = tls else { return };
         drop(live);
         let acc = tokio_rustls::TlsAcceptor::from(t);
-        let Ok(Ok(stream)) = tokio::time::timeout(HELLO_WAIT, acc.accept(Prefixed { pre, pos: 0, inner: s })).await else { return };
+        let Ok(Ok(stream)) = tokio::time::timeout(
+            HELLO_WAIT,
+            acc.accept(Prefixed {
+                pre,
+                pos: 0,
+                inner: s,
+            }),
+        )
+        .await
+        else {
+            return;
+        };
         super::doh::serve(eng.clone(), stream, ip).await;
         return;
     }
@@ -1072,7 +1303,9 @@ async fn https(eng: &Arc<Engine>, mut s: TcpStream, ip: IpAddr, tls: Option<Arc<
 
 /// Port 80: a subscriber's request for a routed host is carried on; `/kdns/r/<token>` registers.
 async fn http(eng: &Arc<Engine>, mut s: TcpStream, ip: IpAddr) {
-    let Some((pre, host, path)) = read_head(&mut s).await else { return };
+    let Some((pre, host, path)) = read_head(&mut s).await else {
+        return;
+    };
     // Let's Encrypt checking this server's name for certbot (webroot): DNS keeps running meanwhile
     if let Some(body) = crate::certbot::challenge(&path) {
         let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
@@ -1109,7 +1342,11 @@ async fn http(eng: &Arc<Engine>, mut s: TcpStream, ip: IpAddr) {
         return;
     }
     let Some(uid) = eng.who(ip) else {
-        send_all(&mut s, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        send_all(
+            &mut s,
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
         return;
     };
     if !live.routed(&host) {
@@ -1142,7 +1379,9 @@ async fn intake(eng: &Arc<Engine>, mut s: TcpStream) {
     }
     let text = String::from_utf8_lossy(&line).to_string();
     let mut it = text.split(' ');
-    let (Some("KDNS1"), Some(key), Some(port)) = (it.next(), it.next(), it.next()) else { return };
+    let (Some("KDNS1"), Some(key), Some(port)) = (it.next(), it.next(), it.next()) else {
+        return;
+    };
     let live = eng.live();
     if live.cfg.relay_key.is_empty() || !crate::util::ct_eq(key, &live.cfg.relay_key) {
         return;
@@ -1174,10 +1413,17 @@ async fn intake(eng: &Arc<Engine>, mut s: TcpStream) {
 /// address.
 async fn relay_queries(eng: &Arc<Engine>, mut s: TcpStream) {
     loop {
-        let Some(req) = read_msg(&mut s, Duration::from_secs(30)).await else { return };
-        let Some(q) = wire::parse_query(&req) else { return };
+        let Some(req) = read_msg(&mut s, Duration::from_secs(30)).await else {
+            return;
+        };
+        let Some(q) = wire::parse_query(&req) else {
+            return;
+        };
         let live = eng.live();
-        let r = eng.forward(&req, &q, &live).await.unwrap_or_else(|| wire::empty(&req, &q, wire::SERVFAIL));
+        let r = eng
+            .forward(&req, &q, &live)
+            .await
+            .unwrap_or_else(|| wire::empty(&req, &q, wire::SERVFAIL));
         let mut out = (r.len() as u16).to_be_bytes().to_vec();
         out.extend_from_slice(&r);
         if !send_all(&mut s, &out).await {
@@ -1247,20 +1493,29 @@ async fn via_exit(addr: &str, key: &str, req: &[u8]) -> Option<Vec<u8>> {
         }
         Some(r)
     };
-    tokio::time::timeout(Duration::from_millis(2500), f).await.ok().flatten()
+    tokio::time::timeout(Duration::from_millis(2500), f)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// A new connection to the exit, past its "KDNS1 <key> 53" line
 async fn open_exit(addr: &str, key: &str) -> Option<TcpStream> {
     let mut s = TcpStream::connect(addr).await.ok()?;
     tune(&s);
-    send_all(&mut s, format!("KDNS1 {} 53\n", key).as_bytes()).await.then_some(s)
+    send_all(&mut s, format!("KDNS1 {} 53\n", key).as_bytes())
+        .await
+        .then_some(s)
 }
 
 /// The data center's resolvers from resolv.conf (systemd-resolved's real ones first), IPv4 only,
 /// without the upstream resolvers already used and without this server itself.
 fn system_resolvers(upstreams: &[SocketAddr], own: &[Ipv4Addr]) -> Vec<SocketAddr> {
-    let text = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"].iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n");
+    let text = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
     parse_resolv(&text, upstreams, own)
 }
 
@@ -1272,14 +1527,21 @@ fn parse_resolv(text: &str, upstreams: &[SocketAddr], own: &[Ipv4Addr]) -> Vec<S
         if w.next() != Some("nameserver") {
             continue;
         }
-        let Some(ip) = w.next().and_then(|x| x.parse::<Ipv4Addr>().ok()) else { continue };
+        let Some(ip) = w.next().and_then(|x| x.parse::<Ipv4Addr>().ok()) else {
+            continue;
+        };
         // systemd-resolved's stub: only when it is the only one (it asks the real ones itself)
         if ip == Ipv4Addr::new(127, 0, 0, 53) {
             stub = Some(SocketAddr::new(IpAddr::V4(ip), 53));
             continue;
         }
         let a = SocketAddr::new(IpAddr::V4(ip), 53);
-        if ip.is_loopback() || ip.is_unspecified() || own.contains(&ip) || upstreams.contains(&a) || v.contains(&a) {
+        if ip.is_loopback()
+            || ip.is_unspecified()
+            || own.contains(&ip)
+            || upstreams.contains(&a)
+            || v.contains(&a)
+        {
             continue;
         }
         v.push(a);
@@ -1291,13 +1553,24 @@ fn parse_resolv(text: &str, upstreams: &[SocketAddr], own: &[Ipv4Addr]) -> Vec<S
 }
 
 /// Carry a client connection to `name:port` (through the exit when this server is a relay).
-async fn carry(eng: &Arc<Engine>, client: TcpStream, pre: Vec<u8>, name: &str, port: u16, stat: Option<Arc<UserStat>>) {
+async fn carry(
+    eng: &Arc<Engine>,
+    client: TcpStream,
+    pre: Vec<u8>,
+    name: &str,
+    port: u16,
+    stat: Option<Arc<UserStat>>,
+) {
     let live = eng.live();
     let up = if live.cfg.role == "relay" {
         let addr = live.cfg.exit_addr.clone();
         let key = live.cfg.relay_key.clone();
         drop(live);
-        let Ok(Ok(mut u)) = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr)).await else { return };
+        let Ok(Ok(mut u)) =
+            tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr)).await
+        else {
+            return;
+        };
         if !send_all(&mut u, format!("KDNS1 {} {}\n", key, port).as_bytes()).await {
             return;
         }
@@ -1306,8 +1579,16 @@ async fn carry(eng: &Arc<Engine>, client: TcpStream, pre: Vec<u8>, name: &str, p
         drop(live);
         let mut got = None;
         // only public addresses: a routed name that resolves to this server or a private network is not carried
-        for ip in eng.lookup(name).await.into_iter().filter(|ip| crate::util::public_ip(std::net::IpAddr::V4(*ip))).take(4) {
-            if let Ok(Ok(u)) = tokio::time::timeout(Duration::from_secs(6), TcpStream::connect((ip, port))).await {
+        for ip in eng
+            .lookup(name)
+            .await
+            .into_iter()
+            .filter(|ip| crate::util::public_ip(std::net::IpAddr::V4(*ip)))
+            .take(4)
+        {
+            if let Ok(Ok(u)) =
+                tokio::time::timeout(Duration::from_secs(6), TcpStream::connect((ip, port))).await
+            {
                 got = Some(u);
                 break;
             }
@@ -1389,13 +1670,23 @@ mod tests {
         let a = l.local_addr().unwrap();
         let mut c = tokio::net::TcpStream::connect(a).await.unwrap();
         let (srv, _) = l.accept().await.unwrap();
-        c.write_all(format!("GET {} HTTP/1.1\r\nHost: 203.0.113.7\r\n\r\n", path).as_bytes()).await.unwrap();
+        c.write_all(format!("GET {} HTTP/1.1\r\nHost: 203.0.113.7\r\n\r\n", path).as_bytes())
+            .await
+            .unwrap();
         let e = eng.clone();
         let t = tokio::spawn(async move { http(&e, srv, ip).await });
         let mut out = Vec::new();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::io::AsyncReadExt::read_to_end(&mut c, &mut out)).await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::io::AsyncReadExt::read_to_end(&mut c, &mut out),
+        )
+        .await;
         let _ = t.await;
-        String::from_utf8_lossy(&out).lines().next().unwrap_or("").to_string()
+        String::from_utf8_lossy(&out)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string()
     }
 
     /// 3.72: plain-HTTP registration: the token only in its own shape and in constant time, wrong tokens limited per
@@ -1404,12 +1695,25 @@ mod tests {
     async fn plain_http_registration_is_limited_and_can_be_closed() {
         let tok = "0123456789abcdef0123";
         let mut c = cfg();
-        c.users.push(DnsUser { id: 7, name: "t".into(), token: tok.into(), ..Default::default() });
+        c.users.push(DnsUser {
+            id: 7,
+            name: "t".into(),
+            token: tok.into(),
+            ..Default::default()
+        });
         let eng = Engine::new(c.clone());
         let me: IpAddr = "198.51.100.20".parse().unwrap();
-        assert!(http_req(&eng, &format!("/kdns/r/{}", tok.to_uppercase()), me).await.starts_with("HTTP/1.1 200"));
+        assert!(
+            http_req(&eng, &format!("/kdns/r/{}", tok.to_uppercase()), me)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
         assert_eq!(eng.who(me), Some(7));
-        assert_eq!(eng.token_user("0123456789abcdef012"), None, "a shorter token is not a prefix match");
+        assert_eq!(
+            eng.token_user("0123456789abcdef012"),
+            None,
+            "a shorter token is not a prefix match"
+        );
         assert_eq!(eng.token_user("aaaa1111"), None, "only the 20-hex shape");
         assert_eq!(eng.token_user(&format!("{}/", tok)), Some(7));
         // ten wrong tokens from one address: it waits; another address is not affected
@@ -1418,15 +1722,21 @@ mod tests {
             let l = http_req(&eng, &format!("/kdns/r/{:020x}", i), bad).await;
             assert!(l.starts_with("HTTP/1.1 200"), "{}", l);
         }
-        assert!(http_req(&eng, &format!("/kdns/r/{}", tok), bad).await.starts_with("HTTP/1.1 429"));
+        assert!(http_req(&eng, &format!("/kdns/r/{}", tok), bad)
+            .await
+            .starts_with("HTTP/1.1 429"));
         assert_eq!(eng.who(bad), None);
         let other: IpAddr = "198.51.100.22".parse().unwrap();
-        assert!(http_req(&eng, &format!("/kdns/r/{}", tok), other).await.starts_with("HTTP/1.1 200"));
+        assert!(http_req(&eng, &format!("/kdns/r/{}", tok), other)
+            .await
+            .starts_with("HTTP/1.1 200"));
         // the panel closed plain HTTP: 410, nothing registered
         c.plain_register = Some(false);
         eng.reload(c);
         let late: IpAddr = "198.51.100.23".parse().unwrap();
-        assert!(http_req(&eng, &format!("/kdns/r/{}", tok), late).await.starts_with("HTTP/1.1 410"));
+        assert!(http_req(&eng, &format!("/kdns/r/{}", tok), late)
+            .await
+            .starts_with("HTTP/1.1 410"));
         assert_eq!(eng.who(late), None);
     }
 
@@ -1438,8 +1748,20 @@ mod tests {
             upstreams: vec!["127.0.0.1:9".into()],
             domains: vec!["playstation.net".into(), "Example.ORG.".into()],
             users: vec![
-                DnsUser { id: 1, name: "a".into(), token: "aaaa1111".into(), max_ips: 2, ..Default::default() },
-                DnsUser { id: 2, name: "b".into(), token: "bbbb2222".into(), max_ips: 0, ..Default::default() },
+                DnsUser {
+                    id: 1,
+                    name: "a".into(),
+                    token: "aaaa1111".into(),
+                    max_ips: 2,
+                    ..Default::default()
+                },
+                DnsUser {
+                    id: 2,
+                    name: "b".into(),
+                    token: "bbbb2222".into(),
+                    max_ips: 0,
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         }
@@ -1456,11 +1778,18 @@ mod tests {
         assert!(l.own("de.dns.example.com"));
         assert!(l.own("aaaa1111.de.dns.example.com"));
         assert!(!l.own("xde.dns.example.com"));
-        assert_eq!(l.token_of_name("aaaa1111.de.dns.example.com"), Some("aaaa1111"));
+        assert_eq!(
+            l.token_of_name("aaaa1111.de.dns.example.com"),
+            Some("aaaa1111")
+        );
         assert!(l.token_of_name("a.b.de.dns.example.com").is_none());
         assert!(l.token_of_name("de.dns.example.com").is_none());
         assert!(l.token_of_name("xde.dns.example.com").is_none());
-        assert!(l.token_still(1, "AAAA1111") && !l.token_still(1, "bbbb2222") && !l.token_still(9, "aaaa1111"));
+        assert!(
+            l.token_still(1, "AAAA1111")
+                && !l.token_still(1, "bbbb2222")
+                && !l.token_still(9, "aaaa1111")
+        );
     }
 
     /// 3.85: a reply is used only when it answers what was asked
@@ -1486,7 +1815,14 @@ mod tests {
         };
         let mut long = good.clone();
         long.resize(wire::MAX_MSG + 1, 0);
-        for (bad, why) in [(&id, "id"), (&qr, "qr"), (&other, "question"), (&good[..parsed.end - 2].to_vec(), "short"), (&long, "long"), (&vec![], "empty")] {
+        for (bad, why) in [
+            (&id, "id"),
+            (&qr, "qr"),
+            (&other, "question"),
+            (&good[..parsed.end - 2].to_vec(), "short"),
+            (&long, "long"),
+            (&vec![], "empty"),
+        ] {
             assert!(!wire::reply_to(bad, &q), "{}", why);
         }
     }
@@ -1504,10 +1840,19 @@ mod tests {
                 // wrong id, then an answer for another name with the right id, then the real one
                 let mut forged = wire::answer_a(&req, &q, &[Ipv4Addr::new(192, 0, 2, 66)], 3000);
                 forged[0] ^= 0xff;
-                let other_q = wire::build_query(u16::from_be_bytes([req[0], req[1]]), "evil.example.net", wire::A);
+                let other_q = wire::build_query(
+                    u16::from_be_bytes([req[0], req[1]]),
+                    "evil.example.net",
+                    wire::A,
+                );
                 let other_p = wire::parse_query(&other_q).unwrap();
-                let other = wire::answer_a(&other_q, &other_p, &[Ipv4Addr::new(192, 0, 2, 67)], 3000);
-                for r in [forged, other, wire::answer_a(&req, &q, &[Ipv4Addr::new(192, 0, 2, 1)], 120)] {
+                let other =
+                    wire::answer_a(&other_q, &other_p, &[Ipv4Addr::new(192, 0, 2, 67)], 3000);
+                for r in [
+                    forged,
+                    other,
+                    wire::answer_a(&req, &q, &[Ipv4Addr::new(192, 0, 2, 1)], 120),
+                ] {
                     if up.send_to(&r, from).await.is_err() {
                         return;
                     }
@@ -1532,7 +1877,13 @@ mod tests {
     fn tokens_are_limited_and_changes_apply_at_once() {
         let tok = "0123456789abcdef0123";
         let mut c = cfg();
-        c.users.push(DnsUser { id: 7, name: "t".into(), token: tok.into(), max_ips: 3, ..Default::default() });
+        c.users.push(DnsUser {
+            id: 7,
+            name: "t".into(),
+            token: tok.into(),
+            max_ips: 3,
+            ..Default::default()
+        });
         let e = Engine::new(c.clone());
         let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(198, 51, 100, n));
         assert_eq!(e.token_login(ip(1), tok), Ok(Some(7)));
@@ -1547,7 +1898,10 @@ mod tests {
         // the limit goes down to 1: only the newest address stays
         c.users.last_mut().unwrap().max_ips = 1;
         e.reload(c.clone());
-        assert_eq!((e.who(ip(1)), e.who(ip(3)), e.who(ip(4))), (None, None, Some(7)));
+        assert_eq!(
+            (e.who(ip(1)), e.who(ip(3)), e.who(ip(4))),
+            (None, None, Some(7))
+        );
         // a new token: the old token's addresses must register again
         c.users.last_mut().unwrap().token = "ffffffffffffffffffff".into();
         e.reload(c.clone());
@@ -1595,7 +1949,17 @@ mod tests {
             let (mut a, b) = tokio::io::duplex(64);
             a.write_all(&len.to_be_bytes()).await.unwrap();
             let e = Engine::new(cfg());
-            let r = tokio::time::timeout(Duration::from_secs(2), dns_stream(&e, b, "198.51.100.1".parse().unwrap(), None, Duration::from_secs(5))).await;
+            let r = tokio::time::timeout(
+                Duration::from_secs(2),
+                dns_stream(
+                    &e,
+                    b,
+                    "198.51.100.1".parse().unwrap(),
+                    None,
+                    Duration::from_secs(5),
+                ),
+            )
+            .await;
             assert!(r.is_ok(), "length {} kept the stream open", len);
         }
     }
@@ -1632,19 +1996,37 @@ mod tests {
         let e = Engine::new(cfg());
         let q = wire::build_query(5, "dl.playstation.net", wire::A);
         // strangers are refused
-        assert_eq!(wire::rcode(&e.answer(&q, None).await.unwrap()), wire::REFUSED);
+        assert_eq!(
+            wire::rcode(&e.answer(&q, None).await.unwrap()),
+            wire::REFUSED
+        );
         let r = e.answer(&q, Some(1)).await.unwrap();
         assert_eq!(wire::a_records(&r), vec![Ipv4Addr::new(203, 0, 113, 7)]);
-        let r6 = e.answer(&wire::build_query(6, "dl.playstation.net", wire::AAAA), Some(1)).await.unwrap();
+        let r6 = e
+            .answer(
+                &wire::build_query(6, "dl.playstation.net", wire::AAAA),
+                Some(1),
+            )
+            .await
+            .unwrap();
         assert_eq!((wire::rcode(&r6), r6[7]), (wire::NOERROR, 0));
         // the server's own name is answered for anyone
-        let own = e.answer(&wire::build_query(7, "aaaa1111.de.dns.example.com", wire::A), None).await.unwrap();
+        let own = e
+            .answer(
+                &wire::build_query(7, "aaaa1111.de.dns.example.com", wire::A),
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(wire::a_records(&own), vec![Ipv4Addr::new(203, 0, 113, 7)]);
         assert_eq!(e.stats_snapshot().get(&1).map(|x| x.1), Some(2));
         // garbage gets FORMERR or nothing, never a panic
         let mut bad = q.clone();
         bad[12] = 0xC0;
-        assert_eq!(e.answer(&bad, Some(1)).await.map(|r| wire::rcode(&r)), Some(wire::FORMERR));
+        assert_eq!(
+            e.answer(&bad, Some(1)).await.map(|r| wire::rcode(&r)),
+            Some(wire::FORMERR)
+        );
     }
 
     #[tokio::test]
@@ -1654,17 +2036,35 @@ mod tests {
         e.answer(&q, None).await;
         e.answer(&q, Some(1)).await;
         e.answer(&q, Some(1)).await;
-        assert_eq!((e.q_total.load(Ordering::Relaxed), e.q_routed.load(Ordering::Relaxed), e.q_refused.load(Ordering::Relaxed)), (2, 2, 1));
+        assert_eq!(
+            (
+                e.q_total.load(Ordering::Relaxed),
+                e.q_routed.load(Ordering::Relaxed),
+                e.q_refused.load(Ordering::Relaxed)
+            ),
+            (2, 2, 1)
+        );
         assert_eq!(e.top(5), vec![("playstation.net".to_string(), 2)]);
         // only subscribers' queries are logged, with the listed name that routed them
         let log = e.qlog_after(0);
         assert_eq!(log.len(), 2);
-        assert_eq!((log[0].uid, log[0].name.as_str(), log[0].qtype, log[0].routed.as_str()), (1, "dl.playstation.net", wire::A, "playstation.net"));
+        assert_eq!(
+            (
+                log[0].uid,
+                log[0].name.as_str(),
+                log[0].qtype,
+                log[0].routed.as_str()
+            ),
+            (1, "dl.playstation.net", wire::A, "playstation.net")
+        );
         assert_eq!(e.qlog_after(log[0].seq).len(), 1);
         let ip: IpAddr = "198.51.100.9".parse().unwrap();
         e.allow(ip, 1);
         e.allow("198.51.100.10".parse().unwrap(), 2);
-        assert_eq!(e.ips_snapshot().get(&1), Some(&vec!["198.51.100.9".to_string()]));
+        assert_eq!(
+            e.ips_snapshot().get(&1),
+            Some(&vec!["198.51.100.9".to_string()])
+        );
         // the same users again: nothing is forgotten
         e.reload(cfg());
         assert_eq!(e.who(ip), Some(1));
@@ -1707,9 +2107,20 @@ mod tests {
         assert_eq!(&r2[12..q2.len()], &q2[12..]);
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         // the lookup used for relaying shares the cache, and never dials private addresses
-        assert_eq!(e.lookup("www.other.com").await, vec![Ipv4Addr::new(192, 0, 2, 1)]);
+        assert_eq!(
+            e.lookup("www.other.com").await,
+            vec![Ipv4Addr::new(192, 0, 2, 1)]
+        );
         assert_eq!(hits.load(Ordering::Relaxed), 1);
-        for ip in ["10.1.2.3", "127.0.0.1", "192.168.1.1", "100.64.0.1", "169.254.1.1", "0.1.2.3", "255.255.255.255"] {
+        for ip in [
+            "10.1.2.3",
+            "127.0.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "169.254.1.1",
+            "0.1.2.3",
+            "255.255.255.255",
+        ] {
             assert!(!public_v4(ip.parse().unwrap()), "{}", ip);
         }
         assert!(public_v4("8.8.8.8".parse().unwrap()));
@@ -1720,12 +2131,17 @@ mod tests {
         let up: Vec<SocketAddr> = vec!["1.1.1.1:53".parse().unwrap()];
         let own = vec![Ipv4Addr::new(5, 6, 7, 8)];
         let t = "# comment\nnameserver 127.0.0.53\nnameserver 185.51.200.2\nnameserver 1.1.1.1\nnameserver 5.6.7.8\nnameserver ::1\nnameserver 185.51.200.2\nsearch x";
-        assert_eq!(parse_resolv(t, &up, &own), vec!["185.51.200.2:53".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(
+            parse_resolv(t, &up, &own),
+            vec!["185.51.200.2:53".parse::<SocketAddr>().unwrap()]
+        );
         // only systemd-resolved's stub: it is used
-        assert_eq!(parse_resolv("nameserver 127.0.0.53\n", &up, &own), vec!["127.0.0.53:53".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(
+            parse_resolv("nameserver 127.0.0.53\n", &up, &own),
+            vec!["127.0.0.53:53".parse::<SocketAddr>().unwrap()]
+        );
         assert!(parse_resolv("nameserver 127.0.0.1\n", &up, &own).is_empty());
     }
-
 
     /// A fake resolver that answers every A query with `ip`.
     async fn fake_resolver(ip: Ipv4Addr) -> SocketAddr {
@@ -1734,9 +2150,13 @@ mod tests {
         tokio::spawn(async move {
             let mut b = [0u8; 1500];
             loop {
-                let Ok((n, from)) = up.recv_from(&mut b).await else { continue };
+                let Ok((n, from)) = up.recv_from(&mut b).await else {
+                    continue;
+                };
                 let q = wire::parse_query(&b[..n]).unwrap();
-                let _ = up.send_to(&wire::answer_a(&b[..n], &q, &[ip], 120), from).await;
+                let _ = up
+                    .send_to(&wire::answer_a(&b[..n], &q, &[ip], 120), from)
+                    .await;
             }
         });
         addr
@@ -1759,22 +2179,41 @@ mod tests {
         rc.exit_addr = intake_addr.to_string();
         rc.relay_key = "k3y".into();
         let relay = Engine::new(rc.clone());
-        let r = relay.answer(&wire::build_query(0x1111, "www.other.com", wire::A), Some(1)).await.unwrap();
+        let r = relay
+            .answer(
+                &wire::build_query(0x1111, "www.other.com", wire::A),
+                Some(1),
+            )
+            .await
+            .unwrap();
         assert_eq!(&r[0..2], &[0x11, 0x11]);
         assert_eq!(wire::a_records(&r), vec![Ipv4Addr::new(192, 0, 2, 1)]);
         assert_eq!(relay.q_exit.load(Ordering::Relaxed), 1);
         // a routed name is still answered with the relay's own address
-        let r = relay.answer(&wire::build_query(1, "dl.playstation.net", wire::A), Some(1)).await.unwrap();
+        let r = relay
+            .answer(
+                &wire::build_query(1, "dl.playstation.net", wire::A),
+                Some(1),
+            )
+            .await
+            .unwrap();
         assert_eq!(wire::a_records(&r), vec![Ipv4Addr::new(203, 0, 113, 7)]);
         // a wrong key gets nothing from the exit, so the relay falls back to its upstream
         let mut bad = rc.clone();
         bad.relay_key = "wrong".into();
         let relay2 = Engine::new(bad);
-        let r = relay2.answer(&wire::build_query(2, "www.other.com", wire::A), Some(1)).await.unwrap();
+        let r = relay2
+            .answer(&wire::build_query(2, "www.other.com", wire::A), Some(1))
+            .await
+            .unwrap();
         assert_eq!(wire::a_records(&r), vec![Ipv4Addr::new(192, 0, 2, 2)]);
 
         // nothing abroad answers (no exit, upstream dead): the data center's resolver does
-        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let dead = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
         let mut cut = rc.clone();
         cut.exit_addr = dead.to_string();
         cut.upstreams = vec!["127.0.0.1:9".into()];
@@ -1782,13 +2221,23 @@ mod tests {
         let mut live = Live::new(cut);
         live.system = vec![fake_resolver(Ipv4Addr::new(192, 0, 2, 3)).await];
         *relay3.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(live);
-        let r = relay3.answer(&wire::build_query(3, "www.irani.ir", wire::A), Some(1)).await.unwrap();
+        let r = relay3
+            .answer(&wire::build_query(3, "www.irani.ir", wire::A), Some(1))
+            .await
+            .unwrap();
         assert_eq!(wire::a_records(&r), vec![Ipv4Addr::new(192, 0, 2, 3)]);
         // the dead ways are skipped for a while: the next name does not wait for them
         let t = Instant::now();
-        let r = relay3.answer(&wire::build_query(4, "www.digikala.com", wire::A), Some(1)).await.unwrap();
+        let r = relay3
+            .answer(&wire::build_query(4, "www.digikala.com", wire::A), Some(1))
+            .await
+            .unwrap();
         assert_eq!(wire::a_records(&r), vec![Ipv4Addr::new(192, 0, 2, 3)]);
-        assert!(t.elapsed() < Duration::from_millis(800), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(800),
+            "{:?}",
+            t.elapsed()
+        );
         assert_eq!(relay3.q_local.load(Ordering::Relaxed), 2);
     }
 

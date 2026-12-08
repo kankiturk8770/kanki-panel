@@ -66,12 +66,22 @@ pub fn parse_query(b: &[u8]) -> Option<Question> {
     }
     let qtype = u16_at(b, i)?;
     let qclass = u16_at(b, i + 2)?;
-    Some(Question { id: u16_at(b, 0)?, name, qtype, qclass, end: i + 4 })
+    Some(Question {
+        id: u16_at(b, 0)?,
+        name,
+        qtype,
+        qclass,
+        end: i + 4,
+    })
 }
 
 /// The id of a packet that is too broken to parse, so it can still get FORMERR.
 pub fn id_of(b: &[u8]) -> Option<u16> {
-    if b.len() >= 12 && b[2] & 0x80 == 0 { u16_at(b, 0) } else { None }
+    if b.len() >= 12 && b[2] & 0x80 == 0 {
+        u16_at(b, 0)
+    } else {
+        None
+    }
 }
 
 /// Header + question of the query, turned into a response with `rcode` and no records.
@@ -175,7 +185,9 @@ pub const MAX_MSG: usize = 4096;
 /// question and the same question (any letter case: 0x20 randomisation). Checked before a reply is cached,
 /// copied into or sliced.
 pub fn reply_to(r: &[u8], q: &[u8]) -> bool {
-    let Some(qq) = parse_query(q) else { return false };
+    let Some(qq) = parse_query(q) else {
+        return false;
+    };
     r.len() >= 12
         && r.len() <= MAX_MSG
         && r[0..2] == q[0..2]
@@ -206,7 +218,9 @@ pub fn min_ttl(b: &[u8], empty_ttl: u32) -> Option<u32> {
 
 /// Take `age` seconds off every TTL (cache hit). Returns false for a malformed reply.
 pub fn age_ttls(b: &mut [u8], age: u32) -> bool {
-    let Some(offs) = ttl_offsets(b) else { return false };
+    let Some(offs) = ttl_offsets(b) else {
+        return false;
+    };
     for o in offs {
         let t = u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
         b[o..o + 4].copy_from_slice(&t.saturating_sub(age).to_be_bytes());
@@ -217,7 +231,9 @@ pub fn age_ttls(b: &mut [u8], age: u32) -> bool {
 /// The A records of a reply (used to find where to send a relayed connection).
 pub fn a_records(b: &[u8]) -> Vec<std::net::Ipv4Addr> {
     let mut out = vec![];
-    let (Some(qd), Some(an)) = (u16_at(b, 4), u16_at(b, 6)) else { return out };
+    let (Some(qd), Some(an)) = (u16_at(b, 4), u16_at(b, 6)) else {
+        return out;
+    };
     let mut i = 12;
     for _ in 0..qd {
         match skip_name(b, i) {
@@ -228,7 +244,9 @@ pub fn a_records(b: &[u8]) -> Vec<std::net::Ipv4Addr> {
     for _ in 0..an {
         let Some(x) = skip_name(b, i) else { return out };
         i = x;
-        let (Some(t), Some(len)) = (u16_at(b, i), u16_at(b, i + 8)) else { return out };
+        let (Some(t), Some(len)) = (u16_at(b, i), u16_at(b, i + 8)) else {
+            return out;
+        };
         let len = len as usize;
         if t == A && len == 4 {
             if let Some(d) = b.get(i + 10..i + 14) {
@@ -262,7 +280,12 @@ mod tests {
 
     fn reply_with_a(q: &[u8], ttl: u32) -> Vec<u8> {
         let qq = parse_query(q).unwrap();
-        answer_a(q, &qq, &[Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)], ttl)
+        answer_a(
+            q,
+            &qq,
+            &[Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)],
+            ttl,
+        )
     }
 
     #[test]
@@ -276,7 +299,10 @@ mod tests {
         assert_eq!(&r[0..2], &[0x12, 0x34]);
         assert_eq!(r[2] & 0x80, 0x80);
         assert_eq!(rcode(&r), NOERROR);
-        assert_eq!(a_records(&r), vec![Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)]);
+        assert_eq!(
+            a_records(&r),
+            vec![Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)]
+        );
         assert_eq!(min_ttl(&r, 0), Some(300));
         let e = empty(&q, &p, REFUSED);
         assert_eq!(rcode(&e), REFUSED);
@@ -291,7 +317,10 @@ mod tests {
         assert_eq!(min_ttl(&r, 0), Some(70));
         assert!(age_ttls(&mut r, 500));
         assert_eq!(min_ttl(&r, 0), Some(0));
-        assert_eq!(min_ttl(&empty(&q, &parse_query(&q).unwrap(), NOERROR), 42), Some(42));
+        assert_eq!(
+            min_ttl(&empty(&q, &parse_query(&q).unwrap(), NOERROR), 42),
+            Some(42)
+        );
     }
 
     #[test]

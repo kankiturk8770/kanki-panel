@@ -169,21 +169,41 @@ impl KupSpec {
 }
 
 fn short(tid: &str) -> String {
-    tid.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect::<String>().to_lowercase()
+    tid.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect::<String>()
+        .to_lowercase()
 }
 
 fn host_ok(h: &str) -> bool {
     // a leading '-' would be read as an option by udp2raw
-    !h.is_empty() && h.len() <= 253 && !h.starts_with('-') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    !h.is_empty()
+        && h.len() <= 253
+        && !h.starts_with('-')
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
 /// The options file (`--conf-file`): one option per line, values checked before (letters, digits, dots)
 pub fn conf_text(s: &KupSpec, remote_ip: &str) -> String {
     let c = &s.cfg;
     let mut l: Vec<String> = vec![];
-    l.push(if s.role == "exit" { "-s".into() } else { "-c".into() });
+    l.push(if s.role == "exit" {
+        "-s".into()
+    } else {
+        "-c".into()
+    });
     // the measuring pair's entry is only for this machine
-    l.push(format!("-l {}:{}", if s.probe && s.role == "entry" { "127.0.0.1" } else { "0.0.0.0" }, s.listen));
+    l.push(format!(
+        "-l {}:{}",
+        if s.probe && s.role == "entry" {
+            "127.0.0.1"
+        } else {
+            "0.0.0.0"
+        },
+        s.listen
+    ));
     l.push(format!("-r {}:{}", remote_ip, s.port));
     l.push(format!("-k {}", c.key));
     l.push(format!("--raw-mode {}", c.raw_mode));
@@ -247,20 +267,30 @@ fn unit_text(s: &KupSpec) -> String {
 
 fn sha256_hex(b: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(b).iter().map(|x| format!("{:02x}", x)).collect()
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{:02x}", x))
+        .collect()
 }
 
 /// The official binary at `BIN`: written when missing or different, never anything else
 fn ensure_bin() -> Result<(), String> {
-    if std::fs::read(BIN).map(|b| sha256_hex(&b) == BIN_SHA256).unwrap_or(false) {
+    if std::fs::read(BIN)
+        .map(|b| sha256_hex(&b) == BIN_SHA256)
+        .unwrap_or(false)
+    {
         return Ok(());
     }
     let mut bytes = vec![];
-    flate2::read::GzDecoder::new(BIN_GZ).read_to_end(&mut bytes).map_err(|e| format!("udp2raw: {}", e))?;
+    flate2::read::GzDecoder::new(BIN_GZ)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("udp2raw: {}", e))?;
     if sha256_hex(&bytes) != BIN_SHA256 {
         return Err("udp2raw: the carried binary does not match the official release".into());
     }
-    let dir = std::path::Path::new(BIN).parent().unwrap_or(std::path::Path::new("/usr/local/lib"));
+    let dir = std::path::Path::new(BIN)
+        .parent()
+        .unwrap_or(std::path::Path::new("/usr/local/lib"));
     std::fs::create_dir_all(dir).map_err(|e| format!("udp2raw: {}", e))?;
     write_exec(BIN, &bytes).map_err(|e| format!("udp2raw: {}", e))
 }
@@ -272,7 +302,12 @@ fn write_exec(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = format!("{}.new.{}", path, std::process::id());
     let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o755).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o755)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -356,7 +391,11 @@ fn feed(st: &mut LogState, role: &str, l: &str) {
 
 impl LogState {
     fn connected(&self, role: &str) -> bool {
-        if role == "entry" { self.up } else { !self.ready.is_empty() }
+        if role == "entry" {
+            self.up
+        } else {
+            !self.ready.is_empty()
+        }
     }
 }
 
@@ -393,13 +432,17 @@ fn must(what: &str, prog: &str, args: &[&str]) -> bool {
 
 /// Writes `text` atomically, private (0600) unless `mode` says otherwise, when it differs from what is there
 fn write_if_changed(path: &str, text: &str, mode: u32) -> Result<bool, String> {
-    if std::fs::read_to_string(path).map(|t| t == text).unwrap_or(false) {
+    if std::fs::read_to_string(path)
+        .map(|t| t == text)
+        .unwrap_or(false)
+    {
         return Ok(false);
     }
     crate::util::write_private(path, text).map_err(|e| format!("cannot write {}: {}", path, e))?;
     if mode != 0o600 {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| format!("cannot set the mode of {}: {}", path, e))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("cannot set the mode of {}: {}", path, e))?;
     }
     Ok(true)
 }
@@ -408,11 +451,16 @@ fn write_if_changed(path: &str, text: &str, mode: u32) -> Result<bool, String> {
 fn private_dir(d: &str) -> Result<(), String> {
     std::fs::create_dir_all(d).map_err(|e| format!("cannot make {}: {}", d, e))?;
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("cannot set the mode of {}: {}", d, e))
+    std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("cannot set the mode of {}: {}", d, e))
 }
 
 fn active(unit: &str) -> bool {
-    run("systemctl", &["is-active", "--quiet", &format!("{}.service", unit)]).0
+    run(
+        "systemctl",
+        &["is-active", "--quiet", &format!("{}.service", unit)],
+    )
+    .0
 }
 
 fn apply_one(s: &KupSpec) -> Result<(), String> {
@@ -442,10 +490,18 @@ fn apply_one(s: &KupSpec) -> Result<(), String> {
     let s = &s;
     // udp2raw wants an address: the entry looks the exit up here (a name may move to another address)
     let ip = if s.role == "entry" {
-        super::kfwd::resolve(&s.host).ok_or_else(|| format!("the address of the exit ({}) is not known", s.host))?.to_string()
+        super::kfwd::resolve(&s.host)
+            .ok_or_else(|| format!("the address of the exit ({}) is not known", s.host))?
+            .to_string()
     } else {
         let t = s.host.trim();
-        if t.is_empty() { "127.0.0.1".to_string() } else { t.parse::<std::net::Ipv4Addr>().map_err(|_| "the target must be an IPv4 address".to_string())?.to_string() }
+        if t.is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            t.parse::<std::net::Ipv4Addr>()
+                .map_err(|_| "the target must be an IPv4 address".to_string())?
+                .to_string()
+        }
     };
     if s.listen == 0 || s.port == 0 {
         return Err("a port of the tunnel is missing".into());
@@ -458,14 +514,22 @@ fn apply_one(s: &KupSpec) -> Result<(), String> {
     let unit_changed = write_if_changed(&unit_path, &unit_text(s), 0o644)?;
     if unit_changed {
         must("kup", "systemctl", &["daemon-reload"]);
-        must("kup", "systemctl", &["enable", "-q", &format!("{}.service", u)]);
+        must(
+            "kup",
+            "systemctl",
+            &["enable", "-q", &format!("{}.service", u)],
+        );
     }
     // (3.63.2) a new name of the tunnel only changes the unit's description: no reconnect for that
     let unit_runs_other = unit_changed && run_lines(&old_unit) != run_lines(&unit_text(s));
     if changed || unit_runs_other || !active(&u) {
         let (ok, out) = run("systemctl", &["restart", &format!("{}.service", u)]);
         if !ok {
-            return Err(format!("systemctl restart {}: {}", u, out.lines().last().unwrap_or("")));
+            return Err(format!(
+                "systemctl restart {}: {}",
+                u,
+                out.lines().last().unwrap_or("")
+            ));
         }
         eprintln!("KANKI-UP {} ({} {}): started", s.name, s.role, s.idx);
         guard().since.insert(u, crate::util::now() as u64);
@@ -475,7 +539,9 @@ fn apply_one(s: &KupSpec) -> Result<(), String> {
 
 /// the lines of a unit file that change how it runs (all but its description)
 fn run_lines(unit: &str) -> Vec<&str> {
-    unit.lines().filter(|l| !l.starts_with("Description=")).collect()
+    unit.lines()
+        .filter(|l| !l.starts_with("Description="))
+        .collect()
 }
 
 fn remove_unit(u: &str) {
@@ -485,7 +551,11 @@ fn remove_unit(u: &str) {
     must("kup", "systemctl", &["disable", "--now", "-q", &svc]);
     // fails when the unit never failed: nothing to say then
     run("systemctl", &["reset-failed", "-q", &svc]);
-    for f in [format!("{}/{}", UNIT_DIR, svc), format!("{}/{}.conf", CONF_DIR, u), format!("{}/{}.cursor", CURSOR_DIR, u)] {
+    for f in [
+        format!("{}/{}", UNIT_DIR, svc),
+        format!("{}/{}.conf", CONF_DIR, u),
+        format!("{}/{}.cursor", CURSOR_DIR, u),
+    ] {
         super::sys::remove(std::path::Path::new(&f));
     }
     must("kup", "systemctl", &["daemon-reload"]);
@@ -495,7 +565,11 @@ fn remove_unit(u: &str) {
 fn clear_leftovers() {
     let (_, rules) = run("iptables-save", &[]);
     if rules.contains("udp2rawDwrW") && std::path::Path::new(BIN).exists() {
-        must("kup: clearing udp2raw rules", BIN, &["--clear", "--wait-lock"]);
+        must(
+            "kup: clearing udp2raw rules",
+            BIN,
+            &["--clear", "--wait-lock"],
+        );
     }
 }
 
@@ -513,10 +587,25 @@ fn ipt(args: &[&str]) -> (bool, String) {
 /// comment -> the rule's match, for every users' port of the entries here
 fn acct_wanted(want: &[KupSpec]) -> Vec<(String, Vec<String>)> {
     let mut v = vec![];
-    for w in want.iter().filter(|w| w.role == "entry" && !w.probe && w.listen > 0) {
+    for w in want
+        .iter()
+        .filter(|w| w.role == "entry" && !w.probe && w.listen > 0)
+    {
         for (way, flag) in [("in", "--dport"), ("out", "--sport")] {
             let c = format!("kup:{}:{}:{}", short(&w.tid), w.idx, way);
-            v.push((c.clone(), vec!["-p".into(), "udp".into(), flag.into(), w.listen.to_string(), "-m".into(), "comment".into(), "--comment".into(), c]));
+            v.push((
+                c.clone(),
+                vec![
+                    "-p".into(),
+                    "udp".into(),
+                    flag.into(),
+                    w.listen.to_string(),
+                    "-m".into(),
+                    "comment".into(),
+                    "--comment".into(),
+                    c,
+                ],
+            ));
         }
     }
     v
@@ -525,14 +614,25 @@ fn acct_wanted(want: &[KupSpec]) -> Vec<(String, Vec<String>)> {
 /// The words of a rule as `iptables -S` lists it after `-A CHAIN`, quotes taken off (an argument list has
 /// no shell to remove them: `-D` with `"kup:..."` would look for a comment with quotes in it)
 fn rule_words(line: &str, prefix: &str) -> Vec<String> {
-    line.strip_prefix(prefix).unwrap_or("").split_whitespace().map(|w| w.trim_matches('"').to_string()).collect()
+    line.strip_prefix(prefix)
+        .unwrap_or("")
+        .split_whitespace()
+        .map(|w| w.trim_matches('"').to_string())
+        .collect()
 }
 
 /// Whether a listed rule is the wanted one: the same comment and the same port (a tunnel whose port
 /// changed keeps its comment, so the comment alone would keep counting the old port)
 fn rule_is(words: &[String], comment: &str, m: &[String]) -> bool {
-    let flag_port = |ws: &[String]| ws.windows(2).find(|x| x[0] == "--dport" || x[0] == "--sport").map(|x| (x[0].clone(), x[1].clone()));
-    let c = words.windows(2).find(|x| x[0] == "--comment").map(|x| x[1].as_str());
+    let flag_port = |ws: &[String]| {
+        ws.windows(2)
+            .find(|x| x[0] == "--dport" || x[0] == "--sport")
+            .map(|x| (x[0].clone(), x[1].clone()))
+    };
+    let c = words
+        .windows(2)
+        .find(|x| x[0] == "--comment")
+        .map(|x| x[1].as_str());
     c == Some(comment) && flag_port(words).is_some() && flag_port(words) == flag_port(m)
 }
 
@@ -549,7 +649,11 @@ fn acct_plan(listed: &str, rules: &[(String, Vec<String>)]) -> (Vec<Vec<String>>
             _ => del.push(words),
         }
     }
-    let add = rules.iter().filter(|(c, _)| !present.contains(c)).map(|(c, _)| c.clone()).collect();
+    let add = rules
+        .iter()
+        .filter(|(c, _)| !present.contains(c))
+        .map(|(c, _)| c.clone())
+        .collect();
     (del, add)
 }
 
@@ -562,7 +666,9 @@ fn acct_first(ch: &str) {
     }
     let jump = format!("-A {} -j {}", ch, ACCT);
     let rules: Vec<&str> = listed.lines().filter(|l| l.starts_with("-A ")).collect();
-    if rules.first().map(|l| l.trim()) == Some(jump.as_str()) && rules.iter().filter(|l| l.trim() == jump).count() == 1 {
+    if rules.first().map(|l| l.trim()) == Some(jump.as_str())
+        && rules.iter().filter(|l| l.trim() == jump).count() == 1
+    {
         return;
     }
     while ipt(&["-D", ch, "-j", ACCT]).0 {}
@@ -572,7 +678,11 @@ fn acct_first(ch: &str) {
 fn ipt_must(args: &[&str]) -> bool {
     let (ok, out) = ipt(args);
     if !ok {
-        eprintln!("kup: iptables {}: {}", args.join(" "), out.lines().last().unwrap_or(""));
+        eprintln!(
+            "kup: iptables {}: {}",
+            args.join(" "),
+            out.lines().last().unwrap_or("")
+        );
     }
     ok
 }
@@ -618,12 +728,18 @@ fn counters() -> HashMap<String, (u64, u64)> {
         return m;
     }
     for l in out.lines() {
-        let Some(c) = l.split("/* ").nth(1).and_then(|x| x.split(" */").next()) else { continue };
+        let Some(c) = l.split("/* ").nth(1).and_then(|x| x.split(" */").next()) else {
+            continue;
+        };
         let f: Vec<&str> = c.split(':').collect();
         if f.len() != 4 || f[0] != "kup" {
             continue;
         }
-        let bytes: u64 = l.split_whitespace().nth(1).and_then(|b| b.parse().ok()).unwrap_or(0);
+        let bytes: u64 = l
+            .split_whitespace()
+            .nth(1)
+            .and_then(|b| b.parse().ok())
+            .unwrap_or(0);
         let e = m.entry(f[1].to_string()).or_default();
         if f[3] == "in" {
             e.0 += bytes;
@@ -642,7 +758,10 @@ fn meter_targets(want: &[KupSpec]) {
     for w in want.iter().filter(|w| w.role == "entry") {
         if w.probe {
             if let Some(p) = local.get(&w.tid) {
-                t.push((w.tid.clone(), super::meter::Target::Udp(std::net::SocketAddr::from(([127, 0, 0, 1], *p)))));
+                t.push((
+                    w.tid.clone(),
+                    super::meter::Target::Udp(std::net::SocketAddr::from(([127, 0, 0, 1], *p))),
+                ));
             }
         } else if w.idx == 0 && w.cfg.raw_mode == "icmp" {
             if let Some(ip) = super::kfwd::resolve(&w.host) {
@@ -695,7 +814,10 @@ fn prune(g: &mut Shared, want: &[KupSpec]) {
     g.errors.retain(|u, _| units.contains(u));
     g.since.retain(|u, _| units.contains(u));
     g.logs.retain(|u, _| units.contains(u));
-    g.local.retain(|tid, _| want.iter().any(|w| w.probe && w.role == "entry" && w.tid == *tid));
+    g.local.retain(|tid, _| {
+        want.iter()
+            .any(|w| w.probe && w.role == "entry" && w.tid == *tid)
+    });
 }
 
 /// Called every few seconds with the KANKI-UP pairs this server should run; the work runs on a thread
@@ -703,13 +825,26 @@ pub fn set_desired(want: Vec<KupSpec>) {
     // only clean values ever reach a file: ids, names and addresses checked here
     let want: Vec<KupSpec> = want
         .into_iter()
-        .filter(|w| !short(&w.tid).is_empty() && matches!(w.role.as_str(), "entry" | "exit") && w.cfg.check().is_ok())
-        .filter(|w| if w.role == "entry" { host_ok(&w.host) } else { w.host.is_empty() || w.host.parse::<std::net::Ipv4Addr>().is_ok() })
+        .filter(|w| {
+            !short(&w.tid).is_empty()
+                && matches!(w.role.as_str(), "entry" | "exit")
+                && w.cfg.check().is_ok()
+        })
+        .filter(|w| {
+            if w.role == "entry" {
+                host_ok(&w.host)
+            } else {
+                w.host.is_empty() || w.host.parse::<std::net::Ipv4Addr>().is_ok()
+            }
+        })
         .collect();
     let run_now = {
         let mut g = guard();
         let changed = g.want != want;
-        let stale = g.stamp.map(|t| t.elapsed() > Duration::from_secs(20)).unwrap_or(true);
+        let stale = g
+            .stamp
+            .map(|t| t.elapsed() > Duration::from_secs(20))
+            .unwrap_or(true);
         if changed {
             g.want = want;
         }
@@ -735,7 +870,11 @@ pub fn set_desired(want: Vec<KupSpec>) {
 /// and "back to client_idle"; the server "server_ready" for every entry that finished the handshake.
 pub fn ready_from_log(role: &str, log: &str) -> (bool, String) {
     let lines: Vec<&str> = log.lines().collect();
-    let start = lines.iter().rposition(|l| l.contains("Started KANKI-UP")).map(|i| i + 1).unwrap_or(0);
+    let start = lines
+        .iter()
+        .rposition(|l| l.contains("Started KANKI-UP"))
+        .map(|i| i + 1)
+        .unwrap_or(0);
     let mut st = LogState::default();
     for l in &lines[start..] {
         feed(&mut st, role, l);
@@ -746,14 +885,43 @@ pub fn ready_from_log(role: &str, log: &str) -> (bool, String) {
 
 /// (3.63.2) A unit as systemd sees it: running, its current run (invocation id) and since when (unix time)
 pub(super) fn unit_state(u: &str) -> (bool, String, u64) {
-    let (_, out) = run("systemctl", &["show", "-p", "ActiveState", "-p", "InvocationID", "-p", "ActiveEnterTimestampMonotonic", &format!("{}.service", u)]);
-    let get = |k: &str| out.lines().find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('='))).unwrap_or("").trim().to_string();
+    let (_, out) = run(
+        "systemctl",
+        &[
+            "show",
+            "-p",
+            "ActiveState",
+            "-p",
+            "InvocationID",
+            "-p",
+            "ActiveEnterTimestampMonotonic",
+            &format!("{}.service", u),
+        ],
+    );
+    let get = |k: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
     let active = get("ActiveState") == "active";
     let inv = get("InvocationID");
-    let inv = if inv.len() <= 64 && inv.chars().all(|c| c.is_ascii_hexdigit()) { inv } else { String::new() };
+    let inv = if inv.len() <= 64 && inv.chars().all(|c| c.is_ascii_hexdigit()) {
+        inv
+    } else {
+        String::new()
+    };
     let mono: u64 = get("ActiveEnterTimestampMonotonic").parse().unwrap_or(0);
-    let up: f64 = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next().and_then(|x| x.parse().ok())).unwrap_or(0.0);
-    let since = if mono > 0 && up > 0.0 { (crate::util::now() as f64 - (up - mono as f64 / 1e6)).max(0.0) as u64 } else { 0 };
+    let up: f64 = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|t| t.split_whitespace().next().and_then(|x| x.parse().ok()))
+        .unwrap_or(0.0);
+    let since = if mono > 0 && up > 0.0 {
+        (crate::util::now() as f64 - (up - mono as f64 / 1e6)).max(0.0) as u64
+    } else {
+        0
+    };
     (active, inv, since)
 }
 
@@ -771,7 +939,12 @@ pub(super) const CURSOR_DIR: &str = "/run/kanki-kup";
 
 /// (3.63.2) The new lines of unit `u`'s current run `inv` that match `pat`, from where `cursor` was (journalctl
 /// keeps the place in a cursor file, also past the lines that did not match). None: no invocation id here.
-pub(super) fn journal_new(u: &str, inv: &str, cursor: &mut String, pat: &str) -> Option<Vec<String>> {
+pub(super) fn journal_new(
+    u: &str,
+    inv: &str,
+    cursor: &mut String,
+    pat: &str,
+) -> Option<Vec<String>> {
     if inv.is_empty() {
         return None;
     }
@@ -827,7 +1000,10 @@ pub(super) fn journal_new(u: &str, inv: &str, cursor: &mut String, pat: &str) ->
             }
         }
         if file {
-            next = std::fs::read_to_string(&cf).unwrap_or_default().trim().to_string();
+            next = std::fs::read_to_string(&cf)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
         }
         if !next.is_empty() && next.len() < 512 && !next.contains(['\n', '\r']) {
             *cursor = next;
@@ -839,11 +1015,30 @@ pub(super) fn journal_new(u: &str, inv: &str, cursor: &mut String, pat: &str) ->
 
 /// (3.63.2) Is the udp2raw of `u` connected, and its last error: its current run's log, the new lines only
 fn log_state(u: &str, role: &str, inv: &str) -> (bool, String) {
-    let mut st = guard().logs.get(u).cloned().filter(|s| s.inv == inv).unwrap_or_else(|| LogState { inv: inv.to_string(), ..Default::default() });
+    let mut st = guard()
+        .logs
+        .get(u)
+        .cloned()
+        .filter(|s| s.inv == inv)
+        .unwrap_or_else(|| LogState {
+            inv: inv.to_string(),
+            ..Default::default()
+        });
     let mut cursor = std::mem::take(&mut st.cursor);
     let Some(lines) = journal_new(u, inv, &mut cursor, STATE_PAT) else {
         // a systemd without invocation ids: the end of the log since the last start
-        let (_, log) = run("journalctl", &["-u", &format!("{}.service", u), "-n", "3000", "--no-pager", "-o", "cat"]);
+        let (_, log) = run(
+            "journalctl",
+            &[
+                "-u",
+                &format!("{}.service", u),
+                "-n",
+                "3000",
+                "--no-pager",
+                "-o",
+                "cat",
+            ],
+        );
         return ready_from_log(role, &log);
     };
     st.cursor = cursor;
@@ -920,7 +1115,11 @@ pub fn statuses() -> Vec<super::engine::Status> {
         }
         let all = up == list.len();
         // measured on the entry; the exit shows the same ping (its own side knows no more)
-        let q = if role == "entry" { super::meter::get(&tid) } else { None };
+        let q = if role == "entry" {
+            super::meter::get(&tid)
+        } else {
+            None
+        };
         let rtt = if up > 0 { super::meter::rtt(&tid) } else { 0 };
         let (into, back) = bytes.get(&short(&tid)).copied().unwrap_or((0, 0));
         out.push(super::engine::Status {
@@ -956,9 +1155,16 @@ mod tests {
             role: role.into(),
             idx: 1,
             listen: if role == "entry" { 51820 } else { 29001 },
-            host: if role == "entry" { "203.0.113.7".into() } else { String::new() },
+            host: if role == "entry" {
+                "203.0.113.7".into()
+            } else {
+                String::new()
+            },
             port: if role == "entry" { 29001 } else { 51820 },
-            cfg: KupCfg { key: "a1b2c3d4e5f60718293a4b5c6d7e8f90".into(), ..Default::default() },
+            cfg: KupCfg {
+                key: "a1b2c3d4e5f60718293a4b5c6d7e8f90".into(),
+                ..Default::default()
+            },
             probe: false,
         }
     }
@@ -970,13 +1176,20 @@ mod tests {
         e.probe = true;
         e.listen = 40123;
         let c = conf_text(&e, "203.0.113.7");
-        assert!(c.contains("-l 127.0.0.1:40123") && !c.contains("0.0.0.0"), "{}", c);
+        assert!(
+            c.contains("-l 127.0.0.1:40123") && !c.contains("0.0.0.0"),
+            "{}",
+            c
+        );
         assert!(e.unit().ends_with("-p"));
         assert_ne!(e.unit(), spec("entry").unit());
         // the users' pairs are counted, the measuring one is not
         let rules = acct_wanted(&[spec("entry"), e, spec("exit")]);
         assert_eq!(rules.len(), 2, "{:?}", rules);
-        assert!(rules[0].1.contains(&"--dport".to_string()) && rules[0].1.contains(&"51820".to_string()));
+        assert!(
+            rules[0].1.contains(&"--dport".to_string())
+                && rules[0].1.contains(&"51820".to_string())
+        );
         assert!(rules[1].1.contains(&"--sport".to_string()));
     }
 
@@ -985,9 +1198,25 @@ mod tests {
     fn both_sides_get_the_same_common_options() {
         let c = conf_text(&spec("entry"), "203.0.113.7");
         let s = conf_text(&spec("exit"), "127.0.0.1");
-        assert!(c.contains("\n-c\n") && c.contains("-l 0.0.0.0:51820") && c.contains("-r 203.0.113.7:29001"));
-        assert!(s.contains("\n-s\n") && s.contains("-l 0.0.0.0:29001") && s.contains("-r 127.0.0.1:51820"));
-        for line in ["-k a1b2c3d4e5f60718293a4b5c6d7e8f90", "--raw-mode faketcp", "--cipher-mode aes128cbc", "--auth-mode md5", "--seq-mode 3", "--fix-gro", "--keep-rule"] {
+        assert!(
+            c.contains("\n-c\n")
+                && c.contains("-l 0.0.0.0:51820")
+                && c.contains("-r 203.0.113.7:29001")
+        );
+        assert!(
+            s.contains("\n-s\n")
+                && s.contains("-l 0.0.0.0:29001")
+                && s.contains("-r 127.0.0.1:51820")
+        );
+        for line in [
+            "-k a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "--raw-mode faketcp",
+            "--cipher-mode aes128cbc",
+            "--auth-mode md5",
+            "--seq-mode 3",
+            "--fix-gro",
+            "--keep-rule",
+        ] {
             assert!(c.contains(line) && s.contains(line), "{}", line);
         }
         // udp mode has no seq-mode; anti-replay off is written
@@ -1006,18 +1235,30 @@ mod tests {
     /// a value udp2raw does not know, or one that could add an option, never reaches the file
     #[test]
     fn only_known_values_are_taken() {
-        let mut c = KupCfg { key: "a1b2c3d4e5f60718293a4b5c6d7e8f90".into(), ..Default::default() };
+        let mut c = KupCfg {
+            key: "a1b2c3d4e5f60718293a4b5c6d7e8f90".into(),
+            ..Default::default()
+        };
         assert!(c.check().is_ok());
         c.raw_mode = "faketcp\n--lower-level eth0".into();
         assert!(c.check().is_err());
-        c = KupCfg { key: "short".into(), ..Default::default() };
+        c = KupCfg {
+            key: "short".into(),
+            ..Default::default()
+        };
         assert!(c.check().is_err());
-        c = KupCfg { key: "a1b2c3d4e5f60718 --clear".into(), ..Default::default() };
+        c = KupCfg {
+            key: "a1b2c3d4e5f60718 --clear".into(),
+            ..Default::default()
+        };
         assert!(c.check().is_err());
         let mut bad = spec("entry");
         bad.host = "1.2.3.4\n-s".into();
         set_desired(vec![bad]);
-        assert!(guard().want.is_empty(), "an address with a new line is refused");
+        assert!(
+            guard().want.is_empty(),
+            "an address with a new line is refused"
+        );
     }
 
     /// connected or not, from udp2raw's own log lines
@@ -1037,8 +1278,15 @@ mod tests {
         let (del, add) = acct_plan(&listed, &rules);
         // the old port of "in" and the second "out" go; "in" is made again on the new port
         assert_eq!(del.len(), 2);
-        assert!(del[0].contains(&"4000".to_string()) && del[0].contains(&c), "{:?}", del[0]);
-        assert!(del.iter().all(|w| w.iter().all(|x| !x.contains('"'))), "no quotes reach iptables -D");
+        assert!(
+            del[0].contains(&"4000".to_string()) && del[0].contains(&c),
+            "{:?}",
+            del[0]
+        );
+        assert!(
+            del.iter().all(|w| w.iter().all(|x| !x.contains('"'))),
+            "no quotes reach iptables -D"
+        );
         assert_eq!(add, vec![c.clone()]);
         // all in place: nothing to do
         let ok = format!("-A {a} -p udp -m udp --dport 5000 -m comment --comment {c}\n-A {a} -p udp -m udp --sport 5000 -m comment --comment {co}\n", a = ACCT);
@@ -1057,8 +1305,12 @@ mod tests {
         let n = spec("entry");
         let g = status_groups(vec![p.clone(), q.clone(), n.clone()]);
         assert_eq!(g.len(), 2);
-        assert!(g.iter().any(|x| x.0 == "probeonly" && x.2.len() == 1 && x.2[0].probe));
-        assert!(g.iter().any(|x| x.0 == n.tid && x.2.iter().all(|w| !w.probe)));
+        assert!(g
+            .iter()
+            .any(|x| x.0 == "probeonly" && x.2.len() == 1 && x.2[0].probe));
+        assert!(g
+            .iter()
+            .any(|x| x.0 == n.tid && x.2.iter().all(|w| !w.probe)));
 
         let mut sh = Shared::default();
         for w in [&p, &n] {
@@ -1082,7 +1334,15 @@ mod tests {
     fn the_connected_entries_are_bounded() {
         let mut st = LogState::default();
         for i in 0..1000 {
-            feed(&mut st, "exit", &format!("[2026][INFO][10.0.{}.{}:4000]changed state to server_ready", i / 250, i % 250));
+            feed(
+                &mut st,
+                "exit",
+                &format!(
+                    "[2026][INFO][10.0.{}.{}:4000]changed state to server_ready",
+                    i / 250,
+                    i % 250
+                ),
+            );
         }
         assert_eq!(st.ready.len(), READY_MAX);
         assert!(st.connected("exit"));
@@ -1106,10 +1366,26 @@ mod tests {
     #[test]
     fn the_state_holds_through_many_flows() {
         let mut st = LogState::default();
-        feed(&mut st, "entry", "[2026-11-25 10:00:00][INFO]changed state from to client_handshake2 to client_ready");
+        feed(
+            &mut st,
+            "entry",
+            "[2026-11-25 10:00:00][INFO]changed state from to client_handshake2 to client_ready",
+        );
         for i in 0..5000 {
-            feed(&mut st, "entry", &format!("[2026-11-25 10:00:01][INFO]new packet from 10.0.0.{}:4{},conv_id=abc", i % 200, i));
-            feed(&mut st, "entry", "[2026-11-25 10:03:01][INFO]conv abc cleared");
+            feed(
+                &mut st,
+                "entry",
+                &format!(
+                    "[2026-11-25 10:00:01][INFO]new packet from 10.0.0.{}:4{},conv_id=abc",
+                    i % 200,
+                    i
+                ),
+            );
+            feed(
+                &mut st,
+                "entry",
+                "[2026-11-25 10:03:01][INFO]conv abc cleared",
+            );
         }
         assert!(st.connected("entry"));
         feed(&mut st, "entry", "[2026-11-25 10:09:00][INFO]state back to client_idle from  client_ready bc of server-->client direction timeout");
@@ -1117,13 +1393,36 @@ mod tests {
 
         // the exit: an entry that came back on a new port, the old one cleared later: still connected
         let mut x = LogState::default();
-        feed(&mut x, "exit", "[2026-11-25 10:00:00][INFO][1.2.3.4:5000]changed state to server_ready");
-        feed(&mut x, "exit", "[2026-11-25 10:05:00][INFO][1.2.3.4:6000]changed state to server_ready");
-        feed(&mut x, "exit", "[2026-11-25 10:09:00][INFO][1.2.3.4:5000]inactive conn cleared ");
+        feed(
+            &mut x,
+            "exit",
+            "[2026-11-25 10:00:00][INFO][1.2.3.4:5000]changed state to server_ready",
+        );
+        feed(
+            &mut x,
+            "exit",
+            "[2026-11-25 10:05:00][INFO][1.2.3.4:6000]changed state to server_ready",
+        );
+        feed(
+            &mut x,
+            "exit",
+            "[2026-11-25 10:09:00][INFO][1.2.3.4:5000]inactive conn cleared ",
+        );
         assert!(x.connected("exit"));
-        feed(&mut x, "exit", "[2026-11-25 10:15:00][INFO][1.2.3.4:6000]inactive conn cleared ");
+        feed(
+            &mut x,
+            "exit",
+            "[2026-11-25 10:15:00][INFO][1.2.3.4:6000]inactive conn cleared ",
+        );
         assert!(!x.connected("exit"));
-        assert_eq!(peer_before("[t][INFO][9.9.9.9:1]changed state to server_ready", "]changed state to server_ready").as_deref(), Some("9.9.9.9:1"));
+        assert_eq!(
+            peer_before(
+                "[t][INFO][9.9.9.9:1]changed state to server_ready",
+                "]changed state to server_ready"
+            )
+            .as_deref(),
+            Some("9.9.9.9:1")
+        );
         assert_eq!(peer_before("no marker", "]x"), None);
     }
 
@@ -1144,7 +1443,9 @@ mod tests {
     #[test]
     fn the_carried_binary_is_the_official_one() {
         let mut b = vec![];
-        flate2::read::GzDecoder::new(BIN_GZ).read_to_end(&mut b).unwrap();
+        flate2::read::GzDecoder::new(BIN_GZ)
+            .read_to_end(&mut b)
+            .unwrap();
         assert_eq!(sha256_hex(&b), BIN_SHA256);
         assert!(b.starts_with(b"\x7fELF"));
     }
@@ -1159,18 +1460,64 @@ mod lab {
     #[test]
     #[ignore]
     fn kup_lab_files() {
-        let Ok(dir) = std::env::var("KUP_LAB") else { return };
+        let Ok(dir) = std::env::var("KUP_LAB") else {
+            return;
+        };
         let exit = std::env::var("KUP_EXIT").unwrap_or_else(|_| "10.77.0.2".into());
         let mode = std::env::var("KUP_MODE").unwrap_or_else(|_| "faketcp".into());
-        let cfg = KupCfg { key: "a1b2c3d4e5f60718293a4b5c6d7e8f90".into(), raw_mode: mode, ..Default::default() };
+        let cfg = KupCfg {
+            key: "a1b2c3d4e5f60718293a4b5c6d7e8f90".into(),
+            raw_mode: mode,
+            ..Default::default()
+        };
         cfg.check().unwrap();
-        let e = KupSpec { tid: "lab".into(), name: "lab".into(), role: "entry".into(), idx: 0, listen: 51820, host: exit.clone(), port: 29000, cfg: cfg.clone(), probe: false };
-        let x = KupSpec { tid: "lab".into(), name: "lab".into(), role: "exit".into(), idx: 0, listen: 29000, host: String::new(), port: 51820, cfg, probe: false };
+        let e = KupSpec {
+            tid: "lab".into(),
+            name: "lab".into(),
+            role: "entry".into(),
+            idx: 0,
+            listen: 51820,
+            host: exit.clone(),
+            port: 29000,
+            cfg: cfg.clone(),
+            probe: false,
+        };
+        let x = KupSpec {
+            tid: "lab".into(),
+            name: "lab".into(),
+            role: "exit".into(),
+            idx: 0,
+            listen: 29000,
+            host: String::new(),
+            port: 51820,
+            cfg,
+            probe: false,
+        };
         std::fs::write(format!("{}/entry.conf", dir), conf_text(&e, &exit)).unwrap();
         std::fs::write(format!("{}/exit.conf", dir), conf_text(&x, "127.0.0.1")).unwrap();
         // (3.63) the measuring pair: entry 127.0.0.1:41000, exit raw 29099, to an echo on the exit's 127.0.0.1:51821
-        let pe = KupSpec { tid: "lab".into(), name: "lab".into(), role: "entry".into(), idx: 1, listen: 41000, host: exit.clone(), port: 29099, cfg: e.cfg.clone(), probe: true };
-        let px = KupSpec { tid: "lab".into(), name: "lab".into(), role: "exit".into(), idx: 1, listen: 29099, host: String::new(), port: 51821, cfg: e.cfg.clone(), probe: true };
+        let pe = KupSpec {
+            tid: "lab".into(),
+            name: "lab".into(),
+            role: "entry".into(),
+            idx: 1,
+            listen: 41000,
+            host: exit.clone(),
+            port: 29099,
+            cfg: e.cfg.clone(),
+            probe: true,
+        };
+        let px = KupSpec {
+            tid: "lab".into(),
+            name: "lab".into(),
+            role: "exit".into(),
+            idx: 1,
+            listen: 29099,
+            host: String::new(),
+            port: 51821,
+            cfg: e.cfg.clone(),
+            probe: true,
+        };
         std::fs::write(format!("{}/pentry.conf", dir), conf_text(&pe, &exit)).unwrap();
         std::fs::write(format!("{}/pexit.conf", dir), conf_text(&px, "127.0.0.1")).unwrap();
     }
@@ -1183,14 +1530,24 @@ mod lab {
         if std::env::var("KUP_METER").is_err() {
             return;
         }
-        let mut e = KupSpec { tid: "lab".into(), name: "lab".into(), role: "entry".into(), idx: 0, listen: 51820, host: "10.77.0.2".into(), port: 29000, ..Default::default() };
+        let mut e = KupSpec {
+            tid: "lab".into(),
+            name: "lab".into(),
+            role: "entry".into(),
+            idx: 0,
+            listen: 51820,
+            host: "10.77.0.2".into(),
+            port: 29000,
+            ..Default::default()
+        };
         e.cfg.key = "a1b2c3d4e5f60718293a4b5c6d7e8f90".into();
         account(&[e.clone()]);
         let q = crate::tunnel::meter::udp_series("127.0.0.1:41000".parse().unwrap()).unwrap();
         println!("measured through the pair: {}", q);
         // users' packets to the entry port, then the counters
         let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
         for _ in 0..100 {
             s.send_to(&[7u8; 100], "127.0.0.1:51820").unwrap();
             let mut b = [0u8; 200];

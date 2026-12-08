@@ -87,7 +87,10 @@ impl UdpPoller for Poller {
 
 impl AsyncUdpSocket for MaskedSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        Box::pin(Poller { sock: self, fut: None })
+        Box::pin(Poller {
+            sock: self,
+            fut: None,
+        })
     }
 
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
@@ -113,7 +116,12 @@ impl AsyncUdpSocket for MaskedSocket {
         Ok(())
     }
 
-    fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
+    fn poll_recv(
+        &self,
+        cx: &mut Context,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
         let max = bufs.len().min(meta.len());
         loop {
             ready!(self.io.poll_recv_ready(cx))?;
@@ -127,7 +135,12 @@ impl AsyncUdpSocket for MaskedSocket {
                         Some((s, e)) if e > s => {
                             buf.copy_within(s..e, 0);
                             // quinn splits a buffer by `stride`: it must be the datagram size, never 0
-                            meta[n] = RecvMeta { addr, len: e - s, stride: e - s, ..Default::default() };
+                            meta[n] = RecvMeta {
+                                addr,
+                                len: e - s,
+                                stride: e - s,
+                                ..Default::default()
+                            };
                             n += 1;
                         }
                         // not ours: dropped without a trace
@@ -162,7 +175,9 @@ fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     // keep NAT mappings alive and notice a dead path quickly
     t.keep_alive_interval(Some(Duration::from_secs(5)));
-    t.max_idle_timeout(Some(quinn::IdleTimeout::from(quinn::VarInt::from_u32(30_000))));
+    t.max_idle_timeout(Some(quinn::IdleTimeout::from(quinn::VarInt::from_u32(
+        30_000,
+    ))));
     // big flow-control windows so a fast burst on one stream is not stalled
     t.stream_receive_window((8u32 * 1024 * 1024).into());
     t.receive_window((32u32 * 1024 * 1024).into());
@@ -183,19 +198,39 @@ fn transport() -> Arc<TransportConfig> {
 pub async fn serve(port: u16, token: &str, out: Inbox, sem: Arc<Semaphore>) -> Res<Bag> {
     let addr: SocketAddr = format!("0.0.0.0:{}", port).parse()?;
     let sock = MaskedSocket::bind(addr, Mask::new(token))?;
-    let endpoint = Endpoint::new_with_abstract_socket(EndpointConfig::default(), Some(server_config(transport())?), sock, Arc::new(TokioRuntime))?;
+    let endpoint = Endpoint::new_with_abstract_socket(
+        EndpointConfig::default(),
+        Some(server_config(transport())?),
+        sock,
+        Arc::new(TokioRuntime),
+    )?;
     Ok(accept_loop(endpoint, out, sem))
 }
 
 /// Dials an `hq` server and opens one bidirectional stream (with the connection's datagram lane).
 pub async fn dial(remote: &str, sni: &str, token: &str) -> Res<Raw> {
     let addr = super::quic::resolve(remote).await?;
-    let bind: SocketAddr = if addr.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? };
+    let bind: SocketAddr = if addr.is_ipv6() {
+        "[::]:0".parse()?
+    } else {
+        "0.0.0.0:0".parse()?
+    };
     let sock = MaskedSocket::bind(bind, Mask::new(token))?;
-    let mut endpoint = Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, sock, Arc::new(TokioRuntime))?;
+    let mut endpoint = Endpoint::new_with_abstract_socket(
+        EndpointConfig::default(),
+        None,
+        sock,
+        Arc::new(TokioRuntime),
+    )?;
     endpoint.set_default_client_config(client_config(transport())?);
-    let name = if sni.is_empty() { "www.cloudflare.com" } else { sni };
-    let conn = tokio::time::timeout(Duration::from_secs(12), endpoint.connect(addr, name)?).await.map_err(|_| "hq connect timeout")??;
+    let name = if sni.is_empty() {
+        "www.cloudflare.com"
+    } else {
+        sni
+    };
+    let conn = tokio::time::timeout(Duration::from_secs(12), endpoint.connect(addr, name)?)
+        .await
+        .map_err(|_| "hq connect timeout")??;
     let (send, recv) = super::quic::open_primed(&conn).await?;
     let lane = super::quic::quic_lane(&conn);
     let io: BoxIo = Box::new(QuicIo::new(send, recv, conn));
@@ -210,7 +245,13 @@ mod tests {
     use super::*;
 
     fn tx<'a>(to: SocketAddr, data: &'a [u8]) -> Transmit<'a> {
-        Transmit { destination: to, ecn: None, contents: data, segment_size: None, src_ip: None }
+        Transmit {
+            destination: to,
+            ecn: None,
+            contents: data,
+            segment_size: None,
+            src_ip: None,
+        }
     }
 
     /// Sends one datagram the way quinn does: when the socket is not writable yet, wait for it
@@ -230,7 +271,11 @@ mod tests {
         let mut storage = vec![0u8; 4096];
         let mut bufs = [IoSliceMut::new(&mut storage)];
         let mut metas = [RecvMeta::default()];
-        let r = tokio::time::timeout(Duration::from_secs(3), std::future::poll_fn(|cx| s.poll_recv(cx, &mut bufs, &mut metas))).await;
+        let r = tokio::time::timeout(
+            Duration::from_secs(3),
+            std::future::poll_fn(|cx| s.poll_recv(cx, &mut bufs, &mut metas)),
+        )
+        .await;
         match r {
             Ok(Ok(n)) if n > 0 => {
                 let m = metas[0];
@@ -269,7 +314,11 @@ mod tests {
         let mut storage = vec![0u8; 4096];
         let mut bufs = [IoSliceMut::new(&mut storage)];
         let mut metas = [RecvMeta::default()];
-        let extra = tokio::time::timeout(Duration::from_millis(300), std::future::poll_fn(|cx| b.poll_recv(cx, &mut bufs, &mut metas))).await;
+        let extra = tokio::time::timeout(
+            Duration::from_millis(300),
+            std::future::poll_fn(|cx| b.poll_recv(cx, &mut bufs, &mut metas)),
+        )
+        .await;
         assert!(extra.is_err(), "junk must be dropped, not delivered");
     }
 }

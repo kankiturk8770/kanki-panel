@@ -43,7 +43,8 @@ struct Track {
 }
 
 fn tracks() -> &'static std::sync::Mutex<HashMap<(String, String), Track>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, String), Track>>> = std::sync::OnceLock::new();
+    static T: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, String), Track>>> =
+        std::sync::OnceLock::new();
     T.get_or_init(Default::default)
 }
 
@@ -68,7 +69,9 @@ fn start_sampler() {
 fn note_endpoints(proto: &str, out: &str, now: i64) {
     let mut tr = tracks().lock().unwrap_or_else(|e| e.into_inner());
     for line in out.lines() {
-        let Some((k, at)) = line.split_once('\t') else { continue };
+        let Some((k, at)) = line.split_once('\t') else {
+            continue;
+        };
         if at.trim().is_empty() || at.contains("(none)") {
             continue;
         }
@@ -82,7 +85,11 @@ fn note_endpoints(proto: &str, out: &str, now: i64) {
         }
         match t.eps.iter_mut().find(|e| e.at == at) {
             Some(e) => e.last = now,
-            None => t.eps.push(Ep { at, first: now, last: now }),
+            None => t.eps.push(Ep {
+                at,
+                first: now,
+                last: now,
+            }),
         }
         t.eps.retain(|e| now - e.last < 60);
         while t.flips.front().is_some_and(|f| now - f >= 60) {
@@ -103,7 +110,11 @@ pub fn set_blocked(list: &[String]) {
     // is blocked, so a rule left from before does not stay forever
     static LAST: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
     let port = |p: &str| port_of(p);
-    let mut want: Vec<String> = list.iter().filter(|x| block_rule(x, port).is_some()).cloned().collect();
+    let mut want: Vec<String> = list
+        .iter()
+        .filter(|x| block_rule(x, port).is_some())
+        .cloned()
+        .collect();
     want.sort();
     want.dedup();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -114,10 +125,21 @@ pub fn set_blocked(list: &[String]) {
             continue;
         }
         let mut rules = vec![format!("-N {}", LIMIT_CHAIN)];
-        rules.extend(want.iter().filter_map(|x| block_rule(x, port)).filter(|(tt, _)| *tt == t).map(|(_, r)| format!("-A {} {}", LIMIT_CHAIN, r)));
+        rules.extend(
+            want.iter()
+                .filter_map(|x| block_rule(x, port))
+                .filter(|(tt, _)| *tt == t)
+                .map(|(_, r)| format!("-A {} {}", LIMIT_CHAIN, r)),
+        );
         // 3.85: an unchanged list only checks the jump is still on top (a ufw reload drops or buries it)
-        let done = if same { Ok(()) } else { crate::isolate::ensure_chain(t, "INPUT", LIMIT_CHAIN, &rules, &LIMIT_JUMPS) };
-        if let Err(e) = done.and_then(|_| crate::isolate::top_jumps(t, "INPUT", LIMIT_CHAIN, &LIMIT_JUMPS)) {
+        let done = if same {
+            Ok(())
+        } else {
+            crate::isolate::ensure_chain(t, "INPUT", LIMIT_CHAIN, &rules, &LIMIT_JUMPS)
+        };
+        if let Err(e) =
+            done.and_then(|_| crate::isolate::top_jumps(t, "INPUT", LIMIT_CHAIN, &LIMIT_JUMPS))
+        {
             errs.push(e);
         }
     }
@@ -125,7 +147,10 @@ pub fn set_blocked(list: &[String]) {
         *last = Some(want);
     } else {
         *last = None;
-        eprintln!("connection limit: the firewall was not set (tried again on the next round): {}", errs.join("; "));
+        eprintln!(
+            "connection limit: the firewall was not set (tried again on the next round): {}",
+            errs.join("; ")
+        );
     }
 }
 
@@ -138,14 +163,32 @@ fn block_rule(x: &str, port: impl Fn(&str) -> Option<u16>) -> Option<(&'static s
     }
     let sa: std::net::SocketAddr = at.parse().ok()?;
     let dport = port(proto)?;
-    let (t, bits) = if sa.is_ipv6() { ("ip6tables", 128) } else { ("iptables", 32) };
-    Some((t, format!("-s {}/{} -p udp -m udp --sport {} --dport {} -j DROP", sa.ip(), bits, sa.port(), dport)))
+    let (t, bits) = if sa.is_ipv6() {
+        ("ip6tables", 128)
+    } else {
+        ("iptables", 32)
+    };
+    Some((
+        t,
+        format!(
+            "-s {}/{} -p udp -m udp --sport {} --dport {} -j DROP",
+            sa.ip(),
+            bits,
+            sa.port(),
+            dport
+        ),
+    ))
 }
 
 /// The interface's listen port, read at most once a minute (the block list asked the tool once per address)
 fn port_of(proto: &str) -> Option<u16> {
-    static C: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (std::time::Instant, Option<u16>)>>> = std::sync::OnceLock::new();
-    let mut c = C.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    static C: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, (std::time::Instant, Option<u16>)>>,
+    > = std::sync::OnceLock::new();
+    let mut c = C
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some((at, p)) = c.get(proto) {
         if at.elapsed() < std::time::Duration::from_secs(60) {
             return *p;
@@ -259,10 +302,23 @@ pub fn apply(proto: &str, desired: &[PeerSpec]) -> HashMap<String, PeerStat> {
     let current = dump(proto);
     let want: HashMap<&str, &PeerSpec> = desired.iter().map(|p| (p.pubkey.as_str(), p)).collect();
     let mut removed: HashMap<String, PeerStat> = HashMap::new();
-    let gone: Vec<&str> = current.keys().filter(|k| !want.contains_key(k.as_str())).map(|k| k.as_str()).collect();
+    let gone: Vec<&str> = current
+        .keys()
+        .filter(|k| !want.contains_key(k.as_str()))
+        .map(|k| k.as_str())
+        .collect();
     for k in &gone {
         if let Some(st) = current.get(*k) {
-            removed.insert(k.to_string(), PeerStat { rx: st.rx, tx: st.tx, handshake: 0, eps: vec![], flips: 0 });
+            removed.insert(
+                k.to_string(),
+                PeerStat {
+                    rx: st.rx,
+                    tx: st.tx,
+                    handshake: 0,
+                    eps: vec![],
+                    flips: 0,
+                },
+            );
         }
     }
     // 3.85: many keys per call (one process per key took minutes on a server with thousands of users)
@@ -272,14 +328,22 @@ pub fn apply(proto: &str, desired: &[PeerSpec]) -> HashMap<String, PeerStat> {
             eprintln!("{}: {} peer(s) could not be taken off", proto, chunk.len());
         }
     }
-    let new: Vec<&PeerSpec> = desired.iter().filter(|p| !current.contains_key(&p.pubkey)).filter(|p| peer_ok(p, proto)).collect();
+    let new: Vec<&PeerSpec> = desired
+        .iter()
+        .filter(|p| !current.contains_key(&p.pubkey))
+        .filter(|p| peer_ok(p, proto))
+        .collect();
     for chunk in new.chunks(BATCH) {
         // the preshared keys go on stdin, never through a file on disk
         if run(t, &["addconf", i, "/dev/stdin"], Some(&peers_conf(chunk))).is_none() {
             // one bad peer must not keep the others out: each on its own
             for p in chunk {
                 if run(t, &["addconf", i, "/dev/stdin"], Some(&peers_conf(&[p]))).is_none() {
-                    eprintln!("{}: peer {}… could not be added", proto, p.pubkey.chars().take(8).collect::<String>());
+                    eprintln!(
+                        "{}: peer {}… could not be added",
+                        proto,
+                        p.pubkey.chars().take(8).collect::<String>()
+                    );
                 }
             }
         }
@@ -301,14 +365,28 @@ fn remove_args<'a>(iface: &'a str, keys: &[&'a str]) -> Vec<&'a str> {
 
 /// A WireGuard key: 32 bytes in base64 (44 characters, one `=`)
 pub(crate) fn wg_key(k: &str) -> bool {
-    k.len() == 44 && k.ends_with('=') && k[..43].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    k.len() == 44
+        && k.ends_with('=')
+        && k[..43]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
 /// A peer that can go into a config: real keys and an IPv4 address, nothing that could add a line
 fn peer_ok(p: &PeerSpec, proto: &str) -> bool {
-    let ok = wg_key(&p.pubkey) && (p.psk.is_empty() || wg_key(&p.psk)) && p.ip.parse::<std::net::Ipv4Addr>().is_ok();
+    let ok = wg_key(&p.pubkey)
+        && (p.psk.is_empty() || wg_key(&p.psk))
+        && p.ip.parse::<std::net::Ipv4Addr>().is_ok();
     if !ok {
-        eprintln!("{}: peer {}… is not valid: not added", proto, p.pubkey.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect::<String>());
+        eprintln!(
+            "{}: peer {}… is not valid: not added",
+            proto,
+            p.pubkey
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(8)
+                .collect::<String>()
+        );
     }
     ok
 }
@@ -327,7 +405,10 @@ fn peers_conf(peers: &[&PeerSpec]) -> String {
 }
 
 /// The stats after a sync plus the last counters of the keys it took off (a key still there wins)
-fn with_removed(mut now: HashMap<String, PeerStat>, removed: HashMap<String, PeerStat>) -> HashMap<String, PeerStat> {
+fn with_removed(
+    mut now: HashMap<String, PeerStat>,
+    removed: HashMap<String, PeerStat>,
+) -> HashMap<String, PeerStat> {
     for (k, st) in removed {
         now.entry(k).or_insert(st);
     }
@@ -336,7 +417,10 @@ fn with_removed(mut now: HashMap<String, PeerStat>, removed: HashMap<String, Pee
 
 /// پارامترهای مخفی‌سازی AmneziaWG از فایل کانفیگ سرور
 pub fn awg_params() -> Vec<(String, String)> {
-    let keys = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"];
+    let keys = [
+        "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3",
+        "I4", "I5",
+    ];
     match std::fs::read_to_string("/etc/amnezia/amneziawg/awg0.conf") {
         Ok(t) => interface_params(&t, &keys),
         // no AmneziaWG on this server: nothing to say
@@ -378,7 +462,15 @@ mod ep_tests {
     #[test]
     fn two_devices_on_one_key_keep_changing_its_address() {
         let k = "KEYTEST2DEV";
-        for (i, at) in ["1.1.1.1:1000", "2.2.2.2:2000", "1.1.1.1:1000", "2.2.2.2:2000"].iter().enumerate() {
+        for (i, at) in [
+            "1.1.1.1:1000",
+            "2.2.2.2:2000",
+            "1.1.1.1:1000",
+            "2.2.2.2:2000",
+        ]
+        .iter()
+        .enumerate()
+        {
             note_endpoints("wg", &format!("{}\t{}\n", k, at), 1000 + i as i64 * 2);
         }
         let tr = tracks().lock().unwrap();
@@ -389,11 +481,36 @@ mod ep_tests {
 
     #[test]
     fn a_removed_key_reports_its_last_counters() {
-        let cur: HashMap<String, PeerStat> = [("A".to_string(), PeerStat { rx: 5, tx: 6, handshake: 99, ..Default::default() })].into_iter().collect();
+        let cur: HashMap<String, PeerStat> = [(
+            "A".to_string(),
+            PeerStat {
+                rx: 5,
+                tx: 6,
+                handshake: 99,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect();
         let gone: HashMap<String, PeerStat> = [
-            ("A".to_string(), PeerStat { rx: 1, ..Default::default() }),
-            ("B".to_string(), PeerStat { rx: 700, tx: 800, ..Default::default() }),
-        ].into_iter().collect();
+            (
+                "A".to_string(),
+                PeerStat {
+                    rx: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "B".to_string(),
+                PeerStat {
+                    rx: 700,
+                    tx: 800,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
         let m = with_removed(cur, gone);
         assert_eq!((m["A"].rx, m["A"].handshake), (5, 99));
         assert_eq!((m["B"].rx, m["B"].tx, m["B"].handshake), (700, 800, 0));
@@ -406,36 +523,75 @@ mod ep_tests {
         assert!(block_rule("xray 1.2.3.4:5", port).is_none());
         // no listen port read: no rule (it would drop every port)
         assert!(block_rule("awg 1.2.3.4:5", port).is_none());
-        assert_eq!(block_rule("wg 1.2.3.4:5678", port), Some(("iptables", "-s 1.2.3.4/32 -p udp -m udp --sport 5678 --dport 51820 -j DROP".to_string())));
-        assert_eq!(block_rule("wg [2001:db8::1]:9", port).map(|x| x.0), Some("ip6tables"));
+        assert_eq!(
+            block_rule("wg 1.2.3.4:5678", port),
+            Some((
+                "iptables",
+                "-s 1.2.3.4/32 -p udp -m udp --sport 5678 --dport 51820 -j DROP".to_string()
+            ))
+        );
+        assert_eq!(
+            block_rule("wg [2001:db8::1]:9", port).map(|x| x.0),
+            Some("ip6tables")
+        );
     }
 
     #[test]
     fn peers_go_in_and_out_in_batches_and_a_bad_one_never_reaches_the_config() {
         let k = |c: char| format!("{}=", c.to_string().repeat(43));
-        let good = PeerSpec { pubkey: k('A'), psk: k('B'), ip: "10.66.0.2".into() };
-        let nopsk = PeerSpec { pubkey: k('C'), psk: String::new(), ip: "10.66.0.3".into() };
+        let good = PeerSpec {
+            pubkey: k('A'),
+            psk: k('B'),
+            ip: "10.66.0.2".into(),
+        };
+        let nopsk = PeerSpec {
+            pubkey: k('C'),
+            psk: String::new(),
+            ip: "10.66.0.3".into(),
+        };
         let conf = peers_conf(&[&good, &nopsk]);
         assert_eq!(conf.matches("[Peer]").count(), 2);
         assert_eq!(conf.matches("PresharedKey").count(), 1);
         assert!(conf.contains("AllowedIPs = 10.66.0.3/32"));
         // a key or address that would add a line (another peer, an endpoint) is refused
         for bad in [
-            PeerSpec { pubkey: format!("{}\nEndpoint = 1.2.3.4:5", k('A')), ..good.clone() },
-            PeerSpec { psk: format!("{}\n[Peer]", k('B')), ..good.clone() },
-            PeerSpec { ip: "10.66.0.2/0".into(), ..good.clone() },
-            PeerSpec { pubkey: "short=".into(), ..good.clone() },
+            PeerSpec {
+                pubkey: format!("{}\nEndpoint = 1.2.3.4:5", k('A')),
+                ..good.clone()
+            },
+            PeerSpec {
+                psk: format!("{}\n[Peer]", k('B')),
+                ..good.clone()
+            },
+            PeerSpec {
+                ip: "10.66.0.2/0".into(),
+                ..good.clone()
+            },
+            PeerSpec {
+                pubkey: "short=".into(),
+                ..good.clone()
+            },
         ] {
             assert!(!peer_ok(&bad, "wg"));
         }
         assert!(peer_ok(&good, "wg") && peer_ok(&nopsk, "wg"));
-        assert_eq!(remove_args("wg0", &["K1", "K2"]), vec!["set", "wg0", "peer", "K1", "remove", "peer", "K2", "remove"]);
+        assert_eq!(
+            remove_args("wg0", &["K1", "K2"]),
+            vec!["set", "wg0", "peer", "K1", "remove", "peer", "K2", "remove"]
+        );
     }
 
     #[test]
     fn only_the_interface_section_gives_obfuscation_values() {
         let conf = "[Interface]\nPrivateKey = x\nJc = 4 # junk count\n# S1 = 99\nS1 = 15\nH1=7\n\n[Peer]\nJc = 100\nS2 = 9\n";
         let got = interface_params(conf, &["Jc", "S1", "S2", "H1"]);
-        assert_eq!(got, vec![("Jc".to_string(), "4".to_string()), ("S1".to_string(), "15".to_string()), ("H1".to_string(), "7".to_string())]);
+        assert_eq!(
+            got,
+            vec![
+                ("Jc".to_string(), "4".to_string()),
+                ("S1".to_string(), "15".to_string()),
+                ("H1".to_string(), "7".to_string())
+            ]
+        );
     }
 }

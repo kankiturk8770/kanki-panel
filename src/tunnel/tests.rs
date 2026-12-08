@@ -13,7 +13,9 @@ async fn tcp_echo(port: u16) {
     let l = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((mut s, _)) = l.accept().await else { break };
+            let Ok((mut s, _)) = l.accept().await else {
+                break;
+            };
             tokio::spawn(async move {
                 let mut b = vec![0u8; 8192];
                 loop {
@@ -91,7 +93,11 @@ async fn check_tcp(port: u16, size: usize) {
         r.read_exact(&mut got).await.unwrap();
         got
     };
-    let (_, got) = tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(writer, reader) }).await.expect("tcp echo timed out");
+    let (_, got) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(writer, reader)
+    })
+    .await
+    .expect("tcp echo timed out");
     assert!(got == data, "TCP data came back different");
 }
 
@@ -126,8 +132,20 @@ async fn run_case_with(transport: &str, mode: &str, base: u16, tweak: impl Fn(&m
     let entry = Running::start(es);
     let exit = Running::start(xs);
     let want = if transport == "tcp" { 1 } else { 3 };
-    assert!(wait_links(&entry, want).await, "{} {}: entry got no links: {:?}", transport, mode, entry.status().error);
-    assert!(wait_links(&exit, want).await, "{} {}: exit got no links: {:?}", transport, mode, exit.status().error);
+    assert!(
+        wait_links(&entry, want).await,
+        "{} {}: entry got no links: {:?}",
+        transport,
+        mode,
+        entry.status().error
+    );
+    assert!(
+        wait_links(&exit, want).await,
+        "{} {}: exit got no links: {:?}",
+        transport,
+        mode,
+        exit.status().error
+    );
     // several connections at once, small and large
     let mut jobs = vec![];
     for size in [10usize, 70_000, 1_500_000, 3_000] {
@@ -138,7 +156,11 @@ async fn run_case_with(transport: &str, mode: &str, base: u16, tweak: impl Fn(&m
     }
     check_udp(base + 3).await;
     let st = entry.status();
-    assert!(st.tx_bytes > 1_000_000 && st.rx_bytes > 1_000_000, "counters: {:?}", st);
+    assert!(
+        st.tx_bytes > 1_000_000 && st.rx_bytes > 1_000_000,
+        "counters: {:?}",
+        st
+    );
     entry.stop().await;
     exit.stop().await;
 }
@@ -195,12 +217,18 @@ async fn tunnel_wss_spoof_direct() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tunnel_quic_spoof_reverse() {
-    run_case_with("quic", "reverse", 23200, |s| s.sni = "www.cloudflare.com, www.apple.com".into()).await;
+    run_case_with("quic", "reverse", 23200, |s| {
+        s.sni = "www.cloudflare.com, www.apple.com".into()
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tunnel_ws_host_reverse() {
-    run_case_with("ws", "reverse", 23300, |s| s.host = "www.example.com".into()).await;
+    run_case_with("ws", "reverse", 23300, |s| {
+        s.host = "www.example.com".into()
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -222,7 +250,10 @@ async fn tunnel_hq_reverse() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tunnel_hq_direct_spoof() {
-    run_case_with("hq", "direct", 24100, |s| s.sni = "www.microsoft.com, www.apple.com".into()).await;
+    run_case_with("hq", "direct", 24100, |s| {
+        s.sni = "www.microsoft.com, www.apple.com".into()
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -245,7 +276,10 @@ async fn tunnel_h2_direct_spoof() {
 async fn tunnel_dual_uses_hq_when_udp_works() {
     let base = 24400;
     run_case("dual", "direct", base).await;
-    assert!(!super::dual::udp_is_bad(&format!("127.0.0.1:{}", base)), "UDP works here, it must not be marked bad");
+    assert!(
+        !super::dual::udp_is_bad(&format!("127.0.0.1:{}", base)),
+        "UDP works here, it must not be marked bad"
+    );
 }
 
 /// `dual` when UDP does not get through: the server here only has the TCP layer (`h2`), so the
@@ -261,11 +295,22 @@ async fn tunnel_dual_falls_back_to_h2() {
     let exit = Running::start(xs);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let entry = Running::start(es);
-    assert!(wait_links(&entry, 3).await, "dual did not fall back to h2: {:?}", entry.status().error);
-    assert!(wait_links(&exit, 3).await, "exit got no links: {:?}", exit.status().error);
+    assert!(
+        wait_links(&entry, 3).await,
+        "dual did not fall back to h2: {:?}",
+        entry.status().error
+    );
+    assert!(
+        wait_links(&exit, 3).await,
+        "exit got no links: {:?}",
+        exit.status().error
+    );
     check_tcp(base + 1, 400_000).await;
     check_udp(base + 3).await;
-    assert!(super::dual::udp_is_bad(&format!("127.0.0.1:{}", base)), "the dead UDP path must be remembered");
+    assert!(
+        super::dual::udp_is_bad(&format!("127.0.0.1:{}", base)),
+        "the dead UDP path must be remembered"
+    );
     entry.stop().await;
     exit.stop().await;
 }
@@ -293,11 +338,18 @@ async fn tunnel_hq_is_silent_to_scanners() {
         scanner.send(&pkt).await.unwrap();
         let mut b = vec![0u8; 2048];
         let got = tokio::time::timeout(Duration::from_millis(600), scanner.recv(&mut b)).await;
-        assert!(!matches!(got, Ok(Ok(_))), "the hq port answered a stranger's packet");
+        assert!(
+            !matches!(got, Ok(Ok(_))),
+            "the hq port answered a stranger's packet"
+        );
     }
     // and the real exit still gets in afterwards
     let exit = Running::start(xs);
-    assert!(wait_links(&entry, 3).await, "entry got no links after the scan: {:?}", entry.status().error);
+    assert!(
+        wait_links(&entry, 3).await,
+        "entry got no links after the scan: {:?}",
+        entry.status().error
+    );
     check_tcp(base + 1, 50_000).await;
     entry.stop().await;
     exit.stop().await;
@@ -310,8 +362,18 @@ async fn tunnel_wrong_token_is_refused_hq_and_h2() {
         let entry = Running::start(es);
         let exit = Running::start(xs);
         tokio::time::sleep(Duration::from_secs(4)).await;
-        assert_eq!(entry.status().links, 0, "{}: a wrong token must not connect", tr);
-        assert_eq!(exit.status().links, 0, "{}: a wrong token must not connect", tr);
+        assert_eq!(
+            entry.status().links,
+            0,
+            "{}: a wrong token must not connect",
+            tr
+        );
+        assert_eq!(
+            exit.status().links,
+            0,
+            "{}: a wrong token must not connect",
+            tr
+        );
         entry.stop().await;
         exit.stop().await;
     }
@@ -355,11 +417,17 @@ async fn fake_cdn(front: u16, origin: u16) {
     let l = TcpListener::bind(("127.0.0.1", front)).await.unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((tcp, _)) = l.accept().await else { break };
+            let Ok((tcp, _)) = l.accept().await else {
+                break;
+            };
             let acc = acc.clone();
             tokio::spawn(async move {
-                let Ok(mut tls) = acc.accept(tcp).await else { return };
-                let Ok(mut up) = TcpStream::connect(("127.0.0.1", origin)).await else { return };
+                let Ok(mut tls) = acc.accept(tcp).await else {
+                    return;
+                };
+                let Ok(mut up) = TcpStream::connect(("127.0.0.1", origin)).await else {
+                    return;
+                };
                 let _ = tokio::io::copy_bidirectional(&mut tls, &mut up).await;
             });
         }
@@ -382,8 +450,16 @@ async fn tunnel_cdn_direct() {
     es.frag = true;
     let entry = Running::start(es);
     let exit = Running::start(xs);
-    assert!(wait_links(&entry, 3).await, "cdn: entry got no links: {:?}", entry.status().error);
-    assert!(wait_links(&exit, 3).await, "cdn: exit got no links: {:?}", exit.status().error);
+    assert!(
+        wait_links(&entry, 3).await,
+        "cdn: entry got no links: {:?}",
+        entry.status().error
+    );
+    assert!(
+        wait_links(&exit, 3).await,
+        "cdn: exit got no links: {:?}",
+        exit.status().error
+    );
     check_tcp(base + 1, 300_000).await;
     check_udp(base + 3).await;
     entry.stop().await;
@@ -392,8 +468,22 @@ async fn tunnel_cdn_direct() {
 
 #[test]
 fn ports_parse() {
-    let p = super::engine::parse_ports(&["443".into(), "8443:443".into(), "1000-1002".into(), "x".into()]);
-    assert_eq!(p, vec![(443, 443), (1000, 1000), (1001, 1001), (1002, 1002), (8443, 443)]);
+    let p = super::engine::parse_ports(&[
+        "443".into(),
+        "8443:443".into(),
+        "1000-1002".into(),
+        "x".into(),
+    ]);
+    assert_eq!(
+        p,
+        vec![
+            (443, 443),
+            (1000, 1000),
+            (1001, 1001),
+            (1002, 1002),
+            (8443, 443)
+        ]
+    );
 }
 
 /// Smart tunnel: the entry measures ping, TCP speed and UDP loss through a test tunnel.
@@ -423,10 +513,15 @@ async fn probe_case_strict(transport: &str, base: u16, want_throughput: bool) {
     let r = res.expect("probe finished");
     println!("probe {}: {}", transport, r);
     // the link connected and carried traffic: ping measured, UDP echo came back
-    assert!(r["udp_loss"].as_f64().unwrap_or(100.0) < 50.0, "udp loss too high: {}", r);
+    assert!(
+        r["udp_loss"].as_f64().unwrap_or(100.0) < 50.0,
+        "udp loss too high: {}",
+        r
+    );
     // and at least one of download / upload moved real bytes (best-effort for the UDP relays)
     if want_throughput {
-        let moved = r["down_mbps"].as_f64().unwrap_or(0.0) > 0.0 || r["up_mbps"].as_f64().unwrap_or(0.0) > 0.0;
+        let moved = r["down_mbps"].as_f64().unwrap_or(0.0) > 0.0
+            || r["up_mbps"].as_f64().unwrap_or(0.0) > 0.0;
         assert!(moved, "no throughput measured: {}", r);
     }
     e.stop().await;
@@ -467,14 +562,21 @@ fn obfs_roundtrip() {
         let mut wrapped = vec![];
         m.seal(&data, &mut wrapped);
         assert!(wrapped != data, "wrapped must differ from plaintext");
-        assert!(wrapped.len() > data.len(), "wrapped carries salt + check + pad length");
+        assert!(
+            wrapped.len() > data.len(),
+            "wrapped carries salt + check + pad length"
+        );
         let mut other = wrapped.clone();
-        assert!(super::salamander::Mask::new("another-token").open(&mut other).is_none(), "another secret must not open it");
+        assert!(
+            super::salamander::Mask::new("another-token")
+                .open(&mut other)
+                .is_none(),
+            "another secret must not open it"
+        );
         let (s, e) = m.open(&mut wrapped).expect("unwrap");
         assert_eq!(&wrapped[s..e], &data[..], "obfs must round-trip");
     }
 }
-
 
 // ---------------------------------------------------------------- AmneziaWG tunnel
 
@@ -563,7 +665,11 @@ async fn live_quality_through_a_game_tunnel() {
     println!("live quality: {}", r);
     assert_eq!(r["n"].as_u64(), Some(20));
     assert!(r["loss"].as_f64().unwrap() <= 5.0, "{}", r);
-    assert!(r["ping"].as_u64().unwrap() < 200 && r["jit"].as_f64().unwrap() < 50.0, "{}", r);
+    assert!(
+        r["ping"].as_u64().unwrap() < 200 && r["jit"].as_f64().unwrap() < 50.0,
+        "{}",
+        r
+    );
     e.stop().await;
     x.stop().await;
 }
@@ -572,7 +678,9 @@ async fn live_quality_through_a_game_tunnel() {
 fn quality_summary_counts_late_packets_as_lost() {
     use super::probe::{summarize, LATE_MS};
     // 20 packets: 2 never came back, 1 came back too late for a game, the rest at 70-80 ms
-    let mut got: Vec<Option<u64>> = (0..17).map(|i| Some(if i % 2 == 0 { 70 } else { 80 })).collect();
+    let mut got: Vec<Option<u64>> = (0..17)
+        .map(|i| Some(if i % 2 == 0 { 70 } else { 80 }))
+        .collect();
     got.extend([None, None, Some(LATE_MS + 1)]);
     let r = summarize(&got);
     assert_eq!(r["loss"].as_f64(), Some(15.0));
@@ -590,14 +698,20 @@ fn udp_and_tcp_get_their_own_links() {
     for len in 2..=16usize {
         let u = len.div_ceil(2);
         for key in 0..64usize {
-            assert!(lane(len, key, true, true) < u, "udp len {} key {}", len, key);
+            assert!(
+                lane(len, key, true, true) < u,
+                "udp len {} key {}",
+                len,
+                key
+            );
             let t = lane(len, key, false, true);
             assert!(t >= u && t < len, "tcp len {} key {}", len, key);
             assert_eq!(lane(len, key, true, true), lane(len, key, true, true));
             assert_eq!(lane(len, key, true, false), key % len);
         }
         // every link of a lane is used
-        let used: std::collections::HashSet<usize> = (0..64).map(|k| lane(len, k, true, true)).collect();
+        let used: std::collections::HashSet<usize> =
+            (0..64).map(|k| lane(len, k, true, true)).collect();
         assert_eq!(used.len(), u);
     }
     assert_eq!(lane(1, 7, true, true), 0);
@@ -612,16 +726,30 @@ async fn lane_check(transport: &str, base: u16) {
     udp_echo(base + 4).await;
     let e = Running::start(entry);
     let x = Running::start(exit);
-    assert!(wait_links(&e, 3).await, "{}: no links: {:?}", transport, e.status().error);
+    assert!(
+        wait_links(&e, 3).await,
+        "{}: no links: {:?}",
+        transport,
+        e.status().error
+    );
     let mut on = false;
     for _ in 0..80 {
-        if e.status().lanes == e.status().links && x.status().lanes == x.status().links && e.status().links == 3 {
+        if e.status().lanes == e.status().links
+            && x.status().lanes == x.status().links
+            && e.status().links == 3
+        {
             on = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(on, "{}: lanes: entry {} exit {}", transport, e.status().lanes, x.status().lanes);
+    assert!(
+        on,
+        "{}: lanes: entry {} exit {}",
+        transport,
+        e.status().lanes,
+        x.status().lanes
+    );
     let u = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     u.connect(("127.0.0.1", base + 3)).await.unwrap();
     let mut b = vec![0u8; 4096];
@@ -637,7 +765,13 @@ async fn lane_check(transport: &str, base: u16) {
                 back += 1;
             }
         }
-        assert!(back >= 39, "{} size {}: {} of 40 came back", transport, size, back);
+        assert!(
+            back >= 39,
+            "{} size {}: {} of 40 came back",
+            transport,
+            size,
+            back
+        );
     }
     check_tcp(base + 1, 200_000).await;
     e.stop().await;
@@ -712,8 +846,16 @@ async fn a_stopped_tunnel_frees_its_ports_and_leaves_no_link() {
     assert!(wait_links(&entry, 1).await && wait_links(&exit, 1).await);
     entry.stop().await;
     // the user port and the tunnel port are free the moment it returns
-    drop(TcpListener::bind(("127.0.0.1", base + 1)).await.expect("the user port is still held"));
-    drop(TcpListener::bind(("0.0.0.0", base)).await.expect("the tunnel port is still held"));
+    drop(
+        TcpListener::bind(("127.0.0.1", base + 1))
+            .await
+            .expect("the user port is still held"),
+    );
+    drop(
+        TcpListener::bind(("0.0.0.0", base))
+            .await
+            .expect("the tunnel port is still held"),
+    );
     let mut gone = false;
     for _ in 0..100 {
         if exit.status().links == 0 {

@@ -71,13 +71,23 @@ pub fn auto(app: &App) -> bool {
 
 /// The largest outer IPv4 packet allowed on the mobile network
 pub fn budget(app: &App) -> u16 {
-    app.db.get("mtu_budget").trim().parse::<u16>().ok().filter(|b| (1300..=1500).contains(b)).unwrap_or(DEFAULT_BUDGET)
+    app.db
+        .get("mtu_budget")
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|b| (1300..=1500).contains(b))
+        .unwrap_or(DEFAULT_BUDGET)
 }
 
 /// AmneziaWG 2: junk bytes in front of every data packet (`S4`, 0 when not set)
 pub fn awg_pad(n: &Node) -> u16 {
     let info = crate::api::node_info(n);
-    let s4 = info["awg"].as_array().and_then(|a| a.iter().find(|kv| kv[0].as_str() == Some("S4")).and_then(|kv| kv[1].as_str().map(|s| s.trim().to_string())));
+    let s4 = info["awg"].as_array().and_then(|a| {
+        a.iter()
+            .find(|kv| kv[0].as_str() == Some("S4"))
+            .and_then(|kv| kv[1].as_str().map(|s| s.trim().to_string()))
+    });
     s4.and_then(|s| s.parse::<u16>().ok()).unwrap_or(0).min(256)
 }
 
@@ -117,22 +127,64 @@ fn hop_of(t: &crate::tunnel::panel::Tunnel) -> Hop {
     let name = t.name.clone();
     if t.kind == "awg" {
         let m = t.awg.mtu_or_default();
-        let wire = if t.awg.wrap { 0 } else { m.saturating_add(IPV4 + UDP + WG) };
-        let transport = if t.awg.wrap { format!("awg+{}", t.transport) } else { "awg".into() };
-        return Hop { name, transport, iface: Some(m), wire, fec: None };
+        let wire = if t.awg.wrap {
+            0
+        } else {
+            m.saturating_add(IPV4 + UDP + WG)
+        };
+        let transport = if t.awg.wrap {
+            format!("awg+{}", t.transport)
+        } else {
+            "awg".into()
+        };
+        return Hop {
+            name,
+            transport,
+            iface: Some(m),
+            wire,
+            fec: None,
+        };
     }
     if t.kind == "hy2" {
-        return Hop { name, transport: "hy2".into(), iface: None, wire: 0, fec: None };
+        return Hop {
+            name,
+            transport: "hy2".into(),
+            iface: None,
+            wire: 0,
+            fec: None,
+        };
     }
     // KANKI-UP (udp2raw): the user's whole datagram goes into one raw packet, never cut. Measured on a 1500 link
     // (scripts/kup_lab.sh): up to 1400 bytes of UDP payload in faketcp, 1416 in udp / icmp; so the user's outer
     // packet (payload + 28) may be at most 1428
     if t.kind == "kup" {
-        return Hop { name, transport: "kup".into(), iface: Some(KUP_CAP), wire: 1500, fec: None };
+        return Hop {
+            name,
+            transport: "kup".into(),
+            iface: Some(KUP_CAP),
+            wire: 1500,
+            fec: None,
+        };
     }
     // a direct tunnel: nat adds nothing; GRE is a kernel link of 1476 (24 bytes a packet)
     if t.kind == "fwd" {
-        return if t.fwd.gre() { Hop { name, transport: "gre".into(), iface: Some(1476), wire: 1500, fec: None } } else { Hop { name, transport: "nat".into(), iface: None, wire: 0, fec: None } };
+        return if t.fwd.gre() {
+            Hop {
+                name,
+                transport: "gre".into(),
+                iface: Some(1476),
+                wire: 1500,
+                fec: None,
+            }
+        } else {
+            Hop {
+                name,
+                transport: "nat".into(),
+                iface: None,
+                wire: 0,
+                fec: None,
+            }
+        };
     }
     let tr = t.transport.as_str();
     let wire = match tr {
@@ -141,7 +193,13 @@ fn hop_of(t: &crate::tunnel::panel::Tunnel) -> Hop {
         _ => 0,
     };
     let fec = (tr == "game").then(|| fec_of(&t.fec)).flatten();
-    Hop { name, transport: tr.to_string(), iface: None, wire, fec }
+    Hop {
+        name,
+        transport: tr.to_string(),
+        iface: None,
+        wire,
+        fec,
+    }
 }
 
 /// "8:3" → (8, 3); "off" / "" → None
@@ -153,7 +211,11 @@ pub fn fec_of(s: &str) -> Option<(u16, u16)> {
 
 /// The UDP ports a tunnel brings from its entry to its exit, (entry port, exit port)
 fn udp_ports(t: &crate::tunnel::panel::Tunnel) -> Vec<(u16, u16)> {
-    let list = if t.kind == "awg" { &t.awg.fwd_udp } else { &t.udp };
+    let list = if t.kind == "awg" {
+        &t.awg.fwd_udp
+    } else {
+        &t.udp
+    };
     crate::tunnel::engine::parse_ports(list)
 }
 
@@ -163,12 +225,24 @@ fn udp_ports(t: &crate::tunnel::panel::Tunnel) -> Vec<(u16, u16)> {
 pub fn chains(list: &[crate::tunnel::panel::Tunnel], sid: &str, port: u16) -> Vec<Vec<Hop>> {
     let mut out = vec![];
     // (server, port there, hops so far, servers seen)
-    let mut todo = vec![(sid.to_string(), port, Vec::<Hop>::new(), vec![sid.to_string()])];
+    let mut todo = vec![(
+        sid.to_string(),
+        port,
+        Vec::<Hop>::new(),
+        vec![sid.to_string()],
+    )];
     while let Some((cur, p, hops, seen)) = todo.pop() {
         let prev: Vec<_> = list
             .iter()
-            .filter(|t| t.enabled && t.kind != "awgwrap" && t.exit == cur && !seen.contains(&t.entry))
-            .filter_map(|t| udp_ports(t).into_iter().find(|(_, b)| *b == p).map(|(a, _)| (t, a)))
+            .filter(|t| {
+                t.enabled && t.kind != "awgwrap" && t.exit == cur && !seen.contains(&t.entry)
+            })
+            .filter_map(|t| {
+                udp_ports(t)
+                    .into_iter()
+                    .find(|(_, b)| *b == p)
+                    .map(|(a, _)| (t, a))
+            })
             .collect();
         if prev.is_empty() || hops.len() >= 8 {
             if !hops.is_empty() {
@@ -223,7 +297,13 @@ impl Plan {
 fn core_port(_app: &App, n: &Node, core: &str) -> Option<u16> {
     let info = crate::api::node_info(n);
     // 3.85: a number past 65535 is no port (it was cut to one)
-    let num = |k: &str| info[k].as_str().and_then(|s| s.trim().parse::<u16>().ok()).or_else(|| info[k].as_u64().and_then(|p| u16::try_from(p).ok())).filter(|p| *p > 0);
+    let num = |k: &str| {
+        info[k]
+            .as_str()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .or_else(|| info[k].as_u64().and_then(|p| u16::try_from(p).ok()))
+            .filter(|p| *p > 0)
+    };
     match core {
         "wg" => num("wg_port"),
         "awg" => num("awg_port"),
@@ -237,7 +317,13 @@ pub fn plan(app: &App, n: &Node, core: &str, via: bool) -> Option<Plan> {
     plan_with(app, &list, n, core, via)
 }
 
-fn plan_with(app: &App, list: &[crate::tunnel::panel::Tunnel], n: &Node, core: &str, via: bool) -> Option<Plan> {
+fn plan_with(
+    app: &App,
+    list: &[crate::tunnel::panel::Tunnel],
+    n: &Node,
+    core: &str,
+    via: bool,
+) -> Option<Plan> {
     let oh = overhead(core, if core == "awg" { awg_pad(n) } else { 0 })?;
     let b = budget(app);
     // the main configs of a server whose address is an Iran entry go through the tunnel too
@@ -257,12 +343,26 @@ fn plan_with(app: &App, list: &[crate::tunnel::panel::Tunnel], n: &Node, core: &
         }
     }
     let (mtu, fits) = safe(cap, oh);
-    Some(Plan { core: core.into(), via, hops, cap, overhead: oh, mtu, fits })
+    Some(Plan {
+        core: core.into(),
+        via,
+        hops,
+        cap,
+        overhead: oh,
+        mtu,
+        fits,
+    })
 }
 
 /// The hand-set MTU (automatic MTU off)
 fn manual(app: &App, _core: &str) -> u16 {
-    app.db.get("mtu").trim().parse::<u16>().ok().filter(|m| (576..=9000).contains(m)).unwrap_or(1380)
+    app.db
+        .get("mtu")
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|m| (576..=9000).contains(m))
+        .unwrap_or(1380)
 }
 
 /// The MTU a config of `core` on server `n` gets (`via`: the copy through its Iran tunnel)
@@ -270,7 +370,9 @@ pub fn client(app: &App, n: &Node, core: &str, via: bool) -> u16 {
     if !auto(app) {
         return manual(app, core);
     }
-    plan(app, n, core, via).map(|p| p.mtu).unwrap_or_else(|| manual(app, core))
+    plan(app, n, core, via)
+        .map(|p| p.mtu)
+        .unwrap_or_else(|| manual(app, core))
 }
 
 /// The MTU of a core's own interface on server `n`: the smallest of its configs (direct and through
@@ -281,7 +383,8 @@ pub fn server(app: &App, n: &Node, core: &str) -> Option<u16> {
     }
     let list = crate::tunnel::panel::tunnels(app);
     let direct = plan_with(app, &list, n, core, false)?;
-    let via = crate::twin::of_node_core(app, n, core).and_then(|_| plan_with(app, &list, n, core, true));
+    let via =
+        crate::twin::of_node_core(app, n, core).and_then(|_| plan_with(app, &list, n, core, true));
     Some(via.map(|v| v.mtu.min(direct.mtu)).unwrap_or(direct.mtu))
 }
 
@@ -305,15 +408,39 @@ const MSS_TAG: &str = "kanki-mtu";
 /// 1420) still gets every download in whole packets, without waiting for "packet too big" answers that
 /// some sites never send.
 fn mss_rules(tool: &str, iface: &str, mtu: u16) -> Vec<Vec<String>> {
-    let mss = mtu.saturating_sub(if tool == "ip6tables" { 60 } else { 40 }).to_string();
+    let mss = mtu
+        .saturating_sub(if tool == "ip6tables" { 60 } else { 40 })
+        .to_string();
     let tag = format!("{}-{}", MSS_TAG, iface);
     ["-i", "-o"]
         .iter()
         .map(|dir| {
-            [tool, "-w", "-t", "mangle", "-A", "FORWARD", dir, iface, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-m", "comment", "--comment", &tag, "-j", "TCPMSS", "--set-mss", &mss]
-                .iter()
-                .map(|x| x.to_string())
-                .collect()
+            [
+                tool,
+                "-w",
+                "-t",
+                "mangle",
+                "-A",
+                "FORWARD",
+                dir,
+                iface,
+                "-p",
+                "tcp",
+                "--tcp-flags",
+                "SYN,RST",
+                "SYN",
+                "-m",
+                "comment",
+                "--comment",
+                &tag,
+                "-j",
+                "TCPMSS",
+                "--set-mss",
+                &mss,
+            ]
+            .iter()
+            .map(|x| x.to_string())
+            .collect()
         })
         .collect()
 }
@@ -321,24 +448,36 @@ fn mss_rules(tool: &str, iface: &str, mtu: u16) -> Vec<Vec<String>> {
 /// Every TCP MSS rule of `iface` is in place (iptables -C; ip6tables only where it exists)
 fn mss_present(iface: &str, mtu: u16) -> bool {
     ["iptables", "ip6tables"].iter().all(|tool| {
-        let here = std::process::Command::new(tool).arg("-V").output().map(|o| o.status.success()).unwrap_or(false);
-        !here || mss_rules(tool, iface, mtu).iter().all(|r| {
-            let mut c = r.clone();
-            if let Some(a) = c.iter_mut().find(|x| *x == "-A") {
-                *a = "-C".into();
-            }
-            run_quiet(&c)
-        })
+        let here = std::process::Command::new(tool)
+            .arg("-V")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        !here
+            || mss_rules(tool, iface, mtu).iter().all(|r| {
+                let mut c = r.clone();
+                if let Some(a) = c.iter_mut().find(|x| *x == "-A") {
+                    *a = "-C".into();
+                }
+                run_quiet(&c)
+            })
     })
 }
 
 fn run_quiet(args: &[String]) -> bool {
-    std::process::Command::new(&args[0]).args(&args[1..]).output().map(|o| o.status.success()).unwrap_or(false)
+    std::process::Command::new(&args[0])
+        .args(&args[1..])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// Removes every rule of ours for `iface` from the mangle FORWARD chain of `tool` (false = one may be left)
 fn mss_clear(tool: &str, iface: &str) -> bool {
-    let out = match std::process::Command::new(tool).args(["-w", "-t", "mangle", "-S", "FORWARD"]).output() {
+    let out = match std::process::Command::new(tool)
+        .args(["-w", "-t", "mangle", "-S", "FORWARD"])
+        .output()
+    {
         Ok(o) if o.status.success() => o,
         Ok(_) => return false,
         Err(e) => {
@@ -346,7 +485,9 @@ fn mss_clear(tool: &str, iface: &str) -> bool {
             return false;
         }
     };
-    mss_deletes(tool, iface, &String::from_utf8_lossy(&out.stdout)).iter().all(|a| run_quiet(a))
+    mss_deletes(tool, iface, &String::from_utf8_lossy(&out.stdout))
+        .iter()
+        .all(|a| run_quiet(a))
 }
 
 /// The commands that delete our rules for `iface` from `-S FORWARD` lines: only whole rules with our own comment
@@ -355,10 +496,23 @@ fn mss_deletes(tool: &str, iface: &str, listed: &str) -> Vec<Vec<String>> {
     let tag = format!("{}-{}", MSS_TAG, iface);
     listed
         .lines()
-        .filter(|line| line.starts_with("-A FORWARD ") && line.split_whitespace().any(|w| w.trim_matches('"') == tag))
+        .filter(|line| {
+            line.starts_with("-A FORWARD ")
+                && line.split_whitespace().any(|w| w.trim_matches('"') == tag)
+        })
         .map(|line| {
-            let mut a: Vec<String> = vec![tool.into(), "-w".into(), "-t".into(), "mangle".into(), "-D".into()];
-            a.extend(line.split_whitespace().skip(1).map(|w| w.trim_matches('"').to_string()));
+            let mut a: Vec<String> = vec![
+                tool.into(),
+                "-w".into(),
+                "-t".into(),
+                "mangle".into(),
+                "-D".into(),
+            ];
+            a.extend(
+                line.split_whitespace()
+                    .skip(1)
+                    .map(|w| w.trim_matches('"').to_string()),
+            );
             a
         })
         .collect()
@@ -366,7 +520,8 @@ fn mss_deletes(tool: &str, iface: &str, listed: &str) -> Vec<Vec<String>> {
 
 /// What the agent did last (interface -> MTU): the rules are rewritten only when it changes
 fn applied() -> &'static std::sync::Mutex<HashMap<String, u16>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u16>>> = std::sync::OnceLock::new();
+    static M: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u16>>> =
+        std::sync::OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -380,7 +535,11 @@ pub fn apply_ifaces(want: &HashMap<String, u16>) {
 /// `apply_ifaces` with the checks and the rule writer given. 3.85: the rules are rewritten by one call at a time,
 /// the record of what was done is held only to read or change it (never while a tool runs), and a value counts as
 /// done only once its rules really went in (a failed round was never tried again).
-fn apply_ifaces_with(want: &HashMap<String, u16>, present: impl Fn(&str, u16) -> bool, set: impl Fn(&str, u16) -> bool) {
+fn apply_ifaces_with(
+    want: &HashMap<String, u16>,
+    present: impl Fn(&str, u16) -> bool,
+    set: impl Fn(&str, u16) -> bool,
+) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     for (iface, mtu) in want {
@@ -391,14 +550,22 @@ fn apply_ifaces_with(want: &HashMap<String, u16>, present: impl Fn(&str, u16) ->
         if mtu != 0 {
             if let Ok(cur) = std::fs::read_to_string(format!("/sys/class/net/{}/mtu", iface)) {
                 if cur.trim().parse::<u16>().ok() != Some(mtu) {
-                    let ok = std::process::Command::new("ip").args(["link", "set", "dev", iface, "mtu", &mtu.to_string()]).status().map(|s| s.success()).unwrap_or(false);
+                    let ok = std::process::Command::new("ip")
+                        .args(["link", "set", "dev", iface, "mtu", &mtu.to_string()])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
                     if !ok {
                         eprintln!("mtu: could not set {} to {}", iface, mtu);
                     }
                 }
             }
         }
-        let same = applied().lock().unwrap_or_else(|e| e.into_inner()).get(iface) == Some(&mtu);
+        let same = applied()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(iface)
+            == Some(&mtu);
         // 3.68: the same MTU is skipped only while our rules are still there (a ufw reload or `iptables -F`
         // drops them: they are put back on the next sync instead of never)
         if same && (mtu == 0 || present(iface, mtu)) {
@@ -427,7 +594,10 @@ fn set_mss(iface: &str, mtu: u16) -> bool {
             done &= mss_rules(tool, iface, mtu).iter().all(|r| run_quiet(r));
         }
         if !done && tool == "iptables" {
-            eprintln!("mtu: the TCP MSS rules of {} were not set (tried again on the next sync)", iface);
+            eprintln!(
+                "mtu: the TCP MSS rules of {} were not set (tried again on the next sync)",
+                iface
+            );
             ok = false;
         }
     }
@@ -438,10 +608,16 @@ fn set_mss(iface: &str, mtu: u16) -> bool {
 pub fn forget_iface(iface: &str) {
     for tool in ["iptables", "ip6tables"] {
         if crate::isolate::tool_here(tool) && !mss_clear(tool, iface) {
-            eprintln!("mtu: the TCP MSS rules of {} could not all be removed with {}", iface, tool);
+            eprintln!(
+                "mtu: the TCP MSS rules of {} could not all be removed with {}",
+                iface, tool
+            );
         }
     }
-    applied().lock().unwrap_or_else(|e| e.into_inner()).remove(iface);
+    applied()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(iface);
 }
 
 // ------------------------------------------------------------------ the panel's report
@@ -466,7 +642,9 @@ pub fn report(app: &App) -> Value {
     let mut rows = vec![];
     for n in app.db.nodes() {
         for core in CORES {
-            let Some(d) = plan_with(app, &list, &n, core, false) else { continue };
+            let Some(d) = plan_with(app, &list, &n, core, false) else {
+                continue;
+            };
             if core_port(app, &n, core).is_none() {
                 continue;
             }
@@ -506,7 +684,16 @@ mod tests {
     use serde_json::json;
 
     fn tun(id: &str, entry: &str, exit: &str, transport: &str, udp: &[&str]) -> Tunnel {
-        Tunnel { id: id.into(), name: id.into(), entry: entry.into(), exit: exit.into(), transport: transport.into(), enabled: true, udp: udp.iter().map(|s| s.to_string()).collect(), ..Default::default() }
+        Tunnel {
+            id: id.into(),
+            name: id.into(),
+            entry: entry.into(),
+            exit: exit.into(),
+            transport: transport.into(),
+            enabled: true,
+            udp: udp.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -540,12 +727,19 @@ mod tests {
         awg.kind = "awg".into();
         awg.awg.fwd_udp = vec!["51820".into()];
         awg.awg.mtu = 1300;
-        let list = vec![tun("k", "ir", "de", "faketcp", &["4200"]), tun("g", "ir", "de", "game", &["4300:4200"]), awg];
+        let list = vec![
+            tun("k", "ir", "de", "faketcp", &["4200"]),
+            tun("g", "ir", "de", "game", &["4300:4200"]),
+            awg,
+        ];
         // faketcp and game cut the datagram themselves: the budget stays
         let c = chains(&list, "de", 4200);
         assert_eq!(c.len(), 2);
         assert!(c.iter().all(|h| cap_of(1380, h) == 1380));
-        assert_eq!(c.iter().find(|h| h[0].transport == "game").unwrap()[0].wire, 1260);
+        assert_eq!(
+            c.iter().find(|h| h[0].transport == "game").unwrap()[0].wire,
+            1260
+        );
         // the AmneziaWG link puts the whole packet in a 1300 interface
         let c = chains(&list, "de", 51820);
         assert_eq!(c.len(), 1);
@@ -569,7 +763,10 @@ mod tests {
         assert_eq!(cap_of(1380, &c[0]), 1280);
         assert_eq!(c[0][0].transport, "awg+");
         // a loop of tunnels stops
-        let lp = vec![tun("x", "a", "b", "kcp", &["1"]), tun("y", "b", "a", "kcp", &["1"])];
+        let lp = vec![
+            tun("x", "a", "b", "kcp", &["1"]),
+            tun("y", "b", "a", "kcp", &["1"]),
+        ];
         assert_eq!(chains(&lp, "a", 1).len(), 1);
     }
 
@@ -577,16 +774,23 @@ mod tests {
     fn tcp_is_clamped_to_the_mtu_both_ways() {
         let r = mss_rules("iptables", "wg0", 1320);
         assert_eq!(r.len(), 2);
-        assert!(r.iter().all(|x| x.ends_with(&["--set-mss".to_string(), "1280".to_string()]) && x.contains(&"kanki-mtu-wg0".to_string())));
+        assert!(r.iter().all(
+            |x| x.ends_with(&["--set-mss".to_string(), "1280".to_string()])
+                && x.contains(&"kanki-mtu-wg0".to_string())
+        ));
         assert!(r[0].contains(&"-i".to_string()) && r[1].contains(&"-o".to_string()));
-        assert!(mss_rules("ip6tables", "awg0", 1324)[0].ends_with(&["--set-mss".to_string(), "1264".to_string()]));
+        assert!(mss_rules("ip6tables", "awg0", 1324)[0]
+            .ends_with(&["--set-mss".to_string(), "1264".to_string()]));
     }
 
     #[test]
     fn a_value_counts_as_done_only_once_its_rules_went_in() {
         use std::cell::Cell;
         let iface = "awg0";
-        applied().lock().unwrap_or_else(|e| e.into_inner()).remove(iface);
+        applied()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(iface);
         let want = HashMap::from([(iface.to_string(), 1320u16), ("eth9".to_string(), 1300)]);
         let (tries, works) = (Cell::new(0), Cell::new(false));
         let set = |i: &str, m: u16| {
@@ -606,7 +810,11 @@ mod tests {
         apply_ifaces_with(&want, |_, _| false, set);
         assert_eq!(tries.get(), 4);
         // a value outside 1280..=1500 is never applied
-        apply_ifaces_with(&HashMap::from([(iface.to_string(), 9000u16)]), |_, _| true, set);
+        apply_ifaces_with(
+            &HashMap::from([(iface.to_string(), 9000u16)]),
+            |_, _| true,
+            set,
+        );
         assert_eq!(tries.get(), 4);
     }
 
@@ -615,9 +823,14 @@ mod tests {
         let listed = "-P FORWARD ACCEPT\n-A FORWARD -i wg0 -p tcp -m tcp --tcp-flags SYN,RST SYN -m comment --comment \"kanki-mtu-wg0\" -j TCPMSS --set-mss 1280\n-A FORWARD -i wg0 -p tcp -m comment --comment \"kanki-mtu-wg0x\" -j ACCEPT\n-A FORWARD -i awg0 -m comment --comment kanki-mtu-awg0 -j TCPMSS --set-mss 1280\n";
         let d = mss_deletes("iptables", "wg0", listed);
         assert_eq!(d.len(), 1);
-        assert_eq!(&d[0][..6], &["iptables", "-w", "-t", "mangle", "-D", "FORWARD"].map(String::from));
+        assert_eq!(
+            &d[0][..6],
+            &["iptables", "-w", "-t", "mangle", "-D", "FORWARD"].map(String::from)
+        );
         assert!(d[0].contains(&"kanki-mtu-wg0".to_string()));
-        assert!(mss_rules("iptables", "wg0", 1320).iter().all(|r| r[1] == "-w"));
+        assert!(mss_rules("iptables", "wg0", 1320)
+            .iter()
+            .all(|r| r[1] == "-w"));
     }
 
     /// On a real machine (root, in a network namespace of its own):
@@ -625,9 +838,26 @@ mod tests {
     #[test]
     #[ignore]
     fn mtu_live() {
-        let rules = || String::from_utf8_lossy(&std::process::Command::new("iptables").args(["-t", "mangle", "-S", "FORWARD"]).output().unwrap().stdout).to_string();
-        apply_ifaces(&HashMap::from([("wg0".to_string(), 1320), ("eth0".to_string(), 1300)]));
-        assert_eq!(std::fs::read_to_string("/sys/class/net/wg0/mtu").unwrap().trim(), "1320");
+        let rules = || {
+            String::from_utf8_lossy(
+                &std::process::Command::new("iptables")
+                    .args(["-t", "mangle", "-S", "FORWARD"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .to_string()
+        };
+        apply_ifaces(&HashMap::from([
+            ("wg0".to_string(), 1320),
+            ("eth0".to_string(), 1300),
+        ]));
+        assert_eq!(
+            std::fs::read_to_string("/sys/class/net/wg0/mtu")
+                .unwrap()
+                .trim(),
+            "1320"
+        );
         let r = rules();
         assert_eq!(r.matches("kanki-mtu-wg0").count(), 2, "{}", r);
         assert_eq!(r.matches("--set-mss 1280").count(), 2);
@@ -637,11 +867,21 @@ mod tests {
         let r = rules();
         assert_eq!(r.matches("kanki-mtu-wg0").count(), 2, "{}", r);
         assert!(r.contains("--set-mss 1260") && !r.contains("--set-mss 1280"));
-        assert_eq!(std::fs::read_to_string("/sys/class/net/wg0/mtu").unwrap().trim(), "1300");
+        assert_eq!(
+            std::fs::read_to_string("/sys/class/net/wg0/mtu")
+                .unwrap()
+                .trim(),
+            "1300"
+        );
         // off: the rules go, the MTU stays
         apply_ifaces(&HashMap::from([("wg0".to_string(), 0)]));
         assert!(!rules().contains("kanki-mtu"), "{}", rules());
-        assert_eq!(std::fs::read_to_string("/sys/class/net/wg0/mtu").unwrap().trim(), "1300");
+        assert_eq!(
+            std::fs::read_to_string("/sys/class/net/wg0/mtu")
+                .unwrap()
+                .trim(),
+            "1300"
+        );
     }
 
     #[test]
@@ -653,20 +893,30 @@ mod tests {
 
     fn test_app() -> std::sync::Arc<crate::App> {
         use std::sync::{atomic::AtomicI64, Mutex};
-        let dir = std::env::temp_dir().join(format!("kanki-mtu-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-mtu-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
         std::sync::Arc::new(crate::App {
             db,
             env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         })
     }
 
     fn mtu_line(text: &str) -> String {
-        text.lines().find(|l| l.starts_with("MTU = ")).unwrap_or("").to_string()
+        text.lines()
+            .find(|l| l.starts_with("MTU = "))
+            .unwrap_or("")
+            .to_string()
     }
 
     /// The whole way: a server, a user, its tunnel; the config files the panel hands out
@@ -676,11 +926,19 @@ mod tests {
         let info = json!({ "wg_pub": "d2dwdWI=", "wg_port": "51820", "awg_pub": "YXdncHVi", "awg_port": "51821",
             "awg": [["Jc", "4"], ["S1", "20"], ["S2", "30"], ["S4", "16"], ["H1", "1"], ["H2", "2"], ["H3", "3"], ["H4", "4"]] });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info) VALUES('de','Germany','de.example.com','de.example.com','t',?1)", &[&info.to_string()]).unwrap();
-        let u = app.db.create_user("ali", 10.0, 30, 1, "wg,awg", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("ali", 10.0, 30, 1, "wg,awg", "", "", 0)
+            .unwrap();
         let n = app.db.node("de").unwrap();
         let conf = |proto: &'static str, tunnel: bool| {
             let (app, u, n) = (app.clone(), u.clone(), n.clone());
-            async move { crate::api::bot_config(&app, &u, &n, proto, tunnel).await.map(|x| x.1).unwrap_or_default() }
+            async move {
+                crate::api::bot_config(&app, &u, &n, proto, tunnel)
+                    .await
+                    .map(|x| x.1)
+                    .unwrap_or_default()
+            }
         };
         // straight to the server: 1380 - 60 (WireGuard), - 76 (AmneziaWG with S4 = 16)
         // keys made here (the `wg` program is not needed for the test)
@@ -695,7 +953,10 @@ mod tests {
         app.db.set("tun_servers", &srv.to_string());
         let ft = json!([{ "id": "t1", "name": "ft", "entry": "ir1", "exit": "s-de", "transport": "faketcp", "enabled": true, "udp": ["51820", "51821", "4200"] }]);
         app.db.set("tun_list", &ft.to_string());
-        app.db.set("srv_tunnel", &json!({ "s-de": { "on": true, "host": "ir.example.com" } }).to_string());
+        app.db.set(
+            "srv_tunnel",
+            &json!({ "s-de": { "on": true, "host": "ir.example.com" } }).to_string(),
+        );
         assert!(crate::twin::of_node_core(&app, &n, "wg").is_some());
         // a tunnel that does not carry a core's port: no second config for that core (it would never connect)
         app.db.set("tun_list", &json!([{ "id": "t1", "name": "ft", "entry": "ir1", "exit": "s-de", "transport": "faketcp", "enabled": true, "udp": ["51820", "4200"] }]).to_string());
@@ -719,7 +980,13 @@ mod tests {
         assert_eq!((f["wg0"], f["awg0"]), (1280, 1280));
         // the report says why
         let r = report(&app);
-        assert!(r["rows"].as_array().unwrap().iter().any(|x| x["via"] == "tunnel" && x["hops"][0]["transport"] == "awg" && x["cap"] == 1340));
+        assert!(r["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["via"] == "tunnel"
+                && x["hops"][0]["transport"] == "awg"
+                && x["cap"] == 1340));
         // automatic MTU off: the hand-set MTU everywhere, and our interface rules taken away
         app.db.set("mtu_auto", "0");
         app.db.set("mtu", "1400");

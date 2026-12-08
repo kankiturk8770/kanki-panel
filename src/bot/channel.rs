@@ -48,9 +48,16 @@ const NEW_KINDS: &[&str] = &["story", "day", "poll", "faq", "mood", "versus"];
 // ------------------------------------------------------------------ word bank
 
 const HOOK: &[&str] = &[
-    "اینترنت آزاد، بدون دردسر", "سرعت واقعی، نه وعده", "وصل بمون، هر جا که هستی", "دیگه با قطعی کنار نیا",
-    "یه بار وصل شو، خیالت راحت", "اینترنت پرسرعت و پایدار", "بدون قطعی، بدون محدودیت", "اتصال امن و همیشگی",
-    "پینگ پایین، سرعت بالا", "فیلترشکن حرفه‌ای با پشتیبانی واقعی",
+    "اینترنت آزاد، بدون دردسر",
+    "سرعت واقعی، نه وعده",
+    "وصل بمون، هر جا که هستی",
+    "دیگه با قطعی کنار نیا",
+    "یه بار وصل شو، خیالت راحت",
+    "اینترنت پرسرعت و پایدار",
+    "بدون قطعی، بدون محدودیت",
+    "اتصال امن و همیشگی",
+    "پینگ پایین، سرعت بالا",
+    "فیلترشکن حرفه‌ای با پشتیبانی واقعی",
     "اینترنت بی‌دردسر، حتی در ساعات شلوغی",
     "وصل شو و بی‌خیال قطع و وصل شدن",
     "هر اپراتوری داری، ما راهی داریم",
@@ -110,8 +117,12 @@ const BENEFIT: &[&str] = &[
     "🗂 مدیریت ساده‌ی سرویس از داخل ربات",
 ];
 const CTA: &[&str] = &[
-    "👇 همین الان از ربات بخر و ظرف چند ثانیه وصل شو", "👇 برای خرید روی دکمه زیر بزن", "👇 خرید و تحویل فوری از ربات",
-    "👇 اول تست بگیر، بعد خرید کن", "👇 جا نمونی؛ از ربات سفارش بده", "👇 فقط با یک کلیک، وصل شو",
+    "👇 همین الان از ربات بخر و ظرف چند ثانیه وصل شو",
+    "👇 برای خرید روی دکمه زیر بزن",
+    "👇 خرید و تحویل فوری از ربات",
+    "👇 اول تست بگیر، بعد خرید کن",
+    "👇 جا نمونی؛ از ربات سفارش بده",
+    "👇 فقط با یک کلیک، وصل شو",
     "👇 اول تست رایگان را امتحان کن",
     "👇 پلن مناسبت را از ربات انتخاب کن",
     "👇 همین حالا وصل شو",
@@ -211,8 +222,15 @@ const GUIDE: &[&str] = &[
     "📊 مشاهدهٔ حجم:\nدر ربات «سرویس‌های من» را بزن؛ حجم باقی‌مانده و تاریخ پایان را همان‌جا می‌بینی.",
     "🔀 تغییر سرور یا پروتکل:\nدر اپ لیست سرورها را باز کن، کشور دیگری انتخاب کن. اگر کند بود، پروتکل را از WireGuard به Hysteria2 یا AmneziaWG عوض کن.",
 ];
-const HASHTAG: &[&str] = &["#فیلترشکن", "#vpn", "#اینترنت_آزاد", "#وی_پی_ان", "#سرعت", "#پرسرعت", "#امن"];
-
+const HASHTAG: &[&str] = &[
+    "#فیلترشکن",
+    "#vpn",
+    "#اینترنت_آزاد",
+    "#وی_پی_ان",
+    "#سرعت",
+    "#پرسرعت",
+    "#امن",
+];
 
 // ------------------------------------------------------------------ mixable pools (v2.8.1)
 
@@ -314,22 +332,70 @@ const DAY_E: &[&str] = &[
     "آخر شب، یه آهنگ و یه اتصال که یادت نمی‌ره باهاش مشکل داشتی 🌙",
 ];
 const VS: &[(&str, &str)] = &[
-    ("منتظر لود شدن یه صفحه‌ی ساده می‌موندی", "صفحه‌ها همون لحظه باز می‌شن"),
+    (
+        "منتظر لود شدن یه صفحه‌ی ساده می‌موندی",
+        "صفحه‌ها همون لحظه باز می‌شن",
+    ),
     ("تماس تصویری وسط جمله قطع می‌شد", "تماس‌ها تمیز و بدون وقفه‌ست"),
     ("هر چند دقیقه باید سرور عوض می‌کردی", "وصل می‌شی و یادت می‌ره"),
-    ("نگران تموم شدن حجم و تاریخ بودی", "حجم و زمان رو از ربات می‌بینی و قبل از اتمام خبرت می‌کنه"),
-    ("برای تمدید باید پیام می‌دادی و منتظر می‌موندی", "تمدید با یه کلیک داخل ربات"),
+    (
+        "نگران تموم شدن حجم و تاریخ بودی",
+        "حجم و زمان رو از ربات می‌بینی و قبل از اتمام خبرت می‌کنه",
+    ),
+    (
+        "برای تمدید باید پیام می‌دادی و منتظر می‌موندی",
+        "تمدید با یه کلیک داخل ربات",
+    ),
     ("پینگ گیمت دست خودت نبود", "پینگ پایین و گیم روان"),
-    ("وقتی مشکلی پیش می‌اومد کسی جواب نمی‌داد", "پشتیبانی سریع در دسترسه"),
-    ("اپراتور عوض می‌شد و همه‌چیز می‌ریخت", "پروتکل رو عوض می‌کنی و ادامه می‌دی"),
+    (
+        "وقتی مشکلی پیش می‌اومد کسی جواب نمی‌داد",
+        "پشتیبانی سریع در دسترسه",
+    ),
+    (
+        "اپراتور عوض می‌شد و همه‌چیز می‌ریخت",
+        "پروتکل رو عوض می‌کنی و ادامه می‌دی",
+    ),
 ];
 const POLLS: &[(&str, &[&str])] = &[
-    ("تو بیشتر برای چی وصل می‌شی؟", &["🎮 گیم", "🎬 فیلم و سریال", "💼 کار و درس", "📱 شبکه‌های اجتماعی"]),
-    ("مهم‌ترین چیز تو یه فیلترشکن چیه؟", &["⚡️ سرعت", "🛡 امنیت", "🔁 پایداری", "💸 قیمت"]),
-    ("اینترنتت بیشتر کجا اذیت می‌کنه؟", &["🏠 خونه", "📱 اینترنت همراه", "🏢 محل کار", "✈️ سفر"]),
-    ("شب‌ها بیشتر چی می‌بینی؟", &["🎬 سریال", "▶️ یوتیوب", "📸 اینستاگرام", "🎧 موزیک و پادکست"]),
-    ("کدوم ساعت روز اینترنت بیشتر اذیتت می‌کنه؟", &["☀️ صبح", "🌤 ظهر", "🌇 عصر", "🌙 شب"]),
-    ("اگه فقط یه قابلیت می‌تونستی انتخاب کنی؟", &["🚀 سرعت بیشتر", "🔒 امنیت بیشتر", "📞 پشتیبانی سریع‌تر", "💰 قیمت کمتر"]),
+    (
+        "تو بیشتر برای چی وصل می‌شی؟",
+        &[
+            "🎮 گیم",
+            "🎬 فیلم و سریال",
+            "💼 کار و درس",
+            "📱 شبکه‌های اجتماعی",
+        ],
+    ),
+    (
+        "مهم‌ترین چیز تو یه فیلترشکن چیه؟",
+        &["⚡️ سرعت", "🛡 امنیت", "🔁 پایداری", "💸 قیمت"],
+    ),
+    (
+        "اینترنتت بیشتر کجا اذیت می‌کنه؟",
+        &["🏠 خونه", "📱 اینترنت همراه", "🏢 محل کار", "✈️ سفر"],
+    ),
+    (
+        "شب‌ها بیشتر چی می‌بینی؟",
+        &[
+            "🎬 سریال",
+            "▶️ یوتیوب",
+            "📸 اینستاگرام",
+            "🎧 موزیک و پادکست",
+        ],
+    ),
+    (
+        "کدوم ساعت روز اینترنت بیشتر اذیتت می‌کنه؟",
+        &["☀️ صبح", "🌤 ظهر", "🌇 عصر", "🌙 شب"],
+    ),
+    (
+        "اگه فقط یه قابلیت می‌تونستی انتخاب کنی؟",
+        &[
+            "🚀 سرعت بیشتر",
+            "🔒 امنیت بیشتر",
+            "📞 پشتیبانی سریع‌تر",
+            "💰 قیمت کمتر",
+        ],
+    ),
 ];
 const FAQS: &[(&str, &str)] = &[
     ("اشتراکم رو می‌شه روی چند دستگاه استفاده کرد؟", "تعداد اتصال همزمان به پلن بستگی داره؛ پلن‌های چندکاربره برای خانواده و چند دستگاه ساخته شدن."),
@@ -387,7 +453,10 @@ fn toman(n: i64) -> String {
 pub fn jalali(gy: i64, gm: i64, gd: i64) -> (i64, i64, i64) {
     let g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
     let gy2 = if gm > 2 { gy + 1 } else { gy };
-    let mut days = 355666 + (365 * gy) + ((gy2 + 3) / 4) - ((gy2 + 99) / 100) + ((gy2 + 399) / 400) + gd + g_d_m[(gm - 1) as usize];
+    let mut days = 355666 + (365 * gy) + ((gy2 + 3) / 4) - ((gy2 + 99) / 100)
+        + ((gy2 + 399) / 400)
+        + gd
+        + g_d_m[(gm - 1) as usize];
     let mut jy = -1595 + (33 * (days / 12053));
     days %= 12053;
     jy += 4 * (days / 1461);
@@ -396,7 +465,11 @@ pub fn jalali(gy: i64, gm: i64, gd: i64) -> (i64, i64, i64) {
         jy += (days - 1) / 365;
         days = (days - 1) % 365;
     }
-    let (jm, jd) = if days < 186 { (1 + days / 31, 1 + days % 31) } else { (7 + (days - 186) / 30, 1 + (days - 186) % 30) };
+    let (jm, jd) = if days < 186 {
+        (1 + days / 31, 1 + days % 31)
+    } else {
+        (7 + (days - 186) / 30, 1 + (days - 186) % 30)
+    };
     (jy, jm, jd)
 }
 
@@ -406,7 +479,10 @@ pub fn fa_datetime(ts: i64) -> (String, String) {
     let (gy, gm, gd) = ymd(t);
     let (jy, jm, jd) = jalali(gy, gm, gd);
     let sec = t.rem_euclid(86400);
-    (format!("{}/{:02}/{:02}", jy, jm, jd), format!("{:02}:{:02}", sec / 3600, sec % 3600 / 60))
+    (
+        format!("{}/{:02}/{:02}", jy, jm, jd),
+        format!("{:02}:{:02}", sec / 3600, sec % 3600 / 60),
+    )
 }
 
 /// Unix time -> Gregorian date (UTC)
@@ -428,11 +504,27 @@ fn occasion(ts: i64) -> Option<(&'static str, &'static str, i64)> {
     let (gy, gm, gd) = ymd(ts + TZ);
     let (_, jm, jd) = jalali(gy, gm, gd);
     match (jm, jd) {
-        (12, 25..=29) | (12, 30) => Some(("Nowruz", "🌸 حال‌وهوای نوروز است! سال نو را با اینترنت آزاد شروع کن.", 25)),
+        (12, 25..=29) | (12, 30) => Some((
+            "Nowruz",
+            "🌸 حال‌وهوای نوروز است! سال نو را با اینترنت آزاد شروع کن.",
+            25,
+        )),
         (1, 1..=4) => Some(("Nowruz", "🌷 نوروزتان پیروز! سال نو مبارک.", 25)),
-        (1, 13) => Some(("Sizdah", "🌿 سیزده‌به‌در مبارک! طبیعت‌گردی با اینترنت بی‌دغدغه.", 15)),
-        (9, 30) => Some(("Yalda", "🍉 شب یلدا مبارک! طولانی‌ترین شب سال را بدون قطعی بگذران.", 20)),
-        (7, 1) => Some(("School", "📚 بازگشایی مدارس و دانشگاه‌ها؛ کلاس آنلاین بدون قطعی.", 10)),
+        (1, 13) => Some((
+            "Sizdah",
+            "🌿 سیزده‌به‌در مبارک! طبیعت‌گردی با اینترنت بی‌دغدغه.",
+            15,
+        )),
+        (9, 30) => Some((
+            "Yalda",
+            "🍉 شب یلدا مبارک! طولانی‌ترین شب سال را بدون قطعی بگذران.",
+            20,
+        )),
+        (7, 1) => Some((
+            "School",
+            "📚 بازگشایی مدارس و دانشگاه‌ها؛ کلاس آنلاین بدون قطعی.",
+            10,
+        )),
         _ => {
             // Black Friday (fourth Friday of November) — widely known in Iran too
             if gm == 11 && (23..=29).contains(&gd) {
@@ -483,18 +575,29 @@ fn facts(app: &App) -> Facts {
     let discount = public_discount(db, now());
     let nodes: Vec<crate::db::Node> = db.nodes().into_iter().filter(|n| n.enabled).collect();
     let ccs = crate::exitgeo::all_cc(app);
-    let mut cc: Vec<&str> = nodes.iter().filter_map(|n| ccs.get(&n.id).map(|c| c.as_str())).filter(|c| !c.is_empty()).collect();
+    let mut cc: Vec<&str> = nodes
+        .iter()
+        .filter_map(|n| ccs.get(&n.id).map(|c| c.as_str()))
+        .filter(|c| !c.is_empty())
+        .collect();
     cc.sort();
     cc.dedup();
     Facts {
         plans,
         // paying users only: a trial is not a customer
-        users: db.count("SELECT COUNT(*) FROM users WHERE enabled=1 AND COALESCE(notes,'')<>'trial'"),
+        users: db
+            .count("SELECT COUNT(*) FROM users WHERE enabled=1 AND COALESCE(notes,'')<>'trial'"),
         servers: nodes.len() as i64,
         countries: cc.len() as i64,
         discount,
-        trial: if db.on("trial_on") { Some((db.get("trial_mb"), db.get("trial_hours"))) } else { None },
-        ref_gift: if db.get("ref_gb").parse::<f64>().unwrap_or(0.0) > 0.0 || db.get("ref_days").parse::<i64>().unwrap_or(0) > 0 {
+        trial: if db.on("trial_on") {
+            Some((db.get("trial_mb"), db.get("trial_hours")))
+        } else {
+            None
+        },
+        ref_gift: if db.get("ref_gb").parse::<f64>().unwrap_or(0.0) > 0.0
+            || db.get("ref_days").parse::<i64>().unwrap_or(0) > 0
+        {
             Some((db.get("ref_gb"), db.get("ref_days")))
         } else {
             None
@@ -506,7 +609,11 @@ fn facts(app: &App) -> Facts {
 /// the server count as servers and the countries only when known.
 fn trust_lines(users: i64, servers: i64, countries: i64) -> String {
     let users = users.max(1);
-    let u = if users > 10 { format!("👤 بیش از {} کاربر فعال", (users - 1) / 10 * 10) } else { format!("👤 {} کاربر فعال", users) };
+    let u = if users > 10 {
+        format!("👤 بیش از {} کاربر فعال", (users - 1) / 10 * 10)
+    } else {
+        format!("👤 {} کاربر فعال", users)
+    };
     let s = if countries > 1 {
         format!("🌍 {} سرور در {} کشور", servers.max(1), countries)
     } else {
@@ -520,14 +627,41 @@ fn plan_lines(f: &Facts, pct: i64) -> String {
         .iter()
         .take(8)
         .map(|(n, d, g, t, c, k)| {
-            let vol = if *g > 0.0 { format!("{} گیگ", g) } else { "نامحدود".into() };
-            let extra = format!("{}{}", if *c > 1 { format!(" · {} کاربره", c) } else { String::new() }, if *k > 0 { format!(" · {} کشور", k) } else { String::new() });
+            let vol = if *g > 0.0 {
+                format!("{} گیگ", g)
+            } else {
+                "نامحدود".into()
+            };
+            let extra = format!(
+                "{}{}",
+                if *c > 1 {
+                    format!(" · {} کاربره", c)
+                } else {
+                    String::new()
+                },
+                if *k > 0 {
+                    format!(" · {} کشور", k)
+                } else {
+                    String::new()
+                }
+            );
             let price = if pct > 0 {
-                format!("<s>{}</s> ➜ <b>{}</b>", toman(*t), toman(t * (100 - pct) / 100))
+                format!(
+                    "<s>{}</s> ➜ <b>{}</b>",
+                    toman(*t),
+                    toman(t * (100 - pct) / 100)
+                )
             } else {
                 format!("<b>{}</b>", toman(*t))
             };
-            format!("🔹 {} — {} / {} روز{}\n      {}", esc(n), vol, d, extra, price)
+            format!(
+                "🔹 {} — {} / {} روز{}\n      {}",
+                esc(n),
+                vol,
+                d,
+                extra,
+                price
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -557,7 +691,11 @@ pub fn make_post(app: &App, kind: &str) -> (String, String) {
     let mut r = rand::thread_rng();
     let f = facts(app);
     let t = now();
-    let kind = if kind == "auto" { auto_kind(app, &f, t) } else { kind.to_string() };
+    let kind = if kind == "auto" {
+        auto_kind(app, &f, t)
+    } else {
+        kind.to_string()
+    };
     let body = match kind.as_str() {
         "plans" if !f.plans.is_empty() => {
             let d = f.discount.as_ref().map(|x| x.1).unwrap_or(0);
@@ -635,31 +773,83 @@ pub fn make_post(app: &App, kind: &str) -> (String, String) {
         _ => return make_post(app, "tip"),
     };
     let s = sign(app);
-    let text = format!("{}\n\n{}{}", body, tags(&mut r), if s.is_empty() { String::new() } else { format!("\n{}", s) });
+    let text = format!(
+        "{}\n\n{}{}",
+        body,
+        tags(&mut r),
+        if s.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}", s)
+        }
+    );
     (kind, text)
 }
 
 /// The facts for the AI writer, as plain lines (prices exactly as the bot sells them).
 fn facts_text(app: &App, f: &Facts, kind: &str) -> String {
     let mut v = vec![];
-    let d = if kind == "offer" { f.discount.as_ref().map(|x| x.1).unwrap_or(0) } else { 0 };
+    let d = if kind == "offer" {
+        f.discount.as_ref().map(|x| x.1).unwrap_or(0)
+    } else {
+        0
+    };
     if !f.plans.is_empty() {
         v.push("Plans (name — volume / days — price):".to_string());
         for (n, days, g, t, c, k) in f.plans.iter().take(8) {
-            let vol = if *g > 0.0 { format!("{} GB", g) } else { "unlimited".into() };
-            let price = if d > 0 { format!("{} (after {}% off: {})", toman(*t), d, toman(t * (100 - d) / 100)) } else { toman(*t) };
-            v.push(format!("- {} — {} / {} days{}{} — {}", n, vol, days, if *c > 1 { format!(" · {} devices", c) } else { String::new() }, if *k > 0 { format!(" · {} countries", k) } else { String::new() }, price));
+            let vol = if *g > 0.0 {
+                format!("{} GB", g)
+            } else {
+                "unlimited".into()
+            };
+            let price = if d > 0 {
+                format!(
+                    "{} (after {}% off: {})",
+                    toman(*t),
+                    d,
+                    toman(t * (100 - d) / 100)
+                )
+            } else {
+                toman(*t)
+            };
+            v.push(format!(
+                "- {} — {} / {} days{}{} — {}",
+                n,
+                vol,
+                days,
+                if *c > 1 {
+                    format!(" · {} devices", c)
+                } else {
+                    String::new()
+                },
+                if *k > 0 {
+                    format!(" · {} countries", k)
+                } else {
+                    String::new()
+                },
+                price
+            ));
         }
     }
     if let Some((c, p, e)) = &f.discount {
-        let left = if *e > 0 { format!(", valid for {} more hours", ((e - now()) / 3600).max(1)) } else { String::new() };
+        let left = if *e > 0 {
+            format!(", valid for {} more hours", ((e - now()) / 3600).max(1))
+        } else {
+            String::new()
+        };
         v.push(format!("Discount code: {} = {}% off{}", c, p, left));
     }
     if let Some((g, d)) = &f.trial {
-        v.push(format!("Free trial: {} MB for {} hours, from the bot", g, d));
+        v.push(format!(
+            "Free trial: {} MB for {} hours, from the bot",
+            g, d
+        ));
     }
     if let Some((g, d)) = &f.ref_gift {
-        v.push(format!("Referral gift: {} GB and {} days for each friend who buys with your link", g, d));
+        v.push(format!(
+            "Referral gift: {} GB and {} days for each friend who buys with your link",
+            g, d
+        ));
     }
     v.push(format!("Active customers: {}", f.users.max(1)));
     v.push(format!("Servers: {}", f.servers.max(1)));
@@ -686,7 +876,11 @@ pub async fn make_post_any(app: &App, kind: &str, keep: bool) -> (String, String
         return (k, t, "builtin".into());
     }
     let f = facts(app);
-    let kind = if kind == "auto" { auto_kind(app, &f, now()) } else { kind.to_string() };
+    let kind = if kind == "auto" {
+        auto_kind(app, &f, now())
+    } else {
+        kind.to_string()
+    };
     // a post about something that does not exist (no discount, no trial) becomes another kind
     let kind = match kind.as_str() {
         "offer" if f.discount.is_none() => "plans".to_string(),
@@ -711,7 +905,16 @@ pub async fn make_post_any(app: &App, kind: &str, keep: bool) -> (String, String
             app.db.set("ai_status", &format!("ok:{}", model));
             let mut r = rand::thread_rng();
             let s = sign(app);
-            let text = format!("{}\n\n{}{}", body, tags(&mut r), if s.is_empty() { String::new() } else { format!("\n{}", s) });
+            let text = format!(
+                "{}\n\n{}{}",
+                body,
+                tags(&mut r),
+                if s.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{}", s)
+                }
+            );
             (kind, text, format!("ai:{}", model))
         }
         Err(e) => {
@@ -755,7 +958,12 @@ fn due(app: &App, t: i64) -> bool {
     if (1..8).contains(&h) {
         return false;
     }
-    let every: i64 = app.db.get("ch_hours").parse::<i64>().unwrap_or(8).clamp(1, 72);
+    let every: i64 = app
+        .db
+        .get("ch_hours")
+        .parse::<i64>()
+        .unwrap_or(8)
+        .clamp(1, 72);
     t - last >= every * 3600
 }
 
@@ -764,11 +972,17 @@ fn due_at(sl: &[i64], last: i64, t: i64) -> bool {
     let local = t + TZ;
     let day0 = local - local % 86400;
     let mins = (local % 86400) / 60;
-    let Some(i) = sl.iter().rposition(|s| *s <= mins) else { return false };
+    let Some(i) = sl.iter().rposition(|s| *s <= mins) else {
+        return false;
+    };
     let slot_at = day0 + sl[i] * 60 - TZ;
     // a post made a little before the slot (by hand, from the bot) counts for it: at most 45 minutes
     // before, and never reaching back to the previous slot
-    let prev_gap = if i > 0 { (sl[i] - sl[i - 1]) * 60 } else { 86400 };
+    let prev_gap = if i > 0 {
+        (sl[i] - sl[i - 1]) * 60
+    } else {
+        86400
+    };
     let covered_from = slot_at - (45 * 60).min(prev_gap / 2);
     // a slot missed by more than 2 hours (panel was off) is skipped
     last < covered_from && t - slot_at < 7200
@@ -780,7 +994,11 @@ fn auto_kind(app: &App, f: &Facts, t: i64) -> String {
     migrate_kinds(app);
     let enabled: Vec<String> = {
         let v = app.db.get("ch_kinds");
-        if v.is_empty() { KINDS.iter().map(|k| k.0.to_string()).collect() } else { v.split(',').map(|s| s.to_string()).collect() }
+        if v.is_empty() {
+            KINDS.iter().map(|k| k.0.to_string()).collect()
+        } else {
+            v.split(',').map(|s| s.to_string()).collect()
+        }
     };
     let on = |k: &str| enabled.iter().any(|x| x == k);
     let recent = app.db.get("ch_recent");
@@ -791,7 +1009,12 @@ fn auto_kind(app: &App, f: &Facts, t: i64) -> String {
     if on("offer") && f.discount.is_some() && !last.iter().take(2).any(|k| *k == "offer") {
         return "offer".into();
     }
-    let mut cand: Vec<&str> = KINDS.iter().map(|k| k.0).filter(|k| on(k) && *k != "occasion").filter(|k| !last.iter().take(2).any(|x| x == k)).collect();
+    let mut cand: Vec<&str> = KINDS
+        .iter()
+        .map(|k| k.0)
+        .filter(|k| on(k) && *k != "occasion")
+        .filter(|k| !last.iter().take(2).any(|x| x == k))
+        .collect();
     if cand.is_empty() {
         cand = vec!["plans", "tip"];
     }
@@ -799,7 +1022,10 @@ fn auto_kind(app: &App, f: &Facts, t: i64) -> String {
     if cand.contains(&"plans") {
         cand.push("plans");
     }
-    cand.choose(&mut rand::thread_rng()).copied().unwrap_or("tip").to_string()
+    cand.choose(&mut rand::thread_rng())
+        .copied()
+        .unwrap_or("tip")
+        .to_string()
 }
 
 // ------------------------------------------------------------------ sending
@@ -809,8 +1035,10 @@ fn buy_button(app: &App) -> Option<Value> {
     if bot.is_empty() {
         return None;
     }
-    Some(json!({"inline_keyboard": [[{"text": "🛒 خرید از ربات", "url": format!("https://t.me/{}?start=ch", bot)}],
-        [{"text": "🎁 تست رایگان", "url": format!("https://t.me/{}?start=trial", bot)}]]}))
+    Some(
+        json!({"inline_keyboard": [[{"text": "🛒 خرید از ربات", "url": format!("https://t.me/{}?start=ch", bot)}],
+        [{"text": "🎁 تست رایگان", "url": format!("https://t.me/{}?start=trial", bot)}]]}),
+    )
 }
 
 pub async fn send_to_channel(app: &App, text: &str) -> Result<(), String> {
@@ -830,10 +1058,17 @@ pub async fn send_to_channel(app: &App, text: &str) -> Result<(), String> {
     if ch.is_empty() {
         return Err("channel is not set".into());
     }
-    let chat: Value = ch.trim().parse::<i64>().map(Value::from).unwrap_or_else(|_| {
-        let c = ch.trim().trim_start_matches("https://t.me/").trim_start_matches('@');
-        Value::from(format!("@{}", c))
-    });
+    let chat: Value = ch
+        .trim()
+        .parse::<i64>()
+        .map(Value::from)
+        .unwrap_or_else(|_| {
+            let c = ch
+                .trim()
+                .trim_start_matches("https://t.me/")
+                .trim_start_matches('@');
+            Value::from(format!("@{}", c))
+        });
     let mut body = json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
     if let Some(kb) = buy_button(app) {
         body["reply_markup"] = kb;
@@ -848,7 +1083,12 @@ pub async fn send_to_channel(app: &App, text: &str) -> Result<(), String> {
         .map_err(|e| e.without_url().to_string())?;
     let mut v: Value = r.json().await.map_err(|e| e.without_url().to_string())?;
     // Telegram refused the formatting: the same post as plain text
-    if v["ok"].as_bool() != Some(true) && v["description"].as_str().map(|d| d.contains("parse entities")).unwrap_or(false) {
+    if v["ok"].as_bool() != Some(true)
+        && v["description"]
+            .as_str()
+            .map(|d| d.contains("parse entities"))
+            .unwrap_or(false)
+    {
         body["text"] = json!(super::ai::strip_tags(text));
         if let Some(o) = body.as_object_mut() {
             o.remove("parse_mode");
@@ -870,7 +1110,10 @@ pub async fn send_to_channel(app: &App, text: &str) -> Result<(), String> {
         app.db.set("ch_count", &(n + 1).to_string());
         Ok(())
     } else {
-        Err(v["description"].as_str().unwrap_or("telegram error").to_string())
+        Err(v["description"]
+            .as_str()
+            .unwrap_or("telegram error")
+            .to_string())
     }
 }
 
@@ -900,7 +1143,11 @@ fn campaign_code(db: &crate::db::Db, pct: i64, hours: i64, uses: i64) -> Result<
     let pct = pct.clamp(1, 90);
     let tag: String = crate::util::rand_token(4).to_uppercase();
     let base = db.get("ch_code").trim().to_uppercase();
-    let base = if base.is_empty() { "KANKI".to_string() } else { base };
+    let base = if base.is_empty() {
+        "KANKI".to_string()
+    } else {
+        base
+    };
     let code = format!("{}{}-{}", base, pct, tag);
     let exp = expiry(hours);
     db.exec(
@@ -909,7 +1156,10 @@ fn campaign_code(db: &crate::db::Db, pct: i64, hours: i64, uses: i64) -> Result<
     )?;
     // only codes made here are public: the channel never shows a code made for one customer
     let old = db.get("ch_codes");
-    let mut v: Vec<&str> = old.split(',').filter(|c| !c.is_empty() && *c != code).collect();
+    let mut v: Vec<&str> = old
+        .split(',')
+        .filter(|c| !c.is_empty() && *c != code)
+        .collect();
     v.insert(0, &code);
     v.truncate(10);
     db.set("ch_codes", &v.join(","));
@@ -990,7 +1240,11 @@ async fn ch_get(State(app): St, h: HeaderMap) -> Response {
     let key_hint = {
         let k = db.get("ai_key");
         let k = k.trim().to_string();
-        if k.len() > 8 && k.is_ascii() { format!("{}…{}", &k[..4], &k[k.len() - 4..]) } else { String::new() }
+        if k.len() > 8 && k.is_ascii() {
+            format!("{}…{}", &k[..4], &k[k.len() - 4..])
+        } else {
+            String::new()
+        }
     };
     Json(json!({
         "on": db.on("ch_on"), "id": db.get("ch_id"), "hours": db.get("ch_hours").parse::<i64>().unwrap_or(8),
@@ -1012,14 +1266,20 @@ async fn ch_get(State(app): St, h: HeaderMap) -> Response {
 fn valid_channel(v: &str) -> bool {
     v.is_empty()
         || v.parse::<i64>().is_ok_and(|n| n != 0)
-        || v.strip_prefix('@').is_some_and(|n| (5..=32).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        || v.strip_prefix('@').is_some_and(|n| {
+            (5..=32).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
 }
 
 /// The settings of a `PUT /api/channel` body, every field checked before any is saved
 fn channel_settings(b: &Value) -> Result<Vec<(&'static str, String)>, String> {
     let flag = |v: bool| if v { "1" } else { "0" }.to_string();
     let mut out: Vec<(&'static str, String)> = vec![];
-    for (field, key) in [("on", "ch_on"), ("auto_offer", "ch_auto_offer"), ("ai_on", "ai_on")] {
+    for (field, key) in [
+        ("on", "ch_on"),
+        ("auto_offer", "ch_auto_offer"),
+        ("ai_on", "ai_on"),
+    ] {
         match &b[field] {
             Value::Null => {}
             Value::Bool(v) => out.push((key, flag(*v))),
@@ -1034,14 +1294,20 @@ fn channel_settings(b: &Value) -> Result<Vec<(&'static str, String)>, String> {
         out.push(("ch_id", v.to_string()));
     }
     if !b["hours"].is_null() {
-        let h = b["hours"].as_i64().or_else(|| b["hours"].as_str().and_then(|s| s.trim().parse().ok()));
+        let h = b["hours"]
+            .as_i64()
+            .or_else(|| b["hours"].as_str().and_then(|s| s.trim().parse().ok()));
         match h {
             Some(h) if (1..=72).contains(&h) => out.push(("ch_hours", h.to_string())),
             _ => return Err("hours: 1 to 72".into()),
         }
     }
     if let Some(v) = b["kinds"].as_str() {
-        let list: Vec<&str> = v.split(',').map(|k| k.trim()).filter(|k| !k.is_empty()).collect();
+        let list: Vec<&str> = v
+            .split(',')
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .collect();
         if let Some(bad) = list.iter().find(|k| !KINDS.iter().any(|x| x.0 == **k)) {
             return Err(format!("unknown post kind: {}", bad));
         }
@@ -1083,7 +1349,9 @@ fn channel_settings(b: &Value) -> Result<Vec<(&'static str, String)>, String> {
     if let Some(v) = b["ai_model"].as_str() {
         let v = v.trim();
         if !v.is_empty() && !super::ai::valid_model(v) {
-            return Err("model name: letters, digits, - _ . : and one / (like openai/gpt-oss-120b)".into());
+            return Err(
+                "model name: letters, digits, - _ . : and one / (like openai/gpt-oss-120b)".into(),
+            );
         }
         out.push(("ai_model", v.to_string()));
     }
@@ -1122,7 +1390,8 @@ async fn ch_preview(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
         return err(StatusCode::BAD_REQUEST, "unknown post kind");
     }
     let (kind, text, by) = make_post_any(&app, kind, false).await;
-    Json(json!({"kind": kind, "text": text, "by": by, "ai_status": app.db.get("ai_status")})).into_response()
+    Json(json!({"kind": kind, "text": text, "by": by, "ai_status": app.db.get("ai_status")}))
+        .into_response()
 }
 
 /// "Test the key": one short call to Grok with the saved key and model (nothing is posted).
@@ -1191,7 +1460,10 @@ async fn disc_list(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "settings");
     let t = now();
     // expired or used-up codes are removed so the list stays clean
-    if let Err(e) = app.db.exec("DELETE FROM discounts WHERE uses_left<=0 OR (COALESCE(expires,0)>0 AND expires<?1)", &[&t]) {
+    if let Err(e) = app.db.exec(
+        "DELETE FROM discounts WHERE uses_left<=0 OR (COALESCE(expires,0)>0 AND expires<?1)",
+        &[&t],
+    ) {
         eprintln!("channel: old discount codes not removed: {}", e);
     }
     let v = app.db.with(|c| -> rusqlite::Result<Vec<Value>> {
@@ -1207,14 +1479,25 @@ async fn disc_list(State(app): St, h: HeaderMap) -> Response {
 
 async fn disc_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "settings");
-    let code: String = b["code"].as_str().unwrap_or("").trim().to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(24).collect();
+    let code: String = b["code"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(24)
+        .collect();
     if code.is_empty() {
         return err(StatusCode::BAD_REQUEST, "code is required");
     }
     let pct = b["percent"].as_i64().unwrap_or(10).clamp(1, 90);
     let uses = b["uses"].as_i64().unwrap_or(100).max(1);
     let exp = expiry(b["hours"].as_i64().unwrap_or(0));
-    match app.db.exec("INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires) VALUES(?1,?2,?3,?4)", &[&code, &pct, &uses, &exp]) {
+    match app.db.exec(
+        "INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires) VALUES(?1,?2,?3,?4)",
+        &[&code, &pct, &uses, &exp],
+    ) {
         Ok(_) => Json(json!({"ok": true, "code": code})).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, &e),
     }
@@ -1232,7 +1515,8 @@ async fn disc_del(State(app): St, h: HeaderMap, Path(code): Path<String>) -> Res
 #[cfg(test)]
 mod post_tests {
     fn db() -> crate::db::Db {
-        let dir = std::env::temp_dir().join(format!("kanki-channel-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-channel-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         crate::db::Db::open(dir.join("kanki.db").to_str().unwrap())
     }
@@ -1241,15 +1525,27 @@ mod post_tests {
     fn only_campaign_codes_are_advertised() {
         let d = db();
         // a private code for one customer, bigger than any campaign: never shown
-        d.exec("INSERT INTO discounts(code,percent,uses_left,expires) VALUES('ALI50',50,1,0)", &[]).unwrap();
+        d.exec(
+            "INSERT INTO discounts(code,percent,uses_left,expires) VALUES('ALI50',50,1,0)",
+            &[],
+        )
+        .unwrap();
         assert!(super::public_discount(&d, crate::util::now()).is_none());
         let a = super::campaign_code(&d, 10, 48, 200).unwrap();
         assert_eq!(super::public_discount(&d, crate::util::now()).unwrap().0, a);
         // the post of a new campaign shows that new code, even with a lower percent
         let b = super::campaign_code(&d, 5, 48, 200).unwrap();
-        assert_eq!(super::public_discount(&d, crate::util::now()).unwrap(), (b.clone(), 5, super::public_discount(&d, crate::util::now()).unwrap().2));
+        assert_eq!(
+            super::public_discount(&d, crate::util::now()).unwrap(),
+            (
+                b.clone(),
+                5,
+                super::public_discount(&d, crate::util::now()).unwrap().2
+            )
+        );
         // used up: the older live campaign code is shown again
-        d.exec("UPDATE discounts SET uses_left=0 WHERE code=?1", &[&b]).unwrap();
+        d.exec("UPDATE discounts SET uses_left=0 WHERE code=?1", &[&b])
+            .unwrap();
         assert_eq!(super::public_discount(&d, crate::util::now()).unwrap().0, a);
     }
 
@@ -1257,8 +1553,14 @@ mod post_tests {
     fn trust_numbers_are_true() {
         assert_eq!(super::trust_lines(1, 2, 1), "👤 1 کاربر فعال\n🌍 2 سرور");
         assert_eq!(super::trust_lines(0, 0, 0), "👤 1 کاربر فعال\n🌍 1 سرور");
-        assert_eq!(super::trust_lines(20, 5, 3), "👤 بیش از 10 کاربر فعال\n🌍 5 سرور در 3 کشور");
-        assert_eq!(super::trust_lines(347, 5, 3), "👤 بیش از 340 کاربر فعال\n🌍 5 سرور در 3 کشور");
+        assert_eq!(
+            super::trust_lines(20, 5, 3),
+            "👤 بیش از 10 کاربر فعال\n🌍 5 سرور در 3 کشور"
+        );
+        assert_eq!(
+            super::trust_lines(347, 5, 3),
+            "👤 بیش از 340 کاربر فعال\n🌍 5 سرور در 3 کشور"
+        );
     }
 }
 
@@ -1267,7 +1569,10 @@ mod schedule_tests {
     #[test]
     fn fa_datetime_is_tehran_jalali() {
         // 2026-11-03 16:15 UTC = 1405/08/12 19:45 in Tehran
-        assert_eq!(super::fa_datetime(1793722500), ("1405/08/12".to_string(), "19:45".to_string()));
+        assert_eq!(
+            super::fa_datetime(1793722500),
+            ("1405/08/12".to_string(), "19:45".to_string())
+        );
     }
 
     #[test]
@@ -1292,7 +1597,10 @@ mod schedule_tests {
 
     #[test]
     fn slot_parsing_ignores_junk() {
-        assert_eq!(super::parse_slots("21:30, 10:00,16:00 25:00 x 10:00"), vec![600, 960, 1290]);
+        assert_eq!(
+            super::parse_slots("21:30, 10:00,16:00 25:00 x 10:00"),
+            vec![600, 960, 1290]
+        );
         assert!(super::parse_slots("").is_empty());
     }
 }
@@ -1303,7 +1611,8 @@ mod sign_tests {
     #[test]
     fn the_signature_carries_no_markup() {
         let app = crate::test_app();
-        app.db.set("ch_sign", "<b>Kanki</b> <img src=x onerror=alert(1)>");
+        app.db
+            .set("ch_sign", "<b>Kanki</b> <img src=x onerror=alert(1)>");
         let s = super::sign(&app);
         assert!(s.contains("<b>Kanki</b>") && !s.contains("<img"), "{}", s);
         app.db.set("ch_sign", "");
@@ -1320,12 +1629,28 @@ mod put_tests {
     #[test]
     fn channel_settings_are_checked_before_any_is_saved() {
         let ok = super::channel_settings(&json!({"on": true, "id": "@kanki_vpn", "hours": "8", "kinds": "tip,offer", "ai_model": "openai/gpt-oss-120b"})).unwrap();
-        assert!(ok.contains(&("ch_on", "1".to_string())) && ok.contains(&("ch_hours", "8".to_string())));
-        for bad in [json!({"on": true, "hours": 0}), json!({"hours": 500}), json!({"id": "kanki"}), json!({"kinds": "tip,nope"}), json!({"ai_model": "../x"}),
-                    json!({"ai_provider": "evil"}), json!({"code": "AB-CD"}), json!({"times": "25:99"}), json!({"on": "yes"}), json!({"ai_key": "a b"})] {
+        assert!(
+            ok.contains(&("ch_on", "1".to_string())) && ok.contains(&("ch_hours", "8".to_string()))
+        );
+        for bad in [
+            json!({"on": true, "hours": 0}),
+            json!({"hours": 500}),
+            json!({"id": "kanki"}),
+            json!({"kinds": "tip,nope"}),
+            json!({"ai_model": "../x"}),
+            json!({"ai_provider": "evil"}),
+            json!({"code": "AB-CD"}),
+            json!({"times": "25:99"}),
+            json!({"on": "yes"}),
+            json!({"ai_key": "a b"}),
+        ] {
             assert!(super::channel_settings(&bad).is_err(), "{}", bad);
         }
-        assert!(super::valid_channel("-1001234567890") && super::valid_channel("") && !super::valid_channel("@ab"));
+        assert!(
+            super::valid_channel("-1001234567890")
+                && super::valid_channel("")
+                && !super::valid_channel("@ab")
+        );
     }
 
     #[test]

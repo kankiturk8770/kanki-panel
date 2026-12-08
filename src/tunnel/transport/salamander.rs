@@ -69,7 +69,8 @@ impl Mask {
         h.update(b"kanki-hq-mask-mac|");
         h.update(secret.as_bytes());
         let mk: [u8; 32] = h.finalize().into();
-        let mac = <HmacSha256 as hmac::Mac>::new_from_slice(&mk).unwrap_or_else(|_| unreachable!("HMAC takes a key of any length"));
+        let mac = <HmacSha256 as hmac::Mac>::new_from_slice(&mk)
+            .unwrap_or_else(|_| unreachable!("HMAC takes a key of any length"));
         let wire_cap = MIN_CAP + (t[4] as usize % (MAX_WIRE - MIN_CAP + 1));
         Mask { key, mac, wire_cap }
     }
@@ -112,7 +113,11 @@ impl Mask {
     pub fn seal(&self, payload: &[u8], out: &mut Vec<u8>) {
         let mut rng = rand::thread_rng();
         let cap = self.pad_cap(payload.len());
-        let pad = if cap == 0 { 0 } else { (rng.next_u32() as usize) % (cap + 1) };
+        let pad = if cap == 0 {
+            0
+        } else {
+            (rng.next_u32() as usize) % (cap + 1)
+        };
         let start = out.len();
         out.reserve(HEAD + pad + payload.len());
         let mut salt = [0u8; SALT];
@@ -167,11 +172,17 @@ mod tests {
     #[test]
     fn roundtrip_many_sizes() {
         let m = Mask::new("token-123");
-        for n in [1usize, 2, 17, 40, 399, 400, 401, 899, 900, 901, 1200, 1219, 1232, 1500] {
+        for n in [
+            1usize, 2, 17, 40, 399, 400, 401, 899, 900, 901, 1200, 1219, 1232, 1500,
+        ] {
             let p = sample(n);
             let mut wire = vec![];
             m.seal(&p, &mut wire);
-            assert!(wire.len() >= HEAD + n, "wire is shorter than payload+head for n={}", n);
+            assert!(
+                wire.len() >= HEAD + n,
+                "wire is shorter than payload+head for n={}",
+                n
+            );
             if n + HEAD <= MAX_WIRE {
                 assert!(wire.len() <= MAX_WIRE, "n={} grew to {}", n, wire.len());
             }
@@ -234,7 +245,10 @@ mod tests {
             for bit in [0x01u8, 0x80] {
                 let mut w = wire.clone();
                 w[i] ^= bit;
-                assert!(m.open(&mut w).is_none(), "byte {i} changed and it still opened");
+                assert!(
+                    m.open(&mut w).is_none(),
+                    "byte {i} changed and it still opened"
+                );
             }
         }
         for cut in 1..20 {
@@ -262,8 +276,16 @@ mod tests {
             first_bytes.insert(w[0]);
             lens.insert(w.len());
         }
-        assert!(first_bytes.len() > 100, "first byte has only {} values", first_bytes.len());
-        assert!(lens.len() > 100, "datagram length has only {} values", lens.len());
+        assert!(
+            first_bytes.len() > 100,
+            "first byte has only {} values",
+            first_bytes.len()
+        );
+        assert!(
+            lens.len() > 100,
+            "datagram length has only {} values",
+            lens.len()
+        );
     }
 
     #[test]
@@ -291,7 +313,11 @@ mod tests {
                     assert!(w.len() <= MAX_WIRE);
                     lens.insert(w.len());
                 }
-                assert!(lens.len() > 4, "secret {i}, n={n}: only {} sizes", lens.len());
+                assert!(
+                    lens.len() > 4,
+                    "secret {i}, n={n}: only {} sizes",
+                    lens.len()
+                );
             }
         }
     }

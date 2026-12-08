@@ -13,8 +13,8 @@
 //! A custom purchase becomes a plan row with active = 2: never listed in the bot or the panel, payable once
 //! like any plan, kept for the orders that point at it.
 
-use rusqlite::OptionalExtension;
 use crate::db::Db;
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
 /// The three tiers, in the order the shop's tests walk them
@@ -52,7 +52,11 @@ pub const FLOOR_PCT: f64 = 15.0;
 /// The month-equivalents of `days` (extra users are paid for this many months)
 pub fn months(days: i64) -> f64 {
     let d = days.max(1) as f64;
-    if d <= 30.0 { (d / 30.0).max(MIN_MONTH) } else { 1.0 + LONG_MONTH * (d - 30.0) / 30.0 }
+    if d <= 30.0 {
+        (d / 30.0).max(MIN_MONTH)
+    } else {
+        1.0 + LONG_MONTH * (d - 30.0) / 30.0
+    }
 }
 
 /// Up to the next multiple of `step` (a float a hair over a step, as 3 × 0.1, stays on it)
@@ -86,10 +90,33 @@ impl Default for Pricing {
     fn default() -> Self {
         Pricing {
             // these reproduce the shop's one-month VIP prices: 20 GB 80,000, 50 GB 110,000, 100 GB 170,000
-            tiers: vec![(20.0, 1500.0), (50.0, 1000.0), (100.0, 1200.0), (0.0, 800.0)],
-            basic: Svc { base: 25000.0, factor: 0.9, user: 20000.0, month: 30000.0, mult: 1.0 },
-            pro: Svc { base: 37000.0, factor: 0.9, user: 20000.0, month: 30000.0, mult: 1.0 },
-            vip: Svc { base: 50000.0, factor: 1.0, user: 25000.0, month: 35000.0, mult: 1.0 },
+            tiers: vec![
+                (20.0, 1500.0),
+                (50.0, 1000.0),
+                (100.0, 1200.0),
+                (0.0, 800.0),
+            ],
+            basic: Svc {
+                base: 25000.0,
+                factor: 0.9,
+                user: 20000.0,
+                month: 30000.0,
+                mult: 1.0,
+            },
+            pro: Svc {
+                base: 37000.0,
+                factor: 0.9,
+                user: 20000.0,
+                month: 30000.0,
+                mult: 1.0,
+            },
+            vip: Svc {
+                base: 50000.0,
+                factor: 1.0,
+                user: 25000.0,
+                month: 35000.0,
+                mult: 1.0,
+            },
             margin: 20.0,
             round: 5000.0,
             min_gb: 10,
@@ -134,8 +161,13 @@ impl Pricing {
     pub fn raw(&self, svc: &str, gb: f64, days: i64, users: i64) -> f64 {
         let s = self.svc(svc);
         let d = days.max(1) as f64;
-        let time = if d <= 30.0 { s.base * (d / 30.0).max(MIN_MONTH) } else { s.base + (d / 30.0 - 1.0) * s.month };
-        time + s.factor * self.volume(gb.max(0.0)) + ((users.max(1) - 1) as f64) * s.user * months(days)
+        let time = if d <= 30.0 {
+            s.base * (d / 30.0).max(MIN_MONTH)
+        } else {
+            s.base + (d / 30.0 - 1.0) * s.month
+        };
+        time + s.factor * self.volume(gb.max(0.0))
+            + ((users.max(1) - 1) as f64) * s.user * months(days)
     }
 
     /// The floor from the listed plans of `svc` that this size covers (their volume, days and users or more):
@@ -143,11 +175,24 @@ impl Pricing {
     /// priced as the 30-day, 1-user one it covers), the dearest of them; 0 for none
     pub fn floor(&self, svc: &str, gb: f64, days: i64, users: i64) -> f64 {
         let svc = crate::api::plan_service(svc);
-        self.floors.iter()
-            .filter(|f| f.svc == svc && f.gb > 0.0 && f.days > 0 && f.toman > 0 && f.gb <= gb + 1e-9 && f.days <= days && f.users.max(1) <= users.max(1))
+        self.floors
+            .iter()
+            .filter(|f| {
+                f.svc == svc
+                    && f.gb > 0.0
+                    && f.days > 0
+                    && f.toman > 0
+                    && f.gb <= gb + 1e-9
+                    && f.days <= days
+                    && f.users.max(1) <= users.max(1)
+            })
             .map(|f| {
                 let at = self.raw(&svc, f.gb, f.days, f.users);
-                let stretch = if at > 0.0 { self.raw(&svc, gb, days, users) / at } else { 1.0 };
+                let stretch = if at > 0.0 {
+                    self.raw(&svc, gb, days, users) / at
+                } else {
+                    1.0
+                };
                 f.toman as f64 * stretch.max(1.0)
             })
             .fold(0.0, f64::max)
@@ -216,7 +261,9 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
     if let Some(a) = v["tiers"].as_array() {
         let mut t = vec![];
         for x in a {
-            let (Some(upto), Some(rate)) = (num(&x[0]), num(&x[1])) else { return Err("tiers".into()) };
+            let (Some(upto), Some(rate)) = (num(&x[0]), num(&x[1])) else {
+                return Err("tiers".into());
+            };
             if !(0.0..=100000.0).contains(&upto) || !(0.0..=1_000_000.0).contains(&rate) {
                 return Err("tiers".into());
             }
@@ -225,7 +272,15 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
         // rising upper ends, the open one (0) last
         let ends: Vec<f64> = t.iter().map(|x| x.0).collect();
         let open = ends.iter().position(|e| *e <= 0.0);
-        if t.is_empty() || open.is_some_and(|i| i != ends.len() - 1) || ends.iter().filter(|e| **e > 0.0).collect::<Vec<_>>().windows(2).any(|w| w[0] >= w[1]) {
+        if t.is_empty()
+            || open.is_some_and(|i| i != ends.len() - 1)
+            || ends
+                .iter()
+                .filter(|e| **e > 0.0)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w[0] >= w[1])
+        {
             return Err("tiers".into());
         }
         if open.is_none() {
@@ -235,9 +290,19 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
         p.tiers = t;
     }
     // 3.78: the tiers' keys; a price list saved before keeps its parts under the old names ('v2ray', 'game')
-    for (k, old, s) in [("basic", "v2ray", &mut p.basic), ("pro", "game", &mut p.pro), ("vip", "vip", &mut p.vip)] {
+    for (k, old, s) in [
+        ("basic", "v2ray", &mut p.basic),
+        ("pro", "game", &mut p.pro),
+        ("vip", "vip", &mut p.vip),
+    ] {
         let (o, was) = (&v["services"][k], &v["services"][old]);
-        for (f, slot, max) in [("base", &mut s.base, 10_000_000.0), ("factor", &mut s.factor, 10.0), ("user", &mut s.user, 10_000_000.0), ("month", &mut s.month, 10_000_000.0), ("mult", &mut s.mult, 5.0)] {
+        for (f, slot, max) in [
+            ("base", &mut s.base, 10_000_000.0),
+            ("factor", &mut s.factor, 10.0),
+            ("user", &mut s.user, 10_000_000.0),
+            ("month", &mut s.month, 10_000_000.0),
+            ("mult", &mut s.mult, 5.0),
+        ] {
             // each value under the tier's name, else under its name before 3.78
             let x = match given(&o[f], &format!("{}.{}", k, f))? {
                 Some(x) => Some(x),
@@ -252,25 +317,35 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
         }
     }
     if let Some(x) = given(&v["margin"], "margin")? {
-        if !(0.0..=100.0).contains(&x) { return Err("margin".into()); }
+        if !(0.0..=100.0).contains(&x) {
+            return Err("margin".into());
+        }
         p.margin = x;
     }
     if let Some(x) = given(&v["round"], "round")? {
-        if !(1.0..=1_000_000.0).contains(&x) { return Err("round".into()); }
+        if !(1.0..=1_000_000.0).contains(&x) {
+            return Err("round".into());
+        }
         p.round = x;
     }
     let int = |x: &Value, what: &str| given(x, what).map(|o| o.map(|f| f.round() as i64));
     if let (Some(a), Some(b)) = (int(&v["gb"][0], "gb")?, int(&v["gb"][1], "gb")?) {
-        if a < 1 || b < a || b > 5000 { return Err("gb".into()); }
+        if a < 1 || b < a || b > 5000 {
+            return Err("gb".into());
+        }
         (p.min_gb, p.max_gb) = (a, b);
     }
     if let (Some(a), Some(b)) = (int(&v["days"][0], "days")?, int(&v["days"][1], "days")?) {
         let st = int(&v["days"][2], "days")?.unwrap_or(p.step_days);
-        if a < 1 || b < a || b > 730 || st < 1 { return Err("days".into()); }
+        if a < 1 || b < a || b > 730 || st < 1 {
+            return Err("days".into());
+        }
         (p.min_days, p.max_days, p.step_days) = (a, b, st);
     }
     if let Some(u) = int(&v["users"], "users")? {
-        if !(1..=10).contains(&u) { return Err("users".into()); }
+        if !(1..=10).contains(&u) {
+            return Err("users".into());
+        }
         p.max_users = u;
     }
     Ok(p)
@@ -290,7 +365,10 @@ fn floors(db: &Db) -> Vec<Floor> {
 /// as its floor; kept for a minute while nothing in the database changes
 pub fn pricing(db: &Db) -> Pricing {
     db.memo("shop_pricing", crate::db::MEMO_TTL, || {
-        let mut p = serde_json::from_str::<Value>(&db.get("pricing")).ok().and_then(|v| parse(&v).ok()).unwrap_or_default();
+        let mut p = serde_json::from_str::<Value>(&db.get("pricing"))
+            .ok()
+            .and_then(|v| parse(&v).ok())
+            .unwrap_or_default();
         p.floors = floors(db);
         p
     })
@@ -304,7 +382,10 @@ pub fn pricing_once(db: &Db) -> bool {
     }
     let raw = db.get("pricing");
     let mut changed = false;
-    if let Some(mut v) = serde_json::from_str::<Value>(&raw).ok().filter(|v| v.is_object()) {
+    if let Some(mut v) = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .filter(|v| v.is_object())
+    {
         let m = num(&v["margin"]);
         let r = num(&v["round"]);
         let old_m = m.is_none() || m == Some(10.0) || m == Some(15.0);
@@ -335,23 +416,54 @@ pub fn service_name(s: &str) -> &'static str {
 /// The plan row of one custom purchase of tier `requested` (an identical earlier one is reused); Err says what is
 /// not allowed. An unknown tier name (an old mini app) is the whole service (`vip`), as before 3.78.
 /// A custom purchase priced, nothing written: (name, service, toman)
-pub fn custom_quote(db: &Db, requested: &str, gb: i64, days: i64, users: i64) -> Result<(String, String, i64), String> {
+pub fn custom_quote(
+    db: &Db,
+    requested: &str,
+    gb: i64,
+    days: i64,
+    users: i64,
+) -> Result<(String, String, i64), String> {
     let p = pricing(db);
     if !custom_on(db) {
         return Err("custom purchase is off".into());
     }
-    let svc = crate::access::Tier::of_service(requested).as_str().to_string();
-    if gb < p.min_gb || gb > p.max_gb || days < p.min_days || days > p.max_days || p.step_days <= 0 || (days - p.min_days) % p.step_days != 0 || users < 1 || users > p.max_users {
+    let svc = crate::access::Tier::of_service(requested)
+        .as_str()
+        .to_string();
+    if gb < p.min_gb
+        || gb > p.max_gb
+        || days < p.min_days
+        || days > p.max_days
+        || p.step_days <= 0
+        || (days - p.min_days) % p.step_days != 0
+        || users < 1
+        || users > p.max_users
+    {
         return Err("that volume, duration or number of users is not offered".into());
     }
     let toman = p.price(&svc, gb as f64, days, users, true);
-    let name = format!("دلخواه {} گیگ · {} روزه{}", gb, days, if users > 1 { format!(" · {} کاربره", users) } else { String::new() });
+    let name = format!(
+        "دلخواه {} گیگ · {} روزه{}",
+        gb,
+        days,
+        if users > 1 {
+            format!(" · {} کاربره", users)
+        } else {
+            String::new()
+        }
+    );
     Ok((name, svc, toman))
 }
 
 /// The plan row of a custom purchase (active 2): the same one again for the same size and price, made in one
 /// transaction (two purchases at once never make two rows)
-pub fn custom_plan(db: &Db, requested: &str, gb: i64, days: i64, users: i64) -> Result<i64, String> {
+pub fn custom_plan(
+    db: &Db,
+    requested: &str,
+    gb: i64,
+    days: i64,
+    users: i64,
+) -> Result<i64, String> {
     let (name, svc, toman) = custom_quote(db, requested, gb, days, users)?;
     db.immediate(|c| {
         let old: Option<i64> = c
@@ -389,12 +501,26 @@ pub const CURATED: [(&str, f64, i64, i64, i64, &str); 12] = [
 ];
 
 /// The listed plans of every tier: (tier, name, days, gb, users, toman, badge, category)
-pub fn standard_plans(_p: &Pricing) -> Vec<(&'static str, String, i64, f64, i64, i64, &'static str, &'static str)> {
-    CURATED.iter().map(|(svc, gb, days, users, toman, badge)| {
-        // 3.82: Persian first (a Latin tier word before the volume broke the line in Telegram); the tier is the plan's service
-        let name = format!("{} گیگ · {} روزه · {} کاربر", gb, days, users);
-        (*svc, name, *days, *gb, *users, *toman, *badge, "")
-    }).collect()
+pub fn standard_plans(
+    _p: &Pricing,
+) -> Vec<(
+    &'static str,
+    String,
+    i64,
+    f64,
+    i64,
+    i64,
+    &'static str,
+    &'static str,
+)> {
+    CURATED
+        .iter()
+        .map(|(svc, gb, days, users, toman, badge)| {
+            // 3.82: Persian first (a Latin tier word before the volume broke the line in Telegram); the tier is the plan's service
+            let name = format!("{} گیگ · {} روزه · {} کاربر", gb, days, users);
+            (*svc, name, *days, *gb, *users, *toman, *badge, "")
+        })
+        .collect()
 }
 
 /// Puts the curated plans on sale in place of every plan on sale now, in one transaction (all or nothing).
@@ -464,8 +590,16 @@ mod tests {
     fn a_wrong_price_list_part_is_refused() {
         use serde_json::json;
         assert!(super::parse(&json!({"margin": 20})).is_ok());
-        for bad in [json!({"margin": "abc"}), json!({"tiers": "x"}), json!({"tiers": []}), json!({"gb": 5}), json!({"days": [1, "x"]}),
-                    json!({"services": {"vip": {"base": "lots"}}}), json!({"users": true}), json!("nope")] {
+        for bad in [
+            json!({"margin": "abc"}),
+            json!({"tiers": "x"}),
+            json!({"tiers": []}),
+            json!({"gb": 5}),
+            json!({"days": [1, "x"]}),
+            json!({"services": {"vip": {"base": "lots"}}}),
+            json!({"users": true}),
+            json!("nope"),
+        ] {
             assert!(super::parse(&bad).is_err(), "{}", bad);
         }
         let many: Vec<_> = (1..=21).map(|i| json!([i * 10, 1000])).collect();
@@ -477,7 +611,16 @@ mod tests {
     /// The default price list with the curated catalog as its floor (as `pricing(db)` gives after the migration)
     fn with_curated() -> Pricing {
         Pricing {
-            floors: CURATED.iter().map(|(svc, gb, days, users, toman, _)| Floor { svc: svc.to_string(), gb: *gb, days: *days, users: *users, toman: *toman }).collect(),
+            floors: CURATED
+                .iter()
+                .map(|(svc, gb, days, users, toman, _)| Floor {
+                    svc: svc.to_string(),
+                    gb: *gb,
+                    days: *days,
+                    users: *users,
+                    toman: *toman,
+                })
+                .collect(),
             ..Default::default()
         }
     }
@@ -487,24 +630,51 @@ mod tests {
     #[test]
     fn the_formula_scales_users_with_time_and_never_prices_a_short_plan_as_a_fraction() {
         let p = Pricing::default();
-        assert_eq!((months(15), months(20), months(30)), (0.65, 20.0 / 30.0, 1.0));
-        assert!((months(60) - 1.85).abs() < 1e-9 && (months(180) - (1.0 + 0.85 * 5.0)).abs() < 1e-9);
+        assert_eq!(
+            (months(15), months(20), months(30)),
+            (0.65, 20.0 / 30.0, 1.0)
+        );
+        assert!(
+            (months(60) - 1.85).abs() < 1e-9 && (months(180) - (1.0 + 0.85 * 5.0)).abs() < 1e-9
+        );
         // 15 days: the time part is 65 % of a month, never a negative month
         let v = &p.basic;
-        assert!((p.raw("basic", 20.0, 15, 1) - (v.base * 0.65 + v.factor * p.volume(20.0))).abs() < 1e-6);
+        assert!(
+            (p.raw("basic", 20.0, 15, 1) - (v.base * 0.65 + v.factor * p.volume(20.0))).abs()
+                < 1e-6
+        );
         // an extra user costs a month's fee for every month of the plan (the later ones at 85 %)
         for d in DAYS {
             for u in 1..4 {
                 let extra = p.raw("vip", 50.0, d, u + 1) - p.raw("vip", 50.0, d, u);
-                assert!((extra - p.vip.user * months(d)).abs() < 1e-6, "{} days {} users", d, u);
+                assert!(
+                    (extra - p.vip.user * months(d)).abs() < 1e-6,
+                    "{} days {} users",
+                    d,
+                    u
+                );
             }
         }
         // 180 days for 4 users: the users alone are more than 5 months of three extra users at the base fee
         let users_part = p.raw("pro", 100.0, 180, 4) - p.raw("pro", 100.0, 180, 1);
         assert!(users_part >= 3.0 * p.pro.user * 5.0, "{}", users_part);
         // the same numbers the mini app shows (its copy of the formula is checked against these in the audit)
-        for (s, gb, d, u, t) in [("basic", 10.0, 15, 1, 40000), ("vip", 120.0, 90, 3, 470000), ("pro", 75.0, 45, 2, 195000), ("basic", 255.0, 105, 4, 610000), ("pro", 300.0, 180, 4, 905000)] {
-            assert_eq!(p.price(s, gb, d, u, true), t, "{} {} GB {} days {} users", s, gb, d, u);
+        for (s, gb, d, u, t) in [
+            ("basic", 10.0, 15, 1, 40000),
+            ("vip", 120.0, 90, 3, 470000),
+            ("pro", 75.0, 45, 2, 195000),
+            ("basic", 255.0, 105, 4, 610000),
+            ("pro", 300.0, 180, 4, 905000),
+        ] {
+            assert_eq!(
+                p.price(s, gb, d, u, true),
+                t,
+                "{} {} GB {} days {} users",
+                s,
+                gb,
+                d,
+                u
+            );
         }
     }
 
@@ -522,26 +692,76 @@ mod tests {
                         let t = p.price(svc, gb, d, u, true);
                         assert_eq!(t % 5000, 0, "{} {} {} {}: {}", svc, gb, d, u, t);
                         // never cheaper for more volume
-                        assert!(t >= last, "{} {} GB {} d {} u: {} < {}", svc, gb, d, u, t, last);
+                        assert!(
+                            t >= last,
+                            "{} {} GB {} d {} u: {} < {}",
+                            svc,
+                            gb,
+                            d,
+                            u,
+                            t,
+                            last
+                        );
                         last = t;
                         // never cheaper for more days or more users
                         if let Some(nd) = DAYS.iter().find(|x| **x > d) {
-                            assert!(p.price(svc, gb, *nd, u, true) > t, "{} {} GB {}→{} d {} u", svc, gb, d, nd, u);
+                            assert!(
+                                p.price(svc, gb, *nd, u, true) > t,
+                                "{} {} GB {}→{} d {} u",
+                                svc,
+                                gb,
+                                d,
+                                nd,
+                                u
+                            );
                         }
                         if u < 4 {
-                            assert!(p.price(svc, gb, d, u + 1, true) > t, "{} {} GB {} d {}→{} u", svc, gb, d, u, u + 1);
+                            assert!(
+                                p.price(svc, gb, d, u + 1, true) > t,
+                                "{} {} GB {} d {}→{} u",
+                                svc,
+                                gb,
+                                d,
+                                u,
+                                u + 1
+                            );
                         }
                         // the formula alone (no floor) rises with every 10 GB
                         if gb + 10.0 <= 300.0 {
-                            assert!(bare.price(svc, gb + 10.0, d, u, true) > bare.price(svc, gb, d, u, true), "{} {} GB", svc, gb);
+                            assert!(
+                                bare.price(svc, gb + 10.0, d, u, true)
+                                    > bare.price(svc, gb, d, u, true),
+                                "{} {} GB",
+                                svc,
+                                gb
+                            );
                         }
                         // at least 15 % over every listed plan of the service that it covers
-                        for f in p.floors.iter().filter(|f| f.svc == *svc && f.gb <= gb && f.days <= d && f.users <= u) {
-                            assert!(t as f64 >= f.toman as f64 * 1.15, "{} {} GB {} d {} u: {} vs listed {}", svc, gb, d, u, t, f.toman);
+                        for f in p
+                            .floors
+                            .iter()
+                            .filter(|f| f.svc == *svc && f.gb <= gb && f.days <= d && f.users <= u)
+                        {
+                            assert!(
+                                t as f64 >= f.toman as f64 * 1.15,
+                                "{} {} GB {} d {} u: {} vs listed {}",
+                                svc,
+                                gb,
+                                d,
+                                u,
+                                t,
+                                f.toman
+                            );
                         }
                         // a 15-day plan is its own price: under the 30-day one, over 65 % of the time part
                         if d == 15 {
-                            assert!(t < p.price(svc, gb, 30, u, true), "{} {} GB {} u", svc, gb, u);
+                            assert!(
+                                t < p.price(svc, gb, 30, u, true),
+                                "{} {} GB {} u",
+                                svc,
+                                gb,
+                                u
+                            );
                         }
                     }
                 }
@@ -564,7 +784,10 @@ mod tests {
     fn the_old_margin_and_step_move_once_and_an_admins_own_values_stay() {
         let d = db();
         // the old defaults (10 %, 1,000) with the admin's own VIP base
-        d.set("pricing", &json!({"margin": 10, "round": 1000, "services": {"vip": {"base": 61000}}}).to_string());
+        d.set(
+            "pricing",
+            &json!({"margin": 10, "round": 1000, "services": {"vip": {"base": 61000}}}).to_string(),
+        );
         assert!(pricing_once(&d));
         let p = pricing(&d);
         assert_eq!((p.margin, p.round, p.vip.base), (20.0, 5000.0, 61000.0));
@@ -587,19 +810,29 @@ mod tests {
         let before = pricing(&d);
         assert_eq!(before.floors.len(), 12);
         // the admin raises a listed plan: the floor (and the custom price) follows on the very next read
-        d.exec("UPDATE plans SET toman=400000 WHERE active=1 AND service='vip' AND gb=50 AND conns=1", &[]).unwrap();
+        d.exec(
+            "UPDATE plans SET toman=400000 WHERE active=1 AND service='vip' AND gb=50 AND conns=1",
+            &[],
+        )
+        .unwrap();
         assert_eq!(pricing(&d).price("vip", 50.0, 30, 1, true), 460000);
         d.set("pricing", &json!({"margin": 30}).to_string());
         assert_eq!(pricing(&d).margin, 30.0);
         // a retired plan is no floor
-        d.exec("UPDATE plans SET active=0 WHERE service='vip' AND gb=50 AND conns=1", &[]).unwrap();
+        d.exec(
+            "UPDATE plans SET active=0 WHERE service='vip' AND gb=50 AND conns=1",
+            &[],
+        )
+        .unwrap();
         assert!(pricing(&d).price("vip", 50.0, 30, 1, true) < 460000);
     }
 
     #[test]
     fn a_price_list_is_read_with_its_defaults_and_checked() {
         let p = parse(&json!({ "services": { "vip": { "base": "60000" } }, "margin": 5 })).unwrap();
-        assert!(Pricing::default().to_json()["floors"].as_array().is_some_and(|a| a.is_empty()));
+        assert!(Pricing::default().to_json()["floors"]
+            .as_array()
+            .is_some_and(|a| a.is_empty()));
         assert_eq!((p.vip.base, p.vip.user, p.margin), (60000.0, 25000.0, 5.0));
         assert!(parse(&json!({ "margin": 500 })).is_err());
         assert!(parse(&json!({ "tiers": [[50, 1000], [20, 900]] })).is_err());
@@ -608,11 +841,15 @@ mod tests {
         let p = parse(&json!({ "tiers": [[20, 1000]] })).unwrap();
         assert_eq!(p.tiers, vec![(20.0, 1000.0), (0.0, 1000.0)]);
         assert_eq!(parse(&p.to_json()).unwrap(), p);
-        assert_eq!(parse(&Pricing::default().to_json()).unwrap(), Pricing::default());
+        assert_eq!(
+            parse(&Pricing::default().to_json()).unwrap(),
+            Pricing::default()
+        );
     }
 
     fn db() -> Db {
-        let dir = std::env::temp_dir().join(format!("kanki-shop-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-shop-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         Db::open(dir.join("kanki.db").to_str().unwrap())
     }
@@ -628,12 +865,39 @@ mod tests {
         let basic = custom_plan(&d, "basic", 25, 30, 1).unwrap();
         assert_eq!(custom_plan(&d, "v2ray", 25, 30, 1).unwrap(), basic);
         assert_eq!(custom_plan(&d, "gold';--", 25, 30, 1).unwrap(), a);
-        let svc_of = |id: i64| d.with(|c| c.query_row("SELECT service FROM plans WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap());
-        assert_eq!((svc_of(basic).as_str(), svc_of(pro).as_str()), ("basic", "pro"));
-        let price_of = |id: i64| d.with(|c| c.query_row("SELECT toman FROM plans WHERE id=?1", [id], |r| r.get::<_, i64>(0)).unwrap());
+        let svc_of = |id: i64| {
+            d.with(|c| {
+                c.query_row("SELECT service FROM plans WHERE id=?1", [id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap()
+            })
+        };
+        assert_eq!(
+            (svc_of(basic).as_str(), svc_of(pro).as_str()),
+            ("basic", "pro")
+        );
+        let price_of = |id: i64| {
+            d.with(|c| {
+                c.query_row("SELECT toman FROM plans WHERE id=?1", [id], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+            })
+        };
         assert!(price_of(basic) < price_of(pro) && price_of(pro) < price_of(a));
-        let (toman, active, svc): (i64, i64, String) = d.with(|c| c.query_row("SELECT toman,active,service FROM plans WHERE id=?1", [a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap());
-        assert_eq!((toman, active, svc.as_str()), (pricing(&d).price("vip", 25.0, 30, 1, true), 2, "vip"));
+        let (toman, active, svc): (i64, i64, String) = d.with(|c| {
+            c.query_row(
+                "SELECT toman,active,service FROM plans WHERE id=?1",
+                [a],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            (toman, active, svc.as_str()),
+            (pricing(&d).price("vip", 25.0, 30, 1, true), 2, "vip")
+        );
         // outside what is offered
         assert!(custom_plan(&d, "vip", 5, 30, 1).is_err());
         assert!(custom_plan(&d, "vip", 25, 40, 1).is_err());
@@ -646,16 +910,45 @@ mod tests {
     #[test]
     fn the_curated_plans_replace_the_old_ones_once_and_keep_history() {
         let d = db();
-        d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('old',30,10,1000,1)", &[]).unwrap();
-        d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('sold',30,10,2000,1)", &[]).unwrap();
-        d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('retired',30,10,3000,0)", &[]).unwrap();
-        let sold: i64 = d.with(|c| c.query_row("SELECT id FROM plans WHERE name='sold'", [], |r| r.get(0)).unwrap());
-        d.exec("INSERT INTO orders(tg_id,plan_id,kind,status,created) VALUES(1,?1,'new','done',0)", &[&sold]).unwrap();
+        d.exec(
+            "INSERT INTO plans(name,days,gb,toman,active) VALUES('old',30,10,1000,1)",
+            &[],
+        )
+        .unwrap();
+        d.exec(
+            "INSERT INTO plans(name,days,gb,toman,active) VALUES('sold',30,10,2000,1)",
+            &[],
+        )
+        .unwrap();
+        d.exec(
+            "INSERT INTO plans(name,days,gb,toman,active) VALUES('retired',30,10,3000,0)",
+            &[],
+        )
+        .unwrap();
+        let sold: i64 = d.with(|c| {
+            c.query_row("SELECT id FROM plans WHERE name='sold'", [], |r| r.get(0))
+                .unwrap()
+        });
+        d.exec(
+            "INSERT INTO orders(tg_id,plan_id,kind,status,created) VALUES(1,?1,'new','done',0)",
+            &[&sold],
+        )
+        .unwrap();
         let custom = custom_plan(&d, "vip", 25, 30, 1).unwrap();
         assert!(curated_once(&d));
         let on: Vec<(String, f64, i64, i64, String)> = d.with(|c| {
-            let mut s = c.prepare("SELECT service,gb,conns,toman,badge FROM plans WHERE active=1 ORDER BY id").unwrap();
-            let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().filter_map(|x| x.ok()).collect();
+            let mut s = c
+                .prepare(
+                    "SELECT service,gb,conns,toman,badge FROM plans WHERE active=1 ORDER BY id",
+                )
+                .unwrap();
+            let v = s
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .unwrap()
+                .filter_map(|x| x.ok())
+                .collect();
             v
         });
         // 3.78: twelve plans, four a tier, at the owner's prices
@@ -669,21 +962,64 @@ mod tests {
         assert!(on.contains(&("pro".into(), 250.0, 3, 520000, BADGE_BEST.into())));
         assert!(on.contains(&("vip".into(), 50.0, 1, 190000, String::new())));
         assert!(on.contains(&("vip".into(), 300.0, 3, 680000, BADGE_BEST.into())));
-        let days: Vec<i64> = d.with(|c| { let mut s = c.prepare("SELECT days FROM plans WHERE active=1 AND service='vip' ORDER BY toman").unwrap(); let v = s.query_map([], |r| r.get(0)).unwrap().filter_map(|x| x.ok()).collect(); v });
+        let days: Vec<i64> = d.with(|c| {
+            let mut s = c
+                .prepare("SELECT days FROM plans WHERE active=1 AND service='vip' ORDER BY toman")
+                .unwrap();
+            let v = s
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .filter_map(|x| x.ok())
+                .collect();
+            v
+        });
         assert_eq!(days, vec![30, 30, 60, 90]);
         // the plan an order points at is retired, not deleted; the others are gone; the custom purchase stays
-        let left = |n: &str| d.with(|c| c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| r.get::<_, i64>(0)).unwrap());
+        let left = |n: &str| {
+            d.with(|c| {
+                c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+            })
+        };
         assert_eq!((left("old"), left("retired"), left("sold")), (0, 0, 1));
-        let st: i64 = d.with(|c| c.query_row("SELECT active FROM plans WHERE id=?1", [sold], |r| r.get(0)).unwrap());
+        let st: i64 = d.with(|c| {
+            c.query_row("SELECT active FROM plans WHERE id=?1", [sold], |r| r.get(0))
+                .unwrap()
+        });
         assert_eq!(st, 0);
-        let cs: i64 = d.with(|c| c.query_row("SELECT active FROM plans WHERE id=?1", [custom], |r| r.get(0)).unwrap());
+        let cs: i64 = d.with(|c| {
+            c.query_row("SELECT active FROM plans WHERE id=?1", [custom], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        });
         assert_eq!(cs, 2);
-        let name: String = d.with(|c| c.query_row("SELECT COALESCE(p.name,'') FROM orders o LEFT JOIN plans p ON p.id=o.plan_id", [], |r| r.get(0)).unwrap());
+        let name: String = d.with(|c| {
+            c.query_row(
+                "SELECT COALESCE(p.name,'') FROM orders o LEFT JOIN plans p ON p.id=o.plan_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
         assert_eq!(name, "sold");
         // the admin's change after the migration is never overwritten
-        d.exec("UPDATE plans SET toman=77000 WHERE active=1 AND service='vip' AND gb=50", &[]).unwrap();
+        d.exec(
+            "UPDATE plans SET toman=77000 WHERE active=1 AND service='vip' AND gb=50",
+            &[],
+        )
+        .unwrap();
         assert!(!curated_once(&d));
-        let t: i64 = d.with(|c| c.query_row("SELECT toman FROM plans WHERE active=1 AND service='vip' AND gb=50", [], |r| r.get(0)).unwrap());
+        let t: i64 = d.with(|c| {
+            c.query_row(
+                "SELECT toman FROM plans WHERE active=1 AND service='vip' AND gb=50",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
         assert_eq!(t, 77000);
     }
 
@@ -694,16 +1030,48 @@ mod tests {
         // a price list saved before 3.78 (the old service names) keeps its values under the new tiers
         d.set("pricing", &json!({"services": {"v2ray": {"base": 30000}, "game": {"base": 41000}, "pro": {"mult": 1.2}}}).to_string());
         let p = pricing(&d);
-        assert_eq!((p.basic.base, p.pro.base, p.pro.mult, p.vip.mult), (30000.0, 41000.0, 1.2, 1.0));
+        assert_eq!(
+            (p.basic.base, p.pro.base, p.pro.mult, p.vip.mult),
+            (30000.0, 41000.0, 1.2, 1.0)
+        );
         // only PRO's custom plans move, by the multiplier, and only custom ones (a listed price stays as it is)
-        let bare = |svc: &str| Pricing { floors: vec![], ..p.clone() }.price(svc, 50.0, 30, 1, true);
-        let unit = Pricing { pro: Svc { mult: 1.0, ..p.pro.clone() }, floors: vec![], ..p.clone() };
+        let bare = |svc: &str| {
+            Pricing {
+                floors: vec![],
+                ..p.clone()
+            }
+            .price(svc, 50.0, 30, 1, true)
+        };
+        let unit = Pricing {
+            pro: Svc {
+                mult: 1.0,
+                ..p.pro.clone()
+            },
+            floors: vec![],
+            ..p.clone()
+        };
         assert!(bare("pro") > unit.price("pro", 50.0, 30, 1, true));
-        assert_eq!(bare("vip"), Pricing { floors: vec![], ..before.clone() }.price("vip", 50.0, 30, 1, true));
-        assert_eq!(p.price("pro", 50.0, 30, 1, false), unit.price("pro", 50.0, 30, 1, false));
+        assert_eq!(
+            bare("vip"),
+            Pricing {
+                floors: vec![],
+                ..before.clone()
+            }
+            .price("vip", 50.0, 30, 1, true)
+        );
+        assert_eq!(
+            p.price("pro", 50.0, 30, 1, false),
+            unit.price("pro", 50.0, 30, 1, false)
+        );
         // the JSON the mini app reads carries every tier with its multiplier, by the new names
         let j = p.to_json();
-        assert_eq!((j["services"]["pro"]["mult"].as_f64(), j["services"]["basic"]["base"].as_f64()), (Some(1.2), Some(30000.0)));
+        assert_eq!(
+            (
+                j["services"]["pro"]["mult"].as_f64(),
+                j["services"]["basic"]["base"].as_f64()
+            ),
+            (Some(1.2), Some(30000.0))
+        );
         assert!(j["services"]["v2ray"].is_null() && j["services"]["game"].is_null());
         // out of range: refused
         assert!(parse(&json!({"services": {"vip": {"mult": 0.1}}})).is_err());
@@ -713,11 +1081,22 @@ mod tests {
     #[test]
     fn a_failed_catalog_load_changes_nothing_and_stays_pending() {
         let d = db();
-        d.exec("INSERT INTO plans(name,days,gb,toman,active) VALUES('old',30,10,1000,1)", &[]).unwrap();
+        d.exec(
+            "INSERT INTO plans(name,days,gb,toman,active) VALUES('old',30,10,1000,1)",
+            &[],
+        )
+        .unwrap();
         // a trigger that refuses new plans makes the load fail half-way: everything rolls back
         d.with(|c| c.execute_batch("CREATE TRIGGER no_new BEFORE INSERT ON plans WHEN NEW.toman=520000 BEGIN SELECT RAISE(ABORT,'refused'); END;")).unwrap();
         assert!(!curated_once(&d));
-        let (n, old): (i64, i64) = d.with(|c| c.query_row("SELECT COUNT(*), SUM(name='old' AND active=1) FROM plans", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
+        let (n, old): (i64, i64) = d.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*), SUM(name='old' AND active=1) FROM plans",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        });
         assert_eq!((n, old), (1, 1));
         assert_ne!(d.get(CURATED_FLAG), "1");
         d.with(|c| c.execute_batch("DROP TRIGGER no_new;")).unwrap();

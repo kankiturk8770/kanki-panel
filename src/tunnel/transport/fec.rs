@@ -53,13 +53,24 @@ pub struct FecEncoder {
 impl FecEncoder {
     /// `data` 1-64 and `parity` 1-32 (checked by the caller).
     pub fn new(data: usize, parity: usize, max_delay: Duration) -> Self {
-        Self { data, parity, max_delay, group: 0, shards: Vec::with_capacity(data), opened: None, cap: false }
+        Self {
+            data,
+            parity,
+            max_delay,
+            group: 0,
+            shards: Vec::with_capacity(data),
+            opened: None,
+            cap: false,
+        }
     }
 
     /// Game-FEC Pro: a group of `data` (1-64) with `parity` (0-32) repairs, capped at one repair per data
     /// shard; it can be reshaped while running (`set_shape`)
     pub fn adaptive(data: usize, parity: usize, max_delay: Duration) -> Self {
-        Self { cap: true, ..Self::new(data.clamp(1, 64), parity.min(32), max_delay) }
+        Self {
+            cap: true,
+            ..Self::new(data.clamp(1, 64), parity.min(32), max_delay)
+        }
     }
 
     /// The next groups' shape (Game-FEC Pro). A group open now keeps its packets; it closes at once when it
@@ -85,7 +96,11 @@ impl FecEncoder {
         let mut shard = Vec::with_capacity(packet.len() + 2);
         shard.extend_from_slice(&(packet.len() as u16).to_le_bytes());
         shard.extend_from_slice(packet);
-        send(Shard::Data { group: self.group, index: self.shards.len() as u8, shard: &shard });
+        send(Shard::Data {
+            group: self.group,
+            index: self.shards.len() as u8,
+            shard: &shard,
+        });
         self.shards.push(shard);
         self.opened.get_or_insert(now);
         if self.shards.len() == self.data {
@@ -113,7 +128,11 @@ impl FecEncoder {
         // Full groups get `parity`; a group closed early gets as many in proportion, but a sparse one (a game:
         // a packet every 15-30 ms, so one or two in a group) gets all of them: its one repair shard alone was
         // lost together with the packet in any short outage, and a few small shards cost nothing.
-        let mut m = if k * 2 <= self.data { self.parity } else { (self.parity * k).div_ceil(self.data).max(1) };
+        let mut m = if k * 2 <= self.data {
+            self.parity
+        } else {
+            (self.parity * k).div_ceil(self.data).max(1)
+        };
         if self.cap {
             // the circuit breaker: never more than twice the bytes; a clean line sends no repairs
             m = if self.parity == 0 { 0 } else { m.min(k) };
@@ -124,13 +143,25 @@ impl FecEncoder {
             self.group = self.group.wrapping_add(1);
             return;
         }
-        let size = self.shards.iter().map(Vec::len).max().unwrap_or(0).next_multiple_of(2);
+        let size = self
+            .shards
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .next_multiple_of(2);
         for shard in &mut self.shards {
             shard.resize(size, 0);
         }
         if let Ok(parity) = reed_solomon_simd::encode(k, m, &self.shards) {
             for (index, shard) in parity.iter().enumerate() {
-                send(Shard::Parity { group: self.group, index: index as u8, data_count: k as u8, parity_count: m as u8, shard });
+                send(Shard::Parity {
+                    group: self.group,
+                    index: index as u8,
+                    data_count: k as u8,
+                    parity_count: m as u8,
+                    shard,
+                });
             }
         }
         self.shards.clear();
@@ -162,7 +193,9 @@ impl FecDecoder {
     /// Records a data shard (its packet is handed on by the caller) and returns the packets it
     /// let us rebuild.
     pub fn data(&mut self, group: u32, index: u8, shard: &[u8]) -> Vec<Vec<u8>> {
-        let Some(g) = self.group(group) else { return Vec::new() };
+        let Some(g) = self.group(group) else {
+            return Vec::new();
+        };
         if g.done {
             return Vec::new();
         }
@@ -171,15 +204,35 @@ impl FecDecoder {
     }
 
     /// Records a parity shard and returns the packets it let us rebuild.
-    pub fn parity(&mut self, group: u32, index: u8, data_count: u8, parity_count: u8, shard: &[u8]) -> Vec<Vec<u8>> {
+    pub fn parity(
+        &mut self,
+        group: u32,
+        index: u8,
+        data_count: u8,
+        parity_count: u8,
+        shard: &[u8],
+    ) -> Vec<Vec<u8>> {
         let (k, m) = (data_count as usize, parity_count as usize);
-        if k == 0 || m == 0 || index as usize >= m || shard.is_empty() || !shard.len().is_multiple_of(2) {
+        if k == 0
+            || m == 0
+            || index as usize >= m
+            || shard.is_empty()
+            || !shard.len().is_multiple_of(2)
+        {
             return Vec::new();
         }
-        let Some(g) = self.group(group) else { return Vec::new() };
+        let Some(g) = self.group(group) else {
+            return Vec::new();
+        };
         // 3.85: every parity shard of a group has the same length (they were made over equally padded data);
         // one of another length is not of this group, and the decoder refused the whole group for it
-        if g.done || g.counts.is_some_and(|c| c != (k, m)) || g.parity.values().next().is_some_and(|p| p.len() != shard.len()) {
+        if g.done
+            || g.counts.is_some_and(|c| c != (k, m))
+            || g.parity
+                .values()
+                .next()
+                .is_some_and(|p| p.len() != shard.len())
+        {
             return Vec::new();
         }
         g.counts = Some((k, m));
@@ -206,8 +259,12 @@ impl FecDecoder {
     }
 
     fn try_rebuild(&mut self, id: u32) -> Vec<Vec<u8>> {
-        let Some(g) = self.groups.get_mut(&id) else { return Vec::new() };
-        let Some((k, m)) = g.counts else { return Vec::new() };
+        let Some(g) = self.groups.get_mut(&id) else {
+            return Vec::new();
+        };
+        let Some((k, m)) = g.counts else {
+            return Vec::new();
+        };
         let have = g.data.keys().filter(|&&i| (i as usize) < k).count();
         if have == k {
             g.done = true;
@@ -231,7 +288,9 @@ impl FecDecoder {
             .collect();
         let recovery = g.parity.iter().map(|(&i, s)| (i as usize, s));
         // 3.85: only a group that was rebuilt is done; one that could not be (a damaged shard) waits for more
-        let Ok(rebuilt) = reed_solomon_simd::decode(k, m, originals, recovery) else { return Vec::new() };
+        let Ok(rebuilt) = reed_solomon_simd::decode(k, m, originals, recovery) else {
+            return Vec::new();
+        };
         g.done = true;
         g.data.clear();
         g.parity.clear();
@@ -257,7 +316,14 @@ mod tests {
         let mut parity: Vec<(u32, u8, u8, u8, Vec<u8>)> = vec![];
         for p in [&b"first packet"[..], &b"second"[..]] {
             enc.push(p, now, &mut |s| {
-                if let Shard::Parity { group, index, data_count, parity_count, shard } = s {
+                if let Shard::Parity {
+                    group,
+                    index,
+                    data_count,
+                    parity_count,
+                    shard,
+                } = s
+                {
                     parity.push((group, index, data_count, parity_count, shard.to_vec()));
                 }
             });
@@ -272,7 +338,11 @@ mod tests {
         assert!(dec.parity(g, parity[1].1, k, m, &bad).is_empty());
         let mut back = dec.parity(g, parity[1].1, k, m, &parity[1].4);
         back.sort();
-        assert_eq!(back, vec![b"first packet".to_vec(), b"second".to_vec()], "both data shards were lost and rebuilt");
+        assert_eq!(
+            back,
+            vec![b"first packet".to_vec(), b"second".to_vec()],
+            "both data shards were lost and rebuilt"
+        );
     }
 
     #[test]
@@ -286,13 +356,34 @@ mod tests {
             let mut shards: Vec<(bool, u32, u8, u8, u8, Vec<u8>)> = vec![];
             for p in [format!("a{}", i), format!("b{}", i)] {
                 enc.push(p.as_bytes(), now, &mut |s| match s {
-                    Shard::Data { group, index, shard } => shards.push((true, group, index, 0, 0, shard.to_vec())),
-                    Shard::Parity { group, index, data_count, parity_count, shard } => shards.push((false, group, index, data_count, parity_count, shard.to_vec())),
+                    Shard::Data {
+                        group,
+                        index,
+                        shard,
+                    } => shards.push((true, group, index, 0, 0, shard.to_vec())),
+                    Shard::Parity {
+                        group,
+                        index,
+                        data_count,
+                        parity_count,
+                        shard,
+                    } => shards.push((
+                        false,
+                        group,
+                        index,
+                        data_count,
+                        parity_count,
+                        shard.to_vec(),
+                    )),
                 });
             }
             // the first data shard of every group is lost: parity must bring it back
             for (data, g, idx, k, m, sh) in shards.into_iter().skip(1) {
-                let out = if data { dec.data(g, idx, &sh) } else { dec.parity(g, idx, k, m, &sh) };
+                let out = if data {
+                    dec.data(g, idx, &sh)
+                } else {
+                    dec.parity(g, idx, k, m, &sh)
+                };
                 if out.iter().any(|x| x == format!("a{}", i).as_bytes()) {
                     lost_and_back += 1;
                 }
@@ -313,14 +404,26 @@ mod tests {
     fn collect(sent: &mut Vec<Sent>) -> impl FnMut(Shard<'_>) + '_ {
         move |s| {
             sent.push(match s {
-                Shard::Data { group, index, shard } => Sent::Data(group, index, shard.to_vec()),
-                Shard::Parity { group, index, data_count, parity_count, shard } => Sent::Parity(group, index, data_count, parity_count, shard.to_vec()),
+                Shard::Data {
+                    group,
+                    index,
+                    shard,
+                } => Sent::Data(group, index, shard.to_vec()),
+                Shard::Parity {
+                    group,
+                    index,
+                    data_count,
+                    parity_count,
+                    shard,
+                } => Sent::Parity(group, index, data_count, parity_count, shard.to_vec()),
             })
         }
     }
 
     fn packet(i: usize) -> Vec<u8> {
-        (0..(24 + i * 37 % 1300)).map(|b| (b * 7 + i) as u8).collect()
+        (0..(24 + i * 37 % 1300))
+            .map(|b| (b * 7 + i) as u8)
+            .collect()
     }
 
     /// Feeds `sent` to a decoder, skipping the shards at `lost`, and returns every packet the
@@ -361,7 +464,11 @@ mod tests {
         assert!(matches!(sent[3], Sent::Data(0, 3, _)));
         assert!(matches!(sent[4], Sent::Parity(0, 0, 4, 2, _)));
         assert!(matches!(sent[5], Sent::Parity(0, 1, 4, 2, _)));
-        assert_eq!(e.deadline(), None, "the next group opens with its first packet");
+        assert_eq!(
+            e.deadline(),
+            None,
+            "the next group opens with its first packet"
+        );
         e.push(&packet(9), now, &mut collect(&mut sent));
         assert!(matches!(sent[6], Sent::Data(1, 0, _)));
     }
@@ -399,8 +506,16 @@ mod tests {
         let mut e = FecEncoder::new(10, 3, delay);
         let mut sent = Vec::new();
         e.push(&packet(1), start, &mut collect(&mut sent));
-        e.push(&packet(2), start + Duration::from_millis(5), &mut collect(&mut sent));
-        assert_eq!(e.deadline(), Some(start + delay), "counted from the first packet");
+        e.push(
+            &packet(2),
+            start + Duration::from_millis(5),
+            &mut collect(&mut sent),
+        );
+        assert_eq!(
+            e.deadline(),
+            Some(start + delay),
+            "counted from the first packet"
+        );
         e.close_if_due(start + Duration::from_millis(19), &mut collect(&mut sent));
         assert_eq!(sent.len(), 2, "not due yet");
         e.close_if_due(start + delay, &mut collect(&mut sent));
@@ -429,10 +544,15 @@ mod tests {
         for s in sent.iter().skip(2).chain(sent.iter().skip(2)) {
             match s {
                 Sent::Data(g, idx, shard) => got.extend(d.data(*g, *idx, shard)),
-                Sent::Parity(g, idx, kk, mm, shard) => got.extend(d.parity(*g, *idx, *kk, *mm, shard)),
+                Sent::Parity(g, idx, kk, mm, shard) => {
+                    got.extend(d.parity(*g, *idx, *kk, *mm, shard))
+                }
             }
         }
-        assert!(got.iter().any(|p| *p == packets[1]), "shard 1 rebuilt from parity");
+        assert!(
+            got.iter().any(|p| *p == packets[1]),
+            "shard 1 rebuilt from parity"
+        );
     }
 
     #[test]

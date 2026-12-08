@@ -74,10 +74,23 @@ fn sample_of(q: &Value) -> Option<(i64, Sample)> {
     let at = q["at"].as_i64()?;
     let loss = q["loss"].as_f64()?;
     let jit = q["jit"].as_f64().unwrap_or(0.0);
-    if !loss.is_finite() || !jit.is_finite() || !(0.0..=100.0).contains(&loss) || !(0.0..=60_000.0).contains(&jit) {
+    if !loss.is_finite()
+        || !jit.is_finite()
+        || !(0.0..=100.0).contains(&loss)
+        || !(0.0..=60_000.0).contains(&jit)
+    {
         return None;
     }
-    Some((at, Sample { at, loss, ping: q["ping"].as_u64().unwrap_or(0).min(60_000), jit, max: q["max"].as_u64().unwrap_or(0).min(60_000) }))
+    Some((
+        at,
+        Sample {
+            at,
+            loss,
+            ping: q["ping"].as_u64().unwrap_or(0).min(60_000),
+            jit,
+            max: q["max"].as_u64().unwrap_or(0).min(60_000),
+        },
+    ))
 }
 
 /// Takes the newest result of every tunnel (called by the panel's tunnel loop every few seconds).
@@ -85,17 +98,31 @@ pub fn ingest(app: &App) {
     let live = live_quality(app);
     let mut h = hist().lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = last_seen().lock().unwrap_or_else(|e| e.into_inner());
-    take(&mut h, &mut seen, live.iter().map(|(tu, _, q)| (tu.id.as_str(), q.as_ref())).collect(), now());
+    take(
+        &mut h,
+        &mut seen,
+        live.iter()
+            .map(|(tu, _, q)| (tu.id.as_str(), q.as_ref()))
+            .collect(),
+        now(),
+    );
 }
 
 /// 3.85: a result is new when the agent's time of it changed, and it is kept with the panel's time: an agent
 /// whose clock ran ahead made every later result look old (none was taken until the panel's clock caught up),
 /// and one behind had its results dropped as older than the window at once
-fn take(h: &mut HashMap<String, VecDeque<Sample>>, seen: &mut HashMap<String, i64>, live: Vec<(&str, Option<&Value>)>, t: i64) {
+fn take(
+    h: &mut HashMap<String, VecDeque<Sample>>,
+    seen: &mut HashMap<String, i64>,
+    live: Vec<(&str, Option<&Value>)>,
+    t: i64,
+) {
     h.retain(|id, _| live.iter().any(|(x, _)| x == id));
     seen.retain(|id, _| live.iter().any(|(x, _)| x == id));
     for (id, q) in live {
-        let Some((agent_at, mut s)) = q.and_then(sample_of) else { continue };
+        let Some((agent_at, mut s)) = q.and_then(sample_of) else {
+            continue;
+        };
         if seen.get(id) == Some(&agent_at) {
             continue;
         }
@@ -182,7 +209,12 @@ fn dot(a: &Agg) -> &'static str {
 }
 
 fn line(a: &Agg) -> String {
-    format!("پینگ {}ms · افت {}% · لرزش {}ms", a.ping, num(a.loss), num(a.jit))
+    format!(
+        "پینگ {}ms · افت {}% · لرزش {}ms",
+        a.ping,
+        num(a.loss),
+        num(a.jit)
+    )
 }
 
 fn num(x: f64) -> String {
@@ -211,7 +243,11 @@ fn transport_name(t: &str) -> String {
 
 /// the pair of a tunnel, the same both ways round
 fn pair_key(tu: &Tunnel) -> String {
-    let (a, b) = if tu.entry <= tu.exit { (&tu.entry, &tu.exit) } else { (&tu.exit, &tu.entry) };
+    let (a, b) = if tu.entry <= tu.exit {
+        (&tu.entry, &tu.exit)
+    } else {
+        (&tu.exit, &tu.entry)
+    };
     format!("{}|{}", a, b)
 }
 
@@ -228,14 +264,24 @@ fn pairs(app: &App) -> Vec<Pair> {
     let t = now();
     let mut out: Vec<Pair> = vec![];
     for (tu, up, _) in live {
-        let v: Vec<Sample> = h.get(&tu.id).map(|d| d.iter().copied().collect()).unwrap_or_default();
-        let (w, hour) = (agg(&v, t, WINDOW, MIN_SAMPLES), agg(&v, t, KEEP, MIN_SAMPLES));
+        let v: Vec<Sample> = h
+            .get(&tu.id)
+            .map(|d| d.iter().copied().collect())
+            .unwrap_or_default();
+        let (w, hour) = (
+            agg(&v, t, WINDOW, MIN_SAMPLES),
+            agg(&v, t, KEEP, MIN_SAMPLES),
+        );
         let key = pair_key(&tu);
         match out.iter_mut().find(|p| p.key == key) {
             Some(p) => p.tunnels.push((tu, up, w, hour)),
             None => {
                 let (a, b) = pair_names(app, &tu.entry, &tu.exit);
-                out.push(Pair { key, name: format!("{} ↔ {}", a, b), tunnels: vec![(tu, up, w, hour)] });
+                out.push(Pair {
+                    key,
+                    name: format!("{} ↔ {}", a, b),
+                    tunnels: vec![(tu, up, w, hour)],
+                });
             }
         }
     }
@@ -253,7 +299,12 @@ pub fn health(app: &App) -> Vec<(String, String, bool, String)> {
     let ps = pairs(app);
     v.retain(|k, _| ps.iter().any(|p| &p.key == k));
     for p in ps {
-        let ws: Vec<Agg> = p.tunnels.iter().filter(|x| x.1).filter_map(|x| x.2).collect();
+        let ws: Vec<Agg> = p
+            .tunnels
+            .iter()
+            .filter(|x| x.1)
+            .filter_map(|x| x.2)
+            .collect();
         let Some(a) = pair_agg(&ws) else { continue };
         let bad = judge(v.get(&p.key).copied().unwrap_or(false), &a);
         v.insert(p.key.clone(), bad);
@@ -270,7 +321,9 @@ pub fn alerts_on(app: &App) -> bool {
 
 fn agg_json(a: &Option<Agg>) -> Value {
     match a {
-        Some(a) => serde_json::json!({ "ping": a.ping, "loss": round1(a.loss), "jit": round1(a.jit), "max": a.max, "level": level(a) }),
+        Some(a) => {
+            serde_json::json!({ "ping": a.ping, "loss": round1(a.loss), "jit": round1(a.jit), "max": a.max, "level": level(a) })
+        }
         None => Value::Null,
     }
 }
@@ -300,17 +353,35 @@ pub fn view(app: &App) -> Value {
     let h = hist().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let t = now();
     // (foreign server id, name, cc, tunnels: (json, up, window, hour))
-    let mut groups: Vec<(String, String, String, Vec<(Value, bool, Option<Agg>, Option<Agg>)>)> = vec![];
+    let mut groups: Vec<(
+        String,
+        String,
+        String,
+        Vec<(Value, bool, Option<Agg>, Option<Agg>)>,
+    )> = vec![];
     let mut last = 0i64;
     for (tu, up, _) in live {
-        let v: Vec<Sample> = h.get(&tu.id).map(|d| d.iter().copied().collect()).unwrap_or_default();
+        let v: Vec<Sample> = h
+            .get(&tu.id)
+            .map(|d| d.iter().copied().collect())
+            .unwrap_or_default();
         if let Some(s) = v.last() {
             last = last.max(s.at);
         }
-        let (w, hour) = (agg(&v, t, WINDOW, MIN_SAMPLES), agg(&v, t, KEEP, MIN_SAMPLES));
-        let (near, far) = if iran(&tu.exit) && !iran(&tu.entry) { (tu.exit.clone(), tu.entry.clone()) } else { (tu.entry.clone(), tu.exit.clone()) };
+        let (w, hour) = (
+            agg(&v, t, WINDOW, MIN_SAMPLES),
+            agg(&v, t, KEEP, MIN_SAMPLES),
+        );
+        let (near, far) = if iran(&tu.exit) && !iran(&tu.entry) {
+            (tu.exit.clone(), tu.entry.clone())
+        } else {
+            (tu.entry.clone(), tu.exit.clone())
+        };
         let (near_name, far_name) = pair_names(app, &tu.entry, &tu.exit);
-        let cc = ccs.get(&crate::exitgeo::srv_key(&far)).cloned().unwrap_or_default();
+        let cc = ccs
+            .get(&crate::exitgeo::srv_key(&far))
+            .cloned()
+            .unwrap_or_default();
         let (ln, links) = lanes.get(&tu.id).copied().unwrap_or((0, 0));
         let row = json!({
             "name": tu.name, "from": near_name, "from_id": near, "transport": transport_name(&tu.transport),
@@ -349,7 +420,11 @@ pub fn view(app: &App) -> Value {
         "good" => 3,
         _ => 4,
     };
-    out.sort_by(|a, b| rank(a["state"].as_str().unwrap_or("")).cmp(&rank(b["state"].as_str().unwrap_or(""))).then(a["name"].as_str().cmp(&b["name"].as_str())));
+    out.sort_by(|a, b| {
+        rank(a["state"].as_str().unwrap_or(""))
+            .cmp(&rank(b["state"].as_str().unwrap_or("")))
+            .then(a["name"].as_str().cmp(&b["name"].as_str()))
+    });
     json!({
         "servers": out, "at": t, "last": last, "alerts": alerts_on(app),
         "limits": { "bad_loss": BAD_LOSS, "bad_jit": BAD_JIT, "window_min": WINDOW / 60 },
@@ -370,25 +445,58 @@ pub fn report(app: &App) -> String {
     let verdict = verdicts().lock().unwrap_or_else(|e| e.into_inner()).clone();
     for p in ps {
         let mut block = String::new();
-        let ws: Vec<Agg> = p.tunnels.iter().filter(|x| x.1).filter_map(|x| x.2).collect();
-        let hs: Vec<Agg> = p.tunnels.iter().filter(|x| x.1).filter_map(|x| x.3).collect();
+        let ws: Vec<Agg> = p
+            .tunnels
+            .iter()
+            .filter(|x| x.1)
+            .filter_map(|x| x.2)
+            .collect();
+        let hs: Vec<Agg> = p
+            .tunnels
+            .iter()
+            .filter(|x| x.1)
+            .filter_map(|x| x.3)
+            .collect();
         let all_down = p.tunnels.iter().all(|x| !x.1);
         match pair_agg(&ws) {
             Some(a) => {
-                let d = if verdict.get(&p.key).copied().unwrap_or(false) || is_bad(&a) { "🔴" } else { dot(&a) };
+                let d = if verdict.get(&p.key).copied().unwrap_or(false) || is_bad(&a) {
+                    "🔴"
+                } else {
+                    dot(&a)
+                };
                 block.push_str(&format!("\n{} <b>{}</b>\n{}\n", d, esc(&p.name), line(&a)));
             }
-            None if all_down => block.push_str(&format!("\n🔴 <b>{}</b>\nهمهٔ تانل‌هایش قطع‌اند\n", esc(&p.name))),
-            None => block.push_str(&format!("\n⚪️ <b>{}</b>\nهنوز داده نیست (چند دقیقه صبر کنید)\n", esc(&p.name))),
+            None if all_down => block.push_str(&format!(
+                "\n🔴 <b>{}</b>\nهمهٔ تانل‌هایش قطع‌اند\n",
+                esc(&p.name)
+            )),
+            None => block.push_str(&format!(
+                "\n⚪️ <b>{}</b>\nهنوز داده نیست (چند دقیقه صبر کنید)\n",
+                esc(&p.name)
+            )),
         }
         if let Some(h) = pair_agg(&hs) {
-            block.push_str(&format!("<i>ساعت گذشته: افت {}% · لرزش {}ms · بدترین پینگ {}ms</i>\n", num(h.loss), num(h.jit), h.max));
+            block.push_str(&format!(
+                "<i>ساعت گذشته: افت {}% · لرزش {}ms · بدترین پینگ {}ms</i>\n",
+                num(h.loss),
+                num(h.jit),
+                h.max
+            ));
         }
         for (tu, up, w, _) in &p.tunnels {
             let tr = transport_name(&tu.transport);
             let row = match (up, w) {
                 (false, _) => format!("  🔴 {} · {}: قطع", esc(&tu.name), tr),
-                (true, Some(a)) => format!("  {} {} · {}: {}ms · {}% · {}ms", dot(a), esc(&tu.name), tr, a.ping, num(a.loss), num(a.jit)),
+                (true, Some(a)) => format!(
+                    "  {} {} · {}: {}ms · {}% · {}ms",
+                    dot(a),
+                    esc(&tu.name),
+                    tr,
+                    a.ping,
+                    num(a.loss),
+                    num(a.jit)
+                ),
                 (true, None) => format!("  ⚪️ {} · {}: هنوز داده نیست", esc(&tu.name), tr),
             };
             block.push_str(&row);
@@ -427,8 +535,15 @@ mod tests {
         let c = q(t - 86_400, 1.0);
         take(&mut h, &mut seen, vec![("x", Some(&c))], t + 120);
         assert_eq!(h["x"].len(), 3);
-        assert!(agg(&h["x"].iter().copied().collect::<Vec<_>>(), t + 120, 600, 1).is_some_and(|a| a.loss == 2.0));
-        for bad in [q(t, 101.0), q(t, -1.0), serde_json::json!({ "at": t, "loss": 1.0, "jit": 1e300 })] {
+        assert!(
+            agg(&h["x"].iter().copied().collect::<Vec<_>>(), t + 120, 600, 1)
+                .is_some_and(|a| a.loss == 2.0)
+        );
+        for bad in [
+            q(t, 101.0),
+            q(t, -1.0),
+            serde_json::json!({ "at": t, "loss": 1.0, "jit": 1e300 }),
+        ] {
             assert!(sample_of(&bad).is_none(), "{bad}");
         }
         // a tunnel gone leaves nothing
@@ -437,7 +552,13 @@ mod tests {
     }
 
     fn s(at: i64, loss: f64, jit: f64) -> Sample {
-        Sample { at, loss, ping: 70, jit, max: 90 }
+        Sample {
+            at,
+            loss,
+            ping: 70,
+            jit,
+            max: 90,
+        }
     }
 
     #[test]
@@ -454,8 +575,20 @@ mod tests {
 
     #[test]
     fn one_poor_tunnel_does_not_make_the_path_bad() {
-        let good = Agg { n: 10, loss: 0.0, ping: 75, jit: 3.0, max: 90 };
-        let poor = Agg { n: 10, loss: 15.0, ping: 120, jit: 80.0, max: 400 };
+        let good = Agg {
+            n: 10,
+            loss: 0.0,
+            ping: 75,
+            jit: 3.0,
+            max: 90,
+        };
+        let poor = Agg {
+            n: 10,
+            loss: 15.0,
+            ping: 120,
+            jit: 80.0,
+            max: 400,
+        };
         let p = pair_agg(&[good, good, poor]).unwrap();
         assert!(!is_bad(&p));
         let p = pair_agg(&[good, poor, poor]).unwrap();
@@ -464,7 +597,13 @@ mod tests {
 
     #[test]
     fn the_verdict_has_a_margin_so_it_does_not_flap() {
-        let a = |loss, jit| Agg { n: 10, loss, ping: 70, jit, max: 90 };
+        let a = |loss, jit| Agg {
+            n: 10,
+            loss,
+            ping: 70,
+            jit,
+            max: 90,
+        };
         assert!(judge(false, &a(4.0, 5.0)));
         assert!(judge(false, &a(0.0, 35.0)));
         // between good and bad: the last verdict stays

@@ -50,7 +50,9 @@ fn link_key(app: &App) -> &'static str {
 }
 
 fn hash_with(key: &str, code: &str) -> String {
-    let Ok(mut m) = Hmac::<Sha256>::new_from_slice(key.as_bytes()) else { return String::new() };
+    let Ok(mut m) = Hmac::<Sha256>::new_from_slice(key.as_bytes()) else {
+        return String::new();
+    };
     m.update(b"kanki-sub-link-v1:");
     m.update(code.as_bytes());
     hex::encode(m.finalize().into_bytes())[..HASH_LEN].to_string()
@@ -63,7 +65,9 @@ pub fn hash_of(app: &App, u: &User) -> String {
 
 /// Whether `h` has the form of a hashed link (anything else is refused before any lookup)
 pub fn valid_hash(h: &str) -> bool {
-    h.len() == HASH_LEN && h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    h.len() == HASH_LEN
+        && h.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 /// hash -> user id of every account, as of the last rebuild
@@ -120,9 +124,17 @@ pub fn user_by_hash(app: &App, h: &str) -> Option<User> {
             let mine = g.started;
             g.last = Some(std::time::Instant::now());
             drop(g);
-            let ids: HashMap<String, i64> = app.db.users().into_iter().map(|u| (hash_with(key, &u.sub_code()), u.id)).collect();
+            let ids: HashMap<String, i64> = app
+                .db
+                .users()
+                .into_iter()
+                .map(|u| (hash_with(key, &u.sub_code()), u.id))
+                .collect();
             let id = ids.get(h).copied();
-            index().lock().unwrap_or_else(|e| e.into_inner()).install(mine, db, ids);
+            index()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .install(mine, db, ids);
             id?
         }
     };
@@ -137,8 +149,16 @@ pub fn header_code(h: &axum::http::HeaderMap) -> Option<String> {
         .get(CODE_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
-        .or_else(|| h.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|s| s.trim().strip_prefix("Bearer ")).map(|s| s.trim().to_string()))?;
-    (!v.is_empty() && v.len() <= MAX_CODE && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')).then_some(v)
+        .or_else(|| {
+            h.get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().strip_prefix("Bearer "))
+                .map(|s| s.trim().to_string())
+        })?;
+    (!v.is_empty()
+        && v.len() <= MAX_CODE
+        && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    .then_some(v)
 }
 
 #[cfg(test)]
@@ -148,15 +168,26 @@ mod tests {
     #[test]
     fn a_hash_names_one_account_and_follows_its_code() {
         let app = crate::test_app();
-        let ua = app.db.create_user("hash-a", 0.0, 0, 1, "xray,hy2", "", "", 0).unwrap();
-        let ub = app.db.create_user("hash-b", 0.0, 0, 1, "xray,hy2", "", "", 0).unwrap();
+        let ua = app
+            .db
+            .create_user("hash-a", 0.0, 0, 1, "xray,hy2", "", "", 0)
+            .unwrap();
+        let ub = app
+            .db
+            .create_user("hash-b", 0.0, 0, 1, "xray,hy2", "", "", 0)
+            .unwrap();
         let (a, b) = (ua.id, ub.id);
         let (ha, hb) = (hash_of(&app, &ua), hash_of(&app, &ub));
         assert!(valid_hash(&ha) && ha != hb && !ha.contains(&ua.code));
         assert_eq!(user_by_hash(&app, &ha).map(|u| u.id), Some(a));
         assert_eq!(user_by_hash(&app, &hb).map(|u| u.id), Some(b));
         // a new code: the old link stops, the new one works
-        app.db.exec("UPDATE users SET code='renewedcode0123456789' WHERE id=?1", &[&a]).unwrap();
+        app.db
+            .exec(
+                "UPDATE users SET code='renewedcode0123456789' WHERE id=?1",
+                &[&a],
+            )
+            .unwrap();
         assert!(user_by_hash(&app, &ha).is_none());
         let fresh = hash_of(&app, &app.db.user(a).unwrap());
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -165,10 +196,19 @@ mod tests {
         index().lock().unwrap().last = None;
         assert_eq!(user_by_hash(&app, &fresh).map(|u| u.id), Some(a));
         // not a hash at all, or of another panel's key: nothing
-        for bad in ["", "zz", &ha.to_uppercase(), &format!("{}0", ha), "../../api/users0000000000000000000000000"] {
+        for bad in [
+            "",
+            "zz",
+            &ha.to_uppercase(),
+            &format!("{}0", ha),
+            "../../api/users0000000000000000000000000",
+        ] {
             assert!(user_by_hash(&app, bad).is_none(), "{}", bad);
         }
-        assert_ne!(hash_with("another panel's key 0123456789abcdef", &ua.sub_code()), ha);
+        assert_ne!(
+            hash_with("another panel's key 0123456789abcdef", &ua.sub_code()),
+            ha
+        );
     }
 
     /// a rebuild that started earlier but ended later never puts back the older accounts
@@ -179,7 +219,14 @@ mod tests {
         let older = HashMap::from([("h-old".to_string(), 1)]);
         i.install(2, 7, newer);
         i.install(1, 7, older);
-        assert_eq!((i.gen, i.ids.get("h-new").copied(), i.ids.get("h-old").copied()), (2, Some(2), None));
+        assert_eq!(
+            (
+                i.gen,
+                i.ids.get("h-new").copied(),
+                i.ids.get("h-old").copied()
+            ),
+            (2, Some(2), None)
+        );
         i.install(3, 8, HashMap::new());
         assert_eq!((i.gen, i.db, i.ids.len()), (3, 8, 0));
     }
@@ -191,7 +238,10 @@ mod tests {
         h.insert(CODE_HEADER, "kanki-3-abcDEF123".parse().unwrap());
         assert_eq!(header_code(&h).as_deref(), Some("kanki-3-abcDEF123"));
         let mut h = axum::http::HeaderMap::new();
-        h.insert(axum::http::header::AUTHORIZATION, "Bearer kanki-4-xyz".parse().unwrap());
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer kanki-4-xyz".parse().unwrap(),
+        );
         assert_eq!(header_code(&h).as_deref(), Some("kanki-4-xyz"));
         for bad in ["kanki-1-a b", "kanki/../x", "", &"a".repeat(MAX_CODE + 1)] {
             let mut h = axum::http::HeaderMap::new();

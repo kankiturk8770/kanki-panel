@@ -3,124 +3,124 @@
 // (boxing it would only add an allocation per error), and the shared-state tuples are private to one module each.
 #![allow(clippy::result_large_err, clippy::type_complexity)]
 // core: database, shared helpers, SSL, pinned certificates, firewall, live numbers (src/core)
-#[path = "core/db.rs"]
-mod db;
-#[path = "core/util.rs"]
-mod util;
+#[path = "core/access.rs"]
+mod access;
+#[cfg(test)]
+#[path = "core/access_tests.rs"]
+mod access_tests;
 #[path = "core/caddy.rs"]
 mod caddy;
-#[path = "core/sys.rs"]
-mod sys;
-#[path = "core/secrets.rs"]
-mod secrets;
 #[path = "core/certbot.rs"]
 mod certbot;
-#[path = "core/pin.rs"]
-mod pin;
+#[path = "core/creds.rs"]
+mod creds;
+#[path = "core/db.rs"]
+mod db;
 #[path = "core/fw.rs"]
 mod fw;
 #[path = "core/live.rs"]
 mod live;
 #[path = "core/netq.rs"]
 mod netq;
-#[path = "core/access.rs"]
-mod access;
-#[path = "core/sign.rs"]
-mod sign;
-#[path = "core/creds.rs"]
-mod creds;
+#[path = "core/pin.rs"]
+mod pin;
 #[path = "core/release.rs"]
 mod release;
+#[path = "core/secrets.rs"]
+mod secrets;
+#[path = "core/sign.rs"]
+mod sign;
 #[cfg(test)]
 #[path = "core/sign_tests.rs"]
 mod sign_tests;
-#[cfg(test)]
-#[path = "core/access_tests.rs"]
-mod access_tests;
+#[path = "core/sys.rs"]
+mod sys;
+#[path = "core/util.rs"]
+mod util;
 
 // panel: the admin panel's web server and API, login and tokens, request limits, system and updates, backups (src/panel)
+#[path = "panel/admin.rs"]
+mod admin;
 #[path = "panel/api.rs"]
 mod api;
 #[path = "panel/auth.rs"]
 mod auth;
-#[path = "panel/limit.rs"]
-mod limit;
-#[path = "panel/admin.rs"]
-mod admin;
 #[path = "panel/backup.rs"]
 mod backup;
 #[path = "panel/bkcrypt.rs"]
 mod bkcrypt;
-#[path = "panel/migrate.rs"]
-mod migrate;
-#[path = "panel/cleanup.rs"]
-mod cleanup;
 #[path = "panel/cdn.rs"]
 mod cdn;
+#[path = "panel/cleanup.rs"]
+mod cleanup;
+#[path = "panel/limit.rs"]
+mod limit;
+#[path = "panel/migrate.rs"]
+mod migrate;
 
 // servers: VPN servers (add, edit, remove), cores on/off per server, the second config through a tunnel, exit country (src/servers)
-#[path = "servers/servers.rs"]
-mod servers;
 #[path = "servers/cores.rs"]
 mod cores;
-#[path = "servers/twin.rs"]
-mod twin;
 #[path = "servers/direct.rs"]
 mod direct;
 #[path = "servers/exitgeo.rs"]
 mod exitgeo;
+#[path = "servers/servers.rs"]
+mod servers;
 #[path = "servers/traffic.rs"]
 mod srvtraffic;
+#[path = "servers/twin.rs"]
+mod twin;
 
 // subscription: the subscription on an Iran server or its own domain, users' devices, app files (src/subscription)
-#[path = "subscription/subiran.rs"]
-mod subiran;
-#[path = "subscription/subdomain.rs"]
-mod subdomain;
-#[path = "subscription/devices.rs"]
-mod devices;
 #[path = "subscription/apps.rs"]
 mod apps;
 #[path = "subscription/clientdl.rs"]
 mod clientdl;
+#[path = "subscription/devices.rs"]
+mod devices;
+#[path = "subscription/subdomain.rs"]
+mod subdomain;
+#[path = "subscription/subiran.rs"]
+mod subiran;
 #[path = "subscription/sublink.rs"]
 mod sublink;
 
 // vpn: the VPN cores and syncing users to the servers (src/vpn)
-#[path = "vpn/wg.rs"]
-mod wg;
-#[path = "vpn/isolate.rs"]
-mod isolate;
-#[path = "vpn/hy2.rs"]
-mod hy2;
-#[path = "vpn/sync.rs"]
-mod sync;
 #[path = "vpn/amnezia.rs"]
 mod amnezia;
+#[path = "vpn/hy2.rs"]
+mod hy2;
+#[path = "vpn/isolate.rs"]
+mod isolate;
 #[path = "vpn/mtu.rs"]
 mod mtu;
+#[path = "vpn/sync.rs"]
+mod sync;
+#[path = "vpn/wg.rs"]
+mod wg;
 
 // bot: the Telegram sales bot, its shop and mini app, the smart channel, the AI writer (src/bot)
+#[path = "bot/ai.rs"]
+mod ai;
+#[path = "bot/appapi.rs"]
+mod appapi;
 #[path = "bot/bot.rs"]
 mod bot;
+#[path = "bot/buttons.rs"]
+mod buttons;
+#[path = "bot/channel.rs"]
+mod channel;
+#[path = "bot/miniapp.rs"]
+mod miniapp;
+#[path = "bot/monitor.rs"]
+mod monitor;
+#[path = "bot/pay.rs"]
+mod pay;
 #[path = "bot/shop.rs"]
 mod shop;
 #[path = "bot/upgrade.rs"]
 mod upgrade;
-#[path = "bot/miniapp.rs"]
-mod miniapp;
-#[path = "bot/channel.rs"]
-mod channel;
-#[path = "bot/ai.rs"]
-mod ai;
-#[path = "bot/pay.rs"]
-mod pay;
-#[path = "bot/appapi.rs"]
-mod appapi;
-#[path = "bot/buttons.rs"]
-mod buttons;
-#[path = "bot/monitor.rs"]
-mod monitor;
 
 // tunnel: tunnels between servers and tunnel servers; the wire protocols in src/tunnel/transport
 mod tunnel;
@@ -130,7 +130,6 @@ mod xray;
 
 // dns: Kanki DNS
 mod dns;
-
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicI64;
@@ -176,7 +175,10 @@ pub(crate) fn test_app_env(extra: &[(&str, &str)]) -> std::sync::Arc<App> {
     // DATA_DIR in the test's own directory: a test never writes to the real /var/lib/kanki (nor needs root for it)
     let mut env = HashMap::from([
         ("DOMAIN".to_string(), "fi.example.com".to_string()),
-        ("BACKUP_PASS_FILE".to_string(), dir.join("backup.pass").to_string_lossy().to_string()),
+        (
+            "BACKUP_PASS_FILE".to_string(),
+            dir.join("backup.pass").to_string_lossy().to_string(),
+        ),
         ("DATA_DIR".to_string(), dir.to_string_lossy().to_string()),
     ]);
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
@@ -185,15 +187,25 @@ pub(crate) fn test_app_env(extra: &[(&str, &str)]) -> std::sync::Arc<App> {
     std::sync::Arc::new(App {
         db,
         env,
-        hy2_allowed: Mutex::new(Default::default()), limits: Mutex::new(Default::default()), reported: Mutex::new(Default::default()),
-        login_fails: Mutex::new(Default::default()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-        http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(Default::default()),
+        hy2_allowed: Mutex::new(Default::default()),
+        limits: Mutex::new(Default::default()),
+        reported: Mutex::new(Default::default()),
+        login_fails: Mutex::new(Default::default()),
+        sync_lock: tokio::sync::Mutex::new(()),
+        bot_alive: AtomicI64::new(0),
+        http: reqwest::Client::new(),
+        http_insecure: reqwest::Client::new(),
+        pin_clients: Mutex::new(Default::default()),
     })
 }
 
 impl App {
     pub fn client(&self, insecure: bool) -> &reqwest::Client {
-        if insecure { &self.http_insecure } else { &self.http }
+        if insecure {
+            &self.http_insecure
+        } else {
+            &self.http
+        }
     }
     /// HTTP client for one node: CA-checked, or certificate-pinned (TOFU) when the node has a
     /// self-signed certificate. The pin lives in {data_dir}/nodepins/<key>.pin: the first
@@ -206,12 +218,19 @@ impl App {
         let key = pin_key(key);
         let mut g = self.pin_clients.lock().unwrap_or_else(|e| e.into_inner());
         g.entry(key.clone())
-            .or_insert_with(|| Arc::new(crate::pin::pinned_client(&self.node_pin_file(&key), std::time::Duration::from_secs(125))))
+            .or_insert_with(|| {
+                Arc::new(crate::pin::pinned_client(
+                    &self.node_pin_file(&key),
+                    std::time::Duration::from_secs(125),
+                ))
+            })
             .clone()
     }
     /// {data_dir}/nodepins/<key>.pin
     pub fn node_pin_file(&self, key: &str) -> std::path::PathBuf {
-        std::path::PathBuf::from(self.data_dir()).join("nodepins").join(format!("{}.pin", pin_key(key)))
+        std::path::PathBuf::from(self.data_dir())
+            .join("nodepins")
+            .join(format!("{}.pin", pin_key(key)))
     }
     /// Forgets the certificate pins of a node (by id and by address, files and cached clients):
     /// on delete, on a new address / certificate setting, and when a reinstalled node joins again
@@ -232,7 +251,10 @@ impl App {
         if let Err(e) = std::fs::copy(self.node_pin_file(addr), self.node_pin_file(id)) {
             eprintln!("{}: the certificate pin of {} not kept: {}", id, addr, e);
         }
-        self.pin_clients.lock().unwrap_or_else(|e| e.into_inner()).remove(&pin_key(id));
+        self.pin_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&pin_key(id));
     }
     /// The pin a joining node's first contact made under the one-off key `probe` becomes the pin of its
     /// address and id (their old pins go only now, once the new node answered with its token); the probe's
@@ -251,13 +273,24 @@ impl App {
         self.forget_node_pins(probe, probe);
     }
     pub fn data_dir(&self) -> String {
-        self.env.get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into())
+        self.env
+            .get("DATA_DIR")
+            .cloned()
+            .unwrap_or_else(|| "/var/lib/kanki".into())
     }
 }
 
 /// a node id or address as a file name
 fn pin_key(key: &str) -> String {
-    key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+    key.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn usage() {
@@ -295,7 +328,11 @@ fn secure_files(data: &str) {
             eprintln!("permissions: {}/{}: {}", data, f, e);
         }
     }
-    for f in [ENV_PATH, "/etc/wireguard/wg0.conf", "/etc/amnezia/amneziawg/awg0.conf"] {
+    for f in [
+        ENV_PATH,
+        "/etc/wireguard/wg0.conf",
+        "/etc/amnezia/amneziawg/awg0.conf",
+    ] {
         if let Err(e) = util::chmod_if_present(f, 0o600) {
             eprintln!("permissions: {}: {}", f, e);
         }
@@ -309,7 +346,8 @@ fn secure_files(data: &str) {
 /// Units installed before 3.68 get the hardening of new installs as a drop-in (PrivateTmp, NoNewPrivileges);
 /// it takes effect at their next restart
 fn harden_units() {
-    const DROP: &str = "# written by kanki-panel 3.68\n[Service]\nPrivateTmp=true\nNoNewPrivileges=true\n";
+    const DROP: &str =
+        "# written by kanki-panel 3.68\n[Service]\nPrivateTmp=true\nNoNewPrivileges=true\n";
     let mut wrote = false;
     for unit in ["kanki-panel", "kanki-node", "kanki-tunnel"] {
         if !std::path::Path::new(&format!("/etc/systemd/system/{}.service", unit)).exists() {
@@ -317,7 +355,10 @@ fn harden_units() {
         }
         let dir = format!("/etc/systemd/system/{}.service.d", unit);
         let f = format!("{}/10-kanki-hardening.conf", dir);
-        if std::fs::read_to_string(&f).map(|t| t == DROP).unwrap_or(false) {
+        if std::fs::read_to_string(&f)
+            .map(|t| t == DROP)
+            .unwrap_or(false)
+        {
             continue;
         }
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&f, DROP)) {
@@ -327,7 +368,10 @@ fn harden_units() {
         wrote = true;
     }
     if wrote {
-        match std::process::Command::new("systemctl").arg("daemon-reload").status() {
+        match std::process::Command::new("systemctl")
+            .arg("daemon-reload")
+            .status()
+        {
             Ok(s) if s.success() => {}
             other => eprintln!("hardening: systemctl daemon-reload: {:?}", other),
         }
@@ -340,7 +384,8 @@ async fn main() {
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("serve");
     // SIGTERM (systemd stop, update) skips Drop: take the faketcp iptables rules away first
     tokio::spawn(async {
-        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             s.recv().await;
             tunnel::faketcp::remove_own_rules();
             std::process::exit(0);
@@ -438,7 +483,10 @@ async fn main() {
     };
 
     let env = util::load_env(ENV_PATH);
-    let data = env.get("DATA_DIR").cloned().unwrap_or_else(|| "/var/lib/kanki".into());
+    let data = env
+        .get("DATA_DIR")
+        .cloned()
+        .unwrap_or_else(|| "/var/lib/kanki".into());
     if let Err(e) = util::private_dir(&data) {
         eprintln!("{}: {}", data, e);
         std::process::exit(1);
@@ -474,7 +522,10 @@ async fn main() {
             db.set("totp_on", "0");
             db.set("force_2fa", "0");
             if let Err(e) = db.exec("DELETE FROM sessions", &[]) {
-                eprintln!("the admin was reset but the open sessions were not ended: {}", e);
+                eprintln!(
+                    "the admin was reset but the open sessions were not ended: {}",
+                    e
+                );
                 std::process::exit(1);
             }
             println!("Admin reset. Restart the panel: systemctl restart kanki-panel");
@@ -485,7 +536,14 @@ async fn main() {
             db.set("bot_token", &token);
             db.set("bot_admins", &admins);
             db.set("bot_paused", "0");
-            println!("{}", if token.is_empty() { "Telegram bot removed." } else { "Telegram bot saved." });
+            println!(
+                "{}",
+                if token.is_empty() {
+                    "Telegram bot removed."
+                } else {
+                    "Telegram bot saved."
+                }
+            );
             return;
         }
         Some(OneShot::ResetSecurity) => {
@@ -502,7 +560,11 @@ async fn main() {
     // 3.68: the data folder (database, its WAL, keys, backups' work files) is root's alone
     secure_files(&data);
     // 3.69: no signed request made before this start is taken (the nonces seen before a restart are gone)
-    sign::init_floor(&format!("{}/sig-floor-{}", data, if cmd == "node" { "node" } else { "panel" }));
+    sign::init_floor(&format!(
+        "{}/sig-floor-{}",
+        data,
+        if cmd == "node" { "node" } else { "panel" }
+    ));
 
     let mk = |insecure: bool| {
         let c = reqwest::Client::builder()
@@ -543,7 +605,11 @@ async fn main() {
     netq::spawn();
 
     if cmd == "node" {
-        let port = app.env.get("NODE_PORT").cloned().unwrap_or_else(|| "2096".into());
+        let port = app
+            .env
+            .get("NODE_PORT")
+            .cloned()
+            .unwrap_or_else(|| "2096".into());
         // new installs put Caddy (TLS) in front and bind locally; old installs listened publicly
         // 3.68: without NODE_BIND a node with Caddy in front (NODE_PUBLIC_PORT set by the installer) binds only to
         // 127.0.0.1; an old plain-HTTP node (no Caddy) keeps 0.0.0.0 so the panel still reaches it
@@ -561,7 +627,11 @@ async fn main() {
 
     // main server: local node + legacy API key
     if app.db.node("local").is_none() {
-        let name = app.env.get("LOCAL_NAME").cloned().unwrap_or_else(|| "Main".into());
+        let name = app
+            .env
+            .get("LOCAL_NAME")
+            .cloned()
+            .unwrap_or_else(|| "Main".into());
         if let Err(e) = app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online) VALUES('local',?1,'','','',1)", &[&name]) {
             eprintln!("the panel server could not be added: {}", e);
         }
@@ -615,17 +685,31 @@ async fn main() {
     // the alerts (servers, tunnels, paths) and the report bot when it has its own token
     monitor::start(app.clone());
 
-    let port = app.env.get("PANEL_PORT").cloned().unwrap_or_else(|| "8080".into());
-    let bind = app.env.get("PANEL_BIND").cloned().unwrap_or_else(|| "127.0.0.1".into());
+    let port = app
+        .env
+        .get("PANEL_PORT")
+        .cloned()
+        .unwrap_or_else(|| "8080".into());
+    let bind = app
+        .env
+        .get("PANEL_BIND")
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1".into());
     serve_on("kanki panel", &bind, &port, api::master_router(app)).await;
 }
 
 /// The one-shot command `cmd` with its arguments checked (`secret` reads a secret argument, "-" = stdin), None for
 /// any other command
-fn parse_one_shot(cmd: &str, args: &[String], secret: impl Fn(Option<&String>) -> String) -> Result<Option<OneShot>, String> {
+fn parse_one_shot(
+    cmd: &str,
+    args: &[String],
+    secret: impl Fn(Option<&String>) -> String,
+) -> Result<Option<OneShot>, String> {
     match cmd {
         "reset-admin" => {
-            let Some(u) = args.get(2).map(|u| u.trim().to_string()).filter(|u| !u.is_empty() && u.chars().count() <= 64 && !u.chars().any(char::is_control)) else {
+            let Some(u) = args.get(2).map(|u| u.trim().to_string()).filter(|u| {
+                !u.is_empty() && u.chars().count() <= 64 && !u.chars().any(char::is_control)
+            }) else {
                 return Err("usage: kanki-panel reset-admin <user> -   (the password on stdin; the user is 1 to 64 characters)".into());
             };
             if auth::reserved_admin_name(&u) {
@@ -633,17 +717,33 @@ fn parse_one_shot(cmd: &str, args: &[String], secret: impl Fn(Option<&String>) -
             }
             let p = secret(args.get(3));
             if p.chars().count() < auth::MIN_PASSWORD {
-                return Err(format!("the password must be at least {} characters", auth::MIN_PASSWORD));
+                return Err(format!(
+                    "the password must be at least {} characters",
+                    auth::MIN_PASSWORD
+                ));
             }
             Ok(Some(OneShot::ResetAdmin(u, p)))
         }
         "set-bot" => {
             let token = secret(args.get(2)).trim().to_string();
-            let admins = args.get(3).map(|a| a.trim().to_string()).unwrap_or_default();
+            let admins = args
+                .get(3)
+                .map(|a| a.trim().to_string())
+                .unwrap_or_default();
             // a bot token is <digits>:<letters, digits, - and _>; the admins are Telegram ids, comma separated
             let token_ok = token.is_empty()
-                || token.split_once(':').is_some_and(|(id, k)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()) && (30..=64).contains(&k.len()) && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
-            let admins_ok = admins.split(',').map(|a| a.trim()).filter(|a| !a.is_empty()).all(|a| a.len() <= 20 && a.bytes().all(|c| c.is_ascii_digit()));
+                || token.split_once(':').is_some_and(|(id, k)| {
+                    !id.is_empty()
+                        && id.bytes().all(|c| c.is_ascii_digit())
+                        && (30..=64).contains(&k.len())
+                        && k.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                });
+            let admins_ok = admins
+                .split(',')
+                .map(|a| a.trim())
+                .filter(|a| !a.is_empty())
+                .all(|a| a.len() <= 20 && a.bytes().all(|c| c.is_ascii_digit()));
             if !token_ok || !admins_ok {
                 return Err("usage: kanki-panel set-bot <token|-> [admin id,admin id]   (a token from @BotFather, numeric Telegram ids)".into());
             }
@@ -669,7 +769,10 @@ async fn serve_on(what: &str, bind: &str, port: &str, router: axum::Router) {
         eprintln!("{}: the port {:?} is not a port", what, port);
         std::process::exit(1);
     };
-    let addr = tunnel::engine::host_port(bind.trim().trim_start_matches('[').trim_end_matches(']'), port);
+    let addr = tunnel::engine::host_port(
+        bind.trim().trim_start_matches('[').trim_end_matches(']'),
+        port,
+    );
     eprintln!("{} {} on {}", what, VERSION, addr);
     let l = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
@@ -678,7 +781,12 @@ async fn serve_on(what: &str, bind: &str, port: &str, router: axum::Router) {
             std::process::exit(1);
         }
     };
-    let r = axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(stop_signal()).await;
+    let r = axum::serve(
+        l,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop_signal())
+    .await;
     if let Err(e) = r {
         eprintln!("{}: {}", what, e);
         std::process::exit(1);
@@ -697,7 +805,10 @@ async fn stop_signal() {
             }
         }
         Err(e) => {
-            eprintln!("SIGTERM cannot be caught ({}): only Ctrl-C stops gracefully", e);
+            eprintln!(
+                "SIGTERM cannot be caught ({}): only Ctrl-C stops gracefully",
+                e
+            );
             if let Err(e) = tokio::signal::ctrl_c().await {
                 eprintln!("Ctrl-C: {}", e);
                 std::future::pending::<()>().await;
@@ -715,16 +826,54 @@ mod cli_tests {
         let a = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
         let pw = |_: Option<&String>| "a-long-enough-password".to_string();
         // the name is saved trimmed
-        assert_eq!(parse_one_shot("reset-admin", &a(&["k", "reset-admin", "  boss  ", "-"]), pw), Ok(Some(OneShot::ResetAdmin("boss".into(), "a-long-enough-password".into()))));
-        for bad in [&["k", "reset-admin"][..], &["k", "reset-admin", "   "], &["k", "reset-admin", "a\nb"]] {
-            assert!(parse_one_shot("reset-admin", &a(bad), pw).is_err(), "{:?}", bad);
+        assert_eq!(
+            parse_one_shot(
+                "reset-admin",
+                &a(&["k", "reset-admin", "  boss  ", "-"]),
+                pw
+            ),
+            Ok(Some(OneShot::ResetAdmin(
+                "boss".into(),
+                "a-long-enough-password".into()
+            )))
+        );
+        for bad in [
+            &["k", "reset-admin"][..],
+            &["k", "reset-admin", "   "],
+            &["k", "reset-admin", "a\nb"],
+        ] {
+            assert!(
+                parse_one_shot("reset-admin", &a(bad), pw).is_err(),
+                "{:?}",
+                bad
+            );
         }
-        assert!(parse_one_shot("reset-admin", &a(&["k", "reset-admin", "boss", "-"]), |_| "short".into()).is_err());
+        assert!(parse_one_shot(
+            "reset-admin",
+            &a(&["k", "reset-admin", "boss", "-"]),
+            |_| "short".into()
+        )
+        .is_err());
         let tok = format!("123456:{}", "A".repeat(35));
-        assert_eq!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-", " 1,2 "]), |_| tok.clone()), Ok(Some(OneShot::SetBot(tok.clone(), "1,2".into()))));
-        assert_eq!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-"]), |_| String::new()), Ok(Some(OneShot::SetBot(String::new(), String::new()))));
-        assert!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-"]), |_| "not a token".into()).is_err());
-        assert!(parse_one_shot("set-bot", &a(&["k", "set-bot", "-", "1;rm"]), |_| tok.clone()).is_err());
+        assert_eq!(
+            parse_one_shot("set-bot", &a(&["k", "set-bot", "-", " 1,2 "]), |_| tok
+                .clone()),
+            Ok(Some(OneShot::SetBot(tok.clone(), "1,2".into())))
+        );
+        assert_eq!(
+            parse_one_shot("set-bot", &a(&["k", "set-bot", "-"]), |_| String::new()),
+            Ok(Some(OneShot::SetBot(String::new(), String::new())))
+        );
+        assert!(
+            parse_one_shot("set-bot", &a(&["k", "set-bot", "-"]), |_| "not a token"
+                .into())
+            .is_err()
+        );
+        assert!(
+            parse_one_shot("set-bot", &a(&["k", "set-bot", "-", "1;rm"]), |_| tok
+                .clone())
+            .is_err()
+        );
         assert_eq!(parse_one_shot("serve", &a(&["k"]), pw), Ok(None));
     }
 }

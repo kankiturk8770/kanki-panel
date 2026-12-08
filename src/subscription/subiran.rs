@@ -88,15 +88,30 @@ pub fn relay_key(s: &SubIran) -> String {
     if s.token.is_empty() {
         return String::new();
     }
-    let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(s.token.as_bytes()) else { return String::new() };
+    let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(s.token.as_bytes()) else {
+        return String::new();
+    };
     m.update(b"kanki-relay-key-v1");
     hex::encode(m.finalize().into_bytes())
 }
 
-fn relay_mac(key: &str, ts: i64, nonce: &str, client: &str, method: &str, target: &str) -> Option<hmac::Hmac<sha2::Sha256>> {
+fn relay_mac(
+    key: &str,
+    ts: i64,
+    nonce: &str,
+    client: &str,
+    method: &str,
+    target: &str,
+) -> Option<hmac::Hmac<sha2::Sha256>> {
     use hmac::Mac;
     let mut m = hmac::Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).ok()?;
-    m.update(format!("kanki-relay-v1\n{}\n{}\n{}\n{}\n{}", ts, nonce, client, method, target).as_bytes());
+    m.update(
+        format!(
+            "kanki-relay-v1\n{}\n{}\n{}\n{}\n{}",
+            ts, nonce, client, method, target
+        )
+        .as_bytes(),
+    );
     Some(m)
 }
 
@@ -104,13 +119,21 @@ fn relay_mac(key: &str, ts: i64, nonce: &str, client: &str, method: &str, target
 pub fn relay_header(key: &str, client: &str, method: &str, target: &str, ts: i64) -> String {
     use hmac::Mac;
     let nonce = hex::encode(rand::random::<[u8; 16]>());
-    let sig = relay_mac(key, ts, &nonce, client, method, target).map(|m| hex::encode(m.finalize().into_bytes())).unwrap_or_default();
+    let sig = relay_mac(key, ts, &nonce, client, method, target)
+        .map(|m| hex::encode(m.finalize().into_bytes()))
+        .unwrap_or_default();
     format!("v1;{};{};{}", ts, nonce, sig)
 }
 
 /// The panel's side: the client address a relayed request carries, when its header was made with this panel's relay
 /// key for exactly this request (method, path) and this address, recently and only once
-pub fn verified_client(app: &App, h: &axum::http::HeaderMap, method: &str, target: &str, now: i64) -> Option<String> {
+pub fn verified_client(
+    app: &App,
+    h: &axum::http::HeaderMap,
+    method: &str,
+    target: &str,
+    now: i64,
+) -> Option<String> {
     use hmac::Mac;
     let v = h.get(RELAY_HEADER)?.to_str().ok()?;
     let key = relay_key(&settings(app));
@@ -119,7 +142,11 @@ pub fn verified_client(app: &App, h: &axum::http::HeaderMap, method: &str, targe
     }
     let mut it = v.split(';');
     let (ver, ts, nonce, sig) = (it.next()?, it.next()?, it.next()?, it.next()?);
-    if ver != "v1" || it.next().is_some() || nonce.len() != 32 || !nonce.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if ver != "v1"
+        || it.next().is_some()
+        || nonce.len() != 32
+        || !nonce.bytes().all(|c| c.is_ascii_hexdigit())
+    {
         return None;
     }
     let ts: i64 = ts.parse().ok()?;
@@ -127,10 +154,19 @@ pub fn verified_client(app: &App, h: &axum::http::HeaderMap, method: &str, targe
         return None;
     }
     // the address the relay named (the rightmost one: the relay adds exactly one)
-    let client = h.get("x-forwarded-for")?.to_str().ok()?.split(',').next_back()?.trim().to_string();
+    let client = h
+        .get("x-forwarded-for")?
+        .to_str()
+        .ok()?
+        .split(',')
+        .next_back()?
+        .trim()
+        .to_string();
     client.parse::<std::net::IpAddr>().ok()?;
     let sig = hex::decode(sig).ok()?;
-    relay_mac(&key, ts, nonce, &client, method, target)?.verify_slice(&sig).ok()?;
+    relay_mac(&key, ts, nonce, &client, method, target)?
+        .verify_slice(&sig)
+        .ok()?;
     crate::sign::remember_relay(&nonce.to_ascii_lowercase(), ts, now).then_some(client)
 }
 
@@ -139,7 +175,8 @@ pub fn settings(app: &App) -> SubIran {
 }
 
 fn save(app: &App, s: &SubIran) {
-    app.db.set("sub_iran", &serde_json::to_string(s).unwrap_or_default());
+    app.db
+        .set("sub_iran", &serde_json::to_string(s).unwrap_or_default());
 }
 
 /// The server was removed from the panel: the subscription is no longer served from it.
@@ -147,7 +184,14 @@ pub(crate) fn forget_server(app: &App, id: &str) {
     let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let s = settings(app);
     if s.server == id {
-        save(app, &SubIran { token: s.token, tunnel_port: s.tunnel_port, ..Default::default() });
+        save(
+            app,
+            &SubIran {
+                token: s.token,
+                tunnel_port: s.tunnel_port,
+                ..Default::default()
+            },
+        );
     }
 }
 
@@ -157,7 +201,11 @@ fn on(s: &SubIran) -> bool {
 
 /// https://domain, with the port unless it is 443
 pub fn link_base(domain: &str, port: u16) -> String {
-    if port == 443 || port == 0 { format!("https://{}", domain) } else { format!("https://{}:{}", domain, port) }
+    if port == 443 || port == 0 {
+        format!("https://{}", domain)
+    } else {
+        format!("https://{}:{}", domain, port)
+    }
 }
 
 /// Base of the subscription links when the Iran server serves them (None = not set up or not ready yet).
@@ -169,9 +217,26 @@ pub fn origin(app: &App) -> Option<String> {
 /// Where the panel's web listener is, from the panel server itself.
 fn panel_target(app: &App) -> (String, u16) {
     // an IPv6 address bare ("::1", not "[::1]"): it is bound as it is and put in brackets by `host_port`
-    let bind = app.env.get("PANEL_BIND").map(|s| s.trim().trim_start_matches('[').trim_end_matches(']').to_string()).unwrap_or_default();
-    let host = if bind.is_empty() || bind == "0.0.0.0" || bind == "::" || bind == "[::]" { "127.0.0.1".to_string() } else { bind };
-    let port = app.env.get("PANEL_PORT").and_then(|p| p.trim().parse().ok()).unwrap_or(8080);
+    let bind = app
+        .env
+        .get("PANEL_BIND")
+        .map(|s| {
+            s.trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string()
+        })
+        .unwrap_or_default();
+    let host = if bind.is_empty() || bind == "0.0.0.0" || bind == "::" || bind == "[::]" {
+        "127.0.0.1".to_string()
+    } else {
+        bind
+    };
+    let port = app
+        .env
+        .get("PANEL_PORT")
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or(8080);
     (host, port)
 }
 
@@ -184,12 +249,23 @@ pub fn reuse_port(list: &[Tunnel], sid: &str, host: &str, port: u16) -> Option<u
             let tg = t.target.trim();
             tg.is_empty() || tg == host || tg == "127.0.0.1" || tg == "localhost"
         })
-        .find_map(|t| parse_ports(&t.tcp).into_iter().find(|(_, b)| *b == port).map(|(a, _)| a))
+        .find_map(|t| {
+            parse_ports(&t.tcp)
+                .into_iter()
+                .find(|(_, b)| *b == port)
+                .map(|(a, _)| a)
+        })
 }
 
 fn upstream_port(app: &App, s: &SubIran) -> u16 {
     let (host, port) = panel_target(app);
-    reuse_port(&crate::tunnel::panel::kanki_tunnels(app), &s.server, &host, port).unwrap_or(LOCAL_PORT)
+    reuse_port(
+        &crate::tunnel::panel::kanki_tunnels(app),
+        &s.server,
+        &host,
+        port,
+    )
+    .unwrap_or(LOCAL_PORT)
 }
 
 /// Where the panel dials the hidden tunnel: the subscription domain itself. Its A record must point to the Iran
@@ -206,12 +282,23 @@ pub fn specs(app: &App, sid: &str) -> Vec<Spec> {
         return vec![];
     }
     let (host, port) = panel_target(app);
-    if reuse_port(&crate::tunnel::panel::kanki_tunnels(app), &s.server, &host, port).is_some() {
+    if reuse_port(
+        &crate::tunnel::panel::kanki_tunnels(app),
+        &s.server,
+        &host,
+        port,
+    )
+    .is_some()
+    {
         return vec![];
     }
     let role = if sid == "local" { "exit" } else { "entry" };
     // reverse: the Iran server (entry) listens, the panel dials it
-    let remote = if role == "exit" { dial(&s) } else { String::new() };
+    let remote = if role == "exit" {
+        dial(&s)
+    } else {
+        String::new()
+    };
     vec![Spec {
         id: TUNNEL_ID.into(),
         name: "Subscription on the Iran server".into(),
@@ -224,7 +311,14 @@ pub fn specs(app: &App, sid: &str) -> Vec<Spec> {
         conns: 4,
         path: "/".into(),
         // 3.72: a second port to the panel's TLS listener once the Iran agent can pass TLS through
-        tcp: if agent_passes(&s.server) { vec![format!("{}:{}", LOCAL_PORT, port), format!("{}:{}", LOCAL_TLS_PORT, PANEL_TLS_PORT)] } else { vec![format!("{}:{}", LOCAL_PORT, port)] },
+        tcp: if agent_passes(&s.server) {
+            vec![
+                format!("{}:{}", LOCAL_PORT, port),
+                format!("{}:{}", LOCAL_TLS_PORT, PANEL_TLS_PORT),
+            ]
+        } else {
+            vec![format!("{}:{}", LOCAL_PORT, port)]
+        },
         target: host,
         bind: "127.0.0.1".into(),
         ..Default::default()
@@ -244,7 +338,11 @@ pub fn cfg_for(app: &App, sid: &str) -> Value {
         upstream: format!("127.0.0.1:{}", upstream_port(app, &s)),
         relay_key: relay_key(&s),
         acme: m != "terminate",
-        passthrough: if m == "passthrough" { format!("127.0.0.1:{}", LOCAL_TLS_PORT) } else { String::new() },
+        passthrough: if m == "passthrough" {
+            format!("127.0.0.1:{}", LOCAL_TLS_PORT)
+        } else {
+            String::new()
+        },
     })
 }
 
@@ -259,20 +357,34 @@ pub fn ingest(app: &Arc<App>, sid: &str, st: &Value) {
     // 3.72: in passthrough the certificate is the panel's own: its end date is what the warning watches
     let mut st = st.clone();
     if st["mode"].as_str() == Some("passthrough") {
-        if let (Some(o), serde_json::Value::Object(h)) = (st.as_object_mut(), crate::certbot::health(&s.domain)) {
+        if let (Some(o), serde_json::Value::Object(h)) =
+            (st.as_object_mut(), crate::certbot::health(&s.domain))
+        {
             o.extend(h);
         }
     }
     let st = &st;
-    last_status().lock().unwrap_or_else(|e| e.into_inner()).insert(sid.to_string(), st.clone());
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(sid.to_string(), st.clone());
     if on(&s) && s.server == sid {
-        if let Some(text) = cert_warning(st, crate::util::now(), &app.db.get("subiran_cert_warned")) {
-            app.db.set("subiran_cert_warned", &crate::util::now().to_string());
+        if let Some(text) = cert_warning(st, crate::util::now(), &app.db.get("subiran_cert_warned"))
+        {
+            app.db
+                .set("subiran_cert_warned", &crate::util::now().to_string());
             let a = app.clone();
             tokio::spawn(async move { crate::backup::tell_admin(&a, &text).await });
         }
     }
-    let served = |s: &SubIran| on(s) && !s.ready && s.server == sid && st["active"].as_bool() == Some(true) && st["domain"].as_str() == Some(s.domain.as_str()) && st["port"].as_u64() == Some(s.port as u64);
+    let served = |s: &SubIran| {
+        on(s)
+            && !s.ready
+            && s.server == sid
+            && st["active"].as_bool() == Some(true)
+            && st["domain"].as_str() == Some(s.domain.as_str())
+            && st["port"].as_u64() == Some(s.port as u64)
+    };
     if served(&s) {
         // again under the lock: the admin may have changed the link since it was read above
         let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
@@ -296,7 +408,10 @@ fn cert_warning(st: &Value, now: i64, last: &str) -> Option<String> {
     let head = if end <= now {
         format!("⚠️ گواهی SSL لینک اشتراک ایران ({}) منقضی شده: اپ‌ها نمی‌توانند اشتراک را از آن بخوانند.", domain)
     } else {
-        format!("⚠️ گواهی SSL لینک اشتراک ایران ({}) {} روز دیگر تمام می‌شود و هنوز تمدید نشده.", domain, days)
+        format!(
+            "⚠️ گواهی SSL لینک اشتراک ایران ({}) {} روز دیگر تمام می‌شود و هنوز تمدید نشده.",
+            domain, days
+        )
     };
     Some(format!(
         "{}\n{}Let's Encrypt باید از بیرون ایران به پورت 80 آن سرور برسد. بعد از رفع مشکل: پنل › تنظیمات › لینک اشتراک ایران › «دوباره گرفتن SSL».",
@@ -316,7 +431,9 @@ mod cert_tests {
         assert!(super::cert_warning(&st(30), now, "").is_none());
         let t = super::cert_warning(&st(3), now, "").unwrap();
         assert!(t.contains("3 روز") && t.contains("port 80 closed"));
-        assert!(super::cert_warning(&st(-1), now, "").unwrap().contains("منقضی"));
+        assert!(super::cert_warning(&st(-1), now, "")
+            .unwrap()
+            .contains("منقضی"));
         // told an hour ago: not again yet
         assert!(super::cert_warning(&st(-1), now, &(now - 3600).to_string()).is_none());
         assert!(super::cert_warning(&json!({ "cert_end": 0 }), now, "").is_none());
@@ -328,11 +445,28 @@ mod cert_tests {
 /// Kanki DNS's ports.
 fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
     let mut v = vec![80, LOCAL_PORT, LOCAL_TLS_PORT];
-    for t in crate::tunnel::panel::tunnels(app).iter().filter(|t| t.enabled) {
-        v.extend(crate::tunnel::panel::tunnel_needs(t).into_iter().filter(|(s, _, udp)| s == sid && !udp).map(|(_, p, _)| p));
+    for t in crate::tunnel::panel::tunnels(app)
+        .iter()
+        .filter(|t| t.enabled)
+    {
+        v.extend(
+            crate::tunnel::panel::tunnel_needs(t)
+                .into_iter()
+                .filter(|(s, _, udp)| s == sid && !udp)
+                .map(|(_, p, _)| p),
+        );
     }
-    v.extend(crate::xray::panel::settings(app).inbounds.iter().filter(|i| i.enabled && i.server == sid).map(|i| i.port));
-    for s in crate::tunnel::panel::specs_of(app, sid).iter().filter(|s| s.id != TUNNEL_ID) {
+    v.extend(
+        crate::xray::panel::settings(app)
+            .inbounds
+            .iter()
+            .filter(|i| i.enabled && i.server == sid)
+            .map(|i| i.port),
+    );
+    for s in crate::tunnel::panel::specs_of(app, sid)
+        .iter()
+        .filter(|s| s.id != TUNNEL_ID)
+    {
         if s.listens() && s.port > 0 {
             v.push(s.port);
         }
@@ -359,7 +493,9 @@ fn edit() -> &'static Mutex<()> {
 // ------------------------------------------------------------------ admin API
 
 pub fn router() -> Router<Arc<App>> {
-    Router::new().route("/api/sub-iran", get(get_cfg).put(put_cfg)).route("/.well-known/acme-challenge/:token", get(acme_challenge))
+    Router::new()
+        .route("/api/sub-iran", get(get_cfg).put(put_cfg))
+        .route("/.well-known/acme-challenge/:token", get(acme_challenge))
 }
 
 async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
@@ -372,13 +508,28 @@ async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
         .map(|(k, v)| json!({ "id": k, "name": v, "ip": crate::tunnel::panel::seen_ip(k).unwrap_or_default(), "loc": locs.get(k).map(|x| x.0.clone()).unwrap_or_default() }))
         .collect();
     agents.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    let status = last_status().lock().unwrap_or_else(|e| e.into_inner()).get(&s.server).cloned().unwrap_or(Value::Null);
+    let status = last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&s.server)
+        .cloned()
+        .unwrap_or(Value::Null);
     let reused = on(&s) && upstream_port(&app, &s) != LOCAL_PORT;
     let links = |sid: &str| crate::tunnel::panel::links_of(sid, TUNNEL_ID);
-    let tunnel = if !on(&s) { "" } else if reused { "reused" } else if links(&s.server) > 0 && links("local") > 0 { "up" } else { "down" };
+    let tunnel = if !on(&s) {
+        ""
+    } else if reused {
+        "reused"
+    } else if links(&s.server) > 0 && links("local") > 0 {
+        "up"
+    } else {
+        "down"
+    };
     // why the hidden tunnel is down: each side as its own engine reports it
     let side = |sid: &str| match crate::tunnel::panel::status_of(sid, TUNNEL_ID) {
-        Some(st) => json!({ "runs": true, "links": st.links, "listening": st.listening, "error": st.error }),
+        Some(st) => {
+            json!({ "runs": true, "links": st.links, "listening": st.listening, "error": st.error })
+        }
         None => json!({ "runs": false }),
     };
     let seen_ago = crate::tunnel::panel::agent_state(&s.server).map(|x| crate::util::now() - x.0);
@@ -407,22 +558,46 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let mut s = settings(&app);
     let server = b["server"].as_str().unwrap_or("").trim().to_string();
-    let raw = b["domain"].as_str().unwrap_or("").trim().to_ascii_lowercase();
-    let domain = raw.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
+    let raw = b["domain"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let domain = raw
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string();
     // empty = off
     if server.is_empty() || domain.is_empty() {
-        save(&app, &SubIran { token: s.token, tunnel_port: s.tunnel_port, ..Default::default() });
+        save(
+            &app,
+            &SubIran {
+                token: s.token,
+                tunnel_port: s.tunnel_port,
+                ..Default::default()
+            },
+        );
         return Json(json!({ "ok": true })).into_response();
     }
     if !crate::tunnel::panel::server_names(&app).contains_key(&server) {
-        return err(StatusCode::BAD_REQUEST, "pick a tunnel server (add it first in Servers with its one-line install command)");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "pick a tunnel server (add it first in Servers with its one-line install command)",
+        );
     }
     if domain.len() > 253 || !crate::certbot::valid_domain(&domain) {
         return err(StatusCode::BAD_REQUEST, "Write a domain like sub.example.com (English letters; use the punycode form for a Persian domain)");
     }
-    let port = b["port"].as_u64().or_else(|| b["port"].as_str().and_then(|p| p.trim().parse().ok())).unwrap_or(DEFAULT_PORT as u64);
+    let port = b["port"]
+        .as_u64()
+        .or_else(|| b["port"].as_str().and_then(|p| p.trim().parse().ok()))
+        .unwrap_or(DEFAULT_PORT as u64);
     if !(1..=65535).contains(&port) {
-        return err(StatusCode::BAD_REQUEST, "the port is a number from 1 to 65535");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "the port is a number from 1 to 65535",
+        );
     }
     let port = port as u16;
     let taken = taken_ports(&app, &server);
@@ -431,7 +606,13 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     }
     // the hidden tunnel to the panel already listens on that server's port (it stays while the server stays)
     if s.server == server && s.tunnel_port != 0 && port == s.tunnel_port {
-        return err(StatusCode::BAD_REQUEST, &format!("port {} is used by this link's own hidden tunnel on that server; pick another one", port));
+        return err(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "port {} is used by this link's own hidden tunnel on that server; pick another one",
+                port
+            ),
+        );
     }
     let changed = s.server != server || s.domain != domain || s.port != port;
     // live: a program on that server already listens there (the subscription listener itself does not count)
@@ -441,7 +622,9 @@ async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
         }
     }
     if s.server != server || s.tunnel_port == 0 || taken.contains(&s.tunnel_port) {
-        s.tunnel_port = (TUNNEL_PORT..TUNNEL_PORT + 100).find(|p| !taken.contains(p) && *p != port).unwrap_or(TUNNEL_PORT);
+        s.tunnel_port = (TUNNEL_PORT..TUNNEL_PORT + 100)
+            .find(|p| !taken.contains(p) && *p != port)
+            .unwrap_or(TUNNEL_PORT);
     }
     if s.token.is_empty() {
         s.token = sha256_hex(&rand_token(40))[..40].to_string();
@@ -517,16 +700,27 @@ impl Runner {
                     }
                     Err(e) => eprintln!("subscription: {}", e),
                 }
-                self.task = Some(if c.passthrough.is_empty() { tokio::spawn(serve(c.clone(), self.status.clone())) } else { tokio::spawn(serve_pass(c.clone(), self.status.clone())) });
+                self.task = Some(if c.passthrough.is_empty() {
+                    tokio::spawn(serve(c.clone(), self.status.clone()))
+                } else {
+                    tokio::spawn(serve_pass(c.clone(), self.status.clone()))
+                });
                 if c.acme {
-                    self.acme = Some(tokio::spawn(acme_serve(c.domain.clone(), c.upstream.clone(), self.status.clone())));
+                    self.acme = Some(tokio::spawn(acme_serve(
+                        c.domain.clone(),
+                        c.upstream.clone(),
+                        self.status.clone(),
+                    )));
                 }
             }
             None => crate::sys::remove(std::path::Path::new(CACHE)),
         }
         // the old listener's port is closed and its certificate is no longer renewed here
         if let Some(old) = &self.cfg {
-            let same_domain = want.as_ref().map(|w| w.domain == old.domain).unwrap_or(false);
+            let same_domain = want
+                .as_ref()
+                .map(|w| w.domain == old.domain)
+                .unwrap_or(false);
             let (d, keep) = (old.domain.clone(), want.as_ref().map(|w| w.port));
             let acme_off = !want.as_ref().map(|w| w.acme).unwrap_or(false);
             let done = tokio::task::spawn_blocking(move || {
@@ -551,7 +745,10 @@ impl Runner {
 
     /// Null when there is no listener here
     pub fn status(&self) -> Value {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -559,7 +756,10 @@ fn acceptor(domain: &str) -> Result<tokio_rustls::TlsAcceptor, String> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let (cf, kf) = crate::certbot::files(domain);
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cf).map_err(|e| format!("{}: {:?}", cf, e))?.filter_map(|c| c.ok()).collect();
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cf)
+        .map_err(|e| format!("{}: {:?}", cf, e))?
+        .filter_map(|c| c.ok())
+        .collect();
     if certs.is_empty() {
         return Err(format!("no certificate in {}", cf));
     }
@@ -575,14 +775,17 @@ fn acceptor(domain: &str) -> Result<tokio_rustls::TlsAcceptor, String> {
 }
 
 fn cert_stamp(domain: &str) -> Option<std::time::SystemTime> {
-    std::fs::metadata(crate::certbot::files(domain).0).and_then(|m| m.modified()).ok()
+    std::fs::metadata(crate::certbot::files(domain).0)
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
     let set = |active: bool, ssl: bool, error: &str| {
         let mut v = json!({ "active": active, "ssl": ssl, "domain": c.domain, "port": c.port, "error": error });
         // when the certificate ends and why it was not renewed: an expired one looked healthy before
-        if let (Some(o), Value::Object(h)) = (v.as_object_mut(), crate::certbot::health(&c.domain)) {
+        if let (Some(o), Value::Object(h)) = (v.as_object_mut(), crate::certbot::health(&c.domain))
+        {
             o.extend(h);
         }
         *status.lock().unwrap_or_else(|e| e.into_inner()) = v;
@@ -590,7 +793,9 @@ async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
     loop {
         // SSL first: certbot frees port 80 by itself, and waits after a failure before it tries again
         let d = c.domain.clone();
-        let r = tokio::task::spawn_blocking(move || crate::certbot::ensure(&d, &[SSL_USER])).await.unwrap_or_else(|e| Err(e.to_string()));
+        let r = tokio::task::spawn_blocking(move || crate::certbot::ensure(&d, &[SSL_USER]))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
         let acc = match r.and_then(|_| acceptor(&c.domain)) {
             Ok(a) => a,
             Err(e) => {
@@ -608,7 +813,11 @@ async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
             }
         };
         let port = c.port;
-        if let Err(e) = tokio::task::spawn_blocking(move || crate::fw::sync("subsrv", vec![crate::fw::rule(port, false)])).await {
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            crate::fw::sync("subsrv", vec![crate::fw::rule(port, false)])
+        })
+        .await
+        {
             eprintln!("subscription: firewall: {}", e);
         }
         set(true, true, "");
@@ -679,7 +888,9 @@ pub fn allowed_path(target: &str) -> bool {
         return true;
     }
     // the admin API's own root too (`/tg/api/admin` without the slash)
-    let private = PRIVATE.iter().any(|p| path.starts_with(p) || path == p.trim_end_matches('/'));
+    let private = PRIVATE
+        .iter()
+        .any(|p| path.starts_with(p) || path == p.trim_end_matches('/'));
     !private && PUBLIC.iter().any(|p| path.starts_with(p))
 }
 
@@ -692,7 +903,11 @@ pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<(String, usize)
     let mut first = lines.next()?.split(' ');
     let (method, target, ver) = (first.next()?, first.next()?, first.next()?);
     let post = method == "POST" && POST_TO.iter().any(|p| target.starts_with(p));
-    if first.next().is_some() || !(method == "GET" || method == "HEAD" || post) || !ver.starts_with("HTTP/1.") || !allowed_path(target) {
+    if first.next().is_some()
+        || !(method == "GET" || method == "HEAD" || post)
+        || !ver.starts_with("HTTP/1.")
+        || !allowed_path(target)
+    {
         return None;
     }
     let (mut body, mut seen_cl) = (0usize, false);
@@ -703,7 +918,12 @@ pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<(String, usize)
         if l.starts_with(' ') || l.starts_with('\t') || l.contains('\n') || l.contains('\r') {
             return None;
         }
-        let name = l.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+        let name = l
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if post && name == "transfer-encoding" {
             return None;
         }
@@ -713,23 +933,49 @@ pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<(String, usize)
                 return None;
             }
             seen_cl = true;
-            let n: usize = l.split_once(':').map(|x| x.1.trim()).unwrap_or("").parse().ok()?;
+            let n: usize = l
+                .split_once(':')
+                .map(|x| x.1.trim())
+                .unwrap_or("")
+                .parse()
+                .ok()?;
             if n > APP_BODY_MAX {
                 return None;
             }
             body = n;
             continue;
         }
-        if ["connection", "keep-alive", "proxy-connection", "upgrade", "x-forwarded-for", "x-forwarded-proto", "x-real-ip", "forwarded", "te", "transfer-encoding", "content-length", RELAY_HEADER].contains(&name.as_str()) {
+        if [
+            "connection",
+            "keep-alive",
+            "proxy-connection",
+            "upgrade",
+            "x-forwarded-for",
+            "x-forwarded-proto",
+            "x-real-ip",
+            "forwarded",
+            "te",
+            "transfer-encoding",
+            "content-length",
+            RELAY_HEADER,
+        ]
+        .contains(&name.as_str())
+        {
             continue;
         }
         out.push_str(l);
         out.push_str("\r\n");
     }
-    out.push_str(&format!("X-Forwarded-For: {}\r\nX-Forwarded-Proto: https\r\n", client));
+    out.push_str(&format!(
+        "X-Forwarded-For: {}\r\nX-Forwarded-Proto: https\r\n",
+        client
+    ));
     // 3.69: the client's address signed for the panel, so its limits count each client, not the relay
     if !key.is_empty() {
-        out.push_str(&format!("X-Kanki-Relay: {}\r\n", relay_header(key, client, method, target, crate::util::now())));
+        out.push_str(&format!(
+            "X-Kanki-Relay: {}\r\n",
+            relay_header(key, client, method, target, crate::util::now())
+        ));
     }
     if post {
         out.push_str(&format!("Content-Length: {}\r\n", body));
@@ -738,8 +984,17 @@ pub fn proxy_head(head: &str, client: &str, key: &str) -> Option<(String, usize)
     Some((out, body))
 }
 
-async fn handle(tcp: tokio::net::TcpStream, client: String, acc: tokio_rustls::TlsAcceptor, upstream: &str, key: &str) -> Result<(), String> {
-    let tls = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp)).await.map_err(|_| "tls timeout")?.map_err(|e| e.to_string())?;
+async fn handle(
+    tcp: tokio::net::TcpStream,
+    client: String,
+    acc: tokio_rustls::TlsAcceptor,
+    upstream: &str,
+    key: &str,
+) -> Result<(), String> {
+    let tls = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp))
+        .await
+        .map_err(|_| "tls timeout")?
+        .map_err(|e| e.to_string())?;
     relay(tls, client, upstream, key).await
 }
 
@@ -758,7 +1013,10 @@ async fn accept_failed(what: &str, e: &std::io::Error) {
 }
 
 /// `b` written to `w`, which must read it within `WRITE_MAX`
-async fn write_in_time<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, b: &[u8]) -> Result<(), String> {
+async fn write_in_time<W: tokio::io::AsyncWrite + Unpin>(
+    w: &mut W,
+    b: &[u8],
+) -> Result<(), String> {
     match tokio::time::timeout(WRITE_MAX, w.write_all(b)).await {
         Ok(r) => r.map_err(|e| e.to_string()),
         Err(_) => Err("the other side stopped reading".into()),
@@ -778,7 +1036,12 @@ async fn refuse<S: tokio::io::AsyncWrite + Unpin>(c: &mut S, code: &str) -> Resu
 /// One request of an app or browser, already past TLS: its head (paths and headers checked by `proxy_head`,
 /// every app header kept: X-Kanki-Sub, X-Kanki-Device, X-Kanki-Seal, Authorization) goes to the panel, the
 /// answer comes back byte for byte (no redirect, no rewrite)
-pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(mut tls: S, client: String, upstream: &str, key: &str) -> Result<(), String> {
+pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut tls: S,
+    client: String,
+    upstream: &str,
+    key: &str,
+) -> Result<(), String> {
     // the request head
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 4096];
@@ -799,7 +1062,10 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
     })
     .await
     .map_err(|_| "read timeout")??;
-    let Some((head, body_len)) = std::str::from_utf8(&buf[..end]).ok().and_then(|h| proxy_head(h, &client, key)) else {
+    let Some((head, body_len)) = std::str::from_utf8(&buf[..end])
+        .ok()
+        .and_then(|h| proxy_head(h, &client, key))
+    else {
         return refuse(&mut tls, "404 Not Found").await;
     };
     // 3.77.1: the app API's small POST body (what came with the head, then the rest, never more than declared)
@@ -820,7 +1086,12 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
             return refuse(&mut tls, "400 Bad Request").await;
         }
     }
-    let mut up = match tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(upstream)).await {
+    let mut up = match tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::net::TcpStream::connect(upstream),
+    )
+    .await
+    {
         Ok(Ok(s)) => s,
         _ => {
             refuse(&mut tls, "502 Bad Gateway").await?;
@@ -878,18 +1149,29 @@ pub const PANEL_TLS_PORT: u16 = 10857;
 
 /// a.b.c >= b.b.c (a missing or odd part is 0)
 fn ver_ge(a: &str, b: &str) -> bool {
-    let p = |v: &str| v.trim_start_matches('v').split(['.', '-']).take(3).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let p = |v: &str| {
+        v.trim_start_matches('v')
+            .split(['.', '-'])
+            .take(3)
+            .map(|x| x.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
     p(a) >= p(b)
 }
 
 /// Does the Iran server's agent relay TLS untouched (reported version `PASS_FROM` or later)?
 fn agent_passes(sid: &str) -> bool {
-    crate::tunnel::panel::agent_state(sid).map(|x| ver_ge(&x.1, PASS_FROM)).unwrap_or(false)
+    crate::tunnel::panel::agent_state(sid)
+        .map(|x| ver_ge(&x.1, PASS_FROM))
+        .unwrap_or(false)
 }
 
 /// The panel's own certificate of the subscription domain exists and has more than 3 days left
 fn panel_cert_ok(domain: &str) -> bool {
-    crate::certbot::have(domain) && crate::certbot::not_after(domain).map(|e| e > crate::util::now() + 3 * 86400).unwrap_or(false)
+    crate::certbot::have(domain)
+        && crate::certbot::not_after(domain)
+            .map(|e| e > crate::util::now() + 3 * 86400)
+            .unwrap_or(false)
 }
 
 /// The mode of the relay: "passthrough", "acme" (the agent relays port 80 while the panel takes its certificate) or
@@ -935,7 +1217,9 @@ pub fn proxy_v2(src: std::net::SocketAddr, dst: std::net::SocketAddr) -> Vec<u8>
 
 /// Reads a PROXY protocol v2 header and gives the client's address (an IPv4-mapped IPv6 address as IPv4). Only the
 /// PROXY command over TCP is taken: LOCAL, UDP, UNIX, v1 text or anything malformed is an error (the connection drops).
-pub async fn read_proxy_v2<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result<std::net::IpAddr, String> {
+pub async fn read_proxy_v2<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+) -> Result<std::net::IpAddr, String> {
     let mut h = [0u8; 16];
     r.read_exact(&mut h).await.map_err(|e| e.to_string())?;
     if &h[..12] != b"\r\n\r\n\0\r\nQUIT\n" || h[12] != 0x21 {
@@ -953,7 +1237,10 @@ pub async fn read_proxy_v2<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result
             let mut a = [0u8; 16];
             a.copy_from_slice(&body[..16]);
             let ip = std::net::Ipv6Addr::from(a);
-            Ok(ip.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(std::net::IpAddr::V6(ip)))
+            Ok(ip
+                .to_ipv4_mapped()
+                .map(std::net::IpAddr::V4)
+                .unwrap_or(std::net::IpAddr::V6(ip)))
         }
         _ => Err("PROXY header: only TCP over IPv4 / IPv6".into()),
     }
@@ -961,15 +1248,27 @@ pub async fn read_proxy_v2<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result
 
 /// One client on the Iran server in passthrough mode: its ClientHello must name the subscription domain; then the
 /// PROXY header and every byte go to the panel's TLS listener, and back, untouched (never decrypted here).
-pub(crate) async fn pass_one(mut tcp: tokio::net::TcpStream, domain: &str, upstream: &str) -> Result<(), String> {
+pub(crate) async fn pass_one(
+    mut tcp: tokio::net::TcpStream,
+    domain: &str,
+    upstream: &str,
+) -> Result<(), String> {
     let peer = tcp.peer_addr().map_err(|e| e.to_string())?;
     let local = tcp.local_addr().map_err(|e| e.to_string())?;
     // the same reader as Kanki DNS's SNI routing (a hello over several records, at most one full record, 10 s)
-    let Some((hello, name)) = crate::dns::engine::read_hello(&mut tcp).await else { return Err("no TLS hello".into()) };
+    let Some((hello, name)) = crate::dns::engine::read_hello(&mut tcp).await else {
+        return Err("no TLS hello".into());
+    };
     if name != domain.trim().to_ascii_lowercase() {
         return Err("another server name".into());
     }
-    let mut up = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(upstream)).await.map_err(|_| "panel timeout")?.map_err(|e| e.to_string())?;
+    let mut up = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::net::TcpStream::connect(upstream),
+    )
+    .await
+    .map_err(|_| "panel timeout")?
+    .map_err(|e| e.to_string())?;
     let mut first = proxy_v2(peer, local);
     first.extend_from_slice(&hello);
     write_in_time(&mut up, &first).await?;
@@ -981,7 +1280,10 @@ pub(crate) async fn pass_one(mut tcp: tokio::net::TcpStream, domain: &str, upstr
 
 /// Both directions of two connections, until both ended; nothing moving either way for `IDLE_MAX` ends it (a
 /// client that opens and goes silent cannot hold a slot), and each write must be taken within `WRITE_MAX`
-async fn splice(a: &mut tokio::net::TcpStream, b: &mut tokio::net::TcpStream) -> Result<(), String> {
+async fn splice(
+    a: &mut tokio::net::TcpStream,
+    b: &mut tokio::net::TcpStream,
+) -> Result<(), String> {
     let (mut ar, mut aw) = a.split();
     let (mut br, mut bw) = b.split();
     let (mut x, mut y) = (vec![0u8; 16 << 10], vec![0u8; 16 << 10]);
@@ -1020,7 +1322,11 @@ async fn end_write<W: tokio::io::AsyncWrite + Unpin>(w: &mut W) -> Result<(), St
 
 /// Let's Encrypt on the Iran server's port 80: only `GET /.well-known/acme-challenge/<token>` goes on to the panel
 /// (plain HTTP through the hidden tunnel; the panel answers from its webroot); anything else gets 404
-pub(crate) async fn acme_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(mut c: S, domain: &str, upstream: &str) -> Result<(), String> {
+pub(crate) async fn acme_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut c: S,
+    domain: &str,
+    upstream: &str,
+) -> Result<(), String> {
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 1024];
     let read = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1042,17 +1348,43 @@ pub(crate) async fn acme_one<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + U
             let mut f = h.lines().next()?.split(' ');
             let (m, t) = (f.next()?, f.next()?);
             let tok = t.strip_prefix("/.well-known/acme-challenge/")?;
-            (m == "GET" && !tok.is_empty() && tok.len() <= 128 && tok.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'-' || x == b'_')).then(|| tok.to_string())
+            (m == "GET"
+                && !tok.is_empty()
+                && tok.len() <= 128
+                && tok
+                    .bytes()
+                    .all(|x| x.is_ascii_alphanumeric() || x == b'-' || x == b'_'))
+            .then(|| tok.to_string())
         }),
         _ => None,
     };
     let Some(tok) = token else {
         return refuse(&mut c, "404 Not Found").await;
     };
-    let mut up = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(upstream)).await.map_err(|_| "panel timeout")?.map_err(|e| e.to_string())?;
-    write_in_time(&mut up, format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", tok, domain).as_bytes()).await?;
+    let mut up = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::net::TcpStream::connect(upstream),
+    )
+    .await
+    .map_err(|_| "panel timeout")?
+    .map_err(|e| e.to_string())?;
+    write_in_time(
+        &mut up,
+        format!(
+            "GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            tok, domain
+        )
+        .as_bytes(),
+    )
+    .await?;
     let mut ans = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), (&mut up).take(65536).read_to_end(&mut ans)).await.map_err(|_| "panel silent")?.map_err(|e| e.to_string())?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        (&mut up).take(65536).read_to_end(&mut ans),
+    )
+    .await
+    .map_err(|_| "panel silent")?
+    .map_err(|e| e.to_string())?;
     write_in_time(&mut c, &ans).await?;
     end_write(&mut c).await
 }
@@ -1071,7 +1403,11 @@ async fn acme_serve(domain: String, upstream: String, status: Arc<Mutex<Value>>)
             }
         }
     };
-    if let Err(e) = tokio::task::spawn_blocking(|| crate::fw::sync("subsrv-acme", vec![crate::fw::rule(80, false)])).await {
+    if let Err(e) = tokio::task::spawn_blocking(|| {
+        crate::fw::sync("subsrv-acme", vec![crate::fw::rule(80, false)])
+    })
+    .await
+    {
         eprintln!("subscription: firewall: {}", e);
     }
     if let Value::Object(o) = &mut *status.lock().unwrap_or_else(|e| e.into_inner()) {
@@ -1086,7 +1422,9 @@ async fn acme_serve(domain: String, upstream: String, status: Arc<Mutex<Value>>)
                 continue;
             }
         };
-        let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
+        let Ok(permit) = busy.clone().try_acquire_owned() else {
+            continue;
+        };
         let (d, u) = (domain.clone(), upstream.clone());
         tokio::spawn(async move {
             if let Err(e) = acme_one(c, &d, &u).await {
@@ -1101,7 +1439,8 @@ async fn acme_serve(domain: String, upstream: String, status: Arc<Mutex<Value>>)
 async fn serve_pass(c: SubCfg, status: Arc<Mutex<Value>>) {
     // the certificate this server took before is not needed (or renewed) any more
     let d = c.domain.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || crate::certbot::forget(&d, SSL_USER)).await {
+    if let Err(e) = tokio::task::spawn_blocking(move || crate::certbot::forget(&d, SSL_USER)).await
+    {
         eprintln!("subscription: {}", e);
     }
     loop {
@@ -1114,7 +1453,11 @@ async fn serve_pass(c: SubCfg, status: Arc<Mutex<Value>>) {
             }
         };
         let port = c.port;
-        if let Err(e) = tokio::task::spawn_blocking(move || crate::fw::sync("subsrv", vec![crate::fw::rule(port, false)])).await {
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            crate::fw::sync("subsrv", vec![crate::fw::rule(port, false)])
+        })
+        .await
+        {
             eprintln!("subscription: firewall: {}", e);
         }
         *status.lock().unwrap_or_else(|e| e.into_inner()) = json!({ "active": true, "ssl": true, "mode": "passthrough", "domain": c.domain, "port": c.port, "error": "" });
@@ -1127,7 +1470,9 @@ async fn serve_pass(c: SubCfg, status: Arc<Mutex<Value>>) {
                     continue;
                 }
             };
-            let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
+            let Ok(permit) = busy.clone().try_acquire_owned() else {
+                continue;
+            };
             let (d, up) = (c.domain.clone(), c.passthrough.clone());
             tokio::spawn(async move {
                 if let Err(e) = pass_one(tcp, &d, &up).await {
@@ -1145,25 +1490,45 @@ async fn serve_pass(c: SubCfg, status: Arc<Mutex<Value>>) {
 
 /// The panel's TLS listener for the relay: only from this machine (the hidden tunnel delivers here), a PROXY v2 header
 /// first (5 s), then TLS with the panel's certificate of the subscription domain, then the request like any relayed one
-async fn panel_tls_one(app: Arc<App>, tcp: tokio::net::TcpStream, acc: tokio_rustls::TlsAcceptor) -> Result<(), String> {
+async fn panel_tls_one(
+    app: Arc<App>,
+    tcp: tokio::net::TcpStream,
+    acc: tokio_rustls::TlsAcceptor,
+) -> Result<(), String> {
     let peer = tcp.peer_addr().map_err(|e| e.to_string())?;
     let (host, port) = panel_target(&app);
     // the pinned allowlist: only the local end of the authenticated hidden tunnel reaches this port
-    let allowed = peer.ip().is_loopback() || host.parse::<std::net::IpAddr>().map(|h| h == peer.ip()).unwrap_or(false);
+    let allowed = peer.ip().is_loopback()
+        || host
+            .parse::<std::net::IpAddr>()
+            .map(|h| h == peer.ip())
+            .unwrap_or(false);
     if !allowed {
         return Err(format!("{} is not the relay's tunnel", peer.ip()));
     }
     let mut tcp = tcp;
-    let client = tokio::time::timeout(Duration::from_secs(5), read_proxy_v2(&mut tcp)).await.map_err(|_| "PROXY header timeout")??;
-    let tls = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp)).await.map_err(|_| "tls timeout")?.map_err(|e| e.to_string())?;
+    let client = tokio::time::timeout(Duration::from_secs(5), read_proxy_v2(&mut tcp))
+        .await
+        .map_err(|_| "PROXY header timeout")??;
+    let tls = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp))
+        .await
+        .map_err(|_| "tls timeout")?
+        .map_err(|e| e.to_string())?;
     let key = relay_key(&settings(&app));
-    relay(tls, client.to_string(), &crate::tunnel::engine::host_port(&host, port), &key).await
+    relay(
+        tls,
+        client.to_string(),
+        &crate::tunnel::engine::host_port(&host, port),
+        &key,
+    )
+    .await
 }
 
 /// Runs on the panel: takes the certificate of the subscription domain through the relay's port 80, and listens for
 /// the relay's encrypted connections while the relay is in passthrough (or about to be). Checked every minute.
 pub async fn panel_loop(app: Arc<App>) {
-    let acc: Arc<std::sync::RwLock<Option<tokio_rustls::TlsAcceptor>>> = Arc::new(std::sync::RwLock::new(None));
+    let acc: Arc<std::sync::RwLock<Option<tokio_rustls::TlsAcceptor>>> =
+        Arc::new(std::sync::RwLock::new(None));
     let mut listening: Option<tokio::task::JoinHandle<()>> = None;
     let mut stamp: Option<(String, Option<std::time::SystemTime>)> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -1183,7 +1548,9 @@ pub async fn panel_loop(app: Arc<App>) {
         }
         if !panel_cert_ok(&s.domain) {
             let d = s.domain.clone();
-            match tokio::task::spawn_blocking(move || crate::certbot::ensure_webroot(&d, SSL_USER)).await {
+            match tokio::task::spawn_blocking(move || crate::certbot::ensure_webroot(&d, SSL_USER))
+                .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => eprintln!("subscription relay: {}", e),
                 Err(e) => eprintln!("subscription relay: {}", e),
@@ -1226,8 +1593,12 @@ pub async fn panel_loop(app: Arc<App>) {
                             continue;
                         }
                     };
-                    let Some(a) = acc2.read().unwrap_or_else(|e| e.into_inner()).clone() else { continue };
-                    let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
+                    let Some(a) = acc2.read().unwrap_or_else(|e| e.into_inner()).clone() else {
+                        continue;
+                    };
+                    let Ok(permit) = busy.clone().try_acquire_owned() else {
+                        continue;
+                    };
                     let app = a2.clone();
                     tokio::spawn(async move {
                         if let Err(e) = panel_tls_one(app, tcp, a).await {
@@ -1264,13 +1635,23 @@ mod pass_tests {
         let mut h = proxy_v2(a, b);
         h.extend_from_slice(b"rest");
         let mut r = &h[..];
-        assert_eq!(read_proxy_v2(&mut r).await.unwrap().to_string(), "203.0.113.9");
+        assert_eq!(
+            read_proxy_v2(&mut r).await.unwrap().to_string(),
+            "203.0.113.9"
+        );
         assert_eq!(r, b"rest", "only the header is read");
         let a6: std::net::SocketAddr = "[2001:db8::7]:1".parse().unwrap();
         let h6 = proxy_v2(a6, b);
-        assert_eq!(read_proxy_v2(&mut &h6[..]).await.unwrap().to_string(), "2001:db8::7");
+        assert_eq!(
+            read_proxy_v2(&mut &h6[..]).await.unwrap().to_string(),
+            "2001:db8::7"
+        );
         // v1 text, LOCAL, UDP, a too long body, a cut one: refused
-        assert!(read_proxy_v2(&mut &b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r\n"[..]).await.is_err());
+        assert!(
+            read_proxy_v2(&mut &b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r\n"[..])
+                .await
+                .is_err()
+        );
         let mut local = proxy_v2(a, b);
         local[12] = 0x20;
         assert!(read_proxy_v2(&mut &local[..]).await.is_err());
@@ -1281,13 +1662,23 @@ mod pass_tests {
         long[14] = 0xff;
         assert!(read_proxy_v2(&mut &long[..]).await.is_err());
         assert!(read_proxy_v2(&mut &proxy_v2(a, b)[..20]).await.is_err());
-        assert!(ver_ge("3.72.0", PASS_FROM) && ver_ge("v3.80.1", PASS_FROM) && !ver_ge("3.71.9", PASS_FROM) && !ver_ge("", PASS_FROM));
+        assert!(
+            ver_ge("3.72.0", PASS_FROM)
+                && ver_ge("v3.80.1", PASS_FROM)
+                && !ver_ge("3.71.9", PASS_FROM)
+                && !ver_ge("", PASS_FROM)
+        );
     }
 
-    fn server_tls() -> (tokio_rustls::TlsAcceptor, rustls::pki_types::CertificateDer<'static>) {
+    fn server_tls() -> (
+        tokio_rustls::TlsAcceptor,
+        rustls::pki_types::CertificateDer<'static>,
+    ) {
         let ck = rcgen::generate_simple_self_signed(vec![NAME.to_string()]).unwrap();
         let cert = rustls::pki_types::CertificateDer::from(ck.cert.der().to_vec());
-        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()));
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()),
+        );
         let mut c = rustls::ServerConfig::builder_with_provider(crate::tunnel::link::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
@@ -1301,7 +1692,11 @@ mod pass_tests {
     fn client(cert: rustls::pki_types::CertificateDer<'static>) -> tokio_rustls::TlsConnector {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
-        let c = rustls::ClientConfig::builder_with_provider(crate::tunnel::link::provider()).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+        let c = rustls::ClientConfig::builder_with_provider(crate::tunnel::link::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         tokio_rustls::TlsConnector::from(Arc::new(c))
     }
 
@@ -1328,7 +1723,12 @@ mod pass_tests {
             String::from_utf8(got).unwrap()
         });
         let (mut client, server) = tokio::io::duplex(1 << 16);
-        let relay_task = tokio::spawn(super::relay(server, "198.51.100.9".into(), Box::leak(addr.into_boxed_str()), ""));
+        let relay_task = tokio::spawn(super::relay(
+            server,
+            "198.51.100.9".into(),
+            Box::leak(addr.into_boxed_str()),
+            "",
+        ));
         let body = r#"{"device_id":"abcdefghijklmnop0123"}"#;
         // the head and only half the body first, the rest a moment later
         client.write_all(format!("POST /api/app/trial HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..10]).as_bytes()).await.unwrap();
@@ -1337,14 +1737,23 @@ mod pass_tests {
         let mut ans = Vec::new();
         client.read_to_end(&mut ans).await.unwrap();
         let seen = panel.await.unwrap();
-        assert!(seen.starts_with("POST /api/app/trial HTTP/1.1\r\n") && seen.ends_with(body), "{}", seen);
-        assert!(seen.contains("X-Forwarded-For: 198.51.100.9\r\n") && seen.contains(&format!("Content-Length: {}\r\n", body.len())));
+        assert!(
+            seen.starts_with("POST /api/app/trial HTTP/1.1\r\n") && seen.ends_with(body),
+            "{}",
+            seen
+        );
+        assert!(
+            seen.contains("X-Forwarded-For: 198.51.100.9\r\n")
+                && seen.contains(&format!("Content-Length: {}\r\n", body.len()))
+        );
         assert!(String::from_utf8_lossy(&ans).starts_with("HTTP/1.1 409"));
         let _ = relay_task.await;
         // a body that is never sent: 400 from the relay itself
         let (mut c2, s2) = tokio::io::duplex(1 << 16);
         let t2 = tokio::spawn(super::relay(s2, "198.51.100.9".into(), "127.0.0.1:9", ""));
-        c2.write_all(b"POST /api/app/trial HTTP/1.1\r\nContent-Length: 30\r\n\r\nshort").await.unwrap();
+        c2.write_all(b"POST /api/app/trial HTTP/1.1\r\nContent-Length: 30\r\n\r\nshort")
+            .await
+            .unwrap();
         c2.shutdown().await.unwrap();
         let mut a2 = Vec::new();
         c2.read_to_end(&mut a2).await.unwrap();
@@ -1362,10 +1771,26 @@ mod pass_tests {
         let app = crate::test_app_env(&[("PANEL_PORT", &web_port.to_string())]);
         let router = crate::api::master_router(app.clone());
         tokio::spawn(async move {
-            let _ = axum::serve(web, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+            let _ = axum::serve(
+                web,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
         });
-        save(&app, &SubIran { server: "ir1".into(), domain: NAME.into(), port: 2053, token: "relay-tunnel-token-0123456789".into(), ..Default::default() });
-        let u = app.db.create_user("passuser", 0.0, 0, 1, "wg", "", "", 0).unwrap();
+        save(
+            &app,
+            &SubIran {
+                server: "ir1".into(),
+                domain: NAME.into(),
+                port: 2053,
+                token: "relay-tunnel-token-0123456789".into(),
+                ..Default::default()
+            },
+        );
+        let u = app
+            .db
+            .create_user("passuser", 0.0, 0, 1, "wg", "", "", 0)
+            .unwrap();
         // the panel's TLS listener for the relay
         let (acc, cert) = server_tls();
         let ptls = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1373,7 +1798,9 @@ mod pass_tests {
         let a2 = app.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((tcp, _)) = ptls.accept().await else { break };
+                let Ok((tcp, _)) = ptls.accept().await else {
+                    break;
+                };
                 let (app, acc) = (a2.clone(), acc.clone());
                 tokio::spawn(async move {
                     let _ = panel_tls_one(app, tcp, acc).await;
@@ -1387,7 +1814,9 @@ mod pass_tests {
         let (seen2, up) = (seen.clone(), ptls_addr.clone());
         tokio::spawn(async move {
             loop {
-                let Ok((mut c, _)) = tap.accept().await else { break };
+                let Ok((mut c, _)) = tap.accept().await else {
+                    break;
+                };
                 let (seen, up) = (seen2.clone(), up.clone());
                 tokio::spawn(async move {
                     let mut p = tokio::net::TcpStream::connect(&up).await.unwrap();
@@ -1397,9 +1826,14 @@ mod pass_tests {
                         let mut b = [0u8; 4096];
                         loop {
                             let n = cr.read(&mut b).await.unwrap_or(0);
-                            if n == 0 { let _ = pw.shutdown().await; break }
+                            if n == 0 {
+                                let _ = pw.shutdown().await;
+                                break;
+                            }
                             seen.lock().unwrap().extend_from_slice(&b[..n]);
-                            if pw.write_all(&b[..n]).await.is_err() { break }
+                            if pw.write_all(&b[..n]).await.is_err() {
+                                break;
+                            }
                         }
                     };
                     let back = tokio::io::copy(&mut pr, &mut cw);
@@ -1412,7 +1846,9 @@ mod pass_tests {
         let iran_addr = iran.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((tcp, _)) = iran.accept().await else { break };
+                let Ok((tcp, _)) = iran.accept().await else {
+                    break;
+                };
                 let up = tap_addr.clone();
                 tokio::spawn(async move {
                     let _ = pass_one(tcp, NAME, &up).await;
@@ -1425,7 +1861,10 @@ mod pass_tests {
             async move {
                 let tcp = tokio::net::TcpStream::connect(iran_addr).await.unwrap();
                 let sn = rustls::pki_types::ServerName::try_from(name).unwrap();
-                let mut t = match conn.connect(sn, tcp).await { Ok(t) => t, Err(_) => return String::new() };
+                let mut t = match conn.connect(sn, tcp).await {
+                    Ok(t) => t,
+                    Err(_) => return String::new(),
+                };
                 t.write_all(req.as_bytes()).await.unwrap();
                 let mut out = Vec::new();
                 let _ = t.read_to_end(&mut out).await;
@@ -1434,22 +1873,43 @@ mod pass_tests {
         };
         let code = u.sub_code();
         let ans = ask(NAME, format!("GET /sub/me HTTP/1.1\r\nHost: {NAME}:2053\r\nUser-Agent: KankiVPN-Android\r\nX-Kanki-Sub: {code}\r\nCookie: secret-cookie\r\n\r\n")).await;
-        assert!(ans.starts_with("HTTP/1.1 200"), "{}", &ans[..ans.len().min(200)]);
+        assert!(
+            ans.starts_with("HTTP/1.1 200"),
+            "{}",
+            &ans[..ans.len().min(200)]
+        );
         // the tunnel carried a PROXY header and TLS only: no code, no path, no cookie
         let raw = seen.lock().unwrap().clone();
-        assert!(raw.starts_with(b"\r\n\r\n\0\r\nQUIT\n"), "the PROXY header first");
+        assert!(
+            raw.starts_with(b"\r\n\r\n\0\r\nQUIT\n"),
+            "the PROXY header first"
+        );
         let text = String::from_utf8_lossy(&raw);
-        assert!(!text.contains(&u.code) && !text.contains("/sub/me") && !text.contains("secret-cookie") && !text.contains("X-Kanki-Sub"));
+        assert!(
+            !text.contains(&u.code)
+                && !text.contains("/sub/me")
+                && !text.contains("secret-cookie")
+                && !text.contains("X-Kanki-Sub")
+        );
         // admin paths still never pass (the panel filters after it opened TLS)
         let admin = ask(NAME, "GET /api/users HTTP/1.1\r\nHost: r\r\n\r\n".into()).await;
-        assert!(admin.starts_with("HTTP/1.1 404"), "{}", &admin[..admin.len().min(80)]);
+        assert!(
+            admin.starts_with("HTTP/1.1 404"),
+            "{}",
+            &admin[..admin.len().min(80)]
+        );
         // another server name: the relay drops it before anything reaches the panel
         seen.lock().unwrap().clear();
-        assert_eq!(ask("other.example.test", "GET /sub/me HTTP/1.1\r\n\r\n".into()).await, "");
+        assert_eq!(
+            ask("other.example.test", "GET /sub/me HTTP/1.1\r\n\r\n".into()).await,
+            ""
+        );
         assert!(seen.lock().unwrap().is_empty());
         // straight to the panel's TLS listener without a PROXY header: nothing
         let mut raw = tokio::net::TcpStream::connect(&ptls_addr).await.unwrap();
-        raw.write_all(b"\x16\x03\x01\x00\x05hello-not-a-proxy-header").await.unwrap();
+        raw.write_all(b"\x16\x03\x01\x00\x05hello-not-a-proxy-header")
+            .await
+            .unwrap();
         let mut b = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(8), raw.read_to_end(&mut b)).await;
         assert!(b.is_empty());
@@ -1464,11 +1924,15 @@ mod pass_tests {
         let g2 = got.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut c, _)) = up.accept().await else { break };
+                let Ok((mut c, _)) = up.accept().await else {
+                    break;
+                };
                 let mut b = [0u8; 2048];
                 let n = c.read(&mut b).await.unwrap_or(0);
                 *g2.lock().unwrap() = String::from_utf8_lossy(&b[..n]).to_string();
-                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nkey").await;
+                let _ = c
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nkey")
+                    .await;
             }
         });
         let ask = |req: &'static str| {
@@ -1483,15 +1947,31 @@ mod pass_tests {
                 String::from_utf8_lossy(&out).to_string()
             }
         };
-        let ok = ask("GET /.well-known/acme-challenge/AbC_d-9 HTTP/1.1\r\nHost: x\r\nCookie: c\r\n\r\n").await;
+        let ok =
+            ask("GET /.well-known/acme-challenge/AbC_d-9 HTTP/1.1\r\nHost: x\r\nCookie: c\r\n\r\n")
+                .await;
         assert!(ok.ends_with("key"), "{}", ok);
         let sent = got.lock().unwrap().clone();
-        assert!(sent.starts_with("GET /.well-known/acme-challenge/AbC_d-9 HTTP/1.1\r\nHost: sub.example.test\r\n") && !sent.contains("Cookie"), "{}", sent);
+        assert!(
+            sent.starts_with(
+                "GET /.well-known/acme-challenge/AbC_d-9 HTTP/1.1\r\nHost: sub.example.test\r\n"
+            ) && !sent.contains("Cookie"),
+            "{}",
+            sent
+        );
         got.lock().unwrap().clear();
-        for bad in ["GET /sub/kanki-1-123 HTTP/1.1\r\n\r\n", "GET /.well-known/acme-challenge/../x HTTP/1.1\r\n\r\n", "POST /.well-known/acme-challenge/a HTTP/1.1\r\n\r\n", "GET /.well-known/acme-challenge/ HTTP/1.1\r\n\r\n"] {
+        for bad in [
+            "GET /sub/kanki-1-123 HTTP/1.1\r\n\r\n",
+            "GET /.well-known/acme-challenge/../x HTTP/1.1\r\n\r\n",
+            "POST /.well-known/acme-challenge/a HTTP/1.1\r\n\r\n",
+            "GET /.well-known/acme-challenge/ HTTP/1.1\r\n\r\n",
+        ] {
             assert!(ask(bad).await.starts_with("HTTP/1.1 404"), "{}", bad);
         }
-        assert!(got.lock().unwrap().is_empty(), "nothing else reached the panel");
+        assert!(
+            got.lock().unwrap().is_empty(),
+            "nothing else reached the panel"
+        );
     }
 
     #[test]
@@ -1499,14 +1979,25 @@ mod pass_tests {
         let (_, cert) = server_tls();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
-        let cfg = rustls::ClientConfig::builder_with_provider(crate::tunnel::link::provider()).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
-        let mut c = rustls::ClientConnection::new(Arc::new(cfg), rustls::pki_types::ServerName::try_from(NAME).unwrap()).unwrap();
+        let cfg = rustls::ClientConfig::builder_with_provider(crate::tunnel::link::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut c = rustls::ClientConnection::new(
+            Arc::new(cfg),
+            rustls::pki_types::ServerName::try_from(NAME).unwrap(),
+        )
+        .unwrap();
         let mut hello = Vec::new();
         c.write_tls(&mut hello).unwrap();
         use crate::dns::sni::{client_hello_sni, Hello};
         assert!(matches!(client_hello_sni(&hello), Hello::Name(n) if n == NAME));
         assert!(matches!(client_hello_sni(&hello[..20]), Hello::More));
-        assert!(matches!(client_hello_sni(b"GET / HTTP/1.1\r\n"), Hello::Bad));
+        assert!(matches!(
+            client_hello_sni(b"GET / HTTP/1.1\r\n"),
+            Hello::Bad
+        ));
     }
 }
 
@@ -1518,16 +2009,33 @@ mod tests {
     #[test]
     fn the_panel_dials_the_subscription_domain_not_the_server_address() {
         use std::sync::{atomic::AtomicI64, Mutex};
-        let dir = std::env::temp_dir().join(format!("kanki-subiran-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-subiran-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let app = App {
             db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
             env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         };
-        save(&app, &SubIran { server: "ir2".into(), domain: "s1s.example.shop".into(), port: 2053, tunnel_port: 8447, token: "t".into(), ready: true });
+        save(
+            &app,
+            &SubIran {
+                server: "ir2".into(),
+                domain: "s1s.example.shop".into(),
+                port: 2053,
+                tunnel_port: 8447,
+                token: "t".into(),
+                ready: true,
+            },
+        );
         let local = specs(&app, "local");
         assert_eq!(local.len(), 1);
         assert_eq!(local[0].role, "exit");
@@ -1540,24 +2048,56 @@ mod tests {
 
     #[test]
     fn only_subscription_paths_pass() {
-        for p in ["/sub/abc", "/sub/abc/raw", "/sub/abc/json", "/api/config/3/wg?sub=x&node=local", "/assets/font.woff2"] {
+        for p in [
+            "/sub/abc",
+            "/sub/abc/raw",
+            "/sub/abc/json",
+            "/api/config/3/wg?sub=x&node=local",
+            "/assets/font.woff2",
+        ] {
             assert!(allowed_path(p), "{}", p);
         }
-        for p in ["/", "/admin", "/api/users", "/sub", "/assets/../api/users", "/sub/%2e%2e/api/users", "//sub/x", "http://x/sub/a", "/sub/a\\..\\b"] {
+        for p in [
+            "/",
+            "/admin",
+            "/api/users",
+            "/sub",
+            "/assets/../api/users",
+            "/sub/%2e%2e/api/users",
+            "//sub/x",
+            "http://x/sub/a",
+            "/sub/a\\..\\b",
+        ] {
             assert!(!allowed_path(p), "{}", p);
         }
         // the bot admins' API and the panel's own script never pass; the mini app's own API does
-        for p in ["/tg/api/admin/whoami", "/tg/api/admin/panel?x=1", "/tg/api/admin", "/assets/panel/js/01.js", "/assets/panel"] {
+        for p in [
+            "/tg/api/admin/whoami",
+            "/tg/api/admin/panel?x=1",
+            "/tg/api/admin",
+            "/assets/panel/js/01.js",
+            "/assets/panel",
+        ] {
             assert!(!allowed_path(p), "{}", p);
         }
-        for p in ["/tg/", "/tg/api/me", "/tg/api/buy", "/assets/app.css", "/api/app/catalog"] {
+        for p in [
+            "/tg/",
+            "/tg/api/me",
+            "/tg/api/buy",
+            "/assets/app.css",
+            "/api/app/catalog",
+        ] {
             assert!(allowed_path(p), "{}", p);
         }
         // only the four public downloads, exactly: never an agent's files or a longer name
         for p in crate::subdomain::PUBLIC_DL {
             assert!(allowed_path(p), "{}", p);
             assert!(allowed_path(&format!("{}?v=1", p)), "{}", p);
-            assert!(!allowed_path(&format!("{}/x", p)) && !allowed_path(&format!("{}x", p)), "{}", p);
+            assert!(
+                !allowed_path(&format!("{}/x", p)) && !allowed_path(&format!("{}x", p)),
+                "{}",
+                p
+            );
         }
         for p in ["/dl/kanki-agent", "/dl/", "/dl/v2rayn-win.exe"] {
             assert!(!allowed_path(p), "{}", p);
@@ -1566,24 +2106,54 @@ mod tests {
 
     #[test]
     fn posts_reach_only_the_app_and_mini_app_apis_with_one_small_body() {
-        let post = |path: &str, extra: &str| proxy_head(&format!("POST {} HTTP/1.1\r\nHost: x\r\n{}\r\n", path, extra), "5.6.7.8", "");
-        assert_eq!(post("/tg/api/buy", "Content-Length: 20\r\n").map(|x| x.1), Some(20));
-        assert_eq!(post("/api/app/trial", "Content-Length: 0\r\n").map(|x| x.1), Some(0));
+        let post = |path: &str, extra: &str| {
+            proxy_head(
+                &format!("POST {} HTTP/1.1\r\nHost: x\r\n{}\r\n", path, extra),
+                "5.6.7.8",
+                "",
+            )
+        };
+        assert_eq!(
+            post("/tg/api/buy", "Content-Length: 20\r\n").map(|x| x.1),
+            Some(20)
+        );
+        assert_eq!(
+            post("/api/app/trial", "Content-Length: 0\r\n").map(|x| x.1),
+            Some(0)
+        );
         // never the admins' API, a public path that takes no body, or a body over the bound
         assert!(post("/tg/api/admin/panel", "Content-Length: 2\r\n").is_none());
         assert!(post("/sub/abc", "Content-Length: 2\r\n").is_none());
-        assert!(post("/tg/api/buy", &format!("Content-Length: {}\r\n", APP_BODY_MAX + 1)).is_none());
+        assert!(post(
+            "/tg/api/buy",
+            &format!("Content-Length: {}\r\n", APP_BODY_MAX + 1)
+        )
+        .is_none());
         assert!(post("/tg/api/buy", "Transfer-Encoding: chunked\r\n").is_none());
         // a second length, also after a first of 0, would smuggle a request behind this one
         assert!(post("/tg/api/buy", "Content-Length: 0\r\nContent-Length: 40\r\n").is_none());
-        assert!(post("/api/app/trial", "Content-Length: 5\r\nContent-Length: 5\r\n").is_none());
+        assert!(post(
+            "/api/app/trial",
+            "Content-Length: 5\r\nContent-Length: 5\r\n"
+        )
+        .is_none());
     }
 
     #[test]
     fn head_is_rewritten_for_the_panel() {
         // a header hidden behind a bare line feed is refused (it would get past the filter)
-        assert!(proxy_head("GET /sub/abc HTTP/1.1\r\nUser-Agent: x\nX-Forwarded-For: 127.0.0.1\r\n\r\n", "5.6.7.8", "").is_none());
-        assert!(proxy_head("GET /sub/abc HTTP/1.1\r\nUser-Agent: x\rX-Forwarded-For: 127.0.0.1\r\n\r\n", "5.6.7.8", "").is_none());
+        assert!(proxy_head(
+            "GET /sub/abc HTTP/1.1\r\nUser-Agent: x\nX-Forwarded-For: 127.0.0.1\r\n\r\n",
+            "5.6.7.8",
+            ""
+        )
+        .is_none());
+        assert!(proxy_head(
+            "GET /sub/abc HTTP/1.1\r\nUser-Agent: x\rX-Forwarded-For: 127.0.0.1\r\n\r\n",
+            "5.6.7.8",
+            ""
+        )
+        .is_none());
         let h = "GET /sub/abc HTTP/1.1\r\nHost: sub.example.com:2053\r\nConnection: keep-alive\r\nX-Forwarded-For: 6.6.6.6\r\nUser-Agent: v2rayNG\r\n\r\n";
         let (out, _) = proxy_head(h, "5.6.7.8", "").unwrap();
         assert_eq!(out, "GET /sub/abc HTTP/1.1\r\nHost: sub.example.com:2053\r\nUser-Agent: v2rayNG\r\nX-Forwarded-For: 5.6.7.8\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n");
@@ -1592,15 +2162,45 @@ mod tests {
         // 3.77.1: the app API's POST passes with its small body, never a big or chunked one, never elsewhere
         let (h2, n) = proxy_head("POST /api/app/trial HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 30\r\n\r\n", "1.1.1.1", "").unwrap();
         assert_eq!(n, 30);
-        assert!(h2.contains("Content-Length: 30\r\n") && h2.contains("Content-Type: application/json"));
-        assert!(proxy_head("POST /api/app/trial HTTP/1.1\r\nContent-Length: 5000\r\n\r\n", "1.1.1.1", "").is_none());
-        assert!(proxy_head("POST /api/app/trial HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "1.1.1.1", "").is_none());
-        assert!(proxy_head("POST /api/app/trial HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 9\r\n\r\n", "1.1.1.1", "").is_none());
-        assert!(proxy_head("POST /api/users HTTP/1.1\r\nContent-Length: 5\r\n\r\n", "1.1.1.1", "").is_none());
-        assert_eq!(proxy_head("GET /api/app/catalog HTTP/1.1\r\n\r\n", "1.1.1.1", "").map(|x| x.1), Some(0));
+        assert!(
+            h2.contains("Content-Length: 30\r\n") && h2.contains("Content-Type: application/json")
+        );
+        assert!(proxy_head(
+            "POST /api/app/trial HTTP/1.1\r\nContent-Length: 5000\r\n\r\n",
+            "1.1.1.1",
+            ""
+        )
+        .is_none());
+        assert!(proxy_head(
+            "POST /api/app/trial HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "1.1.1.1",
+            ""
+        )
+        .is_none());
+        assert!(proxy_head(
+            "POST /api/app/trial HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 9\r\n\r\n",
+            "1.1.1.1",
+            ""
+        )
+        .is_none());
+        assert!(proxy_head(
+            "POST /api/users HTTP/1.1\r\nContent-Length: 5\r\n\r\n",
+            "1.1.1.1",
+            ""
+        )
+        .is_none());
+        assert_eq!(
+            proxy_head("GET /api/app/catalog HTTP/1.1\r\n\r\n", "1.1.1.1", "").map(|x| x.1),
+            Some(0)
+        );
         assert!(proxy_head("GET /app/return?t=x HTTP/1.1\r\n\r\n", "1.1.1.1", "").is_none());
         assert!(proxy_head("GET /sub/abc HTTP/2\r\n\r\n", "1.1.1.1", "").is_none());
-        assert!(proxy_head("GET /sub/abc HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n", "1.1.1.1", "").is_none());
+        assert!(proxy_head(
+            "GET /sub/abc HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n",
+            "1.1.1.1",
+            ""
+        )
+        .is_none());
     }
 
     /// The Kanki app through the relay: GET /sub/me with the code in X-Kanki-Sub and a sealed answer asked for
@@ -1609,20 +2209,34 @@ mod tests {
     #[tokio::test]
     async fn the_app_headers_pass_the_relay() {
         let app = crate::test_app();
-        let u = app.db.create_user("relayuser", 0.0, 0, 1, "wg", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("relayuser", 0.0, 0, 1, "wg", "", "", 0)
+            .unwrap();
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up = l.local_addr().unwrap().to_string();
         let router = crate::api::master_router(app.clone());
         tokio::spawn(async move {
-            let _ = axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+            let _ = axum::serve(
+                l,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
         });
-        save(&app, &SubIran { token: "relay-tunnel-token-0123456789".into(), ..Default::default() });
+        save(
+            &app,
+            &SubIran {
+                token: "relay-tunnel-token-0123456789".into(),
+                ..Default::default()
+            },
+        );
         let key = relay_key(&settings(&app));
         let ask = |head: String| {
             let (up, key) = (up.clone(), key.clone());
             async move {
                 let (mut cli, srv) = tokio::io::duplex(4 << 20);
-                let t = tokio::spawn(async move { relay(srv, "203.0.113.7".into(), &up, &key).await });
+                let t =
+                    tokio::spawn(async move { relay(srv, "203.0.113.7".into(), &up, &key).await });
                 cli.write_all(head.as_bytes()).await.unwrap();
                 let mut out = Vec::new();
                 cli.read_to_end(&mut out).await.unwrap();
@@ -1636,16 +2250,35 @@ mod tests {
             "GET /sub/me HTTP/1.1\r\nHost: relay.example:2053\r\nUser-Agent: KankiVPN-Android\r\nX-Kanki-Sub: {code}\r\nX-Kanki-Device: {dev}\r\nX-Kanki-Seal: kseal1\r\n\r\n"
         ))
         .await;
-        assert!(me.starts_with("HTTP/1.1 200"), "{}", &me[..me.len().min(200)]);
+        assert!(
+            me.starts_with("HTTP/1.1 200"),
+            "{}",
+            &me[..me.len().min(200)]
+        );
         let body = me.split("\r\n\r\n").nth(1).unwrap_or("");
-        assert!(body.starts_with("kseal1."), "the answer is sealed for the app");
+        assert!(
+            body.starts_with("kseal1."),
+            "the answer is sealed for the app"
+        );
         // the bare /sub/<code> path of an older app, and a wrong code (404, not a redirect)
-        let old = ask(format!("GET /sub/{code} HTTP/1.1\r\nHost: r\r\nUser-Agent: KankiVPN-Android\r\n\r\n")).await;
+        let old = ask(format!(
+            "GET /sub/{code} HTTP/1.1\r\nHost: r\r\nUser-Agent: KankiVPN-Android\r\n\r\n"
+        ))
+        .await;
         assert!(old.starts_with("HTTP/1.1 200"));
-        let miss = ask("GET /sub/me HTTP/1.1\r\nHost: r\r\nX-Kanki-Sub: kanki-1-wrongwrong\r\n\r\n".into()).await;
-        assert!(miss.starts_with("HTTP/1.1 404"), "{}", &miss[..miss.len().min(80)]);
+        let miss = ask(
+            "GET /sub/me HTTP/1.1\r\nHost: r\r\nX-Kanki-Sub: kanki-1-wrongwrong\r\n\r\n".into(),
+        )
+        .await;
+        assert!(
+            miss.starts_with("HTTP/1.1 404"),
+            "{}",
+            &miss[..miss.len().min(80)]
+        );
         // admin paths never pass
-        let admin = ask("GET /api/users HTTP/1.1\r\nHost: r\r\nAuthorization: Bearer x\r\n\r\n".into()).await;
+        let admin =
+            ask("GET /api/users HTTP/1.1\r\nHost: r\r\nAuthorization: Bearer x\r\n\r\n".into())
+                .await;
         assert!(admin.starts_with("HTTP/1.1 404"));
     }
 
@@ -1655,7 +2288,13 @@ mod tests {
     async fn the_relay_signs_its_clients_address() {
         use axum::http::{HeaderMap, HeaderValue};
         let app = crate::test_app();
-        save(&app, &SubIran { token: "relay-tunnel-token-abcdef012345".into(), ..Default::default() });
+        save(
+            &app,
+            &SubIran {
+                token: "relay-tunnel-token-abcdef012345".into(),
+                ..Default::default()
+            },
+        );
         let key = relay_key(&settings(&app));
         let now = crate::util::now();
         let hm = |client: &str, v: &str| {
@@ -1665,54 +2304,114 @@ mod tests {
             h
         };
         let v = relay_header(&key, "203.0.113.20", "GET", "/sub/x", now);
-        assert_eq!(verified_client(&app, &hm("203.0.113.20", &v), "GET", "/sub/x", now).as_deref(), Some("203.0.113.20"));
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.20", &v), "GET", "/sub/x", now).as_deref(),
+            Some("203.0.113.20")
+        );
         // the same header again (captured): refused
-        assert_eq!(verified_client(&app, &hm("203.0.113.20", &v), "GET", "/sub/x", now), None);
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.20", &v), "GET", "/sub/x", now),
+            None
+        );
         // another address, path or method under a good header: refused
         let v = relay_header(&key, "203.0.113.20", "GET", "/sub/x", now);
-        assert_eq!(verified_client(&app, &hm("203.0.113.21", &v), "GET", "/sub/x", now), None);
-        assert_eq!(verified_client(&app, &hm("203.0.113.20", &v), "GET", "/sub/y", now), None);
-        assert_eq!(verified_client(&app, &hm("203.0.113.20", &v), "HEAD", "/sub/x", now), None);
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.21", &v), "GET", "/sub/x", now),
+            None
+        );
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.20", &v), "GET", "/sub/y", now),
+            None
+        );
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.20", &v), "HEAD", "/sub/x", now),
+            None
+        );
         // old, another key, junk
         let old = relay_header(&key, "203.0.113.20", "GET", "/sub/x", now - RELAY_SKEW - 5);
-        assert_eq!(verified_client(&app, &hm("203.0.113.20", &old), "GET", "/sub/x", now), None);
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.20", &old), "GET", "/sub/x", now),
+            None
+        );
         let other = relay_header("another-key", "203.0.113.20", "GET", "/sub/x", now);
-        assert_eq!(verified_client(&app, &hm("203.0.113.20", &other), "GET", "/sub/x", now), None);
-        assert_eq!(verified_client(&app, &hm("203.0.113.20", "v1;x;y;z"), "GET", "/sub/x", now), None);
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.20", &other), "GET", "/sub/x", now),
+            None
+        );
+        assert_eq!(
+            verified_client(&app, &hm("203.0.113.20", "v1;x;y;z"), "GET", "/sub/x", now),
+            None
+        );
         // through the whole panel from an address that is not this machine (PANEL_BIND public): a signed relay
         // request counts its client; an unsigned one with a made-up address counts the sender
         use tower::ServiceExt;
         let send = |xff: &str, relay: Option<String>| {
-            let mut r = axum::http::Request::get("/sub/me").header("x-kanki-sub", "kanki-1-nosuchcode000").header("x-forwarded-for", xff);
+            let mut r = axum::http::Request::get("/sub/me")
+                .header("x-kanki-sub", "kanki-1-nosuchcode000")
+                .header("x-forwarded-for", xff);
             if let Some(v) = relay {
                 r = r.header(RELAY_HEADER, v);
             }
             let mut r = r.body(axum::body::Body::empty()).unwrap();
-            r.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([198, 51, 100, 40], 5555))));
+            r.extensions_mut()
+                .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [198, 51, 100, 40],
+                    5555,
+                ))));
             crate::api::master_router(app.clone()).oneshot(r)
         };
         let signed = relay_header(&key, "203.0.113.30", "GET", "/sub/me", crate::util::now());
-        assert_eq!(send("203.0.113.30", Some(signed)).await.unwrap().status(), axum::http::StatusCode::NOT_FOUND);
-        assert!(crate::limit::over("sub_miss", "203.0.113.30", 1, 3600), "the relayed client is counted");
-        assert_eq!(send("203.0.113.31", None).await.unwrap().status(), axum::http::StatusCode::NOT_FOUND);
-        assert!(!crate::limit::over("sub_miss", "203.0.113.31", 1, 3600), "a made-up address is not believed");
-        assert!(crate::limit::over("sub_miss", "198.51.100.40", 1, 3600), "the sender is counted");
+        assert_eq!(
+            send("203.0.113.30", Some(signed)).await.unwrap().status(),
+            axum::http::StatusCode::NOT_FOUND
+        );
+        assert!(
+            crate::limit::over("sub_miss", "203.0.113.30", 1, 3600),
+            "the relayed client is counted"
+        );
+        assert_eq!(
+            send("203.0.113.31", None).await.unwrap().status(),
+            axum::http::StatusCode::NOT_FOUND
+        );
+        assert!(
+            !crate::limit::over("sub_miss", "203.0.113.31", 1, 3600),
+            "a made-up address is not believed"
+        );
+        assert!(
+            crate::limit::over("sub_miss", "198.51.100.40", 1, 3600),
+            "the sender is counted"
+        );
     }
 
     #[test]
     fn link_base_hides_443() {
-        assert_eq!(link_base("sub.example.net", 2053), "https://sub.example.net:2053");
+        assert_eq!(
+            link_base("sub.example.net", 2053),
+            "https://sub.example.net:2053"
+        );
         assert_eq!(link_base("sub.example.net", 443), "https://sub.example.net");
     }
 
     #[test]
     fn an_existing_tunnel_to_the_panel_is_reused() {
         let t = |entry: &str, exit: &str, tcp: &str, target: &str, enabled: bool| Tunnel {
-            entry: entry.into(), exit: exit.into(), tcp: vec![tcp.into()], target: target.into(), enabled, ..Default::default()
+            entry: entry.into(),
+            exit: exit.into(),
+            tcp: vec![tcp.into()],
+            target: target.into(),
+            enabled,
+            ..Default::default()
         };
-        let list = vec![t("ir", "local", "443:443", "", true), t("ir", "local", "9080:8080", "1.2.3.4", true), t("ir", "de", "9081:8080", "", true)];
+        let list = vec![
+            t("ir", "local", "443:443", "", true),
+            t("ir", "local", "9080:8080", "1.2.3.4", true),
+            t("ir", "de", "9081:8080", "", true),
+        ];
         assert_eq!(reuse_port(&list, "ir", "127.0.0.1", 8080), None);
-        let list = vec![t("ir", "local", "9080:8080", "", false), t("ir", "local", "2000,9090:8080", "127.0.0.1", true)];
+        let list = vec![
+            t("ir", "local", "9080:8080", "", false),
+            t("ir", "local", "2000,9090:8080", "127.0.0.1", true),
+        ];
         assert_eq!(reuse_port(&list, "ir", "127.0.0.1", 8080), Some(9090));
         assert_eq!(reuse_port(&list, "other", "127.0.0.1", 8080), None);
     }

@@ -22,14 +22,26 @@ pub fn run_env(prog: &str, args: &[&str], env: &[(&str, &str)], secs: u64) -> (b
 pub fn logged(what: &str, prog: &str, args: &[&str], secs: u64) -> bool {
     let (ok, out) = run(prog, args, secs);
     if !ok {
-        eprintln!("{}: {} {} failed: {}", what, prog, args.join(" "), last_line(&out));
+        eprintln!(
+            "{}: {} {} failed: {}",
+            what,
+            prog,
+            args.join(" "),
+            last_line(&out)
+        );
     }
     ok
 }
 
 /// The last line with text in it (what a failing tool says last is usually why)
 pub fn last_line(out: &str) -> String {
-    out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").chars().take(300).collect()
+    out.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output")
+        .chars()
+        .take(300)
+        .collect()
 }
 
 /// Is `tool` an executable file in PATH (or under the usual system directories)?
@@ -38,9 +50,20 @@ pub fn have(tool: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
     let found = path
         .split(':')
-        .chain(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"])
+        .chain([
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ])
         .filter(|d| !d.is_empty())
-        .any(|d| std::fs::metadata(std::path::Path::new(d).join(tool)).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false));
+        .any(|d| {
+            std::fs::metadata(std::path::Path::new(d).join(tool))
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        });
     found
 }
 
@@ -56,7 +79,11 @@ pub fn remove(path: &std::path::Path) {
 /// The time of one `ping` reply ("... time=12.3 ms") in whole ms
 pub fn ping_ms(out: &str) -> Option<u64> {
     let t = out.split("time=").nth(1)?;
-    let v: f64 = t.split(|c: char| c.is_whitespace() || c == 'm').next()?.parse().ok()?;
+    let v: f64 = t
+        .split(|c: char| c.is_whitespace() || c == 'm')
+        .next()?
+        .parse()
+        .ok()?;
     v.is_finite().then(|| v.round() as u64)
 }
 
@@ -74,7 +101,10 @@ mod tests {
         let (ok, out) = run("sleep", &["5"], 1);
         assert!(!ok && out.contains("did not finish"));
         assert!(have("sh") && !have("no-such-tool-here"));
-        assert_eq!(ping_ms("64 bytes from 10.88.1.2: icmp_seq=1 ttl=64 time=12.6 ms"), Some(13));
+        assert_eq!(
+            ping_ms("64 bytes from 10.88.1.2: icmp_seq=1 ttl=64 time=12.6 ms"),
+            Some(13)
+        );
         assert_eq!(ping_ms("1 packets transmitted, 0 received"), None);
         assert_eq!(last_line("a\nb\n\n"), "b");
     }

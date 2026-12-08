@@ -67,7 +67,12 @@ pub fn router() -> Router<Arc<App>> {
 }
 
 fn fail(st: StatusCode, code: &str) -> Response {
-    (st, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "error": code }))).into_response()
+    (
+        st,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "error": code })),
+    )
+        .into_response()
 }
 
 fn ok(v: Value) -> Response {
@@ -108,15 +113,34 @@ pub fn listed_plans(app: &App) -> Vec<AppPlan> {
 
 /// The plan an app may pay for: a listed VIP one (3.78: the Kanki app sells only VIP, its own plans), or a custom VIP
 /// purchase at the price list's price (`make`: its plan row is made for an order; a quote only prices it, id 0)
-fn plan_for(app: &App, plan_id: Option<i64>, gb: Option<i64>, days: Option<i64>, users: Option<i64>, make: bool) -> Result<AppPlan, Response> {
+fn plan_for(
+    app: &App,
+    plan_id: Option<i64>,
+    gb: Option<i64>,
+    days: Option<i64>,
+    users: Option<i64>,
+    make: bool,
+) -> Result<AppPlan, Response> {
     let id = match (plan_id, gb, days) {
         (Some(id), None, None) => id,
         (None, Some(g), Some(d)) if !make => {
             let users = users.unwrap_or(1);
-            let (name, _, toman) = crate::shop::custom_quote(&app.db, "vip", g, d, users).map_err(|_| fail(StatusCode::BAD_REQUEST, "plan_not_offered"))?;
-            return Ok(AppPlan { id: 0, name, days: d, gb: g as f64, users, toman, badge: String::new() });
+            let (name, _, toman) = crate::shop::custom_quote(&app.db, "vip", g, d, users)
+                .map_err(|_| fail(StatusCode::BAD_REQUEST, "plan_not_offered"))?;
+            return Ok(AppPlan {
+                id: 0,
+                name,
+                days: d,
+                gb: g as f64,
+                users,
+                toman,
+                badge: String::new(),
+            });
         }
-        (None, Some(g), Some(d)) => crate::shop::custom_plan(&app.db, "vip", g, d, users.unwrap_or(1)).map_err(|_| fail(StatusCode::BAD_REQUEST, "plan_not_offered"))?,
+        (None, Some(g), Some(d)) => {
+            crate::shop::custom_plan(&app.db, "vip", g, d, users.unwrap_or(1))
+                .map_err(|_| fail(StatusCode::BAD_REQUEST, "plan_not_offered"))?
+        }
         _ => return Err(fail(StatusCode::BAD_REQUEST, "plan_required")),
     };
     let row: Option<(AppPlan, i64)> = app.db.with(|c| c.query_row(
@@ -132,14 +156,16 @@ fn plan_for(app: &App, plan_id: Option<i64>, gb: Option<i64>, days: Option<i64>,
 fn bot_username(app: &App) -> Option<String> {
     let n = app.db.get("bot_username");
     let n = n.trim();
-    (n.len() >= 5 && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| n.to_string())
+    (n.len() >= 5 && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| n.to_string())
 }
 
 fn ton_wallet(app: &App) -> Option<String> {
     if !app.db.on("ton_on") {
         return None;
     }
-    crate::pay::raw_address(&app.db.get("ton_address")).map(|_| app.db.get("ton_address").trim().to_string())
+    crate::pay::raw_address(&app.db.get("ton_address"))
+        .map(|_| app.db.get("ton_address").trim().to_string())
 }
 
 async fn catalog(State(app): St) -> Response {
@@ -150,7 +176,11 @@ async fn catalog(State(app): St) -> Response {
     // the APK: the admin's own download link (the same check as everywhere it is shown), else the bot's «download the app» menu
     let apk = Some(crate::api::app_link(&app))
         .filter(|l| !l.is_empty())
-        .unwrap_or_else(|| bot.as_ref().map(|b| format!("https://t.me/{}?start=app", b)).unwrap_or_default());
+        .unwrap_or_else(|| {
+            bot.as_ref()
+                .map(|b| format!("https://t.me/{}?start=app", b))
+                .unwrap_or_default()
+        });
     ok(json!({
         "brand": BRAND, "brand_fa": BRAND_FA, "bot_username": bot.clone().unwrap_or_default(),
         "ton_enabled": ton_wallet(&app).is_some(), "toman_enabled": bot.is_some() && app.db.on("card_on") && !app.db.get("card_number").trim().is_empty(),
@@ -165,7 +195,10 @@ async fn catalog(State(app): St) -> Response {
 /// letters, digits and `-_.:`; None otherwise
 pub fn normalize_device(id: &str) -> Option<String> {
     let d = id.trim().to_ascii_lowercase();
-    ((16..=256).contains(&d.len()) && d.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))).then_some(d)
+    ((16..=256).contains(&d.len())
+        && d.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)))
+    .then_some(d)
 }
 
 /// The panel's key for device hashes: made once (48 random characters, sealed at rest), never leaves the panel, kept
@@ -220,8 +253,18 @@ pub fn device_hash(key: &str, normalized: &str) -> Option<String> {
 
 /// The app's VIP trial size: (MB, hours) — 3.82: its own settings, 2 GB for 48 hours by default
 pub(crate) fn trial_size(app: &App) -> (i64, i64) {
-    let n = |k: &str, d: i64, lo: i64, hi: i64| app.db.get(k).trim().parse::<i64>().unwrap_or(d).clamp(lo, hi);
-    (n("app_trial_mb", 2048, 10, 10240), n("app_trial_hours", 48, 1, 720))
+    let n = |k: &str, d: i64, lo: i64, hi: i64| {
+        app.db
+            .get(k)
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(d)
+            .clamp(lo, hi)
+    };
+    (
+        n("app_trial_mb", 2048, 10, 10240),
+        n("app_trial_hours", 48, 1, 720),
+    )
 }
 
 #[derive(Deserialize)]
@@ -257,18 +300,27 @@ pub fn claim_trial(app: &App, hash: &str, ip: &str) -> Result<Claim, String> {
 }
 
 async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let req: TrialReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
-    let Some(dev) = normalize_device(&req.device_id) else { return fail(StatusCode::BAD_REQUEST, "invalid_device_id") };
+    let req: TrialReq = match body(&raw) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let Some(dev) = normalize_device(&req.device_id) else {
+        return fail(StatusCode::BAD_REQUEST, "invalid_device_id");
+    };
     if !app.db.on("trial_on") {
         return fail(StatusCode::FORBIDDEN, "trial_off");
     }
-    let Some(hash) = device_key(&app).and_then(|k| device_hash(&k, &dev)) else { return fail(StatusCode::INTERNAL_SERVER_ERROR, "server_error") };
+    let Some(hash) = device_key(&app).and_then(|k| device_hash(&k, &dev)) else {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
+    };
     let ip = crate::util::client_ip(&h);
     match claim_trial(&app, &hash, &ip) {
         Ok(Claim::Made(u)) => {
             let a = app.clone();
             tokio::spawn(async move { crate::sync::sync_all(&a).await });
-            ok(json!({ "activation_code": u.sub_code(), "expires_at": u.expires_at, "quota_mb": (u.limit_gb * 1024.0).round() as i64 }))
+            ok(
+                json!({ "activation_code": u.sub_code(), "expires_at": u.expires_at, "quota_mb": (u.limit_gb * 1024.0).round() as i64 }),
+            )
         }
         Ok(Claim::Taken) => fail(StatusCode::CONFLICT, "already_claimed"),
         Err(e) => {
@@ -318,7 +370,12 @@ fn account_of(app: &App, code: &str) -> Option<User> {
 /// A discount code's percent while it can still be used (1 to 90); None otherwise
 fn discount_pct(app: &App, code: &str) -> Option<i64> {
     let code = code.trim();
-    if code.is_empty() || code.len() > 32 || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if code.is_empty()
+        || code.len() > 32
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
         return None;
     }
     app.db.with(|c| c.query_row("SELECT percent FROM discounts WHERE code=?1 AND uses_left>0 AND (COALESCE(expires,0)=0 OR expires>?2)",
@@ -336,14 +393,33 @@ pub fn device_offer(app: &App, device_id: Option<&str>) -> Option<(i64, i64)> {
 
 /// `device_offer` with the trial's device hash (what a purchase that uses the offer spends on delivery)
 fn device_offer_of(app: &App, device_id: Option<&str>) -> Option<(i64, i64, String)> {
-    let pct = app.db.get("app_offer_pct").trim().parse::<i64>().unwrap_or(15).clamp(0, 50);
+    let pct = app
+        .db
+        .get("app_offer_pct")
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(15)
+        .clamp(0, 50);
     if pct == 0 {
         return None;
     }
     let dev = normalize_device(device_id?)?;
     let hash = device_hash(&device_key(app)?, &dev)?;
-    let ends: i64 = app.db.with(|c| c.query_row("SELECT expires FROM app_trials WHERE device_hash=?1 AND offer_used=0", [&hash], |r| r.get(0)).ok())?;
-    let hours = app.db.get("app_offer_hours").trim().parse::<i64>().unwrap_or(24).clamp(1, 168);
+    let ends: i64 = app.db.with(|c| {
+        c.query_row(
+            "SELECT expires FROM app_trials WHERE device_hash=?1 AND offer_used=0",
+            [&hash],
+            |r| r.get(0),
+        )
+        .ok()
+    })?;
+    let hours = app
+        .db
+        .get("app_offer_hours")
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(24)
+        .clamp(1, 168);
     let until = ends.saturating_add(hours * 3600);
     (now() < until).then_some((pct, until, hash))
 }
@@ -351,8 +427,14 @@ fn device_offer_of(app: &App, device_id: Option<&str>) -> Option<(i64, i64, Stri
 /// The percent a purchase gets and the discount code to spend: the better of the device's offer and a still-usable
 /// code (never both); the code is spent only when it is the one used. Err = the code typed is not usable.
 /// The third value is the trial's device hash when the device's offer is the one used (spent on delivery), else "".
-fn best_discount(app: &App, code: Option<&str>, device_id: Option<&str>) -> Result<(i64, String, String), Response> {
-    let (offer, offer_dev) = device_offer_of(app, device_id).map(|x| (x.0, x.2)).unwrap_or((0, String::new()));
+fn best_discount(
+    app: &App,
+    code: Option<&str>,
+    device_id: Option<&str>,
+) -> Result<(i64, String, String), Response> {
+    let (offer, offer_dev) = device_offer_of(app, device_id)
+        .map(|x| (x.0, x.2))
+        .unwrap_or((0, String::new()));
     let (c, cp) = match code.map(str::trim).filter(|c| !c.is_empty()) {
         Some(c) => match discount_pct(app, c) {
             Some(p) => (c.to_string(), p),
@@ -360,7 +442,13 @@ fn best_discount(app: &App, code: Option<&str>, device_id: Option<&str>) -> Resu
         },
         None => (String::new(), 0),
     };
-    Ok(if cp > offer { (cp, c, String::new()) } else if offer > 0 { (offer, String::new(), offer_dev) } else { (0, String::new(), String::new()) })
+    Ok(if cp > offer {
+        (cp, c, String::new())
+    } else if offer > 0 {
+        (offer, String::new(), offer_dev)
+    } else {
+        (0, String::new(), String::new())
+    })
 }
 
 /// 3.82.3: `POST /api/app/offer {device_id}` — the device's first-purchase offer for the app's robot and store: its
@@ -372,7 +460,10 @@ async fn offer(State(app): St, raw: axum::body::Bytes) -> Response {
     struct OfferReq {
         device_id: String,
     }
-    let req: OfferReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    let req: OfferReq = match body(&raw) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     if normalize_device(&req.device_id).is_none() {
         return fail(StatusCode::BAD_REQUEST, "invalid_device_id");
     }
@@ -387,7 +478,9 @@ async fn offer(State(app): St, raw: axum::body::Bytes) -> Response {
 
 /// The price after a discount, never under 1,000 toman
 pub fn discounted(toman: i64, pct: i64) -> i64 {
-    ((toman as f64) * (100 - pct.clamp(0, 90)) as f64 / 100.0).round().max(1000.0) as i64
+    ((toman as f64) * (100 - pct.clamp(0, 90)) as f64 / 100.0)
+        .round()
+        .max(1000.0) as i64
 }
 
 /// The comment an app order is paid with: KANKI-APP-<10 random>, never the shape of a bot order's
@@ -396,12 +489,25 @@ fn new_memo() -> String {
 }
 
 async fn order_create(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let req: OrderReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    let req: OrderReq = match body(&raw) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     // 3.85: the order is the device's own: only it reads the status (and the account's code)
-    let Some(dev) = req.device_id.as_deref().and_then(normalize_device).and_then(|d| order_device_hash(&device_key(&app)?, &d)) else {
+    let Some(dev) = req
+        .device_id
+        .as_deref()
+        .and_then(normalize_device)
+        .and_then(|d| order_device_hash(&device_key(&app)?, &d))
+    else {
         return fail(StatusCode::BAD_REQUEST, "invalid_device_id");
     };
-    let target = match (req.activation_code.as_deref().filter(|c| !c.trim().is_empty()), req.new_account) {
+    let target = match (
+        req.activation_code
+            .as_deref()
+            .filter(|c| !c.trim().is_empty()),
+        req.new_account,
+    ) {
         (Some(code), None | Some(false)) => match account_of(&app, code) {
             Some(u) => u.id,
             None => return fail(StatusCode::NOT_FOUND, "unknown_activation_code"),
@@ -412,13 +518,28 @@ async fn order_create(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales_closed");
     }
-    let Some(wallet) = ton_wallet(&app) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "ton_unavailable") };
-    let Some(wallet_raw) = crate::pay::raw_address(&wallet) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "ton_unavailable") };
-    let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users, true) { Ok(p) => p, Err(r) => return r };
-    let (pct, discount, offer_dev) = match best_discount(&app, req.discount_code.as_deref(), req.device_id.as_deref()) { Ok(x) => x, Err(r) => return r };
+    let Some(wallet) = ton_wallet(&app) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "ton_unavailable");
+    };
+    let Some(wallet_raw) = crate::pay::raw_address(&wallet) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "ton_unavailable");
+    };
+    let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users, true) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let (pct, discount, offer_dev) =
+        match best_discount(&app, req.discount_code.as_deref(), req.device_id.as_deref()) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
     let toman = discounted(p.toman, pct);
-    let Some(rates) = crate::pay::rates(&app).await else { return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable") };
-    let Some(nano) = crate::pay::ton_nano(toman, &rates) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable") };
+    let Some(rates) = crate::pay::rates(&app).await else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable");
+    };
+    let Some(nano) = crate::pay::ton_nano(toman, &rates) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable");
+    };
     let public_id = crate::util::rand_token(24);
     let memo = new_memo();
     let ip = crate::util::client_ip(&h);
@@ -477,15 +598,29 @@ struct QuoteReq {
 /// is spent, no memo or wallet is handed out, and (3.85) a custom size is priced in memory (no plan row is written);
 /// the order still prices itself again when it is made.
 async fn quote(State(app): St, raw: axum::body::Bytes) -> Response {
-    let req: QuoteReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    let req: QuoteReq = match body(&raw) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales_closed");
     }
-    let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users, false) { Ok(p) => p, Err(r) => return r };
-    let (pct, _, _) = match best_discount(&app, req.discount_code.as_deref(), req.device_id.as_deref()) { Ok(x) => x, Err(r) => return r };
+    let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users, false) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let (pct, _, _) =
+        match best_discount(&app, req.discount_code.as_deref(), req.device_id.as_deref()) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
     let toman = discounted(p.toman, pct);
-    let Some(rates) = crate::pay::rates(&app).await else { return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable") };
-    let Some(nano) = crate::pay::ton_nano(toman, &rates) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable") };
+    let Some(rates) = crate::pay::rates(&app).await else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable");
+    };
+    let Some(nano) = crate::pay::ton_nano(toman, &rates) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "rate_unavailable");
+    };
     ok(json!({
         "plan_id": p.id, "amount_toman": toman, "discount_pct": pct,
         "usd_amount": round_to(toman as f64 / rates.usd_toman, 2),
@@ -519,7 +654,11 @@ pub struct AppOrder {
 /// The payment of `o` among `txs` (what toncenter reported for its wallet, already only finalized, kept, not bounced:
 /// `pay::incoming`), or None. Every rule must hold: the order's own wallet, at least its nanoTON, exactly its memo,
 /// made within its price's 2 hours (not before the order), and a hash that never paid anything (`used`).
-pub fn match_payment<'a>(o: &AppOrder, txs: &'a [TonIn], used: &dyn Fn(&str) -> bool) -> Option<&'a TonIn> {
+pub fn match_payment<'a>(
+    o: &AppOrder,
+    txs: &'a [TonIn],
+    used: &dyn Fn(&str) -> bool,
+) -> Option<&'a TonIn> {
     txs.iter().find(|t| {
         !t.hash.is_empty()
             && t.account.eq_ignore_ascii_case(&o.wallet)
@@ -554,7 +693,11 @@ fn tx_used(app: &App, hash: &str) -> bool {
 }
 
 fn union_list(a: &str, b: &str) -> String {
-    let mut v: Vec<&str> = a.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let mut v: Vec<&str> = a
+        .split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
     for x in b.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
         if !v.contains(&x) {
             v.push(x);
@@ -618,7 +761,12 @@ pub async fn run(app: Arc<App>) {
         }
         sweep(&app, now());
         // the app's own trials (no Telegram owner); the bot removes the others and tells their owners
-        let gone: Vec<User> = app.db.finished_trials().into_iter().filter(|u| u.tg_id == 0).collect();
+        let gone: Vec<User> = app
+            .db
+            .finished_trials()
+            .into_iter()
+            .filter(|u| u.tg_id == 0)
+            .collect();
         for u in &gone {
             if let Err(e) = crate::api::delete_user(&app, u.id) {
                 eprintln!("app: finished trial {} not removed: {}", u.id, e);
@@ -631,7 +779,9 @@ pub async fn run(app: Arc<App>) {
         }
         let mut changed = !gone.is_empty();
         for (wallet, list) in by_wallet {
-            let Some(since) = list.iter().map(|o| o.created).min() else { continue };
+            let Some(since) = list.iter().map(|o| o.created).min() else {
+                continue;
+            };
             let txs = match crate::pay::recent(&app, &wallet, since - 120).await {
                 Ok(t) => t,
                 Err(e) => {
@@ -640,7 +790,9 @@ pub async fn run(app: Arc<App>) {
                 }
             };
             for o in list {
-                let Some(tx) = match_payment(&o, &txs, &|h| tx_used(&app, h)) else { continue };
+                let Some(tx) = match_payment(&o, &txs, &|h| tx_used(&app, h)) else {
+                    continue;
+                };
                 match settle(&app, &o, tx) {
                     Ok(Some(_)) => changed = true,
                     Ok(None) => {}
@@ -703,22 +855,34 @@ struct OrderStatusReq {
 /// (any other, or the id alone, gets 404 as if there were none); it never changes anything. A paid order shows the
 /// account's code for a day after the delivery, never after the code was made again or the account removed.
 async fn order_status(State(app): St, Path(id): Path<String>, raw: axum::body::Bytes) -> Response {
-    let req: OrderStatusReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    let req: OrderStatusReq = match body(&raw) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     if id.len() != 24 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return fail(StatusCode::NOT_FOUND, "unknown_order");
     }
-    let Some(want) = normalize_device(&req.device_id).and_then(|d| order_device_hash(&device_key(&app)?, &d)) else {
+    let Some(want) =
+        normalize_device(&req.device_id).and_then(|d| order_device_hash(&device_key(&app)?, &d))
+    else {
         return fail(StatusCode::NOT_FOUND, "unknown_order");
     };
     let row: Option<(String, i64, i64, i64, String, String, i64)> = app.db.with(|c| c.query_row(
         "SELECT status, created, user_id, target, ton_nano, dev, reveal_until FROM app_orders WHERE public_id=?1", [&id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).ok());
-    let Some((status, created, uid, target, nano, _, reveal)) = row.filter(|r| !r.5.is_empty() && crate::util::ct_eq(&r.5, &want)) else {
+    let Some((status, created, uid, target, nano, _, reveal)) =
+        row.filter(|r| !r.5.is_empty() && crate::util::ct_eq(&r.5, &want))
+    else {
         return fail(StatusCode::NOT_FOUND, "unknown_order");
     };
     let t = now();
-    let status = if status == "pending" && t > created + PRICE_TTL { "expired".to_string() } else { status };
-    let mut v = json!({ "order_id": id, "status": status, "ton_nano": nano, "renewal": target > 0 });
+    let status = if status == "pending" && t > created + PRICE_TTL {
+        "expired".to_string()
+    } else {
+        status
+    };
+    let mut v =
+        json!({ "order_id": id, "status": status, "ton_nano": nano, "renewal": target > 0 });
     if status == "paid" && reveal > t {
         if let Some(u) = app.db.user(uid) {
             v["activation_code"] = json!(u.sub_code());
@@ -753,25 +917,45 @@ pub fn valid_intent_token(t: &str) -> bool {
 }
 
 async fn toman_intent(State(app): St, raw: axum::body::Bytes) -> Response {
-    let req: IntentReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    let req: IntentReq = match body(&raw) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     if !app.db.on("sales_on") {
         return fail(StatusCode::FORBIDDEN, "sales_closed");
     }
     // 3.84.1: the handover is bound to this device (only it may read the purchase's status and code)
-    let Some(dev) = req.device_id.as_deref().and_then(normalize_device).and_then(|d| intent_device_hash(&device_key(&app)?, &d)) else {
+    let Some(dev) = req
+        .device_id
+        .as_deref()
+        .and_then(normalize_device)
+        .and_then(|d| intent_device_hash(&device_key(&app)?, &d))
+    else {
         return fail(StatusCode::BAD_REQUEST, "invalid_device_id");
     };
-    let Some(bot) = bot_username(&app) else { return fail(StatusCode::SERVICE_UNAVAILABLE, "bot_unavailable") };
-    let target = match req.activation_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+    let Some(bot) = bot_username(&app) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "bot_unavailable");
+    };
+    let target = match req
+        .activation_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
         Some(code) => match account_of(&app, code) {
             Some(u) => u.id,
             None => return fail(StatusCode::NOT_FOUND, "unknown_activation_code"),
         },
         None => 0,
     };
-    let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users, true) { Ok(p) => p, Err(r) => return r };
+    let p = match plan_for(&app, req.plan_id, req.gb, req.days, req.users, true) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     // 3.82.3: the device's offer goes with the token (the bot prices the receipt with it; spent on delivery)
-    let (pct, offer_dev) = device_offer_of(&app, req.device_id.as_deref()).map(|x| (x.0, x.2)).unwrap_or((0, String::new()));
+    let (pct, offer_dev) = device_offer_of(&app, req.device_id.as_deref())
+        .map(|x| (x.0, x.2))
+        .unwrap_or((0, String::new()));
     let token = crate::util::rand_token(22);
     let made = app.db.with(|c| c.execute("INSERT INTO app_intents(token, plan_id, target, created, exp, pct, dev, offer_dev) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         rusqlite::params![token, p.id, target, now(), now() + INTENT_TTL, pct, dev, offer_dev]));
@@ -779,7 +963,9 @@ async fn toman_intent(State(app): St, raw: axum::body::Bytes) -> Response {
         eprintln!("toman intent: not saved: {}", e);
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
     }
-    ok(json!({ "intent_token": token, "bot_deep_link": format!("https://t.me/{}?start=pay_{}", bot, token), "expires_at": now() + INTENT_TTL }))
+    ok(
+        json!({ "intent_token": token, "bot_deep_link": format!("https://t.me/{}?start=pay_{}", bot, token), "expires_at": now() + INTENT_TTL }),
+    )
 }
 
 /// Takes a handover token once: (plan id, account to renew or 0, the app trial's offer percent) while it is unused and
@@ -790,8 +976,14 @@ pub fn peek_intent(app: &App, token: &str) -> Option<(i64, i64, i64)> {
     if !valid_intent_token(token) {
         return None;
     }
-    app.db.with(|c| c.query_row("SELECT plan_id, target, pct FROM app_intents WHERE token=?1 AND used=0 AND exp>?2",
-        rusqlite::params![token, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?.clamp(0, 50)))).ok())
+    app.db.with(|c| {
+        c.query_row(
+            "SELECT plan_id, target, pct FROM app_intents WHERE token=?1 AND used=0 AND exp>?2",
+            rusqlite::params![token, now()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?.clamp(0, 50))),
+        )
+        .ok()
+    })
 }
 
 pub fn take_intent(app: &App, token: &str) -> Option<(i64, i64, i64)> {
@@ -807,7 +999,12 @@ pub fn intent_order(app: &App, token: &str, oid: i64) {
     if !valid_intent_token(token) {
         return;
     }
-    if let Err(e) = app.db.with(|c| c.execute("UPDATE app_intents SET oid=?1 WHERE token=?2 AND used=1", rusqlite::params![oid, token])) {
+    if let Err(e) = app.db.with(|c| {
+        c.execute(
+            "UPDATE app_intents SET oid=?1 WHERE token=?2 AND used=1",
+            rusqlite::params![oid, token],
+        )
+    }) {
         eprintln!("toman intent: order not linked: {}", e);
     }
 }
@@ -832,17 +1029,44 @@ pub fn intent_state(app: &App, token: &str, t: i64) -> Option<(&'static str, boo
     if !valid_intent_token(token) {
         return None;
     }
-    let row: Option<(i64, i64, i64, i64, i64, i64)> = app.db.with(|c| c.query_row(
-        "SELECT target, used, exp, oid, uid, reveal_until FROM app_intents WHERE token=?1", [token],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).ok());
+    let row: Option<(i64, i64, i64, i64, i64, i64)> = app.db.with(|c| {
+        c.query_row(
+            "SELECT target, used, exp, oid, uid, reveal_until FROM app_intents WHERE token=?1",
+            [token],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .ok()
+    });
     let (target, used, exp, oid, uid, reveal) = row?;
     let renewal = target > 0;
     if oid == 0 {
         // taken in the bot (used) but no receipt: the bot drops a started purchase after a day
-        let over = if used == 0 { exp <= t } else { t > exp.saturating_add(INTENT_PEND) };
+        let over = if used == 0 {
+            exp <= t
+        } else {
+            t > exp.saturating_add(INTENT_PEND)
+        };
         return Some((if over { "expired" } else { "pending" }, renewal, 0));
     }
-    let status: String = app.db.with(|c| c.query_row("SELECT COALESCE(status,'') FROM orders WHERE id=?1", [oid], |r| r.get(0)).ok())
+    let status: String = app
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT COALESCE(status,'') FROM orders WHERE id=?1",
+                [oid],
+                |r| r.get(0),
+            )
+            .ok()
+        })
         .unwrap_or_default();
     Some(match status.as_str() {
         "done" => {
@@ -865,8 +1089,17 @@ pub fn intent_device_ok(app: &App, token: &str, device_id: &str) -> bool {
     if !valid_intent_token(token) {
         return false;
     }
-    let Some(want) = normalize_device(device_id).and_then(|d| intent_device_hash(&device_key(app)?, &d)) else { return false };
-    let have: Option<String> = app.db.with(|c| c.query_row("SELECT dev FROM app_intents WHERE token=?1", [token], |r| r.get(0)).ok());
+    let Some(want) =
+        normalize_device(device_id).and_then(|d| intent_device_hash(&device_key(app)?, &d))
+    else {
+        return false;
+    };
+    let have: Option<String> = app.db.with(|c| {
+        c.query_row("SELECT dev FROM app_intents WHERE token=?1", [token], |r| {
+            r.get(0)
+        })
+        .ok()
+    });
     have.is_some_and(|h| !h.is_empty() && crate::util::ct_eq(&h, &want))
 }
 
@@ -881,11 +1114,16 @@ struct IntentStatusReq {
 /// other device, or a token alone, gets 404 as if it did not exist). A delivered purchase gives its account's code (as
 /// `GET /api/app/orders/{id}/status` does for TON)
 async fn intent_status(State(app): St, raw: axum::body::Bytes) -> Response {
-    let req: IntentStatusReq = match body(&raw) { Ok(r) => r, Err(r) => return r };
+    let req: IntentStatusReq = match body(&raw) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
     if !intent_device_ok(&app, &req.token, &req.device_id) {
         return fail(StatusCode::NOT_FOUND, "unknown_intent");
     }
-    let Some((status, renewal, uid)) = intent_state(&app, &req.token, now()) else { return fail(StatusCode::NOT_FOUND, "unknown_intent") };
+    let Some((status, renewal, uid)) = intent_state(&app, &req.token, now()) else {
+        return fail(StatusCode::NOT_FOUND, "unknown_intent");
+    };
     let mut v = json!({ "status": status, "renewal": renewal });
     if status == "paid" && uid > 0 {
         if let Some(u) = app.db.user(uid) {

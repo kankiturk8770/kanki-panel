@@ -5,7 +5,12 @@ use std::collections::HashMap;
 /// cannot hold the sync round (traffic, limits and the online list of every server)
 fn client() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(|| reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build().unwrap_or_default())
+    C.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_default()
+    })
 }
 
 /// Per-user traffic since last call (clear=1)
@@ -15,7 +20,12 @@ pub async fn traffic(port: &str, secret: &str) -> HashMap<String, (i64, i64)> {
         return m;
     }
     let url = format!("http://127.0.0.1:{}/traffic?clear=1", port);
-    if let Ok(r) = client().get(&url).header("Authorization", secret).send().await {
+    if let Ok(r) = client()
+        .get(&url)
+        .header("Authorization", secret)
+        .send()
+        .await
+    {
         if let Ok(v) = r.json::<serde_json::Value>().await {
             if let Some(o) = v.as_object() {
                 for (k, x) in o {
@@ -36,17 +46,35 @@ pub async fn kick(port: &str, secret: &str, names: &[String]) {
         return;
     }
     let url = format!("http://127.0.0.1:{}/kick", port);
-    match client().post(&url).header("Authorization", secret).json(&names).send().await {
+    match client()
+        .post(&url)
+        .header("Authorization", secret)
+        .json(&names)
+        .send()
+        .await
+    {
         Ok(r) if r.status().is_success() => {}
-        Ok(r) => eprintln!("hysteria2: kick of {} users answered {}", names.len(), r.status()),
-        Err(e) => eprintln!("hysteria2: kick of {} users failed: {}", names.len(), e.without_url()),
+        Ok(r) => eprintln!(
+            "hysteria2: kick of {} users answered {}",
+            names.len(),
+            r.status()
+        ),
+        Err(e) => eprintln!(
+            "hysteria2: kick of {} users failed: {}",
+            names.len(),
+            e.without_url()
+        ),
     }
 }
 
 /// The names that were allowed before and are not any more (the users to kick)
 pub fn revoked(before: &HashMap<String, String>, now: &HashMap<String, String>) -> Vec<String> {
     let keep: std::collections::HashSet<&String> = now.values().collect();
-    let mut v: Vec<String> = before.values().filter(|n| !keep.contains(n)).cloned().collect();
+    let mut v: Vec<String> = before
+        .values()
+        .filter(|n| !keep.contains(n))
+        .cloned()
+        .collect();
     v.sort();
     v.dedup();
     v
@@ -59,7 +87,12 @@ pub async fn online(port: &str, secret: &str) -> HashMap<String, i64> {
         return m;
     }
     let url = format!("http://127.0.0.1:{}/online", port);
-    if let Ok(r) = client().get(&url).header("Authorization", secret).send().await {
+    if let Ok(r) = client()
+        .get(&url)
+        .header("Authorization", secret)
+        .send()
+        .await
+    {
         if let Ok(v) = r.json::<HashMap<String, i64>>().await {
             m = v;
         }
@@ -75,7 +108,12 @@ pub async fn moving(port: &str, secret: &str, now: i64) -> Option<HashMap<String
         return None;
     }
     let url = format!("http://127.0.0.1:{}/dump/streams", port);
-    let r = client().get(&url).header("Authorization", secret).send().await.ok()?;
+    let r = client()
+        .get(&url)
+        .header("Authorization", secret)
+        .send()
+        .await
+        .ok()?;
     if !r.status().is_success() {
         return None;
     }
@@ -101,8 +139,14 @@ const MAX_MOVED: usize = 100_000;
 fn stream_bytes(v: &serde_json::Value) -> Option<HashMap<(String, u64), i64>> {
     let mut bytes: HashMap<(String, u64), i64> = HashMap::new();
     for s in v.get("streams")?.as_array()?.iter().take(MAX_STREAMS) {
-        let (Some(user), Some(conn)) = (s["auth"].as_str(), s["connection"].as_u64()) else { continue };
-        let b = s["tx"].as_i64().unwrap_or(0).max(0).saturating_add(s["rx"].as_i64().unwrap_or(0).max(0));
+        let (Some(user), Some(conn)) = (s["auth"].as_str(), s["connection"].as_u64()) else {
+            continue;
+        };
+        let b = s["tx"]
+            .as_i64()
+            .unwrap_or(0)
+            .max(0)
+            .saturating_add(s["rx"].as_i64().unwrap_or(0).max(0));
         let e = bytes.entry((user.to_string(), conn)).or_default();
         *e = e.saturating_add(b);
     }
@@ -138,7 +182,11 @@ fn note_moving(bytes: &HashMap<(String, u64), i64>, now: i64) -> HashMap<String,
     count_moving(m, None, now)
 }
 
-fn count_moving(m: &HashMap<(String, u64), i64>, user: Option<&str>, now: i64) -> HashMap<String, i64> {
+fn count_moving(
+    m: &HashMap<(String, u64), i64>,
+    user: Option<&str>,
+    now: i64,
+) -> HashMap<String, i64> {
     let mut out: HashMap<String, i64> = HashMap::new();
     for ((u, _), t) in m {
         if now - *t < MOVED_FOR && user.is_none_or(|x| x == u) {
@@ -152,7 +200,12 @@ fn count_moving(m: &HashMap<(String, u64), i64>, user: Option<&str>, now: i64) -
 pub fn moving_known(user: &str, now: i64) -> Option<i64> {
     let g = moved().lock().unwrap_or_else(|e| e.into_inner());
     let m = g.as_ref()?;
-    Some(count_moving(m, Some(user), now).get(user).copied().unwrap_or(0))
+    Some(
+        count_moving(m, Some(user), now)
+            .get(user)
+            .copied()
+            .unwrap_or(0),
+    )
 }
 
 /// What Hysteria2's users may not reach (3.68): this server's loopback (the panel, the stats API, `/hy2/auth`
@@ -187,7 +240,11 @@ pub fn with_acl(t: &str) -> Option<String> {
     if t.lines().any(|l| l.trim_start().starts_with("acl:")) {
         return None;
     }
-    Some(if t.ends_with('\n') { format!("{}{}", t, ACL) } else { format!("{}\n{}", t, ACL) })
+    Some(if t.ends_with('\n') {
+        format!("{}{}", t, ACL)
+    } else {
+        format!("{}\n{}", t, ACL)
+    })
 }
 
 /// Hysteria2 must not let its users reach this server's own loopback or private networks. Configs written
@@ -218,14 +275,17 @@ pub fn ensure_acl() -> Result<(), String> {
     if was_active && !hy2_active() {
         // Hysteria does not start with this ACL: the users come first, the old config goes back. 3.85.2: this is
         // not taken as done: the panel shows the server as unsafe (`acl_off`) and the ACL is tried again later
-        write_conf(HY2_CONF, &t).map_err(|e| format!("the previous config could not be put back: {}", e))?;
+        write_conf(HY2_CONF, &t)
+            .map_err(|e| format!("the previous config could not be put back: {}", e))?;
         restart_hy2("restart")?;
         ACL_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
         ACL_REFUSED_AT.store(crate::util::now(), std::sync::atomic::Ordering::Relaxed);
         return Err(format!("it did not start with the ACL, the previous config is back: its users can reach this server's loopback and private networks until it does (tried again in {} minutes)", ACL_RETRY_AFTER / 60));
     }
     ACL_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
-    eprintln!("hysteria2: its users can no longer reach this server's loopback or private networks (acl)");
+    eprintln!(
+        "hysteria2: its users can no longer reach this server's loopback or private networks (acl)"
+    );
     Ok(())
 }
 
@@ -250,7 +310,10 @@ fn write_conf(path: &str, text: &str) -> std::io::Result<()> {
 }
 
 fn hy2_active() -> bool {
-    match std::process::Command::new("systemctl").args(["is-active", "--quiet", "hysteria-server.service"]).status() {
+    match std::process::Command::new("systemctl")
+        .args(["is-active", "--quiet", "hysteria-server.service"])
+        .status()
+    {
         Ok(s) => s.success(),
         Err(e) => {
             eprintln!("hysteria2: systemctl is-active: {}", e);
@@ -260,7 +323,10 @@ fn hy2_active() -> bool {
 }
 
 fn restart_hy2(how: &str) -> Result<(), String> {
-    match std::process::Command::new("systemctl").args([how, "hysteria-server.service"]).status() {
+    match std::process::Command::new("systemctl")
+        .args([how, "hysteria-server.service"])
+        .status()
+    {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("systemctl {} hysteria-server: {}", how, s)),
         Err(e) => Err(format!("systemctl {} hysteria-server: {}", how, e)),
@@ -282,7 +348,10 @@ pub fn keyless_allowed() -> bool {
 
 fn set_keyless(mark: &str, on: bool) -> std::io::Result<()> {
     if on {
-        crate::util::write_private(mark, "the Hysteria of this server runs without the /hy2/auth key\n")
+        crate::util::write_private(
+            mark,
+            "the Hysteria of this server runs without the /hy2/auth key\n",
+        )
     } else {
         remove_if_present(mark)
     }
@@ -301,7 +370,10 @@ pub fn auth_key() -> Option<String> {
 }
 
 fn key_in(path: &str) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|k| k.trim().to_string()).filter(|k| k.len() >= 32)
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| k.len() >= 32)
 }
 
 /// `conf` with the key on its `/hy2/auth` URL: (new config, key in it). A URL that already has a key keeps
@@ -320,14 +392,25 @@ pub fn with_auth_key(conf: &str, key: &str) -> Option<(String, String)> {
                     continue;
                 }
                 let sep = if url.contains('?') { '&' } else { '?' };
-                out.push_str(&format!("{}{}{}{}k={}{}{}{}", head, quote, url, sep, key, quote, tail, &line[body.len()..]));
+                out.push_str(&format!(
+                    "{}{}{}{}k={}{}{}{}",
+                    head,
+                    quote,
+                    url,
+                    sep,
+                    key,
+                    quote,
+                    tail,
+                    &line[body.len()..]
+                ));
                 used = Some(key.to_string());
                 continue;
             }
         }
         out.push_str(line);
     }
-    used.filter(|k| k.len() >= 32 && k.bytes().all(|c| c.is_ascii_alphanumeric())).map(|k| (out, k))
+    used.filter(|k| k.len() >= 32 && k.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .map(|k| (out, k))
 }
 
 /// A `url:` line that points at this machine's `/hy2/auth`: (everything up to the value, the URL, its quote
@@ -350,21 +433,36 @@ fn auth_url(body: &str) -> Option<(&str, &str, &str, &str)> {
     };
     let path = url.strip_prefix("http://127.0.0.1:")?;
     let path = path.split(['?', '#']).next().unwrap_or("");
-    path.contains("/hy2/auth").then_some((head, url, quote, tail))
+    path.contains("/hy2/auth")
+        .then_some((head, url, quote, tail))
 }
 
 /// The `k` parameter of the URL's query, if there is one
 fn url_key(url: &str) -> Option<&str> {
     let q = url.split_once('?')?.1;
-    q.split('#').next().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("k="))
+    q.split('#')
+        .next()
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("k="))
 }
 
 /// Puts the key on this machine's Hysteria auth URL once (restarting Hysteria) and keeps it in
 /// `AUTH_KEY_FILE`, where `/hy2/auth` reads it. If Hysteria does not start with it, the old config comes
 /// back and no key is asked for. Blocking; an error leaves things as they were and is tried again later.
 pub fn ensure_auth_key() -> Result<(), String> {
-    let paths = KeyPaths { conf: HY2_CONF, key: AUTH_KEY_FILE, mark: KEYLESS_MARK };
-    apply_auth_key(&paths, &crate::util::rand_token(48), &hy2_active, &|| restart_hy2("try-restart"), std::time::Duration::from_secs(3))
+    let paths = KeyPaths {
+        conf: HY2_CONF,
+        key: AUTH_KEY_FILE,
+        mark: KEYLESS_MARK,
+    };
+    apply_auth_key(
+        &paths,
+        &crate::util::rand_token(48),
+        &hy2_active,
+        &|| restart_hy2("try-restart"),
+        std::time::Duration::from_secs(3),
+    )
 }
 
 struct KeyPaths<'a> {
@@ -375,14 +473,24 @@ struct KeyPaths<'a> {
 
 /// `ensure_auth_key` with its files and its service as arguments. The key file is written (atomically,
 /// 0600) before Hysteria's config, so a Hysteria restarted with the key is never refused by `/hy2/auth`.
-fn apply_auth_key(p: &KeyPaths, fresh: &str, active: &dyn Fn() -> bool, restart: &dyn Fn() -> Result<(), String>, settle: std::time::Duration) -> Result<(), String> {
+fn apply_auth_key(
+    p: &KeyPaths,
+    fresh: &str,
+    active: &dyn Fn() -> bool,
+    restart: &dyn Fn() -> Result<(), String>,
+    settle: std::time::Duration,
+) -> Result<(), String> {
     let t = match std::fs::read_to_string(p.conf) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {}", p.conf, e)),
     };
-    let Some((new, key)) = with_auth_key(&t, fresh) else { return Ok(()) };
-    let save_key = |k: &str| crate::util::write_private(p.key, k).map_err(|e| format!("cannot keep the auth key: {}", e));
+    let Some((new, key)) = with_auth_key(&t, fresh) else {
+        return Ok(());
+    };
+    let save_key = |k: &str| {
+        crate::util::write_private(p.key, k).map_err(|e| format!("cannot keep the auth key: {}", e))
+    };
     if new == t {
         // the config already carries a key: the file must know it
         if key_in(p.key).as_deref() != Some(key.as_str()) {
@@ -394,13 +502,19 @@ fn apply_auth_key(p: &KeyPaths, fresh: &str, active: &dyn Fn() -> bool, restart:
     save_key(&key)?;
     if let Err(e) = write_conf(p.conf, &new) {
         // nothing changed for Hysteria: the key it does not send must not be asked for either
-        remove_if_present(p.key).map_err(|e2| format!("cannot write its config ({}) nor remove the new key: {}", e, e2))?;
+        remove_if_present(p.key).map_err(|e2| {
+            format!(
+                "cannot write its config ({}) nor remove the new key: {}",
+                e, e2
+            )
+        })?;
         return Err(format!("cannot write its config: {}", e));
     }
     let restarted = restart();
     std::thread::sleep(settle);
     if restarted.is_err() || (was_active && !active()) {
-        write_conf(p.conf, &t).map_err(|e| format!("cannot put its previous config back: {}", e))?;
+        write_conf(p.conf, &t)
+            .map_err(|e| format!("cannot put its previous config back: {}", e))?;
         // keyless first, then the key goes: `/hy2/auth` never refuses the old Hysteria in between
         set_keyless(p.mark, true).map_err(|e| format!("{}: {}", p.mark, e))?;
         remove_if_present(p.key).map_err(|e| format!("{}: {}", p.key, e))?;
@@ -421,7 +535,12 @@ fn apply_auth_key(p: &KeyPaths, fresh: &str, active: &dyn Fn() -> bool, restart:
 /// the node keeps this one-way digest and checks a login's password against it (`allowed_name`).
 pub fn code_key(code: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("c:{}", hex::encode(Sha256::digest(format!("kanki-hy2-code|{}", code).as_bytes())))
+    format!(
+        "c:{}",
+        hex::encode(Sha256::digest(
+            format!("kanki-hy2-code|{}", code).as_bytes()
+        ))
+    )
 }
 
 /// The user a Hysteria2 login's password names on this server: a derived password as it is, or a code from a
@@ -430,7 +549,10 @@ pub fn allowed_name(allowed: &HashMap<String, String>, auth: &str) -> Option<Str
     if auth.is_empty() || auth.starts_with("c:") {
         return None;
     }
-    allowed.get(auth).or_else(|| allowed.get(&code_key(auth))).cloned()
+    allowed
+        .get(auth)
+        .or_else(|| allowed.get(&code_key(auth)))
+        .cloned()
 }
 
 pub fn user_pass(code: &str) -> String {
@@ -444,7 +566,11 @@ mod tests {
 
     #[test]
     fn only_users_that_left_are_kicked() {
-        let m = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<HashMap<_, _>>();
+        let m = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<HashMap<_, _>>()
+        };
         let before = m(&[("p1", "ali"), ("p2", "sara"), ("p3", "reza")]);
         // sara's password changed (still allowed), reza was disabled
         let now = m(&[("p1", "ali"), ("p9", "sara")]);
@@ -480,14 +606,19 @@ mod tests {
         let key = "a".repeat(48);
         let (new, k) = with_auth_key(conf, &key).unwrap();
         assert_eq!(k, key);
-        assert!(new.contains(&format!("    url: http://127.0.0.1:2096/hy2/auth?k={}\n", key)));
+        assert!(new.contains(&format!(
+            "    url: http://127.0.0.1:2096/hy2/auth?k={}\n",
+            key
+        )));
         assert_eq!(new.replace(&format!("?k={}", key), ""), conf);
         // a second time: the key already there is kept, nothing changes
         let (again, k2) = with_auth_key(&new, &"b".repeat(48)).unwrap();
         assert_eq!((again.as_str(), k2.as_str()), (new.as_str(), key.as_str()));
         // no such URL (no Hysteria, or an auth somebody else wrote): left alone
         assert!(with_auth_key("auth:\n  type: password\n  password: x\n", &key).is_none());
-        assert!(with_auth_key("auth:\n  http:\n    url: https://example.net/auth\n", &key).is_none());
+        assert!(
+            with_auth_key("auth:\n  http:\n    url: https://example.net/auth\n", &key).is_none()
+        );
         // a key too short to be ours is not trusted
         assert!(with_auth_key("    url: http://127.0.0.1:1/hy2/auth?k=short\n", &key).is_none());
     }
@@ -499,16 +630,34 @@ mod tests {
         let q = "auth:\n  http:\n    url: \"http://127.0.0.1:2096/hy2/auth\" # kanki\n";
         let (new, k) = with_auth_key(q, &key).unwrap();
         assert_eq!(k, key);
-        assert_eq!(new, format!("auth:\n  http:\n    url: \"http://127.0.0.1:2096/hy2/auth?k={}\" # kanki\n", key));
+        assert_eq!(
+            new,
+            format!(
+                "auth:\n  http:\n    url: \"http://127.0.0.1:2096/hy2/auth?k={}\" # kanki\n",
+                key
+            )
+        );
         let s1 = "    url: 'http://127.0.0.1:2096/hy2/auth'\n";
-        assert_eq!(with_auth_key(s1, &key).unwrap().0, format!("    url: 'http://127.0.0.1:2096/hy2/auth?k={}'\n", key));
+        assert_eq!(
+            with_auth_key(s1, &key).unwrap().0,
+            format!("    url: 'http://127.0.0.1:2096/hy2/auth?k={}'\n", key)
+        );
         // bare with a comment: the key goes in the URL, never after the comment
         let c = "    url: http://127.0.0.1:2096/hy2/auth   # login check\n";
-        assert_eq!(with_auth_key(c, &key).unwrap().0, format!("    url: http://127.0.0.1:2096/hy2/auth?k={}   # login check\n", key));
+        assert_eq!(
+            with_auth_key(c, &key).unwrap().0,
+            format!(
+                "    url: http://127.0.0.1:2096/hy2/auth?k={}   # login check\n",
+                key
+            )
+        );
         // a query of its own: `&k=`; a key already in a query is found and kept
         let qq = "    url: http://127.0.0.1:2096/hy2/auth?node=a\n";
         let (n2, _) = with_auth_key(qq, &key).unwrap();
-        assert_eq!(n2, format!("    url: http://127.0.0.1:2096/hy2/auth?node=a&k={}\n", key));
+        assert_eq!(
+            n2,
+            format!("    url: http://127.0.0.1:2096/hy2/auth?node=a&k={}\n", key)
+        );
         let (n3, k3) = with_auth_key(&n2, &"d".repeat(48)).unwrap();
         assert_eq!((n3.as_str(), k3.as_str()), (n2.as_str(), key.as_str()));
         // `/hy2/auth` only in the query, or a commented-out line, is not ours
@@ -535,7 +684,11 @@ mod tests {
         std::fs::write(&conf, CONF0).unwrap();
         std::fs::write(&mark, "old").unwrap();
         let fresh = "e".repeat(48);
-        let p = KeyPaths { conf: &conf, key: &key, mark: &mark };
+        let p = KeyPaths {
+            conf: &conf,
+            key: &key,
+            mark: &mark,
+        };
         // when Hysteria restarts, the key it will send is already in the file `/hy2/auth` reads
         let seen = std::cell::RefCell::new(None);
         let restart = || {
@@ -544,11 +697,23 @@ mod tests {
         };
         apply_auth_key(&p, &fresh, &|| true, &restart, std::time::Duration::ZERO).unwrap();
         assert_eq!(seen.borrow().as_deref(), Some(fresh.as_str()));
-        assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(std::fs::read_to_string(&conf).unwrap().contains(&format!("?k={}", fresh)));
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(std::fs::read_to_string(&conf)
+            .unwrap()
+            .contains(&format!("?k={}", fresh)));
         assert!(!std::path::Path::new(&mark).exists());
         // the second run changes nothing and restarts nothing
-        apply_auth_key(&p, &"f".repeat(48), &|| true, &|| panic!("no restart"), std::time::Duration::ZERO).unwrap();
+        apply_auth_key(
+            &p,
+            &"f".repeat(48),
+            &|| true,
+            &|| panic!("no restart"),
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
         assert_eq!(key_in(&key), Some(fresh));
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -557,19 +722,36 @@ mod tests {
     fn a_hysteria_that_does_not_start_with_the_key_gets_its_old_config_and_no_key_is_asked() {
         let (d, conf, key, mark) = key_dir();
         std::fs::write(&conf, CONF0).unwrap();
-        let p = KeyPaths { conf: &conf, key: &key, mark: &mark };
+        let p = KeyPaths {
+            conf: &conf,
+            key: &key,
+            mark: &mark,
+        };
         let up = std::cell::Cell::new(true);
         let restart = || {
             up.set(false);
             Ok(())
         };
-        apply_auth_key(&p, &"g".repeat(48), &|| up.get(), &restart, std::time::Duration::ZERO).unwrap();
+        apply_auth_key(
+            &p,
+            &"g".repeat(48),
+            &|| up.get(),
+            &restart,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), CONF0);
         assert_eq!(key_in(&key), None);
         assert!(std::path::Path::new(&mark).exists());
         // a restart that fails is an error (tried again), with the old config back as well
         std::fs::remove_file(&mark).unwrap();
-        let r = apply_auth_key(&p, &"h".repeat(48), &|| true, &|| Err("systemctl: no".into()), std::time::Duration::ZERO);
+        let r = apply_auth_key(
+            &p,
+            &"h".repeat(48),
+            &|| true,
+            &|| Err("systemctl: no".into()),
+            std::time::Duration::ZERO,
+        );
         assert!(r.is_err());
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), CONF0);
         assert_eq!(key_in(&key), None);
@@ -581,22 +763,44 @@ mod tests {
         let (d, conf, _, mark) = key_dir();
         std::fs::write(&conf, CONF0).unwrap();
         let bad = d.join("missing-dir").join("hy2-auth.key");
-        let p = KeyPaths { conf: &conf, key: bad.to_str().unwrap(), mark: &mark };
-        let r = apply_auth_key(&p, &"i".repeat(48), &|| true, &|| panic!("no restart"), std::time::Duration::ZERO);
+        let p = KeyPaths {
+            conf: &conf,
+            key: bad.to_str().unwrap(),
+            mark: &mark,
+        };
+        let r = apply_auth_key(
+            &p,
+            &"i".repeat(48),
+            &|| true,
+            &|| panic!("no restart"),
+            std::time::Duration::ZERO,
+        );
         assert!(r.unwrap_err().contains("auth key"));
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), CONF0);
         // no Hysteria here: nothing to do
         std::fs::remove_file(&conf).unwrap();
-        assert!(apply_auth_key(&p, &"i".repeat(48), &|| true, &|| panic!("no restart"), std::time::Duration::ZERO).is_ok());
+        assert!(apply_auth_key(
+            &p,
+            &"i".repeat(48),
+            &|| true,
+            &|| panic!("no restart"),
+            std::time::Duration::ZERO
+        )
+        .is_ok());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn the_stream_list_is_read_within_its_limits() {
-        let mut streams: Vec<serde_json::Value> = (0..MAX_STREAMS + 10).map(|i| serde_json::json!({ "auth": "hy2cap-u", "connection": i, "tx": 1, "rx": 1 })).collect();
+        let mut streams: Vec<serde_json::Value> = (0..MAX_STREAMS + 10)
+            .map(|i| serde_json::json!({ "auth": "hy2cap-u", "connection": i, "tx": 1, "rx": 1 }))
+            .collect();
         streams.push(serde_json::json!({ "auth": "hy2cap-neg", "connection": 1, "tx": -5000, "rx": i64::MAX }));
-        streams.push(serde_json::json!({ "auth": "hy2cap-neg", "connection": 1, "tx": 10, "rx": 10 }));
-        let b = stream_bytes(&serde_json::json!({ "streams": streams[MAX_STREAMS - 2..].to_vec() })).unwrap();
+        streams
+            .push(serde_json::json!({ "auth": "hy2cap-neg", "connection": 1, "tx": 10, "rx": 10 }));
+        let b =
+            stream_bytes(&serde_json::json!({ "streams": streams[MAX_STREAMS - 2..].to_vec() }))
+                .unwrap();
         // a negative counter is nothing, a huge one does not wrap around
         assert_eq!(b.get(&("hy2cap-neg".to_string(), 1)), Some(&i64::MAX));
         let all = stream_bytes(&serde_json::json!({ "streams": streams })).unwrap();

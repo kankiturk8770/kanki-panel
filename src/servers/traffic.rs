@@ -67,7 +67,15 @@ impl Src {
     /// one sample of the card at time `t`; true when something changed
     pub fn note(&mut self, nic: &str, boot: &str, rx: u64, tx: u64, t: i64) -> bool {
         if self.since == 0 {
-            *self = Src { nic: nic.into(), boot: boot.into(), rx, tx, at: t, since: t, ..Default::default() };
+            *self = Src {
+                nic: nic.into(),
+                boot: boot.into(),
+                rx,
+                tx,
+                at: t,
+                since: t,
+                ..Default::default()
+            };
             return true;
         }
         if nic == self.nic && boot == self.boot && rx == self.rx && tx == self.tx {
@@ -119,7 +127,9 @@ impl Src {
 
     /// (received, sent) of the days from `from` to today (Tehran)
     pub fn sum(&self, from: i64) -> (u64, u64) {
-        self.days.range(from..).fold((0u64, 0u64), |a, (_, v)| (a.0.saturating_add(v.0), a.1.saturating_add(v.1)))
+        self.days.range(from..).fold((0u64, 0u64), |a, (_, v)| {
+            (a.0.saturating_add(v.0), a.1.saturating_add(v.1))
+        })
     }
 }
 
@@ -130,20 +140,31 @@ struct Store {
 
 fn store(app: &App) -> &'static Mutex<Store> {
     static S: OnceLock<Mutex<Store>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(Store { m: serde_json::from_str(&app.db.get(KEY)).unwrap_or_default(), dirty: false }))
+    S.get_or_init(|| {
+        Mutex::new(Store {
+            m: serde_json::from_str(&app.db.get(KEY)).unwrap_or_default(),
+            dirty: false,
+        })
+    })
 }
 
 /// One sample from a server: `net` is `admin::nic_sample` ({if, rx, tx, boot}; Null from an
 /// older server, which is then just not counted)
 pub fn note(app: &App, src: &str, net: &Value) {
-    let (Some(rx), Some(tx)) = (net["rx"].as_u64(), net["tx"].as_u64()) else { return };
+    let (Some(rx), Some(tx)) = (net["rx"].as_u64(), net["tx"].as_u64()) else {
+        return;
+    };
     let nic = net["if"].as_str().unwrap_or("");
     if nic.is_empty() {
         return;
     }
     let boot = net["boot"].as_str().unwrap_or("");
     let mut g = store(app).lock().unwrap_or_else(|e| e.into_inner());
-    if g.m.entry(src.to_string()).or_default().note(nic, boot, rx, tx, now()) {
+    if g.m
+        .entry(src.to_string())
+        .or_default()
+        .note(nic, boot, rx, tx, now())
+    {
         g.dirty = true;
     }
 }
@@ -201,7 +222,10 @@ fn sources_of(s: &Value) -> Vec<String> {
         return vec![format!("n:{n}")];
     }
     let mut v = vec![format!("a:{key}")];
-    if let Some(n) = s["node"]["id"].as_str().filter(|n| !n.is_empty() && *n != "local") {
+    if let Some(n) = s["node"]["id"]
+        .as_str()
+        .filter(|n| !n.is_empty() && *n != "local")
+    {
         v.push(format!("n:{n}"));
     }
     v
@@ -213,16 +237,21 @@ const FRESH: i64 = 150;
 /// Of the sources of one machine (they read the same card), one still reporting first, and of those the
 /// one counting longest: an agent that went quiet must not hide the node that still reports
 fn pick<'a>(m: &'a HashMap<String, Src>, srcs: &[String], t: i64) -> Option<&'a Src> {
-    srcs.iter().filter_map(|k| m.get(k)).min_by_key(|s| (t - s.at >= FRESH, s.since))
+    srcs.iter()
+        .filter_map(|k| m.get(k))
+        .min_by_key(|s| (t - s.at >= FRESH, s.since))
 }
 
 fn row(s: &Src, t: i64) -> Value {
     let today = day_of(t);
-    let days: Vec<Value> = (0..30).rev().map(|i| {
-        let d = today - i;
-        let v = s.days.get(&d).copied().unwrap_or((0, 0));
-        json!([d, v.0, v.1])
-    }).collect();
+    let days: Vec<Value> = (0..30)
+        .rev()
+        .map(|i| {
+            let d = today - i;
+            let v = s.days.get(&d).copied().unwrap_or((0, 0));
+            json!([d, v.0, v.1])
+        })
+        .collect();
     // the speed of the last two samples, while they are fresh
     let fresh = t - s.at < FRESH;
     json!({
@@ -267,7 +296,11 @@ mod tests {
         let mut s = Src::default();
         let t = 1_800_000_000;
         assert!(s.note("eth0", "b1", 50 * G, 70 * G, t));
-        assert_eq!((s.trx, s.ttx), (0, 0), "what came before the panel counted is not known");
+        assert_eq!(
+            (s.trx, s.ttx),
+            (0, 0),
+            "what came before the panel counted is not known"
+        );
         s.note("eth0", "b1", 50 * G + 1000, 70 * G + 4000, t + 30);
         s.note("eth0", "b1", 51 * G, 71 * G, t + 60);
         assert_eq!((s.trx, s.ttx), (G, G));
@@ -369,15 +402,26 @@ mod tests {
         m.insert("a:s1".into(), a);
         m.insert("n:7".into(), n);
         let srv = json!({"key": "s1", "node": {"id": "7"}});
-        assert_eq!(sources_of(&srv), vec!["a:s1".to_string(), "n:7".to_string()]);
+        assert_eq!(
+            sources_of(&srv),
+            vec!["a:s1".to_string(), "n:7".to_string()]
+        );
         let p = pick(&m, &sources_of(&srv), t + 60).unwrap();
         assert_eq!(p.trx, 5 * G, "the one counting longer");
         // the agent went quiet, the node still reports: the node is shown
-        m.get_mut("n:7").unwrap().note("eth0", "b1", 6 * G, 6 * G, t + 600);
+        m.get_mut("n:7")
+            .unwrap()
+            .note("eth0", "b1", 6 * G, 6 * G, t + 600);
         let p = pick(&m, &sources_of(&srv), t + 610).unwrap();
         assert_eq!(p.trx, 5 * G, "the source still reporting");
         assert_eq!(p.at, t + 600);
-        assert_eq!(sources_of(&json!({"key": "local"})), vec!["local".to_string()]);
-        assert_eq!(sources_of(&json!({"key": "node:9"})), vec!["n:9".to_string()]);
+        assert_eq!(
+            sources_of(&json!({"key": "local"})),
+            vec!["local".to_string()]
+        );
+        assert_eq!(
+            sources_of(&json!({"key": "node:9"})),
+            vec!["n:9".to_string()]
+        );
     }
 }

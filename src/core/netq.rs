@@ -46,14 +46,23 @@ fn proc_path(key: &str) -> String {
 fn quiet(cmd: &str, args: &[&str]) -> Option<String> {
     let (ok, out) = crate::sys::run(cmd, args, 15);
     if !ok {
-        eprintln!("netq: {} {}: {}", cmd, args.join(" "), out.lines().last().unwrap_or(""));
+        eprintln!(
+            "netq: {} {}: {}",
+            cmd,
+            args.join(" "),
+            out.lines().last().unwrap_or("")
+        );
         return None;
     }
     Some(out)
 }
 
 fn bbr_available() -> bool {
-    let has = || std::fs::read_to_string("/proc/sys/net/ipv4/tcp_available_congestion_control").map(|s| s.split_whitespace().any(|c| c == "bbr")).unwrap_or(false);
+    let has = || {
+        std::fs::read_to_string("/proc/sys/net/ipv4/tcp_available_congestion_control")
+            .map(|s| s.split_whitespace().any(|c| c == "bbr"))
+            .unwrap_or(false)
+    };
     if has() {
         return true;
     }
@@ -64,7 +73,9 @@ fn bbr_available() -> bool {
 
 /// What the settings file says (the order of `SETTINGS`, then BBR)
 pub fn conf_text(bbr: bool) -> String {
-    let mut s = String::from("# Kanki: short, fair network queues for games (written by kanki-panel; do not edit)\n");
+    let mut s = String::from(
+        "# Kanki: short, fair network queues for games (written by kanki-panel; do not edit)\n",
+    );
     for (k, v) in SETTINGS {
         s.push_str(&format!("{} = {}\n", k, v));
     }
@@ -86,13 +97,28 @@ pub fn qdisc_fixes(dev: &str, show: &str) -> Vec<Vec<String>> {
             continue;
         }
         if w.contains(&"root") {
-            out.push(vec!["qdisc".into(), "replace".into(), "dev".into(), dev.into(), "root".into(), "fq".into()]);
+            out.push(vec![
+                "qdisc".into(),
+                "replace".into(),
+                "dev".into(),
+                dev.into(),
+                "root".into(),
+                "fq".into(),
+            ]);
             // the root holds every queue: nothing more to do
             return out;
         }
         if let Some(i) = w.iter().position(|x| *x == "parent") {
             if let Some(p) = w.get(i + 1) {
-                out.push(vec!["qdisc".into(), "replace".into(), "dev".into(), dev.into(), "parent".into(), p.to_string(), "fq".into()]);
+                out.push(vec![
+                    "qdisc".into(),
+                    "replace".into(),
+                    "dev".into(),
+                    dev.into(),
+                    "parent".into(),
+                    p.to_string(),
+                    "fq".into(),
+                ]);
             }
         }
     }
@@ -108,7 +134,10 @@ pub fn default_dev(routes: &str) -> Option<String> {
 
 /// Applies everything (blocking; call from `spawn_blocking`). Only as root on Linux.
 pub fn apply() {
-    if std::env::var("KANKI_NETQ").map(|v| v == "off" || v == "0").unwrap_or(false) {
+    if std::env::var("KANKI_NETQ")
+        .map(|v| v == "off" || v == "0")
+        .unwrap_or(false)
+    {
         return;
     }
     if !cfg!(target_os = "linux") || unsafe { libc::geteuid() } != 0 {
@@ -116,11 +145,17 @@ pub fn apply() {
     }
     let bbr = bbr_available();
     let mut set = 0;
-    let all = SETTINGS.iter().copied().chain(if bbr { Some(("net.ipv4.tcp_congestion_control", "bbr")) } else { None });
+    let all = SETTINGS.iter().copied().chain(if bbr {
+        Some(("net.ipv4.tcp_congestion_control", "bbr"))
+    } else {
+        None
+    });
     for (k, v) in all {
         let p = proc_path(k);
         // a setting this kernel does not have is skipped
-        let Ok(cur) = std::fs::read_to_string(&p) else { continue };
+        let Ok(cur) = std::fs::read_to_string(&p) else {
+            continue;
+        };
         if cur.trim() == v {
             continue;
         }
@@ -132,14 +167,20 @@ pub fn apply() {
     let text = conf_text(bbr);
     if std::fs::read_to_string(CONF).ok().as_deref() != Some(text.as_str()) {
         // a minimal system may have no /etc/sysctl.d yet: the settings would be lost at the next reboot
-        let written = std::path::Path::new(CONF).parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(CONF, &text));
+        let written = std::path::Path::new(CONF)
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(CONF, &text));
         if let Err(e) = written {
             eprintln!("netq: could not write {}: {}", CONF, e);
         }
     }
     // default_qdisc only reaches cards created after it: the card that is already up gets fq here
     let mut fixed = 0;
-    if let Some(dev) = quiet("ip", &["-o", "route", "show", "default"]).as_deref().and_then(default_dev) {
+    if let Some(dev) = quiet("ip", &["-o", "route", "show", "default"])
+        .as_deref()
+        .and_then(default_dev)
+    {
         if let Some(show) = quiet("tc", &["qdisc", "show", "dev", &dev]) {
             for args in qdisc_fixes(&dev, &show) {
                 let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -150,7 +191,10 @@ pub fn apply() {
         }
     }
     if set > 0 || fixed > 0 {
-        eprintln!("netq: low-latency network settings applied ({} kernel setting(s), {} queue(s))", set, fixed);
+        eprintln!(
+            "netq: low-latency network settings applied ({} kernel setting(s), {} queue(s))",
+            set, fixed
+        );
     }
     journal_cap();
 }
@@ -167,7 +211,9 @@ fn journal_cap() {
     if std::fs::read_to_string(JOURNAL_CONF).ok().as_deref() == Some(JOURNAL_TEXT) {
         return;
     }
-    if let Err(e) = std::fs::create_dir_all("/etc/systemd/journald.conf.d").and_then(|()| std::fs::write(JOURNAL_CONF, JOURNAL_TEXT)) {
+    if let Err(e) = std::fs::create_dir_all("/etc/systemd/journald.conf.d")
+        .and_then(|()| std::fs::write(JOURNAL_CONF, JOURNAL_TEXT))
+    {
         eprintln!("netq: could not write {}: {}", JOURNAL_CONF, e);
         return;
     }
@@ -189,24 +235,45 @@ mod tests {
 
     #[test]
     fn only_old_queues_get_fq() {
-        let one = "qdisc pfifo_fast 0: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1\n";
-        assert_eq!(qdisc_fixes("eth0", one), vec![vec!["qdisc", "replace", "dev", "eth0", "root", "fq"]]);
+        let one =
+            "qdisc pfifo_fast 0: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1\n";
+        assert_eq!(
+            qdisc_fixes("eth0", one),
+            vec![vec!["qdisc", "replace", "dev", "eth0", "root", "fq"]]
+        );
         let mq = "qdisc mq 0: root\nqdisc pfifo_fast 0: parent :2 bands 3\nqdisc pfifo_fast 0: parent :1 bands 3\n";
         let f = qdisc_fixes("ens3", mq);
         assert_eq!(f.len(), 2);
-        assert_eq!(f[0], vec!["qdisc", "replace", "dev", "ens3", "parent", ":2", "fq"]);
+        assert_eq!(
+            f[0],
+            vec!["qdisc", "replace", "dev", "ens3", "parent", ":2", "fq"]
+        );
         // already fair, or no queue at all: nothing to do
-        for ok in ["qdisc fq 8001: root refcnt 2 limit 10000p", "qdisc mq 0: root\nqdisc fq 0: parent :1 limit 10000p", "qdisc fq_codel 0: root", "qdisc cake 8001: root", "qdisc noqueue 0: root refcnt 2", ""] {
+        for ok in [
+            "qdisc fq 8001: root refcnt 2 limit 10000p",
+            "qdisc mq 0: root\nqdisc fq 0: parent :1 limit 10000p",
+            "qdisc fq_codel 0: root",
+            "qdisc cake 8001: root",
+            "qdisc noqueue 0: root refcnt 2",
+            "",
+        ] {
             assert!(qdisc_fixes("eth0", ok).is_empty(), "{}", ok);
         }
     }
 
     #[test]
     fn default_card_and_conf() {
-        assert_eq!(default_dev("default via 10.0.0.1 dev ens3 proto dhcp src 10.0.0.5 metric 100").as_deref(), Some("ens3"));
+        assert_eq!(
+            default_dev("default via 10.0.0.1 dev ens3 proto dhcp src 10.0.0.5 metric 100")
+                .as_deref(),
+            Some("ens3")
+        );
         assert_eq!(default_dev(""), None);
         let c = conf_text(true);
-        assert!(c.contains("net.core.default_qdisc = fq\n") && c.ends_with("net.ipv4.tcp_congestion_control = bbr\n"));
+        assert!(
+            c.contains("net.core.default_qdisc = fq\n")
+                && c.ends_with("net.ipv4.tcp_congestion_control = bbr\n")
+        );
         assert!(!conf_text(false).contains("bbr"));
         // never touches forwarding or the firewall
         assert!(!c.contains("forward") && !c.contains("rp_filter"));

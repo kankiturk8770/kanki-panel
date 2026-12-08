@@ -60,7 +60,11 @@ impl Drop for ClientObfs {
 pub async fn client(remote: SocketAddr, token: &str) -> Res<ClientObfs> {
     let mask = Arc::new(Mask::new(token));
     // socket that talks (obfuscated) to the real peer
-    let bind: SocketAddr = if remote.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? };
+    let bind: SocketAddr = if remote.is_ipv6() {
+        "[::]:0".parse()?
+    } else {
+        "0.0.0.0:0".parse()?
+    };
     let outer = Arc::new(UdpSocket::bind(bind).await?);
     outer.connect(remote).await?;
     // socket that KCP will talk to, in the clear, on loopback
@@ -69,9 +73,13 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<ClientObfs> {
     // KCP's loopback source address, learned from its first packet; shared with the inbound task
     let kcp_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
     let (port, lane) = super::dgram::Port::pair_twice(super::dgram::MAX_WIRE);
-    let super::dgram::RelayEnd { out: mut lane_out, inbox: lane_in } = lane;
+    let super::dgram::RelayEnd {
+        out: mut lane_out,
+        inbox: lane_in,
+    } = lane;
     // KCP and the datagram lane -> mask -> peer
-    let (inner1, outer1, ka1, mask1) = (inner.clone(), outer.clone(), kcp_addr.clone(), mask.clone());
+    let (inner1, outer1, ka1, mask1) =
+        (inner.clone(), outer.clone(), kcp_addr.clone(), mask.clone());
     let out_task = tokio::spawn(async move {
         let mut a = vec![0u8; 65535];
         let mut w: Vec<u8> = Vec::with_capacity(2048);
@@ -112,12 +120,23 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<ClientObfs> {
             let dst = *kcp_addr.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(dst) = dst {
                 if let Some((s, e)) = mask.open(&mut b[..n]) {
-                    super::dgram::deliver("kcp obfs", b[s..e].to_vec(), &lane_in, &inner, Some(dst)).await;
+                    super::dgram::deliver(
+                        "kcp obfs",
+                        b[s..e].to_vec(),
+                        &lane_in,
+                        &inner,
+                        Some(dst),
+                    )
+                    .await;
                 }
             }
         }
     });
-    Ok(ClientObfs { local, port, tasks: vec![out_task, in_task] })
+    Ok(ClientObfs {
+        local,
+        port,
+        tasks: vec![out_task, in_task],
+    })
 }
 
 /// One real client as the KCP listener sees it: its own loopback socket, and the task that carries
@@ -156,7 +175,14 @@ impl Drop for ServerObfs {
 }
 
 /// KCP and the datagram lane -> mask -> client, for one client. The first answer KCP gives proves the peer.
-async fn pump(sock: Arc<UdpSocket>, public: Arc<UdpSocket>, mask: Arc<Mask>, to: SocketAddr, mut lane_out: tokio::sync::mpsc::Receiver<Vec<u8>>, proven: Arc<AtomicBool>) {
+async fn pump(
+    sock: Arc<UdpSocket>,
+    public: Arc<UdpSocket>,
+    mask: Arc<Mask>,
+    to: SocketAddr,
+    mut lane_out: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    proven: Arc<AtomicBool>,
+) {
     let mut b = vec![0u8; 65535];
     let mut w: Vec<u8> = Vec::with_capacity(2048);
     loop {
@@ -194,7 +220,11 @@ fn reap(peers: &mut HashMap<SocketAddr, Peer>, now: Instant) -> Vec<SocketAddr> 
     let mut gone = vec![];
     peers.retain(|_, p| {
         let idle = now.saturating_duration_since(p.last);
-        let limit = if p.proven.load(Ordering::Relaxed) { PEER_IDLE } else { UNPROVEN_IDLE };
+        let limit = if p.proven.load(Ordering::Relaxed) {
+            PEER_IDLE
+        } else {
+            UNPROVEN_IDLE
+        };
         let keep = !p.pump.is_finished() && idle < limit;
         if !keep {
             forget(p, &mut gone);
@@ -214,11 +244,18 @@ fn forget(p: &Peer, gone: &mut Vec<SocketAddr>) {
 /// Makes room for one new peer: when the unproven peers are at their cap, or the table is full, the oldest
 /// unproven one goes. `false` when the table is full of proven peers (the newcomer is refused).
 fn make_room(peers: &mut HashMap<SocketAddr, Peer>, gone: &mut Vec<SocketAddr>) -> bool {
-    let unproven = peers.values().filter(|p| !p.proven.load(Ordering::Relaxed)).count();
+    let unproven = peers
+        .values()
+        .filter(|p| !p.proven.load(Ordering::Relaxed))
+        .count();
     if unproven < MAX_UNPROVEN && peers.len() < MAX_PEERS {
         return true;
     }
-    let oldest = peers.iter().filter(|(_, p)| !p.proven.load(Ordering::Relaxed)).min_by_key(|(_, p)| p.last).map(|(a, _)| *a);
+    let oldest = peers
+        .iter()
+        .filter(|(_, p)| !p.proven.load(Ordering::Relaxed))
+        .min_by_key(|(_, p)| p.last)
+        .map(|(a, _)| *a);
     match oldest {
         Some(a) => {
             if let Some(p) = peers.remove(&a) {
@@ -238,7 +275,8 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
     let peers: Arc<Mutex<HashMap<SocketAddr, Peer>>> = Arc::new(Mutex::new(HashMap::new()));
     let ports: Ports = Arc::new(Mutex::new(HashMap::new()));
 
-    let (public1, mask1, peers1, ports1) = (public.clone(), mask.clone(), peers.clone(), ports.clone());
+    let (public1, mask1, peers1, ports1) =
+        (public.clone(), mask.clone(), peers.clone(), ports.clone());
     let main_task = tokio::spawn(async move {
         let mut buf = vec![0u8; 65535];
         loop {
@@ -253,7 +291,9 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
                 }
             };
             // not ours (a scanner, a probe, noise): no peer, no socket, no answer
-            let Some((s, e)) = mask1.open(&mut buf[..n]) else { continue };
+            let Some((s, e)) = mask1.open(&mut buf[..n]) else {
+                continue;
+            };
             let known = {
                 let mut g = peers1.lock().unwrap_or_else(|e| e.into_inner());
                 let r = g.get_mut(&from).map(|p| {
@@ -266,7 +306,10 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
                 Some(x) => x,
                 None => {
                     let mut gone = vec![];
-                    let room = make_room(&mut peers1.lock().unwrap_or_else(|e| e.into_inner()), &mut gone);
+                    let room = make_room(
+                        &mut peers1.lock().unwrap_or_else(|e| e.into_inner()),
+                        &mut gone,
+                    );
                     drop_ports(&ports1, gone);
                     if !room {
                         continue;
@@ -291,10 +334,29 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
                     };
                     let sock = Arc::new(sock);
                     let (port, lane) = super::dgram::Port::pair_twice(super::dgram::MAX_WIRE);
-                    ports1.lock().unwrap_or_else(|e| e.into_inner()).insert(local, port);
+                    ports1
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(local, port);
                     let proven = Arc::new(AtomicBool::new(false));
-                    let pump = tokio::spawn(pump(sock.clone(), public1.clone(), mask1.clone(), from, lane.out, proven.clone()));
-                    peers1.lock().unwrap_or_else(|e| e.into_inner()).insert(from, Peer { sock: sock.clone(), last: Instant::now(), proven, pump, lane_in: lane.inbox.clone() });
+                    let pump = tokio::spawn(pump(
+                        sock.clone(),
+                        public1.clone(),
+                        mask1.clone(),
+                        from,
+                        lane.out,
+                        proven.clone(),
+                    ));
+                    peers1.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                        from,
+                        Peer {
+                            sock: sock.clone(),
+                            last: Instant::now(),
+                            proven,
+                            pump,
+                            lane_in: lane.inbox.clone(),
+                        },
+                    );
                     (sock, lane.inbox)
                 }
             };
@@ -307,12 +369,19 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
     let reaper = tokio::spawn(async move {
         loop {
             tokio::time::sleep(REAP_EVERY).await;
-            let gone = reap(&mut peers2.lock().unwrap_or_else(|e| e.into_inner()), Instant::now());
+            let gone = reap(
+                &mut peers2.lock().unwrap_or_else(|e| e.into_inner()),
+                Instant::now(),
+            );
             drop_ports(&ports2, gone);
         }
     });
 
-    Ok(ServerObfs { tasks: vec![main_task, reaper], peers, ports })
+    Ok(ServerObfs {
+        tasks: vec![main_task, reaper],
+        peers,
+        ports,
+    })
 }
 
 fn drop_ports(ports: &Ports, gone: Vec<SocketAddr>) {
@@ -346,7 +415,11 @@ mod tests {
     #[tokio::test]
     async fn unanswered_peers_are_few_and_short_lived() {
         let mut peers = HashMap::new();
-        let addr = |i: usize| -> SocketAddr { format!("10.0.{}.{}:4000", i / 250, i % 250 + 1).parse().expect("addr") };
+        let addr = |i: usize| -> SocketAddr {
+            format!("10.0.{}.{}:4000", i / 250, i % 250 + 1)
+                .parse()
+                .expect("addr")
+        };
         for i in 0..10 {
             peers.insert(addr(i), peer(true, Duration::from_secs(1)).await);
         }
@@ -354,13 +427,19 @@ mod tests {
             let mut gone = vec![];
             assert!(make_room(&mut peers, &mut gone));
             assert!(gone.is_empty());
-            peers.insert(addr(i), peer(false, Duration::from_millis((MAX_UNPROVEN + 10 - i) as u64)).await);
+            peers.insert(
+                addr(i),
+                peer(false, Duration::from_millis((MAX_UNPROVEN + 10 - i) as u64)).await,
+            );
         }
         // the cap is reached: the next newcomer pushes out the oldest unproven, never a real client
         let mut gone = vec![];
         assert!(make_room(&mut peers, &mut gone));
         assert_eq!(gone.len(), 1);
-        assert!(!peers.contains_key(&addr(10)), "the oldest unproven peer went");
+        assert!(
+            !peers.contains_key(&addr(10)),
+            "the oldest unproven peer went"
+        );
         assert!((0..10).all(|i| peers.contains_key(&addr(i))));
 
         // after UNPROVEN_IDLE every unanswered peer is gone; answered ones stay until PEER_IDLE
@@ -377,7 +456,9 @@ mod tests {
     async fn a_table_full_of_real_clients_refuses_newcomers() {
         let mut peers = HashMap::new();
         for i in 0..MAX_PEERS {
-            let a: SocketAddr = format!("10.1.{}.{}:4000", i / 250, i % 250 + 1).parse().expect("addr");
+            let a: SocketAddr = format!("10.1.{}.{}:4000", i / 250, i % 250 + 1)
+                .parse()
+                .expect("addr");
             peers.insert(a, peer(true, Duration::ZERO).await);
         }
         let mut gone = vec![];

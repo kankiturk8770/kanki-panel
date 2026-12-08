@@ -56,14 +56,24 @@ impl GameOpts {
     }
     /// "8:3" style spec string -> options ("" keeps the defaults of the transport)
     pub fn parse(fec: &str, dup: bool) -> GameOpts {
-        let mut g = GameOpts { fec_data: 8, fec_parity: 3, dup, pro: false };
+        let mut g = GameOpts {
+            fec_data: 8,
+            fec_parity: 3,
+            dup,
+            pro: false,
+        };
         let f = fec.trim();
         if f.is_empty() {
             return g;
         }
         if f == "auto" {
             let (d, p) = SHAPES[START];
-            return GameOpts { fec_data: d as u8, fec_parity: p as u8, dup: false, pro: true };
+            return GameOpts {
+                fec_data: d as u8,
+                fec_parity: p as u8,
+                dup: false,
+                pro: true,
+            };
         }
         if f == "off" || f == "0" {
             g.fec_data = 0;
@@ -138,7 +148,8 @@ impl Adapt {
                 // 3.85: in u64 (ds up to 2^24 times 1000 overflowed u32: a panic in debug, a wrong loss in release)
                 let now = ((ds - dr) as u64 * 1000 / ds as u64) as u32;
                 let old = self.in_loss.load(Ordering::Relaxed);
-                self.in_loss.store((old + now).div_ceil(2), Ordering::Relaxed);
+                self.in_loss
+                    .store((old + now).div_ceil(2), Ordering::Relaxed);
                 *m = Some((sent, r));
             }
             None => *m = Some((sent, r)),
@@ -146,7 +157,10 @@ impl Adapt {
     }
     /// (what we lose, what the other end loses), per mille
     pub fn losses(&self) -> (u32, u32) {
-        (self.in_loss.load(Ordering::Relaxed), self.out_loss.load(Ordering::Relaxed))
+        (
+            self.in_loss.load(Ordering::Relaxed),
+            self.out_loss.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -190,7 +204,13 @@ fn seal_send(mask: &Mask, payload: &[u8], out: &mut Vec<u8>, dup: bool) -> usize
 
 /// Sends the datagrams in `out` (back to back, each one masked) over `sock`.
 /// Splits them back apart first: every masked datagram must travel in its own UDP packet.
-async fn send_masked(sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, payload: &[u8], dup: bool) {
+async fn send_masked(
+    sock: &UdpSocket,
+    to: Option<SocketAddr>,
+    mask: &Mask,
+    payload: &[u8],
+    dup: bool,
+) {
     let mut buf = Vec::with_capacity(1400);
     let count = seal_send(mask, payload, &mut buf, dup);
     if count == 1 {
@@ -225,7 +245,10 @@ fn pro_in<'a>(ad: Option<&Adapt>, payload: &'a [u8]) -> Option<Result<&'a [u8], 
     let Some(ad) = ad else { return Some(Err(())) };
     match payload.first().copied() {
         Some(STAT) if payload.len() >= 7 => {
-            ad.on_stat(u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]), u16::from_be_bytes([payload[5], payload[6]]) as u32);
+            ad.on_stat(
+                u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]),
+                u16::from_be_bytes([payload[5], payload[6]]) as u32,
+            );
             None
         }
         Some(PLAIN) if payload.len() > 1 => {
@@ -258,7 +281,9 @@ fn decode_in(dec: Option<&mut FecDecoder>, payload: &[u8]) -> Vec<Vec<u8>> {
                 // the shard is `len (2, LE) | datagram`: KCP gets the datagram only, the
                 // decoder the whole shard
                 let len = u16::from_le_bytes([payload[6], payload[7]]) as usize;
-                let Some(pkt) = payload.get(8..8 + len).filter(|p| !p.is_empty()) else { return vec![] };
+                let Some(pkt) = payload.get(8..8 + len).filter(|p| !p.is_empty()) else {
+                    return vec![];
+                };
                 let mut out = vec![pkt.to_vec()];
                 out.extend(d.data(group, payload[5], &payload[6..]));
                 out
@@ -296,20 +321,40 @@ impl Out {
         Out::with(g, None)
     }
     fn with(g: GameOpts, ad: Option<Arc<Adapt>>) -> Out {
-        let pro = if g.pro { Some(ad.unwrap_or_default()) } else { None };
+        let pro = if g.pro {
+            Some(ad.unwrap_or_default())
+        } else {
+            None
+        };
         let enc = if pro.is_some() {
             let (d, p) = SHAPES[START];
             Some(FecEncoder::adaptive(d, p, FEC_DELAY))
         } else if g.fec_on() {
-            Some(FecEncoder::new(g.fec_data as usize, g.fec_parity as usize, FEC_DELAY))
+            Some(FecEncoder::new(
+                g.fec_data as usize,
+                g.fec_parity as usize,
+                FEC_DELAY,
+            ))
         } else {
             None
         };
         if let Some(a) = &pro {
             a.level.store(START as u32, Ordering::Relaxed);
         }
-        let data = enc.as_ref().map(|e| e.shape().0).unwrap_or(g.fec_data as usize);
-        Out { enc, data, later: BinaryHeap::new(), seq: 0, pro, level: START, calm: 0, next_stat: Instant::now() + STAT_EVERY }
+        let data = enc
+            .as_ref()
+            .map(|e| e.shape().0)
+            .unwrap_or(g.fec_data as usize);
+        Out {
+            enc,
+            data,
+            later: BinaryHeap::new(),
+            seq: 0,
+            pro,
+            level: START,
+            calm: 0,
+            next_stat: Instant::now() + STAT_EVERY,
+        }
     }
     fn deadline(&self) -> Option<Instant> {
         let a = self.enc.as_ref().and_then(|e| e.deadline());
@@ -357,7 +402,9 @@ impl Out {
             self.data = d;
             let mut jobs: Vec<(Option<u8>, Vec<u8>)> = vec![];
             if let Some(enc) = &mut self.enc {
-                enc.set_shape(d, pp, &mut |s: Shard<'_>| jobs.push((parity_of(&s), shard_payload(&s))));
+                enc.set_shape(d, pp, &mut |s: Shard<'_>| {
+                    jobs.push((parity_of(&s), shard_payload(&s)))
+                });
             }
             self.shards(sock, to, mask, jobs, dup).await;
         }
@@ -372,20 +419,41 @@ impl Out {
     }
     /// 3.85: what is due goes before anything new is taken (with a steady stream of new packets the timer branch of
     /// the loop never won, and repairs and copies waited without end)
-    async fn flush_if_due(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, dup: bool) {
+    async fn flush_if_due(
+        &mut self,
+        sock: &UdpSocket,
+        to: Option<SocketAddr>,
+        mask: &Mask,
+        dup: bool,
+    ) {
         if self.deadline().is_some_and(|d| d <= Instant::now()) {
             self.flush_due(sock, to, mask, dup).await;
         }
     }
     /// One payload now (its second copy later when `dup`)
-    async fn send(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, p: Vec<u8>, dup: bool, now: Instant) {
+    async fn send(
+        &mut self,
+        sock: &UdpSocket,
+        to: Option<SocketAddr>,
+        mask: &Mask,
+        p: Vec<u8>,
+        dup: bool,
+        now: Instant,
+    ) {
         self.wire(sock, to, mask, &p).await;
         if dup {
             self.wait(now + DUP_GAP, p);
         }
     }
     /// The shards of a group: data now; the repairs of a group closed early spread out in time
-    async fn shards(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, jobs: Vec<(Option<u8>, Vec<u8>)>, dup: bool) {
+    async fn shards(
+        &mut self,
+        sock: &UdpSocket,
+        to: Option<SocketAddr>,
+        mask: &Mask,
+        jobs: Vec<(Option<u8>, Vec<u8>)>,
+        dup: bool,
+    ) {
         // after the encoding (it takes a moment): the gaps count from when the shards really leave
         let now = Instant::now();
         let mut k = 0u32;
@@ -405,11 +473,26 @@ impl Out {
     }
     /// Turns one KCP datagram into wire payloads and sends them.
     #[cfg(test)]
-    async fn push(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, pkt: &[u8], dup: bool) {
+    async fn push(
+        &mut self,
+        sock: &UdpSocket,
+        to: Option<SocketAddr>,
+        mask: &Mask,
+        pkt: &[u8],
+        dup: bool,
+    ) {
         self.push_as(sock, to, mask, pkt, dup, Kind::Game).await
     }
     /// The same, knowing what it is: with Game-FEC Pro only the game is coded
-    async fn push_as(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, pkt: &[u8], dup: bool, kind: Kind) {
+    async fn push_as(
+        &mut self,
+        sock: &UdpSocket,
+        to: Option<SocketAddr>,
+        mask: &Mask,
+        pkt: &[u8],
+        dup: bool,
+        kind: Kind,
+    ) {
         let now = Instant::now();
         if self.pro.is_some() && kind != Kind::Game {
             let mut p = Vec::with_capacity(1 + pkt.len());
@@ -422,17 +505,27 @@ impl Out {
             None => self.send(sock, to, mask, pkt.to_vec(), dup, now).await,
             Some(enc) => {
                 let mut jobs: Vec<(Option<u8>, Vec<u8>)> = vec![];
-                enc.push(pkt, now, &mut |s: Shard<'_>| jobs.push((parity_of(&s), shard_payload(&s))));
+                enc.push(pkt, now, &mut |s: Shard<'_>| {
+                    jobs.push((parity_of(&s), shard_payload(&s)))
+                });
                 self.shards(sock, to, mask, jobs, dup).await;
             }
         }
     }
     /// Closes a due FEC group and sends what waited for its time (called when the timer fires).
-    async fn flush_due(&mut self, sock: &UdpSocket, to: Option<SocketAddr>, mask: &Mask, dup: bool) {
+    async fn flush_due(
+        &mut self,
+        sock: &UdpSocket,
+        to: Option<SocketAddr>,
+        mask: &Mask,
+        dup: bool,
+    ) {
         let now = Instant::now();
         if let Some(enc) = &mut self.enc {
             let mut jobs: Vec<(Option<u8>, Vec<u8>)> = vec![];
-            enc.close_if_due(now, &mut |s: Shard<'_>| jobs.push((parity_of(&s), shard_payload(&s))));
+            enc.close_if_due(now, &mut |s: Shard<'_>| {
+                jobs.push((parity_of(&s), shard_payload(&s)))
+            });
             self.shards(sock, to, mask, jobs, dup).await;
         }
         let now = Instant::now();
@@ -459,7 +552,11 @@ fn parity_of(s: &Shard<'_>) -> Option<u8> {
 
 fn shard_payload(s: &Shard<'_>) -> Vec<u8> {
     match s {
-        Shard::Data { group, index, shard } => {
+        Shard::Data {
+            group,
+            index,
+            shard,
+        } => {
             let mut v = Vec::with_capacity(6 + shard.len());
             v.push(FEC_DATA);
             v.extend_from_slice(&group.to_be_bytes());
@@ -467,7 +564,13 @@ fn shard_payload(s: &Shard<'_>) -> Vec<u8> {
             v.extend_from_slice(shard);
             v
         }
-        Shard::Parity { group, index, data_count, parity_count, shard } => {
+        Shard::Parity {
+            group,
+            index,
+            data_count,
+            parity_count,
+            shard,
+        } => {
             let mut v = Vec::with_capacity(8 + shard.len());
             v.push(FEC_PARITY);
             v.extend_from_slice(&group.to_be_bytes());
@@ -519,7 +622,11 @@ fn mark_ef(sock: &UdpSocket) {
 
 pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientGame> {
     let mask = Arc::new(Mask::new(token));
-    let bind: SocketAddr = if remote.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? };
+    let bind: SocketAddr = if remote.is_ipv6() {
+        "[::]:0".parse()?
+    } else {
+        "0.0.0.0:0".parse()?
+    };
     let outer = Arc::new(UdpSocket::bind(bind).await?);
     mark_ef(&outer);
     outer.connect(remote).await?;
@@ -527,12 +634,21 @@ pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientG
     let local = inner.local_addr()?;
     let kcp_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
     let (port, lane) = super::dgram::Port::pair();
-    let super::dgram::RelayEnd { out: mut lane_out, inbox: lane_in } = lane;
+    let super::dgram::RelayEnd {
+        out: mut lane_out,
+        inbox: lane_in,
+    } = lane;
     let ad: Option<Arc<Adapt>> = g.pro.then(|| Arc::new(Adapt::default()));
 
     // KCP and the datagram lane -> FEC/dup -> mask -> peer (the game lane first: a burst of the stream
     // never holds a game packet back)
-    let (inner1, outer1, ka1, mask1, ad1) = (inner.clone(), outer.clone(), kcp_addr.clone(), mask.clone(), ad.clone());
+    let (inner1, outer1, ka1, mask1, ad1) = (
+        inner.clone(),
+        outer.clone(),
+        kcp_addr.clone(),
+        mask.clone(),
+        ad.clone(),
+    );
     let out_task = tokio::spawn(async move {
         let mut out = Out::with(g, ad1);
         let mut a = vec![0u8; 65535];
@@ -555,7 +671,11 @@ pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientG
     });
     // peer -> unmask -> FEC decode -> KCP
     let in_task = tokio::spawn(async move {
-        let mut dec = if g.fec_on() { Some(FecDecoder::default()) } else { None };
+        let mut dec = if g.fec_on() {
+            Some(FecDecoder::default())
+        } else {
+            None
+        };
         let mut b = vec![0u8; 65535];
         loop {
             let n = match outer.recv(&mut b).await {
@@ -568,14 +688,20 @@ pub async fn client(remote: SocketAddr, token: &str, g: GameOpts) -> Res<ClientG
             };
             let dst = *kcp_addr.lock().unwrap_or_else(|e| e.into_inner());
             let Some(dst) = dst else { continue };
-            let Some((s, e)) = mask.open(&mut b[..n]) else { continue };
+            let Some((s, e)) = mask.open(&mut b[..n]) else {
+                continue;
+            };
             let payload = b[s..e].to_vec();
             for pkt in decode_any(dec.as_mut(), ad.as_deref(), &payload) {
                 super::dgram::deliver("game link", pkt, &lane_in, &inner, Some(dst)).await;
             }
         }
     });
-    Ok(ClientGame { local, port, tasks: vec![out_task, in_task] })
+    Ok(ClientGame {
+        local,
+        port,
+        tasks: vec![out_task, in_task],
+    })
 }
 
 // ------------------------------------------------------------------ server relay
@@ -622,7 +748,15 @@ struct Lanes {
     out: tokio::sync::mpsc::Receiver<Vec<u8>>,
 }
 
-async fn pump(sock: Arc<UdpSocket>, public: Arc<UdpSocket>, mask: Arc<Mask>, to: SocketAddr, g: GameOpts, mut lanes: Lanes, ad: Option<Arc<Adapt>>) {
+async fn pump(
+    sock: Arc<UdpSocket>,
+    public: Arc<UdpSocket>,
+    mask: Arc<Mask>,
+    to: SocketAddr,
+    g: GameOpts,
+    mut lanes: Lanes,
+    ad: Option<Arc<Adapt>>,
+) {
     let mut out = Out::with(g, ad);
     let mut b = vec![0u8; 65535];
     loop {
@@ -647,7 +781,8 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr, g: GameOpts) 
     let peers: Arc<Mutex<HashMap<SocketAddr, Peer>>> = Arc::new(Mutex::new(HashMap::new()));
     let ports: Ports = Arc::new(Mutex::new(HashMap::new()));
 
-    let (public1, mask1, peers1, ports1) = (public.clone(), mask.clone(), peers.clone(), ports.clone());
+    let (public1, mask1, peers1, ports1) =
+        (public.clone(), mask.clone(), peers.clone(), ports.clone());
     let main_task = tokio::spawn(async move {
         let mut buf = vec![0u8; 65535];
         loop {
@@ -659,7 +794,9 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr, g: GameOpts) 
                 }
             };
             // not ours (a scanner, a probe, noise): no peer, no socket, no answer
-            let Some((s, e)) = mask1.open(&mut buf[..n]) else { continue };
+            let Some((s, e)) = mask1.open(&mut buf[..n]) else {
+                continue;
+            };
             let payload = buf[s..e].to_vec();
             // first look under the lock; a new peer's socket is bound outside it (await points
             // must not hold the MutexGuard)
@@ -667,30 +804,63 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr, g: GameOpts) 
                 let mut gmap = peers1.lock().unwrap_or_else(|e| e.into_inner());
                 gmap.get_mut(&from).map(|p| {
                     p.last = StdInstant::now();
-                    (p.sock.clone(), p.dec.clone(), p.lane_in.clone(), p.ad.clone())
+                    (
+                        p.sock.clone(),
+                        p.dec.clone(),
+                        p.lane_in.clone(),
+                        p.ad.clone(),
+                    )
                 })
             };
-            if entry.is_none() && peers1.lock().unwrap_or_else(|e| e.into_inner()).len() < MAX_PEERS {
+            if entry.is_none() && peers1.lock().unwrap_or_else(|e| e.into_inner()).len() < MAX_PEERS
+            {
                 if let Ok(sock) = UdpSocket::bind("127.0.0.1:0").await {
                     if sock.connect(kcp_local).await.is_ok() {
                         let sock = Arc::new(sock);
                         let dec = Arc::new(Mutex::new(FecDecoder::default()));
                         let (port, lane) = super::dgram::Port::pair();
                         if let Ok(a) = sock.local_addr() {
-                            ports1.lock().unwrap_or_else(|e| e.into_inner()).insert(a, port);
+                            ports1
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(a, port);
                         }
                         let ad: Option<Arc<Adapt>> = g.pro.then(|| Arc::new(Adapt::default()));
-                        let pump = tokio::spawn(pump(sock.clone(), public1.clone(), mask1.clone(), from, g, Lanes { out: lane.out }, ad.clone()));
-                        peers1.lock().unwrap_or_else(|e| e.into_inner()).insert(from, Peer { sock: sock.clone(), last: StdInstant::now(), pump, dec: dec.clone(), lane_in: lane.inbox.clone(), ad: ad.clone() });
+                        let pump = tokio::spawn(pump(
+                            sock.clone(),
+                            public1.clone(),
+                            mask1.clone(),
+                            from,
+                            g,
+                            Lanes { out: lane.out },
+                            ad.clone(),
+                        ));
+                        peers1.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                            from,
+                            Peer {
+                                sock: sock.clone(),
+                                last: StdInstant::now(),
+                                pump,
+                                dec: dec.clone(),
+                                lane_in: lane.inbox.clone(),
+                                ad: ad.clone(),
+                            },
+                        );
                         entry = Some((sock, dec, lane.inbox, ad));
                     }
                 }
             }
-            let Some((sock, dec, lane_in, ad)) = entry else { continue };
+            let Some((sock, dec, lane_in, ad)) = entry else {
+                continue;
+            };
             let packets = {
                 let mut d = dec.lock().unwrap_or_else(|e| e.into_inner());
                 // FEC state lives per peer; without FEC payloads pass through
-                decode_any(if g.fec_on() { Some(&mut *d) } else { None }, ad.as_deref(), &payload)
+                decode_any(
+                    if g.fec_on() { Some(&mut *d) } else { None },
+                    ad.as_deref(),
+                    &payload,
+                )
             };
             for pkt in packets {
                 super::dgram::deliver("game link", pkt, &lane_in, &sock, None).await;
@@ -724,7 +894,11 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr, g: GameOpts) 
         }
     });
 
-    Ok(ServerGame { tasks: vec![main_task, reaper], peers, ports })
+    Ok(ServerGame {
+        tasks: vec![main_task, reaper],
+        peers,
+        ports,
+    })
 }
 
 // ------------------------------------------------------------------ engine glue
@@ -746,7 +920,13 @@ fn game_kcp_config() -> tokio_kcp::KcpConfig {
 
 /// Starts a `game` listener: KCP on a private loopback socket, the FEC/mask relay on the public
 /// UDP port.
-pub async fn serve_game(port: u16, token: &str, g: GameOpts, out: Inbox, sem: Arc<tokio::sync::Semaphore>) -> Res<Bag> {
+pub async fn serve_game(
+    port: u16,
+    token: &str,
+    g: GameOpts,
+    out: Inbox,
+    sem: Arc<tokio::sync::Semaphore>,
+) -> Res<Bag> {
     let mut inner = tokio_kcp::KcpListener::bind(game_kcp_config(), "127.0.0.1:0").await?;
     let local = inner.local_addr()?;
     let relay = server(port, token, local, g).await?;
@@ -765,9 +945,16 @@ pub async fn serve_game(port: u16, token: &str, g: GameOpts, out: Inbox, sem: Ar
                 drop(stream);
                 continue;
             };
-            let io: BoxIo = Box::new(super::quic::KcpHeld { stream, _permit: permit });
+            let io: BoxIo = Box::new(super::quic::KcpHeld {
+                stream,
+                _permit: permit,
+            });
             // the client's datagram lane comes with its stream (taken: one link per lane)
-            let raw = match ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&from) {
+            let raw = match ports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&from)
+            {
                 Some(p) => super::link::Raw::Dg(io, p),
                 None => super::link::Raw::Stream(io),
             };
@@ -776,18 +963,34 @@ pub async fn serve_game(port: u16, token: &str, g: GameOpts, out: Inbox, sem: Ar
             }
         }
     });
-    Ok(Bag { tasks: vec![task], endpoints: vec![] })
+    Ok(Bag {
+        tasks: vec![task],
+        endpoints: vec![],
+    })
 }
 
 /// Dials a `game` server through the FEC/mask relay; the stream and its datagram lane.
-pub async fn dial_game(remote: &str, token: &str, g: GameOpts) -> Res<(BoxIo, Arc<super::dgram::Port>)> {
+pub async fn dial_game(
+    remote: &str,
+    token: &str,
+    g: GameOpts,
+) -> Res<(BoxIo, Arc<super::dgram::Port>)> {
     let addr = super::quic::resolve(remote).await?;
     let relay = client(addr, token, g).await?;
     let port = relay.port.clone();
-    let stream = tokio::time::timeout(Duration::from_secs(12), tokio_kcp::KcpStream::connect(&game_kcp_config(), relay.local))
-        .await
-        .map_err(|_| "game connect timeout")??;
-    Ok((Box::new(GameIo { stream, _relay: relay }), port))
+    let stream = tokio::time::timeout(
+        Duration::from_secs(12),
+        tokio_kcp::KcpStream::connect(&game_kcp_config(), relay.local),
+    )
+    .await
+    .map_err(|_| "game connect timeout")??;
+    Ok((
+        Box::new(GameIo {
+            stream,
+            _relay: relay,
+        }),
+        port,
+    ))
 }
 
 /// A KCP stream that also owns its game relay.
@@ -797,18 +1000,32 @@ pub struct GameIo {
 }
 
 impl tokio::io::AsyncRead for GameIo {
-    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut self.stream), cx, buf)
     }
 }
 impl tokio::io::AsyncWrite for GameIo {
-    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
         tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut self.stream), cx, buf)
     }
-    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.stream), cx)
     }
-    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.stream), cx)
     }
 }
@@ -818,7 +1035,9 @@ mod tests {
     use super::*;
 
     fn packet(i: usize) -> Vec<u8> {
-        (0..(30 + i * 53 % 1000)).map(|b| (b * 3 + i) as u8).collect()
+        (0..(30 + i * 53 % 1000))
+            .map(|b| (b * 3 + i) as u8)
+            .collect()
     }
 
     /// Encodes `packets` the way `Out::push` does and feeds the wire payloads (minus `lost`)
@@ -827,7 +1046,9 @@ mod tests {
         let mut enc = FecEncoder::new(8, 3, FEC_DELAY);
         let mut wire: Vec<Vec<u8>> = vec![];
         for p in packets {
-            enc.push(p, Instant::now(), &mut |s: Shard<'_>| wire.push(shard_payload(&s)));
+            enc.push(p, Instant::now(), &mut |s: Shard<'_>| {
+                wire.push(shard_payload(&s))
+            });
         }
         let mut dec = FecDecoder::default();
         let mut got = vec![];
@@ -848,7 +1069,12 @@ mod tests {
         let tx = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let to = rx.local_addr().unwrap();
         let mask = Mask::new("token-for-tests-0123456789");
-        let mut out = Out::new(GameOpts { fec_data: 8, fec_parity: 3, dup: false, pro: false });
+        let mut out = Out::new(GameOpts {
+            fec_data: 8,
+            fec_parity: 3,
+            dup: false,
+            pro: false,
+        });
         let t0 = StdInstant::now();
         out.push(&tx, Some(to), &mask, &packet(1), false).await;
         // the group closes after FEC_DELAY with one packet: the timer as the relay runs it
@@ -864,8 +1090,16 @@ mod tests {
             }
         }
         assert_eq!(times.len(), 4, "the packet and its three repairs");
-        assert!(times[0] < Duration::from_millis(3), "the packet goes at once: {:?}", times);
-        assert!(times[3] - times[1] >= PARITY_GAP * 2 - Duration::from_millis(2), "repairs spread out: {:?}", times);
+        assert!(
+            times[0] < Duration::from_millis(3),
+            "the packet goes at once: {:?}",
+            times
+        );
+        assert!(
+            times[3] - times[1] >= PARITY_GAP * 2 - Duration::from_millis(2),
+            "repairs spread out: {:?}",
+            times
+        );
     }
 
     #[test]
@@ -874,7 +1108,11 @@ mod tests {
         let mut want = packets.clone();
         want.sort();
         assert_eq!(roundtrip(&packets, &[]), want, "all data shards received");
-        assert_eq!(roundtrip(&packets, &[3]), want, "data shard 3 rebuilt from parity");
+        assert_eq!(
+            roundtrip(&packets, &[3]),
+            want,
+            "data shard 3 rebuilt from parity"
+        );
     }
 
     #[test]
@@ -906,7 +1144,11 @@ mod tests {
         // the other end sent 100 more, 90 came
         a.recv.fetch_add(90, Ordering::Relaxed);
         a.on_stat(1100, 25);
-        assert_eq!(a.losses(), (50, 25), "half of 10 % after one report (smoothed)");
+        assert_eq!(
+            a.losses(),
+            (50, 25),
+            "half of 10 % after one report (smoothed)"
+        );
         a.recv.fetch_add(100, Ordering::Relaxed);
         a.on_stat(1200, 0);
         assert_eq!(a.losses().0, 25);
@@ -928,7 +1170,11 @@ mod tests {
         a.on_stat(0, 0);
         // the other end sent 2^23 more, none came: 100 % (5 000 000 * 1000 overflowed u32)
         a.on_stat(1 << 23, 0);
-        assert_eq!(a.losses().0, 500, "half of 100 % after one report (smoothed)");
+        assert_eq!(
+            a.losses().0,
+            500,
+            "half of 100 % after one report (smoothed)"
+        );
 
         let rx = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let tx = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -937,10 +1183,17 @@ mod tests {
         let mut out = Out::new(GameOpts::default());
         let now = Instant::now();
         for i in 0..(LATER_MAX + 100) {
-            out.wait(now + Duration::from_millis(300 + 999 - (i % 1000) as u64), vec![i as u8; 20]);
+            out.wait(
+                now + Duration::from_millis(300 + 999 - (i % 1000) as u64),
+                vec![i as u8; 20],
+            );
         }
         assert_eq!(out.later.len(), LATER_MAX);
-        assert_eq!(out.deadline(), Some(now + Duration::from_millis(300)), "the soonest one decides");
+        assert_eq!(
+            out.deadline(),
+            Some(now + Duration::from_millis(300)),
+            "the soonest one decides"
+        );
         // nothing is due yet: nothing goes; once due, only the due ones go
         out.flush_if_due(&tx, Some(to), &mask, false).await;
         assert_eq!(out.later.len(), LATER_MAX);
@@ -949,10 +1202,21 @@ mod tests {
         out.flush_if_due(&tx, Some(to), &mask, false).await;
         let left = out.later.len();
         assert!(left < LATER_MAX && left > LATER_MAX - 400, "{left}");
-        assert!(out.deadline().is_some_and(|d| d > at), "only what was due went");
+        assert!(
+            out.deadline().is_some_and(|d| d > at),
+            "only what was due went"
+        );
         let mut b = [0u8; 128];
-        assert!(tokio::time::timeout(Duration::from_secs(1), rx.recv(&mut b)).await.is_ok(), "the due ones were sent");
-        assert!(super::super::dgram::transient(&std::io::Error::from_raw_os_error(105)) && !super::super::dgram::transient(&std::io::Error::from_raw_os_error(9)));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), rx.recv(&mut b))
+                .await
+                .is_ok(),
+            "the due ones were sent"
+        );
+        assert!(
+            super::super::dgram::transient(&std::io::Error::from_raw_os_error(105))
+                && !super::super::dgram::transient(&std::io::Error::from_raw_os_error(9))
+        );
     }
 
     /// Game-FEC Pro on the wire: the stream goes plain, the game is coded; a clean line sends no
@@ -970,7 +1234,8 @@ mod tests {
             let (s, e) = mask.open(&mut b[..n]).unwrap();
             b[s..e].to_vec()
         };
-        out.push_as(&tx, Some(to), &mask, b"stream-bytes", false, Kind::Stream).await;
+        out.push_as(&tx, Some(to), &mask, b"stream-bytes", false, Kind::Stream)
+            .await;
         let n = rx.recv(&mut b).await.unwrap();
         assert_eq!(got(&mut b, n), [&[PLAIN][..], b"stream-bytes"].concat());
         // the other end says it loses 40 %: the next report takes the breaker's shape at once
@@ -981,7 +1246,8 @@ mod tests {
         assert_eq!(got(&mut b, n)[0], STAT);
         assert_eq!(out.enc.as_ref().unwrap().shape(), (4, 4));
         // a lone game packet: the data shard, and after the group closes one repair only (capped)
-        out.push_as(&tx, Some(to), &mask, &packet(3), false, Kind::Game).await;
+        out.push_as(&tx, Some(to), &mask, &packet(3), false, Kind::Game)
+            .await;
         let n = rx.recv(&mut b).await.unwrap();
         assert_eq!(got(&mut b, n)[0], FEC_DATA);
         let mut kinds = vec![];
@@ -994,7 +1260,12 @@ mod tests {
                 _ = &mut end => break,
             }
         }
-        assert_eq!(kinds.iter().filter(|k| **k == FEC_PARITY).count(), 1, "{:?}", kinds);
+        assert_eq!(
+            kinds.iter().filter(|k| **k == FEC_PARITY).count(),
+            1,
+            "{:?}",
+            kinds
+        );
         // a clean line for a while: the repairs go down step by step, to none
         for _ in 0..(CALM as usize * SHAPES.len()) {
             ad.on_stat(0, 0);
@@ -1002,8 +1273,12 @@ mod tests {
             out.flush_due(&tx, Some(to), &mask, false).await;
         }
         assert_eq!(out.enc.as_ref().unwrap().shape(), (10, 0));
-        while tokio::time::timeout(Duration::from_millis(20), rx.recv(&mut b)).await.is_ok() {}
-        out.push_as(&tx, Some(to), &mask, &packet(4), false, Kind::Game).await;
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv(&mut b))
+            .await
+            .is_ok()
+        {}
+        out.push_as(&tx, Some(to), &mask, &packet(4), false, Kind::Game)
+            .await;
         let mut kinds = vec![];
         let end = tokio::time::sleep(Duration::from_millis(300));
         tokio::pin!(end);
@@ -1014,11 +1289,18 @@ mod tests {
                 _ = &mut end => break,
             }
         }
-        assert!(kinds.contains(&FEC_DATA) && !kinds.contains(&FEC_PARITY), "{:?}", kinds);
+        assert!(
+            kinds.contains(&FEC_DATA) && !kinds.contains(&FEC_PARITY),
+            "{:?}",
+            kinds
+        );
         // and the receiving side reads all three kinds
         let mut dec = FecDecoder::default();
         let r = Adapt::default();
-        assert_eq!(decode_any(Some(&mut dec), Some(&r), &[&[PLAIN][..], b"x"].concat()), vec![b"x".to_vec()]);
+        assert_eq!(
+            decode_any(Some(&mut dec), Some(&r), &[&[PLAIN][..], b"x"].concat()),
+            vec![b"x".to_vec()]
+        );
         assert!(decode_any(Some(&mut dec), Some(&r), &[STAT, 0, 0, 0, 9, 0, 7]).is_empty());
         assert_eq!(r.losses().1, 7);
     }

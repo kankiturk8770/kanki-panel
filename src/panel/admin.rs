@@ -3,12 +3,12 @@ use crate::api::{err, user_json};
 use crate::guard;
 use crate::App;
 use axum::extract::{Path, Query, State};
-use std::collections::HashMap;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -26,8 +26,16 @@ pub const SERVICES: &[(&str, &str)] = &[
 /// 3.71: the CPU cores of this machine: the `processor` lines of /proc/cpuinfo, else what the process may use
 /// (some ARM kernels and containers list none), never 0
 fn cpu_count() -> usize {
-    let n = std::fs::read_to_string("/proc/cpuinfo").map(|s| s.lines().filter(|l| l.starts_with("processor")).count()).unwrap_or(0);
-    if n > 0 { n } else { std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1) }
+    let n = std::fs::read_to_string("/proc/cpuinfo")
+        .map(|s| s.lines().filter(|l| l.starts_with("processor")).count())
+        .unwrap_or(0);
+    if n > 0 {
+        n
+    } else {
+        std::thread::available_parallelism()
+            .map(|x| x.get())
+            .unwrap_or(1)
+    }
 }
 
 /// What `cmd args...` printed (empty when it could not run; `systemctl is-active` exits non-zero for
@@ -57,14 +65,17 @@ fn read(p: &str) -> String {
 
 /// Only services that are installed (enabled or active)
 pub fn service_states() -> Value {
-    let v: Vec<Value> = SERVICES.iter().filter_map(|(k, unit)| {
-        let enabled = sh("systemctl", &["is-enabled", *unit]);
-        let st = sh("systemctl", &["is-active", *unit]);
-        if enabled != "enabled" && st != "active" {
-            return None;
-        }
-        Some(json!({"key": k, "unit": unit, "active": st == "active", "state": st}))
-    }).collect();
+    let v: Vec<Value> = SERVICES
+        .iter()
+        .filter_map(|(k, unit)| {
+            let enabled = sh("systemctl", &["is-enabled", *unit]);
+            let st = sh("systemctl", &["is-active", *unit]);
+            if enabled != "enabled" && st != "active" {
+                return None;
+            }
+            Some(json!({"key": k, "unit": unit, "active": st == "active", "state": st}))
+        })
+        .collect();
     json!(v)
 }
 
@@ -88,7 +99,8 @@ fn set_line(path: &str, prefix: &str, new: &str) -> Result<(), String> {
         return Err(format!("{} has no {} line", path, prefix));
     }
     // these files hold private keys: written whole (no half file on a crash), owner only, owner kept
-    crate::util::write_private(path, &(out.join("\n") + "\n")).map_err(|e| format!("{}: {}", path, e))
+    crate::util::write_private(path, &(out.join("\n") + "\n"))
+        .map_err(|e| format!("{}: {}", path, e))
 }
 
 /// The port of `key = 51820` (a trailing `# comment` is not part of it)
@@ -120,26 +132,48 @@ fn parse_port(v: &Value) -> Result<Option<u16>, String> {
 /// Moves a WireGuard / AmneziaWG interface to `port` and checks that it listens there; when it does not, the
 /// config goes back to `old` and the interface is brought back up on it, so a failed change leaves the users on
 /// the port their configs point at
-fn apply_wg(tool: &str, iface: &str, conf: &str, unit: &str, port: u16, old: u16) -> Result<(), String> {
+fn apply_wg(
+    tool: &str,
+    iface: &str,
+    conf: &str,
+    unit: &str,
+    port: u16,
+    old: u16,
+) -> Result<(), String> {
     set_line(conf, "ListenPort", &format!("ListenPort = {}", port))?;
     let moved = (|| {
         // change it live so the connected users are not dropped; fall back to a restart
         if !crate::sys::run(tool, &["set", iface, "listen-port", &port.to_string()], 15).0 {
             let (ok, out) = crate::sys::run("systemctl", &["restart", unit], 60);
             if !ok {
-                return Err(format!("systemctl restart {}: {}", unit, crate::sys::last_line(&out)));
+                return Err(format!(
+                    "systemctl restart {}: {}",
+                    unit,
+                    crate::sys::last_line(&out)
+                ));
             }
         }
         let (ok, out) = crate::sys::run(tool, &["show", iface, "listen-port"], 15);
         match out.trim().parse::<u16>() {
             Ok(p) if ok && p == port => Ok(()),
-            _ => Err(format!("{} does not listen on {} after the change", iface, port)),
+            _ => Err(format!(
+                "{} does not listen on {} after the change",
+                iface, port
+            )),
         }
     })();
     let Err(e) = moved else { return Ok(()) };
     let back = set_line(conf, "ListenPort", &format!("ListenPort = {}", old)).and_then(|()| {
         let (ok, out) = crate::sys::run("systemctl", &["restart", unit], 60);
-        if ok { Ok(()) } else { Err(format!("systemctl restart {}: {}", unit, crate::sys::last_line(&out))) }
+        if ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "systemctl restart {}: {}",
+                unit,
+                crate::sys::last_line(&out)
+            ))
+        }
     });
     Err(match back {
         Ok(()) => format!("{} (port {} kept)", e, old),
@@ -157,16 +191,27 @@ fn apply_hy2(hyc: &str, envf: &str, port: u16, old: u16) -> Result<(), String> {
     let up = || -> Result<(), String> {
         let (ok, out) = crate::sys::run("systemctl", &["restart", "hysteria-server"], 60);
         if !ok {
-            return Err(format!("systemctl restart hysteria-server: {}", crate::sys::last_line(&out)));
+            return Err(format!(
+                "systemctl restart hysteria-server: {}",
+                crate::sys::last_line(&out)
+            ));
         }
         // a bad config makes it exit a moment after a successful start
         std::thread::sleep(std::time::Duration::from_secs(2));
-        if !crate::sys::run("systemctl", &["is-active", "--quiet", "hysteria-server"], 15).0 {
+        if !crate::sys::run(
+            "systemctl",
+            &["is-active", "--quiet", "hysteria-server"],
+            15,
+        )
+        .0
+        {
             return Err("hysteria-server stopped after the restart".into());
         }
         Ok(())
     };
-    let Err(e) = put(port).and_then(|()| up()) else { return Ok(()) };
+    let Err(e) = put(port).and_then(|()| up()) else {
+        return Ok(());
+    };
     Err(match put(old).and_then(|()| up()) {
         Ok(()) => format!("{} (port {} kept)", e, old),
         Err(b) => format!("{}; putting back port {} failed too: {}", e, old, b),
@@ -180,7 +225,11 @@ pub fn set_ports(b: &Value) -> Value {
     const AWGC: &str = "/etc/amnezia/amneziawg/awg0.conf";
     const HYC: &str = "/etc/hysteria/config.yaml";
     const ENVF: &str = "/etc/kanki/kanki.env";
-    let (pw, pa, ph) = match (parse_port(&b["wg"]), parse_port(&b["awg"]), parse_port(&b["hy2"])) {
+    let (pw, pa, ph) = match (
+        parse_port(&b["wg"]),
+        parse_port(&b["awg"]),
+        parse_port(&b["hy2"]),
+    ) {
         (Ok(x), Ok(y), Ok(z)) => (x, y, z),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return json!({"ok": false, "error": e}),
     };
@@ -222,7 +271,11 @@ pub fn set_ports(b: &Value) -> Value {
             continue;
         };
         if std::net::UdpSocket::bind(("0.0.0.0", p)).is_err() {
-            fail(&mut status, name, format!("UDP port {} is already in use", p));
+            fail(
+                &mut status,
+                name,
+                format!("UDP port {} is already in use", p),
+            );
             continue;
         }
         let r = match *name {
@@ -242,7 +295,15 @@ pub fn set_ports(b: &Value) -> Value {
         }
     }
     // the ports in use now are open, the ones they replaced are closed (unless something else uses them)
-    let now: Vec<String> = [conf_port(WGC, "ListenPort"), conf_port(AWGC, "ListenPort"), conf_port(ENVF, "HY2_PORT")].into_iter().flatten().map(|p| crate::fw::rule(p, true)).collect();
+    let now: Vec<String> = [
+        conf_port(WGC, "ListenPort"),
+        conf_port(AWGC, "ListenPort"),
+        conf_port(ENVF, "HY2_PORT"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|p| crate::fw::rule(p, true))
+    .collect();
     crate::fw::sync("vpn", now);
     if hy2_changed {
         // the panel / node reads HY2_PORT at start: restart it a moment after this answer is sent
@@ -276,17 +337,27 @@ pub fn remove_node() {
     }
     let env = crate::util::load_env(ENVF);
     let mut close: Vec<String> = vec![];
-    for p in [conf_port(WGC, "ListenPort"), conf_port(AWGC, "ListenPort"), conf_port(ENVF, "HY2_PORT")].into_iter().flatten() {
+    for p in [
+        conf_port(WGC, "ListenPort"),
+        conf_port(AWGC, "ListenPort"),
+        conf_port(ENVF, "HY2_PORT"),
+    ]
+    .into_iter()
+    .flatten()
+    {
         close.push(crate::fw::rule(p, true));
     }
     for unit in ["wg-quick@wg0", "awg-quick@awg0", "hysteria-server"] {
         unit_off(unit);
     }
     // the web server in front of the node agent: only when its Caddyfile is the one the installer wrote
-    let public = env.get("NODE_PUBLIC_PORT").and_then(|p| p.trim().parse::<u16>().ok());
+    let public = env
+        .get("NODE_PUBLIC_PORT")
+        .and_then(|p| p.trim().parse::<u16>().ok());
     if let Some(pp) = public {
         let cf = std::fs::read_to_string("/etc/caddy/Caddyfile").unwrap_or_default();
-        let ours = cf.contains(&format!("https://:{} {{", pp)) && cf.matches("reverse_proxy").count() == 1;
+        let ours =
+            cf.contains(&format!("https://:{} {{", pp)) && cf.matches("reverse_proxy").count() == 1;
         if ours {
             unit_off("caddy");
         }
@@ -302,7 +373,9 @@ pub fn remove_node() {
     wipe_vpn_files();
     // not --now: this process is the node; it stops itself last
     crate::sys::logged("remove", "systemctl", &["disable", "-q", "kanki-node"], 60);
-    crate::sys::remove(std::path::Path::new("/etc/systemd/system/kanki-node.service"));
+    crate::sys::remove(std::path::Path::new(
+        "/etc/systemd/system/kanki-node.service",
+    ));
     crate::sys::logged("remove", "systemctl", &["daemon-reload"], 60);
     // the server agent of this machine (when it is still here) takes the rest when it goes
     wipe_all_if_last();
@@ -341,7 +414,8 @@ pub fn wipe_vpn_files() {
 /// Called by the node and by the agent as each removes itself, so the one that goes last cleans up.
 /// Blocking.
 pub fn wipe_all_if_last() {
-    let unit = |u: &str| std::path::Path::new(&format!("/etc/systemd/system/{}.service", u)).exists();
+    let unit =
+        |u: &str| std::path::Path::new(&format!("/etc/systemd/system/{}.service", u)).exists();
     if unit("kanki-panel") || unit("kanki-node") || unit("kanki-tunnel") {
         return;
     }
@@ -353,10 +427,20 @@ pub fn wipe_all_if_last() {
         Ok(exe) => crate::sys::remove(&exe),
         Err(e) => eprintln!("wipe: this program's path is unknown: {}", e),
     }
-    for f in ["/usr/local/bin/kanki", "/usr/local/bin/kanki-panel", "/usr/local/bin/kanki-xray", "/etc/sysctl.d/90-kanki-tunnel.conf", crate::netq::CONF] {
+    for f in [
+        "/usr/local/bin/kanki",
+        "/usr/local/bin/kanki-panel",
+        "/usr/local/bin/kanki-xray",
+        "/etc/sysctl.d/90-kanki-tunnel.conf",
+        crate::netq::CONF,
+    ] {
         crate::sys::remove(std::path::Path::new(f));
     }
-    for d in ["/etc/kanki", "/var/lib/kanki", "/usr/local/share/kanki-xray"] {
+    for d in [
+        "/etc/kanki",
+        "/var/lib/kanki",
+        "/usr/local/share/kanki-xray",
+    ] {
         if let Err(e) = std::fs::remove_dir_all(d) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("wipe: {}: {}", d, e);
@@ -368,31 +452,67 @@ pub fn wipe_all_if_last() {
 
 /// Runs the server agent (tunnels, Xray, Kanki DNS) next to this node, as the panel asked: the same
 /// program file with `tunnel-agent`, its settings in /etc/kanki/tunnel.env. Blocking.
-pub fn setup_tunnel_agent(panel: &str, id: &str, token: &str, insecure: bool) -> Result<(), String> {
-    let word = |s: &str| !s.is_empty() && s.len() <= 80 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+pub fn setup_tunnel_agent(
+    panel: &str,
+    id: &str,
+    token: &str,
+    insecure: bool,
+) -> Result<(), String> {
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 80
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    };
     if !word(id) || !word(token) {
         return Err("bad agent id or token".into());
     }
     let panel = panel.trim().trim_end_matches('/');
-    if !panel.starts_with("https://") || panel.len() > 200 || panel.bytes().any(|c| c.is_ascii_whitespace() || c == b'\'' || c == b'"') {
+    if !panel.starts_with("https://")
+        || panel.len() > 200
+        || panel
+            .bytes()
+            .any(|c| c.is_ascii_whitespace() || c == b'\'' || c == b'"')
+    {
         return Err("bad panel address".into());
     }
-    let exe = crate::util::exe_path().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    let exe = crate::util::exe_path()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .to_string();
     std::fs::create_dir_all("/etc/kanki").map_err(|e| format!("/etc/kanki: {}", e))?;
     std::fs::create_dir_all("/var/lib/kanki").map_err(|e| format!("/var/lib/kanki: {}", e))?;
     let envf = crate::tunnel::agent::ENV_FILE;
     // the agent's token: never readable by anyone else, not even for a moment
-    crate::util::write_private(envf, &format!("PANEL_URL={}\nAGENT_ID={}\nAGENT_TOKEN={}\nINSECURE={}\n", panel, id, token, if insecure { "1" } else { "" }))
-        .map_err(|e| e.to_string())?;
+    crate::util::write_private(
+        envf,
+        &format!(
+            "PANEL_URL={}\nAGENT_ID={}\nAGENT_TOKEN={}\nINSECURE={}\n",
+            panel,
+            id,
+            token,
+            if insecure { "1" } else { "" }
+        ),
+    )
+    .map_err(|e| e.to_string())?;
     let unit = format!(
         "[Unit]\nDescription=Kanki (kanki-tunnel)\nAfter=network-online.target wg-quick@wg0.service\n\n[Service]\nExecStart={} tunnel-agent\nRestart=always\nRestartSec=3\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n",
         exe
     );
-    crate::util::write_private("/etc/systemd/system/kanki-tunnel.service", &unit).map_err(|e| e.to_string())?;
-    for args in [&["daemon-reload"][..], &["enable", "-q", "kanki-tunnel"], &["restart", "kanki-tunnel"]] {
+    crate::util::write_private("/etc/systemd/system/kanki-tunnel.service", &unit)
+        .map_err(|e| e.to_string())?;
+    for args in [
+        &["daemon-reload"][..],
+        &["enable", "-q", "kanki-tunnel"],
+        &["restart", "kanki-tunnel"],
+    ] {
         let (ok, out) = crate::sys::run("systemctl", args, 60);
         if !ok {
-            return Err(format!("systemctl {} failed: {}", args.join(" "), crate::sys::last_line(&out)));
+            return Err(format!(
+                "systemctl {} failed: {}",
+                args.join(" "),
+                crate::sys::last_line(&out)
+            ));
         }
     }
     Ok(())
@@ -400,7 +520,10 @@ pub fn setup_tunnel_agent(panel: &str, id: &str, token: &str, insecure: bool) ->
 
 pub fn repair_services() -> Value {
     let mut out = vec![];
-    for (k, unit) in SERVICES.iter().filter(|(k, _)| !["web", "panel", "node"].contains(k)) {
+    for (k, unit) in SERVICES
+        .iter()
+        .filter(|(k, _)| !["web", "panel", "node"].contains(k))
+    {
         let unit: &str = unit;
         if sh("systemctl", &["is-enabled", unit]) != "enabled" {
             continue;
@@ -444,19 +567,48 @@ async fn qr(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String
 
 /// CPU, memory, disk and connections of this server, sent with the node info so the panel can judge its health
 pub fn node_stats() -> Value {
-    let load: Vec<f64> = read("/proc/loadavg").split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect();
+    let load: Vec<f64> = read("/proc/loadavg")
+        .split_whitespace()
+        .take(3)
+        .filter_map(|x| x.parse().ok())
+        .collect();
     let cores = cpu_count();
     let (mut mt, mut ma, mut swt, mut swf) = (0f64, 0f64, 0f64, 0f64);
     for l in read("/proc/meminfo").lines() {
-        let v: f64 = l.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
-        if l.starts_with("MemTotal:") { mt = v; }
-        if l.starts_with("MemAvailable:") { ma = v; }
-        if l.starts_with("SwapTotal:") { swt = v; }
-        if l.starts_with("SwapFree:") { swf = v; }
+        let v: f64 = l
+            .split_whitespace()
+            .nth(1)
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(0.0);
+        if l.starts_with("MemTotal:") {
+            mt = v;
+        }
+        if l.starts_with("MemAvailable:") {
+            ma = v;
+        }
+        if l.starts_with("SwapTotal:") {
+            swt = v;
+        }
+        if l.starts_with("SwapFree:") {
+            swf = v;
+        }
     }
-    let df: Vec<String> = sh("df", &["-B1", "--output=size,used", "/"]).lines().nth(1).unwrap_or("").split_whitespace().map(|s| s.to_string()).collect();
-    let (dt, du): (f64, f64) = (df.first().and_then(|x| x.parse().ok()).unwrap_or(0.0), df.get(1).and_then(|x| x.parse().ok()).unwrap_or(0.0));
-    let up: f64 = read("/proc/uptime").split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+    let df: Vec<String> = sh("df", &["-B1", "--output=size,used", "/"])
+        .lines()
+        .nth(1)
+        .unwrap_or("")
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect();
+    let (dt, du): (f64, f64) = (
+        df.first().and_then(|x| x.parse().ok()).unwrap_or(0.0),
+        df.get(1).and_then(|x| x.parse().ok()).unwrap_or(0.0),
+    );
+    let up: f64 = read("/proc/uptime")
+        .split_whitespace()
+        .next()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(0.0);
     json!({
         "cores": cores, "load": load,
         "cpu": ((load.first().copied().unwrap_or(0.0) / cores as f64) * 100.0).min(100.0).round(),
@@ -485,7 +637,10 @@ pub fn nic_bytes() -> (String, u64, u64) {
     let mut exact: HashMap<String, (u64, u64)> = HashMap::new();
     for l in read("/proc/net/dev").lines() {
         if let Some((name, rest)) = l.split_once(':') {
-            let f: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            let f: Vec<u64> = rest
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
             if f.len() > 8 {
                 ifs.push((name.trim().to_string(), f[0] as f64, f[8] as f64));
                 exact.insert(name.trim().to_string(), (f[0], f[8]));
@@ -507,24 +662,52 @@ async fn system(State(app): St, h: HeaderMap) -> Response {
 }
 
 fn system_info() -> Value {
-    let load: Vec<f64> = read("/proc/loadavg").split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect();
+    let load: Vec<f64> = read("/proc/loadavg")
+        .split_whitespace()
+        .take(3)
+        .filter_map(|x| x.parse().ok())
+        .collect();
     let cpus = cpu_count();
     let mut mt = 0f64;
     let mut ma = 0f64;
     for l in read("/proc/meminfo").lines() {
-        let v: f64 = l.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
-        if l.starts_with("MemTotal:") { mt = v; }
-        if l.starts_with("MemAvailable:") { ma = v; }
+        let v: f64 = l
+            .split_whitespace()
+            .nth(1)
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(0.0);
+        if l.starts_with("MemTotal:") {
+            mt = v;
+        }
+        if l.starts_with("MemAvailable:") {
+            ma = v;
+        }
     }
-    let df: Vec<String> = sh("df", &["-B1", "--output=size,used", "/"]).lines().nth(1).unwrap_or("").split_whitespace().map(|s| s.to_string()).collect();
-    let (dt, du): (f64, f64) = (df.first().and_then(|x| x.parse().ok()).unwrap_or(0.0), df.get(1).and_then(|x| x.parse().ok()).unwrap_or(0.0));
-    let up: f64 = read("/proc/uptime").split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+    let df: Vec<String> = sh("df", &["-B1", "--output=size,used", "/"])
+        .lines()
+        .nth(1)
+        .unwrap_or("")
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect();
+    let (dt, du): (f64, f64) = (
+        df.first().and_then(|x| x.parse().ok()).unwrap_or(0.0),
+        df.get(1).and_then(|x| x.parse().ok()).unwrap_or(0.0),
+    );
+    let up: f64 = read("/proc/uptime")
+        .split_whitespace()
+        .next()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(0.0);
     let iface = default_iface();
     let (mut rx, mut tx) = (0f64, 0f64);
     for l in read("/proc/net/dev").lines() {
         if let Some((name, rest)) = l.split_once(':') {
             if name.trim() == iface {
-                let f: Vec<f64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                let f: Vec<f64> = rest
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
                 rx = *f.first().unwrap_or(&0.0);
                 tx = *f.get(8).unwrap_or(&0.0);
             }
@@ -540,8 +723,14 @@ fn system_info() -> Value {
     })
 }
 
-async fn service_action(State(app): St, h: HeaderMap, Path((name, action)): Path<(String, String)>) -> Response {
-    if let Err(r) = crate::auth::check_session(&app, &h) { return r; } // 3.68: a login session only, never an API token
+async fn service_action(
+    State(app): St,
+    h: HeaderMap,
+    Path((name, action)): Path<(String, String)>,
+) -> Response {
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    } // 3.68: a login session only, never an API token
     let Some((_, unit)) = SERVICES.iter().find(|(k, _)| *k == name) else {
         return err(StatusCode::BAD_REQUEST, "unknown service");
     };
@@ -555,7 +744,10 @@ async fn service_action(State(app): St, h: HeaderMap, Path((name, action)): Path
     }
     // never saw off the branch the panel itself sits on: web / panel / node can only be restarted
     if action != "restart" && ["kanki-panel", "caddy", "kanki-node"].contains(&unit) {
-        return err(StatusCode::BAD_REQUEST, "this service can only be restarted");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "this service can only be restarted",
+        );
     }
     let (ok, out) = crate::sys::run("systemctl", &[action.as_str(), unit], 90);
     if ok {
@@ -573,7 +765,8 @@ pub fn restart_self() {
     #[cfg(not(test))]
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-        if let Err(e) = tokio::task::spawn_blocking(crate::tunnel::faketcp::remove_own_rules).await {
+        if let Err(e) = tokio::task::spawn_blocking(crate::tunnel::faketcp::remove_own_rules).await
+        {
             eprintln!("restart: the fake-TCP rules were not removed: {}", e);
         }
         std::process::exit(0)
@@ -596,7 +789,11 @@ fn default_iface() -> String {
 }
 
 fn is_virtual_iface(n: &str) -> bool {
-    ["lo", "wg", "awg", "tun", "tap", "docker", "veth", "br-", "virbr"].iter().any(|p| n.starts_with(*p))
+    [
+        "lo", "wg", "awg", "tun", "tap", "docker", "veth", "br-", "virbr",
+    ]
+    .iter()
+    .any(|p| n.starts_with(*p))
 }
 
 /// (name, rx bytes, tx bytes) of the interface that carries the real traffic
@@ -630,31 +827,64 @@ async fn live(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "admin");
     // cumulative CPU jiffies: the browser turns two samples into a real CPU percentage
     let stat = read("/proc/stat");
-    let cf: Vec<f64> = stat.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+    let cf: Vec<f64> = stat
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|x| x.parse().ok())
+        .collect();
     let cpu_total: f64 = cf.iter().take(8).sum();
     let cpu_idle: f64 = cf.get(3).copied().unwrap_or(0.0) + cf.get(4).copied().unwrap_or(0.0);
-    let load: Vec<f64> = read("/proc/loadavg").split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect();
+    let load: Vec<f64> = read("/proc/loadavg")
+        .split_whitespace()
+        .take(3)
+        .filter_map(|x| x.parse().ok())
+        .collect();
     let cores = cpu_count();
     let (mut mt, mut ma, mut swt, mut swf) = (0f64, 0f64, 0f64, 0f64);
     for l in read("/proc/meminfo").lines() {
-        let v: f64 = l.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
-        if l.starts_with("MemTotal:") { mt = v; }
-        if l.starts_with("MemAvailable:") { ma = v; }
-        if l.starts_with("SwapTotal:") { swt = v; }
-        if l.starts_with("SwapFree:") { swf = v; }
+        let v: f64 = l
+            .split_whitespace()
+            .nth(1)
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(0.0);
+        if l.starts_with("MemTotal:") {
+            mt = v;
+        }
+        if l.starts_with("MemAvailable:") {
+            ma = v;
+        }
+        if l.starts_with("SwapTotal:") {
+            swt = v;
+        }
+        if l.starts_with("SwapFree:") {
+            swf = v;
+        }
     }
     let mut ifs: Vec<(String, f64, f64)> = vec![];
     for l in read("/proc/net/dev").lines() {
         if let Some((name, rest)) = l.split_once(':') {
-            let f: Vec<f64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            let f: Vec<f64> = rest
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
             if f.len() > 8 {
                 ifs.push((name.trim().to_string(), f[0], f[8]));
             }
         }
     }
     let (iface, rx, tx) = pick_iface(&ifs);
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-    let up: f64 = read("/proc/uptime").split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let up: f64 = read("/proc/uptime")
+        .split_whitespace()
+        .next()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(0.0);
     let host = read("/proc/sys/kernel/hostname").trim().to_string();
     let kernel = read("/proc/sys/kernel/osrelease").trim().to_string();
     let tcp_est = count_socks("/proc/net/tcp", "01") + count_socks("/proc/net/tcp6", "01");
@@ -667,7 +897,8 @@ async fn live(State(app): St, h: HeaderMap) -> Response {
         "swap_total": swt * 1024.0, "swap_used": (swt - swf) * 1024.0,
         "iface": iface, "net_rx": rx, "net_tx": tx,
         "tcp_est": tcp_est, "tcp_listen": tcp_listen, "udp": udp,
-    })).into_response()
+    }))
+    .into_response()
 }
 
 // ---------------------------------------------------------------- live logs (journald) for the dashboard
@@ -686,7 +917,10 @@ async fn logs(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, Stri
         }
     };
     // another server: the warnings and errors its agent reported (3.58.1)
-    if let Some(sid) = q.get("server").filter(|x| !x.is_empty() && x.as_str() != "local") {
+    if let Some(sid) = q
+        .get("server")
+        .filter(|x| !x.is_empty() && x.as_str() != "local")
+    {
         let mut lines = crate::tunnel::panel::agent_log_lines(sid);
         if let Some(a) = lines.as_array_mut() {
             redact_lines(&app, a);
@@ -694,8 +928,13 @@ async fn logs(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, Stri
         return Json(json!({ "src": src, "server": sid, "lines": lines })).into_response();
     }
     let units: Vec<String> = units.iter().map(|u| u.to_string()).collect();
-    let mut lines = tokio::task::spawn_blocking(move || journal(&units, n, false)).await.unwrap_or_default();
-    mark_restart_noise(&mut lines, app.env.get("PANEL_PORT").map(|s| s.trim()).unwrap_or(""));
+    let mut lines = tokio::task::spawn_blocking(move || journal(&units, n, false))
+        .await
+        .unwrap_or_default();
+    mark_restart_noise(
+        &mut lines,
+        app.env.get("PANEL_PORT").map(|s| s.trim()).unwrap_or(""),
+    );
     redact_lines(&app, &mut lines);
     Json(json!({ "src": src, "lines": lines })).into_response()
 }
@@ -705,20 +944,38 @@ async fn logs(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, Stri
 /// marked `restart` and lowered to info, so the dashboard never counts it as an error. A refusal far from any
 /// restart of the panel stays an error (the panel really is down).
 pub fn mark_restart_noise(lines: &mut [Value], panel_port: &str) {
-    let restarts: Vec<i64> = lines.iter().filter(|l| {
-        let m = l["m"].as_str().unwrap_or("");
-        m.contains("kanki-panel.service") && ["Stopping", "Stopped", "Deactivated", "Started", "Scheduled restart"].iter().any(|k| m.contains(k))
-    }).filter_map(|l| l["ts"].as_i64()).collect();
+    let restarts: Vec<i64> = lines
+        .iter()
+        .filter(|l| {
+            let m = l["m"].as_str().unwrap_or("");
+            m.contains("kanki-panel.service")
+                && [
+                    "Stopping",
+                    "Stopped",
+                    "Deactivated",
+                    "Started",
+                    "Scheduled restart",
+                ]
+                .iter()
+                .any(|k| m.contains(k))
+        })
+        .filter_map(|l| l["ts"].as_i64())
+        .collect();
     if restarts.is_empty() {
         return;
     }
-    let own = if panel_port.is_empty() { String::new() } else { format!("127.0.0.1:{}", panel_port) };
+    let own = if panel_port.is_empty() {
+        String::new()
+    } else {
+        format!("127.0.0.1:{}", panel_port)
+    };
     for l in lines.iter_mut() {
         if !l["u"].as_str().unwrap_or("").starts_with("caddy") {
             continue;
         }
         let m = l["m"].as_str().unwrap_or("");
-        let refused = m.contains("connect: connection refused") && (own.is_empty() || m.contains(&own));
+        let refused =
+            m.contains("connect: connection refused") && (own.is_empty() || m.contains(&own));
         if !(refused || m.contains("aborting with incomplete response")) {
             continue;
         }
@@ -732,22 +989,50 @@ pub fn mark_restart_noise(lines: &mut [Value], panel_port: &str) {
 
 /// The panel's own secrets (settings, env): never shown in a log line, whatever printed them
 pub fn known_secrets(app: &App) -> Vec<String> {
-    let mut v: Vec<String> = SECRET_SETTINGS.iter().map(|k| app.db.get(k)).filter(|s| s.trim().len() >= 8).collect();
+    let mut v: Vec<String> = SECRET_SETTINGS
+        .iter()
+        .map(|k| app.db.get(k))
+        .filter(|s| s.trim().len() >= 8)
+        .collect();
     for k in ["NODE_TOKEN", "HY2_SECRET", "HY2_OBFS", "KANKI_MASTER_KEY"] {
         if let Some(x) = app.env.get(k).filter(|x| x.trim().len() >= 8) {
             v.push(x.trim().to_string());
         }
     }
     // the VPN servers' shared tokens
-    v.extend(app.db.nodes().into_iter().map(|n| n.token).filter(|t| t.trim().len() >= 8));
+    v.extend(
+        app.db
+            .nodes()
+            .into_iter()
+            .map(|n| n.token)
+            .filter(|t| t.trim().len() >= 8),
+    );
     v
 }
 
 /// The settings that hold secrets (masked in logs and answers, sealed at rest)
 pub const SECRET_SETTINGS: &[&str] = &[
-    "totp_secret", "totp_pending", "sub_link_key", "bot_token", "mon_token", "tgb_token", "tgb_pass", "ai_key", "np_key",
-    "zp_merchant", "toncenter_key", "card_number", "giveaway_secret", "join_token", "api_key", "cred_key",
-    "tun_removed_tok", "node_sig", "app_device_key", "mig_pass", "mig_cmd",
+    "totp_secret",
+    "totp_pending",
+    "sub_link_key",
+    "bot_token",
+    "mon_token",
+    "tgb_token",
+    "tgb_pass",
+    "ai_key",
+    "np_key",
+    "zp_merchant",
+    "toncenter_key",
+    "card_number",
+    "giveaway_secret",
+    "join_token",
+    "api_key",
+    "cred_key",
+    "tun_removed_tok",
+    "node_sig",
+    "app_device_key",
+    "mig_pass",
+    "mig_cmd",
 ];
 
 fn redact_lines(app: &App, lines: &mut [Value]) {
@@ -762,9 +1047,20 @@ fn redact_lines(app: &App, lines: &mut [Value]) {
 
 /// The last `n` lines of these units' journal as [{ts, p, u, m}] (`warnings`: warnings and errors only)
 pub fn journal(units: &[String], n: usize, warnings: bool) -> Vec<Value> {
-    let mut args: Vec<String> = vec!["--no-pager".into(), "-o".into(), "json".into(), "-n".into(), n.to_string()];
+    let mut args: Vec<String> = vec![
+        "--no-pager".into(),
+        "-o".into(),
+        "json".into(),
+        "-n".into(),
+        n.to_string(),
+    ];
     if warnings {
-        args.extend(["-p".to_string(), "warning".to_string(), "--since".to_string(), "-24h".to_string()]);
+        args.extend([
+            "-p".to_string(),
+            "warning".to_string(),
+            "--since".to_string(),
+            "-24h".to_string(),
+        ]);
     }
     for u in units {
         args.push("-u".into());
@@ -774,22 +1070,41 @@ pub fn journal(units: &[String], n: usize, warnings: bool) -> Vec<Value> {
     let (ok, text) = crate::sys::run("journalctl", &argv, 30);
     if !ok {
         eprintln!("logs: journalctl failed: {}", crate::sys::last_line(&text));
-        return vec![json!({ "ts": 0, "p": 3, "u": "kanki", "m": format!("the journal could not be read: {}", crate::sys::last_line(&text)) })];
+        return vec![
+            json!({ "ts": 0, "p": 3, "u": "kanki", "m": format!("the journal could not be read: {}", crate::sys::last_line(&text)) }),
+        ];
     }
     let mut lines: Vec<Value> = Vec::new();
     for l in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
         let msg = match &v["MESSAGE"] {
             Value::String(s) => s.clone(),
             Value::Array(a) => {
-                let b: Vec<u8> = a.iter().filter_map(|x| x.as_u64()).map(|x| x as u8).collect();
+                let b: Vec<u8> = a
+                    .iter()
+                    .filter_map(|x| x.as_u64())
+                    .map(|x| x as u8)
+                    .collect();
                 String::from_utf8_lossy(&b).to_string()
             }
             _ => continue,
         };
-        let prio: i64 = v["PRIORITY"].as_str().and_then(|x| x.parse().ok()).unwrap_or(6);
-        let ts: i64 = v["__REALTIME_TIMESTAMP"].as_str().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) / 1_000_000;
-        let unit = v["_SYSTEMD_UNIT"].as_str().or(v["SYSLOG_IDENTIFIER"].as_str()).unwrap_or("").to_string();
+        let prio: i64 = v["PRIORITY"]
+            .as_str()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(6);
+        let ts: i64 = v["__REALTIME_TIMESTAMP"]
+            .as_str()
+            .and_then(|x| x.parse::<i64>().ok())
+            .unwrap_or(0)
+            / 1_000_000;
+        let unit = v["_SYSTEMD_UNIT"]
+            .as_str()
+            .or(v["SYSLOG_IDENTIFIER"].as_str())
+            .unwrap_or("")
+            .to_string();
         lines.push(json!({ "ts": ts, "p": prio, "u": unit, "m": msg.chars().take(400).collect::<String>() }));
     }
     lines
@@ -800,7 +1115,11 @@ pub fn journal(units: &[String], n: usize, warnings: bool) -> Vec<Value> {
 fn mask(t: &str) -> String {
     let c: Vec<char> = t.chars().collect();
     if c.len() > 10 {
-        format!("{}…{}", c[..6].iter().collect::<String>(), c[c.len() - 4..].iter().collect::<String>())
+        format!(
+            "{}…{}",
+            c[..6].iter().collect::<String>(),
+            c[c.len() - 4..].iter().collect::<String>()
+        )
     } else {
         String::new()
     }
@@ -829,8 +1148,13 @@ async fn bot_get(State(app): St, h: HeaderMap) -> Response {
 pub fn valid_bot_token(t: &str) -> bool {
     match t.split_once(':') {
         Some((id, key)) => {
-            !id.is_empty() && id.len() <= 20 && id.bytes().all(|c| c.is_ascii_digit()) && (20..=100).contains(&key.len())
-                && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            !id.is_empty()
+                && id.len() <= 20
+                && id.bytes().all(|c| c.is_ascii_digit())
+                && (20..=100).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
         }
         None => false,
     }
@@ -838,7 +1162,11 @@ pub fn valid_bot_token(t: &str) -> bool {
 
 /// Telegram user ids, comma separated (empty = none); the list as it is saved
 pub fn admin_ids(a: &str) -> Result<String, String> {
-    let ids: Vec<&str> = a.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+    let ids: Vec<&str> = a
+        .split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
     if ids.len() > 50 || !ids.iter().all(|x| x.parse::<i64>().is_ok_and(|v| v > 0)) {
         return Err("Admin IDs are numbers, comma separated".into());
     }
@@ -848,19 +1176,34 @@ pub fn admin_ids(a: &str) -> Result<String, String> {
 async fn bot_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "settings");
     // the bot token and the bot admins can make users: an API token cannot change them
-    let sensitive = b["token"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false) || b["admins"].is_string()
-        || b["mon_token"].is_string() || b["mon_admins"].is_string() || b["mon_clear"].as_bool() == Some(true);
+    let sensitive = b["token"]
+        .as_str()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || b["admins"].is_string()
+        || b["mon_token"].is_string()
+        || b["mon_admins"].is_string()
+        || b["mon_clear"].as_bool() == Some(true);
     if sensitive {
         if let Err(r) = crate::auth::check_session(&app, &h) {
             return r;
         }
     }
     // everything is checked before anything is written: a refused field leaves every setting as it was
-    let token = b["token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
-    let mon_token = b["mon_token"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let token = b["token"]
+        .as_str()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let mon_token = b["mon_token"]
+        .as_str()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
     for t in token.iter().chain(mon_token.iter()) {
         if !valid_bot_token(t) {
-            return err(StatusCode::BAD_REQUEST, "This is not a bot token (BotFather gives 123456:ABC...)");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "This is not a bot token (BotFather gives 123456:ABC...)",
+            );
         }
     }
     let admins = match b["admins"].as_str().map(admin_ids).transpose() {
@@ -872,7 +1215,10 @@ async fn bot_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
     if mon_token.is_some_and(|t| t == crate::bot::bot_token(&app) || token == Some(t)) {
-        return err(StatusCode::BAD_REQUEST, "The report bot needs a different bot from the sales bot");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "The report bot needs a different bot from the sales bot",
+        );
     }
     let me = match token {
         Some(t) if t != crate::bot::bot_token(&app) => match tg_get_me(&app, t).await {
@@ -929,7 +1275,12 @@ mod bot_put_tests {
 
     fn session(app: &App) -> HeaderMap {
         let mut h = HeaderMap::new();
-        h.insert(axum::http::header::AUTHORIZATION, format!("Bearer {}", crate::auth::test_session(app)).parse().unwrap());
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", crate::auth::test_session(app))
+                .parse()
+                .unwrap(),
+        );
         h.insert("x-forwarded-for", "203.0.113.73".parse().unwrap());
         h
     }
@@ -940,34 +1291,67 @@ mod bot_put_tests {
         let app = crate::test_app();
         let h = session(&app);
         for bad in ["12,abc", "-5", "1;2", "0"] {
-            let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "admins": bad, "mon_admins": "7" }))).await;
+            let r = bot_put(
+                State(app.clone()),
+                h.clone(),
+                Json(json!({ "admins": bad, "mon_admins": "7" })),
+            )
+            .await;
             assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{}", bad);
-            assert_eq!((app.db.get("bot_admins"), app.db.get("mon_admins")), (String::new(), String::new()));
+            assert_eq!(
+                (app.db.get("bot_admins"), app.db.get("mon_admins")),
+                (String::new(), String::new())
+            );
         }
-        let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "token": "not a token/../x" }))).await;
+        let r = bot_put(
+            State(app.clone()),
+            h.clone(),
+            Json(json!({ "token": "not a token/../x" })),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         let before = RESTARTS.load(std::sync::atomic::Ordering::SeqCst);
-        let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "admins": " 11, 22 " }))).await;
+        let r = bot_put(
+            State(app.clone()),
+            h.clone(),
+            Json(json!({ "admins": " 11, 22 " })),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(app.db.get("bot_admins"), "11,22");
         let after_change = RESTARTS.load(std::sync::atomic::Ordering::SeqCst);
         assert!(after_change > before);
-        let r = bot_put(State(app.clone()), h.clone(), Json(json!({ "admins": "11,22" }))).await;
-        let v: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()).unwrap();
+        let r = bot_put(
+            State(app.clone()),
+            h.clone(),
+            Json(json!({ "admins": "11,22" })),
+        )
+        .await;
+        let v: Value =
+            serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap())
+                .unwrap();
         assert_eq!(v["restarted"], json!(false));
         assert!(valid_bot_token("123456:ABCdefGHIjklMNOpqrSTUvwxYZ_-0123"));
-        assert!(!valid_bot_token("123456:short") && !valid_bot_token("abc:ABCdefGHIjklMNOpqrSTUvwxYZ") && !valid_bot_token("1:ABCdefGHIjklMNOpqrSTUvwx/../"));
+        assert!(
+            !valid_bot_token("123456:short")
+                && !valid_bot_token("abc:ABCdefGHIjklMNOpqrSTUvwxYZ")
+                && !valid_bot_token("1:ABCdefGHIjklMNOpqrSTUvwx/../")
+        );
     }
 
     /// removing the bot is a login's action, never an API token's
     #[tokio::test]
     async fn an_api_token_cannot_remove_the_bot() {
         let app = crate::test_app();
-        app.db.set("bot_token", "123456:ABCdefGHIjklMNOpqrSTUvwxYZ_-0123");
+        app.db
+            .set("bot_token", "123456:ABCdefGHIjklMNOpqrSTUvwxYZ_-0123");
         let t = "bot-del-token-0123456789";
         app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,last_used,expires) VALUES('t',?1,'test','settings',0,0,?2)", &[&crate::util::sha256_hex(t), &(crate::util::now() + 3600)]).unwrap();
         let mut h = HeaderMap::new();
-        h.insert(axum::http::header::AUTHORIZATION, format!("Bearer {}", t).parse().unwrap());
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", t).parse().unwrap(),
+        );
         let r = bot_delete(State(app.clone()), h).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         assert!(!crate::bot::bot_token(&app).is_empty());
@@ -1002,10 +1386,20 @@ pub async fn tg_get_me(app: &App, token: &str) -> Option<Value> {
     if !valid_bot_token(token) {
         return None;
     }
-    let r = app.http.get(format!("https://api.telegram.org/bot{}/getMe", token)).timeout(std::time::Duration::from_secs(10)).send().await.ok()?;
+    let r = app
+        .http
+        .get(format!("https://api.telegram.org/bot{}/getMe", token))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
     let b = crate::util::body_capped(r, 64 << 10).await.ok()?;
     let v: Value = serde_json::from_slice(&b).ok()?;
-    if v["ok"].as_bool() == Some(true) { Some(v["result"].clone()) } else { None }
+    if v["ok"].as_bool() == Some(true) {
+        Some(v["result"].clone())
+    } else {
+        None
+    }
 }
 
 async fn bot_test(State(app): St, h: HeaderMap) -> Response {
@@ -1015,8 +1409,10 @@ async fn bot_test(State(app): St, h: HeaderMap) -> Response {
         return err(StatusCode::BAD_REQUEST, "no bot token");
     }
     match tg_get_me(&app, &t).await {
-        Some(me) => Json(json!({"ok": true, "username": me["username"], "name": me["first_name"]})).into_response(),
-        None => Json(json!({"ok": false, "error": "cannot reach Telegram or token invalid"})).into_response(),
+        Some(me) => Json(json!({"ok": true, "username": me["username"], "name": me["first_name"]}))
+            .into_response(),
+        None => Json(json!({"ok": false, "error": "cannot reach Telegram or token invalid"}))
+            .into_response(),
     }
 }
 
@@ -1033,10 +1429,15 @@ const BULK_MAX: usize = 1000;
 
 async fn bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "users:write");
-    let Some(raw) = b["ids"].as_array() else { return err(StatusCode::BAD_REQUEST, "ids: a list of user ids") };
+    let Some(raw) = b["ids"].as_array() else {
+        return err(StatusCode::BAD_REQUEST, "ids: a list of user ids");
+    };
     // 3.68: one request changes at most this many users (each change is a database write and a sync)
     if raw.len() > BULK_MAX {
-        return err(StatusCode::BAD_REQUEST, &format!("at most {} users at once", BULK_MAX));
+        return err(
+            StatusCode::BAD_REQUEST,
+            &format!("at most {} users at once", BULK_MAX),
+        );
     }
     // 3.85: every id is a user id (none silently left out), each once; the action is known before any user changes
     let mut ids: Vec<i64> = Vec::with_capacity(raw.len());
@@ -1066,13 +1467,19 @@ async fn bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if failed.len() < ids.len() {
         crate::api::spawn_sync(&app);
     }
-    let users: Vec<Value> = ids.iter().filter_map(|i| app.db.user(*i)).map(|u| user_json(&app, &u)).collect();
+    let users: Vec<Value> = ids
+        .iter()
+        .filter_map(|i| app.db.user(*i))
+        .map(|u| user_json(&app, &u))
+        .collect();
     Json(json!({"ok": failed.is_empty(), "count": ids.len() - failed.len(), "failed": failed, "users": users})).into_response()
 }
 
 // ---------------------------------------------------------------- self-update (GitHub Releases "latest")
 pub fn repo() -> String {
-    std::env::var("KANKI_REPO").ok().filter(|s| !s.is_empty())
+    std::env::var("KANKI_REPO")
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| read("/etc/kanki/repo").trim().to_string())
 }
 
@@ -1081,8 +1488,17 @@ pub async fn latest_version(app: &App) -> Result<String, String> {
     if r.is_empty() {
         return Err("GitHub repo is not configured (/etc/kanki/repo)".into());
     }
-    let url = format!("https://github.com/{}/releases/download/latest/version.txt", r);
-    let res = app.http.get(&url).timeout(std::time::Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
+    let url = format!(
+        "https://github.com/{}/releases/download/latest/version.txt",
+        r
+    );
+    let res = app
+        .http
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(format!("cannot read {} ({})", url, res.status()));
     }
@@ -1091,15 +1507,26 @@ pub async fn latest_version(app: &App) -> Result<String, String> {
 }
 
 pub fn newer(latest: &str, cur: &str) -> bool {
-    let p = |s: &str| -> Vec<u64> { s.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() };
+    let p = |s: &str| -> Vec<u64> {
+        s.trim_start_matches('v')
+            .split('.')
+            .map(|x| x.parse().unwrap_or(0))
+            .collect()
+    };
     p(latest) > p(cur)
 }
 
 async fn update_check(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "admin");
     match latest_version(&app).await {
-        Ok(l) => Json(json!({"current": crate::VERSION, "latest": l, "available": newer(&l, crate::VERSION)})).into_response(),
-        Err(e) => Json(json!({"current": crate::VERSION, "latest": "", "available": false, "error": e})).into_response(),
+        Ok(l) => Json(
+            json!({"current": crate::VERSION, "latest": l, "available": newer(&l, crate::VERSION)}),
+        )
+        .into_response(),
+        Err(e) => {
+            Json(json!({"current": crate::VERSION, "latest": "", "available": false, "error": e}))
+                .into_response()
+        }
     }
 }
 
@@ -1120,36 +1547,62 @@ pub async fn self_update(app: &App) -> Result<String, String> {
     // 3.85: one update at a time (two would download twice and swap the program under each other); a second one
     // is told so at once
     static UPDATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _one = UPDATING.try_lock().map_err(|_| "an update is already running".to_string())?;
+    let _one = UPDATING
+        .try_lock()
+        .map_err(|_| "an update is already running".to_string())?;
     let base = format!("https://github.com/{}/releases/download/latest", r);
     // every download is read at most to its limit while it streams, and only after a 2xx answer
     let fetch = |name: &str, max: usize, secs: u64| {
-        let req = app.http.get(format!("{}/{}", base, name)).timeout(std::time::Duration::from_secs(secs)).send();
+        let req = app
+            .http
+            .get(format!("{}/{}", base, name))
+            .timeout(std::time::Duration::from_secs(secs))
+            .send();
         let name = name.to_string();
         async move {
             let res = req.await.map_err(|e| format!("{}: {}", name, e))?;
             if !res.status().is_success() {
-                return Err(format!("{}: the release has no such file ({}): update aborted", name, res.status()));
+                return Err(format!(
+                    "{}: the release has no such file ({}): update aborted",
+                    name,
+                    res.status()
+                ));
             }
-            crate::util::body_capped(res, max).await.map_err(|e| format!("{}: {}", name, e))
+            crate::util::body_capped(res, max)
+                .await
+                .map_err(|e| format!("{}: {}", name, e))
         }
     };
     let bytes = fetch("kanki-panel", UPDATE_MAX, 300).await?;
-    let sig = String::from_utf8(fetch("kanki-panel.minisig", 4 << 10, 30).await?).map_err(|_| "the signature is not text: update aborted".to_string())?;
-    let v = crate::release::verify_update(&bytes, &sig).map_err(|e| format!("signature check failed, update aborted: {}", e))?;
+    let sig = String::from_utf8(fetch("kanki-panel.minisig", 4 << 10, 30).await?)
+        .map_err(|_| "the signature is not text: update aborted".to_string())?;
+    let v = crate::release::verify_update(&bytes, &sig)
+        .map_err(|e| format!("signature check failed, update aborted: {}", e))?;
     // never back to an older program: the version is the signed one (a replayed old release is refused)
-    let signed_ver = v.version().ok_or("the signature names no version: update aborted")?;
+    let signed_ver = v
+        .version()
+        .ok_or("the signature names no version: update aborted")?;
     if newer(crate::VERSION, &signed_ver) {
-        return Err(format!("the release ({}) is older than this program ({}): not installed", signed_ver, crate::VERSION));
+        return Err(format!(
+            "the release ({}) is older than this program ({}): not installed",
+            signed_ver,
+            crate::VERSION
+        ));
     }
     let sum = fetch("kanki-panel.sha256", 1 << 10, 30).await?;
-    let want = String::from_utf8_lossy(&sum).split_whitespace().next().unwrap_or("").to_lowercase();
+    let want = String::from_utf8_lossy(&sum)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
     if want.is_empty() || !crate::release::matches(&bytes, &want) {
         return Err("checksum mismatch, update aborted".into());
     }
     let path = crate::util::exe_path().map_err(|e| e.to_string())?;
     // writing the file and test-running it (up to 20 s) must not hold an async worker; only a signed file gets here
-    tokio::task::spawn_blocking(move || crate::util::swap_program(&path, &bytes)).await.map_err(|e| e.to_string())??;
+    tokio::task::spawn_blocking(move || crate::util::swap_program(&path, &bytes))
+        .await
+        .map_err(|e| e.to_string())??;
     // the agents that update from this panel check the same signature
     if let Err(e) = crate::release::save_own_signature(&sig) {
         eprintln!("update: {}", e);
@@ -1176,8 +1629,13 @@ async fn update_apply(State(app): St, h: HeaderMap) -> Response {
 /// is never touched. Blocking; cheap when there is nothing to do.
 pub fn drop_legacy_openvpn() {
     const ENVF: &str = "/etc/kanki/kanki.env";
-    let Ok(t) = std::fs::read_to_string(ENVF) else { return };
-    let ours: Vec<&str> = t.lines().filter(|l| l.trim_start().starts_with("OVPN_")).collect();
+    let Ok(t) = std::fs::read_to_string(ENVF) else {
+        return;
+    };
+    let ours: Vec<&str> = t
+        .lines()
+        .filter(|l| l.trim_start().starts_with("OVPN_"))
+        .collect();
     if ours.is_empty() {
         return;
     }
@@ -1186,14 +1644,31 @@ pub fn drop_legacy_openvpn() {
         .iter()
         .filter_map(|l| l.split_once('='))
         .filter(|(k, _)| k.trim().ends_with("_PORT"))
-        .filter_map(|(k, v)| v.trim().trim_matches('"').parse::<u16>().ok().map(|p| (p, k.contains("UDP"))))
+        .filter_map(|(k, v)| {
+            v.trim()
+                .trim_matches('"')
+                .parse::<u16>()
+                .ok()
+                .map(|p| (p, k.contains("UDP")))
+        })
         .collect();
     let dir = "/etc/openvpn/server";
     let units: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".conf").map(|n| n.to_string())).collect())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".conf")
+                        .map(|n| n.to_string())
+                })
+                .collect()
+        })
         .unwrap_or_default();
     for u in &units {
-        if u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             unit_off(&format!("openvpn-server@{}", u));
         }
     }
@@ -1208,21 +1683,40 @@ pub fn drop_legacy_openvpn() {
             eprintln!("OpenVPN: {}: {}", dir, e);
         }
     }
-    let kept: Vec<&str> = t.lines().filter(|l| !l.trim_start().starts_with("OVPN_")).collect();
+    let kept: Vec<&str> = t
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("OVPN_"))
+        .collect();
     if let Err(e) = crate::util::write_private(ENVF, &(kept.join("\n") + "\n")) {
         eprintln!("OpenVPN: {}: {}", ENVF, e);
     }
-    eprintln!("OpenVPN of an old Kanki version removed from this server ({} service(s), {} port(s))", units.len(), ports.len());
+    eprintln!(
+        "OpenVPN of an old Kanki version removed from this server ({} service(s), {} port(s))",
+        units.len(),
+        ports.len()
+    );
 }
 
 #[cfg(test)]
 mod conf_port_tests {
     #[test]
     fn a_comment_after_the_port_is_not_part_of_it() {
-        assert_eq!(super::port_of_line("[Interface]\nListenPort = 51820 # moved\n", "ListenPort"), Some(51820));
-        assert_eq!(super::port_of_line("HY2_PORT=\"8443\"\n", "HY2_PORT"), Some(8443));
-        assert_eq!(super::port_of_line("ListenPort = 70000\n", "ListenPort"), None);
-        assert_eq!(super::port_of_line("# ListenPort = 1\n", "ListenPort"), None);
+        assert_eq!(
+            super::port_of_line("[Interface]\nListenPort = 51820 # moved\n", "ListenPort"),
+            Some(51820)
+        );
+        assert_eq!(
+            super::port_of_line("HY2_PORT=\"8443\"\n", "HY2_PORT"),
+            Some(8443)
+        );
+        assert_eq!(
+            super::port_of_line("ListenPort = 70000\n", "ListenPort"),
+            None
+        );
+        assert_eq!(
+            super::port_of_line("# ListenPort = 1\n", "ListenPort"),
+            None
+        );
     }
     /// 3.85: a token with multi-byte characters is cut by character, never inside one
     #[test]

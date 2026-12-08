@@ -69,7 +69,14 @@ fn tcp_checksum(src: Ipv4Addr, dst: Ipv4Addr, tcp: &[u8]) -> u16 {
 
 /// Builds one IPv4 + TCP packet. IP total length and checksum are filled by the kernel
 /// (IPPROTO_RAW implies IP_HDRINCL); the TCP checksum is ours.
-fn build_packet(src: SocketAddrV4, dst: SocketAddrV4, seq: u32, ack: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+fn build_packet(
+    src: SocketAddrV4,
+    dst: SocketAddrV4,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
     let mut tcp = Vec::with_capacity(20 + payload.len());
     tcp.extend_from_slice(&src.port().to_be_bytes());
     tcp.extend_from_slice(&dst.port().to_be_bytes());
@@ -126,7 +133,14 @@ fn parse_packet(b: &[u8]) -> Option<Packet<'_>> {
         return None;
     }
     let flags = t[13];
-    Some((SocketAddrV4::new(src, sport), SocketAddrV4::new(dst, dport), seq, ack, flags, &t[off..]))
+    Some((
+        SocketAddrV4::new(src, sport),
+        SocketAddrV4::new(dst, dport),
+        seq,
+        ack,
+        flags,
+        &t[off..],
+    ))
 }
 
 // ------------------------------------------------------------------ raw sockets
@@ -167,10 +181,21 @@ fn port_filter(port: u16) -> [libc::sock_filter; 5] {
 /// Attaches `port_filter(port)` to `fd`
 fn attach_port_filter(fd: RawFd, port: u16) -> std::io::Result<()> {
     let mut prog = port_filter(port);
-    let fprog = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_mut_ptr() };
+    let fprog = libc::sock_fprog {
+        len: prog.len() as u16,
+        filter: prog.as_mut_ptr(),
+    };
     // SAFETY: fd is an open socket; fprog points at `prog`, which lives until the call returns (the kernel
     // copies the program)
-    let r = unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, &fprog as *const _ as *const libc::c_void, std::mem::size_of::<libc::sock_fprog>() as libc::socklen_t) };
+    let r = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ATTACH_FILTER,
+            &fprog as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::sock_fprog>() as libc::socklen_t,
+        )
+    };
     if r < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -194,7 +219,16 @@ fn raw_pair(port: u16) -> std::io::Result<Raw> {
     attach_port_filter(recv_fd.as_raw_fd(), port)?;
     let one: libc::c_int = 1;
     // SAFETY: send_fd is an open socket and `one` outlives the call
-    if unsafe { libc::setsockopt(send_fd.as_raw_fd(), libc::IPPROTO_IP, libc::IP_HDRINCL, &one as *const _ as *const libc::c_void, 4) } < 0 {
+    if unsafe {
+        libc::setsockopt(
+            send_fd.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_HDRINCL,
+            &one as *const _ as *const libc::c_void,
+            4,
+        )
+    } < 0
+    {
         return Err(std::io::Error::last_os_error());
     }
     let nonblock = |fd: RawFd| -> std::io::Result<()> {
@@ -223,10 +257,19 @@ impl Raw {
         let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
         sa.sin_family = libc::AF_INET as libc::sa_family_t;
         sa.sin_port = dst.port().to_be();
-        sa.sin_addr = libc::in_addr { s_addr: u32::from_be_bytes(dst.ip().octets()).to_be() };
+        sa.sin_addr = libc::in_addr {
+            s_addr: u32::from_be_bytes(dst.ip().octets()).to_be(),
+        };
         // SAFETY: send_fd is open, `pkt` and `sa` live through the call and their lengths are given
         let r = unsafe {
-            libc::sendto(self.send_fd.as_raw_fd(), pkt.as_ptr() as *const libc::c_void, pkt.len(), 0, &sa as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t)
+            libc::sendto(
+                self.send_fd.as_raw_fd(),
+                pkt.as_ptr() as *const libc::c_void,
+                pkt.len(),
+                0,
+                &sa as *const _ as *const libc::sockaddr,
+                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+            )
         };
         if r < 0 {
             let e = std::io::Error::last_os_error();
@@ -243,7 +286,14 @@ impl Raw {
         loop {
             let mut g = self.recv.readable().await?;
             match g.try_io(|fd| {
-                let n = unsafe { libc::recv(fd.get_ref().as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+                let n = unsafe {
+                    libc::recv(
+                        fd.get_ref().as_raw_fd(),
+                        buf.as_mut_ptr() as *mut libc::c_void,
+                        buf.len(),
+                        0,
+                    )
+                };
                 if n < 0 {
                     Err(std::io::Error::last_os_error())
                 } else {
@@ -259,7 +309,9 @@ impl Raw {
 
 /// a send error that only means "this packet is lost": a full buffer, or a transient ICMP report
 fn dropped(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::WouldBlock || e.raw_os_error() == Some(libc::ENOBUFS) || super::dgram::transient(e)
+    e.kind() == std::io::ErrorKind::WouldBlock
+        || e.raw_os_error() == Some(libc::ENOBUFS)
+        || super::dgram::transient(e)
 }
 
 // ------------------------------------------------------------------ iptables (drop our own RSTs)
@@ -270,7 +322,13 @@ const RULE_TAG: &str = "kanki-faketcp";
 
 /// The rule (chain and match, without -I/-D) that drops our RSTs for `port`.
 fn rst_rule(port: u16, pid: u32) -> Vec<String> {
-    format!("OUTPUT -p tcp --sport {} --tcp-flags RST RST -m comment --comment {}-{} -j DROP", port, RULE_TAG, pid).split(' ').map(|x| x.to_string()).collect()
+    format!(
+        "OUTPUT -p tcp --sport {} --tcp-flags RST RST -m comment --comment {}-{} -j DROP",
+        port, RULE_TAG, pid
+    )
+    .split(' ')
+    .map(|x| x.to_string())
+    .collect()
 }
 
 /// Runs `iptables -w <cmd> <rule>`; the error says why it did not work. `-w` waits for the
@@ -296,7 +354,10 @@ fn output_rules() -> Option<String> {
     match super::sys::run("iptables", &["-w", "-S", "OUTPUT"], 20) {
         (true, out) => Some(out),
         (false, out) => {
-            eprintln!("faketcp: iptables -S OUTPUT: {}", super::sys::last_line(&out));
+            eprintln!(
+                "faketcp: iptables -S OUTPUT: {}",
+                super::sys::last_line(&out)
+            );
             None
         }
     }
@@ -307,11 +368,19 @@ fn output_rules() -> Option<String> {
 fn stale_rules(listing: &str, alive: impl Fn(u32) -> bool) -> Vec<Vec<String>> {
     let mut out = vec![];
     for line in listing.lines() {
-        let words: Vec<String> = line.split_whitespace().map(|w| w.trim_matches('"').to_string()).collect();
+        let words: Vec<String> = line
+            .split_whitespace()
+            .map(|w| w.trim_matches('"').to_string())
+            .collect();
         if words.first().map(|w| w.as_str()) != Some("-A") {
             continue;
         }
-        let pid = words.windows(2).find(|w| w[0] == "--comment").and_then(|w| w[1].strip_prefix(RULE_TAG)).and_then(|r| r.strip_prefix('-')).and_then(|p| p.parse::<u32>().ok());
+        let pid = words
+            .windows(2)
+            .find(|w| w[0] == "--comment")
+            .and_then(|w| w[1].strip_prefix(RULE_TAG))
+            .and_then(|r| r.strip_prefix('-'))
+            .and_then(|p| p.parse::<u32>().ok());
         match pid {
             Some(pid) if !alive(pid) => out.push(words[1..].to_vec()),
             _ => {}
@@ -344,7 +413,9 @@ pub fn remove_own_rules() {
     if !ADDED_ANY.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let Some(listing) = output_rules() else { return };
+    let Some(listing) = output_rules() else {
+        return;
+    };
     let me = std::process::id();
     for rule in stale_rules(&listing, |p| p != me) {
         delete_rule(&rule);
@@ -354,7 +425,9 @@ pub fn remove_own_rules() {
 /// Removes the rules of earlier processes: SIGTERM or a crash skips `Drop`, and the random client
 /// ports would pile up over restarts and updates. Runs once per process, before our first rule.
 fn purge_stale() {
-    let Some(listing) = output_rules() else { return };
+    let Some(listing) = output_rules() else {
+        return;
+    };
     for rule in stale_rules(&listing, pid_alive) {
         delete_rule(&rule);
     }
@@ -483,7 +556,12 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
     let hold = tokio::net::TcpSocket::new_v4()?;
     hold.bind(SocketAddr::V4(SocketAddrV4::new(my_ip, 0)))?;
     let my_port = hold.local_addr()?.port();
-    let raw = Arc::new(raw_pair(my_port).map_err(|e| format!("raw sockets failed (faketcp needs root or CAP_NET_RAW): {}", e))?);
+    let raw = Arc::new(raw_pair(my_port).map_err(|e| {
+        format!(
+            "raw sockets failed (faketcp needs root or CAP_NET_RAW): {}",
+            e
+        )
+    })?);
     let me = SocketAddrV4::new(my_ip, my_port);
     // the rule goes in before the SYN: otherwise our kernel answers the SYN-ACK with a RST
     let rst = RstGuard::add_async(my_port).await?;
@@ -496,7 +574,8 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
         let t0 = Instant::now();
         let mut buf = vec![0u8; 65535];
         while t0.elapsed() < Duration::from_secs(4) {
-            let n = match tokio::time::timeout(Duration::from_millis(500), raw.recv(&mut buf)).await {
+            let n = match tokio::time::timeout(Duration::from_millis(500), raw.recv(&mut buf)).await
+            {
                 Ok(Ok(n)) => n,
                 Ok(Err(e)) => {
                     if !dropped(&e) {
@@ -506,14 +585,21 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
                 }
                 Err(_) => continue,
             };
-            let Some((src, dst, seq, ack, flags, _pl)) = parse_packet(&buf[..n]) else { continue };
+            let Some((src, dst, seq, ack, flags, _pl)) = parse_packet(&buf[..n]) else {
+                continue;
+            };
             // a RST is not the answer either: the server's kernel sends one when its rule is missing
             if !for_link(src, dst, server, my_port) || flags & FLAG_RST != 0 {
                 continue;
             }
             // 3.85: only a SYN-ACK of our SYN (one that acknowledges our first number) opens the link
             if answers_syn(flags, ack, iss) {
-                let c = FtConn { server, me, seq: AtomicU32::new(iss.wrapping_add(1)), ack: AtomicU32::new(seq.wrapping_add(1)) };
+                let c = FtConn {
+                    server,
+                    me,
+                    seq: AtomicU32::new(iss.wrapping_add(1)),
+                    ack: AtomicU32::new(seq.wrapping_add(1)),
+                };
                 let (sq, ak) = c.next(0);
                 let ackp = build_packet(me, server, sq, ak, FLAG_ACK, &[]);
                 raw.send(server, &ackp).await?;
@@ -526,7 +612,9 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
         }
     }
     let Some(conn) = conn else {
-        return Err("faketcp handshake failed (is the port open, and does the server run faketcp?)".into());
+        return Err(
+            "faketcp handshake failed (is the port open, and does the server run faketcp?)".into(),
+        );
     };
 
     let inner = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
@@ -535,9 +623,18 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
     let state = Arc::new(conn);
 
     // KCP -> mask -> fake TCP segment
-    let (inner1, raw1, mask1, ka1, st1) = (inner.clone(), raw.clone(), mask.clone(), kcp_addr.clone(), state.clone());
+    let (inner1, raw1, mask1, ka1, st1) = (
+        inner.clone(),
+        raw.clone(),
+        mask.clone(),
+        kcp_addr.clone(),
+        state.clone(),
+    );
     let (port, lane) = super::dgram::Port::pair_twice(super::dgram::MAX_WIRE);
-    let super::dgram::RelayEnd { out: mut lane_out, inbox: lane_in } = lane;
+    let super::dgram::RelayEnd {
+        out: mut lane_out,
+        inbox: lane_in,
+    } = lane;
     let out_task = tokio::spawn(async move {
         let mut a = vec![0u8; 65535];
         let mut w: Vec<u8> = Vec::with_capacity(2048);
@@ -590,7 +687,9 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
                     continue;
                 }
             };
-            let Some((src, dst, seq, _ack, flags, pl)) = parse_packet(&b[..n]) else { continue };
+            let Some((src, dst, seq, _ack, flags, pl)) = parse_packet(&b[..n]) else {
+                continue;
+            };
             if !for_link(src, dst, server, my_port) || pl.is_empty() {
                 continue;
             }
@@ -598,9 +697,13 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
                 continue;
             }
             let mut p = pl.to_vec();
-            let Some((s, e)) = mask.open(&mut p) else { continue };
+            let Some((s, e)) = mask.open(&mut p) else {
+                continue;
+            };
             // acknowledge only segments that really are ours
-            state.ack.store(seq.wrapping_add(pl.len() as u32), Ordering::Relaxed);
+            state
+                .ack
+                .store(seq.wrapping_add(pl.len() as u32), Ordering::Relaxed);
             let dst = *kcp_addr.lock().unwrap_or_else(|e| e.into_inner());
             let pkt = p[s..e].to_vec();
             if super::dgram::looks_like(&pkt) || dst.is_some() {
@@ -608,7 +711,13 @@ pub async fn client(remote: SocketAddr, token: &str) -> Res<FtClient> {
             }
         }
     });
-    Ok(FtClient { local, port, tasks: vec![out_task, in_task], _rst: rst, _hold: hold })
+    Ok(FtClient {
+        local,
+        port,
+        tasks: vec![out_task, in_task],
+        _rst: rst,
+        _hold: hold,
+    })
 }
 
 // ------------------------------------------------------------------ server
@@ -650,7 +759,16 @@ impl Drop for ServerFt {
 
 /// Client-bound pump: KCP -> mask -> fake TCP segment, for one client.
 #[allow(clippy::too_many_arguments)] // one call site; a struct for it buys nothing
-async fn ft_pump(sock: Arc<UdpSocket>, raw: Arc<Raw>, mask: Arc<Mask>, cli: SocketAddrV4, srv: SocketAddrV4, seq: u32, ack: Arc<AtomicU32>, mut lane_out: tokio::sync::mpsc::Receiver<Vec<u8>>) {
+async fn ft_pump(
+    sock: Arc<UdpSocket>,
+    raw: Arc<Raw>,
+    mask: Arc<Mask>,
+    cli: SocketAddrV4,
+    srv: SocketAddrV4,
+    seq: u32,
+    ack: Arc<AtomicU32>,
+    mut lane_out: tokio::sync::mpsc::Receiver<Vec<u8>>,
+) {
     let seq = AtomicU32::new(seq);
     let mut b = vec![0u8; 65535];
     let mut w: Vec<u8> = Vec::with_capacity(2048);
@@ -697,7 +815,12 @@ fn syn_ack(srv: SocketAddrV4, cli: SocketAddrV4, seq: u32, iss: u32) -> Vec<u8> 
 /// Listens for fake-TCP clients on TCP port `port` and relays them to the KCP listener at
 /// `kcp_local`.
 pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<ServerFt> {
-    let raw = Arc::new(raw_pair(port).map_err(|e| format!("raw sockets failed (faketcp needs root or CAP_NET_RAW): {}", e))?);
+    let raw = Arc::new(raw_pair(port).map_err(|e| {
+        format!(
+            "raw sockets failed (faketcp needs root or CAP_NET_RAW): {}",
+            e
+        )
+    })?);
     let mask = Arc::new(Mask::new(token));
     let rst = RstGuard::add_async(port).await?;
     let peers: Arc<Mutex<HashMap<SocketAddrV4, FtPeer>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -717,14 +840,19 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
                     continue;
                 }
             };
-            let Some((src, dst, seq, ack, flags, pl)) = parse_packet(&buf[..n]) else { continue };
+            let Some((src, dst, seq, ack, flags, pl)) = parse_packet(&buf[..n]) else {
+                continue;
+            };
             if dst.port() != port {
                 continue;
             }
             // a new fake connection: answer it without keeping anything, so spoofed SYNs cost
             // nothing; the client becomes a peer with its first segment that unmasks
             if flags & FLAG_SYN != 0 && flags & FLAG_ACK == 0 {
-                if let Err(e) = raw1.send(src, &syn_ack(dst, src, seq, rand::random())).await {
+                if let Err(e) = raw1
+                    .send(src, &syn_ack(dst, src, seq, rand::random()))
+                    .await
+                {
                     eprintln!("faketcp: answering a SYN: {}", e);
                 }
                 continue;
@@ -735,9 +863,15 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
                 continue;
             }
             let mut plv = pl.to_vec();
-            let Some((s, e)) = mask1.open(&mut plv) else { continue };
+            let Some((s, e)) = mask1.open(&mut plv) else {
+                continue;
+            };
             let next_ack = seq.wrapping_add(pl.len() as u32);
-            let known = match peers1.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&src) {
+            let known = match peers1
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&src)
+            {
                 Some(p) => {
                     p.last = Instant::now();
                     p.ack.store(next_ack, Ordering::Relaxed);
@@ -774,9 +908,30 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
                     let sq = ack;
                     let ak = Arc::new(AtomicU32::new(next_ack));
                     let (lport, lane) = super::dgram::Port::pair_twice(super::dgram::MAX_WIRE);
-                    ports1.lock().unwrap_or_else(|e| e.into_inner()).insert(local, lport);
-                    let pump = tokio::spawn(ft_pump(sock.clone(), raw1.clone(), mask1.clone(), src, SocketAddrV4::new(*dst.ip(), port), sq, ak.clone(), lane.out));
-                    peers1.lock().unwrap_or_else(|e| e.into_inner()).insert(src, FtPeer { sock: sock.clone(), last: Instant::now(), pump, ack: ak, lane_in: lane.inbox.clone() });
+                    ports1
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(local, lport);
+                    let pump = tokio::spawn(ft_pump(
+                        sock.clone(),
+                        raw1.clone(),
+                        mask1.clone(),
+                        src,
+                        SocketAddrV4::new(*dst.ip(), port),
+                        sq,
+                        ak.clone(),
+                        lane.out,
+                    ));
+                    peers1.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                        src,
+                        FtPeer {
+                            sock: sock.clone(),
+                            last: Instant::now(),
+                            pump,
+                            ack: ak,
+                            lane_in: lane.inbox.clone(),
+                        },
+                    );
                     (sock, lane.inbox)
                 }
             };
@@ -810,7 +965,12 @@ pub async fn server(port: u16, token: &str, kcp_local: SocketAddr) -> Res<Server
         }
     });
 
-    Ok(ServerFt { tasks: vec![main, reaper], peers, ports, _rst: rst })
+    Ok(ServerFt {
+        tasks: vec![main, reaper],
+        peers,
+        ports,
+        _rst: rst,
+    })
 }
 
 // ------------------------------------------------------------------ engine glue
@@ -829,7 +989,12 @@ fn ft_kcp_config() -> tokio_kcp::KcpConfig {
 
 /// Starts a `faketcp` listener: KCP on a private loopback socket, the fake-TCP channel on the
 /// public TCP port.
-pub async fn serve_faketcp(port: u16, token: &str, out: Inbox, sem: Arc<tokio::sync::Semaphore>) -> Res<Bag> {
+pub async fn serve_faketcp(
+    port: u16,
+    token: &str,
+    out: Inbox,
+    sem: Arc<tokio::sync::Semaphore>,
+) -> Res<Bag> {
     let mut inner = tokio_kcp::KcpListener::bind(ft_kcp_config(), "127.0.0.1:0").await?;
     let local = inner.local_addr()?;
     let relay = server(port, token, local).await?;
@@ -848,8 +1013,15 @@ pub async fn serve_faketcp(port: u16, token: &str, out: Inbox, sem: Arc<tokio::s
                 drop(stream);
                 continue;
             };
-            let io: BoxIo = Box::new(super::quic::KcpHeld { stream, _permit: permit });
-            let raw = match ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&from) {
+            let io: BoxIo = Box::new(super::quic::KcpHeld {
+                stream,
+                _permit: permit,
+            });
+            let raw = match ports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&from)
+            {
                 Some(p) => super::link::Raw::Dg(io, p),
                 None => super::link::Raw::Stream(io),
             };
@@ -858,23 +1030,36 @@ pub async fn serve_faketcp(port: u16, token: &str, out: Inbox, sem: Arc<tokio::s
             }
         }
     });
-    Ok(Bag { tasks: vec![task], endpoints: vec![] })
+    Ok(Bag {
+        tasks: vec![task],
+        endpoints: vec![],
+    })
 }
 
 /// Dials a `faketcp` server through the fake-TCP channel (with its datagram lane).
 pub async fn dial_faketcp(remote: &str, token: &str) -> Res<super::link::Raw> {
     // fake TCP is IPv4 only: the first IPv4 address of the name, looked up in at most 5 s
-    let addr: SocketAddr = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(remote))
-        .await
-        .map_err(|_| "looking up the tunnel address timed out")??
-        .find(|a| a.is_ipv4())
-        .ok_or("the tunnel address has no IPv4 address (faketcp needs one)")?;
+    let addr: SocketAddr =
+        tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(remote))
+            .await
+            .map_err(|_| "looking up the tunnel address timed out")??
+            .find(|a| a.is_ipv4())
+            .ok_or("the tunnel address has no IPv4 address (faketcp needs one)")?;
     let relay = client(addr, token).await?;
-    let stream = tokio::time::timeout(Duration::from_secs(12), tokio_kcp::KcpStream::connect(&ft_kcp_config(), relay.local))
-        .await
-        .map_err(|_| "faketcp connect timeout")??;
+    let stream = tokio::time::timeout(
+        Duration::from_secs(12),
+        tokio_kcp::KcpStream::connect(&ft_kcp_config(), relay.local),
+    )
+    .await
+    .map_err(|_| "faketcp connect timeout")??;
     let port = relay.port.clone();
-    Ok(super::link::Raw::Dg(Box::new(FtIo { stream, _relay: relay }), port))
+    Ok(super::link::Raw::Dg(
+        Box::new(FtIo {
+            stream,
+            _relay: relay,
+        }),
+        port,
+    ))
 }
 
 /// A KCP stream that also owns its fake-TCP relay.
@@ -884,18 +1069,32 @@ pub struct FtIo {
 }
 
 impl tokio::io::AsyncRead for FtIo {
-    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut self.stream), cx, buf)
     }
 }
 impl tokio::io::AsyncWrite for FtIo {
-    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
         tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut self.stream), cx, buf)
     }
-    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.stream), cx)
     }
-    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.stream), cx)
     }
 }
@@ -913,7 +1112,10 @@ mod tests {
         let (a, b) = (addr("10.0.0.1:20001"), addr("10.0.0.2:443"));
         let pkt = build_packet(a, b, 7, 9, FLAG_PSH | FLAG_ACK, b"hello");
         let (src, dst, seq, ack, flags, pl) = parse_packet(&pkt).unwrap();
-        assert_eq!((src, dst, seq, ack, flags, pl), (a, b, 7, 9, FLAG_PSH | FLAG_ACK, &b"hello"[..]));
+        assert_eq!(
+            (src, dst, seq, ack, flags, pl),
+            (a, b, 7, 9, FLAG_PSH | FLAG_ACK, &b"hello"[..])
+        );
         // a correct TCP checksum sums to zero over the pseudo header
         assert_eq!(tcp_checksum(*a.ip(), *b.ip(), &pkt[20..]), 0);
     }
@@ -937,8 +1139,18 @@ mod tests {
         assert!(for_link(srv, addr("10.0.0.1:20001"), srv, me));
         // another link of the same tunnel: same server, other port
         assert!(!for_link(srv, addr("10.0.0.1:20002"), srv, me));
-        assert!(!for_link(addr("10.0.0.3:443"), addr("10.0.0.1:20001"), srv, me));
-        assert!(!for_link(addr("10.0.0.2:444"), addr("10.0.0.1:20001"), srv, me));
+        assert!(!for_link(
+            addr("10.0.0.3:443"),
+            addr("10.0.0.1:20001"),
+            srv,
+            me
+        ));
+        assert!(!for_link(
+            addr("10.0.0.2:444"),
+            addr("10.0.0.1:20001"),
+            srv,
+            me
+        ));
     }
 
     #[test]
@@ -985,7 +1197,12 @@ mod tests {
     /// every byte sent moves the sequence number once
     #[test]
     fn sending_never_undoes_an_acknowledgement() {
-        let c = Arc::new(FtConn { server: addr("10.0.0.2:443"), me: addr("10.0.0.1:20001"), seq: AtomicU32::new(0), ack: AtomicU32::new(0) });
+        let c = Arc::new(FtConn {
+            server: addr("10.0.0.2:443"),
+            me: addr("10.0.0.1:20001"),
+            seq: AtomicU32::new(0),
+            ack: AtomicU32::new(0),
+        });
         let rx = {
             let c = c.clone();
             std::thread::spawn(move || {
@@ -1009,13 +1226,19 @@ mod tests {
         }
         rx.join().expect("receiver");
         assert_eq!(c.seq.load(Ordering::Relaxed), 4 * 10_000 * 7);
-        assert_eq!(c.ack.load(Ordering::Relaxed), 100_000, "the last acknowledgement stays");
+        assert_eq!(
+            c.ack.load(Ordering::Relaxed),
+            100_000,
+            "the last acknowledgement stays"
+        );
     }
 
     #[test]
     fn a_full_buffer_is_a_lost_packet() {
         assert!(dropped(&std::io::Error::from_raw_os_error(libc::ENOBUFS)));
-        assert!(dropped(&std::io::Error::from(std::io::ErrorKind::WouldBlock)));
+        assert!(dropped(&std::io::Error::from(
+            std::io::ErrorKind::WouldBlock
+        )));
         assert!(!dropped(&std::io::Error::from_raw_os_error(libc::EBADF)));
     }
 
@@ -1030,13 +1253,26 @@ mod tests {
         let from = addr("127.0.0.1:1111");
         for (port, body) in [(other, &b"not-ours"[..]), (ours, &b"ours"[..])] {
             let to = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-            raw.send(to, &build_packet(from, to, 1, 1, FLAG_PSH | FLAG_ACK, body)).await.expect("send");
+            raw.send(to, &build_packet(from, to, 1, 1, FLAG_PSH | FLAG_ACK, body))
+                .await
+                .expect("send");
         }
         let mut b = vec![0u8; 65535];
-        let n = tokio::time::timeout(Duration::from_secs(2), raw.recv(&mut b)).await.expect("a packet").expect("recv");
+        let n = tokio::time::timeout(Duration::from_secs(2), raw.recv(&mut b))
+            .await
+            .expect("a packet")
+            .expect("recv");
         let (_, dst, _, _, _, pl) = parse_packet(&b[..n]).expect("tcp");
-        assert_eq!((dst.port(), pl), (ours, &b"ours"[..]), "the first packet seen is the one to our port");
+        assert_eq!(
+            (dst.port(), pl),
+            (ours, &b"ours"[..]),
+            "the first packet seen is the one to our port"
+        );
         // nothing else comes (the kernel's RST for the other port goes to port 1111)
-        assert!(tokio::time::timeout(Duration::from_millis(300), raw.recv(&mut b)).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), raw.recv(&mut b))
+                .await
+                .is_err()
+        );
     }
 }

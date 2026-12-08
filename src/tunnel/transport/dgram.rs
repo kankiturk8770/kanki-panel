@@ -50,14 +50,32 @@ pub fn looks_like(p: &[u8]) -> bool {
 /// lost (the protocols above resend), the socket stays in use.
 pub(super) fn transient(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::*;
-    matches!(e.kind(), ConnectionRefused | ConnectionReset | ConnectionAborted | Interrupted | WouldBlock | TimedOut | NotConnected | OutOfMemory)
-        || matches!(e.raw_os_error(), Some(105) | Some(111) | Some(113) | Some(101))
+    matches!(
+        e.kind(),
+        ConnectionRefused
+            | ConnectionReset
+            | ConnectionAborted
+            | Interrupted
+            | WouldBlock
+            | TimedOut
+            | NotConnected
+            | OutOfMemory
+    ) || matches!(
+        e.raw_os_error(),
+        Some(105) | Some(111) | Some(113) | Some(101)
+    )
 }
 
 /// One unmasked packet to its place: the datagram lane (a full queue drops it: a late datagram is worth
 /// nothing) or the local KCP / QUIC socket (`to` = None: a connected one). A packet that cannot go is a lost
 /// UDP packet and the protocol above resends it; only an error of the socket itself is logged.
-pub(super) async fn deliver(what: &str, pkt: Vec<u8>, lane_in: &mpsc::Sender<Vec<u8>>, sock: &tokio::net::UdpSocket, to: Option<std::net::SocketAddr>) {
+pub(super) async fn deliver(
+    what: &str,
+    pkt: Vec<u8>,
+    lane_in: &mpsc::Sender<Vec<u8>>,
+    sock: &tokio::net::UdpSocket,
+    to: Option<std::net::SocketAddr>,
+) {
     if looks_like(&pkt) {
         if let Err(mpsc::error::TrySendError::Closed(_)) = lane_in.try_send(pkt) {
             eprintln!("{}: the datagram lane is closed", what);
@@ -111,14 +129,28 @@ impl Port {
     fn pair_with(max: usize, copies: usize) -> (Arc<Port>, RelayEnd) {
         let (out_tx, out_rx) = mpsc::channel(QUEUE);
         let (in_tx, in_rx) = mpsc::channel(QUEUE);
-        (Arc::new(Port { out: out_tx, inbox: Mutex::new(Some(in_rx)), max: max.min(MAX_WIRE), copies, dup: std::sync::OnceLock::new() }), RelayEnd { out: out_rx, inbox: in_tx })
+        (
+            Arc::new(Port {
+                out: out_tx,
+                inbox: Mutex::new(Some(in_rx)),
+                max: max.min(MAX_WIRE),
+                copies,
+                dup: std::sync::OnceLock::new(),
+            }),
+            RelayEnd {
+                out: out_rx,
+                inbox: in_tx,
+            },
+        )
     }
 
     /// Queues the second copy of a payload, to leave `DUP_GAP` after the first. false: not queued (no runtime
     /// here, or the queue is full: the copy is not made). The task ends with the lane (its sender is the
     /// lane's), and a copy whose time came while the relay queue is full is dropped like any extra copy.
     fn later(&self, w: Vec<u8>) -> bool {
-        let Ok(rt) = tokio::runtime::Handle::try_current() else { return false };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
         let tx = self.dup.get_or_init(|| {
             let (tx, mut rx) = mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(DUP_MAX);
             let out = self.out.clone();
@@ -132,7 +164,8 @@ impl Port {
             });
             tx
         });
-        tx.try_send((tokio::time::Instant::now() + DUP_GAP, w)).is_ok()
+        tx.try_send((tokio::time::Instant::now() + DUP_GAP, w))
+            .is_ok()
     }
     /// The received payloads (once: the session's reader takes them)
     pub fn take_inbox(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
@@ -236,7 +269,9 @@ impl Lane {
         if !self.on.load(Ordering::Relaxed) {
             return false;
         }
-        let Some(w) = self.seal(frame) else { return false };
+        let Some(w) = self.seal(frame) else {
+            return false;
+        };
         // the copy that counts: when it does not fit, the caller sends the frame on the stream
         let copy = (self.port.copies > 1).then(|| w.clone());
         if self.port.out.try_send(w).is_err() {
@@ -254,8 +289,16 @@ impl Lane {
             return None;
         }
         let n = u64::from_be_bytes(w[4..12].try_into().ok()?);
-        let f = self.rx.decrypt(Nonce::from_slice(&nonce(n)), &w[HEAD..]).ok()?;
-        if !self.replay.lock().unwrap_or_else(|e| e.into_inner()).check(n) {
+        let f = self
+            .rx
+            .decrypt(Nonce::from_slice(&nonce(n)), &w[HEAD..])
+            .ok()?;
+        if !self
+            .replay
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check(n)
+        {
             return None;
         }
         Some(f)
@@ -270,7 +313,22 @@ mod tests {
         let (a, b) = ([7u8; 32], [9u8; 32]);
         let (pa, _ea) = Port::pair();
         let (pb, _eb) = Port::pair();
-        (Lane::new(pa, &Keys { tx: derive(&a), rx: derive(&b) }), Lane::new(pb, &Keys { tx: derive(&b), rx: derive(&a) }))
+        (
+            Lane::new(
+                pa,
+                &Keys {
+                    tx: derive(&a),
+                    rx: derive(&b),
+                },
+            ),
+            Lane::new(
+                pb,
+                &Keys {
+                    tx: derive(&b),
+                    rx: derive(&a),
+                },
+            ),
+        )
     }
 
     #[test]
@@ -289,7 +347,12 @@ mod tests {
         let l = bad.len();
         bad[l - 1] ^= 1;
         assert!(y.open(&bad).is_none());
-        assert!(y.open(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]).is_none());
+        assert!(y
+            .open(&[
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                24, 25, 26, 27, 28, 29
+            ])
+            .is_none());
         // too big for one datagram: the caller uses the stream
         assert!(x.seal(&vec![0; MAX_FRAME + 1]).is_none());
         assert!(x.seal(&vec![0; MAX_FRAME]).unwrap().len() <= MAX_WIRE);
@@ -320,17 +383,27 @@ mod tests {
     #[tokio::test]
     async fn waiting_copies_are_bounded_and_end_with_the_lane() {
         let (p, mut end) = Port::pair_twice(MAX_WIRE);
-        let queued = (0..3 * DUP_MAX).filter(|i| p.later(vec![(*i % 251) as u8; 40])).count();
+        let queued = (0..3 * DUP_MAX)
+            .filter(|i| p.later(vec![(*i % 251) as u8; 40]))
+            .count();
         assert_eq!(queued, DUP_MAX, "no more than DUP_MAX copies wait");
         drop(p);
         tokio::time::sleep(DUP_GAP * 4).await;
         let mut n = 0;
-        while let Ok(Some(_)) = tokio::time::timeout(std::time::Duration::from_secs(2), end.out.recv()).await {
+        while let Ok(Some(_)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), end.out.recv()).await
+        {
             n += 1;
         }
-        assert!(n > 0 && n <= QUEUE, "the copies went while the relay queue had room ({n})");
+        assert!(
+            n > 0 && n <= QUEUE,
+            "the copies went while the relay queue had room ({n})"
+        );
         // the queue's task let go of the relay queue: it reads as closed, not as waiting
-        assert!(matches!(tokio::time::timeout(std::time::Duration::from_millis(200), end.out.recv()).await, Ok(None)));
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), end.out.recv()).await,
+            Ok(None)
+        ));
     }
 
     /// The second copy comes later (not right behind the first, so one short outage does not take both)
@@ -345,7 +418,10 @@ mod tests {
         assert!(end.out.try_recv().is_err(), "the copy waits");
         tokio::time::sleep(DUP_GAP / 2).await;
         assert!(end.out.try_recv().is_err(), "the copy waits");
-        let b = tokio::time::timeout(DUP_GAP * 3, end.out.recv()).await.unwrap().unwrap();
+        let b = tokio::time::timeout(DUP_GAP * 3, end.out.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(end.out.try_recv().is_err());
         assert_eq!(x.open(&a).unwrap(), b"shot");
         assert!(x.open(&b).is_none(), "the second copy is a replay");

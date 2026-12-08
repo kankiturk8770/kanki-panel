@@ -2,10 +2,10 @@
 //! servers, the endpoint agents talk to, and the copy of the engine that runs on the panel itself.
 
 use super::awg::{self, AwgCfg, AwgSpec};
+use super::engine::{parse_ports, Manager, Spec, Status};
 use super::hy2t::{self, Hy2Cfg, Hy2Spec};
 use super::kfwd::{FwdCfg, FwdSpec};
 use super::kup::{KupCfg, KupSpec};
-use super::engine::{parse_ports, Manager, Spec, Status};
 use crate::api::err;
 use crate::guard;
 use crate::util::{self, now, rand_token};
@@ -168,7 +168,9 @@ const GAME_PRO_FROM: &str = "3.57.0";
 const AUTO_TUNNEL_PORT: u16 = 20000;
 
 /// Every transport a tunnel can use (the panel accepts nothing else).
-pub const TRANSPORTS: &[&str] = &["tcp", "tcpmux", "ws", "wss", "quic", "kcp", "cdn", "hq", "h2", "dual", "game", "faketcp"];
+pub const TRANSPORTS: &[&str] = &[
+    "tcp", "tcpmux", "ws", "wss", "quic", "kcp", "cdn", "hq", "h2", "dual", "game", "faketcp",
+];
 /// Agents older than this run `hq` / `h2` / `dual` as plain TCP (they do not know the names), so
 /// a tunnel with one of them is refused while an agent is older.
 const NEW_TRANSPORTS_FROM: &str = "2.9.0";
@@ -276,7 +278,10 @@ pub(crate) fn tunnels_edit() -> std::sync::MutexGuard<'static, ()> {
 
 /// 3.57.0: the VIP tunnel is gone; the list an older panel kept goes too (nothing is carried over)
 pub fn drop_vip(app: &App) {
-    if let Err(e) = app.db.exec("DELETE FROM settings WHERE k='vip_tunnels'", &[]) {
+    if let Err(e) = app
+        .db
+        .exec("DELETE FROM settings WHERE k='vip_tunnels'", &[])
+    {
         eprintln!("tunnels: removing the old VIP list: {}", e);
     }
     // 3.60 / 3.85: microtun, KPING and the old gaming core are gone; a Game-FEC Pro tunnel shaped for one of them
@@ -284,13 +289,21 @@ pub fn drop_vip(app: &App) {
     let edit = tunnels_edit();
     let mut l = tunnels(app);
     let mut changed = false;
-    for t in l.iter_mut().filter(|t| !PROFILES.contains(&t.profile.as_str())) {
+    for t in l
+        .iter_mut()
+        .filter(|t| !PROFILES.contains(&t.profile.as_str()))
+    {
         t.profile.clear();
         changed = true;
     }
     // 3.63: KANKI-UP tunnels made before get their measuring pair (a free raw port on the exit)
     for i in 0..l.len() {
-        if l[i].kind == "kup" && l[i].kup.as_ref().is_some_and(|c| c.probe_port == 0 && c.raw_mode != "icmp") {
+        if l[i].kind == "kup"
+            && l[i]
+                .kup
+                .as_ref()
+                .is_some_and(|c| c.probe_port == 0 && c.raw_mode != "icmp")
+        {
             let mut t = l[i].clone();
             kup_probe_port(app, &mut t);
             if t.kup.as_ref().is_some_and(|c| c.probe_port > 0) {
@@ -320,31 +333,57 @@ pub(crate) fn default_tunnel_name(app: &App, entry: &str, exit: &str, tag: &str)
         if id == "local" {
             return local_name(app);
         }
-        list.iter().find(|s| s.id == id).map(|s| s.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string())
+        list.iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| id.to_string())
     };
     let locs = server_locs(app);
     let iran = |id: &str| locs.get(id).map(|l| l.0 == "iran").unwrap_or(false);
-    let (a, b) = if iran(exit) && !iran(entry) { (exit, entry) } else { (entry, exit) };
-    let part = |s: String| -> String { s.to_uppercase().split_whitespace().collect::<Vec<_>>().join("") };
+    let (a, b) = if iran(exit) && !iran(entry) {
+        (exit, entry)
+    } else {
+        (entry, exit)
+    };
+    let part = |s: String| -> String {
+        s.to_uppercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("")
+    };
     let short = |s: String| -> String {
         let u = part(s);
         match u.strip_prefix("IRAN") {
-            Some(rest) if rest.chars().all(|c| c.is_ascii_digit() || c == '-') => format!("IR{}", rest.trim_start_matches('-')),
+            Some(rest) if rest.chars().all(|c| c.is_ascii_digit() || c == '-') => {
+                format!("IR{}", rest.trim_start_matches('-'))
+            }
             _ => u,
         }
     };
-    let first = if iran(a) { short(name(a)) } else { part(name(a)) };
+    let first = if iran(a) {
+        short(name(a))
+    } else {
+        part(name(a))
+    };
     let mut n = format!("{}-{}", first, part(name(b)));
     if !tag.is_empty() {
         n.push('-');
         n.push_str(&tag.to_uppercase());
     }
-    let n: String = n.chars().filter(|c| !c.is_control() && !"<>\"".contains(*c)).collect();
+    let n: String = n
+        .chars()
+        .filter(|c| !c.is_control() && !"<>\"".contains(*c))
+        .collect();
     n.chars().take(60).collect()
 }
 
 fn local_name(app: &App) -> String {
-    app.env.get("LOCAL_NAME").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "Main".into())
+    app.env
+        .get("LOCAL_NAME")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Main".into())
 }
 
 /// The address other servers use to reach server `sid`.
@@ -362,7 +401,12 @@ pub(crate) fn host_of(app: &App, sid: &str) -> String {
             return s.addr.trim().to_string();
         }
     }
-    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|x| x.ip.clone()).unwrap_or_default()
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|x| x.ip.clone())
+        .unwrap_or_default()
 }
 
 fn hostport(host: &str, port: u16) -> String {
@@ -377,15 +421,30 @@ fn hostport(host: &str, port: u16) -> String {
 /// or name, with a port if written ("1.2.3.4:443"), otherwise 443. Without any address the CDN
 /// domain itself is used (it resolves to the edge, but DNS can be filtered: IPs are safer).
 fn cdn_remote(t: &Tunnel) -> String {
-    let src = [t.dial.as_str(), t.host.as_str(), t.sni.as_str()].into_iter().find(|x| !x.trim().is_empty()).unwrap_or("");
+    let src = [t.dial.as_str(), t.host.as_str(), t.sni.as_str()]
+        .into_iter()
+        .find(|x| !x.trim().is_empty())
+        .unwrap_or("");
     let mut out = vec![];
-    for item in src.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).map(|x| x.trim()).filter(|x| !x.is_empty()) {
+    for item in src
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+    {
         let has_port = match item.rsplit_once(':') {
             // "1.2.3.4:443", "name:443", "[::1]:443" — but not a bare IPv6 address
-            Some((h, p)) => !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && (!h.contains(':') || h.ends_with(']')),
+            Some((h, p)) => {
+                !p.is_empty()
+                    && p.chars().all(|c| c.is_ascii_digit())
+                    && (!h.contains(':') || h.ends_with(']'))
+            }
             None => false,
         };
-        out.push(if has_port { item.to_string() } else { hostport(item, 443) });
+        out.push(if has_port {
+            item.to_string()
+        } else {
+            hostport(item, 443)
+        });
     }
     out.join(",")
 }
@@ -409,7 +468,11 @@ pub(crate) fn specs_for(app: &App, sid: &str) -> Vec<Spec> {
         }
         all.push(t);
     }
-    if let Some(p) = probe_job().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(p) = probe_job()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         if !p.finished && now() - p.started < PROBE_MAX {
             all.extend(p.extras.iter().cloned());
         }
@@ -421,27 +484,72 @@ pub(crate) fn specs_for(app: &App, sid: &str) -> Vec<Spec> {
         let role = if t.entry == sid { "entry" } else { "exit" };
         if t.kind == "awg" {
             let a = awg_spec(app, &t, role);
-            out.push(Spec { id: t.id.clone(), name: t.name.clone(), role: role.into(), transport: "awg".into(), awg: Some(a), ..Default::default() });
+            out.push(Spec {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                role: role.into(),
+                transport: "awg".into(),
+                awg: Some(a),
+                ..Default::default()
+            });
             continue;
         }
         if t.kind == "fwd" {
             let peer = fwd_peer(app, if role == "entry" { &t.exit } else { &t.entry });
-            let f = FwdSpec { tid: t.id.clone(), role: role.into(), mode: t.fwd.mode.clone(), peer, n: t.fwd.n, tcp: t.tcp.clone(), udp: t.udp.clone(), target: t.target.clone() };
-            out.push(Spec { id: t.id.clone(), name: t.name.clone(), role: role.into(), transport: "fwd".into(), tcp: t.tcp.clone(), udp: t.udp.clone(), fwd: Some(f), ..Default::default() });
+            let f = FwdSpec {
+                tid: t.id.clone(),
+                role: role.into(),
+                mode: t.fwd.mode.clone(),
+                peer,
+                n: t.fwd.n,
+                tcp: t.tcp.clone(),
+                udp: t.udp.clone(),
+                target: t.target.clone(),
+            };
+            out.push(Spec {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                role: role.into(),
+                transport: "fwd".into(),
+                tcp: t.tcp.clone(),
+                udp: t.udp.clone(),
+                fwd: Some(f),
+                ..Default::default()
+            });
             continue;
         }
         if t.kind == "kup" {
             let k = kup_specs(app, &t, role);
-            out.push(Spec { id: t.id.clone(), name: t.name.clone(), role: role.into(), mode: "direct".into(), transport: "kup".into(), udp: t.udp.clone(), kup: Some(k), ..Default::default() });
+            out.push(Spec {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                role: role.into(),
+                mode: "direct".into(),
+                transport: "kup".into(),
+                udp: t.udp.clone(),
+                kup: Some(k),
+                ..Default::default()
+            });
             continue;
         }
         if t.kind == "hy2" {
             let y = hy2_spec(app, &t, role);
-            out.push(Spec { id: t.id.clone(), name: t.name.clone(), role: role.into(), transport: "hy2".into(), hy2: Some(y), ..Default::default() });
+            out.push(Spec {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                role: role.into(),
+                transport: "hy2".into(),
+                hy2: Some(y),
+                ..Default::default()
+            });
             continue;
         }
         let udp = t.udp.clone();
-        let mode = if t.mode == "direct" { "direct" } else { "reverse" };
+        let mode = if t.mode == "direct" {
+            "direct"
+        } else {
+            "reverse"
+        };
         // the side that listens is the entry in reverse mode and the exit in direct mode
         let listener = if mode == "reverse" { &t.entry } else { &t.exit };
         let listens = sid == listener;
@@ -450,9 +558,17 @@ pub(crate) fn specs_for(app: &App, sid: &str) -> Vec<Spec> {
         let remote = if listens {
             String::new()
         } else {
-            let host = if !t.dial.trim().is_empty() { t.dial.trim().to_string() } else { host_of(app, listener) };
+            let host = if !t.dial.trim().is_empty() {
+                t.dial.trim().to_string()
+            } else {
+                host_of(app, listener)
+            };
             // cdn: the dialer goes to the CDN edge (port 443 unless written), not to the origin port
-            if t.transport == "cdn" { cdn_remote(&t) } else { hostport(&host, t.port) }
+            if t.transport == "cdn" {
+                cdn_remote(&t)
+            } else {
+                hostport(&host, t.port)
+            }
         };
         out.push(Spec {
             id: t.id.clone(),
@@ -474,20 +590,32 @@ pub(crate) fn specs_for(app: &App, sid: &str) -> Vec<Spec> {
             cert: String::new(),
             key: String::new(),
             probe: false,
-            bind: if t.kind == "awgwrap" { "127.0.0.1".into() } else { String::new() },
+            bind: if t.kind == "awgwrap" {
+                "127.0.0.1".into()
+            } else {
+                String::new()
+            },
             awg: None,
             hy2: None,
             fwd: None,
             kup: None,
             fec: t.fec.clone(),
             dup: t.dup,
-            profile: if t.transport == "game" { t.profile.clone() } else { String::new() },
+            profile: if t.transport == "game" {
+                t.profile.clone()
+            } else {
+                String::new()
+            },
         });
     }
     // a running smart-tunnel test adds one short-lived test tunnel per transport and per direction:
     // reverse (the exit dials the entry) on the first six ports, direct (the entry dials the exit)
     // on the next six
-    if let Some(p) = probe_job().lock().unwrap_or_else(|e| e.into_inner()).clone() {
+    if let Some(p) = probe_job()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
         if !p.finished && now() - p.started < PROBE_MAX && (p.entry == sid || p.exit == sid) {
             let role = if p.entry == sid { "entry" } else { "exit" };
             // the raw ping has no tunnel: only the entry acts, pinging the exit host directly
@@ -576,35 +704,64 @@ fn agent_logs() -> &'static Mutex<HashMap<String, Value>> {
 }
 
 pub(crate) fn agent_log_lines(sid: &str) -> Value {
-    agent_logs().lock().unwrap_or_else(|e| e.into_inner()).get(sid).cloned().unwrap_or_else(|| json!([]))
+    agent_logs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .cloned()
+        .unwrap_or_else(|| json!([]))
 }
 
 pub(crate) fn agent_stats(sid: &str) -> Value {
-    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|x| x.stats.clone()).unwrap_or(Value::Null)
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|x| x.stats.clone())
+        .unwrap_or(Value::Null)
 }
 
 /// One server asked to update (Servers > ⋯ > Update): until when it may take the panel's program
 fn update_one_until(app: &App, sid: &str) -> i64 {
-    serde_json::from_str::<HashMap<String, i64>>(&app.db.get("tun_update_one")).unwrap_or_default().get(sid).copied().unwrap_or(0)
+    serde_json::from_str::<HashMap<String, i64>>(&app.db.get("tun_update_one"))
+        .unwrap_or_default()
+        .get(sid)
+        .copied()
+        .unwrap_or(0)
 }
 
 /// Lets one tunnel server (an Iran server too) take the panel's program in the next 15 minutes
 pub(crate) fn ask_update_one(app: &App, sid: &str) {
     let t = now();
-    let mut m: HashMap<String, i64> = serde_json::from_str(&app.db.get("tun_update_one")).unwrap_or_default();
+    let mut m: HashMap<String, i64> =
+        serde_json::from_str(&app.db.get("tun_update_one")).unwrap_or_default();
     m.retain(|_, until| *until > t);
     m.insert(sid.to_string(), t + 900);
-    app.db.set("tun_update_one", &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()));
+    app.db.set(
+        "tun_update_one",
+        &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
+    );
 }
 
 pub(crate) fn agent_state(sid: &str) -> Option<(i64, String, String, Value)> {
-    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|x| (x.at, x.version.clone(), x.ip.clone(), x.setup.clone()))
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|x| (x.at, x.version.clone(), x.ip.clone(), x.setup.clone()))
 }
 
 /// Tests: agent `sid` reported just now with `version`
 #[cfg(test)]
 pub(crate) fn test_seen(sid: &str, version: &str) {
-    seen().lock().unwrap_or_else(|e| e.into_inner()).insert(sid.to_string(), Seen { at: now(), version: version.to_string(), ..Default::default() });
+    seen().lock().unwrap_or_else(|e| e.into_inner()).insert(
+        sid.to_string(),
+        Seen {
+            at: now(),
+            version: version.to_string(),
+            ..Default::default()
+        },
+    );
 }
 
 /// The tunnels server `sid` runs (for the port checks of other features).
@@ -619,22 +776,40 @@ pub(crate) fn kanki_tunnels(app: &App) -> Vec<Tunnel> {
 
 /// Open links of tunnel `id` on server `sid` at its last report.
 pub(crate) fn links_of(sid: &str, id: &str) -> usize {
-    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).and_then(|x| x.status.iter().find(|s| s.id == id).map(|s| s.links)).unwrap_or(0)
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .and_then(|x| x.status.iter().find(|s| s.id == id).map(|s| s.links))
+        .unwrap_or(0)
 }
 
 /// What server `sid` last reported about its tunnel `id` (None = it does not run it, or never reported)
 pub(crate) fn status_of(sid: &str, id: &str) -> Option<super::engine::Status> {
-    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).and_then(|x| x.status.iter().find(|s| s.id == id).cloned())
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .and_then(|x| x.status.iter().find(|s| s.id == id).cloned())
 }
 
 /// When server `sid` last reported and its agent version (None = never)
 pub(crate) fn agent_seen(sid: &str) -> Option<(i64, String)> {
-    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|x| (x.at, x.version.clone()))
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|x| (x.at, x.version.clone()))
 }
 
 /// The address an agent server last reported from (DNS answers it for routed names).
 pub(crate) fn seen_ip(sid: &str) -> Option<String> {
-    seen().lock().unwrap_or_else(|e| e.into_inner()).get(sid).map(|x| x.ip.clone()).filter(|x| !x.is_empty())
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|x| x.ip.clone())
+        .filter(|x| !x.is_empty())
 }
 
 /// "host:port" other servers dial server `sid` on.
@@ -644,7 +819,11 @@ pub(crate) fn dial_addr(app: &App, sid: &str, port: u16) -> String {
 
 /// "iran" or "abroad" when written, else "".
 fn clean_loc(v: &str) -> String {
-    if v == "iran" || v == "abroad" { v.to_string() } else { String::new() }
+    if v == "iran" || v == "abroad" {
+        v.to_string()
+    } else {
+        String::new()
+    }
 }
 
 /// Where a server whose location is not set probably is, from what it does: a DNS relay, the Iran
@@ -665,14 +844,26 @@ pub(crate) fn server_locs(app: &App) -> HashMap<String, (String, bool)> {
     let dns = crate::dns::panel::settings(app);
     let mut m = HashMap::new();
     let local = clean_loc(&app.db.get("tun_local_loc"));
-    m.insert("local".to_string(), if local.is_empty() { ("abroad".to_string(), true) } else { (local, false) });
+    m.insert(
+        "local".to_string(),
+        if local.is_empty() {
+            ("abroad".to_string(), true)
+        } else {
+            (local, false)
+        },
+    );
     for s in servers(app) {
         let set = clean_loc(&s.loc);
         if !set.is_empty() {
             m.insert(s.id, (set, false));
             continue;
         }
-        let role = dns.servers.iter().find(|x| x.server == s.id).map(|x| x.role.clone()).unwrap_or_default();
+        let role = dns
+            .servers
+            .iter()
+            .find(|x| x.server == s.id)
+            .map(|x| x.role.clone())
+            .unwrap_or_default();
         let jobs = crate::subiran::settings(app).server == s.id;
         m.insert(s.id.clone(), (guess_loc(&s.id, &list, &role, jobs), true));
     }
@@ -680,8 +871,18 @@ pub(crate) fn server_locs(app: &App) -> HashMap<String, (String, bool)> {
     let ccs = crate::exitgeo::all_cc(app);
     for (id, v) in m.iter_mut() {
         if v.1 {
-            if let Some(c) = ccs.get(&crate::exitgeo::srv_key(id)).filter(|c| c.len() == 2) {
-                *v = (if c == "IR" { "iran".into() } else { "abroad".into() }, false);
+            if let Some(c) = ccs
+                .get(&crate::exitgeo::srv_key(id))
+                .filter(|c| c.len() == 2)
+            {
+                *v = (
+                    if c == "IR" {
+                        "iran".into()
+                    } else {
+                        "abroad".into()
+                    },
+                    false,
+                );
             }
         }
     }
@@ -697,10 +898,19 @@ pub(crate) fn server_names(app: &App) -> HashMap<String, String> {
 /// with no usable source IP (empty or loopback), so a node's tunnels are not restarted for nothing.
 fn sticky_ip(prev: &str, fresh: &str) -> String {
     // 3.85: any loopback (an IPv6 proxy hands "::1") is no address of the node
-    let loop_or_empty = |x: &str| x.is_empty() || x.parse::<std::net::IpAddr>().map(|a| a.is_loopback()).unwrap_or(false);
+    let loop_or_empty = |x: &str| {
+        x.is_empty()
+            || x.parse::<std::net::IpAddr>()
+                .map(|a| a.is_loopback())
+                .unwrap_or(false)
+    };
     let bogus = loop_or_empty(fresh);
     let good_prev = !loop_or_empty(prev);
-    if bogus && good_prev { prev.to_string() } else { fresh.to_string() }
+    if bogus && good_prev {
+        prev.to_string()
+    } else {
+        fresh.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -730,24 +940,47 @@ mod flap_tests {
 fn awg_spec(app: &App, t: &Tunnel, role: &str) -> AwgSpec {
     let c = &t.awg;
     let entry = role == "entry";
-    let mode = if t.mode == "direct" { "direct" } else { "reverse" };
+    let mode = if t.mode == "direct" {
+        "direct"
+    } else {
+        "reverse"
+    };
     let listener = if mode == "reverse" { &t.entry } else { &t.exit };
     let me = if entry { &t.entry } else { &t.exit };
     let (endpoint, open_udp) = if c.wrap {
         // the engine carries the UDP; the interface only talks to this machine
-        (if entry { format!("127.0.0.1:{}", c.wrap_port) } else { String::new() }, 0)
+        (
+            if entry {
+                format!("127.0.0.1:{}", c.wrap_port)
+            } else {
+                String::new()
+            },
+            0,
+        )
     } else if me == listener {
         (String::new(), c.port)
     } else {
-        let host = if !t.dial.trim().is_empty() { t.dial.trim().to_string() } else { host_of(app, listener) };
+        let host = if !t.dial.trim().is_empty() {
+            t.dial.trim().to_string()
+        } else {
+            host_of(app, listener)
+        };
         (hostport(&host, c.port), 0)
     };
     AwgSpec {
         tid: t.id.clone(),
         iface: awg::iface_name(&t.id),
         role: role.into(),
-        private: if entry { c.entry_priv.clone() } else { c.exit_priv.clone() },
-        peer_pub: if entry { c.exit_pub.clone() } else { c.entry_pub.clone() },
+        private: if entry {
+            c.entry_priv.clone()
+        } else {
+            c.exit_priv.clone()
+        },
+        peer_pub: if entry {
+            c.exit_pub.clone()
+        } else {
+            c.entry_pub.clone()
+        },
         psk: c.psk.clone(),
         address: format!("{}/30", if entry { c.entry_ip() } else { c.exit_ip() }),
         peer_ip: if entry { c.exit_ip() } else { c.entry_ip() },
@@ -772,7 +1005,10 @@ fn awg_spec(app: &App, t: &Tunnel, role: &str) -> AwgSpec {
 /// a network wider than /8 sent through the link would also catch the server's own SSH / panel traffic
 fn awg_wide_check(list: Vec<String>) -> Result<Vec<String>, String> {
     for c in &list {
-        let bits: u8 = c.split_once('/').and_then(|x| x.1.parse().ok()).unwrap_or(32);
+        let bits: u8 = c
+            .split_once('/')
+            .and_then(|x| x.1.parse().ok())
+            .unwrap_or(32);
         if bits < 8 {
             return Err(format!("{} is too wide: it would also catch the server's own connections (SSH, the panel). Use /8 or narrower, or route by source network instead", c));
         }
@@ -784,10 +1020,17 @@ fn awg_wide_check(list: Vec<String>) -> Result<Vec<String>, String> {
 fn awg_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), String> {
     let mut c = t.awg.clone();
     if c.n == 0 {
-        let used: HashSet<u8> = list.iter().filter(|o| o.kind == "awg" && o.id != t.id).map(|o| o.awg.n).collect();
-        c.n = (1..=250u8).find(|n| !used.contains(n)).ok_or("too many AmneziaWG tunnels")?;
+        let used: HashSet<u8> = list
+            .iter()
+            .filter(|o| o.kind == "awg" && o.id != t.id)
+            .map(|o| o.awg.n)
+            .collect();
+        c.n = (1..=250u8)
+            .find(|n| !used.contains(n))
+            .ok_or("too many AmneziaWG tunnels")?;
     }
-    if c.entry_priv.is_empty() || c.exit_priv.is_empty() || a["regen_keys"].as_bool() == Some(true) {
+    if c.entry_priv.is_empty() || c.exit_priv.is_empty() || a["regen_keys"].as_bool() == Some(true)
+    {
         let (ep, eb) = awg::gen_keypair();
         let (xp, xb) = awg::gen_keypair();
         c.entry_priv = ep;
@@ -797,7 +1040,11 @@ fn awg_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), Stri
         c.psk = awg::gen_psk();
     }
     if let Some(p) = a["profile"].as_str() {
-        let p = if ["classic", "heavy", "mimic"].contains(&p) { p } else { "classic" };
+        let p = if ["classic", "heavy", "mimic"].contains(&p) {
+            p
+        } else {
+            "classic"
+        };
         if p != c.profile {
             c.profile = p.into();
             c.params.clear();
@@ -816,7 +1063,11 @@ fn awg_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), Stri
         c.wrap = v;
     }
     if let Some(v) = a["mtu"].as_u64() {
-        c.mtu = if v == 0 { 0 } else { v.clamp(1000, 1500) as u16 };
+        c.mtu = if v == 0 {
+            0
+        } else {
+            v.clamp(1000, 1500) as u16
+        };
     }
     if let Some(v) = a["keepalive"].as_u64() {
         c.keepalive = v.min(600) as u16;
@@ -888,7 +1139,11 @@ fn transport_checks(app: &App, t: &Tunnel) -> Result<(), String> {
             }
         }
     }
-    if !t.enabled || !std::iter::once(&t.transport).chain(t.order.iter()).any(|tr| is_new_transport(tr)) {
+    if !t.enabled
+        || !std::iter::once(&t.transport)
+            .chain(t.order.iter())
+            .any(|tr| is_new_transport(tr))
+    {
         return Ok(());
     }
     for tr in std::iter::once(&t.transport).chain(t.order.iter()) {
@@ -928,7 +1183,11 @@ fn awg_checks(app: &App, list: &[Tunnel], t: &Tunnel) -> Result<(), String> {
     for sid in [&t.entry, &t.exit] {
         let mut used: HashMap<u16, String> = HashMap::new();
         for o in list.iter().filter(|o| o.id != t.id && o.enabled) {
-            let l = if o.mode == "direct" { &o.exit } else { &o.entry };
+            let l = if o.mode == "direct" {
+                &o.exit
+            } else {
+                &o.entry
+            };
             if o.kind == "awg" {
                 if o.entry == *sid || o.exit == *sid {
                     used.insert(o.awg.port, o.name.clone());
@@ -956,7 +1215,10 @@ fn awg_checks(app: &App, list: &[Tunnel], t: &Tunnel) -> Result<(), String> {
         }
         for p in mine {
             if let Some(n) = used.get(&p) {
-                return Err(format!("UDP port {} is already used by the tunnel \"{}\"", p, n));
+                return Err(format!(
+                    "UDP port {} is already used by the tunnel \"{}\"",
+                    p, n
+                ));
             }
         }
     }
@@ -965,13 +1227,27 @@ fn awg_checks(app: &App, list: &[Tunnel], t: &Tunnel) -> Result<(), String> {
 
 /// "2.7.12" < "2.8.0"
 fn ver_lt(a: &str, b: &str) -> bool {
-    let p = |v: &str| -> Vec<u32> { v.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() };
+    let p = |v: &str| -> Vec<u32> {
+        v.trim_start_matches('v')
+            .split('.')
+            .map(|x| x.parse().unwrap_or(0))
+            .collect()
+    };
     p(a) < p(b)
 }
 
-async fn awg_conf(State(app): St, h: HeaderMap, Path((id, side)): Path<(String, String)>) -> Response {
+async fn awg_conf(
+    State(app): St,
+    h: HeaderMap,
+    Path((id, side)): Path<(String, String)>,
+) -> Response {
     guard!(app, h, "nodes");
-    let Some(t) = tunnels(&app).into_iter().find(|t| t.id == id && t.kind == "awg") else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
+    let Some(t) = tunnels(&app)
+        .into_iter()
+        .find(|t| t.id == id && t.kind == "awg")
+    else {
+        return err(StatusCode::NOT_FOUND, "tunnel not found");
+    };
     let role = if side == "exit" { "exit" } else { "entry" };
     let body = awg::render(&awg_spec(&app, &t, role));
     Json(json!({ "conf": body, "side": role, "file": format!("{}-{}.conf", awg::iface_name(&t.id), role) })).into_response()
@@ -986,13 +1262,21 @@ const HY2_FROM: &str = "3.1.3";
 fn hy2_spec(app: &App, t: &Tunnel, role: &str) -> Hy2Spec {
     let c = &t.hy2;
     let entry = role == "entry";
-    let host = if !t.dial.trim().is_empty() { t.dial.trim().to_string() } else { host_of(app, &t.exit) };
+    let host = if !t.dial.trim().is_empty() {
+        t.dial.trim().to_string()
+    } else {
+        host_of(app, &t.exit)
+    };
     Hy2Spec {
         tid: t.id.clone(),
         name: t.name.clone(),
         role: role.into(),
         listen: c.port,
-        server: if entry { hostport(&host, c.port) } else { String::new() },
+        server: if entry {
+            hostport(&host, c.port)
+        } else {
+            String::new()
+        },
         auth: c.auth.clone(),
         obfs: c.obfs.clone(),
         cert: if entry { String::new() } else { c.cert.clone() },
@@ -1013,7 +1297,11 @@ fn hy2_spec(app: &App, t: &Tunnel, role: &str) -> Hy2Spec {
         // picks its random ports from (the VPN Hysteria2 stats port is 30000-39999)
         stats_port: if entry { 0 } else { 61000 + c.n as u16 },
         // the stats API only listens on 127.0.0.1 of the exit; its secret is derived from the password
-        stats_secret: if entry { String::new() } else { hy2t::stats_secret(&c.auth) },
+        stats_secret: if entry {
+            String::new()
+        } else {
+            hy2t::stats_secret(&c.auth)
+        },
         // the measuring forward (UDP; the stats API on the same number is TCP)
         probe: 61000 + c.n as u16,
     }
@@ -1023,8 +1311,14 @@ fn hy2_spec(app: &App, t: &Tunnel, role: &str) -> Hy2Spec {
 fn hy2_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), String> {
     let mut c = t.hy2.clone();
     if c.n == 0 {
-        let used: HashSet<u8> = list.iter().filter(|o| o.kind == "hy2" && o.id != t.id).map(|o| o.hy2.n).collect();
-        c.n = (1..=250u8).find(|n| !used.contains(n)).ok_or("too many Hysteria2 tunnels")?;
+        let used: HashSet<u8> = list
+            .iter()
+            .filter(|o| o.kind == "hy2" && o.id != t.id)
+            .map(|o| o.hy2.n)
+            .collect();
+        c.n = (1..=250u8)
+            .find(|n| !used.contains(n))
+            .ok_or("too many Hysteria2 tunnels")?;
     }
     if let Some(v) = a["port"].as_u64() {
         c.port = v.min(65535) as u16;
@@ -1037,7 +1331,11 @@ fn hy2_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), Stri
         if h.contains(':') {
             return Err("the SNI must be a domain name".into());
         }
-        c.sni = if h.is_empty() { "www.bing.com".into() } else { h };
+        c.sni = if h.is_empty() {
+            "www.bing.com".into()
+        } else {
+            h
+        };
     }
     if let Some(v) = a["masq"].as_str() {
         let u = hy2t::clean_url(v);
@@ -1062,7 +1360,11 @@ fn hy2_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), Stri
     if a["regen"].as_bool() == Some(true) && !c.obfs.is_empty() {
         c.obfs = rand_token(24);
     }
-    if c.cert.is_empty() || c.pin.is_empty() || a["regen"].as_bool() == Some(true) || c.sni != t.hy2.sni {
+    if c.cert.is_empty()
+        || c.pin.is_empty()
+        || a["regen"].as_bool() == Some(true)
+        || c.sni != t.hy2.sni
+    {
         let (cert, key, pin) = hy2t::gen_cert(&c.sni)?;
         c.cert = cert;
         c.key = key;
@@ -1075,7 +1377,11 @@ fn hy2_apply_body(list: &[Tunnel], t: &mut Tunnel, a: &Value) -> Result<(), Stri
         c.down_mbps = v.min(100_000) as u32;
     }
     if let Some(v) = a["mtu"].as_u64() {
-        c.mtu = if v == 0 { 1400 } else { v.clamp(1200, 1500) as u16 };
+        c.mtu = if v == 0 {
+            1400
+        } else {
+            v.clamp(1200, 1500) as u16
+        };
     }
     if a.get("src_routes").is_some() {
         c.src_routes = awg_wide_check(awg::clean_cidrs(&clean_list(&a["src_routes"])))?;
@@ -1108,8 +1414,14 @@ fn fwd_apply_body(list: &[Tunnel], t: &mut Tunnel, f: &Value) -> Result<(), Stri
     t.mode = "direct".into();
     if t.fwd.gre() {
         if t.fwd.n == 0 {
-            let used: HashSet<u8> = list.iter().filter(|o| o.kind == "fwd" && o.id != t.id).map(|o| o.fwd.n).collect();
-            t.fwd.n = (1..=250u8).find(|n| !used.contains(n)).ok_or("every GRE link number is in use")?;
+            let used: HashSet<u8> = list
+                .iter()
+                .filter(|o| o.kind == "fwd" && o.id != t.id)
+                .map(|o| o.fwd.n)
+                .collect();
+            t.fwd.n = (1..=250u8)
+                .find(|n| !used.contains(n))
+                .ok_or("every GRE link number is in use")?;
         }
     } else {
         t.fwd.n = 0;
@@ -1124,20 +1436,53 @@ fn fwd_apply_body(list: &[Tunnel], t: &mut Tunnel, f: &Value) -> Result<(), Stri
 /// of the i-th UDP port is `port + i`; the entry dials the exit's public IPv4 (or the address written in `dial`).
 fn kup_specs(app: &App, t: &Tunnel, role: &str) -> Vec<KupSpec> {
     let cfg = t.kup.clone().unwrap_or_default();
-    let exit_host = if !t.dial.trim().is_empty() { t.dial.trim().to_string() } else { fwd_peer(app, &t.exit) };
+    let exit_host = if !t.dial.trim().is_empty() {
+        t.dial.trim().to_string()
+    } else {
+        fwd_peer(app, &t.exit)
+    };
     let mut v: Vec<KupSpec> = parse_ports(&t.udp)
         .into_iter()
         .enumerate()
         .map(|(i, (a, b))| {
             let raw = t.port.saturating_add(i as u16);
-            let (listen, host, port) = if role == "entry" { (a, exit_host.clone(), raw) } else { (raw, t.target.trim().to_string(), b) };
-            KupSpec { tid: t.id.clone(), name: t.name.clone(), role: role.into(), idx: i as u16, listen, host, port, cfg: cfg.clone(), probe: false }
+            let (listen, host, port) = if role == "entry" {
+                (a, exit_host.clone(), raw)
+            } else {
+                (raw, t.target.trim().to_string(), b)
+            };
+            KupSpec {
+                tid: t.id.clone(),
+                name: t.name.clone(),
+                role: role.into(),
+                idx: i as u16,
+                listen,
+                host,
+                port,
+                cfg: cfg.clone(),
+                probe: false,
+            }
         })
         .collect();
     // (3.63) the small measuring pair: ping, loss and jitter through the tunnel (the agents pick its local ends)
-    if cfg.probe_port > 0 && cfg.raw_mode != "icmp" && (!v.is_empty() || t.id.starts_with("probe-")) {
-        let (listen, host, port) = if role == "entry" { (0, exit_host, cfg.probe_port) } else { (cfg.probe_port, String::new(), 0) };
-        v.push(KupSpec { tid: t.id.clone(), name: t.name.clone(), role: role.into(), idx: v.len() as u16, listen, host, port, cfg, probe: true });
+    if cfg.probe_port > 0 && cfg.raw_mode != "icmp" && (!v.is_empty() || t.id.starts_with("probe-"))
+    {
+        let (listen, host, port) = if role == "entry" {
+            (0, exit_host, cfg.probe_port)
+        } else {
+            (cfg.probe_port, String::new(), 0)
+        };
+        v.push(KupSpec {
+            tid: t.id.clone(),
+            name: t.name.clone(),
+            role: role.into(),
+            idx: v.len() as u16,
+            listen,
+            host,
+            port,
+            cfg,
+            probe: true,
+        });
     }
     v
 }
@@ -1155,7 +1500,9 @@ fn kup_probe_port(app: &App, t: &mut Tunnel) {
     if c.probe_port > 0 && !row.contains(&c.probe_port) {
         return;
     }
-    c.probe_port = free_ports(app, &t.exit, t.port.saturating_add(n), 1).filter(|p| !row.contains(p)).unwrap_or(0);
+    c.probe_port = free_ports(app, &t.exit, t.port.saturating_add(n), 1)
+        .filter(|p| !row.contains(p))
+        .unwrap_or(0);
 }
 
 /// The KANKI-UP part of a request: udp2raw's options (only the known values), a key made here the first time.
@@ -1210,7 +1557,10 @@ fn kup_apply_body(t: &mut Tunnel, k: &Value) -> Result<(), String> {
     }
     let n = parse_ports(&t.udp).len();
     if n > super::kup::MAX_PORTS {
-        return Err(format!("KANKI-UP carries at most {} UDP ports", super::kup::MAX_PORTS));
+        return Err(format!(
+            "KANKI-UP carries at most {} UDP ports",
+            super::kup::MAX_PORTS
+        ));
     }
     if c.raw_mode == "icmp" && n > 1 {
         return Err("in ICMP mode KANKI-UP carries one UDP port (ICMP has no port numbers): make one tunnel per port".into());
@@ -1221,7 +1571,14 @@ fn kup_apply_body(t: &mut Tunnel, k: &Value) -> Result<(), String> {
     if !t.target.trim().is_empty() && t.target.trim().parse::<std::net::Ipv4Addr>().is_err() {
         return Err("the target on the exit must be an IPv4 address".into());
     }
-    if !t.dial.trim().is_empty() && super::kfwd::resolve(t.dial.trim()).is_none() && !t.dial.trim().chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+    if !t.dial.trim().is_empty()
+        && super::kfwd::resolve(t.dial.trim()).is_none()
+        && !t
+            .dial
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
         return Err("the exit address is an IPv4 address or a domain".into());
     }
     t.kup = Some(c);
@@ -1241,7 +1598,12 @@ fn kup_checks(app: &App, t: &Tunnel) -> Result<(), String> {
         }
         if let Some(x) = sn.get(sid.as_str()) {
             if !x.version.is_empty() && ver_lt(&x.version, KUP_FROM) {
-                return Err(format!("the agent of \"{}\" is v{}: update it first (Update all), KANKI-UP needs {}", names.get(sid.as_str()).cloned().unwrap_or_default(), x.version, KUP_FROM));
+                return Err(format!(
+                    "the agent of \"{}\" is v{}: update it first (Update all), KANKI-UP needs {}",
+                    names.get(sid.as_str()).cloned().unwrap_or_default(),
+                    x.version,
+                    KUP_FROM
+                ));
             }
         }
     }
@@ -1292,16 +1654,34 @@ fn hy2_checks(app: &App, t: &Tunnel) -> Result<(), String> {
     Ok(())
 }
 
-async fn hy2_conf(State(app): St, h: HeaderMap, Path((id, side)): Path<(String, String)>) -> Response {
+async fn hy2_conf(
+    State(app): St,
+    h: HeaderMap,
+    Path((id, side)): Path<(String, String)>,
+) -> Response {
     guard!(app, h, "nodes");
-    let Some(t) = tunnels(&app).into_iter().find(|t| t.id == id && t.kind == "hy2") else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
+    let Some(t) = tunnels(&app)
+        .into_iter()
+        .find(|t| t.id == id && t.kind == "hy2")
+    else {
+        return err(StatusCode::NOT_FOUND, "tunnel not found");
+    };
     let role = if side == "exit" { "exit" } else { "entry" };
     let sp = hy2_spec(&app, &t, role);
     let mut body = hy2t::render(&sp);
     if role == "exit" {
-        body.push_str(&format!("\n# --- {}/{}.crt ---\n{}\n# --- {}/{}.key ---\n{}", hy2t::CONF_DIR, sp.unit(), t.hy2.cert, hy2t::CONF_DIR, sp.unit(), t.hy2.key));
+        body.push_str(&format!(
+            "\n# --- {}/{}.crt ---\n{}\n# --- {}/{}.key ---\n{}",
+            hy2t::CONF_DIR,
+            sp.unit(),
+            t.hy2.cert,
+            hy2t::CONF_DIR,
+            sp.unit(),
+            t.hy2.key
+        ));
     }
-    Json(json!({ "conf": body, "side": role, "file": format!("{}.yaml", sp.unit()) })).into_response()
+    Json(json!({ "conf": body, "side": role, "file": format!("{}.yaml", sp.unit()) }))
+        .into_response()
 }
 
 /// The hysteria binary for a CPU type, 3.69: only the pinned release (`release::hy2_sha256`): the panel server's own
@@ -1319,7 +1699,12 @@ async fn hy2bin_bytes(arch: &str, fetch: bool) -> Option<Vec<u8>> {
             }
         }
     }
-    let cache = format!("{}/hysteria-linux-{}-{}", hy2t::CACHE_DIR, a, crate::release::HY2_VERSION);
+    let cache = format!(
+        "{}/hysteria-linux-{}-{}",
+        hy2t::CACHE_DIR,
+        a,
+        crate::release::HY2_VERSION
+    );
     let cached = || async {
         match tokio::fs::read(&cache).await {
             Ok(b) if crate::release::matches(&b, want) => Some(b),
@@ -1338,7 +1723,10 @@ async fn hy2bin_bytes(arch: &str, fetch: bool) -> Option<Vec<u8>> {
     if let Some(b) = cached().await {
         return Some(b);
     }
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(180)).build().ok()?;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+        .ok()?;
     for url in hy2t::download_urls(arch) {
         match http.get(&url).send().await {
             Ok(r) if r.status().is_success() => match r.bytes().await {
@@ -1348,16 +1736,26 @@ async fn hy2bin_bytes(arch: &str, fetch: bool) -> Option<Vec<u8>> {
                         eprintln!("hy2 tunnel: {}: {}", hy2t::CACHE_DIR, e);
                     } else {
                         let (path, bytes) = (cache.clone(), b.clone());
-                        match tokio::task::spawn_blocking(move || crate::util::write_private_bytes(&path, &bytes)).await {
+                        match tokio::task::spawn_blocking(move || {
+                            crate::util::write_private_bytes(&path, &bytes)
+                        })
+                        .await
+                        {
                             Ok(Ok(())) => {}
                             Ok(Err(e)) => eprintln!("hy2 tunnel: {}: {}", cache, e),
                             Err(e) => eprintln!("hy2 tunnel: {}: {}", cache, e),
                         }
                     }
-                    eprintln!("hy2 tunnel: downloaded {} (pinned SHA-256 checked) for the agents", url);
+                    eprintln!(
+                        "hy2 tunnel: downloaded {} (pinned SHA-256 checked) for the agents",
+                        url
+                    );
                     return Some(b.to_vec());
                 }
-                Ok(_) => eprintln!("hy2 tunnel: {} is not the pinned release (filtered or changed?): not used", url),
+                Ok(_) => eprintln!(
+                    "hy2 tunnel: {} is not the pinned release (filtered or changed?): not used",
+                    url
+                ),
                 Err(e) => eprintln!("hy2 tunnel: {}: {}", url, e),
             },
             Ok(r) => eprintln!("hy2 tunnel: {}: {}", url, r.status()),
@@ -1371,7 +1769,13 @@ async fn hy2bin_bytes(arch: &str, fetch: bool) -> Option<Vec<u8>> {
 /// its token (`sign`, path `path`), or, until that server once signed one, the token in the body as before.
 /// The server on success.
 #[allow(clippy::result_large_err)] // the error is the ready axum answer
-pub(crate) fn agent_dl_auth(app: &App, h: &HeaderMap, path: &str, raw: &[u8], b: &Value) -> Result<TServer, Response> {
+pub(crate) fn agent_dl_auth(
+    app: &App,
+    h: &HeaderMap,
+    path: &str,
+    raw: &[u8],
+    b: &Value,
+) -> Result<TServer, Response> {
     let id = b["id"].as_str().unwrap_or("");
     let Some(s) = servers(app).into_iter().find(|s| s.id == id) else {
         return Err((StatusCode::GONE, "unknown server").into_response());
@@ -1391,7 +1795,10 @@ pub(crate) fn agent_dl_auth(app: &App, h: &HeaderMap, path: &str, raw: &[u8], b:
         return Ok(s);
     }
     if s.signed_dl {
-        return Err(err(StatusCode::UNAUTHORIZED, crate::sign::Refusal::Unsigned.text()));
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            crate::sign::Refusal::Unsigned.text(),
+        ));
     }
     let token = b["token"].as_str().unwrap_or("");
     if token.is_empty() || !util::ct_eq(token, &s.token) {
@@ -1402,8 +1809,16 @@ pub(crate) fn agent_dl_auth(app: &App, h: &HeaderMap, path: &str, raw: &[u8], b:
 
 /// 3.69: the answer to a signed request of a server agent is signed too (its token, bound to the request's
 /// nonce, the status and the body); an answer to an unsigned one (an agent from before) is left unsigned
-pub(crate) fn signed_answer(token: &str, h: &HeaderMap, status: StatusCode, headers: &[(&'static str, String)], body: Vec<u8>) -> Response {
-    let sig = crate::sign::nonce_of(h).map(|n| crate::sign::reply_headers(token, &n, status.as_u16(), &body)).unwrap_or_default();
+pub(crate) fn signed_answer(
+    token: &str,
+    h: &HeaderMap,
+    status: StatusCode,
+    headers: &[(&'static str, String)],
+    body: Vec<u8>,
+) -> Response {
+    let sig = crate::sign::nonce_of(h)
+        .map(|n| crate::sign::reply_headers(token, &n, status.as_u16(), &body))
+        .unwrap_or_default();
     let mut res = (status, body).into_response();
     for (k, v) in headers.iter().chain(sig.iter()) {
         if let Ok(v) = axum::http::HeaderValue::from_str(v) {
@@ -1415,7 +1830,13 @@ pub(crate) fn signed_answer(token: &str, h: &HeaderMap, status: StatusCode, head
 
 /// `signed_answer` of a JSON value
 pub(crate) fn signed_json(token: &str, h: &HeaderMap, status: StatusCode, v: &Value) -> Response {
-    signed_answer(token, h, status, &[("content-type", "application/json".to_string())], serde_json::to_vec(v).unwrap_or_default())
+    signed_answer(
+        token,
+        h,
+        status,
+        &[("content-type", "application/json".to_string())],
+        serde_json::to_vec(v).unwrap_or_default(),
+    )
 }
 
 /// Public (agent token): the hysteria binary for a tunnel server that cannot download it itself.
@@ -1423,7 +1844,9 @@ pub(crate) fn signed_json(token: &str, h: &HeaderMap, status: StatusCode, v: &Va
 pub const HY2BIN_PATH: &str = "/tunnel/hy2bin";
 
 async fn agent_hy2bin(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let Ok(b) = serde_json::from_slice::<Value>(&raw) else { return err(StatusCode::BAD_REQUEST, "send JSON") };
+    let Ok(b) = serde_json::from_slice::<Value>(&raw) else {
+        return err(StatusCode::BAD_REQUEST, "send JSON");
+    };
     let s = match agent_dl_auth(&app, &h, HY2BIN_PATH, &raw, &b) {
         Ok(s) => s,
         Err(r) => return r,
@@ -1436,7 +1859,10 @@ async fn agent_hy2bin(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         return signed_json(&s.token, &h, StatusCode::OK, &json!({ "have": true }));
     }
     let Some(bytes) = hy2bin_bytes(&arch, true).await else {
-        return err(StatusCode::NOT_FOUND, "the panel has no hysteria for this CPU type and cannot download it either");
+        return err(
+            StatusCode::NOT_FOUND,
+            "the panel has no hysteria for this CPU type and cannot download it either",
+        );
     };
     let sum = crate::release::sha256_hex(&bytes);
     signed_answer(&s.token, &h, StatusCode::OK, &[("x-sha256", sum)], bytes)
@@ -1444,12 +1870,21 @@ async fn agent_hy2bin(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
 
 // ------------------------------------------------------------------ smart tunnel (test every transport)
 
-const PROBE_TRANSPORTS: &[&str] = &["tcpmux", "tcp", "ws", "wss", "quic", "kcp", "hq", "h2", "game", "faketcp"];
+const PROBE_TRANSPORTS: &[&str] = &[
+    "tcpmux", "tcp", "ws", "wss", "quic", "kcp", "hq", "h2", "game", "faketcp",
+];
 /// (3.63) the other tunnel kinds a test can try, entry → exit: each one a real tunnel of that kind for the time of
 /// the test, measured with 20 small UDP packets through it (KANKI-UP, Hysteria2) or pings through its link (AmneziaWG,
 /// GRE). They carry no test download: ping, loss and jitter only, what a game feels. Direct NAT adds nothing to the
 /// line, so the raw ping is its number.
-const PROBE_KINDS: &[&str] = &["kup-faketcp", "kup-udp", "kup-easy-faketcp", "hy2", "awg", "gre"];
+const PROBE_KINDS: &[&str] = &[
+    "kup-faketcp",
+    "kup-udp",
+    "kup-easy-faketcp",
+    "hy2",
+    "awg",
+    "gre",
+];
 /// both directions are measured: the side that listens differs, so the ports differ too
 const PROBE_MODES: &[&str] = &["reverse", "direct"];
 /// a test never runs longer than this (seconds)
@@ -1475,7 +1910,14 @@ struct ProbeJob {
 }
 
 /// A tunnel of another kind for a test (`kind` one of PROBE_KINDS), on `port`, with its own keys
-fn probe_extra(app: &App, id: &str, kind: &str, entry: &str, exit: &str, port: u16) -> Result<Tunnel, String> {
+fn probe_extra(
+    app: &App,
+    id: &str,
+    kind: &str,
+    entry: &str,
+    exit: &str,
+    port: u16,
+) -> Result<Tunnel, String> {
     let mut t = Tunnel {
         id: format!("probe-{}-x-{}", id, kind.replace('-', "")),
         name: format!("test {}", kind),
@@ -1526,8 +1968,10 @@ fn probe_extra_result(q: Option<&Value>, error: &str, waited: i64) -> Value {
             json!({ "done": true, "udp_only": true, "ping_ms": q["ping"], "udp_ping_ms": q["ping"], "udp_loss": loss, "jitter": q["jit"],
                 "scores": { "gaming": g, "balanced": Value::Null, "speed": Value::Null } })
         }
-        _ if waited >= 90 => json!({ "done": true, "udp_only": true, "error": if error.is_empty() { "nothing came back through the tunnel" } else { error },
-            "scores": { "gaming": 0, "balanced": Value::Null, "speed": Value::Null } }),
+        _ if waited >= 90 => {
+            json!({ "done": true, "udp_only": true, "error": if error.is_empty() { "nothing came back through the tunnel" } else { error },
+            "scores": { "gaming": 0, "balanced": Value::Null, "speed": Value::Null } })
+        }
         _ => json!({ "done": false, "stage": "testing" }),
     }
 }
@@ -1562,14 +2006,28 @@ fn probe_scores(r: &Value) -> Value {
 /// (3.63.1: KANKI-UP alone) = no Kanki transport at all, not all of them
 fn probe_wanted(b: &Value) -> (Vec<String>, Vec<String>) {
     let kinds: Vec<String> = match b["kinds"].as_array() {
-        Some(a) => a.iter().filter_map(|x| x.as_str()).filter(|x| PROBE_KINDS.contains(x)).map(|x| x.to_string()).collect(),
+        Some(a) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .filter(|x| PROBE_KINDS.contains(x))
+            .map(|x| x.to_string())
+            .collect(),
         None => PROBE_KINDS.iter().map(|x| x.to_string()).collect(),
     };
     let picked_kinds = b["kinds"].as_array().is_some() && !kinds.is_empty();
     let transports: Vec<String> = match b["transports"].as_array() {
         Some(a) => {
-            let picked: Vec<String> = a.iter().filter_map(|x| x.as_str()).filter(|x| PROBE_TRANSPORTS.contains(x)).map(|x| x.to_string()).collect();
-            if picked.is_empty() && !picked_kinds { PROBE_TRANSPORTS.iter().map(|x| x.to_string()).collect() } else { picked }
+            let picked: Vec<String> = a
+                .iter()
+                .filter_map(|x| x.as_str())
+                .filter(|x| PROBE_TRANSPORTS.contains(x))
+                .map(|x| x.to_string())
+                .collect();
+            if picked.is_empty() && !picked_kinds {
+                PROBE_TRANSPORTS.iter().map(|x| x.to_string()).collect()
+            } else {
+                picked
+            }
         }
         None => PROBE_TRANSPORTS.iter().map(|x| x.to_string()).collect(),
     };
@@ -1594,37 +2052,72 @@ async fn probe_start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
         let sn = seen().lock().unwrap_or_else(|e| e.into_inner());
         let ver = |sid: &str| sn.get(sid).map(|x| x.version.clone()).unwrap_or_default();
         let (ve, vx) = (ver(&entry), ver(&exit));
-        transports.into_iter().partition(|tr| agent_knows(&ve, tr) && agent_knows(&vx, tr))
+        transports
+            .into_iter()
+            .partition(|tr| agent_knows(&ve, tr) && agent_knows(&vx, tr))
     };
     if transports.is_empty() && !kinds_only {
-        return err(StatusCode::BAD_REQUEST, &format!("the agents are too old for {}: update them first (Update all)", skipped.join(", ")));
+        return err(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "the agents are too old for {}: update them first (Update all)",
+                skipped.join(", ")
+            ),
+        );
     }
     let baseline = b["baseline"].as_bool().unwrap_or(true);
     // (3.63) the other kinds asked for (none = all), each only where both agents measure them
     let kinds = kinds_wanted;
     let (kinds, too_old): (Vec<String>, Vec<String>) = {
         let sn = seen().lock().unwrap_or_else(|e| e.into_inner());
-        let ok = |sid: &str| sid == "local" || sn.get(sid).map(|x| !x.version.is_empty() && !ver_lt(&x.version, METER_FROM)).unwrap_or(false);
+        let ok = |sid: &str| {
+            sid == "local"
+                || sn
+                    .get(sid)
+                    .map(|x| !x.version.is_empty() && !ver_lt(&x.version, METER_FROM))
+                    .unwrap_or(false)
+        };
         let both = ok(&entry) && ok(&exit);
         kinds.into_iter().partition(|_| both)
     };
     if transports.is_empty() && kinds.is_empty() {
         // which server it is, by name: not reporting at all, or an agent older than the measuring
         let sn = seen().lock().unwrap_or_else(|e| e.into_inner());
-        let names: HashMap<String, String> = servers(&app).into_iter().map(|s| (s.id, s.name)).collect();
+        let names: HashMap<String, String> =
+            servers(&app).into_iter().map(|s| (s.id, s.name)).collect();
         let why: Vec<String> = [&entry, &exit]
             .into_iter()
             .filter(|sid| sid.as_str() != "local")
             .filter_map(|sid| {
-                let n = names.get(sid.as_str()).cloned().unwrap_or_else(|| sid.to_string());
+                let n = names
+                    .get(sid.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| sid.to_string());
                 match sn.get(sid.as_str()) {
                     None => Some(format!("\"{}\" is not connected", n)),
-                    Some(x) if x.version.is_empty() || ver_lt(&x.version, METER_FROM) => Some(format!("\"{}\" runs agent v{}", n, if x.version.is_empty() { "?" } else { &x.version })),
+                    Some(x) if x.version.is_empty() || ver_lt(&x.version, METER_FROM) => {
+                        Some(format!(
+                            "\"{}\" runs agent v{}",
+                            n,
+                            if x.version.is_empty() {
+                                "?"
+                            } else {
+                                &x.version
+                            }
+                        ))
+                    }
                     _ => None,
                 }
             })
             .collect();
-        return err(StatusCode::BAD_REQUEST, &format!("these tests need agent {} on both servers ({}): update them first (Update all)", METER_FROM, why.join(", ")));
+        return err(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "these tests need agent {} on both servers ({}): update them first (Update all)",
+                METER_FROM,
+                why.join(", ")
+            ),
+        );
     }
     let skipped: Vec<String> = skipped.into_iter().chain(too_old).collect();
     // the test ports must not collide with a tunnel that already listens there (on either server)
@@ -1632,13 +2125,24 @@ async fn probe_start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
     // (3.85: every port a tunnel needs, by the same rule as saving one: `tunnel_needs`), nor one a program
     // holds there now (the test listens on TCP and UDP of each port on both servers)
     for t in tunnels(&app).into_iter().filter(|t| t.enabled) {
-        if let Some((_, p, _)) = tunnel_needs(&t).into_iter().find(|(sid, p, _)| (*sid == entry || *sid == exit) && *p >= port && *p < port + span) {
-            return err(StatusCode::BAD_REQUEST, &format!("port {} is used by tunnel {}; pick another test port", p, t.name));
+        if let Some((_, p, _)) = tunnel_needs(&t)
+            .into_iter()
+            .find(|(sid, p, _)| (*sid == entry || *sid == exit) && *p >= port && *p < port + span)
+        {
+            return err(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "port {} is used by tunnel {}; pick another test port",
+                    p, t.name
+                ),
+            );
         }
     }
     for sid in [&entry, &exit] {
         for p in port..port + span {
-            if let Some(e) = port_busy(&app, sid, p, false, &[]).or_else(|| port_busy(&app, sid, p, true, &[])) {
+            if let Some(e) =
+                port_busy(&app, sid, p, false, &[]).or_else(|| port_busy(&app, sid, p, true, &[]))
+            {
                 return err(StatusCode::BAD_REQUEST, &e);
             }
         }
@@ -1671,7 +2175,10 @@ async fn probe_start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
     let note = if skipped.is_empty() {
         String::new()
     } else {
-        format!("not tested, an agent is too old for them (update it first): {}", skipped.join(", "))
+        format!(
+            "not tested, an agent is too old for them (update it first): {}",
+            skipped.join(", ")
+        )
     };
     Json(json!({"ok": true, "id": id, "transports": transports, "kinds": kinds, "skipped": skipped, "note": note, "baseline": baseline, "modes": PROBE_MODES})).into_response()
 }
@@ -1679,17 +2186,28 @@ async fn probe_start(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
 async fn probe_get(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
     let mut g = probe_job().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(p) = g.as_mut() else { return Json(json!({"job": null})).into_response() };
+    let Some(p) = g.as_mut() else {
+        return Json(json!({"job": null})).into_response();
+    };
     let t = now();
     if !p.finished {
         let seen = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let entry_st = seen.get(&p.entry).map(|x| x.status.clone()).unwrap_or_default();
-        let exit_st = seen.get(&p.exit).map(|x| x.status.clone()).unwrap_or_default();
+        let entry_st = seen
+            .get(&p.entry)
+            .map(|x| x.status.clone())
+            .unwrap_or_default();
+        let exit_st = seen
+            .get(&p.exit)
+            .map(|x| x.status.clone())
+            .unwrap_or_default();
         let mut all_done = true;
         let mut res = vec![];
         if p.baseline {
             let sid = format!("probe-{}-baseline", p.id);
-            let mut r = entry_st.iter().find(|s| s.id == sid).and_then(|s| s.probe.clone())
+            let mut r = entry_st
+                .iter()
+                .find(|s| s.id == sid)
+                .and_then(|s| s.probe.clone())
                 .unwrap_or_else(|| json!({"done": false, "stage": "testing"}));
             if r["done"].as_bool() != Some(true) {
                 all_done = false;
@@ -1704,16 +2222,24 @@ async fn probe_get(State(app): St, h: HeaderMap) -> Response {
                 let sid = format!("probe-{}-{}-{}", p.id, mode, tr);
                 let es = entry_st.iter().find(|s| s.id == sid);
                 let xs = exit_st.iter().find(|s| s.id == sid);
-                let mut r = es.and_then(|s| s.probe.clone()).unwrap_or_else(|| json!({"done": false, "stage": "starting"}));
+                let mut r = es
+                    .and_then(|s| s.probe.clone())
+                    .unwrap_or_else(|| json!({"done": false, "stage": "starting"}));
                 if r["done"].as_bool() != Some(true) {
                     all_done = false;
                 }
                 r["mode"] = json!(mode);
                 r["transport"] = json!(tr);
                 r["port"] = json!(p.port + (mi * p.transports.len() + i) as u16);
-                r["links"] = json!(es.map(|s| s.links).unwrap_or(0).max(xs.map(|s| s.links).unwrap_or(0)));
+                r["links"] = json!(es
+                    .map(|s| s.links)
+                    .unwrap_or(0)
+                    .max(xs.map(|s| s.links).unwrap_or(0)));
                 if r["error"].is_null() {
-                    let e = es.map(|s| s.error.clone()).filter(|e| !e.is_empty()).or_else(|| xs.map(|s| s.error.clone()).filter(|e| !e.is_empty()));
+                    let e = es
+                        .map(|s| s.error.clone())
+                        .filter(|e| !e.is_empty())
+                        .or_else(|| xs.map(|s| s.error.clone()).filter(|e| !e.is_empty()));
                     if let Some(e) = e {
                         r["last_error"] = json!(e);
                     }
@@ -1725,17 +2251,28 @@ async fn probe_get(State(app): St, h: HeaderMap) -> Response {
         for x in &p.extras {
             let es = entry_st.iter().find(|s| s.id == x.id);
             let xs = exit_st.iter().find(|s| s.id == x.id);
-            let e = es.map(|s| s.error.clone()).filter(|e| !e.is_empty()).or_else(|| xs.map(|s| s.error.clone()).filter(|e| !e.is_empty())).unwrap_or_default();
+            let e = es
+                .map(|s| s.error.clone())
+                .filter(|e| !e.is_empty())
+                .or_else(|| xs.map(|s| s.error.clone()).filter(|e| !e.is_empty()))
+                .unwrap_or_default();
             let mut r = probe_extra_result(es.and_then(|s| s.quality.as_ref()), &e, t - p.started);
             if r["done"].as_bool() != Some(true) {
                 all_done = false;
             }
             let k = x.id.rsplit('-').next().unwrap_or("").to_string();
             r["mode"] = json!("direct");
-            r["transport"] = json!(PROBE_KINDS.iter().find(|z| z.replace('-', "") == k).copied().unwrap_or(""));
+            r["transport"] = json!(PROBE_KINDS
+                .iter()
+                .find(|z| z.replace('-', "") == k)
+                .copied()
+                .unwrap_or(""));
             r["kind"] = json!(true);
             r["port"] = json!(x.port);
-            r["links"] = json!(es.map(|s| s.links).unwrap_or(0).max(xs.map(|s| s.links).unwrap_or(0)));
+            r["links"] = json!(es
+                .map(|s| s.links)
+                .unwrap_or(0)
+                .max(xs.map(|s| s.links).unwrap_or(0)));
             res.push(r);
         }
         p.results = res;
@@ -1754,7 +2291,11 @@ async fn probe_get(State(app): St, h: HeaderMap) -> Response {
 
 async fn probe_stop(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
-    if let Some(p) = probe_job().lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    if let Some(p) = probe_job()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
         p.finished = true;
     }
     Json(json!({"ok": true})).into_response()
@@ -1787,7 +2328,11 @@ fn rotate_tick(app: &App) {
             ds.remove(&tu.id);
             continue;
         }
-        let links = |sid: &str| seen.get(sid).and_then(|x| x.status.iter().find(|s| s.id == tu.id).map(|s| s.links)).unwrap_or(0);
+        let links = |sid: &str| {
+            seen.get(sid)
+                .and_then(|x| x.status.iter().find(|s| s.id == tu.id).map(|s| s.links))
+                .unwrap_or(0)
+        };
         let both_online = fresh(&tu.entry) && fresh(&tu.exit);
         let up = links(&tu.entry) > 0 && links(&tu.exit) > 0;
         if up || !both_online {
@@ -1799,12 +2344,20 @@ fn rotate_tick(app: &App) {
         if t - since < AUTO_AFTER || t - tu.switched < AUTO_AFTER {
             continue;
         }
-        let order: Vec<String> = if tu.order.is_empty() { AUTO_ORDER.iter().map(|x| x.to_string()).collect() } else { tu.order.clone() };
+        let order: Vec<String> = if tu.order.is_empty() {
+            AUTO_ORDER.iter().map(|x| x.to_string()).collect()
+        } else {
+            tu.order.clone()
+        };
         // only transports both agents know (an older agent would run the name as plain TCP)
         let ver = |sid: &str| seen.get(sid).map(|x| x.version.as_str()).unwrap_or("");
         // … and only a transport whose port is free there (tcp → kcp moves the port to UDP, where another
         // tunnel, a forwarded port, a VIP tunnel or a service may already be)
-        let Some(next) = next_transport(&order, &tu.transport, |tr| agent_knows(ver(&tu.entry), tr) && agent_knows(ver(&tu.exit), tr) && !rotate_clash(app, &snapshot, tu, tr)) else {
+        let Some(next) = next_transport(&order, &tu.transport, |tr| {
+            agent_knows(ver(&tu.entry), tr)
+                && agent_knows(ver(&tu.exit), tr)
+                && !rotate_clash(app, &snapshot, tu, tr)
+        }) else {
             continue;
         };
         tu.switch_note = format!("{} → {}", tu.transport, next);
@@ -1837,20 +2390,35 @@ pub(crate) fn rotate_clash(app: &App, list: &[Tunnel], tu: &Tunnel, tr: &str) ->
         return true;
     }
     // a protocol the tunnel does not hold now: whoever listens there is someone else
-    let (now_tcp, now_udp) = if tu.mode == "direct" { (false, false) } else { port_protos(&tu.transport) };
-    (tcp && !now_tcp && port_busy(app, listener, port, false, &[]).is_some()) || (udp && !now_udp && port_busy(app, listener, port, true, &[]).is_some())
+    let (now_tcp, now_udp) = if tu.mode == "direct" {
+        (false, false)
+    } else {
+        port_protos(&tu.transport)
+    };
+    (tcp && !now_tcp && port_busy(app, listener, port, false, &[]).is_some())
+        || (udp && !now_udp && port_busy(app, listener, port, true, &[]).is_some())
 }
 
 /// the transport after `cur` in `order` that `ok` allows (wrapping around), or None
 fn next_transport(order: &[String], cur: &str, ok: impl Fn(&str) -> bool) -> Option<String> {
-    let start = order.iter().position(|x| x == cur).map(|i| i + 1).unwrap_or(0);
-    (0..order.len()).map(|k| &order[(start + k) % order.len()]).find(|x| ok(x.as_str()) && x.as_str() != cur).cloned()
+    let start = order
+        .iter()
+        .position(|x| x == cur)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    (0..order.len())
+        .map(|k| &order[(start + k) % order.len()])
+        .find(|x| ok(x.as_str()) && x.as_str() != cur)
+        .cloned()
 }
 
 // ------------------------------------------------------------------ the engine on the panel server
 
 /// Runs blocking work off the async workers; a panic in it is logged (the loop goes on)
-async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+async fn blocking<T: Send + 'static>(
+    what: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     match tokio::task::spawn_blocking(f).await {
         Ok(v) => Some(v),
         Err(e) => {
@@ -1872,7 +2440,16 @@ pub async fn local_loop(app: Arc<App>) {
         note_report("local", &st, false, false);
         seen().lock().unwrap_or_else(|e| e.into_inner()).insert(
             "local".into(),
-            Seen { at: now(), version: crate::VERSION.into(), ip: host_of(&app, "local"), status: st, fw: Value::Null, listen: Value::Null, setup: Value::Null, stats: Value::Null },
+            Seen {
+                at: now(),
+                version: crate::VERSION.into(),
+                ip: host_of(&app, "local"),
+                status: st,
+                fw: Value::Null,
+                listen: Value::Null,
+                setup: Value::Null,
+                stats: Value::Null,
+            },
         );
         // the newest live measurements of every tunnel, for the path-quality report (3.85: nothing is written
         // while the panel is being moved: the new server has the backup)
@@ -1881,9 +2458,14 @@ pub async fn local_loop(app: Arc<App>) {
             super::quality::ingest(&app);
         }
         // the firewall guard of the panel's own server
-        let g = tokio::task::spawn_blocking(|| crate::fw::report()["guard"].clone()).await.unwrap_or(Value::Null);
+        let g = tokio::task::spawn_blocking(|| crate::fw::report()["guard"].clone())
+            .await
+            .unwrap_or(Value::Null);
         let (fw_want, fw_confirm) = guard_answer(&app, "local", &g);
-        let fw_fresh = guard_fresh().lock().unwrap_or_else(|e| e.into_inner()).remove("local");
+        let fw_fresh = guard_fresh()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove("local");
         blocking("firewall guard", move || {
             if fw_fresh {
                 crate::fw::guard_reset_note();
@@ -1904,7 +2486,6 @@ pub async fn local_loop(app: Arc<App>) {
     }
 }
 
-
 /// (key, display name, ok) for every tunnel server and every tunnel that can be judged right now.
 /// Used by the Telegram alerts. A tunnel is only judged when both of its servers are reporting.
 pub fn health(app: &App, offline_nodes: &HashSet<String>) -> Vec<(String, String, bool, String)> {
@@ -1917,21 +2498,45 @@ pub fn health(app: &App, offline_nodes: &HashSet<String>) -> Vec<(String, String
         if !sv.node.is_empty() && offline_nodes.contains(&sv.node) {
             continue;
         }
-        out.push((format!("ts:{}", sv.id), format!("سرور تانل {}", sv.name), fresh(&sv.id), sv.node.clone()));
+        out.push((
+            format!("ts:{}", sv.id),
+            format!("سرور تانل {}", sv.name),
+            fresh(&sv.id),
+            sv.node.clone(),
+        ));
     }
     for tu in tunnels(app) {
         // a tunnel is only judged while both its servers are up (else their own alert says it)
         if !tu.enabled || !fresh(&tu.entry) || !fresh(&tu.exit) {
             continue;
         }
-        let st = |sid: &str| seen.get(sid).and_then(|x| x.status.iter().find(|q| q.id == tu.id).cloned());
+        let st = |sid: &str| {
+            seen.get(sid)
+                .and_then(|x| x.status.iter().find(|q| q.id == tu.id).cloned())
+        };
         let (en, ex) = (st(&tu.entry), st(&tu.exit));
-        let up = en.as_ref().is_some_and(|q| q.links > 0) && ex.as_ref().is_some_and(|q| q.links > 0);
-        out.push((format!("tu:{}", tu.id), format!("تانل {}", tu.name), up, String::new()));
+        let up =
+            en.as_ref().is_some_and(|q| q.links > 0) && ex.as_ref().is_some_and(|q| q.links > 0);
+        out.push((
+            format!("tu:{}", tu.id),
+            format!("تانل {}", tu.name),
+            up,
+            String::new(),
+        ));
         // its round trip (measured by the entry): too high is an alert of its own
-        let rtt = [en, ex].iter().flatten().map(|q| q.rtt_ms).max().unwrap_or(0);
+        let rtt = [en, ex]
+            .iter()
+            .flatten()
+            .map(|q| q.rtt_ms)
+            .max()
+            .unwrap_or(0);
         if up && rtt > 0 {
-            out.push((format!("tp:{}", tu.id), format!("تانل {}", tu.name), rtt < TUNNEL_SLOW_MS, rtt.to_string()));
+            out.push((
+                format!("tp:{}", tu.id),
+                format!("تانل {}", tu.name),
+                rtt < TUNNEL_SLOW_MS,
+                rtt.to_string(),
+            ));
         }
     }
     out
@@ -1944,14 +2549,22 @@ pub(crate) fn live_quality(app: &App) -> Vec<(Tunnel, bool, Option<Value>)> {
     let seen = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let t = now();
     let fresh = |sid: &str| sid == "local" || seen.get(sid).map(|x| t - x.at < 20).unwrap_or(false);
-    let st = |sid: &str, tid: &str| seen.get(sid).and_then(|x| x.status.iter().find(|q| q.id == tid).cloned());
+    let st = |sid: &str, tid: &str| {
+        seen.get(sid)
+            .and_then(|x| x.status.iter().find(|q| q.id == tid).cloned())
+    };
     tunnels(app)
         .into_iter()
         .filter(|tu| tu.enabled)
         .map(|tu| {
             let (en, ex) = (st(&tu.entry, &tu.id), st(&tu.exit, &tu.id));
-            let up = fresh(&tu.entry) && fresh(&tu.exit) && en.as_ref().is_some_and(|q| q.links > 0) && ex.as_ref().is_some_and(|q| q.links > 0);
-            let q = en.and_then(|q| q.quality).filter(|q| q["at"].as_i64().map(|a| t - a < 180).unwrap_or(false));
+            let up = fresh(&tu.entry)
+                && fresh(&tu.exit)
+                && en.as_ref().is_some_and(|q| q.links > 0)
+                && ex.as_ref().is_some_and(|q| q.links > 0);
+            let q = en
+                .and_then(|q| q.quality)
+                .filter(|q| q["at"].as_i64().map(|a| t - a < 180).unwrap_or(false));
             (tu, up, q)
         })
         .collect()
@@ -1963,7 +2576,9 @@ pub(crate) fn live_lanes(app: &App) -> HashMap<String, (usize, usize)> {
     tunnels(app)
         .into_iter()
         .filter_map(|tu| {
-            let st = seen.get(&tu.entry).and_then(|x| x.status.iter().find(|q| q.id == tu.id).cloned())?;
+            let st = seen
+                .get(&tu.entry)
+                .and_then(|x| x.status.iter().find(|q| q.id == tu.id).cloned())?;
             Some((tu.id, (st.lanes, st.links)))
         })
         .collect()
@@ -1976,7 +2591,11 @@ pub(crate) fn pair_names(app: &App, entry: &str, exit: &str) -> (String, String)
         if id == "local" {
             return local_name(app);
         }
-        list.iter().find(|s| s.id == id).map(|s| s.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string())
+        list.iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| id.to_string())
     };
     let locs = server_locs(app);
     let iran = |id: &str| locs.get(id).map(|l| l.0 == "iran").unwrap_or(false);
@@ -2014,12 +2633,23 @@ async fn cdn_test(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
     let mut edges: Vec<(String, String, std::net::SocketAddr)> = vec![];
     for e in &typed {
         let Some((h, p)) = parse_edge(e) else {
-            return err(StatusCode::BAD_REQUEST, &format!("{}: not an address like edge.example.com:443 or [2001:db8::1]:443", e));
+            return err(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "{}: not an address like edge.example.com:443 or [2001:db8::1]:443",
+                    e
+                ),
+            );
         };
         match crate::util::public_host(&h, p, false).await {
             Ok(a) => match a.first() {
                 Some(a) => edges.push((e.clone(), h, *a)),
-                None => return err(StatusCode::BAD_REQUEST, &format!("{}: the name does not resolve", e)),
+                None => {
+                    return err(
+                        StatusCode::BAD_REQUEST,
+                        &format!("{}: the name does not resolve", e),
+                    )
+                }
             },
             Err(why) => return err(StatusCode::BAD_REQUEST, &format!("{}: {}", e, why)),
         }
@@ -2038,8 +2668,18 @@ async fn cdn_test(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
                 break 'outer;
             }
             // no SNI written: the edge's own name goes in the TLS hello, as when the tunnel dials it by name
-            let tls = if sni.is_empty() { name.clone() } else { sni.clone() };
-            let (e, sni, host, path, addr) = (e.clone(), sni.clone(), host.clone(), path.clone(), addr.to_string());
+            let tls = if sni.is_empty() {
+                name.clone()
+            } else {
+                sni.clone()
+            };
+            let (e, sni, host, path, addr) = (
+                e.clone(),
+                sni.clone(),
+                host.clone(),
+                path.clone(),
+                addr.to_string(),
+            );
             tasks.push(tokio::spawn(async move {
                 let t0 = std::time::Instant::now();
                 let r = tokio::time::timeout(
@@ -2073,7 +2713,11 @@ fn parse_edge(e: &str) -> Option<(String, u16)> {
     if let Some(rest) = e.strip_prefix('[') {
         let (h, tail) = rest.split_once(']')?;
         h.parse::<std::net::Ipv6Addr>().ok()?;
-        let p = if tail.is_empty() { 443 } else { port(tail.strip_prefix(':')?)? };
+        let p = if tail.is_empty() {
+            443
+        } else {
+            port(tail.strip_prefix(':')?)?
+        };
         return Some((h.to_string(), p));
     }
     if e.parse::<std::net::IpAddr>().is_ok() {
@@ -2083,7 +2727,10 @@ fn parse_edge(e: &str) -> Option<(String, u16)> {
         Some((h, p)) => (h, port(p)?),
         None => (e, 443),
     };
-    host_field("the edge", h).ok().filter(|h| !h.is_empty() && !h.contains(':')).map(|h| (h, p))
+    host_field("the edge", h)
+        .ok()
+        .filter(|h| !h.is_empty() && !h.contains(':'))
+        .map(|h| (h, p))
 }
 
 // ------------------------------------------------------------------ routes
@@ -2092,16 +2739,34 @@ pub fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/tunnels", get(list).post(save))
         .route("/api/tunnels/cdntest", post(cdn_test))
-        .route("/api/tunnels/probe", get(probe_get).post(probe_start).delete(probe_stop))
+        .route(
+            "/api/tunnels/probe",
+            get(probe_get).post(probe_start).delete(probe_stop),
+        )
         .route("/api/tunnels/servers", post(server_add))
-        .route("/api/tunnels/servers/:id", delete(server_del).put(server_edit))
-        .route("/api/tunnels/servers/:id/free-ports", post(server_free_ports))
+        .route(
+            "/api/tunnels/servers/:id",
+            delete(server_del).put(server_edit),
+        )
+        .route(
+            "/api/tunnels/servers/:id/free-ports",
+            post(server_free_ports),
+        )
         .route("/api/tunnels/servers/:id/ssl-retry", post(server_ssl_retry))
         .route("/api/tunnels/servers/:id/health", get(server_health))
-        .route("/api/tunnels/servers/:id/agent/:act", post(server_agent_act))
+        .route(
+            "/api/tunnels/servers/:id/agent/:act",
+            post(server_agent_act),
+        )
         .route("/api/tunnels/servers/:id/ports", get(server_ports))
-        .route("/api/tunnels/servers/:id/firewall", get(server_fw).post(server_fw_close))
-        .route("/api/tunnels/servers/:id/firewall-guard", post(server_guard))
+        .route(
+            "/api/tunnels/servers/:id/firewall",
+            get(server_fw).post(server_fw_close),
+        )
+        .route(
+            "/api/tunnels/servers/:id/firewall-guard",
+            post(server_guard),
+        )
         .route("/api/firewall/guard", get(guard_list).post(guard_all))
         .route("/api/tunnels/:id", delete(tunnel_del))
         .route("/api/removals/:id", get(removal_get))
@@ -2113,7 +2778,10 @@ pub fn router() -> Router<Arc<App>> {
         .route("/tunnel/hy2bin", post(agent_hy2bin))
         // a hysteria binary is ~20 MB (the rest of the panel keeps the 2 MiB limit)
         .route("/api/update-all", post(update_all))
-        .route("/api/auto-update", get(auto_update_get).put(auto_update_put))
+        .route(
+            "/api/auto-update",
+            get(auto_update_get).put(auto_update_put),
+        )
 }
 
 fn status_json(st: Option<&Status>) -> Value {
@@ -2132,7 +2800,12 @@ fn walk_back_by(list: &[Tunnel], sid: &str, port: u16, tcp: bool) -> Vec<(String
         let prev = list.iter().find_map(|t| {
             let ports = if tcp { &t.tcp } else { &t.udp };
             (t.exit == cur && !back.iter().any(|(s, _)| *s == t.entry))
-                .then(|| crate::tunnel::engine::parse_ports(ports).into_iter().find(|(_, b)| *b == p).map(|(a, _)| (t.entry.clone(), a)))
+                .then(|| {
+                    crate::tunnel::engine::parse_ports(ports)
+                        .into_iter()
+                        .find(|(_, b)| *b == p)
+                        .map(|(a, _)| (t.entry.clone(), a))
+                })
                 .flatten()
         });
         match prev {
@@ -2153,23 +2826,43 @@ pub fn port_entry(app: &App, sid: &str, port: u16, tcp: bool) -> Option<(String,
 
 /// `port_entry`, preferring the tunnels whose first entry is `host` (an Iran server's address): when
 /// Iran-1 and Iran-2 both carry the port here, each may give it another port.
-pub fn port_entry_at(app: &App, sid: &str, port: u16, tcp: bool, host: &str) -> Option<(String, u16)> {
+pub fn port_entry_at(
+    app: &App,
+    sid: &str,
+    port: u16,
+    tcp: bool,
+    host: &str,
+) -> Option<(String, u16)> {
     let list: Vec<Tunnel> = route_list(app);
     let srv = servers(app);
     let is_host = |e: &str| {
-        !host.is_empty() && (host_of(app, e) == host || seen_ip(e).as_deref() == Some(host) || srv.iter().any(|s| s.id == e && s.domain.eq_ignore_ascii_case(host)))
+        !host.is_empty()
+            && (host_of(app, e) == host
+                || seen_ip(e).as_deref() == Some(host)
+                || srv
+                    .iter()
+                    .any(|s| s.id == e && s.domain.eq_ignore_ascii_case(host)))
     };
     for t in list.iter().filter(|t| t.exit == sid) {
         let ports = if tcp { &t.tcp } else { &t.udp };
-        let Some((a, _)) = crate::tunnel::engine::parse_ports(ports).into_iter().find(|(_, b)| *b == port) else { continue };
-        let first = walk_back_by(&list, &t.entry, a, tcp).pop().unwrap_or_else(|| (t.entry.clone(), a));
+        let Some((a, _)) = crate::tunnel::engine::parse_ports(ports)
+            .into_iter()
+            .find(|(_, b)| *b == port)
+        else {
+            continue;
+        };
+        let first = walk_back_by(&list, &t.entry, a, tcp)
+            .pop()
+            .unwrap_or_else(|| (t.entry.clone(), a));
         if is_host(&first.0) {
             return Some(first);
         }
     }
     // 3.58.1: an address was asked for and no tunnel from it brings the port: not «some other Iran server's
     // tunnel», which made a config pointing at an Iran server that does not carry the port at all
-    if !host.is_empty() && (list.iter().any(|t| is_host(&t.entry)) || srv.iter().any(|s| is_host(&s.id))) {
+    if !host.is_empty()
+        && (list.iter().any(|t| is_host(&t.entry)) || srv.iter().any(|s| is_host(&s.id)))
+    {
         return None;
     }
     port_entry(app, sid, port, tcp)
@@ -2193,7 +2886,9 @@ fn route_list(app: &App) -> Vec<Tunnel> {
             if t.kind != "awg" {
                 return Some(t);
             }
-            if !t.awg.fwd_target.trim().is_empty() || (t.awg.fwd_tcp.is_empty() && t.awg.fwd_udp.is_empty()) {
+            if !t.awg.fwd_target.trim().is_empty()
+                || (t.awg.fwd_tcp.is_empty() && t.awg.fwd_udp.is_empty())
+            {
                 return None;
             }
             let mut x = t.clone();
@@ -2204,7 +2899,6 @@ fn route_list(app: &App) -> Vec<Tunnel> {
         .collect()
 }
 
-
 /// The address of the first server of the tunnels (or the route) that end at server `sid`: the Iran
 /// entry users would connect to. "" = no tunnel ends there.
 pub fn entry_host(app: &App, sid: &str) -> String {
@@ -2212,7 +2906,10 @@ pub fn entry_host(app: &App, sid: &str) -> String {
     let mut cur = sid.to_string();
     let mut seen_ids = vec![cur.clone()];
     for _ in 0..8 {
-        match list.iter().find(|t| t.exit == cur && !seen_ids.contains(&t.entry)) {
+        match list
+            .iter()
+            .find(|t| t.exit == cur && !seen_ids.contains(&t.entry))
+        {
             Some(t) => {
                 cur = t.entry.clone();
                 seen_ids.push(cur.clone());
@@ -2220,7 +2917,11 @@ pub fn entry_host(app: &App, sid: &str) -> String {
             None => break,
         }
     }
-    if cur == sid { String::new() } else { host_of(app, &cur) }
+    if cur == sid {
+        String::new()
+    } else {
+        host_of(app, &cur)
+    }
 }
 
 /// (server id, its public address) of every tunnel server and the panel server, for their flags
@@ -2240,7 +2941,11 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
     let t = now();
     let locs = server_locs(&app);
     let ccs = crate::exitgeo::all_cc(&app);
-    let cc_of = |id: &str| ccs.get(&crate::exitgeo::srv_key(id)).cloned().unwrap_or_default();
+    let cc_of = |id: &str| {
+        ccs.get(&crate::exitgeo::srv_key(id))
+            .cloned()
+            .unwrap_or_default()
+    };
     let mut srv = vec![json!({
         "id": "local", "name": local_name(&app), "local": true, "addr": app.db.get("tun_local_addr"),
         "host": host_of(&app, "local"), "online": true, "last_seen": t, "version": crate::VERSION,
@@ -2259,15 +2964,24 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
     }
     let mut tl = vec![];
     for tu in tunnels(&app) {
-        let es = seen.get(&tu.entry).and_then(|x| x.status.iter().find(|s| s.id == tu.id).cloned());
-        let xs = seen.get(&tu.exit).and_then(|x| x.status.iter().find(|s| s.id == tu.id).cloned());
+        let es = seen
+            .get(&tu.entry)
+            .and_then(|x| x.status.iter().find(|s| s.id == tu.id).cloned());
+        let xs = seen
+            .get(&tu.exit)
+            .and_then(|x| x.status.iter().find(|s| s.id == tu.id).cloned());
         let fresh = |sid: &str| seen.get(sid).map(|x| t - x.at < 20).unwrap_or(false);
-        let up = es.as_ref().map(|s| s.links > 0).unwrap_or(false) && xs.as_ref().map(|s| s.links > 0).unwrap_or(false) && fresh(tu.entry.as_str()) && fresh(tu.exit.as_str());
+        let up = es.as_ref().map(|s| s.links > 0).unwrap_or(false)
+            && xs.as_ref().map(|s| s.links > 0).unwrap_or(false)
+            && fresh(tu.entry.as_str())
+            && fresh(tu.exit.as_str());
         let state = if !tu.enabled {
             "off"
         } else if up {
             "up"
-        } else if es.as_ref().map(|s| s.links > 0).unwrap_or(false) || xs.as_ref().map(|s| s.links > 0).unwrap_or(false) {
+        } else if es.as_ref().map(|s| s.links > 0).unwrap_or(false)
+            || xs.as_ref().map(|s| s.links > 0).unwrap_or(false)
+        {
             "partial"
         } else {
             "down"
@@ -2283,7 +2997,10 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
             v["awg"]["entry_ip"] = json!(tu.awg.entry_ip());
             v["awg"]["exit_ip"] = json!(tu.awg.exit_ip());
             let wid = format!("{}~w", tu.id);
-            let w = |sid: &str| seen.get(sid).and_then(|x| x.status.iter().find(|s| s.id == wid).cloned());
+            let w = |sid: &str| {
+                seen.get(sid)
+                    .and_then(|x| x.status.iter().find(|s| s.id == wid).cloned())
+            };
             v["wrap_entry"] = status_json(w(&tu.entry).as_ref());
             v["wrap_exit"] = status_json(w(&tu.exit).as_ref());
         }
@@ -2306,12 +3023,29 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
         v["exit_status"] = status_json(xs.as_ref());
         // (3.63) a side that cannot count what passes (the Hysteria2 client) shows the other side's numbers,
         // turned around: what the exit got is what the entry sent
-        let none = |x: &Value| x["rx_bytes"].as_u64().unwrap_or(0) == 0 && x["tx_bytes"].as_u64().unwrap_or(0) == 0;
-        if v["entry_status"].is_object() && v["exit_status"].is_object() && none(&v["entry_status"]) && !none(&v["exit_status"]) {
+        let none = |x: &Value| {
+            x["rx_bytes"].as_u64().unwrap_or(0) == 0 && x["tx_bytes"].as_u64().unwrap_or(0) == 0
+        };
+        if v["entry_status"].is_object()
+            && v["exit_status"].is_object()
+            && none(&v["entry_status"])
+            && !none(&v["exit_status"])
+        {
             v["entry_status"]["tx_bytes"] = v["exit_status"]["rx_bytes"].clone();
             v["entry_status"]["rx_bytes"] = v["exit_status"]["tx_bytes"].clone();
         }
-        v["dial_host"] = json!(if !tu.dial.trim().is_empty() { tu.dial.clone() } else { host_of(&app, if tu.mode == "direct" { &tu.exit } else { &tu.entry }) });
+        v["dial_host"] = json!(if !tu.dial.trim().is_empty() {
+            tu.dial.clone()
+        } else {
+            host_of(
+                &app,
+                if tu.mode == "direct" {
+                    &tu.exit
+                } else {
+                    &tu.entry
+                },
+            )
+        });
         tl.push(v);
     }
     Json(json!({ "servers": srv, "tunnels": tl, "panel": crate::servers::panel_url(&app), "repo": crate::admin::repo() })).into_response()
@@ -2328,12 +3062,22 @@ pub(crate) fn host_field(what: &str, v: &str) -> Result<String, String> {
     let bad = || Err(format!("{what} must be a domain name or an IP address"));
     let bare = v.strip_prefix('[').and_then(|x| x.strip_suffix(']'));
     if let Some(b) = bare {
-        return if b.parse::<std::net::Ipv6Addr>().is_ok() { Ok(v.to_string()) } else { bad() };
+        return if b.parse::<std::net::Ipv6Addr>().is_ok() {
+            Ok(v.to_string())
+        } else {
+            bad()
+        };
     }
     if v.parse::<std::net::IpAddr>().is_ok() {
         return Ok(v.to_string());
     }
-    let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
     if v.len() <= 253 && v.split('.').all(label_ok) {
         Ok(v.to_string())
     } else {
@@ -2347,7 +3091,11 @@ pub(crate) fn path_field(v: &str) -> Result<String, String> {
     if v.is_empty() {
         return Ok(String::new());
     }
-    if v.len() <= 200 && v.starts_with('/') && v.chars().all(|c| c.is_ascii_graphic() && !"\"'\\<>`".contains(c)) {
+    if v.len() <= 200
+        && v.starts_with('/')
+        && v.chars()
+            .all(|c| c.is_ascii_graphic() && !"\"'\\<>`".contains(c))
+    {
         Ok(v.to_string())
     } else {
         Err("the path must start with / and hold no spaces or quotes".into())
@@ -2359,8 +3107,19 @@ pub(crate) fn path_field(v: &str) -> Result<String, String> {
 fn port_list(what: &str, v: &Value) -> Result<Vec<String>, String> {
     let l = clean_list(v);
     for x in &l {
-        if x.len() > 16 || !x.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '-') || parse_ports(std::slice::from_ref(x)).is_empty() {
-            return Err(format!("{what}: \"{}\" is not a port, a port:port or a range like 1000-1010", x.chars().filter(|c| !c.is_control()).take(20).collect::<String>()));
+        if x.len() > 16
+            || !x
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == ':' || c == '-')
+            || parse_ports(std::slice::from_ref(x)).is_empty()
+        {
+            return Err(format!(
+                "{what}: \"{}\" is not a port, a port:port or a range like 1000-1010",
+                x.chars()
+                    .filter(|c| !c.is_control())
+                    .take(20)
+                    .collect::<String>()
+            ));
         }
     }
     Ok(l)
@@ -2368,11 +3127,21 @@ fn port_list(what: &str, v: &Value) -> Result<Vec<String>, String> {
 
 fn clean_list(v: &Value) -> Vec<String> {
     let raw: Vec<String> = match v {
-        Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(|s| s.to_string()).or_else(|| x.as_u64().map(|n| n.to_string()))).collect(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| {
+                x.as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| x.as_u64().map(|n| n.to_string()))
+            })
+            .collect(),
         Value::String(s) => s.split([',', ' ', '\n']).map(|x| x.to_string()).collect(),
         _ => vec![],
     };
-    raw.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    raw.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// The ports server `sid` listens on from outside right now: (port, udp, program, unit). None = not
@@ -2389,21 +3158,50 @@ pub(crate) fn listening_on(sid: &str) -> Option<Vec<(u16, bool, String, String)>
     let a = x.listen.as_array()?;
     Some(
         a.iter()
-            .filter_map(|e| Some((e[0].as_u64()? as u16, e[1].as_bool()?, e[2].as_str().unwrap_or("").to_string(), e[3].as_str().unwrap_or("").to_string())))
+            .filter_map(|e| {
+                Some((
+                    e[0].as_u64()? as u16,
+                    e[1].as_bool()?,
+                    e[2].as_str().unwrap_or("").to_string(),
+                    e[3].as_str().unwrap_or("").to_string(),
+                ))
+            })
             .collect(),
     )
 }
 
 /// A port another program holds on server `sid` right now (live): its name for the error, None when it
 /// is free, held by `own` (the service that will use it), or the server has not said.
-pub(crate) fn port_busy(app: &App, sid: &str, port: u16, udp: bool, own: &[&str]) -> Option<String> {
+pub(crate) fn port_busy(
+    app: &App,
+    sid: &str,
+    port: u16,
+    udp: bool,
+    own: &[&str],
+) -> Option<String> {
     let l = listening_on(sid)?;
-    let (_, prog, unit) = l.into_iter().map(|(p, u, prog, unit)| ((p, u), prog, unit)).find(|(k, _, _)| *k == (port, udp))?;
+    let (_, prog, unit) = l
+        .into_iter()
+        .map(|(p, u, prog, unit)| ((p, u), prog, unit))
+        .find(|(k, _, _)| *k == (port, udp))?;
     if own.contains(&unit.as_str()) {
         return None;
     }
-    let srv = if sid == "local" { local_name(app) } else { server_names(app).get(sid).cloned().unwrap_or(sid.to_string()) };
-    Some(format!("{} port {} on {} is already used by {}: pick another port", if udp { "UDP" } else { "TCP" }, port, srv, holder_name(&prog, &unit)))
+    let srv = if sid == "local" {
+        local_name(app)
+    } else {
+        server_names(app)
+            .get(sid)
+            .cloned()
+            .unwrap_or(sid.to_string())
+    };
+    Some(format!(
+        "{} port {} on {} is already used by {}: pick another port",
+        if udp { "UDP" } else { "TCP" },
+        port,
+        srv,
+        holder_name(&prog, &unit)
+    ))
 }
 
 /// What a program holding a port is called in an error
@@ -2423,10 +3221,19 @@ fn holder_name(prog: &str, unit: &str) -> String {
 /// Ports tunnel `t` listens on, per server: (server, port, udp)
 /// 3.85: whether a tunnel's own port is also one of the ports it forwards on the same server
 fn own_clash(t: &Tunnel) -> Option<String> {
-    if t.kind == "kup" || t.kind == "hy2" || t.kind == "fwd" || (t.kind == "awg" && !t.awg.wrap) || t.port == 0 {
+    if t.kind == "kup"
+        || t.kind == "hy2"
+        || t.kind == "fwd"
+        || (t.kind == "awg" && !t.awg.wrap)
+        || t.port == 0
+    {
         return None;
     }
-    let listener = if t.mode == "direct" { &t.exit } else { &t.entry };
+    let listener = if t.mode == "direct" {
+        &t.exit
+    } else {
+        &t.entry
+    };
     if listener != &t.entry {
         return None;
     }
@@ -2446,14 +3253,28 @@ fn own_clash(t: &Tunnel) -> Option<String> {
 /// ICMP KANKI-UP per exit (ICMP has no ports). Each place had its own copy of this, and they had drifted apart.
 pub(crate) fn clash_with(list: &[Tunnel], t: &Tunnel) -> Option<String> {
     let mine = tunnel_needs(t);
-    let icmp = |x: &Tunnel| x.kind == "kup" && x.kup.as_ref().map(|c| c.raw_mode == "icmp").unwrap_or(false);
+    let icmp = |x: &Tunnel| {
+        x.kind == "kup"
+            && x.kup
+                .as_ref()
+                .map(|c| c.raw_mode == "icmp")
+                .unwrap_or(false)
+    };
     for o in list.iter().filter(|o| o.id != t.id && o.enabled) {
         if icmp(t) && icmp(o) && o.exit == t.exit {
-            return Some(format!("the exit already has an ICMP KANKI-UP: \"{}\" (ICMP has no ports, one per server)", o.name));
+            return Some(format!(
+                "the exit already has an ICMP KANKI-UP: \"{}\" (ICMP has no ports, one per server)",
+                o.name
+            ));
         }
         let theirs = tunnel_needs(o);
         if let Some((_, p, udp)) = mine.iter().find(|x| theirs.contains(x)) {
-            return Some(format!("{} port {} is already used by the tunnel \"{}\"", if *udp { "UDP" } else { "TCP" }, p, o.name));
+            return Some(format!(
+                "{} port {} is already used by the tunnel \"{}\"",
+                if *udp { "UDP" } else { "TCP" },
+                p,
+                o.name
+            ));
         }
     }
     None
@@ -2478,7 +3299,15 @@ pub(crate) fn tunnel_needs(t: &Tunnel) -> Vec<(String, u16, bool)> {
     }
     if t.kind == "awg" && !t.awg.wrap {
         if t.awg.port > 0 {
-            v.push((if t.mode == "direct" { t.exit.clone() } else { t.entry.clone() }, t.awg.port, true));
+            v.push((
+                if t.mode == "direct" {
+                    t.exit.clone()
+                } else {
+                    t.entry.clone()
+                },
+                t.awg.port,
+                true,
+            ));
         }
         return v;
     }
@@ -2501,7 +3330,11 @@ pub(crate) fn tunnel_needs(t: &Tunnel) -> Vec<(String, u16, bool)> {
         }
         return v;
     }
-    let listener = if t.mode == "direct" { t.exit.clone() } else { t.entry.clone() };
+    let listener = if t.mode == "direct" {
+        t.exit.clone()
+    } else {
+        t.entry.clone()
+    };
     let (tcp, udp) = port_protos(&t.transport);
     if t.port > 0 {
         if tcp {
@@ -2524,21 +3357,39 @@ pub(crate) fn tunnel_needs(t: &Tunnel) -> Vec<(String, u16, bool)> {
 /// servers' own reports). The tunnel's own ports (when it is edited) do not count.
 fn live_clash(app: &App, t: &Tunnel, old: Option<&Tunnel>) -> Option<String> {
     let names = server_names(app);
-    let own: Vec<(String, u16, bool)> = old.filter(|o| o.enabled).map(tunnel_needs).unwrap_or_default();
+    let own: Vec<(String, u16, bool)> = old
+        .filter(|o| o.enabled)
+        .map(tunnel_needs)
+        .unwrap_or_default();
     for (sid, port, udp) in tunnel_needs(t) {
-        let Some(l) = listening_on(&sid) else { continue };
+        let Some(l) = listening_on(&sid) else {
+            continue;
+        };
         for (p, u, prog, unit) in l {
             if p != port || u != udp {
                 continue;
             }
             // the agent itself, also when it runs without systemd (a container, started by hand): no unit
-            let ours = unit == "kanki-tunnel.service" || unit.starts_with("kanki-hy2-") || unit.starts_with("kanki-up-") || (sid == "local" && unit == "kanki-panel.service")
+            let ours = unit == "kanki-tunnel.service"
+                || unit.starts_with("kanki-hy2-")
+                || unit.starts_with("kanki-up-")
+                || (sid == "local" && unit == "kanki-panel.service")
                 || (unit.is_empty() && prog == "kanki-panel");
             if ours && (own.contains(&(sid.clone(), port, udp))) {
                 continue;
             }
-            let srv = if sid == "local" { local_name(app) } else { names.get(&sid).cloned().unwrap_or(sid.clone()) };
-            return Some(format!("{} port {} on {} is already used by {}: pick another port", if udp { "UDP" } else { "TCP" }, port, srv, holder_name(&prog, &unit)));
+            let srv = if sid == "local" {
+                local_name(app)
+            } else {
+                names.get(&sid).cloned().unwrap_or(sid.clone())
+            };
+            return Some(format!(
+                "{} port {} on {} is already used by {}: pick another port",
+                if udp { "UDP" } else { "TCP" },
+                port,
+                srv,
+                holder_name(&prog, &unit)
+            ));
         }
     }
     None
@@ -2549,7 +3400,12 @@ fn live_clash(app: &App, t: &Tunnel, old: Option<&Tunnel>) -> Option<String> {
 pub(crate) fn ports_on_server(app: &App, sid: &str) -> HashSet<u16> {
     let mut t: HashSet<u16> = HashSet::new();
     for tu in tunnels(app).iter().filter(|x| x.enabled) {
-        t.extend(tunnel_needs(tu).into_iter().filter(|x| x.0 == sid).map(|x| x.1));
+        t.extend(
+            tunnel_needs(tu)
+                .into_iter()
+                .filter(|x| x.0 == sid)
+                .map(|x| x.1),
+        );
     }
     if let Some(l) = listening_on(sid) {
         t.extend(l.into_iter().map(|x| x.0));
@@ -2607,18 +3463,37 @@ pub(crate) fn fec_ok(f: &str) -> bool {
     if f.is_empty() || f == "off" || f == "0" || f == "auto" {
         return true;
     }
-    let Some((d, p)) = f.split_once(':') else { return false };
+    let Some((d, p)) = f.split_once(':') else {
+        return false;
+    };
     matches!(d.trim().parse::<u8>(), Ok(1..=64)) && matches!(p.trim().parse::<u8>(), Ok(1..=32))
 }
 
 /// The ports a user tunnel may not use: (entry ports it may not listen on, exit ports it may not deliver to)
 pub fn management_ports(app: &App) -> (Vec<u16>, Vec<u16>) {
-    let env_port = |k: &str, d: u16| app.env.get(k).and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0).unwrap_or(d);
+    let env_port = |k: &str, d: u16| {
+        app.env
+            .get(k)
+            .and_then(|p| p.trim().parse::<u16>().ok())
+            .filter(|p| *p > 0)
+            .unwrap_or(d)
+    };
     let entry = vec![22];
-    let mut exit = vec![22, env_port("PANEL_PORT", 8080), env_port("NODE_PORT", 2096), 29332, crate::xray::API_PORT];
+    let mut exit = vec![
+        22,
+        env_port("PANEL_PORT", 8080),
+        env_port("NODE_PORT", 2096),
+        29332,
+        crate::xray::API_PORT,
+    ];
     // 3.85: the local control ports too: the user VPN's Hysteria2 stats (it kicks users), the DNS intake / relay and
     // the subscription relay, and the stats API of every Hysteria2 tunnel exit (61000 + n, n = 1..=250)
-    if let Some(p) = app.env.get("HY2_STATS_PORT").and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0) {
+    if let Some(p) = app
+        .env
+        .get("HY2_STATS_PORT")
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+    {
         exit.push(p);
     }
     exit.extend([10853, 10854, 10855]);
@@ -2634,7 +3509,10 @@ fn management_forward(app: &App, tcp: &[String], udp: &[String]) -> Option<Strin
     for (proto, list) in [("tcp", tcp), ("udp", udp)] {
         for (a, b) in parse_ports(list) {
             if proto == "tcp" && entry.contains(&a) {
-                return Some(format!("port {}/tcp is SSH on the entry server: a tunnel cannot listen there", a));
+                return Some(format!(
+                    "port {}/tcp is SSH on the entry server: a tunnel cannot listen there",
+                    a
+                ));
             }
             if exit.contains(&b) {
                 return Some(format!("port {}/{} is a management port (SSH, panel, node agent, DNS or stats): a tunnel cannot deliver there", b, proto));
@@ -2650,7 +3528,13 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let mut list = tunnels(&app);
     let id = b["id"].as_str().unwrap_or("").to_string();
     let mut t = if id.is_empty() {
-        Tunnel { id: rand_token(10).to_lowercase(), token: rand_token(40), enabled: true, created: now(), ..Default::default() }
+        Tunnel {
+            id: rand_token(10).to_lowercase(),
+            token: rand_token(40),
+            enabled: true,
+            created: now(),
+            ..Default::default()
+        }
     } else {
         match list.iter().find(|x| x.id == id) {
             Some(x) => x.clone(),
@@ -2668,11 +3552,19 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         t.exit = s("exit");
     }
     if b.get("mode").is_some() {
-        t.mode = if s("mode") == "direct" { "direct".into() } else { "reverse".into() };
+        t.mode = if s("mode") == "direct" {
+            "direct".into()
+        } else {
+            "reverse".into()
+        };
     }
     if b.get("transport").is_some() {
         let tr = s("transport");
-        t.transport = if TRANSPORTS.contains(&tr.as_str()) { tr } else { "tcpmux".into() };
+        t.transport = if TRANSPORTS.contains(&tr.as_str()) {
+            tr
+        } else {
+            "tcpmux".into()
+        };
     }
     if let Some(p) = b["port"].as_u64() {
         t.port = p.min(65535) as u16;
@@ -2723,7 +3615,10 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         let f = s("fec");
         // "8:3" style, 1-64 data and 1-32 parity shards, or "off" ("0:3", "8:0" and "1:2:3" were let through)
         if !fec_ok(&f) {
-            return err(StatusCode::BAD_REQUEST, "FEC is data:parity like 8:3 (data 1-64, parity 1-32) or off");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "FEC is data:parity like 8:3 (data 1-64, parity 1-32) or off",
+            );
         }
         t.fec = f;
     }
@@ -2745,13 +3640,21 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         t.profile.clear();
     }
     if b.get("chain").is_some() {
-        t.chain = s("chain").chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+        t.chain = s("chain")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
     }
     if let Some(n) = b["hop"].as_u64() {
         t.hop = n.min(15) as u8;
     }
     if b.get("chain_name").is_some() {
-        t.chain_name = s("chain_name").chars().filter(|c| !c.is_control() && !"<>\"".contains(*c)).take(40).collect();
+        t.chain_name = s("chain_name")
+            .chars()
+            .filter(|c| !c.is_control() && !"<>\"".contains(*c))
+            .take(40)
+            .collect();
     }
     if let Some(e) = b["enabled"].as_bool() {
         t.enabled = e;
@@ -2760,11 +3663,21 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         t.auto = a;
     }
     if b["order"].is_array() || b["order"].is_string() {
-        let o: Vec<String> = clean_list(&b["order"]).into_iter().filter(|x| AUTO_ORDER.contains(&x.as_str()) || matches!(x.as_str(), "hq" | "h2" | "game" | "faketcp")).collect();
+        let o: Vec<String> = clean_list(&b["order"])
+            .into_iter()
+            .filter(|x| {
+                AUTO_ORDER.contains(&x.as_str())
+                    || matches!(x.as_str(), "hq" | "h2" | "game" | "faketcp")
+            })
+            .collect();
         t.order = o;
     }
     if t.name.is_empty() {
-        let tag = if !t.profile.is_empty() { t.profile.clone() } else { t.kind.clone() };
+        let tag = if !t.profile.is_empty() {
+            t.profile.clone()
+        } else {
+            t.kind.clone()
+        };
         t.name = default_tunnel_name(&app, &t.entry, &t.exit, &tag);
     }
     if t.name.is_empty() {
@@ -2784,7 +3697,10 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         // "reverse" = the CDN points to the entry (e.g. an Iranian CDN in front of the Iran server)
         // and the exit dials the CDN. Either way the side that dials only ever talks to the CDN.
         if t.host.trim().is_empty() && t.sni.trim().is_empty() && t.dial.trim().is_empty() {
-            return err(StatusCode::BAD_REQUEST, "enter the domain you put on the CDN");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "enter the domain you put on the CDN",
+            );
         }
         t.auto = false;
         if t.path.is_empty() {
@@ -2829,12 +3745,20 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         }
     }
     // checks
-    let known: Vec<String> = std::iter::once("local".to_string()).chain(servers(&app).into_iter().map(|s| s.id)).collect();
+    let known: Vec<String> = std::iter::once("local".to_string())
+        .chain(servers(&app).into_iter().map(|s| s.id))
+        .collect();
     if !known.contains(&t.entry) || !known.contains(&t.exit) {
-        return err(StatusCode::BAD_REQUEST, "choose the entry and the exit server");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "choose the entry and the exit server",
+        );
     }
     if t.entry == t.exit {
-        return err(StatusCode::BAD_REQUEST, "the entry and the exit must be two different servers");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "the entry and the exit must be two different servers",
+        );
     }
     if let Err(e) = transport_checks(&app, &t) {
         return err(StatusCode::CONFLICT, &e);
@@ -2873,9 +3797,17 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     }
     // no port written: the first one nothing holds on the listening server (and no VPN core uses anywhere)
     if t.port == 0 && t.kind != "hy2" && t.kind != "fwd" {
-        let listener = if t.mode == "direct" { t.exit.clone() } else { t.entry.clone() };
+        let listener = if t.mode == "direct" {
+            t.exit.clone()
+        } else {
+            t.entry.clone()
+        };
         // KANKI-UP: one raw port per UDP port, in a row
-        let need = if t.kind == "kup" { parse_ports(&t.udp).len().max(1) as u16 } else { 1 };
+        let need = if t.kind == "kup" {
+            parse_ports(&t.udp).len().max(1) as u16
+        } else {
+            1
+        };
         if let Some(p) = free_ports(&app, &listener, AUTO_TUNNEL_PORT, need) {
             t.port = p;
         }
@@ -2885,11 +3817,18 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     }
     // 3.85: the tunnel never listens on SSH (it would take the server's shell port or fail to start beside it)
     if t.port == 22 || (t.kind == "awg" && t.awg.port == 22) {
-        return err(StatusCode::BAD_REQUEST, "port 22 is SSH: pick another tunnel port");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "port 22 is SSH: pick another tunnel port",
+        );
     }
     if t.kind == "kup" {
         // 3.85: a new exit server: its measuring port is looked for there again (the old one may be taken on it)
-        if list.iter().find(|x| x.id == t.id).is_some_and(|x| x.exit != t.exit) {
+        if list
+            .iter()
+            .find(|x| x.id == t.id)
+            .is_some_and(|x| x.exit != t.exit)
+        {
             if let Some(c) = t.kup.as_mut() {
                 c.probe_port = 0;
             }
@@ -2898,7 +3837,10 @@ async fn save(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     }
     let hy2_src = t.kind == "hy2" && !t.hy2.src_routes.is_empty();
     if !hy2_src && parse_ports(&t.tcp).is_empty() && parse_ports(&t.udp).is_empty() {
-        return err(StatusCode::BAD_REQUEST, "add at least one TCP or UDP port to forward");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "add at least one TCP or UDP port to forward",
+        );
     }
     // Ports each server must listen on, per protocol (`tunnel_needs`): the same rule as enabling and rotating
     if let Some(e) = own_clash(&t) {
@@ -2973,7 +3915,11 @@ fn set_guard(app: &App, sid: &str, on: bool) {
 
 /// the tunnels of `sid` that are up now (both servers reporting, both holding a link)
 fn tunnels_up_of(app: &App, sid: &str) -> Vec<String> {
-    live_quality(app).into_iter().filter(|(t, up, _)| *up && (t.entry == sid || t.exit == sid)).map(|(t, _, _)| t.id).collect()
+    live_quality(app)
+        .into_iter()
+        .filter(|(t, up, _)| *up && (t.entry == sid || t.exit == sid))
+        .map(|(t, _, _)| t.id)
+        .collect()
 }
 
 /// The panel's answer about the guard to server `sid` that reported `g` (`fw::Guard`): (asked for it,
@@ -2982,16 +3928,25 @@ fn tunnels_up_of(app: &App, sid: &str) -> Vec<String> {
 fn guard_answer(app: &App, sid: &str, g: &Value) -> (bool, bool) {
     let want = guard_wanted(app, sid);
     if !want {
-        guard_watch().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+        guard_watch()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sid);
         return (false, false);
     }
-    let (on, confirmed) = (g["on"].as_bool() == Some(true), g["confirmed"].as_bool() == Some(true));
+    let (on, confirmed) = (
+        g["on"].as_bool() == Some(true),
+        g["confirmed"].as_bool() == Some(true),
+    );
     let note = g["note"].as_str().unwrap_or("");
     // the server could not, or rolled it back: the switch goes off and says why
     if !on && !note.is_empty() {
         set_guard(app, sid, false);
         app.db.set(&format!("fw_guard_note_{}", sid), note);
-        guard_watch().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+        guard_watch()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sid);
         return (false, false);
     }
     if !on || confirmed {
@@ -3002,7 +3957,10 @@ fn guard_answer(app: &App, sid: &str, g: &Value) -> (bool, bool) {
     let watch = {
         let mut gw = guard_watch().lock().unwrap_or_else(|e| e.into_inner());
         // a panel restarted meanwhile knows no tunnels from before: only the VPN part is checked
-        let w = gw.entry(sid.to_string()).or_insert(GuardWatch { seen_on: 0, tunnels_up: vec![] });
+        let w = gw.entry(sid.to_string()).or_insert(GuardWatch {
+            seen_on: 0,
+            tunnels_up: vec![],
+        });
         if w.seen_on == 0 {
             w.seen_on = t;
         }
@@ -3013,19 +3971,42 @@ fn guard_answer(app: &App, sid: &str, g: &Value) -> (bool, bool) {
         return (true, false);
     }
     // the VPN part of the machine: the panel reached it after the firewall went on
-    let node_id = if sid == "local" { String::new() } else { servers(app).into_iter().find(|s| s.id == sid).map(|s| s.node).unwrap_or_default() };
-    let node_ok = node_id.is_empty() || app.db.node(&node_id).map(|n| !n.enabled || (n.online && n.last_sync >= since)).unwrap_or(true);
+    let node_id = if sid == "local" {
+        String::new()
+    } else {
+        servers(app)
+            .into_iter()
+            .find(|s| s.id == sid)
+            .map(|s| s.node)
+            .unwrap_or_default()
+    };
+    let node_ok = node_id.is_empty()
+        || app
+            .db
+            .node(&node_id)
+            .map(|n| !n.enabled || (n.online && n.last_sync >= since))
+            .unwrap_or(true);
     let up = tunnels_up_of(app, sid);
     let tunnels_ok = watch.tunnels_up.iter().all(|id| up.contains(id));
     if node_ok && tunnels_ok {
-        guard_watch().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+        guard_watch()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sid);
         return (true, true);
     }
     if t - since > GUARD_GIVE_UP {
-        let why = if !node_ok { "the panel could not reach this server's VPN part with the firewall on" } else { "a tunnel of this server did not come back with the firewall on" };
+        let why = if !node_ok {
+            "the panel could not reach this server's VPN part with the firewall on"
+        } else {
+            "a tunnel of this server did not come back with the firewall on"
+        };
         set_guard(app, sid, false);
         app.db.set(&format!("fw_guard_note_{}", sid), why);
-        guard_watch().lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+        guard_watch()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sid);
         // the switch is off: the server turns ufw off on this very answer
         return (false, false);
     }
@@ -3033,7 +4014,12 @@ fn guard_answer(app: &App, sid: &str, g: &Value) -> (bool, bool) {
 }
 
 /// { on }: the guard of one server ("local" = the panel's own)
-async fn server_guard(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+async fn server_guard(
+    State(app): St,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Value>,
+) -> Response {
     if let Err(r) = crate::auth::check_session(&app, &h) {
         return r;
     }
@@ -3049,8 +4035,20 @@ fn guard_switch(app: &App, id: &str, on: bool) {
     set_guard(app, id, on);
     app.db.set(&format!("fw_guard_note_{}", id), "");
     if on {
-        guard_watch().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), GuardWatch { seen_on: 0, tunnels_up: tunnels_up_of(app, id) });
-        guard_fresh().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+        guard_watch()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id.to_string(),
+                GuardWatch {
+                    seen_on: 0,
+                    tunnels_up: tunnels_up_of(app, id),
+                },
+            );
+        guard_fresh()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string());
     }
 }
 
@@ -3060,7 +4058,9 @@ async fn guard_all(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
         return r;
     }
     let on = b["on"].as_bool().unwrap_or(false);
-    let ids: Vec<String> = std::iter::once("local".to_string()).chain(servers(&app).into_iter().map(|s| s.id)).collect();
+    let ids: Vec<String> = std::iter::once("local".to_string())
+        .chain(servers(&app).into_iter().map(|s| s.id))
+        .collect();
     for id in &ids {
         guard_switch(&app, id, on);
     }
@@ -3071,7 +4071,9 @@ async fn guard_all(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
 async fn guard_list(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
     let sn = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let local_fw = tokio::task::spawn_blocking(crate::fw::report).await.unwrap_or_default();
+    let local_fw = tokio::task::spawn_blocking(crate::fw::report)
+        .await
+        .unwrap_or_default();
     let mut out = serde_json::Map::new();
     let mut add = |id: &str, name: &str, fw: &Value, version: &str| {
         out.insert(id.to_string(), json!({
@@ -3084,7 +4086,12 @@ async fn guard_list(State(app): St, h: HeaderMap) -> Response {
     add("local", &local_name(&app), &local_fw, crate::VERSION);
     for s in servers(&app) {
         let x = sn.get(&s.id);
-        add(&s.id, &s.name, x.map(|x| &x.fw).unwrap_or(&Value::Null), x.map(|x| x.version.as_str()).unwrap_or(""));
+        add(
+            &s.id,
+            &s.name,
+            x.map(|x| &x.fw).unwrap_or(&Value::Null),
+            x.map(|x| x.version.as_str()).unwrap_or(""),
+        );
     }
     Json(Value::Object(out)).into_response()
 }
@@ -3106,7 +4113,8 @@ async fn tunnel_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
 /// A tunnel goes, with the removal steps on its servers (their id; None = no such tunnel)
 pub fn remove_tunnel(app: &App, id: &str) -> Option<String> {
     let edit = tunnels_edit();
-    let (gone, list): (Vec<Tunnel>, Vec<Tunnel>) = tunnels(app).into_iter().partition(|t| t.id == id);
+    let (gone, list): (Vec<Tunnel>, Vec<Tunnel>) =
+        tunnels(app).into_iter().partition(|t| t.id == id);
     if gone.is_empty() {
         return None;
     }
@@ -3116,14 +4124,20 @@ pub fn remove_tunnel(app: &App, id: &str) -> Option<String> {
     Some(track("tunnel", &name, tunnel_steps(app, &gone, "")))
 }
 
-async fn tunnel_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(String, String)>) -> Response {
+async fn tunnel_action(
+    State(app): St,
+    h: HeaderMap,
+    Path((id, action)): Path<(String, String)>,
+) -> Response {
     guard!(app, h, "nodes");
     let _edit = tunnels_edit();
     let mut list = tunnels(&app);
     // 3.85: turning a tunnel on is held to the same port rule as saving it (a disabled tunnel's ports may
     // have been taken since)
     if action == "enable" {
-        let Some(t) = list.iter().find(|t| t.id == id) else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
+        let Some(t) = list.iter().find(|t| t.id == id) else {
+            return err(StatusCode::NOT_FOUND, "tunnel not found");
+        };
         if !t.enabled {
             if let Some(e) = clash_with(&list, t) {
                 return err(StatusCode::CONFLICT, &e);
@@ -3133,7 +4147,9 @@ async fn tunnel_action(State(app): St, h: HeaderMap, Path((id, action)): Path<(S
             }
         }
     }
-    let Some(t) = list.iter_mut().find(|t| t.id == id) else { return err(StatusCode::NOT_FOUND, "tunnel not found") };
+    let Some(t) = list.iter_mut().find(|t| t.id == id) else {
+        return err(StatusCode::NOT_FOUND, "tunnel not found");
+    };
     match action.as_str() {
         "enable" => t.enabled = true,
         "disable" => t.enabled = false,
@@ -3198,7 +4214,9 @@ fn gre_ensure(want: &[(u8, String)]) {
         if !want.iter().any(|(n, _)| format!("kgre{}", n) == *name) {
             // 3.85: the firewall opening for its server goes with the link (it stayed open for ever)
             let n: Option<u8> = name.strip_prefix("kgre").and_then(|x| x.parse().ok());
-            let remote = n.and_then(|n| ap.get(&n).cloned()).or_else(|| gre_remote(name));
+            let remote = n
+                .and_then(|n| ap.get(&n).cloned())
+                .or_else(|| gre_remote(name));
             if ip(&["link", "del", name.as_str()]) {
                 if let Some(r) = remote {
                     gre_ufw("delete", &r);
@@ -3221,8 +4239,17 @@ fn gre_ensure(want: &[(u8, String)]) {
             }
         }
         let addr = format!("10.77.{}.1/30", n);
-        let ok = ip(&["tunnel", "add", name.as_str(), "mode", "gre", "remote", remote.as_str(), "ttl", "255"])
-            && ip(&["addr", "add", addr.as_str(), "dev", name.as_str()])
+        let ok = ip(&[
+            "tunnel",
+            "add",
+            name.as_str(),
+            "mode",
+            "gre",
+            "remote",
+            remote.as_str(),
+            "ttl",
+            "255",
+        ]) && ip(&["addr", "add", addr.as_str(), "dev", name.as_str()])
             && ip(&["link", "set", name.as_str(), "mtu", "1400", "up"]);
         if ok {
             gre_ufw("allow", remote);
@@ -3237,7 +4264,11 @@ fn gre_remote(name: &str) -> Option<String> {
     if !ok {
         return None;
     }
-    out.split_whitespace().skip_while(|w| *w != "remote").nth(1).filter(|r| r.parse::<std::net::Ipv4Addr>().is_ok()).map(|r| r.to_string())
+    out.split_whitespace()
+        .skip_while(|w| *w != "remote")
+        .nth(1)
+        .filter(|r| r.parse::<std::net::Ipv4Addr>().is_ok())
+        .map(|r| r.to_string())
 }
 
 /// `ufw allow|delete allow from <remote> proto gre`: a server without ufw has nothing to open
@@ -3259,7 +4290,13 @@ async fn panel_ipv4(app: &App, over: &str) -> String {
         return over.to_string();
     }
     let origin = crate::servers::panel_url(app);
-    let host = origin.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
+    let host = origin
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
     let name = host.split(':').next().unwrap_or("").to_string();
     if name.parse::<std::net::Ipv4Addr>().is_ok() {
         return name;
@@ -3283,7 +4320,13 @@ async fn gre_info(app: &App, s: &TServer) -> Value {
         return Value::Null;
     }
     let origin = crate::servers::panel_url(app);
-    let host = origin.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
+    let host = origin
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
     let (name, port) = match host.split_once(':') {
         Some((a, b)) => (a.to_string(), b.to_string()),
         None => (host.clone(), String::new()),
@@ -3296,8 +4339,14 @@ async fn gre_info(app: &App, s: &TServer) -> Value {
 /// Applies the GRE fields of a request to a server. A missing key leaves the link as it is; an empty
 /// gre_ip turns it off. Returns an error text for an address that is not an IPv4.
 fn gre_apply_body(list: &mut [TServer], id: &str, b: &Value) -> Result<(), String> {
-    let used: Vec<u8> = list.iter().filter(|x| x.id != id).map(|x| x.gre_n).collect();
-    let Some(s) = list.iter_mut().find(|x| x.id == id) else { return Ok(()) };
+    let used: Vec<u8> = list
+        .iter()
+        .filter(|x| x.id != id)
+        .map(|x| x.gre_n)
+        .collect();
+    let Some(s) = list.iter_mut().find(|x| x.id == id) else {
+        return Ok(());
+    };
     if let Some(v) = b["gre_ip"].as_str() {
         let v = v.trim();
         if v.is_empty() {
@@ -3310,7 +4359,9 @@ fn gre_apply_body(list: &mut [TServer], id: &str, b: &Value) -> Result<(), Strin
             }
             if s.gre_n == 0 {
                 // 3.85: no free link number is an error (it took number 1, another server's link)
-                s.gre_n = (1..=250u8).find(|n| !used.contains(n)).ok_or("all 250 GRE links are in use: turn one off first")?;
+                s.gre_n = (1..=250u8)
+                    .find(|n| !used.contains(n))
+                    .ok_or("all 250 GRE links are in use: turn one off first")?;
             }
             s.gre_ip = v.to_string();
         }
@@ -3336,7 +4387,11 @@ async fn server_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     };
     let s = TServer {
         id: format!("t{}", rand_token(7).to_lowercase()),
-        name: if name.is_empty() { format!("server-{}", list.len() + 1) } else { name },
+        name: if name.is_empty() {
+            format!("server-{}", list.len() + 1)
+        } else {
+            name
+        },
         token: rand_token(40),
         addr,
         loc: clean_loc(b["loc"].as_str().unwrap_or("")),
@@ -3355,7 +4410,12 @@ async fn server_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     Json(json!({ "ok": true, "id": s.id, "token": s.token, "name": s.name, "panel": crate::servers::panel_url(&app), "repo": crate::admin::repo(), "gre": gre, "pin": crate::servers::panel_pin_word() })).into_response()
 }
 
-async fn server_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+async fn server_edit(
+    State(app): St,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Value>,
+) -> Response {
     guard!(app, h, "nodes");
     if id == "local" {
         if let Some(a) = b["addr"].as_str() {
@@ -3371,7 +4431,9 @@ async fn server_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(
     }
     let edit = servers_edit();
     let mut list = servers(&app);
-    let Some(s) = list.iter_mut().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "server not found") };
+    let Some(s) = list.iter_mut().find(|s| s.id == id) else {
+        return err(StatusCode::NOT_FOUND, "server not found");
+    };
     if let Some(n) = b["name"].as_str() {
         if !n.trim().is_empty() {
             s.name = n.trim().to_string();
@@ -3397,7 +4459,11 @@ async fn server_edit(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(
     }
     save_servers(&app, &list);
     drop(edit);
-    let cur = list.iter().find(|x| x.id == id).cloned().unwrap_or_default();
+    let cur = list
+        .iter()
+        .find(|x| x.id == id)
+        .cloned()
+        .unwrap_or_default();
     let gre = gre_info(&app, &cur).await;
     crate::servers::panel_pin(&app).await;
     Json(json!({ "ok": true, "token": token, "panel": crate::servers::panel_url(&app), "repo": crate::admin::repo(), "gre": gre, "pin": crate::servers::panel_pin_word() })).into_response()
@@ -3431,7 +4497,11 @@ fn agent_asks() -> &'static Mutex<HashMap<String, HashSet<String>>> {
 
 /// POST /api/tunnels/servers/:id/agent/sync | restart (an agent older than 3.57.0 does not know them: it
 /// keeps doing its usual round, which applies everything every five seconds anyway)
-async fn server_agent_act(State(app): St, h: HeaderMap, Path((id, act)): Path<(String, String)>) -> Response {
+async fn server_agent_act(
+    State(app): St,
+    h: HeaderMap,
+    Path((id, act)): Path<(String, String)>,
+) -> Response {
     guard!(app, h, "nodes");
     if act != "sync" && act != "restart" {
         return err(StatusCode::NOT_FOUND, "unknown action");
@@ -3439,7 +4509,12 @@ async fn server_agent_act(State(app): St, h: HeaderMap, Path((id, act)): Path<(S
     if !servers(&app).iter().any(|s| s.id == id) {
         return err(StatusCode::NOT_FOUND, "unknown server");
     }
-    agent_asks().lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().insert(act);
+    agent_asks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(id)
+        .or_default()
+        .insert(act);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -3447,13 +4522,16 @@ async fn server_agent_act(State(app): St, h: HeaderMap, Path((id, act)): Path<(S
 /// (links, error), the firewall and the machine, and what needs a look
 async fn server_health(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     guard!(app, h, "nodes");
-    let Some(srv) = servers(&app).into_iter().find(|s| s.id == id) else { return err(StatusCode::NOT_FOUND, "unknown server") };
+    let Some(srv) = servers(&app).into_iter().find(|s| s.id == id) else {
+        return err(StatusCode::NOT_FOUND, "unknown server");
+    };
     let sn = seen().lock().unwrap_or_else(|e| e.into_inner());
     let Some(x) = sn.get(&id) else {
         return Json(json!({ "online": false, "seen": false, "issues": ["the agent never reported: run the server's command"] })).into_response();
     };
     let age = now() - x.at;
-    let names: HashMap<String, String> = tunnels(&app).into_iter().map(|t| (t.id, t.name)).collect();
+    let names: HashMap<String, String> =
+        tunnels(&app).into_iter().map(|t| (t.id, t.name)).collect();
     let tl: Vec<Value> = x
         .status
         .iter()
@@ -3465,10 +4543,22 @@ async fn server_health(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
         issues.push(format!("no report for {} s", age));
     }
     for t in tl.iter().filter(|t| t["links"].as_u64() == Some(0)) {
-        issues.push(format!("tunnel {}: no link{}", t["name"].as_str().unwrap_or(""), t["error"].as_str().filter(|e| !e.is_empty()).map(|e| format!(" ({})", e)).unwrap_or_default()));
+        issues.push(format!(
+            "tunnel {}: no link{}",
+            t["name"].as_str().unwrap_or(""),
+            t["error"]
+                .as_str()
+                .filter(|e| !e.is_empty())
+                .map(|e| format!(" ({})", e))
+                .unwrap_or_default()
+        ));
     }
     if !x.version.is_empty() && ver_lt(&x.version, crate::VERSION) {
-        issues.push(format!("agent v{} is older than the panel (v{})", x.version, crate::VERSION));
+        issues.push(format!(
+            "agent v{} is older than the panel (v{})",
+            x.version,
+            crate::VERSION
+        ));
     }
     Json(json!({
         "online": age <= 60, "seen": true, "age": age, "version": x.version, "ip": x.ip, "loc": srv.loc,
@@ -3479,7 +4569,10 @@ async fn server_health(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
 
 /// "Try SSL again": the server forgets the waits after earlier certbot failures (every SSL of that server)
 pub(crate) fn ask_ssl_retry(id: &str) {
-    ssl_retries().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+    ssl_retries()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.to_string());
 }
 
 async fn server_ssl_retry(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -3498,14 +4591,37 @@ async fn server_ssl_retry(State(app): St, h: HeaderMap, Path(id): Path<String>) 
 /// The firewall of a server: { owners: { tunnels: [...], dns: [...] }, unused: ["8443/tcp"] }
 async fn server_fw(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     guard!(app, h, "nodes");
-    let v = if id == "local" { tokio::task::spawn_blocking(crate::fw::report).await.unwrap_or_default() } else { seen().lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|x| x.fw.clone()).unwrap_or(Value::Null) };
+    let v = if id == "local" {
+        tokio::task::spawn_blocking(crate::fw::report)
+            .await
+            .unwrap_or_default()
+    } else {
+        seen()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .map(|x| x.fw.clone())
+            .unwrap_or(Value::Null)
+    };
     Json(v).into_response()
 }
 
 /// { rules: ["8443/tcp"] }: close firewall ports nothing uses (the server checks each one again)
-async fn server_fw_close(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+async fn server_fw_close(
+    State(app): St,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Value>,
+) -> Response {
     guard!(app, h, "nodes");
-    let rules: Vec<String> = b["rules"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).filter(|r| crate::fw::valid_rule(r)).map(|r| r.to_string()).collect();
+    let rules: Vec<String> = b["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str())
+        .filter(|r| crate::fw::valid_rule(r))
+        .map(|r| r.to_string())
+        .collect();
     if rules.is_empty() {
         return err(StatusCode::BAD_REQUEST, "no port to close");
     }
@@ -3516,16 +4632,27 @@ async fn server_fw_close(State(app): St, h: HeaderMap, Path(id): Path<String>, J
     if !servers(&app).iter().any(|s| s.id == id) {
         return err(StatusCode::NOT_FOUND, "unknown server");
     }
-    fw_closes().lock().unwrap_or_else(|e| e.into_inner()).insert(id, rules);
+    fw_closes()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, rules);
     Json(json!({ "ok": true })).into_response()
 }
 
 /// { units: ["caddy.service"] } (Health › Free the ports)
-async fn server_free_ports(State(app): St, h: HeaderMap, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+async fn server_free_ports(
+    State(app): St,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Value>,
+) -> Response {
     guard!(app, h, "nodes");
     if id == "local" {
         // on the panel's own server a web server usually fronts the panel itself
-        return err(StatusCode::BAD_REQUEST, "on the panel's own server stop it by hand (systemctl disable --now <service>)");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "on the panel's own server stop it by hand (systemctl disable --now <service>)",
+        );
     }
     if !servers(&app).iter().any(|s| s.id == id) {
         return err(StatusCode::NOT_FOUND, "unknown server");
@@ -3535,13 +4662,22 @@ async fn server_free_ports(State(app): St, h: HeaderMap, Path(id): Path<String>,
         .into_iter()
         .flatten()
         .filter_map(|u| u.as_str())
-        .filter(|u| u.ends_with(".service") && !u.starts_with("kanki") && u.len() < 100 && u.bytes().all(|c| c.is_ascii_alphanumeric() || b"@._-".contains(&c)))
+        .filter(|u| {
+            u.ends_with(".service")
+                && !u.starts_with("kanki")
+                && u.len() < 100
+                && u.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"@._-".contains(&c))
+        })
         .map(|u| u.to_string())
         .collect();
     if units.is_empty() {
         return err(StatusCode::BAD_REQUEST, "no service to stop");
     }
-    frees().lock().unwrap_or_else(|e| e.into_inner()).insert(id, units);
+    frees()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, units);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -3549,7 +4685,10 @@ async fn server_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
     guard!(app, h, "nodes");
     let st = step(&app, &id, "server", "");
     match delete_server(&app, &id, false) {
-        Ok(()) => Json(json!({ "ok": true, "removal": track("server", &st.name.clone(), vec![st]) })).into_response(),
+        Ok(()) => {
+            Json(json!({ "ok": true, "removal": track("server", &st.name.clone(), vec![st]) }))
+                .into_response()
+        }
         Err((code, e)) => err(code, &e),
     }
 }
@@ -3557,9 +4696,16 @@ async fn server_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
 /// Removes an agent server from the panel. Its agent sees it is gone, removes what Kanki installed
 /// (tunnels, Kanki DNS, Xray, subscription listener), closes the firewall ports it
 /// opened and uninstalls itself. Refused while tunnels still use it.
-pub(crate) fn delete_server(app: &App, id: &str, with_tunnels: bool) -> Result<(), (StatusCode, String)> {
+pub(crate) fn delete_server(
+    app: &App,
+    id: &str,
+    with_tunnels: bool,
+) -> Result<(), (StatusCode, String)> {
     if id == "local" {
-        return Err((StatusCode::BAD_REQUEST, "the panel server cannot be removed".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "the panel server cannot be removed".into(),
+        ));
     }
     // 3.85: the server is looked up first (an unknown id took the tunnels of nobody and then failed), and both lists
     // change under their locks
@@ -3569,9 +4715,20 @@ pub(crate) fn delete_server(app: &App, id: &str, with_tunnels: bool) -> Result<(
     let Some(token) = list.iter().find(|s| s.id == id).map(|s| s.token.clone()) else {
         return Err((StatusCode::NOT_FOUND, "unknown server".into()));
     };
-    let (used, keep): (Vec<Tunnel>, Vec<Tunnel>) = tunnels(app).into_iter().partition(|t| t.entry == id || t.exit == id);
+    let (used, keep): (Vec<Tunnel>, Vec<Tunnel>) = tunnels(app)
+        .into_iter()
+        .partition(|t| t.entry == id || t.exit == id);
     if !used.is_empty() && !with_tunnels {
-        return Err((StatusCode::CONFLICT, format!("delete its tunnels first: {}", used.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "))));
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "delete its tunnels first: {}",
+                used.iter()
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
     }
     if !used.is_empty() {
         // the tunnels go too: the server at the other end (the Iran entry) stops them on its next report
@@ -3584,23 +4741,46 @@ pub(crate) fn delete_server(app: &App, id: &str, with_tunnels: bool) -> Result<(
     drop(s_edit);
     mark_removed(app, id, &token);
     // what the panel kept in memory about it goes too
-    let gone = |m: &Mutex<HashMap<String, Vec<String>>>| m.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    let gone = |m: &Mutex<HashMap<String, Vec<String>>>| {
+        m.lock().unwrap_or_else(|e| e.into_inner()).remove(id)
+    };
     gone(frees());
     gone(fw_closes());
-    agent_logs().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-    ssl_retries().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-    agent_asks().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-    guard_watch().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-    guard_fresh().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    agent_logs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+    ssl_retries()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+    agent_asks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+    guard_watch()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+    guard_fresh()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
     {
         let tids: HashSet<String> = used.iter().map(|t| t.id.clone()).collect();
-        down_since().lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !tids.contains(k));
+        down_since()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| !tids.contains(k));
     }
     crate::dns::panel::forget_server(app, id);
     crate::xray::panel::forget_server(app, id);
     crate::access::forget_agent(app, id);
     crate::subiran::forget_server(app, id);
-    crate::exitgeo::forget(app, &[crate::exitgeo::srv_key(id), crate::exitgeo::xray_key(id)]);
+    crate::exitgeo::forget(
+        app,
+        &[crate::exitgeo::srv_key(id), crate::exitgeo::xray_key(id)],
+    );
     seen().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     Ok(())
 }
@@ -3612,7 +4792,10 @@ fn mark_signed(app: &App, id: &str) {
     if let Some(x) = list.iter_mut().find(|x| x.id == id && !x.signed) {
         x.signed = true;
         save_servers(app, &list);
-        eprintln!("server {}: its agent signs its reports, unsigned ones are refused from now on", id);
+        eprintln!(
+            "server {}: its agent signs its reports, unsigned ones are refused from now on",
+            id
+        );
     }
 }
 
@@ -3623,7 +4806,9 @@ pub const REPORT_PATH: &str = "/tunnel/agent";
 /// the server's token (3.65, `sign`); an agent from before sends the bare token in the body, which is
 /// taken only until that server has once sent a signed report.
 async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let Ok(b) = serde_json::from_slice::<Value>(&raw) else { return err(StatusCode::BAD_REQUEST, "send a JSON report") };
+    let Ok(b) = serde_json::from_slice::<Value>(&raw) else {
+        return err(StatusCode::BAD_REQUEST, "send a JSON report");
+    };
     let id = b["id"].as_str().unwrap_or("").to_string();
     let token = b["token"].as_str().unwrap_or("").to_string();
     let Some(s) = servers(&app).into_iter().find(|s| s.id == id) else {
@@ -3635,7 +4820,8 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
             // token, or the old token sent. Removals from before the panel kept tokens have none to check
             let Some(tok) = removed_token(&app, &id) else {
                 note_gone(&id);
-                return (StatusCode::GONE, "this server is not in the panel any more").into_response();
+                return (StatusCode::GONE, "this server is not in the panel any more")
+                    .into_response();
             };
             if crate::sign::is_signed(&h) {
                 if let Err(r) = crate::sign::verify(&tok, &h, "POST", REPORT_PATH, &raw, now()) {
@@ -3643,7 +4829,13 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
                 }
                 note_gone(&id);
                 // 3.69: signed with its old token (the agent only trusts a signed «gone» then)
-                return signed_answer(&tok, &h, StatusCode::GONE, &[], b"this server is not in the panel any more".to_vec());
+                return signed_answer(
+                    &tok,
+                    &h,
+                    StatusCode::GONE,
+                    &[],
+                    b"this server is not in the panel any more".to_vec(),
+                );
             }
             if token.is_empty() || !util::ct_eq(&token, &tok) {
                 return err(StatusCode::FORBIDDEN, "wrong token");
@@ -3651,7 +4843,11 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
             note_gone(&id);
             return (StatusCode::GONE, "this server is not in the panel any more").into_response();
         }
-        return (StatusCode::NOT_FOUND, "this panel does not know this server").into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            "this panel does not know this server",
+        )
+            .into_response();
     };
     if crate::sign::is_signed(&h) {
         if let Err(r) = crate::sign::verify(&s.token, &h, "POST", REPORT_PATH, &raw, now()) {
@@ -3661,27 +4857,63 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
             mark_signed(&app, &id);
         }
     } else if s.signed {
-        return err(StatusCode::UNAUTHORIZED, crate::sign::Refusal::Unsigned.text());
+        return err(
+            StatusCode::UNAUTHORIZED,
+            crate::sign::Refusal::Unsigned.text(),
+        );
     } else if token.is_empty() || !util::ct_eq(&token, &s.token) {
         return err(StatusCode::FORBIDDEN, "wrong token");
     }
     let status: Vec<Status> = serde_json::from_value(b["status"].clone()).unwrap_or_default();
-    note_report(&id, &status, b["xray"]["active"].as_bool() == Some(true), b["dns"]["active"].as_bool() == Some(true));
+    note_report(
+        &id,
+        &status,
+        b["xray"]["active"].as_bool() == Some(true),
+        b["dns"]["active"].as_bool() == Some(true),
+    );
     crate::srvtraffic::note(&app, &format!("a:{id}"), &b["stats"]["net"]);
     if b["logs"].is_array() {
-        agent_logs().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), b["logs"].clone());
+        agent_logs()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), b["logs"].clone());
     }
     // through the panel's CDN domain the address is a CDN edge's, not the server's: the last real one stays
     let via_cdn = crate::cdn::came_through(&app, &h);
-    let fresh_ip = if via_cdn { String::new() } else { util::client_ip(&h) };
+    let fresh_ip = if via_cdn {
+        String::new()
+    } else {
+        util::client_ip(&h)
+    };
     {
         let mut sn = seen().lock().unwrap_or_else(|e| e.into_inner());
         let prev = sn.get(&id).map(|x| x.ip.clone()).unwrap_or_default();
-        let ip = if via_cdn { prev } else { sticky_ip(&prev, &fresh_ip) };
-        sn.insert(id.clone(), Seen { at: now(), version: b["version"].as_str().unwrap_or("").to_string(), ip, status, fw: b["fw"].clone(), listen: b["listen"].clone(), setup: b["setup"].clone(), stats: b["stats"].clone() });
+        let ip = if via_cdn {
+            prev
+        } else {
+            sticky_ip(&prev, &fresh_ip)
+        };
+        sn.insert(
+            id.clone(),
+            Seen {
+                at: now(),
+                version: b["version"].as_str().unwrap_or("").to_string(),
+                ip,
+                status,
+                fw: b["fw"].clone(),
+                listen: b["listen"].clone(),
+                setup: b["setup"].clone(),
+                stats: b["stats"].clone(),
+            },
+        );
     }
     let ver = b["version"].as_str().unwrap_or("");
-    let until = app.db.get("tun_update_until").parse::<i64>().unwrap_or(0).max(update_one_until(&app, &id));
+    let until = app
+        .db
+        .get("tun_update_until")
+        .parse::<i64>()
+        .unwrap_or(0)
+        .max(update_one_until(&app, &id));
     let update = now() < until && !ver.is_empty() && ver != crate::VERSION;
     // the emergency chat is gone (3.65): an agent from before stops it until it updates
     let emergency = json!({ "mode": "off" });
@@ -3690,7 +4922,13 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     // a repair asked in the panel: the config goes again with "force", so the server restarts it
     let dns_force = crate::dns::panel::take_repair(&id);
     let dns = match crate::dns::panel::cfg_for(&app, &id) {
-        Some((_, v)) if !dns_force && b["dns_ver"].as_str() == Some(v.as_str()) && b["dns"]["active"].as_bool() == Some(true) => json!({ "mode": "keep" }),
+        Some((_, v))
+            if !dns_force
+                && b["dns_ver"].as_str() == Some(v.as_str())
+                && b["dns"]["active"].as_bool() == Some(true) =>
+        {
+            json!({ "mode": "keep" })
+        }
         Some((c, v)) => json!({ "mode": "set", "ver": v, "cfg": c, "force": dns_force }),
         None => json!({ "mode": "off" }),
     };
@@ -3698,44 +4936,92 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     crate::xray::panel::ingest(&app, &id, &b["xray"]);
     let xray_force = crate::xray::panel::take_repair(&id);
     let xray = match crate::xray::panel::cfg_for(&app, &id) {
-        Some((_, v)) if !xray_force && b["xray_ver"].as_str() == Some(v.as_str()) && b["xray"]["active"].as_bool() == Some(true) => json!({ "mode": "keep" }),
+        Some((_, v))
+            if !xray_force
+                && b["xray_ver"].as_str() == Some(v.as_str())
+                && b["xray"]["active"].as_bool() == Some(true) =>
+        {
+            json!({ "mode": "keep" })
+        }
         Some((c, v)) => json!({ "mode": "set", "ver": v, "cfg": c, "force": xray_force }),
         None => json!({ "mode": "off" }),
     };
     let subsrv = crate::subiran::cfg_for(&app, &id);
     // services to stop for our ports (asked in Health)
-    let free = frees().lock().unwrap_or_else(|e| e.into_inner()).remove(&id).unwrap_or_default();
-    let ssl_retry = ssl_retries().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    let asks = agent_asks().lock().unwrap_or_else(|e| e.into_inner()).remove(&id).unwrap_or_default();
-    let fw_close = fw_closes().lock().unwrap_or_else(|e| e.into_inner()).remove(&id).unwrap_or_default();
+    let free = frees()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id)
+        .unwrap_or_default();
+    let ssl_retry = ssl_retries()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
+    let asks = agent_asks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id)
+        .unwrap_or_default();
+    let fw_close = fw_closes()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id)
+        .unwrap_or_default();
     let (fw_guard, fw_confirm) = guard_answer(&app, &id, &b["fw"]["guard"]);
-    let fw_fresh = guard_fresh().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    let fw_fresh = guard_fresh()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
     // the VPN part of this machine, when the admin asked for it (sent until the agent says it started)
     let setup = crate::servers::setup_for(&app, &s, &b["setup"]);
-    let (xray_block, xray_drop) = (crate::xray::panel::shut_on(&id), crate::xray::panel::ip_blocks(&id));
+    let (xray_block, xray_drop) = (
+        crate::xray::panel::shut_on(&id),
+        crate::xray::panel::ip_blocks(&id),
+    );
     // "kping": {} tells an agent older than 3.60 to stop a KPING relay or exit it still runs (gone in 3.60), and
     // "vip": [] one older than 3.57.0 to stop its VIP tunnels
-    signed_json(&s.token, &h, StatusCode::OK, &json!({ "kping": {}, "vip": [], "tunnels": specs_for(&app, &id), "update": update, "emergency": emergency, "dns": dns, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "resync": asks.contains("sync"), "restart": asks.contains("restart"), "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }))
+    signed_json(
+        &s.token,
+        &h,
+        StatusCode::OK,
+        &json!({ "kping": {}, "vip": [], "tunnels": specs_for(&app, &id), "update": update, "emergency": emergency, "dns": dns, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "resync": asks.contains("sync"), "restart": asks.contains("restart"), "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
+    )
 }
 
 /// The panel's own binary for a tunnel agent that was asked to update (same file everywhere)
 pub const BINARY_PATH: &str = "/tunnel/binary";
 
 async fn agent_binary(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
-    let Ok(b) = serde_json::from_slice::<Value>(&raw) else { return err(StatusCode::BAD_REQUEST, "send JSON") };
+    let Ok(b) = serde_json::from_slice::<Value>(&raw) else {
+        return err(StatusCode::BAD_REQUEST, "send JSON");
+    };
     let s = match agent_dl_auth(&app, &h, BINARY_PATH, &raw, &b) {
         Ok(s) => s,
         Err(r) => return r,
     };
     let id = s.id.clone();
-    if now() >= app.db.get("tun_update_until").parse::<i64>().unwrap_or(0).max(update_one_until(&app, &id)) {
+    if now()
+        >= app
+            .db
+            .get("tun_update_until")
+            .parse::<i64>()
+            .unwrap_or(0)
+            .max(update_one_until(&app, &id))
+    {
         return err(StatusCode::CONFLICT, "no update was requested");
     }
     if b["arch"].as_str().unwrap_or("") != std::env::consts::ARCH {
-        return err(StatusCode::CONFLICT, "this server has a different CPU type than the panel; update it by hand");
+        return err(
+            StatusCode::CONFLICT,
+            "this server has a different CPU type than the panel; update it by hand",
+        );
     }
-    let Ok(path) = crate::util::exe_path() else { return err(StatusCode::INTERNAL_SERVER_ERROR, "no binary") };
-    let Ok(bytes) = std::fs::read(&path) else { return err(StatusCode::INTERNAL_SERVER_ERROR, "cannot read the binary") };
+    let Ok(path) = crate::util::exe_path() else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "no binary");
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "cannot read the binary");
+    };
     let sum = crate::release::sha256_hex(&bytes);
     // 3.69: the release signature goes along (the agent checks it with its own built-in key); the panel checks
     // first that it is the signature of this very file, so a stale one is not handed out
@@ -3743,7 +5029,16 @@ async fn agent_binary(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     let Some(sig) = sig else {
         return err(StatusCode::CONFLICT, "this panel's program has no release signature (installed by hand): update the panel first, then the servers");
     };
-    signed_answer(&s.token, &h, StatusCode::OK, &[("x-sha256", sum), ("x-minisig", crate::util::b64(sig.as_bytes()))], bytes)
+    signed_answer(
+        &s.token,
+        &h,
+        StatusCode::OK,
+        &[
+            ("x-sha256", sum),
+            ("x-minisig", crate::util::b64(sig.as_bytes())),
+        ],
+        bytes,
+    )
 }
 
 /// One click: updates every node, asks every tunnel-only server to update from the panel, then the
@@ -3759,7 +5054,10 @@ async fn update_all(State(app): St, h: HeaderMap) -> Response {
 /// 3.85: the host of a node's address: its name, an IPv4, or an IPv6 without its brackets (`[::1]:8443` was cut
 /// at its first ':')
 fn addr_host(address: &str) -> String {
-    let rest = address.trim().trim_start_matches("https://").trim_start_matches("http://");
+    let rest = address
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
     let hostport = rest.split('/').next().unwrap_or("");
     let host = match hostport.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
@@ -3773,7 +5071,12 @@ async fn host_ips(host: &str) -> Vec<String> {
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return vec![ip.to_string()];
     }
-    match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443u16))).await {
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, 443u16)),
+    )
+    .await
+    {
         Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
         Ok(Err(e)) => {
             eprintln!("update all: {}: {}", host, e);
@@ -3792,7 +5095,11 @@ async fn host_ips(host: &str) -> Vec<String> {
 pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Value)) -> Value {
     let app = app.clone();
     let latest = crate::admin::latest_version(&app).await.unwrap_or_default();
-    let target = if latest.is_empty() { crate::VERSION.to_string() } else { latest.clone() };
+    let target = if latest.is_empty() {
+        crate::VERSION.to_string()
+    } else {
+        latest.clone()
+    };
     let panel_old = !latest.is_empty() && crate::admin::newer(&latest, crate::VERSION);
     let seen_now = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let srv = servers(&app);
@@ -3805,13 +5112,22 @@ pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Va
         let host = addr_host(&n.address);
         let ips = host_ips(&host).await;
         for s in srv.iter() {
-            let ip = seen_now.get(&s.id).map(|x| x.ip.clone()).unwrap_or_default();
-            if s.node == n.id || s.addr.trim().to_lowercase() == host || (!ip.is_empty() && ips.contains(&ip)) {
+            let ip = seen_now
+                .get(&s.id)
+                .map(|x| x.ip.clone())
+                .unwrap_or_default();
+            if s.node == n.id
+                || s.addr.trim().to_lowercase() == host
+                || (!ip.is_empty() && ips.contains(&ip))
+            {
                 covered.insert(s.id.clone());
                 machine.entry(n.id.clone()).or_default().push(s.id.clone());
             }
         }
-        let cur = serde_json::from_str::<Value>(&n.info).ok().and_then(|v| v["version"].as_str().map(|x| x.to_string())).unwrap_or_default();
+        let cur = serde_json::from_str::<Value>(&n.info)
+            .ok()
+            .and_then(|v| v["version"].as_str().map(|x| x.to_string()))
+            .unwrap_or_default();
         // 3.85: by version order: one already newer than the target is not taken back
         if !cur.is_empty() && !ver_lt(&cur, &target) {
             continue;
@@ -3819,9 +5135,19 @@ pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Va
         let a = app.clone();
         jobs.push(tokio::spawn(async move {
             let r = crate::sync::remote_post(&a, &n, "/agent/update").await;
-            let ok = r.as_ref().map(|v| v["ok"].as_bool().unwrap_or(false)).unwrap_or(false);
-            let e = r.as_ref().and_then(|v| v["error"].as_str().map(|x| x.to_string())).unwrap_or_default();
-            (ok.then(|| n.clone()), n.id.clone(), json!({ "name": n.name, "ok": ok, "error": e }))
+            let ok = r
+                .as_ref()
+                .map(|v| v["ok"].as_bool().unwrap_or(false))
+                .unwrap_or(false);
+            let e = r
+                .as_ref()
+                .and_then(|v| v["error"].as_str().map(|x| x.to_string()))
+                .unwrap_or_default();
+            (
+                ok.then(|| n.clone()),
+                n.id.clone(),
+                json!({ "name": n.name, "ok": ok, "error": e }),
+            )
         }));
     }
     let mut nodes_out = vec![];
@@ -3844,7 +5170,9 @@ pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Va
     let mut flagged: Vec<String> = vec![];
     let mut manual: Vec<String> = vec![];
     for s in srv.iter().filter(|s| !covered.contains(&s.id)) {
-        let Some(x) = seen_now.get(&s.id) else { continue };
+        let Some(x) = seen_now.get(&s.id) else {
+            continue;
+        };
         if now() - x.at >= 20 || x.version.is_empty() || !ver_lt(&x.version, &target) {
             continue;
         }
@@ -3860,9 +5188,15 @@ pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Va
     }
     crate::sync::refresh_after_update(&app, restarting, &target);
     let mut panel_msg = json!("current");
-    let covered_names: Vec<String> = srv.iter().filter(|s| covered.contains(&s.id)).map(|s| s.name.clone()).collect();
+    let covered_names: Vec<String> = srv
+        .iter()
+        .filter(|s| covered.contains(&s.id))
+        .map(|s| s.name.clone())
+        .collect();
     if panel_old {
-        before_panel(&json!({ "ok": true, "latest": latest, "panel": "updating", "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names }));
+        before_panel(
+            &json!({ "ok": true, "latest": latest, "panel": "updating", "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names }),
+        );
         panel_msg = match crate::admin::self_update(&app).await {
             Ok(v) => json!(format!("updating to {}", v)),
             Err(e) => json!(format!("failed: {}", e)),
@@ -3898,7 +5232,10 @@ pub async fn auto_update_loop(app: Arc<App>) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         // 3.69: nothing updates by itself in a build without the release signing key
-        if crate::migrate::frozen() || app.db.get("auto_update") != "1" || !crate::release::signing_active() {
+        if crate::migrate::frozen()
+            || app.db.get("auto_update") != "1"
+            || !crate::release::signing_active()
+        {
             continue;
         }
         let (day, minute) = tehran_now();
@@ -3913,7 +5250,8 @@ pub async fn auto_update_loop(app: Arc<App>) {
         } else {
             // 3.85: kept before the panel updates itself too (it restarts then, and the night's result was lost)
             let a2 = app.clone();
-            let r = run_update_all(&app, |r| note_auto_update(&a2, &update_summary(&latest, r))).await;
+            let r =
+                run_update_all(&app, |r| note_auto_update(&a2, &update_summary(&latest, r))).await;
             update_summary(&latest, &r)
         };
         note_auto_update(&app, &msg);
@@ -3924,12 +5262,21 @@ pub async fn auto_update_loop(app: Arc<App>) {
 fn update_summary(latest: &str, r: &Value) -> String {
     let nodes = r["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
     let agents = r["agents"].as_array().map(|a| a.len()).unwrap_or(0);
-    format!("v{}: panel {}, {} node(s), {} tunnel server(s)", latest, r["panel"].as_str().unwrap_or(""), nodes, agents)
+    format!(
+        "v{}: panel {}, {} node(s), {} tunnel server(s)",
+        latest,
+        r["panel"].as_str().unwrap_or(""),
+        nodes,
+        agents
+    )
 }
 
 fn note_auto_update(app: &App, msg: &str) {
     eprintln!("automatic update: {}", msg);
-    app.db.set("auto_update_last", &json!({ "ts": now(), "msg": msg }).to_string());
+    app.db.set(
+        "auto_update_last",
+        &json!({ "ts": now(), "msg": msg }).to_string(),
+    );
 }
 
 async fn auto_update_get(State(app): St, h: HeaderMap) -> Response {
@@ -3962,22 +5309,39 @@ mod auto_update_tests {
         let t = crate::auth::test_session(&app);
         let call = |m: &str, body: &str| {
             let (app, t) = (app.clone(), t.clone());
-            let r = axum::http::Request::builder().method(m).uri("/api/auto-update").header("authorization", format!("Bearer {}", t))
-                .header("content-type", "application/json").header("x-forwarded-for", "203.0.113.70").body(axum::body::Body::from(body.to_string())).unwrap();
+            let r = axum::http::Request::builder()
+                .method(m)
+                .uri("/api/auto-update")
+                .header("authorization", format!("Bearer {}", t))
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", "203.0.113.70")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
             async move {
                 let res = crate::api::master_router(app).oneshot(r).await.unwrap();
                 let st = res.status();
-                let b = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
-                (st, serde_json::from_slice::<serde_json::Value>(&b).unwrap_or_default())
+                let b = axum::body::to_bytes(res.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (
+                    st,
+                    serde_json::from_slice::<serde_json::Value>(&b).unwrap_or_default(),
+                )
             }
         };
         let (st, v) = call("GET", "").await;
-        assert_eq!((st.as_u16(), v["on"].as_bool(), v["signed"].as_bool()), (200, Some(false), Some(false)));
+        assert_eq!(
+            (st.as_u16(), v["on"].as_bool(), v["signed"].as_bool()),
+            (200, Some(false), Some(false))
+        );
         let (st, _) = call("PUT", r#"{"on":true}"#).await;
         assert_eq!(st.as_u16(), 409);
         // a self update refuses before it downloads anything
         app.db.set("auto_update", "");
-        assert!(crate::admin::self_update(&app).await.unwrap_err().contains("signing key"));
+        assert!(crate::admin::self_update(&app)
+            .await
+            .unwrap_err()
+            .contains("signing key"));
     }
 
     #[test]
@@ -3998,7 +5362,11 @@ mod version_gate_tests {
 
     #[test]
     fn location_is_guessed_from_what_a_server_does() {
-        let t = |e: &str, x: &str| Tunnel { entry: e.into(), exit: x.into(), ..Default::default() };
+        let t = |e: &str, x: &str| Tunnel {
+            entry: e.into(),
+            exit: x.into(),
+            ..Default::default()
+        };
         let list = vec![t("ir", "de"), t("ir2", "local")];
         assert_eq!(guess_loc("ir", &list, "", false), "iran");
         assert_eq!(guess_loc("ir2", &list, "", false), "iran");
@@ -4015,7 +5383,10 @@ mod version_gate_tests {
         assert!(!agent_knows("3.84.9", "faketcp"));
         assert!(agent_knows("3.85.0", "game"));
         assert!(agent_knows("3.86.0", "faketcp"));
-        assert!(!agent_knows("3.84.0", "hq"), "the old mask cannot talk to the authenticated one");
+        assert!(
+            !agent_knows("3.84.0", "hq"),
+            "the old mask cannot talk to the authenticated one"
+        );
         assert!(!agent_knows("3.84.0", "kcp"));
         assert!(agent_knows("3.85.0", "kcp"));
         assert!(agent_knows("3.5.2", "h2"));
@@ -4027,7 +5398,10 @@ mod version_gate_tests {
 
     #[test]
     fn rotation_skips_transports_an_agent_does_not_know() {
-        let order: Vec<String> = ["ws", "game", "faketcp", "tcp"].iter().map(|x| x.to_string()).collect();
+        let order: Vec<String> = ["ws", "game", "faketcp", "tcp"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
         let old = |tr: &str| agent_knows("3.84.0", tr);
         assert_eq!(next_transport(&order, "ws", old).as_deref(), Some("tcp"));
         assert_eq!(next_transport(&order, "tcp", old).as_deref(), Some("ws"));
@@ -4046,19 +5420,44 @@ mod route_tests {
     use super::{walk_back_by, Tunnel};
 
     fn hop(e: &str, x: &str, udp: &[&str]) -> Tunnel {
-        Tunnel { entry: e.into(), exit: x.into(), udp: udp.iter().map(|s| s.to_string()).collect(), enabled: true, ..Default::default() }
+        Tunnel {
+            entry: e.into(),
+            exit: x.into(),
+            udp: udp.iter().map(|s| s.to_string()).collect(),
+            enabled: true,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn a_multi_location_route_is_followed_to_its_first_entry() {
         // Iran → Turkey → Germany; on the Turkey hop the port moved (4002 on Turkey to 4001 on Germany)
-        let list = vec![hop("ir", "tr", &["51824", "4002"]), hop("tr", "de", &["51824", "4002:4001"])];
-        assert_eq!(walk_back_by(&list, "de", 4001, false), vec![("de".to_string(), 4001), ("tr".to_string(), 4002), ("ir".to_string(), 4002)]);
-        assert_eq!(walk_back_by(&list, "de", 51824, false).last().cloned(), Some(("ir".to_string(), 51824)));
+        let list = vec![
+            hop("ir", "tr", &["51824", "4002"]),
+            hop("tr", "de", &["51824", "4002:4001"]),
+        ];
+        assert_eq!(
+            walk_back_by(&list, "de", 4001, false),
+            vec![
+                ("de".to_string(), 4001),
+                ("tr".to_string(), 4002),
+                ("ir".to_string(), 4002)
+            ]
+        );
+        assert_eq!(
+            walk_back_by(&list, "de", 51824, false).last().cloned(),
+            Some(("ir".to_string(), 51824))
+        );
         // a port no tunnel carries stays where it is
-        assert_eq!(walk_back_by(&list, "de", 8445, false), vec![("de".to_string(), 8445)]);
+        assert_eq!(
+            walk_back_by(&list, "de", 8445, false),
+            vec![("de".to_string(), 8445)]
+        );
         // one hop only
-        assert_eq!(walk_back_by(&list, "tr", 4002, false).last().cloned(), Some(("ir".to_string(), 4002)));
+        assert_eq!(
+            walk_back_by(&list, "tr", 4002, false).last().cloned(),
+            Some(("ir".to_string(), 4002))
+        );
     }
 
     #[test]
@@ -4068,7 +5467,10 @@ mod route_tests {
         let mut b = hop("tr", "de", &["4002"]);
         b.tcp = vec!["8443:2083".into()];
         let list = vec![a, b];
-        assert_eq!(walk_back_by(&list, "de", 2083, true).last().cloned(), Some(("ir".to_string(), 443)));
+        assert_eq!(
+            walk_back_by(&list, "de", 2083, true).last().cloned(),
+            Some(("ir".to_string(), 443))
+        );
         // the UDP list does not carry it
         assert_eq!(walk_back_by(&list, "de", 2083, false).len(), 1);
     }
@@ -4076,10 +5478,12 @@ mod route_tests {
     #[test]
     fn a_loop_of_tunnels_does_not_go_round_forever() {
         let list = vec![hop("a", "b", &["5000"]), hop("b", "a", &["5000"])];
-        assert_eq!(walk_back_by(&list, "b", 5000, false), vec![("b".to_string(), 5000), ("a".to_string(), 5000)]);
+        assert_eq!(
+            walk_back_by(&list, "b", 5000, false),
+            vec![("b".to_string(), 5000), ("a".to_string(), 5000)]
+        );
     }
 }
-
 
 // ------------------------------------------------------------------ what a removal left to do on each server
 
@@ -4114,16 +5518,49 @@ fn removals() -> &'static Mutex<HashMap<String, Removal>> {
 
 /// A server's name and when it was last heard from, for a step
 pub(crate) fn step(app: &App, server: &str, what: &str, tunnel: &str) -> Step {
-    let name = if server == "local" { local_name(app) } else { servers(app).into_iter().find(|s| s.id == server).map(|s| s.name).unwrap_or_else(|| server.to_string()) };
-    let ping = seen().lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|x| x.at).unwrap_or(0);
+    let name = if server == "local" {
+        local_name(app)
+    } else {
+        servers(app)
+            .into_iter()
+            .find(|s| s.id == server)
+            .map(|s| s.name)
+            .unwrap_or_else(|| server.to_string())
+    };
+    let ping = seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(server)
+        .map(|x| x.at)
+        .unwrap_or(0);
     // the panel server stops its own Xray / DNS right away
-    let state = if server == "local" && (what == "xray" || what == "dns") { "done" } else { "wait" };
-    Step { server: server.into(), name, what: what.into(), tunnel: tunnel.into(), state: state.into(), ping, gone: 0 }
+    let state = if server == "local" && (what == "xray" || what == "dns") {
+        "done"
+    } else {
+        "wait"
+    };
+    Step {
+        server: server.into(),
+        name,
+        what: what.into(),
+        tunnel: tunnel.into(),
+        state: state.into(),
+        ping,
+        gone: 0,
+    }
 }
 
 /// A step whose server is not a tunnel server (a VPN node): the caller sets its state
 pub(crate) fn node_step(id: &str, name: &str) -> Step {
-    Step { server: format!("node:{}", id), name: name.into(), what: "node".into(), tunnel: String::new(), state: "wait".into(), ping: now(), gone: 0 }
+    Step {
+        server: format!("node:{}", id),
+        name: name.into(),
+        what: "node".into(),
+        tunnel: String::new(),
+        state: "wait".into(),
+        ping: now(),
+        gone: 0,
+    }
 }
 
 /// Starts following a removal; the id is given to the admin page, which asks how far it got
@@ -4132,7 +5569,16 @@ pub(crate) fn track(kind: &str, name: &str, steps: Vec<Step>) -> String {
     let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
     // an hour is long enough to look at it
     r.retain(|_, x| now() - x.at < 3600);
-    r.insert(id.clone(), Removal { id: id.clone(), kind: kind.into(), name: name.into(), at: now(), steps });
+    r.insert(
+        id.clone(),
+        Removal {
+            id: id.clone(),
+            kind: kind.into(),
+            name: name.into(),
+            at: now(),
+            steps,
+        },
+    );
     id
 }
 
@@ -4180,18 +5626,26 @@ fn mark_removed(app: &App, id: &str, token: &str) {
     let mut m = removed_ids(app);
     m.retain(|_, t| now() - *t < 60 * 86400);
     m.insert(id.to_string(), now());
-    app.db.set("tun_removed", &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()));
+    app.db.set(
+        "tun_removed",
+        &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
+    );
     // 3.69: its token is kept as long (sealed at rest), so the «gone» answer can be signed: an agent that knows the
     // panel signs uninstalls itself only on a signed one, never on one a man in the middle made up
-    let mut t: std::collections::HashMap<String, String> = serde_json::from_str(&app.db.get("tun_removed_tok")).unwrap_or_default();
+    let mut t: std::collections::HashMap<String, String> =
+        serde_json::from_str(&app.db.get("tun_removed_tok")).unwrap_or_default();
     t.retain(|k, _| m.contains_key(k));
     t.insert(id.to_string(), token.to_string());
-    app.db.set("tun_removed_tok", &serde_json::to_string(&t).unwrap_or_else(|_| "{}".into()));
+    app.db.set(
+        "tun_removed_tok",
+        &serde_json::to_string(&t).unwrap_or_else(|_| "{}".into()),
+    );
 }
 
 /// The token a removed server had (to sign the «gone» answer with)
 fn removed_token(app: &App, id: &str) -> Option<String> {
-    let t: std::collections::HashMap<String, String> = serde_json::from_str(&app.db.get("tun_removed_tok")).unwrap_or_default();
+    let t: std::collections::HashMap<String, String> =
+        serde_json::from_str(&app.db.get("tun_removed_tok")).unwrap_or_default();
     t.get(id).cloned().filter(|x| !x.is_empty())
 }
 
@@ -4203,7 +5657,11 @@ pub(crate) fn was_removed(app: &App, id: &str) -> bool {
 fn note_gone(server: &str) {
     let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
     for x in r.values_mut() {
-        for s in x.steps.iter_mut().filter(|s| s.server == server && s.what == "server") {
+        for s in x
+            .steps
+            .iter_mut()
+            .filter(|s| s.server == server && s.what == "server")
+        {
             s.ping = now();
             s.gone += 1;
             if s.gone >= 3 {
@@ -4218,7 +5676,11 @@ pub(crate) fn note_node(id: &str, state: &str) {
     let key = format!("node:{}", id);
     let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
     for x in r.values_mut() {
-        for s in x.steps.iter_mut().filter(|s| s.server == key && s.state != "done") {
+        for s in x
+            .steps
+            .iter_mut()
+            .filter(|s| s.server == key && s.state != "done")
+        {
             s.state = state.into();
             s.ping = now();
         }
@@ -4228,7 +5690,11 @@ pub(crate) fn note_node(id: &str, state: &str) {
 /// How far a removal got; a step whose server was not heard from for 30 seconds is "off" (it is done
 /// when the server comes back: the tunnel is not in its list any more, a removed server is told so)
 pub(crate) fn removal(id: &str) -> Option<Removal> {
-    let mut x = removals().lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()?;
+    let mut x = removals()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .cloned()?;
     for s in x.steps.iter_mut() {
         if s.state != "done" && s.what != "node" && now() - s.ping > 30 {
             s.state = "off".into();
@@ -4250,13 +5716,32 @@ mod removal_tests {
     use super::*;
 
     fn st(server: &str, what: &str, tunnel: &str) -> Step {
-        Step { server: server.into(), name: server.into(), what: what.into(), tunnel: tunnel.into(), state: "wait".into(), ping: now(), gone: 0 }
+        Step {
+            server: server.into(),
+            name: server.into(),
+            what: what.into(),
+            tunnel: tunnel.into(),
+            state: "wait".into(),
+            ping: now(),
+            gone: 0,
+        }
     }
 
     #[test]
     fn steps_finish_as_servers_report() {
-        let rid = track("server", "x", vec![st("rt_a", "server", ""), st("rt_b", "tunnel", "rt_t1"), st("rt_c", "xray", "")]);
-        let running = Status { id: "rt_t1".into(), ..Default::default() };
+        let rid = track(
+            "server",
+            "x",
+            vec![
+                st("rt_a", "server", ""),
+                st("rt_b", "tunnel", "rt_t1"),
+                st("rt_c", "xray", ""),
+            ],
+        );
+        let running = Status {
+            id: "rt_t1".into(),
+            ..Default::default()
+        };
         note_report("rt_b", std::slice::from_ref(&running), false, false);
         note_report("rt_c", &[], true, false);
         note_gone("rt_a");
@@ -4292,23 +5777,52 @@ mod quality_tests {
         Arc::new(App {
             db,
             env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         })
     }
 
     /// the two servers report: every tunnel up, the entry with one measurement of (loss, jitter) each
     fn report(at: i64, q: &[(f64, f64)]) {
         let tid = |i: usize| format!("pqt{}", i);
-        let entry: Vec<Status> = q.iter().enumerate().map(|(i, (loss, jit))| Status {
-            id: tid(i), role: "entry".into(), links: 2,
-            quality: Some(json!({"at": at, "n": 20, "loss": loss, "ping": 75, "jit": jit, "max": 90})), ..Default::default()
-        }).collect();
-        let exit: Vec<Status> = (0..q.len()).map(|i| Status { id: tid(i), role: "exit".into(), links: 2, ..Default::default() }).collect();
+        let entry: Vec<Status> = q
+            .iter()
+            .enumerate()
+            .map(|(i, (loss, jit))| Status {
+                id: tid(i),
+                role: "entry".into(),
+                links: 2,
+                quality: Some(
+                    json!({"at": at, "n": 20, "loss": loss, "ping": 75, "jit": jit, "max": 90}),
+                ),
+                ..Default::default()
+            })
+            .collect();
+        let exit: Vec<Status> = (0..q.len())
+            .map(|i| Status {
+                id: tid(i),
+                role: "exit".into(),
+                links: 2,
+                ..Default::default()
+            })
+            .collect();
         let mut sn = seen().lock().unwrap();
         for (sid, status) in [("pq_ir", entry), ("pq_de", exit)] {
-            sn.insert(sid.into(), Seen { at: now(), status, ..Default::default() });
+            sn.insert(
+                sid.into(),
+                Seen {
+                    at: now(),
+                    status,
+                    ..Default::default()
+                },
+            );
         }
     }
 
@@ -4316,26 +5830,76 @@ mod quality_tests {
     #[test]
     fn unnamed_tunnels_get_one_shape() {
         let app = test_app();
-        save_servers(&app, &[
-            TServer { id: "nm_en".into(), name: "England".into(), loc: "abroad".into(), ..Default::default() },
-            TServer { id: "nm_ir".into(), name: "IRAN 2".into(), loc: "iran".into(), ..Default::default() },
-        ]);
-        assert_eq!(default_tunnel_name(&app, "nm_ir", "nm_en", "wg"), "IR2-ENGLAND-WG");
+        save_servers(
+            &app,
+            &[
+                TServer {
+                    id: "nm_en".into(),
+                    name: "England".into(),
+                    loc: "abroad".into(),
+                    ..Default::default()
+                },
+                TServer {
+                    id: "nm_ir".into(),
+                    name: "IRAN 2".into(),
+                    loc: "iran".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(
+            default_tunnel_name(&app, "nm_ir", "nm_en", "wg"),
+            "IR2-ENGLAND-WG"
+        );
         // the abroad server dialling in: still the Iran one first
-        assert_eq!(default_tunnel_name(&app, "nm_en", "nm_ir", "game"), "IR2-ENGLAND-GAME");
-        assert_eq!(default_tunnel_name(&app, "nm_ir", "nm_en", ""), "IR2-ENGLAND");
+        assert_eq!(
+            default_tunnel_name(&app, "nm_en", "nm_ir", "game"),
+            "IR2-ENGLAND-GAME"
+        );
+        assert_eq!(
+            default_tunnel_name(&app, "nm_ir", "nm_en", ""),
+            "IR2-ENGLAND"
+        );
         assert_eq!(default_tunnel_name(&app, "", "nm_en", "game"), "");
     }
 
     #[test]
     fn a_lossy_path_is_one_alert_and_every_tunnel_shows() {
         let app = test_app();
-        save_servers(&app, &[
-            TServer { id: "pq_de".into(), name: "GERMANY".into(), loc: "abroad".into(), ..Default::default() },
-            TServer { id: "pq_ir".into(), name: "IRAN1".into(), loc: "iran".into(), ..Default::default() },
-        ]);
-        let tu = |i: usize, name: &str, tr: &str| Tunnel { id: format!("pqt{}", i), name: name.into(), entry: "pq_ir".into(), exit: "pq_de".into(), transport: tr.into(), enabled: true, ..Default::default() };
-        save_tunnels(&app, &[tu(0, "IR1-GERMANY-WG", "game"), tu(1, "IR1-GERMANY-AWG", "game"), tu(2, "IR1-GERMANY-HQ", "hq")]);
+        save_servers(
+            &app,
+            &[
+                TServer {
+                    id: "pq_de".into(),
+                    name: "GERMANY".into(),
+                    loc: "abroad".into(),
+                    ..Default::default()
+                },
+                TServer {
+                    id: "pq_ir".into(),
+                    name: "IRAN1".into(),
+                    loc: "iran".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        let tu = |i: usize, name: &str, tr: &str| Tunnel {
+            id: format!("pqt{}", i),
+            name: name.into(),
+            entry: "pq_ir".into(),
+            exit: "pq_de".into(),
+            transport: tr.into(),
+            enabled: true,
+            ..Default::default()
+        };
+        save_tunnels(
+            &app,
+            &[
+                tu(0, "IR1-GERMANY-WG", "game"),
+                tu(1, "IR1-GERMANY-AWG", "game"),
+                tu(2, "IR1-GERMANY-HQ", "hq"),
+            ],
+        );
         // not enough minutes yet: nothing is judged
         let t = now();
         report(t - 170, &[(0.0, 2.0), (0.0, 2.0), (0.0, 2.0)]);
@@ -4349,9 +5913,18 @@ mod quality_tests {
         }
         let h = super::super::quality::health(&app);
         assert_eq!(h.len(), 1, "{:?}", h);
-        assert_eq!((h[0].0.as_str(), h[0].1.as_str(), h[0].2), ("pq:pq_de|pq_ir", "IRAN1 ↔ GERMANY", false));
+        assert_eq!(
+            (h[0].0.as_str(), h[0].1.as_str(), h[0].2),
+            ("pq:pq_de|pq_ir", "IRAN1 ↔ GERMANY", false)
+        );
         let r = super::super::quality::report(&app);
-        assert!(r.contains("🔴 <b>IRAN1 ↔ GERMANY</b>") && r.contains("IR1-GERMANY-HQ · HQ-QUIC") && r.contains("🟢 IR1-GERMANY-HQ"), "{}", r);
+        assert!(
+            r.contains("🔴 <b>IRAN1 ↔ GERMANY</b>")
+                && r.contains("IR1-GERMANY-HQ · HQ-QUIC")
+                && r.contains("🟢 IR1-GERMANY-HQ"),
+            "{}",
+            r
+        );
         assert!(r.chars().count() < 4096);
         // the exit stops reporting a link of one tunnel: it shows as cut
         {
@@ -4363,14 +5936,27 @@ mod quality_tests {
         let v = super::super::quality::view(&app);
         let sv = v["servers"].as_array().unwrap();
         assert_eq!(sv.len(), 1, "{}", v);
-        assert_eq!((sv[0]["name"].as_str(), sv[0]["id"].as_str(), sv[0]["state"].as_str()), (Some("GERMANY"), Some("pq_de"), Some("bad")));
+        assert_eq!(
+            (
+                sv[0]["name"].as_str(),
+                sv[0]["id"].as_str(),
+                sv[0]["state"].as_str()
+            ),
+            (Some("GERMANY"), Some("pq_de"), Some("bad"))
+        );
         let ts = sv[0]["tunnels"].as_array().unwrap();
         assert_eq!(ts.len(), 3);
         assert!(ts.iter().all(|t| t["from"] == "IRAN1"));
         let hq = ts.iter().find(|t| t["name"] == "IR1-GERMANY-HQ").unwrap();
-        assert_eq!((hq["up"].as_bool(), hq["transport"].as_str()), (Some(false), Some("HQ-QUIC")));
+        assert_eq!(
+            (hq["up"].as_bool(), hq["transport"].as_str()),
+            (Some(false), Some("HQ-QUIC"))
+        );
         let wg = ts.iter().find(|t| t["name"] == "IR1-GERMANY-WG").unwrap();
-        assert_eq!((wg["now"]["level"].as_str(), wg["now"]["ping"].as_u64()), (Some("bad"), Some(75)));
+        assert_eq!(
+            (wg["now"]["level"].as_str(), wg["now"]["ping"].as_u64()),
+            (Some("bad"), Some(75))
+        );
         // path alerts: on by default, the switch turns them off (server alerts do not depend on it)
         assert_eq!(v["alerts"], true);
         app.db.set("path_alerts", "0");
@@ -4381,7 +5967,13 @@ mod quality_tests {
     #[test]
     fn the_verdict_needs_a_clear_improvement() {
         use super::super::quality::{judge, pair_agg, Agg};
-        let a = |loss: f64| Agg { n: 6, loss, ping: 75, jit: 5.0, max: 90 };
+        let a = |loss: f64| Agg {
+            n: 6,
+            loss,
+            ping: 75,
+            jit: 5.0,
+            max: 90,
+        };
         // 2.5 % after a bad spell is not yet good
         assert!(judge(true, &pair_agg(&[a(2.5)]).unwrap()));
         assert!(!judge(true, &pair_agg(&[a(0.5)]).unwrap()));
@@ -4399,9 +5991,15 @@ mod guard_tests {
         Arc::new(App {
             db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
             env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(Default::default()), limits: Mutex::new(Default::default()), reported: Mutex::new(Default::default()),
-            login_fails: Mutex::new(Default::default()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(Default::default()),
+            hy2_allowed: Mutex::new(Default::default()),
+            limits: Mutex::new(Default::default()),
+            reported: Mutex::new(Default::default()),
+            login_fails: Mutex::new(Default::default()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(Default::default()),
         })
     }
 
@@ -4411,24 +6009,39 @@ mod guard_tests {
     fn the_panel_confirms_or_rolls_back() {
         let app = test_app();
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online,last_sync) VALUES('n1','DE','https://de:1','de','t','{}',1,0)", &[]).unwrap();
-        save_servers(&app, &[TServer { id: "g1".into(), name: "DE".into(), node: "n1".into(), ..Default::default() }]);
+        save_servers(
+            &app,
+            &[TServer {
+                id: "g1".into(),
+                name: "DE".into(),
+                node: "n1".into(),
+                ..Default::default()
+            }],
+        );
         // not asked: nothing
         assert_eq!(guard_answer(&app, "g1", &json!({})), (false, false));
         guard_switch(&app, "g1", true);
         assert!(guard_wanted(&app, "g1"));
         // the server has not turned it on yet, then has: asked, not confirmed (too soon)
-        assert_eq!(guard_answer(&app, "g1", &json!({ "on": false })), (true, false));
+        assert_eq!(
+            guard_answer(&app, "g1", &json!({ "on": false })),
+            (true, false)
+        );
         let on = json!({ "on": true, "confirmed": false, "since": 1 });
         assert_eq!(guard_answer(&app, "g1", &on), (true, false));
         // settled, but the node did not sync since: still waiting
         guard_watch().lock().unwrap().get_mut("g1").unwrap().seen_on = now() - GUARD_SETTLE - 1;
         assert_eq!(guard_answer(&app, "g1", &on), (true, false));
         // the panel reached the node afterwards: confirmed
-        app.db.exec("UPDATE nodes SET last_sync=?1 WHERE id='n1'", &[&now()]).unwrap();
+        app.db
+            .exec("UPDATE nodes SET last_sync=?1 WHERE id='n1'", &[&now()])
+            .unwrap();
         assert_eq!(guard_answer(&app, "g1", &on), (true, true));
         // a second run: the node never answers again → given up, the switch off, the reason kept
         guard_switch(&app, "g1", true);
-        app.db.exec("UPDATE nodes SET online=0 WHERE id='n1'", &[]).unwrap();
+        app.db
+            .exec("UPDATE nodes SET online=0 WHERE id='n1'", &[])
+            .unwrap();
         assert_eq!(guard_answer(&app, "g1", &on), (true, false));
         guard_watch().lock().unwrap().get_mut("g1").unwrap().seen_on = now() - GUARD_GIVE_UP - 1;
         assert_eq!(guard_answer(&app, "g1", &on), (false, false));
@@ -4436,8 +6049,17 @@ mod guard_tests {
         assert!(app.db.get("fw_guard_note_g1").contains("could not reach"));
         // the server rolled back by itself: the switch goes off with its reason
         guard_switch(&app, "g1", true);
-        assert_eq!(guard_answer(&app, "g1", &json!({ "on": false, "note": "rolled back: the panel did not see this server working with the firewall on" })), (false, false));
-        assert!(!guard_wanted(&app, "g1") && app.db.get("fw_guard_note_g1").starts_with("rolled back"));
+        assert_eq!(
+            guard_answer(
+                &app,
+                "g1",
+                &json!({ "on": false, "note": "rolled back: the panel did not see this server working with the firewall on" })
+            ),
+            (false, false)
+        );
+        assert!(
+            !guard_wanted(&app, "g1") && app.db.get("fw_guard_note_g1").starts_with("rolled back")
+        );
         // the panel's own server has its own switch
         guard_switch(&app, "local", true);
         assert!(guard_wanted(&app, "local"));
@@ -4463,7 +6085,18 @@ mod rotate_tests {
     use std::sync::atomic::AtomicI64;
 
     fn tun(id: &str, entry: &str, tr: &str, port: u16, udp: &[&str]) -> Tunnel {
-        Tunnel { id: id.into(), name: id.into(), entry: entry.into(), exit: "de".into(), mode: "reverse".into(), transport: tr.into(), port, enabled: true, udp: udp.iter().map(|x| x.to_string()).collect(), ..Default::default() }
+        Tunnel {
+            id: id.into(),
+            name: id.into(),
+            entry: entry.into(),
+            exit: "de".into(),
+            mode: "reverse".into(),
+            transport: tr.into(),
+            port,
+            enabled: true,
+            udp: udp.iter().map(|x| x.to_string()).collect(),
+            ..Default::default()
+        }
     }
 
     /// A tunnel that switches by itself skips a transport whose port is taken on the protocol it moves to
@@ -4473,10 +6106,17 @@ mod rotate_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
         let app = Arc::new(App {
-            db, env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            db,
+            env: HashMap::new(),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         });
         // a TCP tunnel on 5000; on the same Iran server another tunnel forwards UDP 5000 (and one listens on UDP 6000)
         let me = tun("me", "ir", "tcp", 5000, &["51820:51820"]);
@@ -4491,8 +6131,14 @@ mod rotate_tests {
         // another server: free
         let far = tun("far", "ir2", "tcp", 5000, &[]);
         assert!(!rotate_clash(&app, &list, &far, "kcp"));
-        let order: Vec<String> = ["kcp", "dual", "ws"].iter().map(|x| x.to_string()).collect();
-        assert_eq!(next_transport(&order, "tcp", |tr| !rotate_clash(&app, &list, &me, tr)).as_deref(), Some("ws"));
+        let order: Vec<String> = ["kcp", "dual", "ws"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        assert_eq!(
+            next_transport(&order, "tcp", |tr| !rotate_clash(&app, &list, &me, tr)).as_deref(),
+            Some("ws")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -4509,25 +6155,76 @@ mod fwd_tests {
         let dir = std::env::temp_dir().join(format!("kanki-fwd-test-{}", rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let app = Arc::new(App {
-            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()), env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
+            env: HashMap::new(),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         });
-        save_servers(&app, &[
-            TServer { id: "fw_ir".into(), name: "IRAN".into(), loc: "iran".into(), addr: "ir.example.com".into(), ..Default::default() },
-            TServer { id: "fw_de".into(), name: "DE".into(), addr: "de.example.com".into(), ..Default::default() },
-        ]);
+        save_servers(
+            &app,
+            &[
+                TServer {
+                    id: "fw_ir".into(),
+                    name: "IRAN".into(),
+                    loc: "iran".into(),
+                    addr: "ir.example.com".into(),
+                    ..Default::default()
+                },
+                TServer {
+                    id: "fw_de".into(),
+                    name: "DE".into(),
+                    addr: "de.example.com".into(),
+                    ..Default::default()
+                },
+            ],
+        );
         {
             let mut sn = seen().lock().unwrap();
-            sn.insert("fw_ir".into(), Seen { at: now(), ip: "198.51.100.10".into(), version: "3.59.0".into(), ..Default::default() });
-            sn.insert("fw_de".into(), Seen { at: now(), ip: "203.0.113.20".into(), version: "3.59.0".into(), ..Default::default() });
+            sn.insert(
+                "fw_ir".into(),
+                Seen {
+                    at: now(),
+                    ip: "198.51.100.10".into(),
+                    version: "3.59.0".into(),
+                    ..Default::default()
+                },
+            );
+            sn.insert(
+                "fw_de".into(),
+                Seen {
+                    at: now(),
+                    ip: "203.0.113.20".into(),
+                    version: "3.59.0".into(),
+                    ..Default::default()
+                },
+            );
         }
-        let mut t = Tunnel { id: "fwa".into(), name: "d".into(), entry: "fw_ir".into(), exit: "fw_de".into(), kind: "fwd".into(), enabled: true, udp: vec!["4000".into()], tcp: vec!["8443:443".into()], ..Default::default() };
+        let mut t = Tunnel {
+            id: "fwa".into(),
+            name: "d".into(),
+            entry: "fw_ir".into(),
+            exit: "fw_de".into(),
+            kind: "fwd".into(),
+            enabled: true,
+            udp: vec!["4000".into()],
+            tcp: vec!["8443:443".into()],
+            ..Default::default()
+        };
         fwd_apply_body(&[], &mut t, &json!({ "mode": "gre" })).unwrap();
         assert!(t.fwd.gre() && t.fwd.n == 1 && t.port == 0 && t.transport == "fwd");
         // a second GRE tunnel gets another link number; a bad mode or target is refused
-        let mut t2 = Tunnel { id: "fwb".into(), kind: "fwd".into(), ..t.clone() };
+        let mut t2 = Tunnel {
+            id: "fwb".into(),
+            kind: "fwd".into(),
+            ..t.clone()
+        };
         t2.fwd = FwdCfg::default();
         fwd_apply_body(&[t.clone()], &mut t2, &json!({ "mode": "gre" })).unwrap();
         assert_eq!(t2.fwd.n, 2);
@@ -4538,14 +6235,34 @@ mod fwd_tests {
         assert!(fwd_checks(&app, &t).is_ok());
         save_tunnels(&app, &[t.clone()]);
         // each end: its own spec with the other server's public IPv4, not its name
-        let e = specs_for(&app, "fw_ir").into_iter().find(|s| s.id == "fwa").unwrap();
+        let e = specs_for(&app, "fw_ir")
+            .into_iter()
+            .find(|s| s.id == "fwa")
+            .unwrap();
         let f = e.fwd.unwrap();
-        assert_eq!((f.role.as_str(), f.peer.as_str(), f.n, f.mode.as_str()), ("entry", "203.0.113.20", 1, "gre"));
-        let x = specs_for(&app, "fw_de").into_iter().find(|s| s.id == "fwa").unwrap().fwd.unwrap();
-        assert_eq!((x.role.as_str(), x.peer.as_str()), ("exit", "198.51.100.10"));
+        assert_eq!(
+            (f.role.as_str(), f.peer.as_str(), f.n, f.mode.as_str()),
+            ("entry", "203.0.113.20", 1, "gre")
+        );
+        let x = specs_for(&app, "fw_de")
+            .into_iter()
+            .find(|s| s.id == "fwa")
+            .unwrap()
+            .fwd
+            .unwrap();
+        assert_eq!(
+            (x.role.as_str(), x.peer.as_str()),
+            ("exit", "198.51.100.10")
+        );
         // the second config of a core on UDP 4000 of the exit goes through the Iran server, like any tunnel
-        assert_eq!(port_entry_at(&app, "fw_de", 4000, false, ""), Some(("fw_ir".to_string(), 4000)));
-        assert_eq!(port_entry_at(&app, "fw_de", 443, true, ""), Some(("fw_ir".to_string(), 8443)));
+        assert_eq!(
+            port_entry_at(&app, "fw_de", 4000, false, ""),
+            Some(("fw_ir".to_string(), 4000))
+        );
+        assert_eq!(
+            port_entry_at(&app, "fw_de", 443, true, ""),
+            Some(("fw_ir".to_string(), 8443))
+        );
         // an agent too old for it
         seen().lock().unwrap().get_mut("fw_de").unwrap().version = "3.58.1".into();
         assert!(fwd_checks(&app, &t).unwrap_err().contains("3.59.0"));
@@ -4558,21 +6275,68 @@ mod fwd_tests {
         let dir = std::env::temp_dir().join(format!("kanki-kup-test-{}", rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let app = Arc::new(App {
-            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()), env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
+            env: HashMap::new(),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         });
-        save_servers(&app, &[
-            TServer { id: "ku_ir".into(), name: "IRAN".into(), loc: "iran".into(), addr: "ir.example.com".into(), ..Default::default() },
-            TServer { id: "ku_tr".into(), name: "TR".into(), addr: "tr.example.com".into(), ..Default::default() },
-        ]);
+        save_servers(
+            &app,
+            &[
+                TServer {
+                    id: "ku_ir".into(),
+                    name: "IRAN".into(),
+                    loc: "iran".into(),
+                    addr: "ir.example.com".into(),
+                    ..Default::default()
+                },
+                TServer {
+                    id: "ku_tr".into(),
+                    name: "TR".into(),
+                    addr: "tr.example.com".into(),
+                    ..Default::default()
+                },
+            ],
+        );
         {
             let mut sn = seen().lock().unwrap();
-            sn.insert("ku_ir".into(), Seen { at: now(), ip: "198.51.100.11".into(), version: KUP_FROM.into(), ..Default::default() });
-            sn.insert("ku_tr".into(), Seen { at: now(), ip: "203.0.113.21".into(), version: KUP_FROM.into(), ..Default::default() });
+            sn.insert(
+                "ku_ir".into(),
+                Seen {
+                    at: now(),
+                    ip: "198.51.100.11".into(),
+                    version: KUP_FROM.into(),
+                    ..Default::default()
+                },
+            );
+            sn.insert(
+                "ku_tr".into(),
+                Seen {
+                    at: now(),
+                    ip: "203.0.113.21".into(),
+                    version: KUP_FROM.into(),
+                    ..Default::default()
+                },
+            );
         }
-        let mut t = Tunnel { id: "kua".into(), name: "u".into(), entry: "ku_ir".into(), exit: "ku_tr".into(), kind: "kup".into(), enabled: true, port: 29000, udp: vec!["51820".into(), "4000".into(), "1443:443".into()], ..Default::default() };
+        let mut t = Tunnel {
+            id: "kua".into(),
+            name: "u".into(),
+            entry: "ku_ir".into(),
+            exit: "ku_tr".into(),
+            kind: "kup".into(),
+            enabled: true,
+            port: 29000,
+            udp: vec!["51820".into(), "4000".into(), "1443:443".into()],
+            ..Default::default()
+        };
         kup_apply_body(&mut t, &json!({ "raw_mode": "faketcp", "seq_mode": 4 })).unwrap();
         let key = t.kup.clone().unwrap().key;
         assert!(crate::tunnel::kup::key_ok(&key) && t.transport == "kup" && t.mode == "direct");
@@ -4583,56 +6347,139 @@ mod fwd_tests {
         kup_apply_body(&mut t2, &json!({ "new_key": true })).unwrap();
         assert_ne!(t2.kup.unwrap().key, key);
         // UDP only, one port in ICMP mode, only known values
-        assert!(kup_apply_body(&mut Tunnel { tcp: vec!["443".into()], ..t.clone() }, &json!({})).is_err());
+        assert!(kup_apply_body(
+            &mut Tunnel {
+                tcp: vec!["443".into()],
+                ..t.clone()
+            },
+            &json!({})
+        )
+        .is_err());
         assert!(kup_apply_body(&mut t.clone(), &json!({ "raw_mode": "icmp" })).is_err());
-        assert!(kup_apply_body(&mut t.clone(), &json!({ "raw_mode": "faketcp\n--clear" })).is_err());
+        assert!(
+            kup_apply_body(&mut t.clone(), &json!({ "raw_mode": "faketcp\n--clear" })).is_err()
+        );
         assert!(kup_apply_body(&mut t.clone(), &json!({ "cipher": "rc4" })).is_err());
-        assert!(kup_apply_body(&mut Tunnel { target: "1.2.3.4; reboot".into(), ..t.clone() }, &json!({})).is_err());
-        assert!(kup_apply_body(&mut Tunnel { port: 65535, ..t.clone() }, &json!({})).is_err());
+        assert!(kup_apply_body(
+            &mut Tunnel {
+                target: "1.2.3.4; reboot".into(),
+                ..t.clone()
+            },
+            &json!({})
+        )
+        .is_err());
+        assert!(kup_apply_body(
+            &mut Tunnel {
+                port: 65535,
+                ..t.clone()
+            },
+            &json!({})
+        )
+        .is_err());
         assert!(kup_checks(&app, &t).is_ok());
         save_tunnels(&app, &[t.clone()]);
         // the entry listens on the users' UDP ports (in port order) and dials the exit's public IPv4 on port + i
-        let e = specs_for(&app, "ku_ir").into_iter().find(|s| s.id == "kua").unwrap().kup.unwrap();
-        assert_eq!(e.iter().map(|w| (w.listen, w.host.as_str(), w.port)).collect::<Vec<_>>(), vec![(1443, "203.0.113.21", 29000), (4000, "203.0.113.21", 29001), (51820, "203.0.113.21", 29002)]);
+        let e = specs_for(&app, "ku_ir")
+            .into_iter()
+            .find(|s| s.id == "kua")
+            .unwrap()
+            .kup
+            .unwrap();
+        assert_eq!(
+            e.iter()
+                .map(|w| (w.listen, w.host.as_str(), w.port))
+                .collect::<Vec<_>>(),
+            vec![
+                (1443, "203.0.113.21", 29000),
+                (4000, "203.0.113.21", 29001),
+                (51820, "203.0.113.21", 29002)
+            ]
+        );
         // the exit listens on the raw ports and hands the datagrams to the cores on 127.0.0.1
-        let x = specs_for(&app, "ku_tr").into_iter().find(|s| s.id == "kua").unwrap().kup.unwrap();
-        assert_eq!(x.iter().map(|w| (w.listen, w.host.as_str(), w.port)).collect::<Vec<_>>(), vec![(29000, "", 443), (29001, "", 4000), (29002, "", 51820)]);
-        assert!(e.iter().chain(x.iter()).all(|w| w.cfg == e[0].cfg && w.cfg.seq_mode == 4 && w.cfg.key == key));
+        let x = specs_for(&app, "ku_tr")
+            .into_iter()
+            .find(|s| s.id == "kua")
+            .unwrap()
+            .kup
+            .unwrap();
+        assert_eq!(
+            x.iter()
+                .map(|w| (w.listen, w.host.as_str(), w.port))
+                .collect::<Vec<_>>(),
+            vec![(29000, "", 443), (29001, "", 4000), (29002, "", 51820)]
+        );
+        assert!(e
+            .iter()
+            .chain(x.iter())
+            .all(|w| w.cfg == e[0].cfg && w.cfg.seq_mode == 4 && w.cfg.key == key));
         // what it holds: TCP 29000-29002 on the exit (faketcp), UDP 51820/4000/1443 on the entry
         let needs = tunnel_needs(&t);
-        assert!(needs.contains(&("ku_tr".into(), 29002, false)) && needs.contains(&("ku_ir".into(), 1443, true)) && !needs.contains(&("ku_tr".into(), 29003, false)));
+        assert!(
+            needs.contains(&("ku_tr".into(), 29002, false))
+                && needs.contains(&("ku_ir".into(), 1443, true))
+                && !needs.contains(&("ku_tr".into(), 29003, false))
+        );
         // the second configs on UDP 4000 and 443 of the exit go through the Iran server
-        assert_eq!(port_entry_at(&app, "ku_tr", 4000, false, ""), Some(("ku_ir".to_string(), 4000)));
-        assert_eq!(port_entry_at(&app, "ku_tr", 443, false, ""), Some(("ku_ir".to_string(), 1443)));
+        assert_eq!(
+            port_entry_at(&app, "ku_tr", 4000, false, ""),
+            Some(("ku_ir".to_string(), 4000))
+        );
+        assert_eq!(
+            port_entry_at(&app, "ku_tr", 443, false, ""),
+            Some(("ku_ir".to_string(), 1443))
+        );
         // (3.63) the measuring pair: the next free raw port on the exit, its own udp2raw on both sides
         let mut tp = t.clone();
         kup_probe_port(&app, &mut tp);
         assert_eq!(tp.kup.as_ref().unwrap().probe_port, 29003);
         save_tunnels(&app, &[tp.clone()]);
-        let e = specs_for(&app, "ku_ir").into_iter().find(|s| s.id == "kua").unwrap().kup.unwrap();
+        let e = specs_for(&app, "ku_ir")
+            .into_iter()
+            .find(|s| s.id == "kua")
+            .unwrap()
+            .kup
+            .unwrap();
         let pe = e.iter().find(|w| w.probe).unwrap();
-        assert_eq!((pe.listen, pe.port, e.iter().filter(|w| !w.probe).count()), (0, 29003, 3));
-        let x = specs_for(&app, "ku_tr").into_iter().find(|s| s.id == "kua").unwrap().kup.unwrap();
+        assert_eq!(
+            (pe.listen, pe.port, e.iter().filter(|w| !w.probe).count()),
+            (0, 29003, 3)
+        );
+        let x = specs_for(&app, "ku_tr")
+            .into_iter()
+            .find(|s| s.id == "kua")
+            .unwrap()
+            .kup
+            .unwrap();
         let px = x.iter().find(|w| w.probe).unwrap();
         assert_eq!((px.listen, px.port), (29003, 0));
         assert!(tunnel_needs(&tp).contains(&("ku_tr".into(), 29003, false)));
         // kept on the next save; ICMP mode has none
         kup_probe_port(&app, &mut tp);
         assert_eq!(tp.kup.as_ref().unwrap().probe_port, 29003);
-        let mut ti = Tunnel { udp: vec!["51820".into()], ..tp.clone() };
+        let mut ti = Tunnel {
+            udp: vec!["51820".into()],
+            ..tp.clone()
+        };
         kup_apply_body(&mut ti, &json!({ "raw_mode": "icmp" })).unwrap();
         kup_probe_port(&app, &mut ti);
         assert_eq!(ti.kup.as_ref().unwrap().probe_port, 0);
-        assert!(!specs_for(&app, "ku_ir").into_iter().any(|s| s.kup.is_some_and(|k| k.iter().any(|w| w.probe && w.cfg.raw_mode == "icmp"))));
+        assert!(!specs_for(&app, "ku_ir").into_iter().any(|s| s
+            .kup
+            .is_some_and(|k| k.iter().any(|w| w.probe && w.cfg.raw_mode == "icmp"))));
         save_tunnels(&app, &[t.clone()]);
         // (3.63) the smart test's other kinds: a real tunnel of each, with its own keys and port
         let mut ids = vec![];
         for (i, k) in PROBE_KINDS.iter().enumerate() {
-            let x = probe_extra(&app, "abc123", k, "ku_ir", "ku_tr", 39000 + i as u16).unwrap_or_else(|e| panic!("{}: {}", k, e));
+            let x = probe_extra(&app, "abc123", k, "ku_ir", "ku_tr", 39000 + i as u16)
+                .unwrap_or_else(|e| panic!("{}: {}", k, e));
             assert!(x.id.starts_with("probe-abc123-x-") && x.enabled && x.entry == "ku_ir");
             match x.kind.as_str() {
                 "kup" => assert_eq!(x.kup.as_ref().unwrap().probe_port, 39000 + i as u16),
-                "hy2" => assert!(x.hy2.port == 39000 + i as u16 && !x.hy2.auth.is_empty() && !x.hy2.pin.is_empty()),
+                "hy2" => assert!(
+                    x.hy2.port == 39000 + i as u16
+                        && !x.hy2.auth.is_empty()
+                        && !x.hy2.pin.is_empty()
+                ),
                 "awg" => assert!(x.awg.port == 39000 + i as u16 && !x.awg.entry_priv.is_empty()),
                 "fwd" => assert!(x.fwd.gre() && x.fwd.n > 0),
                 o => panic!("{}", o),
@@ -4643,17 +6490,36 @@ mod fwd_tests {
         ids.dedup();
         assert_eq!(ids.len(), PROBE_KINDS.len());
         // what one run through it means: ping and loss, a game score, nothing for download
-        let r = probe_extra_result(Some(&json!({ "n": 20, "loss": 5.0, "ping": 80, "jit": 2.5 })), "", 10);
-        assert!(r["done"].as_bool().unwrap() && r["udp_loss"].as_f64() == Some(5.0) && r["scores"]["gaming"].as_f64().unwrap() > 50.0 && r["scores"]["speed"].is_null());
-        assert_eq!(probe_extra_result(None, "", 10)["done"].as_bool(), Some(false));
-        assert!(probe_extra_result(Some(&json!({ "loss": 100.0 })), "x", 95)["error"].as_str() == Some("x"));
+        let r = probe_extra_result(
+            Some(&json!({ "n": 20, "loss": 5.0, "ping": 80, "jit": 2.5 })),
+            "",
+            10,
+        );
+        assert!(
+            r["done"].as_bool().unwrap()
+                && r["udp_loss"].as_f64() == Some(5.0)
+                && r["scores"]["gaming"].as_f64().unwrap() > 50.0
+                && r["scores"]["speed"].is_null()
+        );
+        assert_eq!(
+            probe_extra_result(None, "", 10)["done"].as_bool(),
+            Some(false)
+        );
+        assert!(
+            probe_extra_result(Some(&json!({ "loss": 100.0 })), "x", 95)["error"].as_str()
+                == Some("x")
+        );
         // (3.63.1) KANKI-UP alone: no Kanki transport is added behind its back
-        let (tr, kd) = probe_wanted(&json!({ "transports": [], "kinds": ["kup-faketcp", "kup-udp"] }));
+        let (tr, kd) =
+            probe_wanted(&json!({ "transports": [], "kinds": ["kup-faketcp", "kup-udp"] }));
         assert!(tr.is_empty() && kd == vec!["kup-faketcp".to_string(), "kup-udp".to_string()]);
         let (tr, kd) = probe_wanted(&json!({ "transports": ["game"], "kinds": [] }));
         assert!(tr == vec!["game".to_string()] && kd.is_empty());
         let (tr, kd) = probe_wanted(&json!({}));
-        assert_eq!((tr.len(), kd.len()), (PROBE_TRANSPORTS.len(), PROBE_KINDS.len()));
+        assert_eq!(
+            (tr.len(), kd.len()),
+            (PROBE_TRANSPORTS.len(), PROBE_KINDS.len())
+        );
         let (tr, _) = probe_wanted(&json!({ "transports": [], "kinds": [] }));
         assert_eq!(tr.len(), PROBE_TRANSPORTS.len());
         // an agent too old for it
@@ -4667,7 +6533,18 @@ mod input_tests {
     use super::*;
 
     fn t(id: &str, kind: &str, entry: &str, exit: &str, tr: &str, port: u16) -> Tunnel {
-        Tunnel { id: id.into(), name: id.into(), kind: kind.into(), entry: entry.into(), exit: exit.into(), mode: "reverse".into(), transport: tr.into(), port, enabled: true, ..Default::default() }
+        Tunnel {
+            id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+            entry: entry.into(),
+            exit: exit.into(),
+            mode: "reverse".into(),
+            transport: tr.into(),
+            port,
+            enabled: true,
+            ..Default::default()
+        }
     }
 
     /// 3.85: Hysteria2 and plain AmneziaWG count in the one port rule, which save, enable and rotation share
@@ -4688,7 +6565,8 @@ mod input_tests {
         let mut q = t("q", "", "fr", "de", "quic", 8443);
         q.mode = "direct".into();
         q.udp = vec!["5000".into()];
-        assert!(clash_with(&[hy.clone()], &q).is_some_and(|e| e.contains("UDP port 8443") && e.contains("\"hy\"")));
+        assert!(clash_with(&[hy.clone()], &q)
+            .is_some_and(|e| e.contains("UDP port 8443") && e.contains("\"hy\"")));
         // TCP on the same number is another socket
         q.transport = "tcp".into();
         assert!(clash_with(&[hy.clone()], &q).is_none());
@@ -4717,17 +6595,40 @@ mod input_tests {
     #[test]
     fn update_hosts_gre_slots_and_versions() {
         assert_eq!(addr_host("https://[2001:DB8::1]:8443/x"), "2001:db8::1");
-        assert_eq!(addr_host("http://Node.Example.com:2053"), "node.example.com");
+        assert_eq!(
+            addr_host("http://Node.Example.com:2053"),
+            "node.example.com"
+        );
         assert_eq!(addr_host("1.2.3.4"), "1.2.3.4");
-        let mut list: Vec<TServer> = (1..=250u8).map(|n| TServer { id: format!("s{n}"), gre_n: n, gre_ip: "1.1.1.1".into(), ..Default::default() }).collect();
-        list.push(TServer { id: "new".into(), ..Default::default() });
+        let mut list: Vec<TServer> = (1..=250u8)
+            .map(|n| TServer {
+                id: format!("s{n}"),
+                gre_n: n,
+                gre_ip: "1.1.1.1".into(),
+                ..Default::default()
+            })
+            .collect();
+        list.push(TServer {
+            id: "new".into(),
+            ..Default::default()
+        });
         let e = gre_apply_body(&mut list, "new", &json!({ "gre_ip": "2.2.2.2" }));
         assert!(e.is_err());
-        assert!(list.iter().find(|x| x.id == "new").is_some_and(|x| x.gre_n == 0 && x.gre_ip.is_empty()), "nothing half set");
+        assert!(
+            list.iter()
+                .find(|x| x.id == "new")
+                .is_some_and(|x| x.gre_n == 0 && x.gre_ip.is_empty()),
+            "nothing half set"
+        );
         list.remove(4);
         assert!(gre_apply_body(&mut list, "new", &json!({ "gre_ip": "2.2.2.2" })).is_ok());
-        assert_eq!(list.iter().find(|x| x.id == "new").map(|x| x.gre_n), Some(5));
-        assert!(ver_lt("3.9.0", "3.10.0") && !ver_lt("3.85.1", "3.85.0") && !ver_lt("3.85.0", "3.85.0"));
+        assert_eq!(
+            list.iter().find(|x| x.id == "new").map(|x| x.gre_n),
+            Some(5)
+        );
+        assert!(
+            ver_lt("3.9.0", "3.10.0") && !ver_lt("3.85.1", "3.85.0") && !ver_lt("3.85.0", "3.85.0")
+        );
     }
 
     /// 3.85: a removed server's removal moves on only for the server itself; the token stays out of the list
@@ -4738,61 +6639,168 @@ mod input_tests {
         mark_removed(&app, &id, "the-old-token-0123456789");
         removals().lock().unwrap_or_else(|e| e.into_inner()).insert(
             id.clone(),
-            Removal { id: id.clone(), kind: "server".into(), name: "x".into(), at: now(), steps: vec![Step { server: id.clone(), name: "x".into(), what: "server".into(), tunnel: String::new(), state: "wait".into(), ping: 0, gone: 0 }] },
+            Removal {
+                id: id.clone(),
+                kind: "server".into(),
+                name: "x".into(),
+                at: now(),
+                steps: vec![Step {
+                    server: id.clone(),
+                    name: "x".into(),
+                    what: "server".into(),
+                    tunnel: String::new(),
+                    state: "wait".into(),
+                    ping: 0,
+                    gone: 0,
+                }],
+            },
         );
-        let gone = || removals().lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|r| r.steps[0].gone).unwrap_or(99);
-        let report = |tok: &str| axum::body::Bytes::from(serde_json::to_vec(&json!({ "id": id, "token": tok })).unwrap_or_default());
+        let gone = || {
+            removals()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&id)
+                .map(|r| r.steps[0].gone)
+                .unwrap_or(99)
+        };
+        let report = |tok: &str| {
+            axum::body::Bytes::from(
+                serde_json::to_vec(&json!({ "id": id, "token": tok })).unwrap_or_default(),
+            )
+        };
         for bad in ["", "guess"] {
             let r = agent_report(State(app.clone()), HeaderMap::new(), report(bad)).await;
             assert_eq!(r.status(), StatusCode::FORBIDDEN);
         }
         assert_eq!(gone(), 0, "a stranger did not move the removal on");
-        let r = agent_report(State(app.clone()), HeaderMap::new(), report("the-old-token-0123456789")).await;
+        let r = agent_report(
+            State(app.clone()),
+            HeaderMap::new(),
+            report("the-old-token-0123456789"),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::GONE);
         assert_eq!(gone(), 1);
-        removals().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        removals()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     }
 
     #[test]
     fn hosts_paths_and_ports_with_a_line_break_or_quote_are_refused() {
-        for ok in ["", "de.kanki-ping.store", "1.2.3.4", "2001:db8::1", "[2001:db8::1]", " cdn.example.com "] {
+        for ok in [
+            "",
+            "de.kanki-ping.store",
+            "1.2.3.4",
+            "2001:db8::1",
+            "[2001:db8::1]",
+            " cdn.example.com ",
+        ] {
             assert!(host_field("x", ok).is_ok(), "{ok}");
         }
         assert_eq!(host_field("x", " a.b ").as_deref(), Ok("a.b"));
-        for bad in ["a.b\nExecStart=/bin/sh", "a b", "a\"b", "-o.example.com", "a..b", "[1.2.3.4]", "a.b:443", "x-.y", &"a".repeat(64)] {
+        for bad in [
+            "a.b\nExecStart=/bin/sh",
+            "a b",
+            "a\"b",
+            "-o.example.com",
+            "a..b",
+            "[1.2.3.4]",
+            "a.b:443",
+            "x-.y",
+            &"a".repeat(64),
+        ] {
             assert!(host_field("x", bad).is_err(), "{bad:?}");
         }
         assert_eq!(path_field("/ws?ed=2048").as_deref(), Ok("/ws?ed=2048"));
         for bad in ["ws", "/a b", "/a\r\nX: y", "/\"x"] {
             assert!(path_field(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(port_list("p", &json!(["443", "2222:22", "1000-1010"])).map(|l| l.len()), Ok(3));
+        assert_eq!(
+            port_list("p", &json!(["443", "2222:22", "1000-1010"])).map(|l| l.len()),
+            Ok(3)
+        );
         assert_eq!(port_list("p", &json!("80, 443")).map(|l| l.len()), Ok(2));
-        for bad in [json!(["443\nx"]), json!(["0"]), json!(["a:b"]), json!(["70000"])] {
+        for bad in [
+            json!(["443\nx"]),
+            json!(["0"]),
+            json!(["a:b"]),
+            json!(["70000"]),
+        ] {
             assert!(port_list("p", &bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn awg_and_hy2_bodies_refuse_injected_values() {
-        let mut t = Tunnel { id: "a".into(), kind: "awg".into(), ..Default::default() };
-        assert!(awg_apply_body(&[], &mut t, &json!({ "port": 51820, "fwd_tcp": ["80\nPostUp=x"] })).is_err());
-        let mut t = Tunnel { id: "a".into(), kind: "awg".into(), ..Default::default() };
-        assert!(awg_apply_body(&[], &mut t, &json!({ "port": 51820, "fwd_tcp": ["8080:80"] })).is_ok());
+        let mut t = Tunnel {
+            id: "a".into(),
+            kind: "awg".into(),
+            ..Default::default()
+        };
+        assert!(awg_apply_body(
+            &[],
+            &mut t,
+            &json!({ "port": 51820, "fwd_tcp": ["80\nPostUp=x"] })
+        )
+        .is_err());
+        let mut t = Tunnel {
+            id: "a".into(),
+            kind: "awg".into(),
+            ..Default::default()
+        };
+        assert!(awg_apply_body(
+            &[],
+            &mut t,
+            &json!({ "port": 51820, "fwd_tcp": ["8080:80"] })
+        )
+        .is_ok());
         assert_eq!(t.awg.fwd_tcp, vec!["8080:80".to_string()]);
-        let mut t = Tunnel { id: "h".into(), kind: "hy2".into(), ..Default::default() };
-        assert!(hy2_apply_body(&[], &mut t, &json!({ "port": 443, "sni": "bing.com\nacl: x" })).is_err());
+        let mut t = Tunnel {
+            id: "h".into(),
+            kind: "hy2".into(),
+            ..Default::default()
+        };
+        assert!(hy2_apply_body(
+            &[],
+            &mut t,
+            &json!({ "port": 443, "sni": "bing.com\nacl: x" })
+        )
+        .is_err());
     }
 
     #[test]
     fn cdn_edges_read_with_and_without_port_and_ipv6() {
-        assert_eq!(parse_edge("cdn.example.com"), Some(("cdn.example.com".into(), 443)));
-        assert_eq!(parse_edge("cdn.example.com:8443"), Some(("cdn.example.com".into(), 8443)));
+        assert_eq!(
+            parse_edge("cdn.example.com"),
+            Some(("cdn.example.com".into(), 443))
+        );
+        assert_eq!(
+            parse_edge("cdn.example.com:8443"),
+            Some(("cdn.example.com".into(), 8443))
+        );
         assert_eq!(parse_edge("1.2.3.4:2053"), Some(("1.2.3.4".into(), 2053)));
-        assert_eq!(parse_edge("2606:4700::1"), Some(("2606:4700::1".into(), 443)));
-        assert_eq!(parse_edge("[2606:4700::1]"), Some(("2606:4700::1".into(), 443)));
-        assert_eq!(parse_edge("[2606:4700::1]:2096"), Some(("2606:4700::1".into(), 2096)));
-        for bad in ["[1.2.3.4]:443", "[2606::1]x", "a.b:0", "a.b:x", "a b:443", "[::1]:99999"] {
+        assert_eq!(
+            parse_edge("2606:4700::1"),
+            Some(("2606:4700::1".into(), 443))
+        );
+        assert_eq!(
+            parse_edge("[2606:4700::1]"),
+            Some(("2606:4700::1".into(), 443))
+        );
+        assert_eq!(
+            parse_edge("[2606:4700::1]:2096"),
+            Some(("2606:4700::1".into(), 2096))
+        );
+        for bad in [
+            "[1.2.3.4]:443",
+            "[2606::1]x",
+            "a.b:0",
+            "a.b:x",
+            "a b:443",
+            "[::1]:99999",
+        ] {
             assert_eq!(parse_edge(bad), None, "{bad}");
         }
     }
@@ -4801,14 +6809,26 @@ mod input_tests {
     fn edits_of_the_server_list_at_the_same_time_all_stay() {
         let app = super::quality_tests::test_app();
         let ids: Vec<String> = (0..16).map(|i| format!("lk{i}")).collect();
-        save_servers(&app, &ids.iter().map(|id| TServer { id: id.clone(), ..Default::default() }).collect::<Vec<_>>());
+        save_servers(
+            &app,
+            &ids.iter()
+                .map(|id| TServer {
+                    id: id.clone(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        );
         std::thread::scope(|sc| {
             for id in &ids {
                 let app = &app;
                 sc.spawn(move || set_guard(app, id, true));
             }
         });
-        let on: Vec<String> = servers(&app).into_iter().filter(|s| s.fw_guard).map(|s| s.id).collect();
+        let on: Vec<String> = servers(&app)
+            .into_iter()
+            .filter(|s| s.fw_guard)
+            .map(|s| s.id)
+            .collect();
         assert_eq!(on.len(), 16, "lost updates: only {on:?}");
     }
 

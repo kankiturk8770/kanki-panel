@@ -23,13 +23,19 @@ pub const SEAL: &str = "kseal1";
 /// The device id the app sent, when it looks like one
 pub fn device_id(h: &HeaderMap) -> Option<String> {
     let d = h.get("x-kanki-device")?.to_str().ok()?.trim();
-    let ok = (6..=128).contains(&d.len()) && d.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c));
+    let ok = (6..=128).contains(&d.len())
+        && d.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c));
     ok.then(|| d.to_string())
 }
 
 /// The request comes from a Kanki app that can open sealed configs
 pub fn wants_seal(h: &HeaderMap) -> bool {
-    device_id(h).is_some() && h.get("x-kanki-seal").and_then(|v| v.to_str().ok()).map(|v| v.trim() == SEAL).unwrap_or(false)
+    device_id(h).is_some()
+        && h.get("x-kanki-seal")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim() == SEAL)
+            .unwrap_or(false)
 }
 
 /// Phone or PC from the system part of a user agent ("" when it does not say)
@@ -37,13 +43,31 @@ fn system_of(l: &str) -> &'static str {
     let has = |s: &str| l.contains(s);
     // Android (also "Dalvik/… Android 13" and okhttp, the HTTP library of most Android apps), iPhone / iPad
     // (CFNetwork/Darwin without "macintosh" is iOS), then the desktop systems
-    if has("android") || has("dalvik") || has("okhttp") || has("iphone") || has("ipad") || has("ipod") || has("ios") || has("mobile") {
+    if has("android")
+        || has("dalvik")
+        || has("okhttp")
+        || has("iphone")
+        || has("ipad")
+        || has("ipod")
+        || has("ios")
+        || has("mobile")
+    {
         return "mobile";
     }
     if has("cfnetwork") || has("darwin") {
-        return if has("macintosh") || has("mac os") || has("macos") { "pc" } else { "mobile" };
+        return if has("macintosh") || has("mac os") || has("macos") {
+            "pc"
+        } else {
+            "mobile"
+        };
     }
-    if has("windows") || has("macintosh") || has("mac os") || has("macos") || has("linux") || has("x11") {
+    if has("windows")
+        || has("macintosh")
+        || has("mac os")
+        || has("macos")
+        || has("linux")
+        || has("x11")
+    {
         return "pc";
     }
     ""
@@ -61,21 +85,45 @@ pub fn kind_of(ua: &str) -> (&'static str, &'static str) {
     }
     // other VPN apps first: their names say more than the system part
     for (k, kind, name) in [
-        ("v2rayng", "mobile", "v2rayNG"), ("v2box", "mobile", "V2Box"), ("streisand", "mobile", "Streisand"),
-        ("shadowrocket", "mobile", "Shadowrocket"), ("foxray", "mobile", "FoXray"), ("npvtunnel", "mobile", "NPV Tunnel"),
-        ("clashmetaforandroid", "mobile", "Clash"), ("sfa/", "mobile", "sing-box"), ("sfi/", "mobile", "sing-box"),
-        ("nekobox", "", "NekoBox"), ("hiddify", "", "Hiddify"), ("v2rayn", "pc", "v2rayN"), ("nekoray", "pc", "NekoRay"),
-        ("clash-verge", "pc", "Clash"), ("clashx", "pc", "Clash"), ("flclash", "", "Clash"), ("clash", "", "Clash"),
-        ("sing-box", "", "sing-box"), ("singbox", "", "sing-box"), ("wireguard", "", "WireGuard"),
-        ("amnezia", "", "AmneziaVPN"), ("happ", "", "Happ"), ("karing", "", "Karing"),
+        ("v2rayng", "mobile", "v2rayNG"),
+        ("v2box", "mobile", "V2Box"),
+        ("streisand", "mobile", "Streisand"),
+        ("shadowrocket", "mobile", "Shadowrocket"),
+        ("foxray", "mobile", "FoXray"),
+        ("npvtunnel", "mobile", "NPV Tunnel"),
+        ("clashmetaforandroid", "mobile", "Clash"),
+        ("sfa/", "mobile", "sing-box"),
+        ("sfi/", "mobile", "sing-box"),
+        ("nekobox", "", "NekoBox"),
+        ("hiddify", "", "Hiddify"),
+        ("v2rayn", "pc", "v2rayN"),
+        ("nekoray", "pc", "NekoRay"),
+        ("clash-verge", "pc", "Clash"),
+        ("clashx", "pc", "Clash"),
+        ("flclash", "", "Clash"),
+        ("clash", "", "Clash"),
+        ("sing-box", "", "sing-box"),
+        ("singbox", "", "sing-box"),
+        ("wireguard", "", "WireGuard"),
+        ("amnezia", "", "AmneziaVPN"),
+        ("happ", "", "Happ"),
+        ("karing", "", "Karing"),
     ] {
         if has(k) {
-            let kind = if !kind.is_empty() { kind } else { system_of(&l) };
+            let kind = if !kind.is_empty() {
+                kind
+            } else {
+                system_of(&l)
+            };
             return (kind, name);
         }
     }
     if has("mozilla") {
-        let kind = if system_of(&l) == "mobile" { "mobile" } else { "pc" };
+        let kind = if system_of(&l) == "mobile" {
+            "mobile"
+        } else {
+            "pc"
+        };
         return (kind, "Browser");
     }
     (system_of(&l), "Other app")
@@ -95,7 +143,13 @@ pub fn note(app: &App, u: &User, h: &HeaderMap) {
     let ua = user_agent(h);
     let (id, kanki) = match device_id(h) {
         Some(raw) => (key_of(&raw), true),
-        None => (format!("ua-{}", &sha256_hex(&format!("{}|{}|{}", kind, name, ua))[..16]), false),
+        None => (
+            format!(
+                "ua-{}",
+                &sha256_hex(&format!("{}|{}|{}", kind, name, ua))[..16]
+            ),
+            false,
+        ),
     };
     let (ip, t) = (client_ip(h), now());
     app.db.with(|c| {
@@ -121,7 +175,15 @@ const MAX_DEVICES: i64 = 50;
 
 /// An unknown subscription code (marked, so the limiter counts these per address)
 pub fn miss() -> Response {
-    (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("x-kanki-reason"), "unknown")], "not found").into_response()
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::HeaderName::from_static("x-kanki-reason"), "unknown"),
+        ],
+        "not found",
+    )
+        .into_response()
 }
 
 /// `kseal1.<base64url(nonce | ciphertext+tag)>` (see the top of this file)
@@ -129,9 +191,18 @@ pub fn seal(plain: &[u8], code: &str, device: &str, nonce: &[u8; 12]) -> String 
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(device.as_bytes()), code.as_bytes());
     let mut key = [0u8; 32];
-    hk.expand(b"kanki sealed config v1", &mut key).expect("32 bytes");
+    hk.expand(b"kanki sealed config v1", &mut key)
+        .expect("32 bytes");
     let c = aes_gcm::Aes256Gcm::new_from_slice(&key).expect("32-byte key");
-    let ct = c.encrypt(aes_gcm::Nonce::from_slice(nonce), Payload { msg: plain, aad: SEAL.as_bytes() }).expect("seal");
+    let ct = c
+        .encrypt(
+            aes_gcm::Nonce::from_slice(nonce),
+            Payload {
+                msg: plain,
+                aad: SEAL.as_bytes(),
+            },
+        )
+        .expect("seal");
     let mut out = nonce.to_vec();
     out.extend(ct);
     let b = util::b64(&out).replace('+', "-").replace('/', "_");
@@ -144,7 +215,12 @@ pub async fn reply(h: &HeaderMap, code: &str, r: Response) -> Response {
     if r.status() != StatusCode::OK || !wants_seal(h) || code.is_empty() {
         return r;
     }
-    let ct = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let ct = r
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     if ct.starts_with("image/") {
         return r;
     }
@@ -154,15 +230,25 @@ pub async fn reply(h: &HeaderMap, code: &str, r: Response) -> Response {
     let mut nonce = [0u8; 12];
     rand::Rng::fill(&mut rand::thread_rng(), &mut nonce);
     let device = device_id(h).unwrap_or_default();
-    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], seal(&body, code, &device, &nonce)).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        seal(&body, code, &device, &nonce),
+    )
+        .into_response()
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<(i64, Value)> {
     let id: String = r.get(1)?;
-    Ok((r.get(0)?, json!({
-        "id": id, "kanki": r.get::<_, i64>(2)? == 1, "kind": r.get::<_, String>(3)?, "app": r.get::<_, String>(4)?,
-        "ip": r.get::<_, String>(5)?, "first": r.get::<_, i64>(6)?, "last": r.get::<_, i64>(7)?,
-    })))
+    Ok((
+        r.get(0)?,
+        json!({
+            "id": id, "kanki": r.get::<_, i64>(2)? == 1, "kind": r.get::<_, String>(3)?, "app": r.get::<_, String>(4)?,
+            "ip": r.get::<_, String>(5)?, "first": r.get::<_, i64>(6)?, "last": r.get::<_, i64>(7)?,
+        }),
+    ))
 }
 
 const COLS: &str = "user_id,id,bound,kind,app,ip,first_seen,last_seen";
@@ -170,15 +256,25 @@ const COLS: &str = "user_id,id,bound,kind,app,ip,first_seen,last_seen";
 /// The devices of one user, newest first
 pub fn of(app: &App, uid: i64) -> Vec<Value> {
     app.db.with(|c| {
-        let Ok(mut s) = c.prepare(&format!("SELECT {} FROM devices WHERE user_id=?1 ORDER BY last_seen DESC LIMIT ?2", COLS)) else { return vec![] };
-        s.query_map(rusqlite::params![uid, MAX_DEVICES], row).map(|r| r.flatten().map(|x| x.1).collect()).unwrap_or_default()
+        let Ok(mut s) = c.prepare(&format!(
+            "SELECT {} FROM devices WHERE user_id=?1 ORDER BY last_seen DESC LIMIT ?2",
+            COLS
+        )) else {
+            return vec![];
+        };
+        s.query_map(rusqlite::params![uid, MAX_DEVICES], row)
+            .map(|r| r.flatten().map(|x| x.1).collect())
+            .unwrap_or_default()
     })
 }
 
 /// Forgets every device of a user (a new subscription link)
 /// Devices and apps not seen for 60 days leave the list
 pub fn prune(app: &App) {
-    if let Err(e) = app.db.exec("DELETE FROM devices WHERE last_seen<?1", &[&(now() - 60 * 86400)]) {
+    if let Err(e) = app.db.exec(
+        "DELETE FROM devices WHERE last_seen<?1",
+        &[&(now() - 60 * 86400)],
+    ) {
         eprintln!("devices: old ones not removed: {}", e);
     }
 }
@@ -188,7 +284,13 @@ mod tests {
     use super::*;
 
     fn unb64url(s: &str) -> Vec<u8> {
-        let v = |c: u8| match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'-' => 62, _ => 63 } as u32;
+        let v = |c: u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            _ => 63,
+        } as u32;
         let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
         for c in s.bytes() {
             acc = (acc << 6 | v(c)) & 0xffff;
@@ -207,20 +309,60 @@ mod tests {
             ("KankiVPN-Android", "mobile", "Kanki Android"),
             ("KankiVPN-Windows", "pc", "Kanki Windows"),
             ("v2rayNG/1.9.30", "mobile", "v2rayNG"),
-            ("HiddifyNext/2.5.7 (android) like ClashMeta v2ray sing-box", "mobile", "Hiddify"),
-            ("HiddifyNext/2.5.7 (windows) like ClashMeta", "pc", "Hiddify"),
-            ("NekoBox/Android/1.3.4 (Prefer ClashMeta Format)", "mobile", "NekoBox"),
+            (
+                "HiddifyNext/2.5.7 (android) like ClashMeta v2ray sing-box",
+                "mobile",
+                "Hiddify",
+            ),
+            (
+                "HiddifyNext/2.5.7 (windows) like ClashMeta",
+                "pc",
+                "Hiddify",
+            ),
+            (
+                "NekoBox/Android/1.3.4 (Prefer ClashMeta Format)",
+                "mobile",
+                "NekoBox",
+            ),
             ("ClashMetaForAndroid/2.10.1.Meta", "mobile", "Clash"),
             ("clash-verge/v1.7.7", "pc", "Clash"),
-            ("SFA/1.10.1 (sing-box 1.10.1; android)", "mobile", "sing-box"),
-            ("Streisand/1.6 CFNetwork/1494 Darwin/23.4.0", "mobile", "Streisand"),
+            (
+                "SFA/1.10.1 (sing-box 1.10.1; android)",
+                "mobile",
+                "sing-box",
+            ),
+            (
+                "Streisand/1.6 CFNetwork/1494 Darwin/23.4.0",
+                "mobile",
+                "Streisand",
+            ),
             ("Happ/1.6.2/ios", "mobile", "Happ"),
             ("okhttp/4.12.0", "mobile", "Other app"),
-            ("Dalvik/2.1.0 (Linux; U; Android 13; SM-A515F Build/TP1A)", "mobile", "Other app"),
-            ("SomeApp/2 CFNetwork/1494 Darwin/23.4.0", "mobile", "Other app"),
-            ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) Safari", "mobile", "Browser"),
-            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126", "pc", "Browser"),
-            ("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) Safari", "pc", "Browser"),
+            (
+                "Dalvik/2.1.0 (Linux; U; Android 13; SM-A515F Build/TP1A)",
+                "mobile",
+                "Other app",
+            ),
+            (
+                "SomeApp/2 CFNetwork/1494 Darwin/23.4.0",
+                "mobile",
+                "Other app",
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) Safari",
+                "mobile",
+                "Browser",
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126",
+                "pc",
+                "Browser",
+            ),
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) Safari",
+                "pc",
+                "Browser",
+            ),
             ("curl/8.5.0", "", "Other app"),
             ("Go-http-client/1.1", "", "Other app"),
         ] {
@@ -231,7 +373,12 @@ mod tests {
     #[test]
     fn seals_like_the_windows_app() {
         // the same inputs as TestSealedConfig in kanki-app (windows/service/internal/sub/sub_test.go)
-        let s = seal(b"[Interface]\nPrivateKey = x\n", "kanki-12-abcd1234", "dev-1", &[0u8; 12]);
+        let s = seal(
+            b"[Interface]\nPrivateKey = x\n",
+            "kanki-12-abcd1234",
+            "dev-1",
+            &[0u8; 12],
+        );
         assert!(s.starts_with("kseal1."));
         let raw = s.trim_start_matches("kseal1.");
         assert!(!raw.contains('=') && !raw.contains('+') && !raw.contains('/'));
@@ -242,13 +389,29 @@ mod tests {
         let mut key = [0u8; 32];
         hk.expand(b"kanki sealed config v1", &mut key).unwrap();
         let c = aes_gcm::Aes256Gcm::new_from_slice(&key).unwrap();
-        let p = c.decrypt(aes_gcm::Nonce::from_slice(&bytes[..12]), Payload { msg: &bytes[12..], aad: b"kseal1" }).unwrap();
+        let p = c
+            .decrypt(
+                aes_gcm::Nonce::from_slice(&bytes[..12]),
+                Payload {
+                    msg: &bytes[12..],
+                    aad: b"kseal1",
+                },
+            )
+            .unwrap();
         assert_eq!(p, b"[Interface]\nPrivateKey = x\n");
         // another device cannot open it
         let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"dev-2"), b"kanki-12-abcd1234");
         hk.expand(b"kanki sealed config v1", &mut key).unwrap();
         let c = aes_gcm::Aes256Gcm::new_from_slice(&key).unwrap();
-        assert!(c.decrypt(aes_gcm::Nonce::from_slice(&bytes[..12]), Payload { msg: &bytes[12..], aad: b"kseal1" }).is_err());
+        assert!(c
+            .decrypt(
+                aes_gcm::Nonce::from_slice(&bytes[..12]),
+                Payload {
+                    msg: &bytes[12..],
+                    aad: b"kseal1"
+                }
+            )
+            .is_err());
     }
 
     fn test_app() -> std::sync::Arc<App> {
@@ -257,23 +420,46 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::sync::Arc::new(App {
             db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
-            env: std::collections::HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(Default::default()), limits: Mutex::new(Default::default()), reported: Mutex::new(Default::default()),
-            login_fails: Mutex::new(Default::default()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(Default::default()),
+            env: std::collections::HashMap::from([(
+                "DOMAIN".to_string(),
+                "fi.example.com".to_string(),
+            )]),
+            hy2_allowed: Mutex::new(Default::default()),
+            limits: Mutex::new(Default::default()),
+            reported: Mutex::new(Default::default()),
+            login_fails: Mutex::new(Default::default()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(Default::default()),
         })
     }
 
-    async fn get(app: &std::sync::Arc<App>, uri: &str, hdr: &[(&str, &str)]) -> (StatusCode, String, String) {
+    async fn get(
+        app: &std::sync::Arc<App>,
+        uri: &str,
+        hdr: &[(&str, &str)],
+    ) -> (StatusCode, String, String) {
         use tower::ServiceExt;
         let mut r = axum::http::Request::get(uri);
         for (k, v) in hdr {
             r = r.header(*k, *v);
         }
-        let res = crate::api::master_router(app.clone()).oneshot(r.body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        let res = crate::api::master_router(app.clone())
+            .oneshot(r.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
         let st = res.status();
-        let why = res.headers().get("x-kanki-reason").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        let b = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
+        let why = res
+            .headers()
+            .get("x-kanki-reason")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let b = axum::body::to_bytes(res.into_body(), 1 << 22)
+            .await
+            .unwrap();
         (st, String::from_utf8_lossy(&b).to_string(), why)
     }
 
@@ -284,16 +470,35 @@ mod tests {
         let mut key = [0u8; 32];
         hk.expand(b"kanki sealed config v1", &mut key).unwrap();
         let c = aes_gcm::Aes256Gcm::new_from_slice(&key).unwrap();
-        String::from_utf8(c.decrypt(aes_gcm::Nonce::from_slice(&bytes[..12]), Payload { msg: &bytes[12..], aad: b"kseal1" }).unwrap()).unwrap()
+        String::from_utf8(
+            c.decrypt(
+                aes_gcm::Nonce::from_slice(&bytes[..12]),
+                Payload {
+                    msg: &bytes[12..],
+                    aad: b"kseal1",
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap()
     }
 
     #[tokio::test]
     async fn seals_for_kanki_apps_and_lists_every_device() {
         let app = test_app();
-        let u = app.db.create_user("ALI", 10.0, 30, 1, "wg,hy2", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("ALI", 10.0, 30, 1, "wg,hy2", "", "", 0)
+            .unwrap();
         let code = u.sub_code();
         let page = format!("/sub/{}", code);
-        let win = |d: &'static str| [("x-kanki-device", d), ("x-kanki-seal", "kseal1"), ("user-agent", "KankiVPN-Windows")];
+        let win = |d: &'static str| {
+            [
+                ("x-kanki-device", d),
+                ("x-kanki-seal", "kseal1"),
+                ("user-agent", "KankiVPN-Windows"),
+            ]
+        };
         // a Kanki app gets the page sealed for its device
         let (st, body, _) = get(&app, &page, &win("pc-aaaaaaaa")).await;
         assert_eq!(st, StatusCode::OK);
@@ -304,16 +509,35 @@ mod tests {
         let (st, body, _) = get(&app, &page, &win("pc-bbbbbbbb")).await;
         assert!(st == StatusCode::OK && open(&body, &code, "pc-bbbbbbbb").contains("ALI"));
         // a browser sees the normal page with its configs, other apps the plain subscription
-        let (st, body, _) = get(&app, &page, &[("user-agent", "Mozilla/5.0 (Linux; Android 14) Mobile")]).await;
+        let (st, body, _) = get(
+            &app,
+            &page,
+            &[("user-agent", "Mozilla/5.0 (Linux; Android 14) Mobile")],
+        )
+        .await;
         assert!(st == StatusCode::OK && body.contains("ALI") && !body.starts_with("kseal1."));
-        let (st, body, _) = get(&app, &format!("{}/raw", page), &[("user-agent", "v2rayNG/1.9")]).await;
+        let (st, body, _) = get(
+            &app,
+            &format!("{}/raw", page),
+            &[("user-agent", "v2rayNG/1.9")],
+        )
+        .await;
         assert!(st == StatusCode::OK && !body.starts_with("kseal1."));
         // every one of them is listed, with phone or PC
         let d = of(&app, u.id);
         assert_eq!(d.len(), 4);
-        assert_eq!(d.iter().filter(|x| x["app"] == "Kanki Windows" && x["kind"] == "pc" && x["kanki"] == true).count(), 2);
-        assert!(d.iter().any(|x| x["app"] == "v2rayNG" && x["kind"] == "mobile" && x["kanki"] == false));
-        assert!(d.iter().any(|x| x["app"] == "Browser" && x["kind"] == "mobile"));
+        assert_eq!(
+            d.iter()
+                .filter(|x| x["app"] == "Kanki Windows" && x["kind"] == "pc" && x["kanki"] == true)
+                .count(),
+            2
+        );
+        assert!(d
+            .iter()
+            .any(|x| x["app"] == "v2rayNG" && x["kind"] == "mobile" && x["kanki"] == false));
+        assert!(d
+            .iter()
+            .any(|x| x["app"] == "Browser" && x["kind"] == "mobile"));
         // a new link starts the list again
         crate::api::user_action(&app, u.id, "regen", &json!({})).unwrap();
         assert!(of(&app, u.id).is_empty());
@@ -325,20 +549,40 @@ mod tests {
     #[test]
     fn the_device_list_has_a_cap() {
         let app = test_app();
-        let u = app.db.create_user("CAP", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("CAP", 10.0, 30, 1, "wg", "", "", 0)
+            .unwrap();
         for i in 0..(MAX_DEVICES + 10) {
             let mut h = HeaderMap::new();
             h.insert("user-agent", format!("v2rayNG/1.{}", i).parse().unwrap());
             note(&app, &u, &h);
         }
-        let n: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM devices WHERE user_id=?1", [u.id], |r| r.get(0)).unwrap());
+        let n: i64 = app.db.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM devices WHERE user_id=?1",
+                [u.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
         assert_eq!(n, MAX_DEVICES);
         assert_eq!(of(&app, u.id).len() as i64, MAX_DEVICES);
         // a known device is only updated
         let mut h = HeaderMap::new();
-        h.insert("user-agent", format!("v2rayNG/1.{}", MAX_DEVICES + 9).parse().unwrap());
+        h.insert(
+            "user-agent",
+            format!("v2rayNG/1.{}", MAX_DEVICES + 9).parse().unwrap(),
+        );
         note(&app, &u, &h);
-        let n: i64 = app.db.with(|c| c.query_row("SELECT COUNT(*) FROM devices WHERE user_id=?1", [u.id], |r| r.get(0)).unwrap());
+        let n: i64 = app.db.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM devices WHERE user_id=?1",
+                [u.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
         assert_eq!(n, MAX_DEVICES);
     }
 
@@ -348,14 +592,26 @@ mod tests {
         use tower::ServiceExt;
         let app = test_app();
         let login = |pw: &str| {
-            axum::http::Request::post("/api/login").header("content-type", "application/json").header("x-forwarded-for", "9.9.9.9")
-                .body(axum::body::Body::from(format!(r#"{{"username":"admin","password":"{}"}}"#, pw))).unwrap()
+            axum::http::Request::post("/api/login")
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", "9.9.9.9")
+                .body(axum::body::Body::from(format!(
+                    r#"{{"username":"admin","password":"{}"}}"#,
+                    pw
+                )))
+                .unwrap()
         };
         for _ in 0..5 {
-            let r = crate::api::master_router(app.clone()).oneshot(login("wrong-pass")).await.unwrap();
+            let r = crate::api::master_router(app.clone())
+                .oneshot(login("wrong-pass"))
+                .await
+                .unwrap();
             assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
         }
-        let r = crate::api::master_router(app.clone()).oneshot(login("wrong-pass")).await.unwrap();
+        let r = crate::api::master_router(app.clone())
+            .oneshot(login("wrong-pass"))
+            .await
+            .unwrap();
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
@@ -363,7 +619,12 @@ mod tests {
     fn the_same_bytes_as_the_go_seal() {
         // Seal() of windows/service/internal/sub/seal.go with the same inputs gives exactly this
         assert_eq!(
-            seal(b"hello kanki", "kanki-12-4821930012", "dev-xyz-123", &[7u8; 12]),
+            seal(
+                b"hello kanki",
+                "kanki-12-4821930012",
+                "dev-xyz-123",
+                &[7u8; 12]
+            ),
             "kseal1.BwcHBwcHBwcHBwcHvnHPO9eY_DY09_ePqTKyeYjxT3wdvUGtrDWp"
         );
     }
@@ -374,9 +635,18 @@ mod tests {
         assert_eq!(kind_of("KankiVPN-Android"), ("mobile", "Kanki Android"));
         assert_eq!(kind_of("v2rayNG/1.9.5"), ("mobile", "v2rayNG"));
         assert_eq!(kind_of("v2rayN/7.0"), ("pc", "v2rayN"));
-        assert_eq!(kind_of("HiddifyNext/2.5 (android) like ClashMeta"), ("mobile", "Hiddify"));
-        assert_eq!(kind_of("Mozilla/5.0 (Linux; Android 14) Mobile Safari"), ("mobile", "Browser"));
-        assert_eq!(kind_of("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), ("pc", "Browser"));
+        assert_eq!(
+            kind_of("HiddifyNext/2.5 (android) like ClashMeta"),
+            ("mobile", "Hiddify")
+        );
+        assert_eq!(
+            kind_of("Mozilla/5.0 (Linux; Android 14) Mobile Safari"),
+            ("mobile", "Browser")
+        );
+        assert_eq!(
+            kind_of("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
+            ("pc", "Browser")
+        );
         assert_eq!(kind_of("curl/8"), ("", "Other app"));
     }
 
@@ -386,7 +656,10 @@ mod tests {
         assert!(device_id(&h).is_none());
         h.insert("x-kanki-device", "abc".parse().unwrap());
         assert!(device_id(&h).is_none());
-        h.insert("x-kanki-device", "3f9a2c1e-7b44-4c1d-9a0e-1234567890ab".parse().unwrap());
+        h.insert(
+            "x-kanki-device",
+            "3f9a2c1e-7b44-4c1d-9a0e-1234567890ab".parse().unwrap(),
+        );
         assert!(device_id(&h).is_some() && !wants_seal(&h));
         h.insert("x-kanki-seal", "kseal1".parse().unwrap());
         assert!(wants_seal(&h));
@@ -398,32 +671,101 @@ mod tests {
     #[tokio::test]
     async fn direct_wireguard_only_reaches_the_kanki_app() {
         let app = test_app();
-        let info = json!({ "wg_pub": "c2VydmVyLXB1YmxpYy1rZXktMDEyMzQ1Njc4OWFiY2Q=", "wg_port": "51820" });
+        let info =
+            json!({ "wg_pub": "c2VydmVyLXB1YmxpYy1rZXktMDEyMzQ1Njc4OWFiY2Q=", "wg_port": "51820" });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('de','Germany','de.example.com','de.example.com','t',?1,1)", &[&info.to_string()]).unwrap();
-        let u = app.db.create_user("GAMER", 10.0, 30, 1, "wg", "", "", 0).unwrap();
+        let u = app
+            .db
+            .create_user("GAMER", 10.0, 30, 1, "wg", "", "", 0)
+            .unwrap();
         // the user's keys there (the `wg` tool may be missing on a test machine)
         app.db.exec("INSERT INTO peers(user_id,node_id,proto,privkey,pubkey,psk,ip) VALUES(?1,'de','wg','cHJpdg==','cHVi','cHNr','10.66.0.2')", &[&u.id]).unwrap();
         let code = u.sub_code();
-        let app_hdr = [("x-kanki-device", "phone-aaaaaaaa"), ("x-kanki-seal", "kseal1"), ("user-agent", "KankiVPN-Android")];
+        let app_hdr = [
+            ("x-kanki-device", "phone-aaaaaaaa"),
+            ("x-kanki-seal", "kseal1"),
+            ("user-agent", "KankiVPN-Android"),
+        ];
         let (_, body, _) = get(&app, &format!("/sub/{}/json", code), &app_hdr).await;
         let v: Value = serde_json::from_str(&open(&body, &code, "phone-aaaaaaaa")).unwrap();
-        let de = v["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "de").unwrap().clone();
-        assert!(de["protocols"].as_array().unwrap().iter().any(|p| p == "wireguard"), "{}", de);
+        let de = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "de")
+            .unwrap()
+            .clone();
+        assert!(
+            de["protocols"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == "wireguard"),
+            "{}",
+            de
+        );
         assert_eq!(de["via_proto"]["wireguard"], "direct");
-        let (st, conf, _) = get(&app, &format!("/api/config/{}/wireguard?sub={}&node=de", u.id, code), &app_hdr).await;
+        let (st, conf, _) = get(
+            &app,
+            &format!("/api/config/{}/wireguard?sub={}&node=de", u.id, code),
+            &app_hdr,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         let conf = open(&conf, &code, "phone-aaaaaaaa");
-        assert!(conf.contains("Jc = 4") && conf.contains("Jmin = 40") && conf.contains("Endpoint = de.example.com:51820"), "{}", conf);
+        assert!(
+            conf.contains("Jc = 4")
+                && conf.contains("Jmin = 40")
+                && conf.contains("Endpoint = de.example.com:51820"),
+            "{}",
+            conf
+        );
         // anywhere else: nothing
-        let (_, plain, _) = get(&app, &format!("/sub/{}/json", code), &[("user-agent", "Mozilla/5.0")]).await;
+        let (_, plain, _) = get(
+            &app,
+            &format!("/sub/{}/json", code),
+            &[("user-agent", "Mozilla/5.0")],
+        )
+        .await;
         let v: Value = serde_json::from_str(&plain).unwrap();
-        assert!(v["nodes"].as_array().unwrap().iter().all(|n| !n["protocols"].as_array().unwrap().iter().any(|p| p == "wireguard")), "{}", plain);
-        let (st, _, _) = get(&app, &format!("/api/config/{}/wireguard?sub={}&node=de", u.id, code), &[("user-agent", "Mozilla/5.0")]).await;
+        assert!(
+            v["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|n| !n["protocols"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p == "wireguard")),
+            "{}",
+            plain
+        );
+        let (st, _, _) = get(
+            &app,
+            &format!("/api/config/{}/wireguard?sub={}&node=de", u.id, code),
+            &[("user-agent", "Mozilla/5.0")],
+        )
+        .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        let (_, page, _) = get(&app, &format!("/sub/{}", code), &[("user-agent", "Mozilla/5.0")]).await;
+        let (_, page, _) = get(
+            &app,
+            &format!("/sub/{}", code),
+            &[("user-agent", "Mozilla/5.0")],
+        )
+        .await;
         assert!(!page.contains("data-proto=\"wireguard\""));
-        assert!(crate::api::other_app_links(&app, &app.db.user(u.id).unwrap()).iter().all(|l| !l.starts_with("wireguard://")));
+        assert!(
+            crate::api::other_app_links(&app, &app.db.user(u.id).unwrap())
+                .iter()
+                .all(|l| !l.starts_with("wireguard://"))
+        );
         let n = app.db.node("de").unwrap();
-        assert!(crate::api::bot_config(&app, &app.db.user(u.id).unwrap(), &n, "wireguard", false).await.is_none(), "the bot gets no direct WireGuard");
+        assert!(
+            crate::api::bot_config(&app, &app.db.user(u.id).unwrap(), &n, "wireguard", false)
+                .await
+                .is_none(),
+            "the bot gets no direct WireGuard"
+        );
     }
 }

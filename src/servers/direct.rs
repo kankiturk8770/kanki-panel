@@ -25,19 +25,35 @@ const NAMES_KEY: &str = "direct_names";
 
 /// A removed server's direct name is freed (another server may take it)
 pub fn forget(app: &App, node_id: &str) {
-    let mut m: HashMap<String, String> = serde_json::from_str(&app.db.get(NAMES_KEY)).unwrap_or_default();
+    let mut m: HashMap<String, String> =
+        serde_json::from_str(&app.db.get(NAMES_KEY)).unwrap_or_default();
     if m.remove(node_id).is_some() {
-        app.db.set(NAMES_KEY, &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()));
+        app.db.set(
+            NAMES_KEY,
+            &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
+        );
     }
 }
 
 /// The domain under which the direct names live
 pub fn base(app: &App) -> String {
-    let b = app.db.get(BASE_KEY).trim().trim_matches('.').to_ascii_lowercase();
+    let b = app
+        .db
+        .get(BASE_KEY)
+        .trim()
+        .trim_matches('.')
+        .to_ascii_lowercase();
     if !b.is_empty() {
         return b;
     }
-    let d = app.env.get("DOMAIN").cloned().unwrap_or_default().trim().trim_matches('.').to_ascii_lowercase();
+    let d = app
+        .env
+        .get("DOMAIN")
+        .cloned()
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('.')
+        .to_ascii_lowercase();
     let labels: Vec<&str> = d.split('.').filter(|l| !l.is_empty()).collect();
     if labels.len() >= 3 && d.parse::<IpAddr>().is_err() {
         labels[1..].join(".")
@@ -72,7 +88,8 @@ fn servers(app: &App) -> Vec<(Node, String, String)> {
 /// node id -> label, giving a label to every server whose country is known (and a new one when a
 /// server moved to another country). Saved only when something changed.
 fn labels(app: &App) -> HashMap<String, String> {
-    let mut m: HashMap<String, String> = serde_json::from_str(&app.db.get(NAMES_KEY)).unwrap_or_default();
+    let mut m: HashMap<String, String> =
+        serde_json::from_str(&app.db.get(NAMES_KEY)).unwrap_or_default();
     let list = servers(app);
     let mut changed = false;
     let ids: std::collections::HashSet<&str> = list.iter().map(|(n, _, _)| n.id.as_str()).collect();
@@ -84,13 +101,20 @@ fn labels(app: &App) -> HashMap<String, String> {
         if c.is_empty() {
             continue;
         }
-        let fits = m.get(&n.id).map(|l| l.trim_end_matches(|ch: char| ch.is_ascii_digit()) == c).unwrap_or(false);
+        let fits = m
+            .get(&n.id)
+            .map(|l| l.trim_end_matches(|ch: char| ch.is_ascii_digit()) == c)
+            .unwrap_or(false);
         if fits {
             continue;
         }
         let mut k = 1;
         let label = loop {
-            let l = if k == 1 { c.clone() } else { format!("{}{}", c, k) };
+            let l = if k == 1 {
+                c.clone()
+            } else {
+                format!("{}{}", c, k)
+            };
             if !m.values().any(|v| *v == l) {
                 break l;
             }
@@ -100,7 +124,10 @@ fn labels(app: &App) -> HashMap<String, String> {
         changed = true;
     }
     if changed {
-        app.db.set(NAMES_KEY, &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()));
+        app.db.set(
+            NAMES_KEY,
+            &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
+        );
     }
     m
 }
@@ -118,26 +145,46 @@ fn addrs_of(host: &str) -> Option<Vec<String>> {
     if host.parse::<IpAddr>().is_ok() {
         return Some(vec![host.to_string()]);
     }
-    resolved().lock().unwrap_or_else(|e| e.into_inner()).get(host).map(|x| x.0.clone())
+    resolved()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(host)
+        .map(|x| x.0.clone())
 }
 
 /// The server's own public address: the panel domain for the panel server, the agent address for others
 fn own_host(app: &App, n: &Node) -> String {
     if n.id == "local" {
-        return app.env.get("DOMAIN").cloned().unwrap_or_default().trim().to_ascii_lowercase();
+        return app
+            .env
+            .get("DOMAIN")
+            .cloned()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
     }
     crate::exitgeo::host_of_url(&n.address).to_ascii_lowercase()
 }
 
 /// One server's direct name: (planned name, the IP it must point at, whether it does now)
-pub fn plan_of(app: &App, labels: &HashMap<String, String>, n: &Node, ip: &str) -> (String, String, bool) {
+pub fn plan_of(
+    app: &App,
+    labels: &HashMap<String, String>,
+    n: &Node,
+    ip: &str,
+) -> (String, String, bool) {
     let b = base(app);
-    let Some(l) = labels.get(&n.id) else { return (String::new(), ip.to_string(), false) };
+    let Some(l) = labels.get(&n.id) else {
+        return (String::new(), ip.to_string(), false);
+    };
     if b.is_empty() {
         return (String::new(), ip.to_string(), false);
     }
     let host = format!("{}.{}", l, b);
-    let ok = !ip.is_empty() && addrs_of(&host).map(|a| a.iter().any(|x| x == ip)).unwrap_or(false);
+    let ok = !ip.is_empty()
+        && addrs_of(&host)
+            .map(|a| a.iter().any(|x| x == ip))
+            .unwrap_or(false);
     (host, ip.to_string(), ok)
 }
 
@@ -145,14 +192,26 @@ pub fn plan_of(app: &App, labels: &HashMap<String, String>, n: &Node, ip: &str) 
 /// the direct address for a second config: the planned name when it points at the server, else the
 /// server's own address; "" = none)
 pub fn awg(app: &App, n: &Node) -> (&'static str, String) {
-    let ip = crate::exitgeo::fields(app, &n.id)["exit_ip"].as_str().unwrap_or("").to_string();
+    let ip = crate::exitgeo::fields(app, &n.id)["exit_ip"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     let (planned, _, ok) = plan_of(app, &labels_ro(app), n, &ip);
     let own = own_host(app, n);
-    let direct = if ok { planned } else if !own.is_empty() { own.clone() } else { ip.clone() };
+    let direct = if ok {
+        planned
+    } else if !own.is_empty() {
+        own.clone()
+    } else {
+        ip.clone()
+    };
     let ep = crate::api::endpoint(app, n).trim().to_ascii_lowercase();
     // the endpoint is the server itself (its name, its own address, or a name that points at it)
     let same = !ep.is_empty()
-        && (ep == direct || ep == own || ep == ip || (!ip.is_empty() && addrs_of(&ep).map(|a| a.contains(&ip)).unwrap_or(false)));
+        && (ep == direct
+            || ep == own
+            || ep == ip
+            || (!ip.is_empty() && addrs_of(&ep).map(|a| a.contains(&ip)).unwrap_or(false)));
     if same {
         ("direct", String::new())
     } else {
@@ -208,7 +267,12 @@ pub async fn run(app: Arc<App>) {
         hosts.sort();
         hosts.dedup();
         for h in hosts {
-            let ips: Vec<String> = match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((h.as_str(), 443))).await {
+            let ips: Vec<String> = match tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::lookup_host((h.as_str(), 443)),
+            )
+            .await
+            {
                 Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
                 Ok(Err(e)) => {
                     eprintln!("direct: {}: {}", h, e);
@@ -219,7 +283,10 @@ pub async fn run(app: Arc<App>) {
                     vec![]
                 }
             };
-            resolved().lock().unwrap_or_else(|e| e.into_inner()).insert(h, (ips, crate::util::now()));
+            resolved()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(h, (ips, crate::util::now()));
         }
         tokio::time::sleep(Duration::from_secs(300)).await;
     }
@@ -231,24 +298,39 @@ mod tests {
     use std::sync::atomic::AtomicI64;
 
     fn app() -> Arc<App> {
-        let dir = std::env::temp_dir().join(format!("kanki-direct-test-{}", crate::util::rand_token(8)));
+        let dir =
+            std::env::temp_dir().join(format!("kanki-direct-test-{}", crate::util::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
         Arc::new(App {
             db,
             env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()), limits: Mutex::new(HashMap::new()), reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()), sync_lock: tokio::sync::Mutex::new(()), bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(), http_insecure: reqwest::Client::new(), pin_clients: Mutex::new(HashMap::new()),
+            hy2_allowed: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            login_fails: Mutex::new(HashMap::new()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            bot_alive: AtomicI64::new(0),
+            http: reqwest::Client::new(),
+            http_insecure: reqwest::Client::new(),
+            pin_clients: Mutex::new(HashMap::new()),
         })
     }
 
     /// a node behind the Iran tunnel (endpoint = the Iran name) or straight (endpoint = its own address)
     fn node(app: &App, id: &str, addr: &str, endpoint: &str, ip: &str, cc: &str) {
-        let mode = if endpoint.is_empty() { "panel" } else { "custom" };
+        let mode = if endpoint.is_empty() {
+            "panel"
+        } else {
+            "custom"
+        };
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode) VALUES(?1,?1,?2,?3,'t',1,?4)", &[&id, &addr, &endpoint, &mode]).unwrap();
-        let mut c: serde_json::Map<String, Value> = serde_json::from_str(&app.db.get("exit_geo")).unwrap_or_default();
-        c.insert(id.to_string(), json!({ "ip": ip, "cc": cc, "city": "", "ts": crate::util::now() }));
+        let mut c: serde_json::Map<String, Value> =
+            serde_json::from_str(&app.db.get("exit_geo")).unwrap_or_default();
+        c.insert(
+            id.to_string(),
+            json!({ "ip": ip, "cc": cc, "city": "", "ts": crate::util::now() }),
+        );
         app.db.set("exit_geo", &Value::Object(c).to_string());
     }
 
@@ -256,13 +338,47 @@ mod tests {
     fn names_and_routes() {
         let a = app();
         a.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online) VALUES('local','Main','','','',1)", &[]).unwrap();
-        a.db.set("exit_geo", &json!({ "local": { "ip": "9.9.9.1", "cc": "FI" } }).to_string());
-        node(&a, "n-fr1", "https://5.5.5.1:2096", "ir.example.com", "5.5.5.1", "FR");
-        node(&a, "n-fr2", "https://5.5.5.2:2096", "ir.example.com", "5.5.5.2", "FR");
-        node(&a, "n-de", "https://de-own.example.com:2096", "de-own.example.com", "6.6.6.6", "DE");
+        a.db.set(
+            "exit_geo",
+            &json!({ "local": { "ip": "9.9.9.1", "cc": "FI" } }).to_string(),
+        );
+        node(
+            &a,
+            "n-fr1",
+            "https://5.5.5.1:2096",
+            "ir.example.com",
+            "5.5.5.1",
+            "FR",
+        );
+        node(
+            &a,
+            "n-fr2",
+            "https://5.5.5.2:2096",
+            "ir.example.com",
+            "5.5.5.2",
+            "FR",
+        );
+        node(
+            &a,
+            "n-de",
+            "https://de-own.example.com:2096",
+            "de-own.example.com",
+            "6.6.6.6",
+            "DE",
+        );
         assert_eq!(base(&a), "example.com");
         let t = table(&a);
-        let host = |id: &str| t["servers"].as_array().unwrap().iter().find(|r| r["node"] == id).unwrap()["host"].as_str().unwrap().to_string();
+        let host = |id: &str| {
+            t["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["node"] == id)
+                .unwrap()["host"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
         assert_eq!(host("local"), "fi.example.com");
         assert_eq!(host("n-de"), "g.example.com");
         let mut fr = vec![host("n-fr1"), host("n-fr2")];
@@ -276,11 +392,17 @@ mod tests {
         assert_eq!(awg(&a, &n1), ("tunnel", "5.5.5.1".to_string()));
         // its name points at the right server: that name
         let fr1 = host("n-fr1");
-        resolved().lock().unwrap_or_else(|e| e.into_inner()).insert(fr1.clone(), (vec!["5.5.5.1".into()], 0));
+        resolved()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(fr1.clone(), (vec!["5.5.5.1".into()], 0));
         assert_eq!(awg(&a, &n1), ("tunnel", fr1.clone()));
         // a name that points at another server is never given
         let n2 = a.db.node("n-fr2").unwrap();
-        resolved().lock().unwrap_or_else(|e| e.into_inner()).insert(host("n-fr2"), (vec!["5.5.5.1".into()], 0));
+        resolved()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host("n-fr2"), (vec!["5.5.5.1".into()], 0));
         assert_eq!(awg(&a, &n2), ("tunnel", "5.5.5.2".to_string()));
         // a server whose endpoint is the server itself has no second, direct config
         let de = a.db.node("n-de").unwrap();
@@ -293,8 +415,22 @@ mod tests {
     #[test]
     fn wireguard_only_through_a_tunnel() {
         let a = app();
-        node(&a, "n-tun", "https://5.5.5.1:2096", "ir.example.com", "5.5.5.1", "FR");
-        node(&a, "n-own", "https://6.6.6.6:2096", "6.6.6.6", "6.6.6.6", "DE");
+        node(
+            &a,
+            "n-tun",
+            "https://5.5.5.1:2096",
+            "ir.example.com",
+            "5.5.5.1",
+            "FR",
+        );
+        node(
+            &a,
+            "n-own",
+            "https://6.6.6.6:2096",
+            "6.6.6.6",
+            "6.6.6.6",
+            "DE",
+        );
         assert!(through_tunnel(&a, &a.db.node("n-tun").unwrap()));
         assert!(!through_tunnel(&a, &a.db.node("n-own").unwrap()));
         // the panel server with its own domain as the endpoint: direct

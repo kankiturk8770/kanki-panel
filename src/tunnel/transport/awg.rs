@@ -137,7 +137,12 @@ pub struct AwgSpec {
 }
 
 pub fn iface_name(tid: &str) -> String {
-    let s: String = tid.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect::<String>().to_lowercase();
+    let s: String = tid
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect::<String>()
+        .to_lowercase();
     format!("{}{}", PREFIX, s)
 }
 
@@ -152,8 +157,16 @@ pub fn b64(data: &[u8]) -> String {
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
         out.push(B64[((n >> 18) & 63) as usize] as char);
         out.push(B64[((n >> 12) & 63) as usize] as char);
-        out.push(if ch.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if ch.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+        out.push(if ch.len() > 1 {
+            B64[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if ch.len() > 2 {
+            B64[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -225,7 +238,10 @@ pub fn gen_params(profile: &str) -> BTreeMap<String, String> {
         // QUIC long header (version 1) + random connection ids + a timestamp
         let mut cid = [0u8; 8];
         rand::rngs::OsRng.fill_bytes(&mut cid);
-        m.insert("I1".into(), format!("<b 0xc00000000108{}00><r {}><t>", hexs(&cid), rnd(180, 400)));
+        m.insert(
+            "I1".into(),
+            format!("<b 0xc00000000108{}00><r {}><t>", hexs(&cid), rnd(180, 400)),
+        );
     }
     m
 }
@@ -249,7 +265,11 @@ pub fn clean_cidrs(list: &[String]) -> Vec<String> {
             if p.is_empty() || !cidr_ok(p) {
                 continue;
             }
-            let v = if p.contains('/') { p.to_string() } else { format!("{}/32", p) };
+            let v = if p.contains('/') {
+                p.to_string()
+            } else {
+                format!("{}/32", p)
+            };
             if !out.contains(&v) {
                 out.push(v);
             }
@@ -272,7 +292,11 @@ fn net30(ip: &str) -> String {
 
 fn target_of(s: &AwgSpec) -> String {
     let t = s.fwd_target.trim();
-    if t.is_empty() { s.peer_ip.clone() } else { t.to_string() }
+    if t.is_empty() {
+        s.peer_ip.clone()
+    } else {
+        t.to_string()
+    }
 }
 
 /// The values of a spec as they may go into the file: no line breaks anywhere (a line break in any value
@@ -280,14 +304,37 @@ fn target_of(s: &AwgSpec) -> String {
 /// addresses that go into the PostUp commands only when they are addresses (the panel cleans them too:
 /// this is the agent's own check).
 fn safe(s: &AwgSpec) -> AwgSpec {
-    let one = |v: &str| v.chars().filter(|c| *c != '\n' && *c != '\r').collect::<String>();
+    let one = |v: &str| {
+        v.chars()
+            .filter(|c| *c != '\n' && *c != '\r')
+            .collect::<String>()
+    };
     let mut x = s.clone();
-    for f in [&mut x.tid, &mut x.iface, &mut x.role, &mut x.private, &mut x.peer_pub, &mut x.psk, &mut x.address, &mut x.peer_ip, &mut x.endpoint, &mut x.fwd_target] {
+    for f in [
+        &mut x.tid,
+        &mut x.iface,
+        &mut x.role,
+        &mut x.private,
+        &mut x.peer_pub,
+        &mut x.psk,
+        &mut x.address,
+        &mut x.peer_ip,
+        &mut x.endpoint,
+        &mut x.fwd_target,
+    ] {
         *f = one(f);
     }
     // only the AmneziaWG options (a key such as PostUp would run a command as root)
-    const KEYS: &[&str] = &["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"];
-    x.params = s.params.iter().filter(|(k, _)| KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), one(v))).collect();
+    const KEYS: &[&str] = &[
+        "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3",
+        "I4", "I5",
+    ];
+    x.params = s
+        .params
+        .iter()
+        .filter(|(k, _)| KEYS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), one(v)))
+        .collect();
     x.routes.retain(|r| cidr_ok(r.trim()));
     x.src_routes.retain(|r| cidr_ok(r.trim()));
     if !x.peer_ip.is_empty() && x.peer_ip.parse::<std::net::IpAddr>().is_err() {
@@ -304,7 +351,16 @@ fn safe(s: &AwgSpec) -> AwgSpec {
 
 /// Networks the far end of a tunnel never reaches through an exit unless the admin named them: this machine,
 /// private and carrier networks, link-local (the cloud metadata service) and multicast
-const PRIVATE_V4: &[&str] = &["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"];
+const PRIVATE_V4: &[&str] = &[
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/4",
+];
 
 /// 3.85: what an exit lets in from its tunnel interface, as `INPUT ...` / `FORWARD ...` rules in the order they are
 /// inserted (each `-I` goes on top, so the last one here is the first one checked). The entry (or anyone holding
@@ -328,7 +384,12 @@ fn exit_isolation(s: &AwgSpec) -> Vec<String> {
     for net in PRIVATE_V4 {
         v.push(format!("FORWARD -i %i -d {} -j DROP", net));
     }
-    let mut allow: Vec<String> = s.routes.iter().map(|r| r.trim().to_string()).filter(|r| cidr_ok(r)).collect();
+    let mut allow: Vec<String> = s
+        .routes
+        .iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| cidr_ok(r))
+        .collect();
     if let Ok(ip) = s.fwd_target.trim().parse::<std::net::Ipv4Addr>() {
         allow.push(format!("{}/32", ip));
     }
@@ -345,7 +406,10 @@ pub fn render(s: &AwgSpec) -> String {
     let s = &safe(s);
     let mut c = String::new();
     c.push_str("# written by kanki-panel: changes are overwritten\n[Interface]\n");
-    c.push_str(&format!("PrivateKey = {}\nAddress = {}\nListenPort = {}\nMTU = {}\nTable = off\n", s.private, s.address, s.listen, s.mtu));
+    c.push_str(&format!(
+        "PrivateKey = {}\nAddress = {}\nListenPort = {}\nMTU = {}\nTable = off\n",
+        s.private, s.address, s.listen, s.mtu
+    ));
     for (k, v) in &s.params {
         c.push_str(&format!("{} = {}\n", k, v));
     }
@@ -358,40 +422,77 @@ pub fn render(s: &AwgSpec) -> String {
     // -w: wait for the xtables lock (another rule change at the same moment failed the whole PostUp line)
     let ipt = |a: &str| format!("iptables -w {} || true", a);
     // let the traffic through the interface
-    both(ipt("-I FORWARD -i %i -j ACCEPT"), ipt("-D FORWARD -i %i -j ACCEPT"));
-    both(ipt("-I FORWARD -o %i -j ACCEPT"), ipt("-D FORWARD -o %i -j ACCEPT"));
+    both(
+        ipt("-I FORWARD -i %i -j ACCEPT"),
+        ipt("-D FORWARD -i %i -j ACCEPT"),
+    );
+    both(
+        ipt("-I FORWARD -o %i -j ACCEPT"),
+        ipt("-D FORWARD -o %i -j ACCEPT"),
+    );
     if s.lockdown {
         // wrapped: the interface is only for the machine itself; nobody can probe the port
         let r = format!("-p udp --dport {} ! -i lo -j DROP", s.listen);
-        both(ipt(&format!("-I INPUT {}", r)), ipt(&format!("-D INPUT {}", r)));
+        both(
+            ipt(&format!("-I INPUT {}", r)),
+            ipt(&format!("-D INPUT {}", r)),
+        );
     }
     if s.role == "exit" {
         if s.nat_exit {
-            let r = format!("-t nat -A POSTROUTING -s {} ! -o %i -j MASQUERADE", net30(&s.peer_ip));
+            let r = format!(
+                "-t nat -A POSTROUTING -s {} ! -o %i -j MASQUERADE",
+                net30(&s.peer_ip)
+            );
             both(ipt(&r), ipt(&r.replace("-A POSTROUTING", "-D POSTROUTING")));
         }
         for r in exit_isolation(s) {
             both(ipt(&format!("-I {}", r)), ipt(&format!("-D {}", r)));
         }
     } else {
-        let any = !s.routes.is_empty() || !s.src_routes.is_empty() || !s.fwd_tcp.is_empty() || !s.fwd_udp.is_empty();
+        let any = !s.routes.is_empty()
+            || !s.src_routes.is_empty()
+            || !s.fwd_tcp.is_empty()
+            || !s.fwd_udp.is_empty();
         if any {
             // the exit only knows the address of this end; everything else is hidden behind it
             let r = "-t nat -A POSTROUTING -o %i -j MASQUERADE".to_string();
             both(ipt(&r), ipt(&r.replace("-A POSTROUTING", "-D POSTROUTING")));
         }
         for r in &s.routes {
-            both(format!("ip route replace {} dev %i || true", r), format!("ip route del {} dev %i || true", r));
+            both(
+                format!("ip route replace {} dev %i || true", r),
+                format!("ip route del {} dev %i || true", r),
+            );
         }
         if !s.src_routes.is_empty() {
-            both(format!("ip route replace default dev %i table {} || true", s.table), format!("ip route flush table {} || true", s.table));
+            both(
+                format!("ip route replace default dev %i table {} || true", s.table),
+                format!("ip route flush table {} || true", s.table),
+            );
             for r in &s.src_routes {
-                both(format!("ip rule add from {} table {} priority 1{} || true", r, s.table, s.table % 1000), format!("ip rule del from {} table {} priority 1{} || true", r, s.table, s.table % 1000));
+                both(
+                    format!(
+                        "ip rule add from {} table {} priority 1{} || true",
+                        r,
+                        s.table,
+                        s.table % 1000
+                    ),
+                    format!(
+                        "ip rule del from {} table {} priority 1{} || true",
+                        r,
+                        s.table,
+                        s.table % 1000
+                    ),
+                );
             }
         }
         let tgt = target_of(s);
         if (!s.fwd_tcp.is_empty() || !s.fwd_udp.is_empty()) && tgt != s.peer_ip {
-            both(format!("ip route replace {}/32 dev %i || true", tgt), format!("ip route del {}/32 dev %i || true", tgt));
+            both(
+                format!("ip route replace {}/32 dev %i || true", tgt),
+                format!("ip route del {}/32 dev %i || true", tgt),
+            );
         }
         for (proto, list) in [("tcp", &s.fwd_tcp), ("udp", &s.fwd_udp)] {
             for (a, b) in fwd_pairs(list) {
@@ -409,7 +510,10 @@ pub fn render(s: &AwgSpec) -> String {
     for l in down.iter().rev() {
         c.push_str(&format!("PostDown = {}\n", l));
     }
-    c.push_str(&format!("\n[Peer]\nPublicKey = {}\nPresharedKey = {}\n", s.peer_pub, s.psk));
+    c.push_str(&format!(
+        "\n[Peer]\nPublicKey = {}\nPresharedKey = {}\n",
+        s.peer_pub, s.psk
+    ));
     let mut allowed = vec![format!("{}/32", s.peer_ip)];
     if s.role == "entry" {
         allowed.extend(s.routes.iter().cloned());
@@ -417,7 +521,13 @@ pub fn render(s: &AwgSpec) -> String {
             allowed.push("0.0.0.0/0".into());
         }
         let tgt = target_of(s);
-        if tgt != s.peer_ip && !s.fwd_tcp.iter().chain(s.fwd_udp.iter()).all(|x| x.trim().is_empty()) {
+        if tgt != s.peer_ip
+            && !s
+                .fwd_tcp
+                .iter()
+                .chain(s.fwd_udp.iter())
+                .all(|x| x.trim().is_empty())
+        {
             allowed.push(format!("{}/32", tgt));
         }
     } else {
@@ -493,7 +603,11 @@ fn ensure_tools() -> Result<(), String> {
     let apt = |args: &[&str]| {
         let (ok, out) = run_env("apt-get", args, &env, 600);
         if !ok {
-            eprintln!("awg tunnel: apt-get {} failed: {}", args.join(" "), super::sys::last_line(&out));
+            eprintln!(
+                "awg tunnel: apt-get {} failed: {}",
+                args.join(" "),
+                super::sys::last_line(&out)
+            );
         }
         ok
     };
@@ -506,7 +620,11 @@ fn ensure_tools() -> Result<(), String> {
     apt(&["update", "-qq"]);
     apt(&["install", "-y", "-qq", "iproute2", "iptables"]);
     // the kernel module package first, then the DKMS build, then the tools alone (amneziawg-go does the rest)
-    for pkgs in [["amneziawg", "amneziawg-tools"].as_slice(), &["amneziawg-dkms", "amneziawg-tools"], &["amneziawg-tools"]] {
+    for pkgs in [
+        ["amneziawg", "amneziawg-tools"].as_slice(),
+        &["amneziawg-dkms", "amneziawg-tools"],
+        &["amneziawg-tools"],
+    ] {
         if apt(&[&["install", "-y", "-qq"][..], pkgs].concat()) {
             break;
         }
@@ -523,7 +641,12 @@ fn up_now(iface: &str) -> bool {
 }
 
 fn down(iface: &str) {
-    logged(&format!("awg tunnel {}", iface), "awg-quick", &["down", iface], 60);
+    logged(
+        &format!("awg tunnel {}", iface),
+        "awg-quick",
+        &["down", iface],
+        60,
+    );
 }
 
 fn conf_path(iface: &str) -> String {
@@ -571,7 +694,9 @@ fn reconcile() {
             Ok(()) => {
                 let text = render(w);
                 let path = conf_path(&w.iface);
-                let same = std::fs::read_to_string(&path).map(|t| t == text).unwrap_or(false);
+                let same = std::fs::read_to_string(&path)
+                    .map(|t| t == text)
+                    .unwrap_or(false);
                 let up = up_now(&w.iface);
                 if !same || !up {
                     if up {
@@ -579,7 +704,9 @@ fn reconcile() {
                     }
                     // 3.85: the private key goes in at once with 0600, in one rename (it was written world-readable
                     // and chmod-ed after)
-                    if let Err(e) = std::fs::create_dir_all(CONF_DIR).and_then(|_| crate::util::write_private(&path, &text)) {
+                    if let Err(e) = std::fs::create_dir_all(CONF_DIR)
+                        .and_then(|_| crate::util::write_private(&path, &text))
+                    {
                         err = format!("cannot write {}: {}", path, e);
                     } else {
                         let (ok, out) = run("awg-quick", &["up", &w.iface], 120);
@@ -588,13 +715,19 @@ fn reconcile() {
                             down(&w.iface);
                         } else {
                             eprintln!("awg tunnel {}: up", w.iface);
-                            guard().since.insert(w.iface.clone(), crate::util::now() as u64);
+                            guard()
+                                .since
+                                .insert(w.iface.clone(), crate::util::now() as u64);
                         }
                     }
                 }
                 if err.is_empty() {
                     // delay to the other end of the link (only meaningful once it answers)
-                    let (ok, out) = run("ping", &["-n", "-c", "1", "-W", "1", "-I", &w.iface, "--", &w.peer_ip], 5);
+                    let (ok, out) = run(
+                        "ping",
+                        &["-n", "-c", "1", "-W", "1", "-I", &w.iface, "--", &w.peer_ip],
+                        5,
+                    );
                     if let Some(v) = ok.then(|| super::sys::ping_ms(&out)).flatten() {
                         guard().rtt.insert(w.iface.clone(), v);
                     }
@@ -611,7 +744,11 @@ pub fn set_desired(want: Vec<AwgSpec>) {
     // the interface name and the peer address go into shell commands: only names this panel makes
     let want: Vec<AwgSpec> = want
         .into_iter()
-        .filter(|w| w.iface.starts_with(PREFIX) && w.iface.len() <= 15 && w.iface.chars().all(|c| c.is_ascii_alphanumeric()))
+        .filter(|w| {
+            w.iface.starts_with(PREFIX)
+                && w.iface.len() <= 15
+                && w.iface.chars().all(|c| c.is_ascii_alphanumeric())
+        })
         .map(|mut w| {
             if !w.peer_ip.is_empty() && w.peer_ip.parse::<std::net::IpAddr>().is_err() {
                 w.peer_ip.clear();
@@ -622,12 +759,18 @@ pub fn set_desired(want: Vec<AwgSpec>) {
     // (3.63) ping, loss and jitter once a minute from the entry, through the link's inner address
     super::meter::set_targets(
         "awg",
-        want.iter().filter(|w| w.role == "entry" && !w.peer_ip.is_empty()).map(|w| (w.tid.clone(), super::meter::Target::Ping(w.peer_ip.clone()))).collect(),
+        want.iter()
+            .filter(|w| w.role == "entry" && !w.peer_ip.is_empty())
+            .map(|w| (w.tid.clone(), super::meter::Target::Ping(w.peer_ip.clone())))
+            .collect(),
     );
     let run = {
         let mut s = guard();
         let changed = s.want != want;
-        let stale = s.stamp.map(|t| t.elapsed() > Duration::from_secs(20)).unwrap_or(true);
+        let stale = s
+            .stamp
+            .map(|t| t.elapsed() > Duration::from_secs(20))
+            .unwrap_or(true);
         if changed {
             s.want = want;
         }
@@ -664,7 +807,12 @@ pub fn set_desired(want: Vec<AwgSpec>) {
 pub fn statuses() -> Vec<super::engine::Status> {
     let (want, errors, rtt, since) = {
         let s = guard();
-        (s.want.clone(), s.errors.clone(), s.rtt.clone(), s.since.clone())
+        (
+            s.want.clone(),
+            s.errors.clone(),
+            s.rtt.clone(),
+            s.since.clone(),
+        )
     };
     let now = crate::util::now();
     let mut out = vec![];
@@ -690,17 +838,29 @@ pub fn statuses() -> Vec<super::engine::Status> {
             role: w.role.clone(),
             links: if alive { 1 } else { 0 },
             want: 1,
-            rtt_ms: if alive { rtt.get(&w.iface).cloned().unwrap_or(0) } else { 0 },
+            rtt_ms: if alive {
+                rtt.get(&w.iface).cloned().unwrap_or(0)
+            } else {
+                0
+            },
             rx_bytes: rx,
             tx_bytes: tx,
             streams: 0,
             udp_flows: 0,
             error: e,
-            since: if alive { since.get(&w.iface).cloned().unwrap_or(0) } else { 0 },
+            since: if alive {
+                since.get(&w.iface).cloned().unwrap_or(0)
+            } else {
+                0
+            },
             transport: "awg".into(),
             listening: w.endpoint.is_empty(),
             probe: None,
-            quality: if alive && w.role == "entry" { super::meter::get(&w.tid) } else { None },
+            quality: if alive && w.role == "entry" {
+                super::meter::get(&w.tid)
+            } else {
+                None
+            },
             lanes: 0,
         });
     }
@@ -729,30 +889,65 @@ mod tests {
         let c = render(&s);
         assert!(c.contains("Jc = 4"));
         assert!(c.contains("10.0.0.0/8"));
-        assert!(!c.contains("rm -rf") && !c.contains("reboot") && !c.contains("touch") && !c.contains("PostUp = rm"));
+        assert!(
+            !c.contains("rm -rf")
+                && !c.contains("reboot")
+                && !c.contains("touch")
+                && !c.contains("PostUp = rm")
+        );
     }
 
     /// The entry reaches only the forwarded ports and the routes it was given on the exit: never SSH, the panel or
     /// the cloud metadata service
     #[test]
     fn an_exit_lets_the_tunnel_reach_only_what_was_forwarded() {
-        let s = AwgSpec { iface: "kawg1".into(), role: "exit".into(), address: "10.88.1.2/30".into(), peer_ip: "10.88.1.1".into(), fwd_tcp: vec!["8443:443".into()], fwd_udp: vec!["51820".into()], routes: vec!["192.168.50.0/24".into()], ..Default::default() };
+        let s = AwgSpec {
+            iface: "kawg1".into(),
+            role: "exit".into(),
+            address: "10.88.1.2/30".into(),
+            peer_ip: "10.88.1.1".into(),
+            fwd_tcp: vec!["8443:443".into()],
+            fwd_udp: vec!["51820".into()],
+            routes: vec!["192.168.50.0/24".into()],
+            ..Default::default()
+        };
         let c = render(&s);
-        let up: Vec<&str> = c.lines().filter(|l| l.starts_with("PostUp = iptables")).collect();
-        let pos = |needle: &str| up.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {up:#?}"));
+        let up: Vec<&str> = c
+            .lines()
+            .filter(|l| l.starts_with("PostUp = iptables"))
+            .collect();
+        let pos = |needle: &str| {
+            up.iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} missing: {up:#?}"))
+        };
         // inserted at the top one after another: the DROP goes in first, so it is checked last
         assert!(pos("-I INPUT -i %i -j DROP") < pos("-I INPUT -i %i -p tcp --dport 443 -j ACCEPT"));
         assert!(pos("-p udp --dport 51820 -j ACCEPT") > pos("-I INPUT -i %i -j DROP"));
-        assert!(!up.iter().any(|l| l.contains("--dport 22 ") || l.contains("--dport 8443 -j ACCEPT")));
-        assert!(pos("-I FORWARD -i %i -d 192.168.0.0/16 -j DROP") < pos("-I FORWARD -i %i -d 192.168.50.0/24 -j ACCEPT"));
+        assert!(!up
+            .iter()
+            .any(|l| l.contains("--dport 22 ") || l.contains("--dport 8443 -j ACCEPT")));
+        assert!(
+            pos("-I FORWARD -i %i -d 192.168.0.0/16 -j DROP")
+                < pos("-I FORWARD -i %i -d 192.168.50.0/24 -j ACCEPT")
+        );
         assert!(pos("-d 192.168.50.0/24 -j ACCEPT") < pos("-d 169.254.169.254/32 -j DROP"));
         assert!(c.contains("PostDown = iptables -w -D INPUT -i %i -j DROP || true"));
         // a forward to another host: nothing of the exit itself is opened, the host is let through
-        let t = AwgSpec { fwd_target: "10.1.2.3".into(), ..s.clone() };
+        let t = AwgSpec {
+            fwd_target: "10.1.2.3".into(),
+            ..s.clone()
+        };
         let c = render(&t);
-        assert!(!c.contains("--dport 443 -j ACCEPT") && c.contains("-I FORWARD -i %i -d 10.1.2.3/32 -j ACCEPT"));
+        assert!(
+            !c.contains("--dport 443 -j ACCEPT")
+                && c.contains("-I FORWARD -i %i -d 10.1.2.3/32 -j ACCEPT")
+        );
         // the entry DNATs only what is addressed to it
-        let e = AwgSpec { role: "entry".into(), ..s };
+        let e = AwgSpec {
+            role: "entry".into(),
+            ..s
+        };
         assert!(render(&e).contains("-t nat -A PREROUTING -p tcp -m addrtype --dst-type LOCAL --dport 8443 -j DNAT --to-destination 10.88.1.1:443"));
     }
 
@@ -766,12 +961,19 @@ mod tests {
             let _g = shared().lock().unwrap_or_else(|e| e.into_inner());
             panic!("boom while holding the lock");
         });
-        assert!(shared().lock().is_err(), "the lock must now be poisoned for the test to mean anything");
+        assert!(
+            shared().lock().is_err(),
+            "the lock must now be poisoned for the test to mean anything"
+        );
 
         // guard() must still work (recover the data), not panic
         let before = guard().want.len();
         guard().stamp = Some(Instant::now());
-        assert_eq!(guard().want.len(), before, "guard() recovered the data after poisoning");
+        assert_eq!(
+            guard().want.len(),
+            before,
+            "guard() recovered the data after poisoning"
+        );
     }
 
     /// The busy flag must be released even if the worker thread unwinds, so the next set_desired is
@@ -784,6 +986,9 @@ mod tests {
             busy().store(true, Ordering::SeqCst);
             panic!("worker blew up");
         });
-        assert!(!busy().load(Ordering::SeqCst), "busy must be false again after a panic in the worker");
+        assert!(
+            !busy().load(Ordering::SeqCst),
+            "busy must be false again after a panic in the worker"
+        );
     }
 }

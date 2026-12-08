@@ -24,12 +24,19 @@ pub fn mon_token(app: &App) -> String {
 /// Who gets the reports: its own list, else the sales bot's admins
 pub fn mon_admins_raw(app: &App) -> String {
     let a = app.db.get("mon_admins");
-    if a.trim().is_empty() { crate::bot::bot_admins_raw(app) } else { a }
+    if a.trim().is_empty() {
+        crate::bot::bot_admins_raw(app)
+    } else {
+        a
+    }
 }
 
 fn ids(raw: &str) -> Vec<i64> {
     // a person's id only (a group or a channel is negative; 0 is nobody)
-    raw.split(',').filter_map(|x| x.trim().parse().ok()).filter(|x: &i64| *x > 0).collect()
+    raw.split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .filter(|x: &i64| *x > 0)
+        .collect()
 }
 
 /// Is this Telegram user one of the report bot's admins?
@@ -77,7 +84,8 @@ pub fn start(app: Arc<App>) {
 /// when the panel has an https address
 fn page_btn(app: &App, text: &str, tab: &str) -> Option<Value> {
     let mini = crate::miniapp::url(app);
-    mini.starts_with("https://").then(|| json!({"text": text, "web_app": {"url": format!("{}?mon=1&tab={}", mini, tab)}}))
+    mini.starts_with("https://")
+        .then(|| json!({"text": text, "web_app": {"url": format!("{}?mon=1&tab={}", mini, tab)}}))
 }
 
 fn paths_btn(app: &App) -> Option<Value> {
@@ -108,8 +116,20 @@ async fn watch(app: Arc<App>) {
                 continue;
             }
             // every alert opens the report page where it is: paths, tunnels or servers
-            let tab = if path { "paths" } else if ev.key.starts_with("tu:") || ev.key.starts_with("tp:") { "tun" } else { "srv" };
-            let label = if path { "📡 وضعیت مسیرها" } else if tab == "tun" { "🔗 جزئیات تانل‌ها" } else { "🖥 جزئیات سرورها" };
+            let tab = if path {
+                "paths"
+            } else if ev.key.starts_with("tu:") || ev.key.starts_with("tp:") {
+                "tun"
+            } else {
+                "srv"
+            };
+            let label = if path {
+                "📡 وضعیت مسیرها"
+            } else if tab == "tun" {
+                "🔗 جزئیات تانل‌ها"
+            } else {
+                "🖥 جزئیات سرورها"
+            };
             let kb = page_btn(&app, label, tab).map(|b| json!({"inline_keyboard": [[b]]}));
             let Some(m) = running() else {
                 // no report bot: the sales bot's admins get the change (it cannot edit what it did not send)
@@ -161,15 +181,32 @@ fn hm(ts: i64) -> String {
 
 fn mins(s: i64) -> String {
     let m = (s.max(0) + 30) / 60;
-    if m < 60 { format!("{} دقیقه", m.max(1)) } else { format!("{} ساعت و {} دقیقه", m / 60, m % 60) }
+    if m < 60 {
+        format!("{} دقیقه", m.max(1))
+    } else {
+        format!("{} ساعت و {} دقیقه", m / 60, m % 60)
+    }
 }
 
 /// One round of the watcher: what started, what is over, and the latest numbers of what is still wrong
 fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
     let nodes: Vec<_> = app.db.nodes().into_iter().filter(|n| n.enabled).collect();
-    let offline: std::collections::HashSet<String> = nodes.iter().filter(|n| !n.online).map(|n| n.id.clone()).collect();
-    let mut items: Vec<(String, String, bool, String)> =
-        nodes.iter().map(|n| (format!("node:{}", n.id), format!("نود {}", n.name), n.online, String::new())).collect();
+    let offline: std::collections::HashSet<String> = nodes
+        .iter()
+        .filter(|n| !n.online)
+        .map(|n| n.id.clone())
+        .collect();
+    let mut items: Vec<(String, String, bool, String)> = nodes
+        .iter()
+        .map(|n| {
+            (
+                format!("node:{}", n.id),
+                format!("نود {}", n.name),
+                n.online,
+                String::new(),
+            )
+        })
+        .collect();
     items.extend(crate::tunnel::panel::health(app, &offline));
     items.extend(crate::tunnel::quality::health(app));
     let keys: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
@@ -177,20 +214,46 @@ fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
     // a line more for each alert: where the server is and when it was last heard; which servers a tunnel joins
     let tservers = crate::tunnel::panel::servers(app);
     let sname = |id: &str| -> String {
-        if id == "local" { return "سرور پنل".into(); }
-        tservers.iter().find(|x| x.id == id).map(|x| x.name.clone()).unwrap_or_else(|| id.to_string())
+        if id == "local" {
+            return "سرور پنل".into();
+        }
+        tservers
+            .iter()
+            .find(|x| x.id == id)
+            .map(|x| x.name.clone())
+            .unwrap_or_else(|| id.to_string())
     };
     let tunnels = crate::tunnel::panel::tunnels(app);
     let more = |key: &str| -> String {
         if let Some(id) = key.strip_prefix("node:") {
             if let Some(n) = nodes.iter().find(|n| n.id == id) {
-                let ago = if n.last_sync > 0 { format!(" · آخرین ارتباط {} دقیقه پیش", ((now() - n.last_sync) / 60).max(0)) } else { String::new() };
-                return format!("\n🌐 <code>{}</code>{}", esc(&crate::api::endpoint(app, n)), ago);
+                let ago = if n.last_sync > 0 {
+                    format!(
+                        " · آخرین ارتباط {} دقیقه پیش",
+                        ((now() - n.last_sync) / 60).max(0)
+                    )
+                } else {
+                    String::new()
+                };
+                return format!(
+                    "\n🌐 <code>{}</code>{}",
+                    esc(&crate::api::endpoint(app, n)),
+                    ago
+                );
             }
         }
         if let Some(id) = key.strip_prefix("tu:").or_else(|| key.strip_prefix("tp:")) {
             if let Some(t) = tunnels.iter().find(|t| t.id == id) {
-                return format!("\n🔗 {} ← {} · {}", esc(&sname(&t.entry)), esc(&sname(&t.exit)), esc(if t.kind.is_empty() { &t.transport } else { &t.kind }));
+                return format!(
+                    "\n🔗 {} ← {} · {}",
+                    esc(&sname(&t.entry)),
+                    esc(&sname(&t.exit)),
+                    esc(if t.kind.is_empty() {
+                        &t.transport
+                    } else {
+                        &t.kind
+                    })
+                );
             }
         }
         String::new()
@@ -199,21 +262,45 @@ fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
     for (key, name, ok, detail) in items {
         // the tunnel agent of a VPN server waits longer: when the whole server is down, its own alert (the node's)
         // comes first and this one is not sent at all
-        let need = if key.starts_with("ts:") && !detail.is_empty() { 5 } else { 3 };
+        let need = if key.starts_with("ts:") && !detail.is_empty() {
+            5
+        } else {
+            3
+        };
         let e = st.entry(key.clone()).or_insert((0, false));
         if ok {
             if e.1 {
-                out.push(Ev { key: key.clone(), text: format!("{}{}", crate::bot::alert_text(&key, &name, true, &detail), more(&key)), state: Ev::UP });
+                out.push(Ev {
+                    key: key.clone(),
+                    text: format!(
+                        "{}{}",
+                        crate::bot::alert_text(&key, &name, true, &detail),
+                        more(&key)
+                    ),
+                    state: Ev::UP,
+                });
             }
             *e = (0, false);
         } else {
             e.0 += 1;
-            let text = format!("{}{}", crate::bot::alert_text(&key, &name, false, &detail), more(&key));
+            let text = format!(
+                "{}{}",
+                crate::bot::alert_text(&key, &name, false, &detail),
+                more(&key)
+            );
             if e.0 >= need && !e.1 {
                 e.1 = true;
-                out.push(Ev { key: key.clone(), text, state: Ev::DOWN });
+                out.push(Ev {
+                    key: key.clone(),
+                    text,
+                    state: Ev::DOWN,
+                });
             } else if e.1 {
-                out.push(Ev { key: key.clone(), text, state: Ev::STILL });
+                out.push(Ev {
+                    key: key.clone(),
+                    text,
+                    state: Ev::STILL,
+                });
             }
         }
     }
@@ -233,8 +320,15 @@ impl Mon {
         }
         let admins = ids(&mon_admins_raw(&app));
         Some(Arc::new(Mon {
-            app, token, admins, api: api.to_string(),
-            http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(75)).connect_timeout(std::time::Duration::from_secs(15)).build().unwrap_or_default(),
+            app,
+            token,
+            admins,
+            api: api.to_string(),
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(75))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .build()
+                .unwrap_or_default(),
         }))
     }
 
@@ -244,10 +338,19 @@ impl Mon {
         let tries = if m == "getUpdates" { 1 } else { 3 };
         let mut v = Value::Null;
         for i in 0..tries {
-            match self.http.post(format!("{}/bot{}/{}", self.api, self.token, m)).json(&body).send().await {
+            match self
+                .http
+                .post(format!("{}/bot{}/{}", self.api, self.token, m))
+                .json(&body)
+                .send()
+                .await
+            {
                 Err(e) => {
-                    if i + 1 == tries { return Err(e.without_url().to_string()); }
-                    tokio::time::sleep(std::time::Duration::from_millis(700 * (i as u64 + 1))).await;
+                    if i + 1 == tries {
+                        return Err(e.without_url().to_string());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(700 * (i as u64 + 1)))
+                        .await;
                     continue;
                 }
                 Ok(r) => {
@@ -257,7 +360,10 @@ impl Mon {
                         // a 5xx page that is not JSON (a proxy, Telegram busy): tried again like a 5xx answer
                         Err(e) if status.is_server_error() && i + 1 < tries => {
                             eprintln!("report bot: {} answered {}: {}", m, status, e.without_url());
-                            tokio::time::sleep(std::time::Duration::from_millis(700 * (i as u64 + 1))).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                700 * (i as u64 + 1),
+                            ))
+                            .await;
                             continue;
                         }
                         Err(e) => return Err(e.without_url().to_string()),
@@ -268,49 +374,88 @@ impl Mon {
                 return Ok(v["result"].clone());
             }
             let wait = match v["error_code"].as_i64().unwrap_or(0) {
-                429 => v["parameters"]["retry_after"].as_u64().unwrap_or(1).clamp(1, 30) * 1000,
+                429 => {
+                    v["parameters"]["retry_after"]
+                        .as_u64()
+                        .unwrap_or(1)
+                        .clamp(1, 30)
+                        * 1000
+                }
                 500..=599 => 700 * (i as u64 + 1),
                 _ => break,
             };
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
         }
-        Err(v["description"].as_str().unwrap_or("telegram error").to_string())
+        Err(v["description"]
+            .as_str()
+            .unwrap_or("telegram error")
+            .to_string())
     }
 
     async fn send(&self, chat: i64, text: &str, kb: Option<Value>) -> Option<Value> {
         let mut body = json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
-        if let Some(k) = kb { body["reply_markup"] = k; }
+        if let Some(k) = kb {
+            body["reply_markup"] = k;
+        }
         self.call("sendMessage", body).await.ok()
     }
 
     /// One problem in the owners' chats: a new message when it starts (or the same one again when it came back within
     /// 15 minutes), the latest numbers edited in while it lasts (at most once a minute), and «over, from … to …» edited
     /// in when it ends. Nothing new is sent for a change of the same problem.
-    async fn incident(&self, live: &mut HashMap<String, Incident>, ev: &Ev, kb: Option<Value>, t: i64) {
+    async fn incident(
+        &self,
+        live: &mut HashMap<String, Incident>,
+        ev: &Ev,
+        kb: Option<Value>,
+        t: i64,
+    ) {
         let x = live.entry(ev.key.clone()).or_default();
         let text = match ev.state {
             Ev::UP => {
-                if x.msgs.is_empty() { return; }
+                if x.msgs.is_empty() {
+                    return;
+                }
                 x.over = t;
-                format!("{}\n\n✅ <b>حل شد</b> · از {} تا {} ({})", ev.text, hm(x.since), hm(t), mins(t - x.since))
+                format!(
+                    "{}\n\n✅ <b>حل شد</b> · از {} تا {} ({})",
+                    ev.text,
+                    hm(x.since),
+                    hm(t),
+                    mins(t - x.since)
+                )
             }
             Ev::DOWN => {
                 // back again soon after it was over: the same message, not a new one
                 if x.msgs.is_empty() || x.over == 0 || t - x.over > 900 {
-                    *x = Incident { since: t, ..Default::default() };
+                    *x = Incident {
+                        since: t,
+                        ..Default::default()
+                    };
                 } else {
                     x.over = 0;
                 }
-                format!("{}\n\n⏳ <b>هنوز برقرار</b> · از ساعت {}", ev.text, hm(x.since))
+                format!(
+                    "{}\n\n⏳ <b>هنوز برقرار</b> · از ساعت {}",
+                    ev.text,
+                    hm(x.since)
+                )
             }
             _ => {
                 // the first alert of this problem reached nobody (Telegram was down, the bot was refused): it is
                 // sent now; one that was sent is edited at most once a minute
-                if x.over > 0 || (!x.msgs.is_empty() && t - x.edited < 60) { return; }
+                if x.over > 0 || (!x.msgs.is_empty() && t - x.edited < 60) {
+                    return;
+                }
                 if x.since == 0 {
                     x.since = t;
                 }
-                format!("{}\n\n⏳ <b>هنوز برقرار</b> · از ساعت {} ({})", ev.text, hm(x.since), mins(t - x.since))
+                format!(
+                    "{}\n\n⏳ <b>هنوز برقرار</b> · از ساعت {} ({})",
+                    ev.text,
+                    hm(x.since),
+                    mins(t - x.since)
+                )
             }
         };
         if text == x.shown {
@@ -319,7 +464,12 @@ impl Mon {
         if x.msgs.is_empty() {
             for a in &self.admins {
                 // only a message Telegram numbered can be edited later
-                if let Some(mid) = self.send(*a, &text, kb.clone()).await.and_then(|m| m["message_id"].as_i64()).filter(|m| *m > 0) {
+                if let Some(mid) = self
+                    .send(*a, &text, kb.clone())
+                    .await
+                    .and_then(|m| m["message_id"].as_i64())
+                    .filter(|m| *m > 0)
+                {
                     x.msgs.push((*a, mid));
                 }
             }
@@ -330,7 +480,9 @@ impl Mon {
         } else {
             for (chat, mid) in x.msgs.clone() {
                 let mut body = json!({"chat_id": chat, "message_id": mid, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
-                if let Some(k) = kb.clone() { body["reply_markup"] = k; }
+                if let Some(k) = kb.clone() {
+                    body["reply_markup"] = k;
+                }
                 if let Err(e) = self.call("editMessageText", body).await {
                     if !e.contains("not modified") {
                         eprintln!("report bot: an alert was not updated: {}", e);
@@ -354,7 +506,11 @@ impl Mon {
     /// A Bot API call nothing waits on (answering a tap, the menu button): its failure is logged
     async fn best_effort(&self, m: &str, body: Value) {
         if let Err(e) = self.call(m, body).await {
-            eprintln!("report bot: {} failed: {}", m, e.chars().take(200).collect::<String>());
+            eprintln!(
+                "report bot: {} failed: {}",
+                m,
+                e.chars().take(200).collect::<String>()
+            );
         }
     }
 
@@ -362,14 +518,33 @@ impl Mon {
     fn home(&self) -> (String, Value) {
         let app = &self.app;
         let nodes: Vec<_> = app.db.nodes().into_iter().filter(|n| n.enabled).collect();
-        let offline: std::collections::HashSet<String> = nodes.iter().filter(|n| !n.online).map(|n| n.id.clone()).collect();
+        let offline: std::collections::HashSet<String> = nodes
+            .iter()
+            .filter(|n| !n.online)
+            .map(|n| n.id.clone())
+            .collect();
         let tun = crate::tunnel::panel::health(app, &offline);
         let paths = crate::tunnel::quality::health(app);
         let bad = |v: &[(String, String, bool, String)], pre: &str| -> Vec<String> {
-            v.iter().filter(|x| !x.2 && x.0.starts_with(pre)).map(|x| esc(&x.1)).collect()
+            v.iter()
+                .filter(|x| !x.2 && x.0.starts_with(pre))
+                .map(|x| esc(&x.1))
+                .collect()
         };
-        let mut t = format!("📊 <b>گزارش پنل</b> · {}\n\n🖥 سرورهای VPN: <b>{}</b> از {} آنلاین", { let (d, t) = crate::channel::fa_datetime(now()); format!("{} · {}", d, t) }, nodes.len() - offline.len(), nodes.len());
-        let down: Vec<String> = nodes.iter().filter(|n| !n.online).map(|n| esc(&n.name)).collect();
+        let mut t = format!(
+            "📊 <b>گزارش پنل</b> · {}\n\n🖥 سرورهای VPN: <b>{}</b> از {} آنلاین",
+            {
+                let (d, t) = crate::channel::fa_datetime(now());
+                format!("{} · {}", d, t)
+            },
+            nodes.len() - offline.len(),
+            nodes.len()
+        );
+        let down: Vec<String> = nodes
+            .iter()
+            .filter(|n| !n.online)
+            .map(|n| esc(&n.name))
+            .collect();
         if !down.is_empty() {
             t.push_str(&format!("\n🔴 آفلاین: {}", down.join("، ")));
         }
@@ -380,7 +555,11 @@ impl Mon {
         let tu = bad(&tun, "tu:");
         let tp = bad(&tun, "tp:");
         let ntun = tun.iter().filter(|x| x.0.starts_with("tu:")).count();
-        t.push_str(&format!("\n\n🔗 تانل‌ها: <b>{}</b> از {} وصل", ntun - tu.len(), ntun));
+        t.push_str(&format!(
+            "\n\n🔗 تانل‌ها: <b>{}</b> از {} وصل",
+            ntun - tu.len(),
+            ntun
+        ));
         if !tu.is_empty() {
             t.push_str(&format!("\n🔴 قطع: {}", tu.join("، ")));
         }
@@ -388,19 +567,37 @@ impl Mon {
             t.push_str(&format!("\n🟠 پینگ بالا: {}", tp.join("، ")));
         }
         let pq = bad(&paths, "pq:");
-        t.push_str(&format!("\n\n📡 مسیرها: {}", if paths.is_empty() { "هنوز سنجشی نرسیده".to_string() } else if pq.is_empty() { "🟢 همه خوب".to_string() } else { format!("🟠 پر افت: {}", pq.join("، ")) }));
+        t.push_str(&format!(
+            "\n\n📡 مسیرها: {}",
+            if paths.is_empty() {
+                "هنوز سنجشی نرسیده".to_string()
+            } else if pq.is_empty() {
+                "🟢 همه خوب".to_string()
+            } else {
+                format!("🟠 پر افت: {}", pq.join("، "))
+            }
+        ));
         let alerts = app.db.get("tg_alerts") != "0";
-        t.push_str(&format!("\n\n🔔 هشدارها: <b>{}</b>", if alerts { "روشن" } else { "خاموش" }));
+        t.push_str(&format!(
+            "\n\n🔔 هشدارها: <b>{}</b>",
+            if alerts { "روشن" } else { "خاموش" }
+        ));
         let mut rows: Vec<Vec<Value>> = vec![];
-        if let Some(p) = page_btn(app, "📊 گزارش کامل (سرورها، تانل‌ها، مسیرها، خطاها)", "sum") {
+        if let Some(p) = page_btn(app, "📊 گزارش کامل (سرورها، تانل‌ها، مسیرها، خطاها)", "sum")
+        {
             rows.push(vec![p]);
         }
-        rows.push(vec![json!({"text": "🔄 به‌روز کردن", "callback_data": "m:home"})]);
+        rows.push(vec![
+            json!({"text": "🔄 به‌روز کردن", "callback_data": "m:home"}),
+        ]);
         if let Some(p) = paths_btn(app) {
             rows.push(vec![p]);
         }
         let daily = app.db.on("backup_on");
-        t.push_str(&format!("\n💾 بکاپ روزانه: <b>{}</b>", if daily { "روشن" } else { "خاموش" }));
+        t.push_str(&format!(
+            "\n💾 بکاپ روزانه: <b>{}</b>",
+            if daily { "روشن" } else { "خاموش" }
+        ));
         rows.push(vec![
             json!({"text": if alerts { "🔕 خاموش کردن هشدارها" } else { "🔔 روشن کردن هشدارها" }, "callback_data": "m:al"}),
             json!({"text": "💾 بکاپ الان", "callback_data": "m:bk"}),
@@ -415,18 +612,36 @@ impl Mon {
         let (mut any, mut last) = (false, String::from("no chat"));
         for c in chats {
             let part = reqwest::multipart::Part::bytes(bytes.clone()).file_name(name.clone());
-            let form = reqwest::multipart::Form::new().text("chat_id", c.to_string()).text("caption", caption.to_string()).part("document", part);
-            let r = self.http.post(format!("{}/bot{}/sendDocument", self.api, self.token)).multipart(form).timeout(std::time::Duration::from_secs(600)).send().await;
+            let form = reqwest::multipart::Form::new()
+                .text("chat_id", c.to_string())
+                .text("caption", caption.to_string())
+                .part("document", part);
+            let r = self
+                .http
+                .post(format!("{}/bot{}/sendDocument", self.api, self.token))
+                .multipart(form)
+                .timeout(std::time::Duration::from_secs(600))
+                .send()
+                .await;
             match r {
                 Ok(r) => match r.json::<Value>().await {
                     Ok(v) if v["ok"].as_bool() == Some(true) => any = true,
-                    Ok(v) => last = v["description"].as_str().unwrap_or("telegram error").to_string(),
+                    Ok(v) => {
+                        last = v["description"]
+                            .as_str()
+                            .unwrap_or("telegram error")
+                            .to_string()
+                    }
                     Err(e) => last = e.without_url().to_string(),
                 },
                 Err(e) => last = e.without_url().to_string(),
             }
         }
-        if any { Ok(()) } else { Err(last) }
+        if any {
+            Ok(())
+        } else {
+            Err(last)
+        }
     }
 
     /// Every morning (from 09:00 Tehran): the panel's report and the backup to the owners (the sales bot leaves both
@@ -444,14 +659,22 @@ impl Mon {
             let day = day.map(|d| d.to_string()).unwrap_or_default();
             if self.app.db.get("mon_daily") != day {
                 let (text, kb) = self.home();
-                if self.to_admins(&format!("☀️ <b>گزارش روزانه</b>\n\n{}", text), Some(kb)).await {
+                if self
+                    .to_admins(&format!("☀️ <b>گزارش روزانه</b>\n\n{}", text), Some(kb))
+                    .await
+                {
                     self.app.db.set("mon_daily", &day);
                 }
             }
-            let backup_due = self.app.db.on("backup_on") && self.app.db.get("mon_daily_bk") != day && t - tried >= 900;
+            let backup_due = self.app.db.on("backup_on")
+                && self.app.db.get("mon_daily_bk") != day
+                && t - tried >= 900;
             if backup_due {
                 tried = t;
-                match self.backup_to(&self.admins.clone(), "💾 بکاپ خودکار روزانه").await {
+                match self
+                    .backup_to(&self.admins.clone(), "💾 بکاپ خودکار روزانه")
+                    .await
+                {
                     Ok(()) => self.app.db.set("mon_daily_bk", &day),
                     Err(e) => eprintln!("report bot: the daily backup: {}", e),
                 }
@@ -479,31 +702,53 @@ impl Mon {
             let mid = q["message"]["message_id"].as_i64().unwrap_or(0);
             let qid = q["id"].clone();
             if !self.admins.contains(&uid) {
-                self.best_effort("answerCallbackQuery", json!({"callback_query_id": qid})).await;
+                self.best_effort("answerCallbackQuery", json!({"callback_query_id": qid}))
+                    .await;
                 return;
             }
             let note = match q["data"].as_str().unwrap_or("") {
                 "m:al" => {
                     let on = self.app.db.get("tg_alerts") != "0";
                     self.app.db.set("tg_alerts", if on { "0" } else { "1" });
-                    if on { "🔕 هشدارها خاموش شد" } else { "🔔 هشدارها روشن شد" }
+                    if on {
+                        "🔕 هشدارها خاموش شد"
+                    } else {
+                        "🔔 هشدارها روشن شد"
+                    }
                 }
                 "m:bo" => {
                     let on = self.app.db.on("backup_on");
                     self.app.db.set("backup_on", if on { "0" } else { "1" });
-                    if on { "⏸ بکاپ روزانه خاموش شد" } else { "▶️ بکاپ روزانه روشن شد" }
+                    if on {
+                        "⏸ بکاپ روزانه خاموش شد"
+                    } else {
+                        "▶️ بکاپ روزانه روشن شد"
+                    }
                 }
                 "m:bk" => {
-                    self.best_effort("answerCallbackQuery", json!({"callback_query_id": qid, "text": "⏳ در حال ساخت بکاپ…"})).await;
+                    self.best_effort(
+                        "answerCallbackQuery",
+                        json!({"callback_query_id": qid, "text": "⏳ در حال ساخت بکاپ…"}),
+                    )
+                    .await;
                     // to the owner who asked, in their own chat (never where the button happens to be)
                     if let Err(e) = self.backup_to(&[uid], "💾 بکاپ پنل").await {
-                        self.send(uid, &format!("⚠️ ساخت یا ارسال بکاپ نشد: {}", esc(&e)), None).await;
+                        self.send(
+                            uid,
+                            &format!("⚠️ ساخت یا ارسال بکاپ نشد: {}", esc(&e)),
+                            None,
+                        )
+                        .await;
                     }
                     return;
                 }
                 _ => "",
             };
-            self.best_effort("answerCallbackQuery", json!({"callback_query_id": qid, "text": note})).await;
+            self.best_effort(
+                "answerCallbackQuery",
+                json!({"callback_query_id": qid, "text": note}),
+            )
+            .await;
             let (t, kb) = self.home();
             let r = self.call("editMessageText", json!({"chat_id": chat, "message_id": mid, "text": t, "parse_mode": "HTML", "reply_markup": kb})).await;
             if matches!(&r, Err(e) if !e.contains("not modified")) {
@@ -520,7 +765,15 @@ impl Mon {
         if !self.admins.contains(&uid) {
             // one answer an hour to a stranger (writing to the bot never makes it send without end)
             if crate::limit::hit("mon_stranger", &uid.to_string(), 1, 3600) {
-                self.send(chat, &format!("⛔️ این ربات فقط برای مدیران پنل است.\nشناسه‌ی شما: <code>{}</code>", uid), None).await;
+                self.send(
+                    chat,
+                    &format!(
+                        "⛔️ این ربات فقط برای مدیران پنل است.\nشناسه‌ی شما: <code>{}</code>",
+                        uid
+                    ),
+                    None,
+                )
+                .await;
             }
             return;
         }
@@ -529,14 +782,17 @@ impl Mon {
     }
 
     async fn run(self: Arc<Self>) {
-        self.best_effort("deleteWebhook", json!({"drop_pending_updates": false})).await;
+        self.best_effort("deleteWebhook", json!({"drop_pending_updates": false}))
+            .await;
         // the chat's menu button opens the report page
         let mini = crate::miniapp::url(&self.app);
         if mini.starts_with("https://") {
             self.best_effort("setChatMenuButton", json!({"menu_button": {"type": "web_app", "text": "Report 📊", "web_app": {"url": format!("{}?mon=1", mini)}}})).await;
         }
         if let Ok(me) = self.call("getMe", json!({})).await {
-            self.app.db.set("mon_username", me["username"].as_str().unwrap_or(""));
+            self.app
+                .db
+                .set("mon_username", me["username"].as_str().unwrap_or(""));
         }
         let mut offset = 0i64;
         loop {
@@ -628,7 +884,11 @@ mod tests {
         m.on_update(&json!({"message": {"from": {"id": 99}, "chat": {"id": 99, "type": "private"}, "text": "/start"}})).await;
         m.on_update(&json!({"message": {"from": {"id": 20}, "chat": {"id": 20, "type": "private"}, "text": "/start"}})).await;
         let l = log.lock().unwrap().clone();
-        assert!(l[0].1["text"].as_str().unwrap().contains("فقط برای مدیران"), "{:?}", l);
+        assert!(
+            l[0].1["text"].as_str().unwrap().contains("فقط برای مدیران"),
+            "{:?}",
+            l
+        );
         assert!(l[0].1.get("reply_markup").is_none());
         assert!(l[1].1["text"].as_str().unwrap().contains("گزارش پنل"));
         // a stranger's tap changes nothing
@@ -648,10 +908,19 @@ mod tests {
         // report is due at its own 09:00
         let midnight = 1_800_000_000 - 1_800_000_000 % 86_400;
         assert_eq!(daily_day(midnight + 5 * 3600 + 29 * 60), None);
-        assert_eq!(daily_day(midnight + 5 * 3600 + 30 * 60), Some(midnight / 86_400));
-        assert_eq!(daily_day(midnight + 20 * 3600 + 29 * 60), Some(midnight / 86_400));
+        assert_eq!(
+            daily_day(midnight + 5 * 3600 + 30 * 60),
+            Some(midnight / 86_400)
+        );
+        assert_eq!(
+            daily_day(midnight + 20 * 3600 + 29 * 60),
+            Some(midnight / 86_400)
+        );
         assert_eq!(daily_day(midnight + 20 * 3600 + 31 * 60), None);
-        assert_eq!(daily_day(midnight + 86_400 + 5 * 3600 + 30 * 60), Some(midnight / 86_400 + 1));
+        assert_eq!(
+            daily_day(midnight + 86_400 + 5 * 3600 + 30 * 60),
+            Some(midnight / 86_400 + 1)
+        );
         let app = crate::test_app();
         app.db.set("bot_token", "111:sales");
         app.db.set("mon_token", "222:report");
@@ -659,13 +928,22 @@ mod tests {
         let (api, log) = fake_failing(1).await;
         let m = Mon::with_api(app.clone(), &api).unwrap();
         let mut live = HashMap::new();
-        let ev = |state: u8| Ev { key: "node:x".into(), text: "🔴 نود X آفلاین است".into(), state };
+        let ev = |state: u8| Ev {
+            key: "node:x".into(),
+            text: "🔴 نود X آفلاین است".into(),
+            state,
+        };
         let t = 1_800_000_000;
         m.incident(&mut live, &ev(Ev::DOWN), None, t).await;
         assert!(live["node:x"].msgs.is_empty());
         m.incident(&mut live, &ev(Ev::STILL), None, t + 30).await;
         assert_eq!(live["node:x"].msgs, vec![(20, 5)]);
-        let sends = log.lock().unwrap().iter().filter(|(x, _)| x == "sendMessage").count();
+        let sends = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(x, _)| x == "sendMessage")
+            .count();
         assert_eq!(sends, 2, "the refused one and the one sent again");
         // a stranger: one answer, then nothing for an hour
         let n = log.lock().unwrap().len();
@@ -686,22 +964,71 @@ mod tests {
         let (api, log) = fake().await;
         let m = Mon::with_api(app.clone(), &api).unwrap();
         let mut live = HashMap::new();
-        let ev = |state: u8, text: &str| Ev { key: "pq:a|b".into(), text: text.into(), state };
+        let ev = |state: u8, text: &str| Ev {
+            key: "pq:a|b".into(),
+            text: text.into(),
+            state,
+        };
         let t = 1_800_000_000;
-        m.incident(&mut live, &ev(Ev::DOWN, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 20%"), None, t).await;
+        m.incident(
+            &mut live,
+            &ev(Ev::DOWN, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 20%"),
+            None,
+            t,
+        )
+        .await;
         // the same numbers, then new numbers within a minute: nothing; after a minute: one edit of each message
-        m.incident(&mut live, &ev(Ev::STILL, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 20%"), None, t + 30).await;
-        m.incident(&mut live, &ev(Ev::STILL, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 12%"), None, t + 45).await;
-        m.incident(&mut live, &ev(Ev::STILL, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 12%"), None, t + 70).await;
-        m.incident(&mut live, &ev(Ev::UP, "🟢 مسیر IRAN3 ↔ TURKEY دوباره خوب شد"), None, t + 400).await;
+        m.incident(
+            &mut live,
+            &ev(Ev::STILL, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 20%"),
+            None,
+            t + 30,
+        )
+        .await;
+        m.incident(
+            &mut live,
+            &ev(Ev::STILL, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 12%"),
+            None,
+            t + 45,
+        )
+        .await;
+        m.incident(
+            &mut live,
+            &ev(Ev::STILL, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 12%"),
+            None,
+            t + 70,
+        )
+        .await;
+        m.incident(
+            &mut live,
+            &ev(Ev::UP, "🟢 مسیر IRAN3 ↔ TURKEY دوباره خوب شد"),
+            None,
+            t + 400,
+        )
+        .await;
         // back within 15 minutes: the same message again
-        m.incident(&mut live, &ev(Ev::DOWN, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 9%"), None, t + 600).await;
+        m.incident(
+            &mut live,
+            &ev(Ev::DOWN, "🟠 مسیر IRAN3 ↔ TURKEY پر افت شده · افت 9%"),
+            None,
+            t + 600,
+        )
+        .await;
         let l = log.lock().unwrap().clone();
         let sends = l.iter().filter(|(x, _)| x == "sendMessage").count();
-        let edits: Vec<&Value> = l.iter().filter(|(x, _)| x == "editMessageText").map(|(_, v)| v).collect();
+        let edits: Vec<&Value> = l
+            .iter()
+            .filter(|(x, _)| x == "editMessageText")
+            .map(|(_, v)| v)
+            .collect();
         assert_eq!(sends, 2, "one message for each of the two owners: {:?}", l);
         assert_eq!(edits.len(), 6, "{:?}", l);
-        assert!(edits[2]["text"].as_str().unwrap().contains("حل شد") && edits[2]["text"].as_str().unwrap().contains("7 دقیقه"), "{}", edits[2]);
+        assert!(
+            edits[2]["text"].as_str().unwrap().contains("حل شد")
+                && edits[2]["text"].as_str().unwrap().contains("7 دقیقه"),
+            "{}",
+            edits[2]
+        );
         assert!(edits[4]["text"].as_str().unwrap().contains("هنوز برقرار"));
     }
 
@@ -720,7 +1047,11 @@ mod tests {
         assert!(a.len() == 1 && a[0].state == Ev::STILL);
         app.db.exec("UPDATE nodes SET online=1", &[]).unwrap();
         let b = check(&app, &mut st);
-        assert!(b.len() == 1 && b[0].state == Ev::UP && b[0].text.contains("دوباره آنلاین"), "{}", b[0].text);
+        assert!(
+            b.len() == 1 && b[0].state == Ev::UP && b[0].text.contains("دوباره آنلاین"),
+            "{}",
+            b[0].text
+        );
         assert!(check(&app, &mut st).is_empty());
     }
 }

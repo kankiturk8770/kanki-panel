@@ -116,28 +116,42 @@ fn mbps(bytes: u64, d: Duration) -> f64 {
 
 /// TCP ping (median of 5), download and upload speed.
 async fn tcp_test(s: &Arc<Session>) -> Result<(u64, f64, f64), String> {
-    let mut c = speed_stream(s).await.ok_or("could not open a test stream")?;
+    let mut c = speed_stream(s)
+        .await
+        .ok_or("could not open a test stream")?;
     // ping
     let mut times = vec![];
     for _ in 0..5 {
         let t = Instant::now();
         c.write_all(b"P").await.map_err(|e| e.to_string())?;
         let mut one = [0u8; 1];
-        tokio::time::timeout(Duration::from_secs(5), c.read_exact(&mut one)).await.map_err(|_| "ping timeout")?.map_err(|e| e.to_string())?;
+        tokio::time::timeout(Duration::from_secs(5), c.read_exact(&mut one))
+            .await
+            .map_err(|_| "ping timeout")?
+            .map_err(|e| e.to_string())?;
         times.push(t.elapsed().as_millis() as u64);
     }
     times.sort();
     let ping = times[times.len() / 2];
     drop(c);
     // download: as much as fits in the phase
-    let mut c = speed_stream(s).await.ok_or("could not open a test stream")?;
+    let mut c = speed_stream(s)
+        .await
+        .ok_or("could not open a test stream")?;
     c.write_all(b"D").await.map_err(|e| e.to_string())?;
     c.write_u32(MAX_BYTES).await.map_err(|e| e.to_string())?;
     let t = Instant::now();
     let mut got: u64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
     while got < MAX_BYTES as u64 && t.elapsed() < PHASE {
-        match tokio::time::timeout(PHASE.saturating_sub(t.elapsed()).max(Duration::from_millis(10)), c.read(&mut buf)).await {
+        match tokio::time::timeout(
+            PHASE
+                .saturating_sub(t.elapsed())
+                .max(Duration::from_millis(10)),
+            c.read(&mut buf),
+        )
+        .await
+        {
             Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
             Ok(Ok(k)) => got += k as u64,
         }
@@ -145,7 +159,9 @@ async fn tcp_test(s: &Arc<Session>) -> Result<(u64, f64, f64), String> {
     let down = mbps(got, t.elapsed());
     drop(c);
     // upload: send until the phase ends, then report what the exit confirmed
-    let mut c = speed_stream(s).await.ok_or("could not open a test stream")?;
+    let mut c = speed_stream(s)
+        .await
+        .ok_or("could not open a test stream")?;
     let chunk = vec![0xA5u8; 64 * 1024];
     let t = Instant::now();
     let mut sent: u64 = 0;
@@ -154,7 +170,14 @@ async fn tcp_test(s: &Arc<Session>) -> Result<(u64, f64, f64), String> {
     c.write_u32(MAX_BYTES).await.map_err(|e| e.to_string())?;
     while sent < target && t.elapsed() < PHASE {
         let k = (target - sent).min(chunk.len() as u64) as usize;
-        match tokio::time::timeout(PHASE.saturating_sub(t.elapsed()).max(Duration::from_millis(10)), c.write_all(&chunk[..k])).await {
+        match tokio::time::timeout(
+            PHASE
+                .saturating_sub(t.elapsed())
+                .max(Duration::from_millis(10)),
+            c.write_all(&chunk[..k]),
+        )
+        .await
+        {
             Ok(Ok(_)) => sent += k as u64,
             _ => break,
         }
@@ -189,7 +212,11 @@ impl Drop for EchoRun {
         if let Some(t) = self.sender.take() {
             t.abort();
         }
-        self.shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.flow);
+        self.shared
+            .udp_back
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.flow);
     }
 }
 
@@ -197,15 +224,36 @@ impl Drop for EchoRun {
 /// after the last one. Returns the round trip of every packet in the order they were sent (None =
 /// it did not come back). The times are of a monotonic clock (milliseconds since the run began, in the
 /// packet): a wall clock that steps made round trips of hours or of nothing.
-async fn udp_echo(s: &Arc<Session>, shared: &Arc<Shared>, flow: u32, n: u64, gap: Duration, wait: Duration) -> Result<Vec<Option<u64>>, String> {
+async fn udp_echo(
+    s: &Arc<Session>,
+    shared: &Arc<Shared>,
+    flow: u32,
+    n: u64,
+    gap: Duration,
+    wait: Duration,
+) -> Result<Vec<Option<u64>>, String> {
     // the tunnel delivers replies to (a, b): a sends them, b receives them
-    let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?);
-    let b = UdpSocket::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+    let a = Arc::new(
+        UdpSocket::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?,
+    );
+    let b = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| e.to_string())?;
     let b_addr = b.local_addr().map_err(|e| e.to_string())?;
-    shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).insert(flow, (a.clone(), b_addr, now_ms()));
+    shared
+        .udp_back
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(flow, (a.clone(), b_addr, now_ms()));
     let base = Instant::now();
     let ms = move || base.elapsed().as_millis() as u64;
-    let mut run = EchoRun { shared: shared.clone(), flow, sender: None };
+    let mut run = EchoRun {
+        shared: shared.clone(),
+        flow,
+        sender: None,
+    };
     run.sender = Some({
         let s = s.clone();
         tokio::spawn(async move {
@@ -227,7 +275,12 @@ async fn udp_echo(s: &Arc<Session>, shared: &Arc<Shared>, flow: u32, n: u64, gap
         let left = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(left, b.recv_from(&mut buf)).await {
             Ok(Ok((k, _))) if k >= 16 => {
-                let (Ok(ib), Ok(tb)) = (<[u8; 8]>::try_from(&buf[0..8]), <[u8; 8]>::try_from(&buf[8..16])) else { continue };
+                let (Ok(ib), Ok(tb)) = (
+                    <[u8; 8]>::try_from(&buf[0..8]),
+                    <[u8; 8]>::try_from(&buf[8..16]),
+                ) else {
+                    continue;
+                };
                 let (i, t0) = (u64::from_be_bytes(ib), u64::from_be_bytes(tb));
                 let now = ms();
                 // a packet of an earlier run on this flow, or one changed on the way: not ours
@@ -248,11 +301,23 @@ async fn udp_echo(s: &Arc<Session>, shared: &Arc<Shared>, flow: u32, n: u64, gap
 /// UDP: 20 small packets through the tunnel and back; loss % and median ping.
 async fn udp_test(s: &Arc<Session>, shared: &Arc<Shared>, flow: u32) -> Result<(f64, u64), String> {
     const N: u64 = 20;
-    let got = udp_echo(s, shared, flow, N, Duration::from_millis(25), Duration::from_millis(2500)).await?;
+    let got = udp_echo(
+        s,
+        shared,
+        flow,
+        N,
+        Duration::from_millis(25),
+        Duration::from_millis(2500),
+    )
+    .await?;
     let mut rtts: Vec<u64> = got.iter().flatten().copied().collect();
     rtts.sort();
     let loss = ((N - rtts.len() as u64) as f64 * 100.0 / N as f64 * 10.0).round() / 10.0;
-    let ping = if rtts.is_empty() { 0 } else { rtts[rtts.len() / 2] };
+    let ping = if rtts.is_empty() {
+        0
+    } else {
+        rtts[rtts.len() / 2]
+    };
     Ok((loss, ping))
 }
 
@@ -262,15 +327,30 @@ pub const LATE_MS: u64 = 1000;
 /// The live quality of a running tunnel, as a game feels it: 20 packets of 64 bytes through the
 /// tunnel and back, 50 ms apart (about 1.3 KB each way, once a minute). Lost = not back within
 /// `LATE_MS`; jitter = the mean change of the round trip from one packet to the next.
-pub async fn udp_quality(s: &Arc<Session>, shared: &Arc<Shared>, flow: u32) -> Result<Value, String> {
+pub async fn udp_quality(
+    s: &Arc<Session>,
+    shared: &Arc<Shared>,
+    flow: u32,
+) -> Result<Value, String> {
     const N: u64 = 20;
-    let got = udp_echo(s, shared, flow, N, Duration::from_millis(50), Duration::from_millis(LATE_MS)).await?;
+    let got = udp_echo(
+        s,
+        shared,
+        flow,
+        N,
+        Duration::from_millis(50),
+        Duration::from_millis(LATE_MS),
+    )
+    .await?;
     Ok(summarize(&got))
 }
 
 /// {n, loss, ping, jit, max} of one echo run (round trips in the order the packets were sent)
 pub fn summarize(got: &[Option<u64>]) -> Value {
-    let ok: Vec<u64> = got.iter().filter_map(|r| r.filter(|&ms| ms <= LATE_MS)).collect();
+    let ok: Vec<u64> = got
+        .iter()
+        .filter_map(|r| r.filter(|&ms| ms <= LATE_MS))
+        .collect();
     let n = got.len().max(1) as f64;
     let loss = ((got.len() - ok.len()) as f64 * 100.0 / n * 10.0).round() / 10.0;
     let mut sorted = ok.clone();
@@ -288,8 +368,12 @@ pub fn summarize(got: &[Option<u64>]) -> Value {
 /// Full measurement of one transport. Never fails: errors are reported in the result.
 pub async fn measure(s: Arc<Session>, shared: Arc<Shared>) -> Value {
     let t = Instant::now();
-    let tcp = tokio::time::timeout(Duration::from_secs(20), tcp_test(&s)).await.unwrap_or(Err("TCP test timed out".into()));
-    let udp = tokio::time::timeout(Duration::from_secs(6), udp_test(&s, &shared, 0x7FFF_FF00)).await.unwrap_or(Err("UDP test timed out".into()));
+    let tcp = tokio::time::timeout(Duration::from_secs(20), tcp_test(&s))
+        .await
+        .unwrap_or(Err("TCP test timed out".into()));
+    let udp = tokio::time::timeout(Duration::from_secs(6), udp_test(&s, &shared, 0x7FFF_FF00))
+        .await
+        .unwrap_or(Err("UDP test timed out".into()));
     let mut v = json!({"done": true, "secs": t.elapsed().as_secs()});
     match tcp {
         Ok((ping, down, up)) => {
@@ -320,10 +404,22 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
         let addr = sock.local_addr().expect("addr");
-        shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).insert(7, (sock, addr, now_ms()));
+        shared
+            .udp_back
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(7, (sock, addr, now_ms()));
         let sender = tokio::spawn(std::future::pending::<()>());
-        let run = EchoRun { shared: shared.clone(), flow: 7, sender: Some(sender) };
-        let h = run.sender.as_ref().map(|t| t.abort_handle()).expect("sender");
+        let run = EchoRun {
+            shared: shared.clone(),
+            flow: 7,
+            sender: Some(sender),
+        };
+        let h = run
+            .sender
+            .as_ref()
+            .map(|t| t.abort_handle())
+            .expect("sender");
         let f = tokio::spawn(async move {
             let _held = run;
             std::future::pending::<()>().await
@@ -331,7 +427,11 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         f.abort();
         tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(shared.udp_back.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        assert!(shared
+            .udp_back
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
         assert!(h.is_finished());
     }
 }
