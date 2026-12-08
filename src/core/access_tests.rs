@@ -994,11 +994,23 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     assert!(crate::tunnel::panel::servers(&app)
         .iter()
         .any(|s| s.id == "ir65" && s.join.is_empty() && s.cores.is_empty()));
-    // every switch can be flipped, the VPN ones too
+    // every VPN switch can be flipped; Xray never runs in Iran (4.0)
     let st0 = crate::servers::cores_state(&app, "ir65");
-    for c in ["wg", "awg", "xray", "hy2"] {
+    for c in ["wg", "awg", "hy2"] {
         assert_eq!(st0["cores"][c]["can"], true, "{}: {}", c, st0);
     }
+    assert_eq!(st0["cores"]["xray"]["can"], false, "{}", st0);
+    assert_eq!(st0["cores"]["xray"]["why"], crate::access::IRAN_NO_XRAY);
+    let (st, _) = call(
+        &app,
+        Method::POST,
+        "/api/servers/ir65/cores",
+        Some(&admin),
+        Some(json!({"xray": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(!crate::xray::panel::has_server(&app, "ir65"));
     crate::tunnel::panel::test_seen("ir65", crate::VERSION);
     // two switches flipped at the same time: both are asked for, one install
     let (a, b) = tokio::join!(

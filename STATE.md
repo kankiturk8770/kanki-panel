@@ -1,5 +1,9 @@
 # STATE
 
+## 4.0 P3a — Iran Xray removed (done)
+- `access::server_refusal`/`server_allows`: Xray never runs on a server with `loc = "iran"` (`IRAN_NO_XRAY`), with or without a VPN node; its VPN cores keep following the role. `xray::panel::cfg_for` returns None there, so the agent removes Xray on its next round.
+- `servers::cores_state` takes Xray's `can`/`why` from the same rule (no dead switch); `/api/servers/:key/cores` refuses `xray: true` with 409.
+
 ## 4.0 P1 — Kanki DNS removed (done; plan in `docs/REFACTOR-PLAN.md`)
 - `src/dns/`, `assets/dns/`, `05-dns.js` deleted; SNI parser kept as `core/sni.rs` (subiran); `xray::usage::count_usage` holds the per-user traffic checkpoint.
 - Cores: `access::VIP_PROTOS` = PRO_PROTOS = xray, hy2, awg, wg; `api::USER_PROTOS` = wg, awg, hy2, xray; stored `users.tier` is authoritative (`User::service`).

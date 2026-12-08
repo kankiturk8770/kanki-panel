@@ -330,9 +330,29 @@ pub fn server_role(app: &App, sid: &str) -> Role {
         .unwrap_or(Role::Hybrid)
 }
 
+/// 4.0: Xray never runs on a server located in Iran (Iran servers carry the tunnels to Xray abroad)
+pub const IRAN_NO_XRAY: &str =
+    "this server is in Iran: Xray runs only on servers abroad (users reach it through the tunnel)";
+
+fn in_iran(app: &App, sid: &str) -> bool {
+    sid != "local"
+        && crate::tunnel::panel::servers(app)
+            .iter()
+            .any(|s| s.id == sid && s.loc == "iran")
+}
+
+/// Why agent server `sid` may not run `core` by its role or location (None = it may)
+pub fn server_refusal(app: &App, sid: &str, core: &str) -> Option<String> {
+    if core == "xray" && in_iran(app, sid) {
+        return Some(IRAN_NO_XRAY.to_string());
+    }
+    let role = server_role(app, sid);
+    (!role.allows(core)).then(|| role.refusal(core))
+}
+
 /// May agent server `sid` run `core` (xray) by its role?
 pub fn server_allows(app: &App, sid: &str, core: &str) -> bool {
-    server_role(app, sid).allows(core)
+    server_refusal(app, sid, core).is_none()
 }
 
 /// The cores of the server agent (Xray) that have their own switch on each server
@@ -425,6 +445,35 @@ pub fn server_runs(app: &App, sid: &str, core: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 4.0: a server located in Iran never runs Xray, even with no VPN node of its own (it was `hybrid` before)
+    #[test]
+    fn an_iran_server_never_runs_xray() {
+        let app = crate::test_app();
+        crate::tunnel::panel::save_servers(
+            &app,
+            &[
+                crate::tunnel::panel::TServer {
+                    id: "ir1".into(),
+                    loc: "iran".into(),
+                    ..Default::default()
+                },
+                crate::tunnel::panel::TServer {
+                    id: "de1".into(),
+                    loc: "abroad".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        assert!(!server_runs(&app, "ir1", "xray"));
+        assert_eq!(
+            server_refusal(&app, "ir1", "xray").as_deref(),
+            Some(IRAN_NO_XRAY)
+        );
+        // only Xray: the VPN cores of an Iran server follow its role as before
+        assert!(server_allows(&app, "ir1", "wg"));
+        assert!(server_runs(&app, "de1", "xray"));
+    }
 
     /// servers switched at the same time all keep their switch; damaged switches are never written over
     #[test]

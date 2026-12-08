@@ -1672,12 +1672,16 @@ pub fn cores_state(app: &App, key: &str) -> Value {
     let mut m = serde_json::Map::new();
     for c in SWITCH_CORES {
         let vpn = c != "xray";
-        let allowed = match &node {
-            Some(n) if vpn => crate::access::node_allows(app, n, c),
-            _ => role.allows(c),
+        // Xray runs in the server agent: its role and location decide (an Iran server never runs Xray)
+        let refused = match (&node, &agent) {
+            (Some(n), _) if vpn => {
+                (!crate::access::node_allows(app, n, c)).then(|| role.refusal(c))
+            }
+            (_, Some(a)) if !vpn => crate::access::server_refusal(app, a, c),
+            _ => (!role.allows(c)).then(|| role.refusal(c)),
         };
-        let (can, on, why) = if !allowed {
-            (false, false, role.refusal(c))
+        let (can, on, why) = if let Some(why) = refused {
+            (false, false, why)
         } else if vpn {
             match &node {
                 // an agent server without its VPN part (inside Iran or abroad): switching a VPN core on
