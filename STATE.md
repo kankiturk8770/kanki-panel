@@ -1,5 +1,10 @@
 # STATE
 
+## 3.87.2 — server add / join / address fixes
+- `xray::panel::runs_on` (Xray on + server listed + role) is the one rule for `cfg_for` and the Xray switch in `cores_state`; `ensure_server` switches Xray on; no inbound or domain is needed any more.
+- install.sh `node_ready`: register only after `http://127.0.0.1:$NODE_PORT/agent/info` answers (≤ 60 s); the node's startup cleanups made the first join meet Caddy's 502.
+- `nodes_edit`: a changed address/token/insecure is probed (`sync::probe_info` under a one-off `ProbePin`) before it is saved; the answered pin replaces the old ones (`take_probe_pin`).
+
 ## 4.0 P4–P6 — cores, subscriptions, installers (done)
 - P4: each core (wg, awg, hy2, xray) is switched per server (`servers::cores_state`, `/api/servers/:id/cores`); the node applies each one on its own (`cores::apply`, a failing core is retried, never blocks the others).
 - P5: WireGuard only through a tunnel (`wg_direct_for_app` and the junk-packet direct config removed; `/api/config/.../wireguard` to a server reached straight = 403). `twin_protos` gives no second «(تانل)» entry for a core whose tunnel entry is the main endpoint's host (`api::host_of_endpoint`). Subiran's page diagnoses from the controller (`tunnel_detail.iran_agent/panel_agent/configured`, state «missing»); saving wakes `tunnelapi::refresh_loop` (`tunnelapi::wake`), the only task that changes the relay's tunnel.

@@ -1,3 +1,12 @@
+# v3.87.2 — adding a server and changing its address work the first time
+
+- Xray ticked when a server is added (or switched on later) is installed and runs at once, also before the server
+  has an inbound or a domain, and it switches Xray itself on; its switch shows only what really runs.
+- A joining server tells the panel about itself only once its agent answers locally: the first run of the command
+  no longer fails with "the node answered 502" (it had to be run twice).
+- A server's API address, token or certificate setting is saved only once the server answers with them; a new
+  domain its certificate does not name (or that does not point to it) is refused and the server keeps working.
+
 # v3.87.1 — the connection limit costs one lookup per packet
 
 - Devices blocked by the connection limit live in ipsets (`kanki-lim-wg4/6`, `kanki-lim-awg4/6`); `KANKI-LIMIT`
