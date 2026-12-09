@@ -1805,6 +1805,17 @@ fn answer_of(n: &Node, path: &str, r: Result<NodeAnswer, String>) -> Option<Valu
 }
 
 pub async fn remote_post_json(app: &App, n: &Node, path: &str, body: &Value) -> Option<Value> {
+    remote_post_json_in(app, n, path, body, std::time::Duration::from_secs(60)).await
+}
+
+/// `remote_post_json` with its own time limit (a node's answer that takes certbot's time)
+pub async fn remote_post_json_in(
+    app: &App,
+    n: &Node,
+    path: &str,
+    body: &Value,
+    limit: std::time::Duration,
+) -> Option<Value> {
     let raw = serde_json::to_vec(body).ok()?;
     let r = node_call(
         app,
@@ -1815,7 +1826,7 @@ pub async fn remote_post_json(app: &App, n: &Node, path: &str, body: &Value) -> 
         reqwest::Method::POST,
         path,
         Some(raw),
-        std::time::Duration::from_secs(60),
+        limit,
         node_legacy(app, n),
     )
     .await;

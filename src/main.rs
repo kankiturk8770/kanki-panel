@@ -65,6 +65,8 @@ mod migrate;
 mod cores;
 #[path = "servers/direct.rs"]
 mod direct;
+#[path = "servers/domain.rs"]
+mod domain;
 #[path = "servers/exitgeo.rs"]
 mod exitgeo;
 #[path = "servers/servers.rs"]

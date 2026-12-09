@@ -876,6 +876,7 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::migrate::router())
         .merge(crate::srvtraffic::router())
         .merge(crate::servers::router())
+        .merge(crate::domain::router())
         .merge(crate::channel::router())
         .merge(crate::agents::router())
         .merge(crate::tunnelapi::routes::router())
@@ -901,6 +902,7 @@ pub fn node_router(app: Arc<App>) -> Router {
         .route("/agent/ports", post(agent_ports))
         .route("/agent/remove", post(agent_remove))
         .route("/agent/setup-tunnel", post(agent_setup_tunnel))
+        .route("/agent/domain", post(crate::domain::agent_domain))
         .route_layer(axum::middleware::from_fn_with_state(
             app.clone(),
             node_signed,

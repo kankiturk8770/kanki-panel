@@ -1,3 +1,10 @@
+# v3.88.0 — a server's domain changes from the panel
+
+- Servers › the server › «Server domain» › Change domain: the panel checks that the new name points to the server,
+  the server takes SSL for it (over its current address), then the panel moves its API address, the address users
+  connect to, the server's domain and its Xray address to the new name. If DNS or SSL fails, nothing changes.
+  An older server must take this version first (Update).
+
 # v3.87.2 — adding a server and changing its address work the first time
 
 - Xray ticked when a server is added (or switched on later) is installed and runs at once, also before the server

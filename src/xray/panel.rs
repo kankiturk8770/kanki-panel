@@ -2868,6 +2868,26 @@ pub(crate) fn runs_on(app: &App, sid: &str) -> bool {
         && crate::access::server_runs(app, sid, "xray")
 }
 
+/// Server `sid` moved from domain `old` to `new`: its Xray address follows when it was the old name (its links
+/// and its certificate then use the new one)
+pub(crate) fn rename_address(app: &App, sid: &str, old: &str, new: &str) {
+    let (_cfg, mut s) = edit(app);
+    let mut changed = false;
+    for x in s.servers.iter_mut().filter(|x| x.server == sid) {
+        if x.address
+            .trim()
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(old)
+        {
+            x.address = new.to_string();
+            changed = true;
+        }
+    }
+    if changed {
+        save(app, &s);
+    }
+}
+
 /// Is `sid` one of the Xray servers?
 pub(crate) fn has_server(app: &App, sid: &str) -> bool {
     settings(app).servers.iter().any(|x| x.server == sid)

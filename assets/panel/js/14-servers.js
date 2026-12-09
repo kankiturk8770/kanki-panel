@@ -247,6 +247,7 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
    '<div class="kxf" style="margin-top:4px"><div class="wide"><label class="f">'+t('Users connect to')+'</label><input id="sx_ep" class="ltr" value="'+esc(s.local&&own?'':n.endpoint||'')+'" placeholder="'+esc(n.effective_endpoint||'')+'">'+
    (ents.length?'<div class="kxchips">'+ents.map(function(e){return '<button type="button" class="'+(n.endpoint==e.host?'on':'')+'" onclick="$(\'#sx_ep\').value=\''+jsa(e.host)+'\';$(\'#sx_ep\').dispatchEvent(new Event(\'input\',{bubbles:true}))">'+t('Through')+' '+esc(e.name)+' · <span class="ltr">'+esc(e.host)+'</span></button>'}).join('')+
     '<button type="button" onclick="$(\'#sx_ep\').value=\''+jsa(srvIp(s))+'\';$(\'#sx_ep\').dispatchEvent(new Event(\'input\',{bubbles:true}))">'+t("This server's own address")+'</button></div>':'')+'</div></div>'+
+   (s.local?'':'<div class="kxf" style="margin-top:4px"><div class="wide"><label class="f">'+t('Server domain')+'</label><div style="display:flex;gap:6px"><input id="sx_dom" class="ltr" value="'+esc(urlHost(n.address))+'" placeholder="node1.example.com"><button type="button" class="btn sm" onclick="srvDomain(\''+jsa(k)+'\',this)">'+t('Change domain')+'</button></div><small class="muted">'+t('Point the new domain to this server first (an A record, no Cloudflare proxy). The server gets SSL for it, then the panel and the configs move to it; if anything fails, nothing changes.')+'</small></div></div>')+
    (s.local?'':'<details class="box"><summary>'+t('Advanced')+'</summary><div class="kxf"><div class="wide"><label class="f">'+t('API address')+'</label><input id="sx_api" class="ltr" value="'+esc(n.address||'')+'"></div>'+
     '<div><label class="f">'+t('Node token')+'</label><input id="sx_tok" class="ltr" placeholder="'+t('empty = keep it')+'"></div>'+
     '<div style="align-self:end"><label class="chk" style="margin:0"><input type="checkbox" id="sx_ins"'+(n.insecure?' checked':'')+'>'+t('Self-signed certificate (no domain on the server)')+'</label></div></div></details>')+
@@ -312,6 +313,14 @@ window.srvSave=function(key){var s=find(key);if(!s)return;var n=s.node,a=s.agent
   if($('#sx_api')){var ad=$('#sx_api').value.trim();if(ad)nb.address=ad;if($('#sx_tok').value.trim())nb.token=$('#sx_tok').value.trim();nb.insecure=$('#sx_ins').checked}
   jobs.push(api('PUT','/api/nodes/'+q(n.id),nb))}
  Promise.all(jobs).then(function(){toast(t('Saved'));srvClose();load(true)}).catch(fail)};
+
+// the host of an https://host:port address ("" when it is not one)
+function urlHost(a){try{return new URL(a).hostname.replace(/^\[|\]$/g,'')}catch(e){return ''}}
+// a new domain for the VPN part: the server takes SSL for it first (it may take a few minutes), then the panel moves
+window.srvDomain=function(key,btn){var d=$('#sx_dom').value.trim().toLowerCase();if(!d){toast(t('Enter the new domain'),1);return}
+ kAsk(t('Move this server to')+' '+d+'?',t('Users get the new address in their configs at their next update.'),t('Change domain')).then(function(ok){if(!ok)return;
+  btn.disabled=true;toast(t('The server is getting SSL for the new domain; this can take a few minutes…'));
+  api('POST','/api/servers/'+q(key)+'/domain',{domain:d}).then(function(){btn.disabled=false;toast(t('Domain changed'));srvClose();load(true)}).catch(function(e){btn.disabled=false;fail(e)})})};
 
 function find(key){var l=(SV.d&&SV.d.servers)||[];for(var i=0;i<l.length;i++)if(l[i].key==key)return l[i]}
 window.srvFind=find;

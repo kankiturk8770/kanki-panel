@@ -1,5 +1,9 @@
 # STATE
 
+## 3.88.0 — domain change (`src/servers/domain.rs`)
+- Panel `POST /api/servers/:id/domain {domain}`: valid name, not local/other node's, one at a time (`Busy`), resolves to the server (`pointing`), then node `/agent/domain` (signed, 300 s), then `apply` (node address/endpoint/insecure=0, TServer domain/addr, `xray::panel::rename_address`).
+- Node `/agent/domain`: `certbot::ensure` first (fail = nothing changed), TLS files 0640, renewal hook `kanki.sh`, `DOMAIN`/`HY2_INSECURE` in kanki.env, Caddy reload, Hysteria try-restart, old cert forgotten, `restart_self`.
+
 ## 3.87.2 — server add / join / address fixes
 - `xray::panel::runs_on` (Xray on + server listed + role) is the one rule for `cfg_for` and the Xray switch in `cores_state`; `ensure_server` switches Xray on; no inbound or domain is needed any more.
 - install.sh `node_ready`: register only after `http://127.0.0.1:$NODE_PORT/agent/info` answers (≤ 60 s); the node's startup cleanups made the first join meet Caddy's 502.

@@ -1571,7 +1571,7 @@ async fn set_ports(
 pub const SWITCH_CORES: [&str; 4] = ["wg", "awg", "xray", "hy2"];
 
 /// The VPN node and the agent server of a server key ("local", an agent id, or "node:<id>")
-fn parts_of_key(app: &App, key: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn parts_of_key(app: &App, key: &str) -> (Option<String>, Option<String>) {
     if key == "local" {
         return (app.db.node("local").map(|n| n.id), Some("local".into()));
     }
