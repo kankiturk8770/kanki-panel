@@ -687,7 +687,7 @@ EOF
   setup_caddy "https://:$NODE_PUBLIC_PORT" "$NODE_PORT"
   service kanki-node node
   open_ports "$NODE_PUBLIC_PORT/tcp" "${WG_PORT:+$WG_PORT/udp}" "${AWG_PORT:+$AWG_PORT/udp}" "${HY2_PORT:+$HY2_PORT/udp}"
-  if [ -n "$KANKI_JOIN" ]; then register_node || return 1; return 0; fi
+  if [ -n "$KANKI_JOIN" ]; then node_ready && register_node || return 1; return 0; fi
   IP=$(pubip)
   echo; ok "Node installed! In the panel go to Nodes > Add node and enter:"
   echo -e "   API address:  ${C}https://${DOMAIN:-$IP}:$NODE_PUBLIC_PORT${N}"
@@ -695,6 +695,21 @@ EOF
   echo -e "   Node token:   ${C}saved in $ENV${N} (show it once with: grep '^NODE_TOKEN=' $ENV)"
   [ -n "$INSECURE" ] && echo -e "   ${Y}No domain: tick 'Self-signed certificate' when adding the node.${N}"
   echo "   Tip: allow port $NODE_PUBLIC_PORT only from the main panel IP for extra safety."
+}
+
+# `systemctl restart` returns before the agent listens: the panel's first call then met Caddy's 502 and the
+# join failed until the command was run again. Waits (at most NODE_READY_MAX seconds) for any answer from the
+# agent itself on its local port.
+NODE_READY_MAX=60
+node_ready(){
+  local i code
+  for ((i = 0; i < NODE_READY_MAX; i++)); do
+    code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$NODE_PORT/agent/info" || true)
+    if [ -n "$code" ] && [ "$code" != 000 ]; then return 0; fi
+    sleep 1
+  done
+  warn "The Kanki node agent did not start in ${NODE_READY_MAX}s: journalctl -u kanki-node -n 30"
+  return 1
 }
 
 register_node(){ # tells the panel about this node; needs DOMAIN NODE_PUBLIC_PORT NODE_TOKEN INSECURE KANKI_PANEL KANKI_JOIN
