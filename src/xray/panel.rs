@@ -1253,18 +1253,11 @@ fn runnable(app: &App) -> XraySettings {
 
 /// The Xray config of server `sid` and its version, or None when it runs no Xray.
 pub fn cfg_for(app: &App, sid: &str) -> Option<(XrayCfg, String)> {
-    if !crate::access::server_runs(app, sid, "xray") {
+    if !runs_on(app, sid) {
         return None;
     }
     let s = runnable(app);
     let domain = server_domain(&s, sid);
-    // a server with its own domain gets its SSL right away, even before it has an inbound
-    if !s.on
-        || !s.servers.iter().any(|x| x.server == sid)
-        || (!s.inbounds.iter().any(|ib| ib.enabled && ib.server == sid) && domain.is_empty())
-    {
-        return None;
-    }
     let c = XrayCfg {
         config: build_config(&s, sid, &xray_users(app)),
         version: s.version.clone(),
@@ -2848,16 +2841,31 @@ async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
 }
 
 /// Xray on server `sid` from the server's own core switch: an Xray server entry with the address it
-/// reports (nothing to type); one that is already there stays as it is
+/// reports (nothing to type); one that is already there stays as it is. Switching Xray on for a server also
+/// switches Xray itself on: with it off, the ticked server got nothing and its switch still showed on.
 pub(crate) fn ensure_server(app: &App, sid: &str) {
     let (_cfg, mut s) = edit(app);
+    let mut changed = !s.on;
+    s.on = true;
     if !s.servers.iter().any(|x| x.server == sid) {
         s.servers.push(XServer {
             server: sid.to_string(),
             ..Default::default()
         });
+        changed = true;
+    }
+    if changed {
         save(app, &s);
     }
+}
+
+/// Does Xray run on server `sid`: Xray is on, the server is one of its servers and its role runs Xray. Switched
+/// on, it is installed and runs at once, before it has an inbound (an inbound added later only changes its
+/// config); before, a server without an inbound and without a domain got no Xray at all.
+pub(crate) fn runs_on(app: &App, sid: &str) -> bool {
+    let s = settings(app);
+    s.on && s.servers.iter().any(|x| x.server == sid)
+        && crate::access::server_runs(app, sid, "xray")
 }
 
 /// Is `sid` one of the Xray servers?

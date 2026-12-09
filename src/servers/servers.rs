@@ -1636,11 +1636,7 @@ pub fn cores_state(app: &App, key: &str) -> Value {
                     false,
                     "the server agent is not installed on this server".to_string(),
                 ),
-                Some(a) => (
-                    true,
-                    crate::xray::panel::has_server(app, a) && crate::access::server_runs(app, a, c),
-                    String::new(),
-                ),
+                Some(a) => (true, crate::xray::panel::runs_on(app, a), String::new()),
             }
         };
         m.insert(c.to_string(), json!({ "can": can, "on": on, "why": why }));
@@ -2677,6 +2673,45 @@ mod tests {
     }
 
     /// an edit with one refused field changes nothing: the tunnel name is not saved before a bad address is refused
+    /// Regression: Xray ticked in «Add server» was never installed (no config for a server without an inbound
+    /// and a domain, nor while Xray itself was off), while its switch showed on
+    #[tokio::test]
+    async fn xray_ticked_when_adding_runs_at_once() {
+        use tower::ServiceExt;
+        let app = crate::test_app();
+        let t = crate::auth::test_session(&app);
+        let r = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/servers")
+            .header("authorization", format!("Bearer {}", t))
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "203.0.113.72")
+            .body(axum::body::Body::from(
+                json!({ "name": "Germany", "loc": "abroad", "cores": ["xray", "hy2"] }).to_string(),
+            ))
+            .unwrap();
+        let res = crate::api::master_router(app.clone())
+            .oneshot(r)
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let id = v["id"].as_str().unwrap().to_string();
+        assert!(crate::xray::panel::cfg_for(&app, &id).is_some());
+        assert_eq!(
+            cores_state(&app, &id)["cores"]["xray"]["on"],
+            true,
+            "the switch shows what runs"
+        );
+        // switched off from the server: no config, the switch shows off
+        crate::access::set_agent_off(&app, &id, "xray", true).unwrap();
+        assert!(crate::xray::panel::cfg_for(&app, &id).is_none());
+        assert_eq!(cores_state(&app, &id)["cores"]["xray"]["on"], false);
+    }
+
     #[tokio::test]
     async fn a_refused_edit_changes_nothing() {
         use tower::ServiceExt;
