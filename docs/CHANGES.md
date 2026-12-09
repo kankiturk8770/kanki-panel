@@ -4,6 +4,10 @@
   the server takes SSL for it (over its current address), then the panel moves its API address, the address users
   connect to, the server's domain and its Xray address to the new name. If DNS or SSL fails, nothing changes.
   An older server must take this version first (Update).
+- «Update all» and the nightly update also update kanki-tunnel (the tunnel controller and the tunnel agents): the
+  panel downloads its latest release and checks its sha256; every server that runs kanki-tunnel with another program
+  takes it from the panel (Iran servers too), checks it again, test-runs it, keeps the old one (`install.sh rollback`)
+  and restarts its kanki-tunnel services. A server without kanki-tunnel, or already current, is left alone.
 
 # v3.87.2 — adding a server and changing its address work the first time
 

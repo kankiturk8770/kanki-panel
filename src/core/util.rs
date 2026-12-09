@@ -953,6 +953,15 @@ pub fn exe_path() -> std::io::Result<std::path::PathBuf> {
 /// or a build for another machine leaves the server running as it was. Nothing else is touched: the
 /// settings (`/etc/kanki/*.env`, the saved tunnels) stay as they are.
 pub fn swap_program(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    swap_program_as(path, bytes, "kanki-panel")
+}
+
+/// `swap_program` for a program whose `version` answers "`name` <version>" (kanki-tunnel's too)
+pub fn swap_program_as(
+    path: &std::path::Path,
+    bytes: &[u8],
+    name_word: &str,
+) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let name = path
         .file_name()
@@ -977,7 +986,7 @@ pub fn swap_program(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
         crate::sys::remove(&tmp);
         return Err(e.to_string());
     }
-    if let Err(e) = check_program(&tmp, std::time::Duration::from_secs(20)) {
+    if let Err(e) = check_program_as(&tmp, std::time::Duration::from_secs(20), name_word) {
         crate::sys::remove(&tmp);
         return Err(format!(
             "the new program does not start on this server, kept the old one: {}",
@@ -990,8 +999,12 @@ pub fn swap_program(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
     })
 }
 
-/// Runs `<path> version` and expects "kanki-panel <version>" within `limit`
-pub fn check_program(path: &std::path::Path, limit: std::time::Duration) -> Result<(), String> {
+/// Runs `<path> version` and expects "`name_word` <version>" (kanki-panel, kanki-tunnel) within `limit`
+pub fn check_program_as(
+    path: &std::path::Path,
+    limit: std::time::Duration,
+    name_word: &str,
+) -> Result<(), String> {
     use std::io::Read;
     // a file written just now can be "busy" for a moment: a fork of another thread made while it was open for
     // writing holds a copy of that descriptor until its exec closes it
@@ -1031,7 +1044,12 @@ pub fn check_program(path: &std::path::Path, limit: std::time::Duration) -> Resu
     if let Some(mut o) = child.stdout.take() {
         let _ = o.read_to_string(&mut out);
     }
-    if status.success() && out.trim_start().starts_with("kanki-panel ") {
+    if status.success()
+        && out
+            .trim_start()
+            .strip_prefix(name_word)
+            .is_some_and(|r| r.starts_with(' '))
+    {
         Ok(())
     } else {
         Err(format!(
@@ -1380,14 +1398,41 @@ mod update_tests {
         let dir = std::env::temp_dir().join(format!("kanki-upd-{}", super::rand_token(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let t = std::time::Duration::from_secs(5);
-        assert!(super::check_program(&script(&dir, "good", "echo kanki-panel 9.9.9"), t).is_ok());
-        assert!(
-            super::check_program(&script(&dir, "bad", "echo Exec format error; exit 1"), t)
-                .is_err()
-        );
-        assert!(super::check_program(
+        assert!(super::check_program_as(
+            &script(&dir, "good", "echo kanki-panel 9.9.9"),
+            t,
+            "kanki-panel"
+        )
+        .is_ok());
+        assert!(super::check_program_as(
+            &script(&dir, "bad", "echo Exec format error; exit 1"),
+            t,
+            "kanki-panel"
+        )
+        .is_err());
+        assert!(super::check_program_as(
             &script(&dir, "slow", "sleep 5; echo kanki-panel 1"),
-            std::time::Duration::from_millis(300)
+            std::time::Duration::from_millis(300),
+            "kanki-panel"
+        )
+        .is_err());
+        // another program's answer is not this one's
+        assert!(super::check_program_as(
+            &script(&dir, "kt", "echo kanki-tunnel 4.0.1"),
+            t,
+            "kanki-panel"
+        )
+        .is_err());
+        assert!(super::check_program_as(
+            &script(&dir, "kt2", "echo kanki-tunnel 4.0.1"),
+            t,
+            "kanki-tunnel"
+        )
+        .is_ok());
+        assert!(super::check_program_as(
+            &script(&dir, "kt3", "echo kanki-tunnelx 4.0.1"),
+            t,
+            "kanki-tunnel"
         )
         .is_err());
         // a download that is not a program at all: the old file stays as it was

@@ -311,6 +311,7 @@ var FA={
  "Users get the new address in their configs at their next update.":"کاربرها آدرس جدید را در آپدیت بعدی کانفیگشان می‌گیرند.",
  "The server is getting SSL for the new domain; this can take a few minutes…":"سرور دارد برای دامنه‌ی جدید SSL می‌گیرد؛ ممکن است چند دقیقه طول بکشد…",
  "Domain changed":"دامنه عوض شد",
+ "kanki-tunnel was updated on this server; the other servers take it within a few minutes":"kanki-tunnel روی این سرور آپدیت شد؛ بقیه‌ی سرورها تا چند دقیقه‌ی دیگر خودشان آپدیت می‌شوند",
  "API key":"کلید API",
  "API token":"توکن API",
  "API tokens":"توکن‌های API",

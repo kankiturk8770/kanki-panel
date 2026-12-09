@@ -302,6 +302,8 @@ function updateGo(){UPD.res=null;UPD.target='';UPD.until=Date.now()+15*60000;
  var d0=window.SV&&SV.d;if(d0)updDraw(d0);
  api('POST','/api/update-all').then(function(r){UPD.res=r;UPD.target=r.latest||(d0&&((updList(d0).filter(function(s){return s.local})[0]||{}).agent||{}).version)||'';
   if(String(r.panel).indexOf('failed')==0)toast(t('Panel')+': '+r.panel);
+  // kanki-tunnel (the tunnel controller and agents): every server that runs it takes the new program by itself
+  var kt=r.tunnel||{};if(kt.ok===false)toast('kanki-tunnel: '+(kt.error||''),1);else if(kt.done=='updated')toast(t('kanki-tunnel was updated on this server; the other servers take it within a few minutes'));
   updTick()}).catch(function(e){closeModal();fail(e)})}
 
 // ---------------------------------------------------------------- backup

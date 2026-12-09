@@ -390,6 +390,25 @@ async fn agent_downloads_are_signed_and_cannot_go_back_to_the_body_token() {
         tok,
     );
     assert_eq!(send(router(), r).await.0, StatusCode::CONFLICT);
+    // kanki-tunnel's program: unsigned refused; signed but with no update asked for, refused
+    let (st, _) = send(
+        router(),
+        Request::post(crate::agents::ktupdate::KT_PATH)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"id": "sd1", "token": tok, "arch": crate::agents::ktupdate::ARCH})
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (r, _) = signed_req(
+        crate::agents::ktupdate::KT_PATH,
+        &json!({"id": "sd1", "arch": crate::agents::ktupdate::ARCH}),
+        tok,
+    );
+    assert_eq!(send(router(), r).await.0, StatusCode::CONFLICT);
     // concurrent signed requests: each nonce once
     let (r, _) = signed_req(path, &check, tok);
     let (parts, body) = r.into_parts();

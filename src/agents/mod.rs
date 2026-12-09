@@ -3,6 +3,7 @@
 //! they live on the kanki-tunnel controller (`crate::tunnelapi`).
 
 pub mod agent;
+pub mod ktupdate;
 
 use crate::api::err;
 use crate::guard;
@@ -427,6 +428,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/removals/:id", get(removal_get))
         .route("/tunnel/agent", post(agent_report))
         .route("/tunnel/binary", post(agent_binary))
+        .route(ktupdate::KT_PATH, post(agent_kt_binary))
         .route("/api/update-all", post(update_all))
         .route(
             "/api/auto-update",
@@ -1310,7 +1312,7 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         &s.token,
         &h,
         StatusCode::OK,
-        &json!({ "tunnels": [], "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
+        &json!({ "tunnels": [], "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "kt": ktupdate::wanted(&app), "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
     )
 }
 
@@ -1367,6 +1369,28 @@ async fn agent_binary(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     )
 }
 
+/// kanki-tunnel's program for an agent whose machine runs another one, during an update (`ktupdate`)
+async fn agent_kt_binary(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response {
+    let Ok(b) = serde_json::from_slice::<Value>(&raw) else {
+        return err(StatusCode::BAD_REQUEST, "send JSON");
+    };
+    let s = match agent_dl_auth(&app, &h, ktupdate::KT_PATH, &raw, &b) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if b["arch"].as_str().unwrap_or("") != ktupdate::ARCH {
+        return err(
+            StatusCode::CONFLICT,
+            "kanki-tunnel is published for x86_64 only; update it by hand",
+        );
+    }
+    let (bytes, sum) = match ktupdate::program(&app) {
+        Ok(x) => x,
+        Err(e) => return err(StatusCode::CONFLICT, &e),
+    };
+    signed_answer(&s.token, &h, StatusCode::OK, &[("x-sha256", sum)], bytes)
+}
+
 /// One click: updates every node, asks every tunnel-only server to update from the panel, then the
 /// panel itself. A machine that is both a node and a tunnel server is updated once (through its node).
 async fn update_all(State(app): St, h: HeaderMap) -> Response {
@@ -1420,6 +1444,18 @@ async fn host_ips(host: &str) -> Vec<String> {
 /// panel updates itself (the update restarts it: what is not kept by then is never kept).
 pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Value)) -> Value {
     let app = app.clone();
+    // kanki-tunnel: the latest release for the agents (each machine that runs it takes it when its program differs)
+    // and for this server's own controller and agent, before the panel restarts itself below
+    let tunnel = match ktupdate::fetch(&app).await {
+        Ok(_) => {
+            ktupdate::open_window(&app);
+            ktupdate::install_here(&app).await
+        }
+        Err(e) => {
+            eprintln!("update all: {}", e);
+            json!({ "ok": false, "error": e })
+        }
+    };
     let latest = crate::admin::latest_version(&app).await.unwrap_or_default();
     let target = if latest.is_empty() {
         crate::VERSION.to_string()
@@ -1524,14 +1560,14 @@ pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Va
         .collect();
     if panel_old {
         before_panel(
-            &json!({ "ok": true, "latest": latest, "panel": "updating", "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names }),
+            &json!({ "ok": true, "latest": latest, "panel": "updating", "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names, "tunnel": tunnel }),
         );
         panel_msg = match crate::admin::self_update(&app).await {
             Ok(v) => json!(format!("updating to {}", v)),
             Err(e) => json!(format!("failed: {}", e)),
         };
     }
-    json!({ "ok": true, "latest": latest, "panel": panel_msg, "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names })
+    json!({ "ok": true, "latest": latest, "panel": panel_msg, "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names, "tunnel": tunnel })
 }
 
 // ------------------------------------------------------------------ automatic update every night at 03:30 (Tehran)
@@ -1591,12 +1627,24 @@ pub async fn auto_update_loop(app: Arc<App>) {
 fn update_summary(latest: &str, r: &Value) -> String {
     let nodes = r["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
     let agents = r["agents"].as_array().map(|a| a.len()).unwrap_or(0);
+    let kt = if r["tunnel"]["ok"].as_bool() == Some(true) {
+        format!(
+            "kanki-tunnel here {}",
+            r["tunnel"]["done"].as_str().unwrap_or("")
+        )
+    } else {
+        format!(
+            "kanki-tunnel: {}",
+            r["tunnel"]["error"].as_str().unwrap_or("not checked")
+        )
+    };
     format!(
-        "v{}: panel {}, {} node(s), {} tunnel server(s)",
+        "v{}: panel {}, {} node(s), {} tunnel server(s), {}",
         latest,
         r["panel"].as_str().unwrap_or(""),
         nodes,
-        agents
+        agents,
+        kt
     )
 }
 

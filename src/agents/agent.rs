@@ -588,6 +588,65 @@ async fn update_from_panel(
     std::process::exit(0);
 }
 
+/// kanki-tunnel's program `want` (sha256) from the panel, when this machine runs another one
+async fn kt_from_panel(
+    http: &reqwest::Client,
+    panel: &str,
+    id: &str,
+    token: &str,
+    want: &str,
+) -> Result<crate::agents::ktupdate::Done, String> {
+    use crate::agents::ktupdate::{self as kt, Done, Install};
+    let have = tokio::task::spawn_blocking(|| kt::installed(&Install::here()))
+        .await
+        .map_err(|e| e.to_string())?;
+    match have {
+        None => return Ok(Done::Absent),
+        Some(h) if h == want => return Ok(Done::Current),
+        Some(_) => {}
+    }
+    if std::env::consts::ARCH != kt::ARCH {
+        return Err("kanki-tunnel is published for x86_64 only: update it by hand".into());
+    }
+    let path = kt::KT_PATH;
+    let (raw, hs) = signed_body(id, token, path, json!({ "arch": std::env::consts::ARCH }));
+    let nonce = hs
+        .iter()
+        .find(|(k, _)| *k == crate::sign::NONCE)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let rb = hs.into_iter().fold(
+        http.post(format!("{}{}", panel, path))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(raw),
+        |rb, (k, v)| rb.header(k, v),
+    );
+    let r = rb
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await
+        .map_err(|e| crate::pin::error_text(&e))?;
+    if !r.status().is_success() {
+        return Err(format!("the panel answered {}", r.status()));
+    }
+    let (status, rh) = (r.status().as_u16(), r.headers().clone());
+    let sum = rh
+        .get("x-sha256")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+    check_reply(token, &nonce, &rh, status, &bytes)?;
+    // the program the panel announced, and the one it sent, are the same file
+    if sum != want {
+        return Err("the panel sent another program than it announced: not installed".into());
+    }
+    let want = want.to_string();
+    tokio::task::spawn_blocking(move || kt::install(&Install::here(), &bytes, &want))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 pub async fn run(version: &str) {
     let env = crate::util::load_env(ENV_FILE);
     let panel = env
@@ -660,6 +719,9 @@ pub async fn run(version: &str) {
     // the last error of setting up Xray, and the deploys and update running beside the reports
     let xray_err: Arc<Mutex<Option<String>>> = Arc::default();
     let (xray_job, update_job) = (OneAtATime::default(), OneAtATime::default());
+    // kanki-tunnel's program, while the panel announces one (`ktupdate`): tried at most once a minute
+    let kt_job = OneAtATime::default();
+    let mut kt_tried: Option<std::time::Instant> = None;
     // the subscription's HTTPS listener (when this Iran server serves it)
     let mut subsrv = crate::subiran::Runner::from_disk().await;
     // the panel took a signed report (it never gets the bare token again) / it is older (since when). 3.69: kept
@@ -956,6 +1018,30 @@ pub async fn run(version: &str) {
                             );
                         }
                     });
+                }
+            }
+            if let Some(want) = v["kt"].as_str().map(|x| x.to_string()) {
+                if kt_tried
+                    .map(|t| t.elapsed() >= Duration::from_secs(60))
+                    .unwrap_or(true)
+                {
+                    if let Some(flight) = kt_job.try_start() {
+                        kt_tried = Some(std::time::Instant::now());
+                        let (h, b, i, t) = (http.clone(), base.clone(), id.clone(), token.clone());
+                        tokio::spawn(async move {
+                            let _flight = flight;
+                            match kt_from_panel(&h, &b, &i, &t, &want).await {
+                                Ok(crate::agents::ktupdate::Done::Updated) => {
+                                    eprintln!("kanki-tunnel: updated from the panel")
+                                }
+                                Ok(_) => {}
+                                Err(e) => eprintln!(
+                                    "kanki-tunnel update failed (tried again in a minute): {}",
+                                    e
+                                ),
+                            }
+                        });
+                    }
                 }
             }
         }

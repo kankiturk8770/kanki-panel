@@ -2,6 +2,7 @@
 
 ## 3.88.0 — domain change (`src/servers/domain.rs`)
 - Panel `POST /api/servers/:id/domain {domain}`: valid name, not local/other node's, one at a time (`Busy`), resolves to the server (`pointing`), then node `/agent/domain` (signed, 300 s), then `apply` (node address/endpoint/insecure=0, TServer domain/addr, `xray::panel::rename_address`).
+- `agents/ktupdate.rs`: `run_update_all` fetches the kanki-tunnel release (sha256 checked, cached in DATA_DIR/kt), opens a 15 min window (`kt_until`), installs it on the panel host; agent answers carry `kt` (sha); agents with kanki-tunnel and another sha take it from `/tunnel/kanki-tunnel` (signed), `install` keeps `.prev`, resets shared dirs to 0755, restarts enabled kt units.
 - Node `/agent/domain`: `certbot::ensure` first (fail = nothing changed), TLS files 0640, renewal hook `kanki.sh`, `DOMAIN`/`HY2_INSECURE` in kanki.env, Caddy reload, Hysteria try-restart, old cert forgotten, `restart_self`.
 
 ## 3.87.2 — server add / join / address fixes
