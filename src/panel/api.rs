@@ -1802,6 +1802,23 @@ async fn nodes_edit(
     let addr = new_addr.unwrap_or(n.address.clone());
     let token = new_token.unwrap_or(n.token.clone());
     let insecure = new_insecure.unwrap_or(n.insecure) as i64;
+    // another address, token or certificate setting is saved only once the server answers with it (its token,
+    // under a one-off pin like a join): before, a new domain without DNS, or one its certificate does not name,
+    // was saved at once and the panel lost the server until it was set back by hand
+    let moved = addr != n.address || token != n.token || (insecure != 0) != n.insecure;
+    let probe = ProbePin {
+        app: app.clone(),
+        key: format!("edit-{}", rand_token(10).to_lowercase()),
+    };
+    if moved {
+        if let Err(e) = sync::probe_info(&app, &probe.key, &addr, &token, insecure != 0).await {
+            eprintln!("nodes: {} not moved to {}: {}", n.name, addr, e);
+            return err(
+                StatusCode::BAD_GATEWAY,
+                &format!("the server does not answer at {} with these settings, so nothing was changed (its domain must point to it and its certificate must name it): {}", addr, e),
+            );
+        }
+    }
     let r = app.db.exec(
         "UPDATE nodes SET name=?1, note=?2, accept_all=?3, endpoint_mode=?4, endpoint=?5, address=?6, token=?7, insecure=?8 WHERE id=?9",
         &[&name, &note, &accept, &mode, &ep, &addr, &crate::secrets::seal(crate::secrets::NODE_TOKEN, &token), &insecure, &id],
@@ -1809,10 +1826,9 @@ async fn nodes_edit(
     if let Err(e) = r {
         return err(StatusCode::BAD_REQUEST, &e);
     }
-    // another server (or certificate setting): its old pins would refuse it
-    if addr != n.address || (insecure != 0) != n.insecure {
-        app.forget_node_pins(&id, &n.address);
-        app.forget_node_pins(&id, &addr);
+    // the pin it answered with replaces its old ones
+    if moved {
+        app.take_probe_pin(&probe.key, &id, &n.address, &addr);
     }
     spawn_sync(&app);
     Json(json!({"ok": true})).into_response()
@@ -2543,6 +2559,55 @@ mod node_route_tests {
         // a server that is not there
         let (st, _) = call(&app, &t, "DELETE", "/api/nodes/n-missing", json!({})).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+
+    /// Regression: a new address (a domain without DNS, or one its certificate does not name) was saved at once and
+    /// the panel lost the server. Now it is saved only once the server answers there; else nothing changes.
+    #[tokio::test]
+    async fn a_node_keeps_its_address_when_the_new_one_does_not_answer() {
+        let app = crate::test_app_env(&[("ALLOW_PRIVATE_NODES", "1")]);
+        let t = crate::auth::test_session(&app);
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode) VALUES('n9','SE','https://5.5.5.1:2096','','tok','panel')", &[]).unwrap();
+        // a "server" on this machine's own network address (loopback is refused before any call) that hangs up
+        // on every connection, like a certificate for another name: nothing leaves this machine
+        let ip = {
+            let u = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+            u.connect("10.255.255.255:9").unwrap();
+            u.local_addr().unwrap().ip()
+        };
+        assert!(!ip.is_loopback() && !ip.is_unspecified(), "{}", ip);
+        let l = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+        let new = format!("https://{}", l.local_addr().unwrap());
+        let hang_up = tokio::spawn(async move {
+            while let Ok((c, _)) = l.accept().await {
+                drop(c);
+            }
+        });
+        let before = app.db.node("n9").unwrap();
+        for b in [
+            json!({ "address": new }),
+            json!({ "address": new, "name": "Sweden" }),
+        ] {
+            let (st, v) = call(&app, &t, "PUT", "/api/nodes/n9", b.clone()).await;
+            assert_eq!(st, StatusCode::BAD_GATEWAY, "{} {}", b, v);
+        }
+        let after = app.db.node("n9").unwrap();
+        assert_eq!(
+            (after.address, after.token, after.name),
+            (before.address, before.token, before.name)
+        );
+        // a field that does not move it is saved without asking the server
+        let (st, _) = call(
+            &app,
+            &t,
+            "PUT",
+            "/api/nodes/n9",
+            json!({ "name": "Sweden" }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(app.db.node("n9").unwrap().name, "Sweden");
+        hang_up.abort();
     }
 
     /// one bad field refuses the whole save; DNS servers are IP addresses and links are https:// addresses
