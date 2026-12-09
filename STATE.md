@@ -1,5 +1,10 @@
 # STATE
 
+## 3.89.0 — the app buys and renews only in the bot (with Android 1.53.0)
+- `appapi`: TON orders, quote, order status, toman handover + status and the app-order TON watcher removed (404); catalog `ton_enabled`/`toman_enabled` = false (old apps hide them). `app_orders` rows kept (history, upgrade credit), still swept.
+- `POST /api/app/renew {activation_code, device_id?}` → `t.me/<bot>?start=rn_<token>` (22 chars, 30 min, single use, `app_intents` with plan_id 0 + target + trial offer). `take_renew` (UPDATE … RETURNING, one winner under races).
+- Bot: `/start rn_<token>` → `renew_intent` (Pending renew/app/offer → that account's plans, every payment method; `rpl` keeps a handed-over target even when not the payer's own; owner unchanged); `/start buy` → `open_shop` (shared with the «buy» button). `pay_intent` gone.
+
 ## 3.88.0 — domain change (`src/servers/domain.rs`)
 - Panel `POST /api/servers/:id/domain {domain}`: valid name, not local/other node's, one at a time (`Busy`), resolves to the server (`pointing`), then node `/agent/domain` (signed, 300 s), then `apply` (node address/endpoint/insecure=0, TServer domain/addr, `xray::panel::rename_address`).
 - `agents/ktupdate.rs`: `run_update_all` fetches the kanki-tunnel release (sha256 checked, cached in DATA_DIR/kt), opens a 15 min window (`kt_until`), installs it on the panel host; agent answers carry `kt` (sha); agents with kanki-tunnel and another sha take it from `/tunnel/kanki-tunnel` (signed), `install` keeps `.prev`, resets shared dirs to 0755, restarts enabled kt units.

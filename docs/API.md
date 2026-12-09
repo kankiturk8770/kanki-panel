@@ -97,6 +97,11 @@ Scope `nodes` unless noted. Tunnel servers, tunnels and the panel's own tunnel e
 - Server roles: `gaming` now runs AmneziaWG as well (WireGuard, AmneziaWG, Kanki DNS). New servers stay `hybrid`; the per-core switches are the normal way to choose what a server runs.
 - `GET /sub/<code>/v2qr`: QR code (SVG) of the combined V2Ray subscription link (accounts with Xray or Hysteria2).
 
+## 3.89.0 changes
+- The Kanki app sells nothing by itself: `POST /api/app/orders`, `/api/app/quote`, `/api/app/orders/:id/status`, `/api/app/toman-intent` and `/api/app/toman-intent/status` are removed (`404`); the catalog's `ton_enabled` and `toman_enabled` are always `false`. Every purchase and renewal is made in the bot, with every way of paying the bot has.
+- `POST /api/app/renew` `{activation_code, device_id?}` (rate limit `app_order`, 20 in 10 minutes): `{bot_deep_link: "https://t.me/<bot>?start=rn_<22 letters and digits>", expires_at}`. The token works once for 30 minutes and is bound to the code's account (and to the app trial's offer of `device_id`); `400 invalid_body` / `invalid_device_id`, `403 sales_closed`, `404 unknown_activation_code`, `503 bot_unavailable`. The bot opens on that account's renewal plans; the account's owner never changes.
+- Bot `/start buy`: the shop, as the «buy» button.
+
 ## 3.85.0 changes
 - App orders: `POST /api/app/orders/:id/status` `{device_id}` (was `GET`): answers only the device that made the order; any other device, or the id alone, gets `404 unknown_order`. A paid order shows the account's code for a day after delivery.
 - Mini app admin: `POST /tg/api/admin/ask` `{key}` and `POST /tg/api/admin/preview` (were `GET`) need the `X-Tg-Nonce` header (16–64 of `A-Z a-z 0-9 _ -`), used once: a repeated nonce gets `409`. `GET` answers `405`.

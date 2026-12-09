@@ -52,9 +52,9 @@ struct Pending {
     percent: i64,
     /// when it was last changed: an entry left for a day is dropped
     at: i64,
-    /// 3.77: the purchase came from the Kanki app (`/start pay_<token>`)
+    /// 3.77: the purchase came from the Kanki app (3.89: `/start rn_<token>`, a renewal)
     app: bool,
-    /// 3.84: that handover's token: the order its receipt makes is linked to it (the app reads the status itself)
+    /// that handover's token: the order its receipt makes is linked to it (its delivery spends the trial's offer)
     intent: String,
 }
 
@@ -4291,13 +4291,17 @@ impl Bot {
             {
                 return self.claim_prize(uid, chat, p).await;
             }
-            // 3.77: t.me/<bot>?start=pay_<token> from the Kanki app: straight to the toman payment of that plan
+            // 3.89: t.me/<bot>?start=rn_<token> from the Kanki app: straight to the renewal plans of that account
             if let Some(t) = text
                 .split_whitespace()
                 .nth(1)
-                .and_then(|s| s.strip_prefix("pay_"))
+                .and_then(|s| s.strip_prefix("rn_"))
             {
-                return self.pay_intent(uid, chat, t).await;
+                return self.renew_intent(uid, chat, t).await;
+            }
+            // 3.89: t.me/<bot>?start=buy (the app's «buy» with no account): the shop at once
+            if text.split_whitespace().nth(1) == Some("buy") {
+                return self.open_shop(uid, chat, 0).await;
             }
             // t.me/<bot>?start=app (a "download the app" button in the channel): the download menu at once
             if text.split_whitespace().nth(1) == Some("app") {
@@ -4961,25 +4965,7 @@ impl Bot {
                     .edit(chat, mid, &self.tx("welcome"), Some(self.home_kb(uid)))
                     .await;
             }
-            "buy" => {
-                if self.sales_closed(uid) {
-                    return self
-                        .edit(chat, mid, SALES_CLOSED, Some(ik(vec![back("home")])))
-                        .await;
-                }
-                if self.needs_name(uid) {
-                    let (t, kb) = self.name_ask(uid, "buy");
-                    return self.edit(chat, mid, &t, Some(kb)).await;
-                }
-                self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    uid,
-                    Pending {
-                        kind: "new".into(),
-                        ..Default::default()
-                    },
-                );
-                return self.plans_menu(chat, mid, "pl").await;
-            }
+            "buy" => return self.open_shop(uid, chat, mid).await,
             // «use my Telegram name»: the name made from it, then on with the purchase or the trial
             "cfgsk:buy" | "cfgsk:trial" => {
                 let Some(h) = self.name_hint(uid) else { return };
@@ -5234,20 +5220,25 @@ impl Bot {
                     pe.at = now();
                     if head == "rpl" {
                         let target: i64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                        // 3.89: a renewal the app handed over (`renew_intent`) is for the account its token named
+                        let handed =
+                            pe.app && pe.kind == "renew" && target > 0 && pe.target == target;
                         // the account in the button must be the buyer's own (or the buyer is an admin)
-                        let mine = self
-                            .app
-                            .db
-                            .user(target)
-                            .map(|u| u.tg_id == uid || self.admin(uid))
-                            .unwrap_or(false);
+                        let mine = handed
+                            || self
+                                .app
+                                .db
+                                .user(target)
+                                .map(|u| u.tg_id == uid || self.admin(uid))
+                                .unwrap_or(false);
                         let target = if mine { target } else { 0 };
-                        // the win-back code of this same renewal stays; anything else from before is dropped
-                        let same = pe.kind == "renew" && pe.target == target && !pe.app;
-                        let (discount, percent) = if same {
-                            (pe.discount.clone(), pe.percent)
+                        // the win-back code (or the app trial's offer) of this same renewal stays; anything else from
+                        // before is dropped
+                        let same = pe.kind == "renew" && pe.target == target && target > 0;
+                        let (discount, percent, app, intent) = if same {
+                            (pe.discount.clone(), pe.percent, pe.app, pe.intent.clone())
                         } else {
-                            (String::new(), 0)
+                            (String::new(), 0, false, String::new())
                         };
                         *pe = Pending {
                             plan: pid,
@@ -5256,7 +5247,8 @@ impl Bot {
                             target,
                             discount,
                             percent,
-                            ..Default::default()
+                            app,
+                            intent,
                         };
                     } else {
                         // a plan from the shop is a new purchase: a renewal or an upgrade left from before is not
@@ -5741,68 +5733,67 @@ impl Bot {
             .await
     }
 
-    /// 3.77: the Kanki app handed a purchase to the bot (`/start pay_<token>`): the token is taken once, the price is
-    /// this panel's own for that plan, and the chat opens on the manual toman payment (plan, amount, card, receipt)
-    async fn pay_intent(&self, uid: i64, chat: i64, token: &str) {
+    /// The shop for a new purchase: sales open, the customer's name known, then the plans
+    async fn open_shop(&self, uid: i64, chat: i64, mid: i64) {
+        if self.sales_closed(uid) {
+            return self
+                .edit(
+                    chat,
+                    mid,
+                    SALES_CLOSED,
+                    Some(ik(vec![vec![b(&self.bt("back"), "home")]])),
+                )
+                .await;
+        }
+        if self.needs_name(uid) {
+            let (t, kb) = self.name_ask(uid, "buy");
+            return self.edit(chat, mid, &t, Some(kb)).await;
+        }
+        self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            uid,
+            Pending {
+                kind: "new".into(),
+                ..Default::default()
+            },
+        );
+        self.plans_menu(chat, mid, "pl").await
+    }
+
+    /// 3.89: the Kanki app handed a renewal to the bot (`/start rn_<token>`): the token is taken once (it proves the
+    /// app holds that account's code) and the chat opens on that account's renewal plans; the customer picks the plan
+    /// and pays with any way the bot has. The account need not be this Telegram user's own: paying for a renewal only
+    /// adds to it, and its ownership never changes.
+    async fn renew_intent(&self, uid: i64, chat: i64, token: &str) {
         let home = Some(ik(vec![vec![b(&self.bt("home"), "home")]]));
         if self.sales_closed(uid) {
             return self.edit(chat, 0, SALES_CLOSED, home).await;
         }
-        let gone = "⚠️ این لینک پرداخت منقضی شده یا قبلاً استفاده شده است.\nاز داخل اپلیکیشن دوباره «پرداخت تومانی» را بزنید.";
-        // the plan and the card payment are checked first: a link that cannot be paid here is not spent
-        let Some((pid, target, offer)) = crate::appapi::peek_intent(&self.app, token) else {
-            return self.edit(chat, 0, gone, home).await;
+        let Some((target, offer)) = crate::appapi::take_renew(&self.app, token) else {
+            return self.edit(chat, 0, "⚠️ این لینک تمدید منقضی شده یا قبلاً استفاده شده است.\nاز داخل اپلیکیشن دوباره «تمدید اشتراک» را بزنید.", home).await;
         };
-        let Some(p) = self.plan_on_sale(pid) else {
+        if self.db().user(target).is_none() {
             return self
                 .edit(
                     chat,
                     0,
-                    "⚠️ این پلن دیگر فروخته نمی‌شود؛ از داخل اپلیکیشن پلن دیگری انتخاب کنید.",
+                    "⚠️ این اشتراک دیگر وجود ندارد؛ با پشتیبانی تماس بگیرید.",
                     home,
                 )
                 .await;
-        };
-        // 3.82.3: the app trial's offer (priced by the panel when the token was made) is this receipt's percent
-        let pe = Pending {
-            plan: p.id,
-            kind: if target > 0 {
-                "renew".into()
-            } else {
-                "new".into()
+        }
+        self.pend.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            uid,
+            Pending {
+                kind: "renew".into(),
+                target,
+                app: true,
+                percent: offer,
+                intent: token.to_string(),
+                ..Default::default()
             },
-            target,
-            app: true,
-            percent: offer,
-            intent: token.to_string(),
-            ..Default::default()
-        };
-        let (t, u) = self.price(uid, &p, &pe);
-        if !self.method_ok("card", t, u) {
-            return self.edit(chat, 0, "⚠️ پرداخت تومانی الان فعال نیست؛ از داخل اپلیکیشن با \u{2066}TON\u{2069} پرداخت کنید یا با پشتیبانی در تماس باشید.", home).await;
-        }
-        // now the one use of the link (a second tap at the same moment finds it taken)
-        if crate::appapi::take_intent(&self.app, token) != Some((pid, target, offer)) {
-            return self.edit(chat, 0, gone, home).await;
-        }
-        self.pend
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(uid, pe);
-        self.waits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(uid, Wait::Receipt("card".into()));
-        let db = self.db();
-        let what = if target > 0 {
-            "🔄 تمدید اشتراک"
-        } else {
-            "🛒 خرید اشتراک"
-        };
-        self.edit(chat, 0, &format!(
-            "{} از اپلیکیشن\n\n{}\n\n💳 <b>کارت به کارت</b>\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
-            what, plan_head(&p), toman(t),
-            esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder"))), home).await;
+        );
+        self.plans_menu(chat, 0, &format!("rpl:{{}}:{}", target))
+            .await
     }
 
     async fn pay(&self, uid: i64, chat: i64, mid: i64, method: &str) {
@@ -10387,35 +10378,153 @@ mod flow_tests {
 
     const ADMIN: i64 = 9000;
 
-    /// 3.77: the Kanki app hands a toman purchase to the bot: `/start pay_<token>` opens straight on the manual payment
-    /// of that plan at this panel's price; the token works once; the admin's approval delivers with a one-time «back to
-    /// the app» link
-    /// 3.82.3: a toman handover from the app carries the app trial's offer: the receipt asks the discounted price
+    /// 3.89: «renew» in the Kanki app: `/start rn_<token>` opens on that account's renewal plans (even when the account
+    /// is not this Telegram user's own: the token proves the app holds its code), priced with the app trial's offer;
+    /// any way of paying the bot has; the approval renews exactly that account, spends the offer, and never changes
+    /// its owner. The link works once; the same button without the token renews nothing of someone else's.
     #[tokio::test]
-    async fn an_app_handover_with_the_trial_offer_is_priced_with_it() {
-        let (bot, log) = bot().await;
+    async fn an_app_renewal_opens_the_accounts_plans_and_renews_it_with_the_offer() {
+        let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com")]).await;
         let db = bot.db();
         db.set("card_on", "1");
         db.set("card_number", "6037000011112222");
+        db.set("card_holder", "Kanki");
         kanki_plans_once(db);
-        let p = crate::appapi::listed_plans(&bot.app)[1].clone();
-        let token = "OfFeRtOkEnAbCdEfGhIjKl";
-        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,pct) VALUES(?1,?2,0,?3,?4,15)", &[&token, &p.id, &now(), &(now() + 1800)]).unwrap();
-        let buyer = 7371;
+        let owner = 5555;
+        let acc = bot
+            .create_account_svc(owner, 10.0, 30, 1, "", 0, "vip")
+            .unwrap();
+        let exp0 = db.user(acc.id).unwrap().expires_at;
+        db.exec("INSERT INTO app_trials(device_hash,user_id,created,expires,ip) VALUES('devhash',0,?1,?2,'x')", &[&now(), &(now() + 3600)]).unwrap();
+        let token = "ReNeWtOkEnAbCdEfGhIjKl";
+        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,pct,offer_dev) VALUES(?1,0,?2,?3,?4,15,'devhash')",
+            &[&token, &acc.id, &now(), &(now() + 1800)]).unwrap();
+        let buyer = 7301;
         say(
             &bot,
             from(buyer, "Ali", "ali"),
-            &format!("/start pay_{}", token),
+            &format!("/start rn_{}", token),
         )
         .await;
+        let want = format!(":{}", acc.id);
+        let rpl = buttons(&log, buyer)
+            .into_iter()
+            .find(|b| b.1.starts_with("rpl:") && b.1.ends_with(&want))
+            .map(|b| b.1)
+            .unwrap_or_else(|| panic!("no renewal plan: {}", last(&log, buyer)));
+        let pid: i64 = rpl.split(':').nth(1).unwrap().parse().unwrap();
+        let p = bot.plan_on_sale(pid).unwrap();
+        tap(&bot, from(buyer, "Ali", "ali"), &rpl).await;
         let t = last(&log, buyer);
-        let want = toman(crate::appapi::discounted(p.toman, 15));
         assert!(
-            t.contains(&want) && !t.contains(&toman(p.toman)),
-            "{} / {}",
-            want,
+            t.contains(&toman(crate::appapi::discounted(p.toman, 15))),
+            "{}",
             t
         );
+        assert!(buttons(&log, buyer).iter().any(|b| b.1 == "pay:card"));
+        tap(&bot, from(buyer, "Ali", "ali"), "pay:card").await;
+        receipt(&bot, from(buyer, "Ali", "ali")).await;
+        let (kind, target, src): (String, i64, String) = db.with(|c| {
+            c.query_row(
+                "SELECT kind, target, src FROM orders WHERE tg_id=?1 ORDER BY id DESC LIMIT 1",
+                [buyer],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            (kind.as_str(), target, src.as_str()),
+            ("renew", acc.id, "app")
+        );
+        assert!(
+            last(&log, ADMIN).contains("تخفیف تست اپ 15%"),
+            "{}",
+            last(&log, ADMIN)
+        );
+        let oid: i64 = buttons(&log, ADMIN)
+            .iter()
+            .rev()
+            .find(|b| b.1.starts_with("ap:"))
+            .unwrap()
+            .1[3..]
+            .parse()
+            .unwrap();
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
+        let after = db.user(acc.id).unwrap();
+        assert!(
+            after.expires_at > exp0,
+            "renewed: {} → {}",
+            exp0,
+            after.expires_at
+        );
+        assert_eq!(after.tg_id, owner, "the owner never changes");
+        assert!(
+            db.users_of_tg(buyer).is_empty(),
+            "no new account for the payer"
+        );
+        assert_eq!(
+            db.count("SELECT offer_used FROM app_trials WHERE device_hash='devhash'"),
+            1,
+            "the offer is spent"
+        );
+        // the same link again, or a made-up one: refused
+        say(
+            &bot,
+            from(buyer, "Ali", "ali"),
+            &format!("/start rn_{}", token),
+        )
+        .await;
+        assert!(
+            last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"),
+            "{}",
+            last(&log, buyer)
+        );
+        say(
+            &bot,
+            from(buyer, "Ali", "ali"),
+            "/start rn_ZZZZZZZZZZZZZZZZZZZZZZ",
+        )
+        .await;
+        assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"));
+        // someone else's account by the button alone (no handover): never a renewal of it
+        let other = 7302;
+        tap(&bot, from(other, "Reza", "reza"), &rpl).await;
+        tap(&bot, from(other, "Reza", "reza"), "pay:card").await;
+        receipt(&bot, from(other, "Reza", "reza")).await;
+        let t2: i64 = db.with(|c| {
+            c.query_row(
+                "SELECT target FROM orders WHERE tg_id=?1 ORDER BY id DESC LIMIT 1",
+                [other],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1)
+        });
+        assert_ne!(t2, acc.id);
+    }
+
+    /// 3.89: `/start buy` (the app's «buy» with no account) opens the same shop as the «buy» button
+    #[tokio::test]
+    async fn the_apps_buy_link_opens_the_shop() {
+        let (bot, log) = bot().await;
+        kanki_plans_once(bot.db());
+        tap(&bot, from(7401, "Ali", "ali"), "buy").await;
+        let by_button = (
+            last(&log, 7401),
+            buttons(&log, 7401)
+                .into_iter()
+                .map(|b| b.1)
+                .collect::<Vec<_>>(),
+        );
+        say(&bot, from(7402, "Ali", "ali"), "/start buy").await;
+        let by_link = (
+            last(&log, 7402),
+            buttons(&log, 7402)
+                .into_iter()
+                .map(|b| b.1)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(by_button, by_link);
+        assert!(!by_link.1.is_empty());
     }
 
     /// 3.85: what an admin sets in the bot is stored the way the panel stores it: a whole number as one, only a main
@@ -10440,230 +10549,6 @@ mod flow_tests {
         assert!(db.on("hide_trial"));
         tap(&bot, a(), "hd:bot_token").await;
         assert_eq!(db.stored("hide_bot_token"), Ok(None));
-    }
-
-    /// 3.85: the app's one-time link is spent only when the card payment can be made; a card receipt is its photo
-    /// (a text is asked again, no order), and the admin sees the app trial's offer the price carries
-    #[tokio::test]
-    async fn an_app_link_is_spent_only_when_payable_and_a_card_receipt_is_a_photo() {
-        let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com")]).await;
-        let db = bot.db();
-        kanki_plans_once(db);
-        let pid = crate::appapi::listed_plans(&bot.app)[1].id;
-        let token = "SpEnDoNlYwHeNpAyAbLe12";
-        db.exec("INSERT INTO app_intents(token,plan_id,target,created,exp,pct) VALUES(?1,?2,0,?3,?4,15)", &[&token, &pid, &now(), &(now() + 1800)]).unwrap();
-        let used = |db: &crate::db::Db| -> i64 {
-            db.with(|c| {
-                c.query_row(
-                    "SELECT used FROM app_intents WHERE token=?1",
-                    [token],
-                    |r| r.get(0),
-                )
-                .unwrap()
-            })
-        };
-        let buyer = 7381;
-        // card payment off: told so, the link stays good
-        say(
-            &bot,
-            from(buyer, "Ali", "ali"),
-            &format!("/start pay_{}", token),
-        )
-        .await;
-        assert!(
-            last(&log, buyer).contains("فعال نیست"),
-            "{}",
-            last(&log, buyer)
-        );
-        assert_eq!(used(db), 0);
-        db.set("card_on", "1");
-        db.set("card_number", "6037000011112222");
-        say(
-            &bot,
-            from(buyer, "Ali", "ali"),
-            &format!("/start pay_{}", token),
-        )
-        .await;
-        assert!(
-            last(&log, buyer).contains("عکس رسید"),
-            "{}",
-            last(&log, buyer)
-        );
-        assert_eq!(used(db), 1);
-        let orders = |db: &crate::db::Db| -> i64 {
-            db.with(|c| {
-                c.query_row("SELECT COUNT(*) FROM orders WHERE tg_id=?1", [buyer], |r| {
-                    r.get(0)
-                })
-                .unwrap()
-            })
-        };
-        // a text is not a card receipt: asked again, nothing ordered; the photo then is
-        say(&bot, from(buyer, "Ali", "ali"), "paid it").await;
-        assert!(
-            last(&log, buyer).contains("عکس رسید"),
-            "{}",
-            last(&log, buyer)
-        );
-        assert_eq!(orders(db), 0);
-        receipt(&bot, from(buyer, "Ali", "ali")).await;
-        assert_eq!(orders(db), 1);
-        assert!(
-            last(&log, ADMIN).contains("تخفیف تست اپ 15%"),
-            "{}",
-            last(&log, ADMIN)
-        );
-        // a second photo is not a second order of the same purchase
-        receipt(&bot, from(buyer, "Ali", "ali")).await;
-        assert_eq!(orders(db), 1);
-    }
-
-    /// 3.84: an app's toman purchase goes straight to the payment; the app reads where it is by its own token
-    /// (pending → paid with the new account's code, or rejected); the delivery has no «back to the app» link at all
-    #[tokio::test]
-    async fn an_app_purchase_goes_straight_to_the_toman_payment_and_the_app_sees_it() {
-        let (bot, log) = bot_env(&[("DOMAIN", "panel.example.com")]).await;
-        let db = bot.db();
-        db.set("card_on", "1");
-        db.set("card_number", "6037000011112222");
-        db.set("card_holder", "Kanki");
-        kanki_plans_once(db);
-        let pid = crate::appapi::listed_plans(&bot.app)[1].id;
-        let token = "AbCdEfGhIjKlMnOpQrStUv";
-        let state = |t: &str| crate::appapi::intent_state(&bot.app, t, now()).map(|x| (x.0, x.1));
-        db.exec(
-            "INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)",
-            &[&token, &pid, &now(), &(now() + 1800)],
-        )
-        .unwrap();
-        assert_eq!(state(token), Some(("pending", false)));
-        let buyer = 7301;
-        say(
-            &bot,
-            from(buyer, "Ali", "ali"),
-            &format!("/start pay_{}", token),
-        )
-        .await;
-        let t = last(&log, buyer);
-        assert!(
-            t.contains("270,000")
-                && t.contains("6037000011112222")
-                && t.contains("عکس رسید")
-                && t.contains("\u{2066}100\u{2069} گیگ")
-                && t.contains("از اپلیکیشن"),
-            "{}",
-            t
-        );
-        assert!(
-            !t.chars().any(|c| ('۰'..='۹').contains(&c)),
-            "English digits only: {}",
-            t
-        );
-        receipt(&bot, from(buyer, "Ali", "ali")).await;
-        let (src, amount): (String, String) = db.with(|c| {
-            c.query_row(
-                "SELECT src, amount FROM orders ORDER BY id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap()
-        });
-        assert_eq!((src.as_str(), amount.as_str()), ("app", "270000"));
-        let oid: i64 = buttons(&log, ADMIN)
-            .iter()
-            .find(|b| b.1.starts_with("ap:"))
-            .unwrap()
-            .1[3..]
-            .parse()
-            .unwrap();
-        // the receipt is with the admin: still pending, now following its order
-        assert_eq!(state(token), Some(("pending", false)));
-        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
-        let kb = log
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|(m, v)| {
-                m == "sendMessage" && v["chat_id"] == buyer && v["reply_markup"].is_object()
-            })
-            .map(|x| x.1["reply_markup"].clone())
-            .unwrap();
-        assert!(
-            !kb.to_string().contains("بازگشت به اپلیکیشن")
-                && !kb.to_string().contains("/app/return"),
-            "{}",
-            kb
-        );
-        // the delivery itself: the activation code to copy with one tap
-        assert!(
-            kb.to_string().contains("copy_text") || kb.to_string().contains("copy:kanki-"),
-            "{}",
-            kb
-        );
-        let acc = db.users_of_tg(buyer);
-        assert_eq!((acc.len(), acc[0].tier().as_str()), (1, "vip"));
-        // the app sees it paid, on exactly that new account
-        assert_eq!(
-            crate::appapi::intent_state(&bot.app, token, now()),
-            Some(("paid", false, acc[0].id))
-        );
-        // the same link again: refused (taken once), nothing new
-        say(
-            &bot,
-            from(buyer, "Ali", "ali"),
-            &format!("/start pay_{}", token),
-        )
-        .await;
-        assert!(
-            last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"),
-            "{}",
-            last(&log, buyer)
-        );
-        // a made-up token: the same
-        say(
-            &bot,
-            from(buyer, "Ali", "ali"),
-            "/start pay_ZZZZZZZZZZZZZZZZZZZZZZ",
-        )
-        .await;
-        assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"));
-        // a renewal from the app whose receipt is turned down: the app sees «rejected»
-        let renew = "RrEeNnEeWwAaLlTtOoKkEe";
-        db.exec(
-            "INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,?3,?4,?5)",
-            &[&renew, &pid, &acc[0].id, &now(), &(now() + 1800)],
-        )
-        .unwrap();
-        say(
-            &bot,
-            from(buyer, "Ali", "ali"),
-            &format!("/start pay_{}", renew),
-        )
-        .await;
-        receipt(&bot, from(buyer, "Ali", "ali")).await;
-        let rj: i64 = buttons(&log, ADMIN)
-            .iter()
-            .rev()
-            .find(|b| b.1.starts_with("rj:"))
-            .unwrap()
-            .1[3..]
-            .parse()
-            .unwrap();
-        assert_ne!(rj, oid);
-        assert_eq!(state(renew), Some(("pending", true)));
-        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("rj:{}", rj)).await;
-        assert_eq!(state(renew), Some(("rejected", true)));
-        // never opened in the bot in time: expired; unknown or malformed: nothing
-        let late = "LlAaTtEeLlAaTtEeLlAaTt";
-        db.exec(
-            "INSERT INTO app_intents(token,plan_id,target,created,exp) VALUES(?1,?2,0,?3,?4)",
-            &[&late, &pid, &(now() - 3600), &(now() - 1800)],
-        )
-        .unwrap();
-        assert_eq!(state(late), Some(("expired", false)));
-        assert_eq!(state("ZZZZZZZZZZZZZZZZZZZZZZ"), None);
-        assert_eq!(state("../../../../etc/passwd"), None);
     }
 
     /// 3.78: a purchase enables only its tier's cores; a renewal with a higher tier raises the account to it (nothing

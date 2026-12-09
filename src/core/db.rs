@@ -1460,7 +1460,7 @@ impl Db {
     /// Free trials whose time or data is over: they are deleted so their number is given to the next new user.
     /// A trial whose owner has an order that is not settled yet (a receipt waiting for approval, a payment
     /// being checked) is kept: the order may renew exactly this account.
-    /// The same for the app: a TON order still waiting for its payment, or a toman handover not settled, that renews it.
+    /// The same for the app: an old TON order still waiting for its payment, or an app renewal handover not settled, that renews it.
     pub fn finished_trials(&self) -> Vec<User> {
         self.users().into_iter().filter(|u| u.notes == "trial" && (u.expired() || u.over_quota())).filter(|u| {
             let open: i64 = self.with(|c| c.query_row(
