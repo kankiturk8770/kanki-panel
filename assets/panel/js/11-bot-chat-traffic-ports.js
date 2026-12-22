@@ -38,21 +38,22 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
   (function(){var k=tierKey(u.tier)||'vip',up=TIER_KEYS.slice(TIER_KEYS.indexOf(k)+1);
    return '<div class="us-upg"><span>'+tierBadge(k)+'<small>'+t(up.length?'Same account, code, volume and end date; the other cores are added.':'The highest tier')+'</small></span>'+
     up.map(function(x){return '<button type="button" class="btn sm" data-upg="'+x+'">⬆️ <bdi dir="auto">'+TIER_NAMES[x]+'</bdi></button>'}).join('')+'</div>'})()+
-  '<div class="qb5 us-q" id="us_q"><button data-t="edit">'+ic('edit',18)+'<span>'+t('Edit')+'</span></button><button data-t="link">'+ic('link',18)+'<span>'+t('Link')+'</span></button><button data-t="qr">'+ic('qr',18)+'<span>QR</span></button>'+
+  '<div class="qb5 us-q" id="us_q"><button data-t="edit">'+ic('edit',18)+'<span>'+t('Edit')+'</span></button><button data-t="link">'+ic(u.link?'link':'key',18)+'<span>'+t(u.link?'Link':'Code')+'</span></button><button data-t="qr">'+ic('qr',18)+'<span>QR</span></button>'+
   '<button data-t="reset">'+ic('reset',18)+'<span>'+t('Reset')+'</span></button><button data-t="del" class="x">'+ic('trash',18)+'<span>'+t('Delete')+'</span></button></div>'+
   '<div id="us_p"></div>','usheet');
  function show(k){var el=$('#us_p');cur=k;$$('#us_q [data-t]').forEach(function(b){b.classList.toggle('on',b.dataset.t==k)});
   if(!k){el.innerHTML='';return}
   if(k=='edit'){userEditModal(u.id);return}
-  if(k=='link'){el.innerHTML='<small class="muted">'+t('Subscription link')+' · '+t('Created')+' '+(u.created_at?jdate(Date.parse(u.created_at)/1000):'—')+'</small><div class="lk">'+esc(u.link)+'</div>'+
-    '<div class="g2" style="gap:8px"><button class="btn" id="s_cp">'+ic('copy',16)+' '+t('Copy link')+'</button><a class="b2" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="'+esc(u.link)+'">'+ic('ext',16)+' '+t('Open page')+'</a></div>'+
+  // (4.2) a Kanki VPN account has no subscription link: only the code that logs the app in
+  if(k=='link'){el.innerHTML='<small class="muted">'+t(u.link?'Subscription link':'Login code of the Kanki app')+' · '+t('Created')+' '+(u.created_at?jdate(Date.parse(u.created_at)/1000):'—')+'</small><div class="lk">'+esc(u.link||u.code)+'</div>'+
+    '<div class="g2" style="gap:8px"><button class="btn" id="s_cp">'+ic('copy',16)+' '+t(u.link?'Copy link':'Copy the login code')+'</button>'+(u.link?'<a class="b2" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="'+esc(u.link)+'">'+ic('ext',16)+' '+t('Open page')+'</a>':'')+'</div>'+
     '<div class="us-cfg"><small class="muted">'+t('Configs')+'</small><div id="sx"></div></div>'+
-    '<div class="us-cfg"><small class="muted">'+t('AmneziaVPN backup: every WireGuard and AmneziaWG server in one file (Restore from backup)')+'</small>'+
-    '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">'+[['i','iPhone'],['a','Android'],['w','Windows']].map(function(x){return '<button class="b2 sm" data-amz="'+x[0]+'">'+ic('dl',15)+' '+x[1]+'</button>'}).join('')+'</div></div>';
-   $('#s_cp').onclick=function(){copy(u.link)};sheetCfg(u.id);
+    (!u.link?'':'<div class="us-cfg"><small class="muted">'+t('AmneziaVPN backup: every WireGuard and AmneziaWG server in one file (Restore from backup)')+'</small>'+
+    '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">'+[['i','iPhone'],['a','Android'],['w','Windows']].map(function(x){return '<button class="b2 sm" data-amz="'+x[0]+'">'+ic('dl',15)+' '+x[1]+'</button>'}).join('')+'</div></div>');
+   $('#s_cp').onclick=function(){copy(u.link||u.code)};sheetCfg(u.id);
    $$('[data-amz]',el).forEach(function(b){b.onclick=function(){var me=this;me.disabled=true;
     api('GET','/api/users/'+u.id+'/amnezia/'+me.dataset.amz,undefined,{blob:1}).then(function(r){dl(r);me.disabled=false}).catch(function(e){me.disabled=false;fail(e)})}});return}
-  if(k=='qr')qrInto(el,u.link)}
+  if(k=='qr')qrInto(el,u.link||u.code)}
  $$('[data-upg]').forEach(function(ug){ug.onclick=function(){confirmDo(function(){ug.disabled=true;api('POST','/api/users/'+u.id+'/upgrade',{tier:ug.dataset.upg}).then(function(){toast(t('Done'));closeModal();loadUsers()}).catch(function(e){ug.disabled=false;fail(e)})})}});
  $('#us_q').onclick=function(e){var b=e.target.closest('[data-t]');if(!b)return;var k=b.dataset.t;
   if(k=='reset')return resetU(u.id);if(k=='del')return delU(u.id);show(cur==k?'':k)};

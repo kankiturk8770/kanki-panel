@@ -4712,7 +4712,6 @@ mod tests {
         };
         crate::tunnelapi::test_set(vec![t2.clone()]);
         // an address typed before 3.61 (server or Xray's own) changes nothing
-        crate::twin::check_core(&json!({ "core": "xray", "host": "old.example.com" })).unwrap();
         app.db.set("srv_tunnel", &json!({ "de": { "on": true, "host": "old.example.com", "cores": { "xray": "old.example.com" } } }).to_string());
         let l = user_links_at(&app, &u);
         assert_eq!(l.len(), 4, "{:?}", l);

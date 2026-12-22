@@ -517,7 +517,6 @@ pub fn router() -> Router<Arc<App>> {
         )
         .route("/api/tunnels/servers/:id/ssl-retry", post(server_ssl_retry))
         .route("/api/tunnels/servers/:id/health", get(server_health))
-        .route("/api/tunnels/servers/:id/ports", get(server_ports))
         .route("/api/removals/:id", get(removal_get))
         .route("/tunnel/agent", post(agent_report))
         .route("/tunnel/binary", post(agent_binary))
@@ -644,20 +643,6 @@ pub(crate) fn holder_name(prog: &str, unit: &str) -> String {
         "" if prog == "?" || prog.is_empty() => "another program".into(),
         "" => prog.to_string(),
         u => format!("{} ({})", prog, u.trim_end_matches(".service")),
-    }
-}
-
-/// Live check from the tunnel form: which of these ports are taken on a server
-/// GET /api/tunnels/servers/:id/ports → { known: bool, used: [{port, proto, by}] }
-async fn server_ports(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    guard!(app, h, "nodes");
-    match listening_on(&id) {
-        None => Json(json!({ "known": false, "used": [] })).into_response(),
-        Some(l) => Json(json!({
-            "known": true,
-            "used": l.into_iter().map(|(p, u, prog, unit)| json!({ "port": p, "proto": if u { "udp" } else { "tcp" }, "by": holder_name(&prog, &unit), "kanki": unit.starts_with("kanki") })).collect::<Vec<_>>(),
-        }))
-        .into_response(),
     }
 }
 

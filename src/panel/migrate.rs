@@ -530,7 +530,7 @@ mod tests {
             (Method::POST, "/api/users"),
             (Method::PUT, "/api/settings"),
             (Method::DELETE, "/api/users/3"),
-            (Method::POST, "/api/sync"),
+            (Method::POST, "/api/plans"),
             (Method::POST, "/tg/api/buy"),
             (Method::POST, "/tg/api/trial"),
             (Method::POST, "/tg/api/admin/panel"),

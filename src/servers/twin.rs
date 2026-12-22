@@ -15,7 +15,7 @@ use crate::db::Node;
 use crate::App;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// setting: Servers page key ("local", the tunnel server id, or "node:<id>") -> Opt
 const KEY: &str = "srv_tunnel";
@@ -23,38 +23,12 @@ const KEY: &str = "srv_tunnel";
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Opt {
-    /// (before 3.61: the tunnel switch; not used any more)
-    pub on: bool,
-    /// (before 3.61: a typed Iran address; not used any more)
-    pub host: String,
     /// the name of these configs in the app ("" = "<server name> (تانل)")
     pub name: String,
-    /// (before 3.61: a typed Iran address per core; not used any more)
-    pub cores: BTreeMap<String, String>,
 }
-
-/// The cores that can have their own Iran address
-pub const CORES: [&str; 4] = ["wg", "awg", "hy2", "xray"];
 
 pub fn all(app: &App) -> HashMap<String, Opt> {
     serde_json::from_str(&app.db.get(KEY)).unwrap_or_default()
-}
-
-/// 3.61: the typed Iran addresses (server, every core) go once: the tunnels give them now
-pub fn drop_retired(app: &App) {
-    let _g = edit();
-    if app.db.get("twin_auto_v1") == "1" {
-        return;
-    }
-    let mut m = all(app);
-    for o in m.values_mut() {
-        o.on = false;
-        o.host.clear();
-        o.cores.clear();
-    }
-    m.retain(|_, o| *o != Opt::default());
-    store(app, &m);
-    app.db.set("twin_auto_v1", "1");
 }
 
 /// Held across every read-change-write of `srv_tunnel`
@@ -77,19 +51,7 @@ pub fn check(b: &Value) -> Result<Opt, String> {
     if name.chars().count() > 40 || name.chars().any(|c| c.is_control() || "<>\"".contains(c)) {
         return Err("tunnel name: up to 40 letters, no < > \"".into());
     }
-    Ok(Opt {
-        name,
-        ..Default::default()
-    })
-}
-
-/// { core, host } from an older page: a core no longer has an address of its own (3.61), so nothing is kept
-pub fn check_core(b: &Value) -> Result<(), String> {
-    let core = b["core"].as_str().unwrap_or("");
-    if !CORES.contains(&core) {
-        return Err("unknown core".into());
-    }
-    Ok(())
+    Ok(Opt { name })
 }
 
 /// Keeps `o` (checked by `check`) for server `key`
@@ -315,11 +277,6 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
     } else {
         key.to_string()
     };
-    let auto = if sid.is_empty() {
-        String::new()
-    } else {
-        crate::agents::entry_host(app, &sid)
-    };
     let mut ports: Vec<Value> = vec![];
     // where the server's own (main) configs point: its own address, or an Iran entry ("tunnel")
     let mut main_via = "direct";
@@ -327,7 +284,7 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
         let tw = make(app, &sid, Some(port), Some(tcp))?;
         let via = tw.carried(app, port, tcp);
         Some(
-            json!({ "proto": proto, "core": core, "host": tw.host, "port": port, "via": via.unwrap_or(port), "tcp": tcp, "carried": via.is_some(), "auto": true }),
+            json!({ "proto": proto, "core": core, "host": tw.host, "port": port, "via": via.unwrap_or(port), "tcp": tcp, "carried": via.is_some() }),
         )
     };
     if let Some(n) = nid.and_then(|id| app.db.node(id)) {
@@ -363,7 +320,7 @@ pub fn info(app: &App, key: &str, nid: Option<&str>) -> Value {
             ports.extend(row(name, "xray", ib.port, ib.network != "kcp"));
         }
     }
-    json!({ "on": !auto.is_empty(), "host": "", "name": o.name, "auto": auto, "uses": auto, "ports": ports, "main_via": main_via, "cores": {} })
+    json!({ "name": o.name, "ports": ports, "main_via": main_via })
 }
 
 #[cfg(test)]

@@ -40,6 +40,8 @@ enum Wait {
     Gift(i64),
     /// the admin sends a premium emoji for a button (its key)
     Icon(String),
+    /// the admin types the amount of a quick gift or discount (`quick::KINDS`)
+    Camp(String),
     /// the admin sends the app's files one by one: 0 Android arm64, 1 Android armv7, 2 Windows
     AppFile(usize),
 }
@@ -151,7 +153,10 @@ const APP_STEPS: &[(&str, &str, &[&str])] = &[
 /// How long a started purchase (`pend`) is kept without any change
 const PEND_TTL: i64 = 86400;
 /// The text of every purchase button while sales are closed
-const SALES_CLOSED: &str = "⛔ فروش موقتاً بسته است.";
+#[path = "quick.rs"]
+mod quick;
+
+const SALES_CLOSED: &str = "⛔️ <b>فروش موقتاً بسته است</b>\n\n▫️ به‌زودی دوباره باز می‌شود.";
 
 pub struct Bot {
     app: Arc<App>,
@@ -167,6 +172,8 @@ pub struct Bot {
     answered: Mutex<HashMap<String, i64>>,
     /// a gift for everyone waiting for the admin's "yes": admin -> (days, GB, reason)
     gifts: Mutex<HashMap<i64, (i64, f64, String)>>,
+    /// the words an admin wrote under a quick gift, until «yes» (`quick.rs`)
+    camp_notes: Mutex<HashMap<i64, String>>,
     /// each admin's copy of an order's receipt: order -> (chat, message, is a photo, text), so a decision
     /// shows on every copy (lost on restart: then only the copy that was tapped changes)
     order_msgs: Mutex<HashMap<i64, Vec<ReceiptCopy>>>,
@@ -249,8 +256,9 @@ struct RefOut {
 }
 
 /// Why an order was not written, for the customer
-const DEAL_GONE: &str = "⚠️ این تخفیف دیگر باز نیست یا سفارش باز دیگری با آن دارید. پلن را دوباره انتخاب کنید تا قیمت تازه حساب شود.";
-const RECEIPT_USED: &str = "⛔️ این رسید قبلاً برای یک سفارش ثبت شده است.";
+const DEAL_GONE: &str =
+    "⚠️ <b>این تخفیف دیگر باز نیست</b>\n\n👇 پلن را دوباره انتخاب کنید تا قیمت تازه حساب شود.";
+const RECEIPT_USED: &str = "⛔️ <b>این رسید قبلاً ثبت شده است</b>";
 
 /// Rejected receipts in 24 hours after which a customer's new receipts are refused for the rest of the 24 hours
 const REJECT_LIMIT: i64 = 2;
@@ -701,6 +709,30 @@ fn b(t: &str, d: &str) -> (String, String) {
     (t.to_string(), d.to_string())
 }
 
+/// One thing of a message on a line of its own: «▫️ حجم: 30 گیگ» (the value bold; both are HTML, escaped by the caller)
+pub(crate) fn fact(name: &str, value: &str) -> String {
+    format!("▫️ {}: <b>{}</b>", name, value)
+}
+
+/// A setting's value for the admin, «—» when it is empty
+fn or_dash(v: &str) -> String {
+    match v.trim() {
+        "" => "—".into(),
+        v => esc(v),
+    }
+}
+
+/// 4.2: a message as every page of the bot is laid out: a bold title, then its parts, an empty line between them (an
+/// empty part is left out)
+pub(crate) fn page(title: &str, parts: &[&str]) -> String {
+    let mut t = format!("<b>{}</b>", title);
+    for p in parts.iter().filter(|p| !p.trim().is_empty()) {
+        t.push_str("\n\n");
+        t.push_str(p);
+    }
+    t
+}
+
 /// Every customer-facing button whose text the admin can change from the bot: (key, default text, where it shows).
 /// The text is kept in the setting `btn_<key>`; an empty setting means the default.
 pub(crate) const BTNS: &[(&str, &str, &str)] = &[
@@ -709,22 +741,22 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
     ("my", "📦 سرویس‌های من", "منوی اصلی"),
     ("renew", "🔄 تمدید اشتراک", "منوی اصلی"),
     ("guide", "📖 راهنمای اتصال", "منوی اصلی"),
-    ("ref", "🤝 دعوت از دوستان", "منوی اصلی"),
+    ("ref", "🤝 دعوت دوستان", "منوی اصلی"),
     ("app", "📱 دانلود اپلیکیشن", "منوی اصلی"),
     ("support", "💬 پشتیبانی", "منوی اصلی"),
     (
         "guide_acc",
-        "🎬 آموزش اتصال و استفاده از اپ",
+        "🎬 آموزش ویدیویی",
         "زیر پیام اشتراک و دانلود اپ",
     ),
     (
         "cfg_w",
-        "📥 کانفیگ \u{2066}WireGuard\u{2069}",
+        "📥 فایل‌های \u{2066}WireGuard\u{2069}",
         "زیر پیام اشتراک",
     ),
     (
         "cfg_a",
-        "📥 کانفیگ \u{2066}AmneziaWG\u{2069}",
+        "📥 فایل‌های \u{2066}AmneziaWG\u{2069}",
         "زیر پیام اشتراک",
     ),
     (
@@ -739,26 +771,26 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
     ),
     (
         "amz",
-        "📦 بکاپ \u{2066}AmneziaVPN\u{2069} (همه‌ی سرورها یک‌جا)",
+        "📦 بکاپ \u{2066}AmneziaVPN\u{2069}",
         "زیر پیام اشتراک",
     ),
     ("miniapp", "👤 پنل کاربری", "زیر پیام اشتراک"),
     (
         "shop",
-        "🎛️ ساخت پلن دلخواه",
+        "🎛️ پلن دلخواه",
         "داخل هر دسته‌ی پلن (خرید از مینی‌اپ)",
     ),
-    ("shop_all", "🛍️ فروشگاه مینی‌اپ", "صفحه‌ی خرید اشتراک"),
-    ("renew_this", "🔁 تمدید همین سرویس", "زیر پیام اشتراک"),
+    ("shop_all", "🛍️ فروشگاه", "صفحه‌ی خرید اشتراک"),
+    ("renew_this", "🔄 تمدید اشتراک", "زیر پیام اشتراک"),
     ("rename", "✏️ تغییر نام کانفیگ", "زیر پیام اشتراک"),
     ("other_plans", "📦 سایر پلن‌ها", "فهرست دسته‌بندی پلن‌ها"),
     ("disc", "🎟 کد تخفیف دارم", "صفحه‌ی پرداخت"),
     ("pay_card", "💳 کارت به کارت", "صفحه‌ی پرداخت"),
-    ("pay_zp", "🏦 درگاه بانکی (زرین‌پال)", "صفحه‌ی پرداخت"),
-    ("pay_np", "🪙 درگاه ارزی (خودکار)", "صفحه‌ی پرداخت"),
-    ("pay_wallet", "💰 ارز دیجیتال (کیف پول)", "صفحه‌ی پرداخت"),
+    ("pay_zp", "🏦 درگاه بانکی", "صفحه‌ی پرداخت"),
+    ("pay_np", "🪙 درگاه ارزی", "صفحه‌ی پرداخت"),
+    ("pay_wallet", "💰 کیف پول ارزی", "صفحه‌ی پرداخت"),
     ("pay_ton", "💎 پرداخت \u{2066}TON\u{2069}", "صفحه‌ی پرداخت"),
-    ("pay_stars", "⭐️ پرداخت با استارز تلگرام", "صفحه‌ی پرداخت"),
+    ("pay_stars", "⭐️ استارز تلگرام", "صفحه‌ی پرداخت"),
     ("back", "↩️ بازگشت", "همه‌ی صفحه‌ها"),
     ("home", "🏠 منوی اصلی", "بعد از خرید و زیر آموزش‌ها"),
 ];
@@ -897,12 +929,19 @@ const ALERT_HEADS: &[&str] = &[
 
 /// Buttons of the main menu, in order; each one can also be hidden (`hide_<key>` = 1).
 pub(crate) const MAIN_BTNS: &[&str] = &[
-    "buy", "trial", "my", "renew", "app", "guide", "ref", "support",
+    "buy", "renew", "trial", "my", "app", "guide", "ref", "support",
+];
+/// How they stand: the block's buttons, and how many a row
+const HOME: &[(&[&str], usize)] = &[
+    (&["buy"], 1),
+    (&["renew", "trial"], 2),
+    (&["my", "app", "guide", "ref"], 2),
+    (&["support"], 1),
 ];
 
 /// The welcome (/start and «🏠 منوی اصلی»): short enough for one phone screen; small red ♦️ bullets (3.76)
 /// (3.73) `{brand}` is the configured brand name (setting `brand_name`, default «کانکی»)
-const WELCOME: &str = "✨ <b>به {brand} خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی {brand} و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:";
+const WELCOME: &str = "👋 <b>به {brand} خوش آمدید</b>\n\n▫️ تحویل فوری بعد از پرداخت\n▫️ سرعت بالا و اتصال پایدار\n▫️ پشتیبانی همیشه در دسترس\n\n👇 از منوی زیر انتخاب کنید:";
 
 /// The brand name when the admin set none
 pub(crate) const BRAND_DEFAULT: &str = "کانکی وی‌پی‌ان";
@@ -910,16 +949,52 @@ pub(crate) const BRAND_DEFAULT: &str = "کانکی وی‌پی‌ان";
 /// Messages the admin can rewrite from the bot: (setting key, default, title). HTML (<b>, <i>, <code>) is allowed.
 const TEXTS: &[(&str, &str, &str)] = &[
     ("welcome", WELCOME, "پیام خوش‌آمد (منوی اصلی)"),
-    ("txt_menu", "👇 لطفاً از منوی زیر استفاده کنید.", "جواب پیام‌های بی‌ربط"),
+    (
+        "txt_menu",
+        "👇 از منوی زیر انتخاب کنید:",
+        "جواب پیام‌های بی‌ربط",
+    ),
     ("txt_cats", BUY_HEAD, "بالای دسته‌بندی پلن‌ها"),
-    ("txt_plans", "👇 پلن مورد نظر را انتخاب کنید:", "بالای فهرست پلن‌ها"),
-    ("txt_trial_ready", "🎁 <b>اکانت تست شما آماده است</b>", "بالای پیام اکانت تست"),
-    ("txt_bought", "✅ <b>خرید شما با موفقیت انجام شد!</b>", "بالای پیام بعد از خرید"),
-    ("txt_renewed", "✅ <b>تمدید شما با موفقیت انجام شد!</b>", "بالای پیام بعد از تمدید"),
-    ("txt_cfg", "⚙️ دستگاه خود را انتخاب کنید تا برنامه، فایل و راهنمای قدم‌به‌قدم ارسال شود.\nکانفیگ‌های WireGuard / AmneziaWG و فایل AmneziaVPN هم از دکمه‌های زیر در دسترس است.", "پایین پیام اشتراک"),
-    ("txt_app", "پس از نصب، «کد فعال‌سازی» سرویس را در اپلیکیشن وارد کنید.", "زیر لینک دانلود اپ"),
-    ("txt_guides", "🎬 آموزش مورد نظر خود را انتخاب کنید:", "بالای فهرست آموزش‌ها"),
-    ("txt_gift", "🎁 <b>کاربر گرامی، سلام</b> 🌷\n\nاز صبر و همراهی همیشگی شما صمیمانه سپاسگزاریم 💛\nبابت اختلالی که پیش آمد پوزش می‌خواهیم و به رسم جبران، هدیه‌ای کوچک از طرف ما به اشتراک شما اضافه شد:", "پیام هدیه‌ی حجم و زمان (جبران)"),
+    (
+        "txt_plans",
+        "👇 پلن خود را انتخاب کنید:",
+        "بالای فهرست پلن‌ها",
+    ),
+    (
+        "txt_trial_ready",
+        "🎁 <b>تست رایگان شما آماده است</b>",
+        "بالای پیام اکانت تست",
+    ),
+    (
+        "txt_bought",
+        "✅ <b>خرید شما انجام شد</b>",
+        "بالای پیام بعد از خرید",
+    ),
+    (
+        "txt_renewed",
+        "✅ <b>تمدید شما انجام شد</b>",
+        "بالای پیام بعد از تمدید",
+    ),
+    (
+        "txt_cfg",
+        "👇 دستگاه خود را انتخاب کنید:",
+        "پایین پیام اشتراک",
+    ),
+    (
+        "txt_app",
+        "🔑 بعد از نصب، کد ورود خود را وارد کنید.",
+        "زیر لینک دانلود اپ",
+    ),
+    (
+        "txt_guides",
+        "🎬 <b>آموزش ویدیویی</b>\n\n👇 آموزش خود را انتخاب کنید:",
+        "بالای فهرست آموزش‌ها",
+    ),
+    (
+        "txt_gift",
+        "🎁 <b>یک هدیه برای شما</b>\n\nاز همراهی و صبر شما سپاسگزاریم 🌷",
+        "پیام هدیه‌ی حجم و زمان (جبران)",
+    ),
 ];
 
 /// A setting the bot's admins may change from the chat: the bot's settings (as in the mini app), its texts and buttons
@@ -1338,6 +1413,15 @@ fn fa_num(s: &str) -> String {
         .collect()
 }
 
+/// The day an account ends
+fn expiry_text(u: &User) -> String {
+    if u.expires_at > 0 {
+        fa_num(&crate::channel::fa_datetime(u.expires_at).0)
+    } else {
+        "بدون پایان".into()
+    }
+}
+
 fn left_text(u: &User) -> String {
     if u.expires_at == 0 {
         return "نامحدود".into();
@@ -1347,7 +1431,9 @@ fn left_text(u: &User) -> String {
         return "منقضی شده".into();
     }
     let (d, h) = (s / 86400, s % 86400 / 3600);
-    if d > 0 {
+    if d > 0 && h == 0 {
+        format!("{} روز", d)
+    } else if d > 0 {
         format!("{} روز و {} ساعت", d, h)
     } else {
         format!("{} ساعت", h)
@@ -1366,7 +1452,7 @@ struct Plan {
     /// how many countries (servers) the plan gives; 0 = all
     countries: i64,
     category: String,
-    /// colour of its button: "success", "primary", "danger", "none", or '' (by users: 1 blue, 2+ green)
+    /// colour of its button: "success", "primary", "danger", "none", or '' (the one of every plan)
     style: String,
     /// made for one custom purchase (any volume and days, from the mini app): never listed, still payable
     custom: bool,
@@ -1440,6 +1526,13 @@ fn brand_now(db: &crate::db::Db) -> String {
 /// 3.55: the new welcome and main-menu buttons (the owner's layout) replace what was set before, once; after that
 /// the admin's own changes stay
 fn ux_once(db: &crate::db::Db) -> bool {
+    // 4.2: the buttons' new colours, one a row; single colours chosen for the old layout made a chessboard of it
+    if db.get("bot_ux_v13") != "1" {
+        db.set("bot_ux_v13", "1");
+        for (k, _) in STYLE_KEYS {
+            db.set(&format!("bst_{}", k), "");
+        }
+    }
     // 3.82: the strict tiers' buy head replaces a saved one; the bot's two-service trial is 500 MB for 2 hours
     // (a saved size of the old defaults moves to it; an admin's own numbers stay)
     if db.get("bot_ux_v11") != "1" {
@@ -1544,11 +1637,7 @@ fn ux_once(db: &crate::db::Db) -> bool {
 const MENU_MINE: &str = "My Kanki 👤";
 const MENU_NEW: &str = "Kanki 🚀";
 
-/// How to add a v2ray subscription link, under a v2ray account
-const V2RAY_HELP: &str = "📲 <b>نحوه‌ی اتصال</b>\n<blockquote expandable>1. لینک اشتراک را با دکمه‌ی «📋 کپی لینک V2Ray» کپی کنید.\n2. در v2rayNG، V2Box یا v2rayN آن را به‌عنوان <b>اشتراک</b> اضافه کنید.\n3. گزینه‌ی <code>Update</code> را بزنید و یک سرور را انتخاب کنید.</blockquote>";
-
-/// v2rayNG for Android: the release the guide points to, and its two install files (3.66)
-const V2RAYNG_RELEASE: &str = "https://github.com/2dust/v2rayNG/releases/tag/2.4.2";
+/// v2rayNG for Android: its two install files (3.66)
 const V2RAYNG_ARM64: &str =
     "https://github.com/2dust/v2rayNG/releases/download/2.4.2/v2rayNG_2.4.2_arm64-v8a.apk";
 const V2RAYNG_UNIVERSAL: &str =
@@ -1566,44 +1655,38 @@ fn tier_name(t: crate::access::Tier) -> String {
     }
 }
 
-/// 3.81: the tier on a plan's invoice, one right-to-left line with its Latin name isolated
-fn tier_label(t: crate::access::Tier) -> &'static str {
-    match t {
-        crate::access::Tier::Basic => "▫️ سرویس: \u{2066}V2Ray\u{2069} · اقتصادی",
-        crate::access::Tier::Pro => "▫️ سرویس: آمنزیا و وایرگارد · حرفه‌ای",
-        crate::access::Tier::Vip => "▫️ سرویس: اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی",
-    }
-}
-
-/// 3.81: the head of a plan's invoice in pure right-to-left order, built from the plan's numbers (never its stored
-/// name, whose Latin tier word broke the line): «📦 پلن 30 گیگ · 30 روزه · 1 کاربر», then the tier's line
-fn plan_head(p: &Plan) -> String {
-    let vol = if p.gb > 0.0 {
-        format!("{} گیگ", ltr(&fa_amount(p.gb, 2)))
-    } else {
-        "نامحدود".into()
-    };
-    let dur = if p.days > 0 {
-        format!("{} روزه", ltr(&p.days.to_string()))
-    } else {
-        "بی‌پایان".into()
-    };
-    format!(
-        "{}📦 <b>پلن {} · {} · {} کاربر</b>\n{}{}",
-        RLM,
-        vol,
-        dur,
-        ltr(&p.conns.max(1).to_string()),
-        RLM,
-        tier_label(crate::access::Tier::of_service(&p.service))
-    )
+/// What a plan is, one thing a line, built from its numbers (never its stored name)
+fn plan_facts(p: &Plan) -> String {
+    [
+        fact(
+            "سرویس",
+            &tier_name(crate::access::Tier::of_service(&p.service)),
+        ),
+        fact(
+            "حجم",
+            &if p.gb > 0.0 {
+                gb_fa(p.gb)
+            } else {
+                "نامحدود".into()
+            },
+        ),
+        fact(
+            "مدت",
+            &if p.days > 0 {
+                format!("{} روز", p.days)
+            } else {
+                "بدون پایان".into()
+            },
+        ),
+        fact("کاربر همزمان", &p.conns.max(1).to_string()),
+    ]
+    .join("\n")
 }
 
 /// The tier's icon alone (beside a service in «سرویس‌های من»)
 fn tier_icon(t: crate::access::Tier) -> &'static str {
     match t {
-        crate::access::Tier::Basic => "🛡️",
-        crate::access::Tier::Pro => "⚡",
+        crate::access::Tier::Basic | crate::access::Tier::Pro => "💠",
         crate::access::Tier::Vip => "👑",
     }
 }
@@ -1701,7 +1784,7 @@ fn tier_head(app: &crate::App, svc: &str) -> String {
 
 /// 3.80: the head of «🛒 خرید اشتراک» (the owner's copy, V2Ray first; no coloured balls, no core names; the Latin
 /// names isolated, every line opened right to left)
-const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\n\n\u{200F}💠 <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی</b>\n\u{200F}لینک ساب پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}💠 <b>اشتراک آمنزیا و وایرگارد · حرفه‌ای</b>\n\u{200F}اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب گیم\n\n\u{200F}👑 <b>اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی</b>\n\u{200F}اتصال با یک کلیک، پینگ پایین و سرورهای خلوت اختصاصی\n\n👇 سرویس مورد نظرت رو انتخاب کن:";
+const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\n\n\u{200F}💠 <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی</b>\n\u{200F}لینک ساب پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}💠 <b>اشتراک آمنزیا و وایرگارد · حرفه‌ای</b>\n\u{200F}اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب گیم\n\n\u{200F}👑 <b>اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی</b>\n\u{200F}اتصال با یک کلیک، پینگ پایین و سرورهای خلوت اختصاصی\n\n👇 سرویس خود را انتخاب کنید:";
 
 /// The button of a mid-cycle upgrade under an account (3.78)
 const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر";
@@ -1709,7 +1792,7 @@ const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر";
 /// Why an upgrade cannot be offered, for the customer (`crate::upgrade::refusal` / `quote`)
 fn upgrade_why(e: &str) -> &'static str {
     match e {
-        "trial" => "اکانت تست قابل ارتقا نیست؛ یک پلن بخرید.",
+        "trial" => "تست رایگان ارتقا ندارد؛ از «خرید اشتراک» یک پلن بگیرید.",
         "top" => "این اشتراک در بالاترین سطح (👑 VIP) است.",
         "inactive" => "اول اشتراک را تمدید کنید، بعد ارتقا دهید.",
         "plan" => "این پلن برای ارتقای این اشتراک ارائه نمی‌شود.",
@@ -1726,14 +1809,24 @@ fn upgrade_menu(
     back_lbl: &str,
 ) -> (String, Value) {
     let left_gb = if u.limit_gb > 0.0 {
-        format!("{} GB", fa_amount((u.limit_gb - u.used_gb()).max(0.0), 2))
+        gb_fa((u.limit_gb - u.used_gb()).max(0.0))
     } else {
         "نامحدود".into()
     };
-    let mut t = format!(
-        "⬆️ <b>ارتقا به سطح بالاتر</b>\n\u{200F}اشتراک {} · سطح فعلی {}\n\u{200F}باقی‌مانده: {} · {}\n\n<blockquote expandable>\u{200F}اعتبار باقی‌مانده‌ی همین اشتراک از قیمت پلن جدید کم می‌شود (حداکثر {} قیمت پلن). با کمتر از {} یا کمتر از {} باقی‌مانده، اعتباری تعلق نمی‌گیرد.\n\u{200F}پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره و حجم کامل تازه</b> شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند.</blockquote>",
-        ltr(&esc(&u.username)), tier_name(u.tier()), ltr(&format!("{} روز", bs.remaining_days.floor() as i64)), ltr(&left_gb),
-        pct_fa(50), ltr("3 روز"), pct_fa(10),
+    let mut t = page(
+        "⬆️ ارتقا به سطح بالاتر",
+        &[
+            &[
+                fact("اشتراک", &ltr(&esc(&u.username))),
+                fact("سرویس فعلی", &tier_name(u.tier())),
+                fact(
+                    "باقی‌مانده",
+                    &format!("{} روز · {}", bs.remaining_days.floor() as i64, left_gb),
+                ),
+            ]
+            .join("\n"),
+            "🎁 ارزش باقی‌مانده از قیمت پلن جدید کم شده است.\n🔄 دوره و حجم از نو شروع می‌شود.",
+        ],
     );
     let mut rows: Kb = vec![];
     for q in qs {
@@ -1751,9 +1844,9 @@ fn upgrade_menu(
         )]);
     }
     if qs.is_empty() {
-        t.push_str("\n\n⚠️ فعلاً پلنی برای ارتقای این اشتراک در فروش نیست.");
+        t.push_str("\n\n⚠️ الان پلنی برای ارتقا موجود نیست.");
     } else {
-        t.push_str("\n\n👇 پلن مقصد را انتخاب کن (مبلغ قابل پرداخت روی هر دکمه):");
+        t.push_str("\n\n👇 پلن جدید را انتخاب کنید:");
     }
     rows.push(vec![b(back_lbl, &format!("acc:{}", u.id))]);
     (t, ik(rows))
@@ -1811,23 +1904,32 @@ pub fn running() -> Option<Arc<Bot>> {
         .clone()
 }
 
+/// The three colours Telegram has for a button (besides its own plain one). 4.2: a keyboard reads from the top: green
+/// goes on (buy, renew, pay, copy), blue is looked at (services, apps, files), red ends it (back, support); a row has one
+/// colour, so nothing looks like a chessboard
+const GREEN: &str = "success";
+const BLUE: &str = "primary";
+const RED: &str = "danger";
 /// The keys a button colour can be set for (setting `bst_<key>`), and the colour each has by default
 pub const STYLE_KEYS: &[(&str, &str)] = &[
-    ("buy", "success"),
-    ("trial", "primary"),
-    ("my", ""),
-    ("renew", "success"),
-    ("guide", ""),
-    ("ref", ""),
-    ("app", ""),
-    ("support", ""),
-    ("renew_this", "success"),
-    ("pay", "success"),
-    ("disc", ""),
-    ("shop", "primary"),
-    ("miniapp", "primary"),
-    ("amz", "primary"),
-    ("cfg", ""),
+    ("buy", GREEN),
+    ("renew", GREEN),
+    ("trial", GREEN),
+    ("my", BLUE),
+    ("app", BLUE),
+    ("guide", BLUE),
+    ("ref", BLUE),
+    ("support", RED),
+    ("renew_this", GREEN),
+    ("plan", GREEN),
+    ("pay", GREEN),
+    ("copy", GREEN),
+    ("disc", BLUE),
+    ("shop", BLUE),
+    ("miniapp", BLUE),
+    ("amz", GREEN),
+    ("cfg", BLUE),
+    ("back", RED),
 ];
 
 /// Every plan with whether it is on sale (active = 1; custom ones are active = 2)
@@ -1971,6 +2073,7 @@ impl Bot {
             pend: Mutex::new(HashMap::new()),
             answered: Mutex::new(Default::default()),
             gifts: Mutex::new(HashMap::new()),
+            camp_notes: Mutex::new(HashMap::new()),
             order_msgs: Mutex::new(HashMap::new()),
             members: Mutex::new(HashMap::new()),
             me_name: Mutex::new(String::new()),
@@ -1979,8 +2082,9 @@ impl Bot {
     }
 
     /// Button colours (Telegram 9.4+, older apps show plain buttons): each customer button gets the colour
-    /// the admin chose (`bst_<key>`) or its default; a plan button its plan's colour (by users when unset:
-    /// one blue, two or more green); the admin's approve green and reject red.
+    /// the admin chose (`bst_<key>`) or its default; a plan button its plan's own colour, if it has
+    /// one; an approval and a new thing green, a rejection and a removal red; any other button of the admin blue.
+    /// A row has one colour (only an approval or a removal keeps its own in it).
     /// With `icons`, a button whose text is one of the bot's own (`BTNS`) also gets the premium emoji the admin
     /// set for it (`buttons::icons`) in place of its plain one.
     fn paint(&self, body: &mut Value, icons: bool) {
@@ -2014,7 +2118,12 @@ impl Bot {
                         .as_str()
                         .is_some_and(|t| by_text.contains_key(t))
                 });
+            // the way back is known by its words: many pages lead to many places with it
+            let ends = [self.bt("back"), self.bt("home")];
+            let mut own = false;
+            let mut tone = String::new();
             for btn in row.iter_mut() {
+                let words = btn["text"].as_str().unwrap_or("").to_string();
                 if let Some(id) = btn["text"]
                     .as_str()
                     .and_then(|t| by_text.get(t))
@@ -2029,20 +2138,41 @@ impl Bot {
                     if let Some(o) = btn.as_object_mut() {
                         o.remove("_k");
                     }
+                    own = true;
                     continue;
                 }
                 let data = btn["callback_data"].as_str().unwrap_or("").to_string();
+                own |= data.starts_with("ap:") || data.starts_with("rj:") || words.starts_with('🗑');
                 let key = btn
                     .as_object_mut()
                     .and_then(|o| o.remove("_k"))
                     .and_then(|k| k.as_str().map(|s| s.to_string()));
-                let style = if let Some(k) = key {
+                let style = if ends.contains(&words) || words.starts_with(['⬅', '↩']) {
+                    self.style_of("back")
+                } else if words.starts_with('🗑') {
+                    RED.to_string()
+                } else if words.starts_with('➕') {
+                    GREEN.to_string()
+                } else if let Some(k) = key {
                     self.style_of(&k)
+                } else if btn.get("copy_text").is_some() {
+                    self.style_of("copy")
+                } else if btn.get("url").is_some() {
+                    BLUE.to_string()
                 } else {
                     self.style_for(&data)
                 };
+                if tone.is_empty() {
+                    tone = style.clone();
+                }
                 if !style.is_empty() {
                     btn["style"] = json!(style);
+                }
+            }
+            // one row, one colour: its first button's (approve and reject, and a row with colours of its own, stay)
+            if !own && !tone.is_empty() {
+                for btn in row.iter_mut() {
+                    btn["style"] = json!(tone);
                 }
             }
         }
@@ -2076,29 +2206,30 @@ impl Bot {
                     .next()
                     .and_then(|x| x.parse().ok())
                     .unwrap_or(0);
+                // the admin's own colour of this plan, else the one of every plan
                 match all_plans(self.db()).into_iter().find(|x| x.0.id == id) {
-                    Some((p, _)) => match p.style.as_str() {
-                        "success" | "primary" | "danger" => p.style,
-                        "none" => String::new(),
-                        // one colour for the list, the featured plan (with a badge) stands out in green
-                        _ => {
-                            if p.badge.trim().is_empty() {
-                                String::new()
-                            } else {
-                                "success".into()
-                            }
-                        }
-                    },
-                    None => String::new(),
+                    Some((p, _))
+                        if ["success", "primary", "danger"].contains(&p.style.as_str()) =>
+                    {
+                        p.style
+                    }
+                    Some((p, _)) if p.style == "none" => String::new(),
+                    _ => self.style_of("plan"),
                 }
             }
+            "psv" | "pcat" | "upq" | "upg" => self.style_of("plan"),
+            "npc" | "tchk" | "chk" => self.style_of("pay"),
+            "rbk" | "acc" if head == "rbk" => self.style_of("renew_this"),
+            "acc" => self.style_of("my"),
+            "hw" | "apk" | "gd" | "guide1" => self.style_of("guide"),
+            "cfgsk" => self.style_of("buy"),
             "pay" => self.style_of("pay"),
             "rnw" => self.style_of("renew_this"),
             "amz" | "amp" => self.style_of("amz"),
             "cfg" => self.style_of("cfg"),
             "app2" => self.style_of("app"),
             k if rest.is_empty() && STYLE_KEYS.iter().any(|x| x.0 == k) => self.style_of(k),
-            _ => String::new(),
+            _ => BLUE.to_string(),
         }
     }
 
@@ -2179,7 +2310,7 @@ impl Bot {
         let mut rows: Kb = vec![];
         if let Some(h) = self.name_hint(uid) {
             rows.push(vec![b(
-                &format!("⏭ استفاده از نام تلگرام: {}", h),
+                &format!("⏭ نام تلگرام: {}", h),
                 &format!("cfgsk:{}", next),
             )]);
         }
@@ -2442,7 +2573,7 @@ impl Bot {
         if self.call(method, body).await.is_none() {
             self.send(
                 chat,
-                "⚠️ ارسال آموزش ناموفق بود؛ لطفاً به پشتیبانی پیام بدید.",
+                "⚠️ <b>آموزش فرستاده نشد</b>\n\n▫️ به پشتیبانی پیام دهید.",
                 None,
             )
             .await;
@@ -2806,7 +2937,7 @@ impl Bot {
                 "📱 <b>دانلود اپلیکیشن {}</b>\n\n{}\n\n{}",
                 self.brand(),
                 if l.is_empty() {
-                    "لینک دانلود هنوز تنظیم نشده است.".to_string()
+                    "▫️ فایل نصب به‌زودی اینجا قرار می‌گیرد.".to_string()
                 } else {
                     ltr(&esc(&l))
                 },
@@ -2817,18 +2948,25 @@ impl Bot {
                 .iter()
                 .map(|f| f.version.clone())
                 .find(|v| !v.is_empty())
-                .map(|v| format!(" · نسخه‌ی {}", ltr(&esc(&v))))
+                .map(|v| format!(" · {}", ltr(&esc(&v))))
                 .unwrap_or_default();
-            let mut t = format!("📱 <b>دانلود اپلیکیشن {}</b>{}\n\n👇 نسخه‌ی مناسب دستگاه خود را انتخاب کنید تا فایل همین‌جا ارسال شود.\n", self.brand(), ver);
+            let mut facts = vec![];
             for f in &files {
                 let (title, hint) = crate::apps::title(&f.abi);
-                t.push_str(&format!("\n• <b>{}</b>: {}", title, hint));
+                facts.push(fact(title, hint));
                 rows.push(vec![b(
                     &format!("⬇️ {} · {}", title, mb(f.size)),
                     &format!("apk:{}", f.abi),
                 )]);
             }
-            t.push_str(&format!("\n\n{}", self.tx("txt_app")));
+            let t = page(
+                &format!("📱 دانلود {}{}", self.brand(), ver),
+                &[
+                    &facts.join("\n"),
+                    &self.tx("txt_app"),
+                    "👇 نسخه‌ی خود را انتخاب کنید:",
+                ],
+            );
             t
         };
         if let Some(r) = self.guide_row() {
@@ -2852,7 +2990,7 @@ impl Bot {
         let Some(f) = crate::apps::get_file(&self.app, abi) else {
             self.send(
                 chat,
-                "⚠️ این فایل دیگر در دسترس نیست؛ لطفاً دوباره «📱 دانلود اپلیکیشن» را بزنید.",
+                "⚠️ <b>نسخه‌ی تازه‌ای آمده است</b>\n\n▫️ دوباره «📱 دانلود اپلیکیشن» را بزنید.",
                 None,
             )
             .await;
@@ -2877,11 +3015,28 @@ impl Bot {
         }
         if f.size > crate::apps::TG_MAX {
             let l = self.db().get("app_link");
-            self.send(chat, &format!("⚠️ حجم این فایل برای تلگرام زیاد است؛ لطفاً آن را از صفحه‌ی اشتراک دریافت کنید.{}", if l.is_empty() { String::new() } else { format!("\n{}", ltr(&esc(&l))) }), None).await;
+            self.send(
+                chat,
+                &format!(
+                    "📥 <b>دانلود از لینک</b>\n\n▫️ این فایل برای تلگرام بزرگ است.{}",
+                    if l.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{}", ltr(&esc(&l)))
+                    }
+                ),
+                None,
+            )
+            .await;
             return;
         }
         let Some(bytes) = crate::apps::read(&self.app, abi).await else {
-            self.send(chat, "⚠️ ارسال فایل ناموفق بود؛ لطفاً چند دقیقه‌ی دیگر دوباره امتحان کنید یا با پشتیبانی در تماس باشید.", None).await;
+            self.send(
+                chat,
+                "⚠️ <b>فایل فرستاده نشد</b>\n\n▫️ چند دقیقه‌ی دیگر دوباره امتحان کنید.",
+                None,
+            )
+            .await;
             return;
         };
         self.best_effort(
@@ -2896,7 +3051,12 @@ impl Bot {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("bot: app file {}: {}", abi, e);
-                self.send(chat, "⚠️ ارسال فایل ناموفق بود؛ لطفاً چند دقیقه‌ی دیگر دوباره امتحان کنید یا با پشتیبانی در تماس باشید.", None).await;
+                self.send(
+                    chat,
+                    "⚠️ <b>فایل فرستاده نشد</b>\n\n▫️ چند دقیقه‌ی دیگر دوباره امتحان کنید.",
+                    None,
+                )
+                .await;
                 return;
             }
         };
@@ -2919,7 +3079,12 @@ impl Bot {
         match v["result"]["document"]["file_id"].as_str() {
             Some(id) => crate::apps::set_tg(&self.app, abi, id),
             None => {
-                self.send(chat, "⚠️ ارسال فایل ناموفق بود؛ لطفاً چند دقیقه‌ی دیگر دوباره امتحان کنید یا با پشتیبانی در تماس باشید.", None).await;
+                self.send(
+                    chat,
+                    "⚠️ <b>فایل فرستاده نشد</b>\n\n▫️ چند دقیقه‌ی دیگر دوباره امتحان کنید.",
+                    None,
+                )
+                .await;
             }
         }
     }
@@ -3017,96 +3182,51 @@ impl Bot {
         } else {
             "نامحدود".into()
         };
-        let st = if u.active() {
-            "🟢 فعال"
-        } else {
-            "🔴 غیرفعال"
-        };
-        let exp = if u.expires_at > 0 {
-            fa_num(&crate::channel::fa_datetime(u.expires_at).0)
-        } else {
-            "نامحدود".into()
-        };
-        format!(
-            "👤 <b>{}</b> · {}\n🏷 سرویس: <b>{}</b>\n\n📦 حجم باقی‌مانده: <b>{}</b>\n📊 مصرف‌شده: <b>{}</b>\n⏳ زمان باقی‌مانده: <b>{}</b>\n📅 انقضا: <b>{}</b>\n🔌 اتصال‌ها: <b>{}</b>\n\n{}\n\n📋 برای کپی با یک لمس، از دکمه‌های زیر استفاده کنید.",
-            esc(&u.username), st, tier_name(u.tier()), left, gb_fa(u.used_gb()), fa_digits(&left_text(u)), exp,
-            ltr(&format!("{}/{}", u.online, u.max_conn)), self.keys_text(u)
+        let facts = [
+            fact(
+                "وضعیت",
+                if u.active() {
+                    "🟢 فعال"
+                } else {
+                    "🔴 غیرفعال"
+                },
+            ),
+            fact("سرویس", &tier_name(u.tier())),
+            fact("حجم باقی‌مانده", &left),
+            fact("مصرف‌شده", &gb_fa(u.used_gb())),
+            fact("زمان باقی‌مانده", &fa_digits(&left_text(u))),
+            fact("انقضا", &expiry_text(u)),
+            fact("دستگاه متصل", &ltr(&format!("{}/{}", u.online, u.max_conn))),
+        ];
+        page(
+            &format!("👤 {}", esc(&u.username)),
+            &[&facts.join("\n"), &self.keys_text(u)],
         )
     }
 
-    /// What a customer connects with, in one collapsible box (Telegram's `<blockquote expandable>`) so the chat
-    /// stays calm: the Kanki app's activation code (gaming and vip) and the V2Ray subscription link (v2ray and
-    /// vip). Each value is isolated left to right outside its `<code>` (a tap copies the bare value); the copy
-    /// buttons (`copy_rows`) copy them in one tap. Valid Telegram HTML only: no `<pre>` inside the box.
+    /// What a customer connects with: the Kanki app's login code (VIP), the subscription link (V2Ray) or the page with
+    /// every file (Amnezia and WireGuard). Each value is isolated left to right outside its `<code>`, so a tap copies the
+    /// bare value; the copy buttons (`copy_rows`) do it too.
     fn keys_text(&self, u: &User) -> String {
         let mut parts: Vec<String> = vec![];
-        let code = format!(
-            "📱 <b>کد فعال‌سازی اپلیکیشن {}</b>\n{}",
-            self.brand(),
-            ltr(&format!("<code>{}</code>", esc(&u.sub_code())))
-        );
-        let link = || {
-            format!(
-                "🔗 <b>لینک اشتراک V2Ray</b>\n{}",
-                ltr(&format!(
-                    "<code>{}</code>",
-                    esc(&crate::api::v2_sub_link(&self.app, u))
-                ))
-            )
-        };
-        // 3.82: each tier only its own (V2Ray link · AmneziaVPN backup and WireGuard files · the app's code); an
-        // account from before keeps what 3.81 sent it (the code for VIP and the V2Ray link)
-        if u.shows_code() {
-            parts.push(code);
-        }
-        if u.shows_v2() {
-            parts.push(link());
-            if u.strict {
-                parts.push(format!(
-                    "{}📲 کلاینت‌ها: {}",
-                    RLM,
-                    ltr("V2Box · v2rayNG · v2rayN")
-                ));
-            }
-        }
-        if (u.strict || u.combo_trial()) && u.shows_wg() {
-            let page = crate::api::sub_origin(&self.app);
-            let at = if page.starts_with("http") {
-                ltr(&format!(
-                    "<code>{}/sub/h/{}</code>",
-                    esc(&page),
-                    crate::sublink::hash_of(&self.app, u)
-                ))
-            } else {
-                String::new()
-            };
+        let mut add = |title: &str, value: &str| {
             parts.push(format!(
-                "🛡️ <b>بکاپ یک‌فایلی {} و کانفیگ هر کشور</b>\n{}\n{}📲 کلاینت‌ها: {}",
-                ltr("AmneziaVPN"),
-                at,
-                RLM,
-                ltr("AmneziaVPN · WireGuard")
-            ));
+                "{}\n{}",
+                title,
+                ltr(&format!("<code>{}</code>", esc(value)))
+            ))
+        };
+        // 3.82: each tier only its own; an account from before keeps what 3.81 sent it
+        if u.shows_code() {
+            add("🔑 <b>کد ورود اپلیکیشن</b>", &u.sub_code());
         }
-        if u.strict && u.shows_code() {
-            parts.push(format!("{}💻 قابل نصب روی: اندروید و ویندوز", RLM));
+        let page = crate::api::account_link(&self.app, u);
+        if u.shows_v2() {
+            add("🔗 <b>لینک اشتراک</b>", &page);
+        } else if u.shows_wg() && page.starts_with("http") {
+            add("🔗 <b>صفحه‌ی کانفیگ‌ها</b>", &page);
         }
-        format!("<blockquote expandable>{}</blockquote>", parts.join("\n\n"))
-    }
-
-    /// 3.82: the line under the box, as for what the account was sent
-    fn keys_hint(&self, u: &User) -> &'static str {
-        if u.combo_trial() {
-            "🧪 هر دو را امتحان کنید: لینک V2Ray را کپی کنید و فایل بکاپ آمنزیا را از دکمه‌ها بگیرید؛ هر کدام بهتر بود، همان را بخرید."
-        } else if !u.strict {
-            "📋 کد و لینک را با دکمه‌های زیر با یک لمس کپی کنید."
-        } else if u.shows_code() {
-            "📋 کد را با دکمه‌ی زیر کپی کنید و داخل اپلیکیشن وارد کنید."
-        } else if u.shows_wg() {
-            "📦 فایل بکاپ یا کانفیگ هر کشور را از دکمه‌های زیر بگیرید."
-        } else {
-            "📋 لینک را با دکمه‌ی زیر با یک لمس کپی کنید."
-        }
+        parts.join("\n\n")
     }
 
     /// 3.82: the Kanki app's downloads for Android and Windows (the files sent by the bot, else the admin's links)
@@ -3115,16 +3235,16 @@ impl Bot {
         if let Some((target, size)) = self.app_dl_target("a") {
             rows.push(vec![b(
                 &size
-                    .map(|n| format!("🤖 دانلود برای اندروید · {}", mb(n)))
-                    .unwrap_or_else(|| "🤖 دانلود برای اندروید".into()),
+                    .map(|n| format!("🤖 اندروید · {}", mb(n)))
+                    .unwrap_or_else(|| "🤖 دانلود اندروید".into()),
                 &target,
             )]);
         }
         if let Some((target, size)) = self.app_dl_target("w") {
             rows.push(vec![b(
                 &size
-                    .map(|n| format!("💻 دانلود برای ویندوز · {}", mb(n)))
-                    .unwrap_or_else(|| "💻 دانلود برای ویندوز".into()),
+                    .map(|n| format!("💻 ویندوز · {}", mb(n)))
+                    .unwrap_or_else(|| "💻 دانلود ویندوز".into()),
                 &target,
             )]);
         }
@@ -3155,15 +3275,12 @@ impl Bot {
     fn copy_rows(&self, u: &User) -> Kb {
         let mut row: Vec<(String, String)> = vec![];
         if u.shows_code() {
-            row.push(b(
-                "📋 کپی کد فعال‌سازی اپ",
-                &format!("copy:{}", u.sub_code()),
-            ));
+            row.push(b("📋 کپی کد ورود", &format!("copy:{}", u.sub_code())));
         }
         if u.shows_v2() {
             row.push(b(
-                "📋 کپی لینک V2Ray",
-                &format!("copy:{}", crate::api::v2_sub_link(&self.app, u)),
+                "📋 کپی لینک اشتراک",
+                &format!("copy:{}", crate::api::account_link(&self.app, u)),
             ));
         }
         let mut rows: Kb = row.into_iter().map(|x| vec![x]).collect();
@@ -3180,14 +3297,12 @@ impl Bot {
     /// The button to the account's own page (hashed link, the code is not in it), when the panel has an address
     fn account_btn(&self, u: &User) -> Option<(String, String)> {
         let origin = crate::api::sub_origin(&self.app);
-        (origin.starts_with("https://") || origin.starts_with("http://")).then(|| {
+        // (4.2: a Kanki VPN account has no page)
+        let has = u.shows_v2() || u.shows_wg();
+        (has && (origin.starts_with("https://") || origin.starts_with("http://"))).then(|| {
             b(
-                "🌐 صفحه‌ی حساب",
-                &format!(
-                    "url:{}/sub/h/{}",
-                    origin,
-                    crate::sublink::hash_of(&self.app, u)
-                ),
+                "🌐 صفحه‌ی اشتراک",
+                &format!("url:{}", crate::api::account_link(&self.app, u)),
             )
         })
     }
@@ -3210,18 +3325,25 @@ impl Bot {
     /// one-tap copy buttons, then the device chooser, the account page, the mini app, a tutorial and support.
     /// A VIP account (the Kanki app, code only) gets its own short keyboard (`vip_delivery_kb`).
     fn delivery(&self, head: &str, u: &User, plan: &str) -> (String, Value) {
-        let exp = if u.expires_at > 0 {
-            fa_num(&crate::channel::fa_datetime(u.expires_at).0)
-        } else {
-            "نامحدود".into()
-        };
+        let mut facts = vec![];
+        if !plan.trim().is_empty() {
+            facts.push(fact("پلن", &esc(&fa_digits(plan))));
+        }
+        facts.push(fact("سرویس", &tier_name(u.tier())));
+        facts.push(fact("انقضا", &expiry_text(u)));
+        let facts = facts.join("\n");
+        let keys = self.keys_text(u);
         if u.shows_code() {
-            let t = format!("{}\n\n📦 پلن: <b>{}</b>\n🏷 سرویس: <b>{}</b>\n📅 انقضا: <b>{}</b>\n\n{}\n\n📋 کد را با دکمه‌ی زیر کپی کنید و داخل اپلیکیشن وارد کنید.",
-                head, esc(&fa_digits(plan)), tier_name(u.tier()), exp, self.keys_text(u));
+            let t = [
+                head,
+                &facts,
+                &keys,
+                "👇 برنامه را نصب کنید و کد را وارد کنید:",
+            ]
+            .join("\n\n");
             return (t, ik(self.vip_delivery_kb(u)));
         }
-        let t = format!("{}\n\n📦 پلن: <b>{}</b>\n🏷 سرویس: <b>{}</b>\n📅 انقضا: <b>{}</b>\n\n{}\n\n{}\n👇 برای دریافت برنامه و راهنما، دستگاه خود را انتخاب کنید.",
-            head, esc(&fa_digits(plan)), tier_name(u.tier()), exp, self.keys_text(u), self.keys_hint(u));
+        let t = [head, &facts, &keys, "👇 دستگاه خود را انتخاب کنید:"].join("\n\n");
         let mut rows: Kb = self.copy_rows(u);
         rows.push(self.how_devices_kb(u.id));
         let mut mid: Vec<(String, String)> = vec![];
@@ -3242,10 +3364,10 @@ impl Bot {
             .iter()
             .any(|g| g["for"].as_array().map(|a| a.is_empty()).unwrap_or(true))
         {
-            last.push(b("🎬 آموزش ویدیویی", "guide1"));
+            last.push(b(&self.bt("guide_acc"), "guide1"));
         }
         last.push(b(
-            "💬 پشتیبانی",
+            &self.bt("support"),
             &self
                 .support_link()
                 .map(|l| format!("url:{}", l))
@@ -3259,10 +3381,7 @@ impl Bot {
     /// subscription management and support side by side (no device chooser, iPhone, account page or tutorial; those
     /// stay in the main menu). The order's «back to the app» row is added by the caller when the purchase came from it.
     fn vip_delivery_kb(&self, u: &User) -> Kb {
-        let mut rows: Kb = vec![vec![b(
-            "📋 کپی کد فعال‌سازی اپ",
-            &format!("copy:{}", u.sub_code()),
-        )]];
+        let mut rows: Kb = vec![vec![b("📋 کپی کد ورود", &format!("copy:{}", u.sub_code()))]];
         let dl: Vec<(String, String)> = [("a", "🤖 دانلود اندروید"), ("w", "💻 دانلود ویندوز")]
             .iter()
             .filter_map(|(os, label)| self.app_dl_target(os).map(|(target, _)| b(label, &target)))
@@ -3276,7 +3395,7 @@ impl Bot {
             manage.push(b("👤 مدیریت اشتراک", &format!("webapp:miniapp:{}", mini)));
         }
         manage.push(b(
-            "💬 پشتیبانی",
+            &self.bt("support"),
             &self
                 .support_link()
                 .map(|l| format!("url:{}", l))
@@ -3288,16 +3407,19 @@ impl Bot {
 
     /// The trial's message: what it is, what to copy (as for its tier), the device guide and the account page
     fn trial_delivery(&self, u: &User, mb: i64, hours: i64) -> (String, Value) {
-        let both = if u.combo_trial() {
-            format!(
-                "\n🧪 شامل هر دو سرویس: 💠 {} و 💠 آمنزیا و وایرگارد",
-                ltr("V2Ray")
-            )
-        } else {
-            String::new()
-        };
-        let t = format!("🎁 <b>تست رایگان شما فعال شد</b>\n\n📦 حجم: <b>{} مگابایت</b>\n⏳ اعتبار: <b>{} ساعت</b>\n👤 نام اشتراک: <b>{}</b>{}\n\n{}\n\n{}\n👇 دستگاه خود را انتخاب کنید تا برنامه و راهنما ارسال شود.",
-            fa_digits(&mb.to_string()), fa_digits(&hours.to_string()), esc(&u.username), both, self.keys_text(u), self.keys_hint(u));
+        let facts = [
+            fact("حجم", &format!("{} مگابایت", mb)),
+            fact("اعتبار", &format!("{} ساعت", hours)),
+            fact("نام اشتراک", &esc(&u.username)),
+        ]
+        .join("\n");
+        let t = [
+            self.tx("txt_trial_ready").as_str(),
+            &facts,
+            &self.keys_text(u),
+            "👇 دستگاه خود را انتخاب کنید:",
+        ]
+        .join("\n\n");
         let mut rows: Kb = self.copy_rows(u);
         rows.push(self.how_devices_kb(u.id));
         if let Some(a) = self.account_btn(u) {
@@ -3372,47 +3494,41 @@ impl Bot {
     fn how_device(&self, u: &User, os: &str) -> (String, Kb) {
         let apps = self.how_apps(u, os);
         let dev = match os {
-            "i" => "🍏 آیفون / آیپد",
+            "i" => "🍏 آیفون",
             "w" => "💻 ویندوز",
             _ => "🤖 اندروید",
         };
-        let fit = tier_apps(u.tier());
-        let mut t = format!(
-            "{} · <b>اتصال حساب {}</b>\n🏷 سرویس شما: <b>{}</b>\n",
+        let facts = [
+            fact("اشتراک", &esc(&u.username)),
+            fact("سرویس", &tier_name(u.tier())),
+        ]
+        .join("\n");
+        let t = page(
             dev,
-            esc(&u.username),
-            tier_name(u.tier())
+            &[
+                &facts,
+                if apps.is_empty() {
+                    "⚠️ برای این دستگاه برنامه‌ای نیست؛ دستگاه دیگری را انتخاب کنید."
+                } else {
+                    "👇 برنامه‌ی خود را انتخاب کنید:"
+                },
+            ],
         );
-        // the ✅ hint only when there is an app to mark (an empty list never says «marked with ✅»)
-        if !apps.is_empty() {
-            t.push_str("\nبرنامه‌های مناسب سرویس شما با ✅ مشخص شده‌اند.\n👇 برای دریافت فایل و راهنما، روی برنامه‌ی مورد نظر بزنید.\n");
-        }
+        // the first one is the recommended one of the tier
+        let fit = tier_apps(u.tier());
         let mut rows: Kb = vec![];
         for (i, a) in apps.iter().enumerate() {
-            let (name, line) = how_app_line(a, os);
-            let name = name.replace("کانکی", &self.brand());
-            // the tier's apps marked (the first one is the recommended one), the rest with their own icon
-            let ok = fit.contains(a);
-            let icon = if ok { "✅" } else { app_icon(a) };
-            let tag = if i == 0 && ok {
-                " (پیشنهادی)"
-            } else {
-                ""
-            };
-            t.push_str(&format!("\n{} <b>{}</b>{}\n{}", icon, name, tag, line));
+            let name = how_app_name(a, os).replace("کانکی", &self.brand());
+            let first = i == 0 && fit.contains(a) && apps.len() > 1;
             rows.push(vec![b(
-                &format!("{} {}{}", icon, name, tag),
                 &format!(
-                    "@{}@hw:{}:{}:{}",
-                    if ok { "success" } else { "primary" },
-                    u.id,
-                    os,
-                    a
+                    "{} {}{}",
+                    app_icon(a),
+                    name,
+                    if first { " · پیشنهادی" } else { "" }
                 ),
+                &format!("@{}@hw:{}:{}:{}", GREEN, u.id, os, a),
             )]);
-        }
-        if apps.is_empty() {
-            t.push_str("\nبرای این دستگاه هنوز برنامه‌ای برای سرویس شما فعال نیست.\nلطفاً دستگاه دیگری را انتخاب کنید یا با پشتیبانی در تماس باشید.");
         }
         rows.push(vec![b("🔄 تغییر دستگاه", &format!("hw:{}", u.id))]);
         (t, rows)
@@ -3432,10 +3548,10 @@ impl Bot {
     async fn how_app(&self, chat: i64, qid: &str, u: &User, os: &str, app: &str) {
         if !self.how_apps(u, os).contains(&app) {
             return self
-                .answer(qid, "این راه برای سرویس شما فعال نیست.", true)
+                .answer(qid, "این برنامه برای سرویس شما نیست.", true)
                 .await;
         }
-        let (name, _) = how_app_line(app, os);
+        let name = how_app_name(app, os);
         let back = vec![b("🔄 برنامه‌ی دیگر", &format!("hw:{}:{}", u.id, os))];
         let store = |label: &str, url: &str| vec![b(label, &format!("url:{}", url))];
         match app {
@@ -3453,7 +3569,7 @@ impl Bot {
                             self.db().get("win_link").trim(),
                         )),
                     }
-                    "1. برنامه را با دکمه‌ی زیر دریافت و نصب کنید."
+                    "1️⃣ برنامه را دانلود و نصب کنید"
                 } else {
                     let files = crate::apps::phones(&self.app);
                     if files.is_empty() {
@@ -3469,17 +3585,28 @@ impl Bot {
                             &format!("apk:{}", f.abi),
                         )]);
                     }
-                    "1. فایل نصب را از دکمه‌ی زیر دریافت و نصب کنید.\nاگر مطمئن نیستید، نسخه‌ی «64 بیتی» را انتخاب کنید."
+                    "1️⃣ نسخه‌ی «64 بیتی» را دانلود و نصب کنید"
                 };
                 rows.insert(
                     0,
-                    vec![b(
-                        "📋 کپی کد فعال‌سازی اپ",
-                        &format!("copy:{}", u.sub_code()),
-                    )],
+                    vec![b("📋 کپی کد ورود", &format!("copy:{}", u.sub_code()))],
                 );
                 rows.push(back);
-                self.send(chat, &format!("📱 <b>اپلیکیشن {}</b>\n\nهمه‌ی سرورها و پروتکل‌ها با یک کد.\nبهترین سرور به‌صورت خودکار انتخاب می‌شود.\n\n<blockquote expandable>{}\n2. برنامه را باز کنید و <b>کد فعال‌سازی</b> زیر را وارد کنید:\n{}\n3. دکمه‌ی اتصال را بزنید ✅</blockquote>", self.brand(), get, ltr(&format!("<code>{}</code>", esc(&u.sub_code())))), Some(ik(rows))).await;
+                self.send(
+                    chat,
+                    &page(
+                        &format!("📱 اپلیکیشن {}", self.brand()),
+                        &[
+                            &format!("{}\n2️⃣ کد زیر را وارد کنید\n3️⃣ دکمه‌ی اتصال را بزنید", get),
+                            &format!(
+                                "🔑 <b>کد ورود</b>\n{}",
+                                ltr(&format!("<code>{}</code>", esc(&u.sub_code())))
+                            ),
+                        ],
+                    ),
+                    Some(ik(rows)),
+                )
+                .await;
             }
             "z" => {
                 let (url, store_btn) = match os {
@@ -3494,33 +3621,41 @@ impl Bot {
                     _ => (AMNEZIA_PLAY, "⬇️ دانلود از Google Play"),
                 };
                 let save = if os == "i" {
-                    "\n(فایل را لمس کنید و سپس <code>Save to Files</code> را بزنید.)"
+                    " (<code>Save to Files</code>)"
                 } else {
                     ""
                 };
-                self.send(chat, &format!("🛡️ <b>AmneziaVPN</b>\n\nهمه‌ی سرورهای شما با <b>یک فایل</b>.\n\n<blockquote expandable>1. برنامه را با دکمه‌ی زیر نصب کنید.\n2. فایل پشتیبانی که در پیام بعد ارسال می‌شود را ذخیره کنید.{}\n3. در برنامه: <b>تنظیمات › پشتیبان‌گیری › بازیابی</b> و همین فایل را انتخاب کنید.\n<code>Settings › Backup › Restore from backup</code>\n4. یک سرور را انتخاب کنید و دکمه‌ی اتصال را بزنید ✅</blockquote>\n\n⚠️ بازیابی، سرورهای قبلی برنامه را حذف می‌کند.", save),
+                self.send(chat, &format!("🛡️ <b>AmneziaVPN</b>\n\n1️⃣ برنامه را نصب کنید\n2️⃣ فایل پیام بعدی را ذخیره کنید{}\n3️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید\n\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.", save),
                     Some(ik(vec![store(store_btn, url), back]))).await;
                 self.send_amnezia(chat, qid, u, os).await;
             }
             "v" => {
-                let link = crate::api::v2_sub_link(&self.app, u);
+                let link = crate::api::account_link(&self.app, u);
                 let (steps, mut rows): (&str, Kb) = match os {
-                    "i" => ("1️⃣ V2Box را از App Store نصب کنید (دکمه‌ی زیر).\n2️⃣ لینک اشتراک را با دکمه‌ی «📋 کپی لینک V2Ray» کپی کنید.\n3️⃣ در V2Box بزنید: <code>Configs › ➕ › Add subscription</code>\nلینک را در <code>URL</code> بگذارید و <code>Save</code> را بزنید.\n4️⃣ یک سرور انتخاب کنید و از <code>Home</code> وصل شوید ✅",
-                        vec![store("⬇️ دانلود V2Box از App Store", "https://apps.apple.com/app/v2box-v2ray-client/id6446814690")]),
-                    "w" => ("1️⃣ v2rayN را از GitHub بگیرید (فایل <code>windows-64-With-Core</code>).\n2️⃣ لینک اشتراک را با دکمه‌ی «📋 کپی لینک V2Ray» کپی کنید.\n3️⃣ در v2rayN: <code>Subscription group › Settings › Add</code>\nلینک را در <code>Url</code> بگذارید و ذخیره کنید، بعد <code>Update subscription</code>.\n4️⃣ یک سرور انتخاب کنید و <code>Set system proxy</code> را بزنید ✅",
-                        vec![store("⬇️ دانلود v2rayN از GitHub", "https://github.com/2dust/v2rayN/releases/latest")]),
-                    _ => ("1️⃣ v2rayNG را با یکی از دکمه‌های پایین دانلود و نصب کنید.\nاگر مطمئن نیستید، «نسخه عمومی» را بگیرید.\n2️⃣ لینک اشتراک را با دکمه‌ی «📋 کپی لینک V2Ray» کپی کنید.\n3️⃣ در v2rayNG دکمه‌ی <b>➕</b> و بعد <code>Import config from Clipboard</code> را بزنید.\n4️⃣ از منوی <b>⋮</b> گزینه‌ی <code>Update subscription</code> را بزنید، یک سرور انتخاب کنید و ▶️ را بزنید ✅",
-                        vec![store("⬇️ دانلود مستقیم v2rayNG (arm64)", V2RAYNG_ARM64), store("⬇️ دانلود نسخه عمومی (Universal)", V2RAYNG_UNIVERSAL), store("📄 صفحه‌ی دانلود در GitHub", V2RAYNG_RELEASE)]),
+                    "i" => ("1️⃣ برنامه را نصب کنید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>Configs › ➕ › Add subscription</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید",
+                        vec![store("⬇️ دانلود V2Box", "https://apps.apple.com/app/v2box-v2ray-client/id6446814690")]),
+                    "w" => ("1️⃣ برنامه را دانلود کنید و از حالت فشرده درآورید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>Subscription group › Settings › Add</code>\n4️⃣ <code>Update subscription</code> و بعد <code>Set system proxy</code>",
+                        vec![store("⬇️ دانلود v2rayN", "https://github.com/2dust/v2rayN/releases/latest")]),
+                    _ => ("1️⃣ برنامه را نصب کنید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>➕ › Import config from Clipboard</code>\n4️⃣ از منوی <b>⋮</b>: <code>Update subscription</code>\n5️⃣ یک سرور انتخاب کنید و وصل شوید",
+                        vec![vec![b("⬇️ v2rayNG (64 بیتی)", &format!("url:{}", V2RAYNG_ARM64)), b("⬇️ همه‌ی گوشی‌ها", &format!("url:{}", V2RAYNG_UNIVERSAL))]]),
                 };
-                let note = if u.tier() == crate::access::Tier::Basic {
-                    String::new()
-                } else {
-                    "\n\nℹ️ این برنامه کانفیگ‌های Xray و Hysteria2 را متصل می‌کند.\nبرای WireGuard و AmneziaWG، «AmneziaVPN» را انتخاب کنید.".to_string()
-                };
-                rows.insert(0, vec![b("📋 کپی لینک V2Ray", &format!("copy:{}", link))]);
+                rows.insert(0, vec![b("📋 کپی لینک اشتراک", &format!("copy:{}", link))]);
                 rows.push(back);
-                self.send(chat, &format!("🚀 <b>{}</b>\n\n<blockquote expandable>{}</blockquote>\n\n🔗 <b>لینک اشتراک شما</b>\n{}{}", name, steps, ltr(&format!("<code>{}</code>", esc(&link))), note),
-                    Some(ik(rows))).await;
+                self.send(
+                    chat,
+                    &page(
+                        &format!("🚀 {}", name),
+                        &[
+                            steps,
+                            &format!(
+                                "🔗 <b>لینک اشتراک</b>\n{}",
+                                ltr(&format!("<code>{}</code>", esc(&link)))
+                            ),
+                        ],
+                    ),
+                    Some(ik(rows)),
+                )
+                .await;
             }
             "g" => {
                 let url = match os {
@@ -3535,7 +3670,7 @@ impl Bot {
                 } else {
                     "➕ › Import from file or archive"
                 };
-                self.send(chat, &format!("🔐 <b>WireGuard</b>\n\nبرای هر سرور یک فایل جداگانه.\n\n<blockquote expandable>1. برنامه‌ی WireGuard را با دکمه‌ی زیر نصب کنید.\n2. فایل‌هایی که در پیام‌های بعد ارسال می‌شوند را ذخیره کنید.\n3. در برنامه گزینه‌ی <code>{}</code> را بزنید و فایل یک سرور را انتخاب کنید.\n4. کلید کنار نام آن را روشن کنید ✅</blockquote>\n\n💡 برای همه‌ی سرورها با یک فایل، «AmneziaVPN» را انتخاب کنید.", add),
+                self.send(chat, &format!("🔐 <b>WireGuard</b>\n\n1️⃣ برنامه را نصب کنید\n2️⃣ فایل‌های پیام بعدی را ذخیره کنید\n3️⃣ در برنامه: <code>{}</code>\n4️⃣ کلید کنار نام سرور را روشن کنید", add),
                     Some(ik(vec![store("⬇️ دانلود WireGuard", url), back]))).await;
                 self.send_configs_n(chat, qid, u, "w", false).await;
             }
@@ -3555,60 +3690,33 @@ impl Bot {
 
     /// What the customer gets after a purchase / trial / "my service": the account plus a hint about the config buttons.
     fn account_msg(&self, u: &User) -> String {
-        if u.tier() == crate::access::Tier::Basic {
-            return format!("{}\n\n{}", self.account_text(u), V2RAY_HELP);
-        }
         format!("{}\n\n{}", self.account_text(u), self.tx("txt_cfg"))
     }
 
     /// Buttons that send the config files, in a fixed order, followed by `extra` rows.
     fn acct_kb(&self, u: &User, mut extra: Kb) -> Value {
         let have = self.protos_of(u);
-        // first: one-tap copies of the code and the link, then the connection guide by device
+        // green: copy, renew and upgrade
         let mut rows: Kb = self.copy_rows(u);
+        let mut go = vec![b(&self.bt("renew_this"), &format!("rnw:{}", u.id))];
+        // 3.78: a BASIC / PRO account can go up a tier with a trade-in credit (same code, a fresh full period)
+        if crate::upgrade::refusal(u).is_none() && self.db().on("sales_on") {
+            go.push(b(UPGRADE_BTN, &format!("upg:{}", u.id)));
+        }
+        rows.push(go);
+        // blue: the guide by device, the files, the pages
         rows.push(self.how_devices_kb(u.id));
-        // the connection tutorial first, so a new customer sees it before the manual configs
-        if let Some(r) = self.guide_row() {
-            rows.push(r);
-        }
-        // the mini app: the account, the AmneziaVPN backup and the configs in one page (Telegram opens only https)
-        let mini = crate::miniapp::url(&self.app);
-        if mini.starts_with("https://") {
-            rows.push(vec![b(
-                &self.bt("miniapp"),
-                &format!("webapp:miniapp:{}", mini),
-            )]);
-        }
-        // every WireGuard / AmneziaWG config and Xray link in one AmneziaVPN restore file
-        // 3.78: the AmneziaVPN backup is PRO and VIP
-        if u.shows_wg()
+        // every WireGuard / AmneziaWG config and Xray link in one AmneziaVPN restore file (PRO)
+        let amz = u.shows_wg()
+            && !(u.strict || u.combo_trial())
             && (have.contains(&"wireguard")
                 || have.contains(&"amneziawg")
                 || crate::xray::panel::user_links(&self.app, u)
                     .iter()
-                    .any(|(_, l)| crate::amnezia::server(l, "").is_some()))
-        {
+                    .any(|(_, l)| crate::amnezia::server(l, "").is_some()));
+        if amz {
             rows.push(vec![b(&self.bt("amz"), &format!("amz:{}", u.id))]);
         }
-        if let Some(a) = self.account_btn(u) {
-            rows.push(vec![a]);
-        }
-        // one subscription link brings every Xray and Hysteria2 config into a V2Ray app (no separate configs); only a
-        // V2Ray or combined account is offered it
-        // 3.78: a BASIC / PRO account can go up a tier with a trade-in credit (same code, a fresh full period)
-        if crate::upgrade::refusal(u).is_none() && self.db().on("sales_on") {
-            rows.push(vec![b(UPGRADE_BTN, &format!("upg:{}", u.id))]);
-        }
-        if u.shows_v2()
-            && (crate::api::links_text(&self.app, u).is_some()
-                || u.tier() == crate::access::Tier::Basic)
-        {
-            rows.push(vec![b(
-                "🚀 لینک اشتراک V2Ray (v2rayNG · V2Box)",
-                &format!("cfg:{}:v", u.id),
-            )]);
-        }
-        // the WireGuard / AmneziaWG files of each server, side by side
         let files: Vec<(String, String)> = [("wireguard", "w"), ("amneziawg", "a")]
             .iter()
             .filter(|(p, _)| u.shows_wg() && have.contains(p))
@@ -3622,10 +3730,24 @@ impl Bot {
         if !files.is_empty() {
             rows.push(files);
         }
-        // the app's install files (sent as a new message, so this account message stays); a v2ray account
-        // connects with a v2ray app, not the Kanki app. No rename here: the admin renames when it is needed.
-        if !crate::apps::phones(&self.app).is_empty() && u.shows_code() {
-            rows.push(vec![b("📱 دانلود اپ کانکی", "app2")]);
+        let mut pages: Vec<(String, String)> = vec![];
+        // the mini app: the account and its configs in one page (Telegram opens only https)
+        let mini = crate::miniapp::url(&self.app);
+        if mini.starts_with("https://") {
+            pages.push(b(&self.bt("miniapp"), &format!("webapp:miniapp:{}", mini)));
+        }
+        pages.extend(self.account_btn(u));
+        if !pages.is_empty() {
+            rows.push(pages);
+        }
+        // the app's install files (sent as a new message, so this account message stays) and the video tutorial
+        let mut more: Vec<(String, String)> = vec![];
+        if !crate::apps::phones(&self.app).is_empty() && u.shows_code() && !u.strict {
+            more.push(b(&self.bt("app"), "app2"));
+        }
+        more.extend(self.guide_row().into_iter().flatten());
+        if !more.is_empty() {
+            rows.push(more);
         }
         rows.append(&mut extra);
         ik(rows)
@@ -3697,18 +3819,25 @@ impl Bot {
                 n.name.clone()
             };
             if proto == "hysteria2" {
-                sent |= self.send(chat, &format!("📥 <b>{} · {}</b>\n\n<blockquote expandable>{}</blockquote>\n\n☝️ برای کپی، روی لینک بزنید.", title, esc(&server), ltr(&format!("<code>{}</code>", esc(text.trim())))), None).await.is_some();
+                sent |= self
+                    .send(
+                        chat,
+                        &format!(
+                            "📥 <b>{} · {}</b>\n\n<blockquote expandable>{}</blockquote>",
+                            title,
+                            esc(&server),
+                            ltr(&format!("<code>{}</code>", esc(text.trim())))
+                        ),
+                        None,
+                    )
+                    .await
+                    .is_some();
             } else {
                 let cap = format!(
-                    "📥 {} · {}\nاسم داخل برنامه: {}{}",
+                    "📥 <b>{}</b>\n\n▫️ برنامه: <b>{}</b>\n▫️ نام: <b>{}</b>",
+                    esc(&server),
                     title,
-                    server,
-                    name.trim_end_matches(".conf"),
-                    if proto == "amneziawg" {
-                        "\nفقط با AmneziaVPN، AmneziaWG یا کانکی وصل می‌شود."
-                    } else {
-                        ""
-                    }
+                    esc(name.trim_end_matches(".conf"))
                 );
                 sent |= self.send_doc(chat, text.into_bytes(), &name, &cap).await;
             }
@@ -3722,44 +3851,20 @@ impl Bot {
         if !self.may_deliver(chat, "", u, "v").await {
             return false;
         }
-        let link = crate::api::v2_sub_link(&self.app, u);
-        let t = format!(
-            "🚀 <b>لینک اشتراک V2Ray</b> · {}\n\n<code>{}</code>\n☝️ لمس کنید تا کپی شود.\n\n\
-            همه‌ی کانفیگ‌های Xray و Hysteria2 با همین یک لینک می‌آیند.\n\
-            سرورها عوض شوند، با <code>Update</code> درست می‌شود.\n\n\
-            🤖 <b>اندروید · v2rayNG</b>\n\
-            دکمه‌ی <b>➕</b>، بعد <code>Import config from Clipboard</code>\n\
-            و از منوی <b>⋮</b>: <code>Update subscription</code>\n\n\
-            🍏 <b>آیفون · V2Box</b>\n\
-            <code>Configs › ➕ › Add subscription</code>\n\
-            لینک را در <code>URL</code> بگذارید و <code>Save</code> را بزنید.\n\n\
-            💻 <b>ویندوز · v2rayN</b>\n\
-            <code>Subscription group › Settings › Add</code>\n\
-            بعد <code>Update subscription</code>",
-            esc(&u.username),
-            esc(&link)
+        let link = crate::api::account_link(&self.app, u);
+        let t = page(
+            "🔗 لینک اشتراک",
+            &[
+                &ltr(&format!("<code>{}</code>", esc(&link))),
+                "▫️ همه‌ی سرورها با همین لینک اضافه می‌شوند\n▫️ در برنامه: <code>Import from Clipboard</code>",
+            ],
         );
         self.send(
             chat,
             &t,
             Some(ik(vec![
-                vec![
-                    b(
-                        "⬇️ دانلود مستقیم v2rayNG (arm64)",
-                        &format!("url:{}", V2RAYNG_ARM64),
-                    ),
-                    b(
-                        "⬇️ دانلود نسخه عمومی (Universal)",
-                        &format!("url:{}", V2RAYNG_UNIVERSAL),
-                    ),
-                ],
-                vec![
-                    b("📄 v2rayNG در GitHub", &format!("url:{}", V2RAYNG_RELEASE)),
-                    b(
-                        "⬇️ V2Box (آیفون)",
-                        "url:https://apps.apple.com/app/v2box-v2ray-client/id6446814690",
-                    ),
-                ],
+                vec![b("📋 کپی لینک اشتراک", &format!("copy:{}", link))],
+                self.how_devices_kb(u.id),
             ])),
         )
         .await
@@ -3774,7 +3879,7 @@ impl Bot {
             return true;
         }
         let why = if !u.active() {
-            "⛔ این اشتراک فعال نیست؛ برای دریافت کانفیگ ابتدا آن را تمدید کنید."
+            "⛔ این اشتراک فعال نیست.\nاول آن را تمدید کنید."
         } else {
             "این نوع کانفیگ جزو سرویس شما نیست."
         };
@@ -3791,22 +3896,17 @@ impl Bot {
             return false;
         }
         let Some(text) = crate::api::links_text(&self.app, u) else {
-            self.answer(
-                qid,
-                "برای سرویس شما لینک Xray یا Hysteria2 فعال نیست.",
-                true,
-            )
-            .await;
+            self.answer(qid, "برای سرویس شما کانفیگی فعال نیست.", true)
+                .await;
             return false;
         };
         let n = text.lines().count().saturating_sub(1);
-        let cap = format!(
-            "📄 همه‌ی لینک‌ها · {} کانفیگ (Xray + Hysteria2)\n\n\
-             خط اول، لینک اشتراک است: آن را در برنامه به‌عنوان اشتراک (Subscription) اضافه کنید تا تغییرات سرورها به‌صورت خودکار به‌روز شود.\n\
-             سایر خط‌ها کانفیگ‌ها هستند.\n\n\
-             برنامه‌ها: v2rayNG، Hiddify، NekoBox، V2Box، Streisand\n\
-             <code>➕ › Import from clipboard</code> (بعد از کپی) یا <code>Import from file</code> (همین فایل).",
-            n
+        let cap = page(
+            "📄 همه‌ی کانفیگ‌ها",
+            &[
+                &fact("تعداد", &n.to_string()),
+                "▫️ در برنامه: <code>➕ › Import from file</code>",
+            ],
         );
         let file = self
             .send_doc(
@@ -3816,13 +3916,24 @@ impl Bot {
                 &cap,
             )
             .await;
-        let msg = format!("🔗 <b>لینک اشتراک</b> (یک بار اضافه کنید؛ به‌صورت خودکار به‌روز می‌شود)\n{}\n\n📋 <b>همه‌ی لینک‌ها</b>\n<blockquote expandable><code>{}</code></blockquote>",
-            ltr(&format!("<code>{}</code>", esc(&crate::api::v2_sub_link(&self.app, u)))), esc(text.trim()));
+        let msg = format!("🔗 <b>لینک اشتراک</b>\n{}\n\n📋 <b>کانفیگ‌ها</b>\n<blockquote expandable><code>{}</code></blockquote>",
+            ltr(&format!("<code>{}</code>", esc(&crate::api::account_link(&self.app, u)))), esc(text.trim()));
         // Telegram's limit is 4096 characters; a longer list goes only as the file
         let text_sent = if msg.chars().count() <= 4000 {
             self.send(chat, &msg, None).await
         } else {
-            self.send(chat, &format!("🔗 <b>لینک اشتراک</b> (یک بار اضافه کنید؛ به‌صورت خودکار به‌روز می‌شود)\n{}\n\nسایر لینک‌ها به دلیل تعداد زیاد، فقط در فایل بالا قرار دارند.", ltr(&format!("<code>{}</code>", esc(&crate::api::v2_sub_link(&self.app, u))))), None).await
+            self.send(
+                chat,
+                &format!(
+                    "🔗 <b>لینک اشتراک</b>\n{}",
+                    ltr(&format!(
+                        "<code>{}</code>",
+                        esc(&crate::api::account_link(&self.app, u))
+                    ))
+                ),
+                None,
+            )
+            .await
         };
         file || text_sent.is_some()
     }
@@ -3838,25 +3949,25 @@ impl Bot {
         };
         let cfgs = crate::api::amnezia_configs(&self.app, u).await;
         let Some(body) = crate::amnezia::backup(&cfgs, plat) else {
-            self.answer(qid, "برای سرویس شما کانفیگی که AmneziaVPN بخونه (WireGuard، AmneziaWG یا VLESS) فعال نیست.", true).await;
+            self.answer(qid, "برای سرویس شما بکاپ AmneziaVPN فعال نیست.", true)
+                .await;
             return false;
         };
-        self.send_amnezia_file(chat, u, plat, &cfgs, body).await
+        self.send_amnezia_file(chat, u, &cfgs, body).await
     }
 
-    /// The AmneziaVPN backup `body` (made from `cfgs` for platform `plat`) with its install steps
+    /// The AmneziaVPN backup `body` (made from `cfgs`) with its install steps
     pub(crate) async fn send_amnezia_file(
         &self,
         chat: i64,
         u: &User,
-        plat: &str,
         cfgs: &[(String, String)],
         body: String,
     ) -> bool {
         // the servers in the file, in its order (straight AmneziaWG, through Iran, WireGuard, Xray), with their flags
         let mut list = String::new();
         for (i, (name, _)) in cfgs.iter().enumerate() {
-            let line = format!("{}. {}\n", i + 1, name);
+            let line = format!("▫️ {}\n", esc(name));
             // Telegram's caption is at most 1024 characters: the steps below matter more than a long list
             if list.chars().count() + line.chars().count() > 420 {
                 list.push_str(&format!("… و {} سرور دیگر\n", cfgs.len() - i));
@@ -3864,20 +3975,9 @@ impl Bot {
             }
             list.push_str(&line);
         }
-        let app_name = match plat {
-            "iOS" => "از App Store",
-            "Android" => "از Google Play",
-            _ => "از GitHub",
-        };
         let cap = format!(
-            "📦 بکاپ AmneziaVPN · {} سرور\n\n{}\n\
-             📲 نصب، قدم به قدم:\n\
-             1️⃣ AmneziaVPN را {} نصب کنید.\n\
-             2️⃣ همین فایل را ذخیره کنید (<code>Save to Files</code> یا <code>Download</code>).\n\
-             3️⃣ در AmneziaVPN: <code>Settings › Backup › Restore from backup</code> و فایل را انتخاب کنید.\n\
-             4️⃣ سرورها به همین ترتیب نمایش داده می‌شوند: ابتدا AmneziaWG مستقیم، سپس از مسیر ایران (🇮🇷→)، بعد WireGuard و در پایان Xray. یکی را انتخاب کنید و <code>Connect</code> را بزنید ✅\n\n\
-             ⚠️ بازیابی، سرورها و تنظیمات قبلی برنامه را حذف می‌کند.",
-            cfgs.len(), list, app_name
+            "📦 <b>بکاپ AmneziaVPN</b>\n\n{}\n1️⃣ این فایل را ذخیره کنید\n2️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n3️⃣ یک سرور انتخاب کنید و وصل شوید\n\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.",
+            list
         );
         self.send_doc(
             chat,
@@ -3995,20 +4095,16 @@ impl Bot {
     }
 
     fn home_kb(&self, uid: i64) -> Value {
-        // two buttons a row, always in the same order: buy | trial, my | renew, app | tutorial, invite | support
+        // what goes on (green), what is looked at (blue), who helps (red): a hidden button leaves no gap in its block
+        let shown = |keys: &[&str]| -> Vec<(String, String)> {
+            keys.iter()
+                .filter(|k| !self.db().on(&format!("hide_{}", k)))
+                .map(|k| b(&self.bt(k), k))
+                .collect()
+        };
         let mut rows: Kb = vec![];
-        let mut pair: Vec<(String, String)> = vec![];
-        for k in MAIN_BTNS {
-            if self.db().on(&format!("hide_{}", k)) {
-                continue;
-            }
-            pair.push(b(&self.bt(k), k));
-            if pair.len() == 2 {
-                rows.push(std::mem::take(&mut pair));
-            }
-        }
-        if !pair.is_empty() {
-            rows.push(pair);
+        for (keys, cols) in HOME {
+            rows.extend(grid(shown(keys), *cols));
         }
         if self.admin(uid) {
             rows.push(vec![b("⚙️ پنل مدیریت", "adm")]);
@@ -4275,8 +4371,7 @@ impl Bot {
                 if let Some((_, qid)) = self.flood(&u) {
                     if !qid.is_empty() {
                         tokio::spawn(async move {
-                            me.answer(&qid, "⏳ لطفاً کمی آهسته‌تر؛ چند ثانیه صبر کنید.", false)
-                                .await
+                            me.answer(&qid, "⏳ چند ثانیه صبر کنید.", false).await
                         });
                     }
                     continue;
@@ -4318,7 +4413,7 @@ impl Bot {
 
     /// The "type a name for your config" message
     fn name_prompt(&self, why: &str) -> String {
-        format!("{}✏️ <b>لطفاً یک نام برای اشتراک خود ارسال کنید</b>\n\n♦️ فقط حروف انگلیسی و عدد، 3 تا 12 حرف\n♦️ مانند <code>mahtab87</code> یا <code>ali2</code>\n\n👇 یا از دکمه‌ی زیر استفاده کنید.", why)
+        format!("{}✏️ <b>نام اشتراک</b>\n\n▫️ فقط حروف انگلیسی و عدد\n▫️ از 3 تا 12 حرف، مثل <code>mahtab87</code>\n\n👇 نام را بفرستید:", why)
     }
 
     /// After the name was asked: go on with the free trial or the plan list.
@@ -4342,10 +4437,14 @@ impl Bot {
     fn check_name(&self, text: &str, except: i64) -> Result<String, String> {
         let t = text.trim();
         if !valid_cfg_name(t) {
-            return Err(self.name_prompt("⚠️ این نام قابل قبول نیست.\n\n"));
+            return Err(self.name_prompt("⚠️ <b>این نام قبول نشد</b>\n\n"));
         }
         if self.db().name_taken(t, except) {
-            return Err(format!("⚠️ نام <code>{}</code> قبلاً ثبت شده است.\nلطفاً نام دیگری ارسال کنید (مثلاً یک عدد به انتهای آن اضافه کنید، مانند <code>{}7</code>).", esc(t), esc(&t.chars().take(11).collect::<String>())));
+            return Err(format!(
+                "⚠️ <b>نام {} قبلاً گرفته شده</b>\n\n▫️ نام دیگری بفرستید، مثل <code>{}7</code>",
+                esc(t),
+                esc(&t.chars().take(11).collect::<String>())
+            ));
         }
         Ok(t.to_string())
     }
@@ -4441,7 +4540,7 @@ impl Bot {
             if k.len() < 32 || !k.chars().all(|c| c.is_ascii_alphanumeric()) {
                 self.send(
                     chat,
-                    "⚠️ کلید باید حداقل 32 حرف و فقط حروف انگلیسی و عدد باشه.",
+                    "⚠️ کلید دست‌کم 32 حرف است؛ فقط حروف انگلیسی و عدد.",
                     None,
                 )
                 .await;
@@ -4469,7 +4568,7 @@ impl Bot {
                 self.drop_typed(m).await;
                 // the same limit as receipts: after REJECT_LIMIT rejected in 24 hours no transaction is taken
                 if !self.admin(uid) && self.rejected_recently(uid) >= REJECT_LIMIT {
-                    self.send(chat, "⛔️ چند رسید شما در 24 ساعت گذشته رد شده؛ تا پایان این مدت رسید جدید پذیرفته نمی‌شود. برای پیگیری با پشتیبانی تماس بگیرید.", None).await;
+                    self.send(chat, "⛔️ <b>ارسال رسید بسته است</b>\n\n▫️ چند رسید شما در 24 ساعت گذشته رد شده است.\n▫️ برای پیگیری به پشتیبانی پیام دهید.", None).await;
                     return;
                 }
                 let again = |me: &Self| {
@@ -4484,7 +4583,7 @@ impl Bot {
                 ]));
                 let Some(h) = crate::pay::hash_in(&text) else {
                     again(self);
-                    self.edit_ok(chat, 0, "🔗 لطفاً لینک تراکنش (از Tonviewer، Tonscan یا تاریخچه‌ی Tonkeeper) یا هش تراکنش را ارسال کنید.\nپرداخت با کامنت درست به‌صورت خودکار تأیید می‌شود.", kb).await;
+                    self.edit_ok(chat, 0, "🔗 <b>لینک تراکنش را بفرستید</b>\n\n▫️ از Tonkeeper، Tonviewer یا Tonscan\n▫️ هش تراکنش هم قبول است", kb).await;
                     return;
                 };
                 match self.ton_check(oid, Some(&h)).await {
@@ -4492,7 +4591,7 @@ impl Bot {
                     Ok(false) => {
                         if self.ton_order(oid).is_some() {
                             again(self);
-                            self.edit_ok(chat, 0, "⏳ تراکنش هنوز روی شبکه پیدا نشده است؛ لطفاً چند ثانیه بعد «بررسی پرداخت» را بزنید.", kb).await;
+                            self.edit_ok(chat, 0, "⏳ <b>تراکنش هنوز ثبت نشده است</b>\n\n👇 چند ثانیه بعد «بررسی پرداخت» را بزنید.", kb).await;
                         }
                     }
                     Err(e) => {
@@ -4514,7 +4613,7 @@ impl Bot {
                         ) {
                             self.send(
                                 chat,
-                                "⚠️ ذخیره‌ی نام نشد؛ چند لحظه بعد دوباره امتحان کنید.",
+                                "⚠️ <b>نام ذخیره نشد</b>\n\n▫️ چند لحظه بعد دوباره بفرستید.",
                                 None,
                             )
                             .await;
@@ -4565,7 +4664,7 @@ impl Bot {
                         let a = self.app.clone();
                         tokio::spawn(async move { sync::sync_all(&a).await });
                         let u2 = self.db().user(id).unwrap_or(u);
-                        self.send(chat, &format!("✅ نام کانفیگ به <b>{}</b> تغییر کرد.\n\nکد و لینک اشتراک شما تغییری نکرده و اتصال برنامه برقرار می‌ماند.\nاگر از WireGuard یا AmneziaWG استفاده می‌کنید و نام جدید را می‌خواهید، کانفیگ را دوباره دریافت کنید.\n\n{}", esc(&n), self.account_msg(&u2)),
+                        self.send(chat, &format!("✅ <b>نام تغییر کرد</b>\n\n▫️ نام تازه: <b>{}</b>\n▫️ کد و لینک همان است\n\n{}", esc(&n), self.account_msg(&u2)),
                             Some(self.acct_kb(&u2, vec![vec![b(&self.bt("home"), "home")]]))).await;
                     }
                     Err(e) => {
@@ -4590,7 +4689,7 @@ impl Bot {
                     self.edit_ok(
                         chat,
                         0,
-                        "⏳ چند بار کد اشتباه زده شد؛ یک ساعت بعد دوباره امتحان کنید.",
+                        "⏳ <b>چند بار کد اشتباه زده شد</b>\n\n▫️ یک ساعت بعد دوباره امتحان کنید.",
                         Some(self.home_kb(uid)),
                     )
                     .await;
@@ -4639,7 +4738,16 @@ impl Bot {
                             (pid, "renew") if pe.target > 0 => format!("rpl:{}:{}", pid, pe.target),
                             (pid, _) => format!("pl:{}", pid),
                         };
-                        self.edit_ok(chat, 0, &format!("❌ {}\n\nلطفاً دوباره ارسال کنید یا بازگردید و بدون کد پرداخت کنید.", why), Some(ik(vec![vec![b(&self.bt("back"), &back)]]))).await;
+                        self.edit_ok(
+                            chat,
+                            0,
+                            &page(
+                                "❌ کد تخفیف قبول نشد",
+                                &[&format!("▫️ {}", why), "👇 کد دیگری بفرستید:"],
+                            ),
+                            Some(ik(vec![vec![b(&self.bt("back"), &back)]])),
+                        )
+                        .await;
                     }
                 }
             }
@@ -4749,7 +4857,7 @@ impl Bot {
         self.send(
             chat,
             &format!(
-                "⚠️ کد تخفیف {} دیگر معتبر نیست؛ قیمت بدون آن حساب شد.",
+                "⚠️ <b>کد {} دیگر معتبر نیست</b>\n\n▫️ قیمت بدون آن حساب شد.",
                 esc(&pe.discount)
             ),
             None,
@@ -4763,7 +4871,13 @@ impl Bot {
         let link = format!("url:https://t.me/{}", ch.trim_start_matches('@'));
         self.send(
             chat,
-            &format!("📢 برای استفاده از ربات، اول عضو کانال {} شوید.", esc(&ch)),
+            &page(
+                "📢 عضویت در کانال",
+                &[
+                    &fact("کانال", &ltr(&esc(&ch))),
+                    "👇 عضو شوید و «عضو شدم» را بزنید.",
+                ],
+            ),
             Some(ik(vec![
                 vec![b("📢 عضویت در کانال", &link)],
                 vec![b("✅ عضو شدم", "home")],
@@ -4794,17 +4908,22 @@ impl Bot {
         // at most 3 receipts an hour from one customer (the admins are not flooded with made-up ones)
         if !self.admin(uid) && !crate::limit::hit("receipt", &uid.to_string(), 3, 3600) {
             again(q);
-            self.send(chat, "⏳ رسیدهای شما در صف بررسی هستند.\nبرای ارسال رسید بیشتر، لطفاً یک ساعت بعد اقدام کنید یا با پشتیبانی در تماس باشید.", None).await;
+            self.send(
+                chat,
+                "⏳ <b>رسیدهای شما در حال بررسی است</b>\n\n▫️ رسید بعدی را یک ساعت دیگر بفرستید.",
+                None,
+            )
+            .await;
             return;
         }
         // receipts an admin rejected: after REJECT_LIMIT in 24 hours no new one is taken (fake receipts)
         if !self.admin(uid) && self.rejected_recently(uid) >= REJECT_LIMIT {
-            self.send(chat, "⛔️ چند رسید شما در 24 ساعت گذشته رد شده؛ تا پایان این مدت رسید جدید پذیرفته نمی‌شود. برای پیگیری با پشتیبانی تماس بگیرید.", None).await;
+            self.send(chat, "⛔️ <b>ارسال رسید بسته است</b>\n\n▫️ چند رسید شما در 24 ساعت گذشته رد شده است.\n▫️ برای پیگیری به پشتیبانی پیام دهید.", None).await;
             return;
         }
         let pe = &q.pe;
         let Some(p) = self.plan(pe.plan).filter(|p| self.plan_fits(p, pe)) else {
-            self.send(chat, "⚠️ این پلن یا اشتراک دیگر وجود ندارد. اگر پول را واریز کرده‌اید، رسید را برای پشتیبانی بفرستید.", None).await;
+            self.send(chat, "⚠️ <b>این پلن دیگر موجود نیست</b>\n\n▫️ اگر واریز کرده‌اید، رسید را برای پشتیبانی بفرستید.", None).await;
             return;
         };
         let photo = m["photo"]
@@ -4822,9 +4941,9 @@ impl Bot {
             (None, None) => {
                 again(q);
                 let ask = if method == "card" {
-                    "📸 لطفاً <b>عکس رسید</b> واریز را بفرستید."
+                    "📸 <b>عکس رسید</b> را بفرستید."
                 } else {
-                    "📸 لطفاً <b>عکس رسید</b> یا <b>TXID</b> تراکنش را بفرستید."
+                    "📸 <b>عکس رسید</b> یا <b>TXID</b> تراکنش را بفرستید."
                 };
                 self.send(chat, ask, None).await;
                 return;
@@ -4878,10 +4997,7 @@ impl Bot {
                 again(q);
                 self.send(
                     chat,
-                    &format!(
-                        "{}\nرسید همین پرداخت را دوباره بفرستید یا با پشتیبانی تماس بگیرید.",
-                        why
-                    ),
+                    &format!("{}\n\n▫️ رسید همین پرداخت را دوباره بفرستید.", why),
                     None,
                 )
                 .await;
@@ -4895,7 +5011,23 @@ impl Bot {
                 g.remove(&uid);
             }
         }
-        self.edit_ok(chat, 0, &format!("✅ <b>رسید سفارش {} ثبت شد</b>\n\nپس از تأیید پشتیبانی، اشتراک به‌صورت خودکار همین‌جا ارسال می‌شود (معمولاً چند دقیقه).\nنیازی به اقدام دیگری نیست 🙏", ltr(&format!("#{}", oid))), Some(self.home_kb(uid))).await;
+        self.edit_ok(
+            chat,
+            0,
+            &page(
+                "✅ رسید شما ثبت شد",
+                &[
+                    &[
+                        fact("سفارش", &ltr(&format!("#{}", oid))),
+                        fact("وضعیت", "در حال بررسی"),
+                    ]
+                    .join("\n"),
+                    "⏳ بعد از تأیید، اشتراک همین‌جا فرستاده می‌شود.",
+                ],
+            ),
+            Some(self.home_kb(uid)),
+        )
+        .await;
         // what the price was lowered by, and what the delivery adds
         let mut got = match deal.key.as_str() {
             "offer" => format!("\n🎁 تخفیف خرید اول {}%", deal.pct),
@@ -5065,7 +5197,7 @@ impl Bot {
             })
             .map_err(|e| {
                 eprintln!("bot: order of {} not written: {}", uid, e);
-                "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.".to_string()
+                "⚠️ <b>سفارش ثبت نشد</b>\n\n▫️ چند لحظه بعد دوباره امتحان کنید.".to_string()
             })?
             .map_err(|why: &str| why.to_string())?;
         // the code belongs to this order now: an old button of the same purchase cannot use it again
@@ -5091,11 +5223,13 @@ impl Bot {
     fn quote_problem(&self, pid: i64) -> Option<String> {
         match crate::upgrade::still_good(self.db(), pid, now()) {
             Ok(()) => None,
-            Err(why) if why == "expired" || why == "changed" =>
-                Some("⏱ قیمت این ارتقا دیگر معتبر نیست (زمانش گذشته یا مصرف اشتراک تغییر کرده). از «ارتقا» دوباره قیمت بگیرید.".to_string()),
+            Err(why) if why == "expired" || why == "changed" => Some(
+                "⏱ <b>قیمت این ارتقا دیگر معتبر نیست</b>\n\n▫️ دوباره «ارتقا» را بزنید."
+                    .to_string(),
+            ),
             Err(why) => {
                 eprintln!("bot: upgrade quote {} not checked: {}", pid, why);
-                Some("⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.".to_string())
+                Some("⚠️ <b>سفارش ثبت نشد</b>\n\n▫️ چند لحظه بعد دوباره امتحان کنید.".to_string())
             }
         }
     }
@@ -5235,7 +5369,7 @@ impl Bot {
                 ) {
                     self.send(
                         chat,
-                        "⚠️ ذخیره‌ی نام نشد؛ چند لحظه بعد دوباره امتحان کنید.",
+                        "⚠️ <b>نام ذخیره نشد</b>\n\n▫️ چند لحظه بعد دوباره بفرستید.",
                         None,
                     )
                     .await;
@@ -5265,7 +5399,14 @@ impl Bot {
             "my" | "renew" => {
                 let accs = self.db().users_of_tg(uid);
                 if accs.is_empty() {
-                    return self.edit(chat, mid, "📦 هنوز سرویسی ندارید.\n\n🛒 برای شروع، از «خرید اشتراک» استفاده کنید.", Some(ik(vec![back("home")]))).await;
+                    return self
+                        .edit(
+                            chat,
+                            mid,
+                            "📦 <b>سرویس‌های من</b>\n\n▫️ هنوز سرویسی ندارید.",
+                            Some(ik(vec![vec![b(&self.bt("buy"), "buy")], back("home")])),
+                        )
+                        .await;
                 }
                 let pre = if d == "my" { "acc" } else { "rnw" };
                 // two a row: the state and the name of each account
@@ -5287,7 +5428,18 @@ impl Bot {
                     2,
                 );
                 rows.push(back("home"));
-                return self.edit(chat, mid, if d == "my" { "📦 <b>سرویس‌های من</b>\n\n💠 V2Ray · 💠 آمنزیا و وایرگارد · 👑 Kanki VPN\n\n👇 سرویس مورد نظر را انتخاب کنید:" } else { "🔁 <b>تمدید اشتراک</b>\n\n👇 سرویسی را که می‌خواهید تمدید کنید انتخاب کنید:" }, Some(ik(rows))).await;
+                return self
+                    .edit(
+                        chat,
+                        mid,
+                        if d == "my" {
+                            "📦 <b>سرویس‌های من</b>\n\n👇 سرویس خود را انتخاب کنید:"
+                        } else {
+                            "🔄 <b>تمدید اشتراک</b>\n\n👇 سرویس خود را انتخاب کنید:"
+                        },
+                        Some(ik(rows)),
+                    )
+                    .await;
             }
             "ref" => {
                 let (t, kb) = self.ref_page(uid).await;
@@ -5311,11 +5463,32 @@ impl Bot {
                     // no video yet: the written guide of the newest account (device, then app)
                     let accs = self.db().users_of_tg(uid);
                     let Some(u) = accs.iter().find(|u| u.active()).or(accs.first()) else {
-                        return self.edit(chat, mid, "📖 <b>راهنمای اتصال</b>\n\nپس از خرید یا دریافت تست رایگان، راهنمای قدم‌به‌قدم دستگاه و برنامه‌ی شما همین‌جا ارسال می‌شود.",
-                            Some(ik(vec![vec![b(&self.bt("buy"), "buy"), b(&self.bt("trial"), "trial")], back("home")]))).await;
+                        return self
+                            .edit(
+                                chat,
+                                mid,
+                                "📖 <b>راهنمای اتصال</b>\n\n▫️ اول یک اشتراک یا تست رایگان بگیرید.",
+                                Some(ik(vec![
+                                    vec![b(&self.bt("buy"), "buy"), b(&self.bt("trial"), "trial")],
+                                    back("home"),
+                                ])),
+                            )
+                            .await;
                     };
-                    return self.edit(chat, mid, &format!("📖 <b>راهنمای اتصال</b> · حساب <b>{}</b>\n\n👇 دستگاه خود را انتخاب کنید تا برنامه، فایل و راهنمای قدم‌به‌قدم ارسال شود.", esc(&u.username)),
-                        Some(ik(vec![self.how_devices_kb(u.id), back("home")]))).await;
+                    return self
+                        .edit(
+                            chat,
+                            mid,
+                            &page(
+                                "📖 راهنمای اتصال",
+                                &[
+                                    &fact("اشتراک", &esc(&u.username)),
+                                    "👇 دستگاه خود را انتخاب کنید:",
+                                ],
+                            ),
+                            Some(ik(vec![self.how_devices_kb(u.id), back("home")])),
+                        )
+                        .await;
                 }
                 let mut rows: Kb = g
                     .iter()
@@ -5345,8 +5518,27 @@ impl Bot {
                     rows.push(vec![b("💬 پیام به پشتیبانی", &format!("url:{}", l))]);
                 }
                 rows.push(back("home"));
-                return self.edit(chat, mid, &format!("💬 <b>پشتیبانی</b>\n\n{}\n\nدر صورت هرگونه سؤال یا مشکل، به پشتیبانی پیام دهید.\nلطفاً نام سرویس خود را هم بنویسید تا سریع‌تر پاسخ بگیرید.",
-                    if sup.is_empty() { "—".to_string() } else { ltr(&esc(&sup)) }), Some(ik(rows))).await;
+                return self
+                    .edit(
+                        chat,
+                        mid,
+                        &page(
+                            "💬 پشتیبانی",
+                            &[
+                                &fact(
+                                    "آیدی",
+                                    &if sup.is_empty() {
+                                        "—".to_string()
+                                    } else {
+                                        ltr(&esc(&sup))
+                                    },
+                                ),
+                                "👇 نام اشتراک و مشکل خود را بنویسید.",
+                            ],
+                        ),
+                        Some(ik(rows)),
+                    )
+                    .await;
             }
             "disc" => {
                 self.waits
@@ -5357,7 +5549,7 @@ impl Bot {
                     .edit(
                         chat,
                         mid,
-                        "🎟 <b>کد تخفیف</b>\n\n👇 لطفاً کد تخفیف خود را همین‌جا ارسال کنید.",
+                        "🎟 <b>کد تخفیف</b>\n\n👇 کد خود را بفرستید:",
                         Some(ik(vec![back("home")])),
                     )
                     .await;
@@ -5395,7 +5587,7 @@ impl Bot {
                     (None, _) => {
                         self.send(
                             chat,
-                            "📲 <b>روی کدوم دستگاه وصل می‌شید؟</b>",
+                            "📲 <b>دستگاه خود را انتخاب کنید</b>",
                             Some(ik(vec![self.how_devices_kb(u.id)])),
                         )
                         .await;
@@ -5445,7 +5637,7 @@ impl Bot {
                         .iter()
                         .map(|p| b(p.2, &format!("amp:{}:{}", u.id, p.0)))
                         .collect();
-                    self.send(chat, "📦 <b>فایل پشتیبان Amnezia</b>\n\nهمه‌ی سرورهای WireGuard، AmneziaWG و VLESS (Xray) شما در یک فایل، برای برنامه‌ی <b>AmneziaVPN</b>.\n\n👇 دستگاه خود را انتخاب کنید:", Some(ik(vec![row]))).await;
+                    self.send(chat, "📦 <b>بکاپ AmneziaVPN</b>\n\n▫️ همه‌ی سرورها در یک فایل\n\n👇 دستگاه خود را انتخاب کنید:", Some(ik(vec![row]))).await;
                 } else {
                     self.send_amnezia(chat, &qid, &u, parts.next().unwrap_or(""))
                         .await;
@@ -5531,7 +5723,7 @@ impl Bot {
                     .plan_on_sale(pid)
                     .is_some_and(|p| self.plan_fits(&p, &pe));
                 if head == "rpl" && !fits {
-                    return self.edit(chat, mid, "⚠️ تمدید فقط با پلن‌های همان سطح اشتراک است؛ برای سطح بالاتر از «ارتقا» استفاده کنید.",
+                    return self.edit(chat, mid, "⚠️ <b>این پلن برای تمدید نیست</b>\n\n▫️ برای سطح بالاتر، «ارتقا» را بزنید.",
                         Some(ik(vec![vec![b(&self.bt("back"), "home")]]))).await;
                 }
                 self.show_plan(chat, Some(mid), uid, pid).await;
@@ -5552,7 +5744,14 @@ impl Bot {
                 }
                 return match self.ton_check(oid, None).await {
                     Ok(true) => {}
-                    Ok(false) => self.answer(&qid, "⏳ هنوز پرداختی با کامنت این سفارش روی شبکه ثبت نشده است. اگر پرداخت کرده‌اید، چند ثانیه صبر کنید؛ تأیید خودکار انجام می‌شود.", true).await,
+                    Ok(false) => {
+                        self.answer(
+                            &qid,
+                            "⏳ هنوز پرداختی ثبت نشده است.\nبعد از پرداخت، خودش تأیید می‌شود.",
+                            true,
+                        )
+                        .await
+                    }
                     Err(e) => self.answer(&qid, &e, true).await,
                 };
             }
@@ -5568,8 +5767,8 @@ impl Bot {
                 }
                 if o.6 != "waiting" {
                     let why = match o.6.as_str() {
-                        "failed" => "این پرداخت ناموفق یا منقضی شده؛ دوباره خرید کنید.",
-                        "partial" => "این پرداخت ناقص بوده؛ پشتیبانی پیگیری می‌کند.",
+                        "failed" => "این پرداخت انجام نشد.\nدوباره خرید کنید.",
+                        "partial" => "این پرداخت ناقص است.\nپشتیبانی پیگیری می‌کند.",
                         "rejected" => "این سفارش رد شده است.",
                         _ => "این سفارش در حال بررسی است.",
                     };
@@ -5601,13 +5800,7 @@ impl Bot {
                             chat,
                             mid,
                             &self.account_msg(&u),
-                            Some(self.acct_kb(
-                                &u,
-                                vec![
-                                    vec![b(&self.bt("renew_this"), &format!("rnw:{}", id))],
-                                    back("my"),
-                                ],
-                            )),
+                            Some(self.acct_kb(&u, vec![back("my")])),
                         )
                         .await;
                 }
@@ -5771,7 +5964,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ الان پلنی برای تمدید این سطح فروخته نمی‌شود؛ با پشتیبانی تماس بگیرید.",
+                    "⚠️ <b>الان پلنی برای تمدید این سرویس نیست</b>\n\n▫️ به پشتیبانی پیام دهید.",
                     Some(ik(vec![vec![b(&back_lbl, "home")]])),
                 )
                 .await;
@@ -5782,7 +5975,7 @@ impl Bot {
                     .edit(
                         chat,
                         mid,
-                        "هنوز پلنی تعریف نشده است.",
+                        "⛔️ <b>الان پلنی برای فروش نیست</b>",
                         Some(ik(vec![vec![b(&back_lbl, "home")]])),
                     )
                     .await;
@@ -5843,10 +6036,7 @@ impl Bot {
             0
         };
         let offer_line = if offer > 0 {
-            format!(
-                "🎁 تخفیف {} خرید اول شما هنگام پرداخت اعمال می‌شود.\n",
-                pct_fa(offer)
-            )
+            format!("🎁 تخفیف خرید اول: <b>{}</b>\n", pct_fa(offer))
         } else {
             String::new()
         };
@@ -5865,7 +6055,12 @@ impl Bot {
             .collect::<String>()
             + &offer_line;
         let head = tier_head(&self.app, svc);
-        let title = format!("{}\n\n{}👇 پلن مورد نظر را انتخاب کنید:", head, offer_line);
+        let title = format!(
+            "{}\n\n{}{}👇 پلن خود را انتخاب کنید:",
+            head,
+            offer_line,
+            if offer_line.is_empty() { "" } else { "\n" }
+        );
         let mut rows: Kb = vec![];
         for p in list.iter() {
             let data = if pattern.contains("{}") {
@@ -5887,7 +6082,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "هنوز پلنی تعریف نشده است.",
+                    "⛔️ <b>الان پلنی برای فروش نیست</b>",
                     Some(ik(vec![vec![b(&back_lbl, &back_to)]])),
                 )
                 .await;
@@ -5923,12 +6118,11 @@ impl Bot {
             }
         }
         let mut rows: Kb = grid(methods, 2);
-        let mut last = vec![];
-        if pe.discount.is_empty() {
-            last.push(b(&self.bt("disc"), "disc"));
+        // no discount code on an upgrade (its price is an invoice)
+        if pe.discount.is_empty() && !crate::upgrade::fresh(&p.category) {
+            rows.push(vec![b(&self.bt("disc"), "disc")]);
         }
-        last.push(b(&self.bt("back"), "home"));
-        rows.push(last);
+        rows.push(vec![b(&self.bt("back"), "home")]);
         // the same price in TON and in Stars, at today's rate (when those are offered)
         let (ton_on, stars_on) = (self.method_ok("ton", t, u), self.method_ok("stars", t, u));
         let mut crypto = String::new();
@@ -5937,13 +6131,13 @@ impl Bot {
                 // each on its own line, the amount isolated left to right (never «0.458 TON 33»)
                 if let Some(nano) = crate::pay::ton_nano(t, &r).filter(|_| ton_on) {
                     crypto.push_str(&format!(
-                        "\n💎 معادل: {}",
+                        "\n💎 معادل: <b>{}</b>",
                         ltr(&format!("{} TON", crate::pay::ton_text(nano)))
                     ));
                 }
                 if stars_on {
                     crypto.push_str(&format!(
-                        "\n⭐️ معادل: {}",
+                        "\n⭐️ معادل: <b>{}</b>",
                         ltr(&format!(
                             "{} Stars",
                             crate::pay::stars_for(t, &r, crate::pay::star_usd(self.db()))
@@ -5955,60 +6149,82 @@ impl Bot {
         // 3.78: an upgrade's transparent invoice: the plan's price, the trade-in credit, what is paid, the fresh period
         if crate::upgrade::fresh(&p.category) {
             let credit = (p.old_toman - p.toman).max(0);
-            let txt = format!(
-                "⬆️ <b>فاکتور ارتقا</b>\n{}\n\n\u{200F}💰 قیمت پلن: {}\n\u{200F}🎁 اعتبار اشتراک فعلی: {}\n\u{200F}✅ <b>مبلغ قابل پرداخت: {}</b>{}\n\nℹ️ پس از تأیید پرداخت، اشتراک همین حالا ارتقا می‌یابد و <b>دوره‌ی کامل تازه</b> ({}) با <b>حجم کامل</b> ({}) شروع می‌شود؛ روزهای باقی‌مانده جمع نمی‌شوند. لینک و کد اشتراک شما همان می‌ماند.\n\n👇 روش پرداخت را انتخاب کنید:",
-                plan_head(&p),
-                ltr(&toman(p.old_toman.max(p.toman))), ltr(&format!("-{}", toman(credit))), ltr(&toman(t)), crypto,
-                ltr(&format!("{} روز", p.days)), ltr(&format!("{} GB", fa_amount(p.gb, 2))),
+            let txt = page(
+                "⬆️ فاکتور ارتقا",
+                &[
+                    &plan_facts(&p),
+                    &format!(
+                        "💰 قیمت پلن: <b>{}</b>\n🎁 اعتبار اشتراک فعلی: <b>{}</b>\n✅ قابل پرداخت: <b>{}</b>{}",
+                        toman(p.old_toman.max(p.toman)),
+                        ltr(&format!("-{}", toman(credit))),
+                        toman(t),
+                        crypto
+                    ),
+                    "🔄 دوره و حجم از نو شروع می‌شود؛ لینک و کد همان می‌ماند.",
+                    "👇 روش پرداخت را انتخاب کنید:",
+                ],
             );
-            // no discount code on an upgrade (its price is the invoice): only back under the payment methods
-            rows.pop();
-            rows.push(vec![b(&self.bt("back"), "home")]);
             return self
                 .edit_ok(chat, mid.unwrap_or(0), &txt, Some(ik(rows)))
                 .await;
         }
-        let txt = format!(
-            "{}{}\n\n💰 قیمت: <b>{}</b>{}{}{}\n\n👇 روش پرداخت را انتخاب کنید:",
-            plan_head(&p),
-            if p.countries > 0 {
-                format!("\n{}🌍 کشور: <b>{}</b>", RLM, ltr(&p.countries.to_string()))
+        // which account a renewal is for
+        let whose = if pe.kind == "renew" && pe.target > 0 {
+            self.db()
+                .user(pe.target)
+                .map(|u| format!("{}\n", fact("اشتراک", &ltr(&esc(&u.username)))))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let list = p.old_toman.max(p.toman);
+        let price = format!(
+            "💰 مبلغ: {}<b>{}</b>{}{}",
+            if list > t {
+                format!("<s>{}</s> ", toman(list))
             } else {
                 String::new()
             },
-            if p.old_toman.max(p.toman) > t {
-                format!("<s>{}</s>  {}", toman(p.old_toman.max(p.toman)), toman(t))
-            } else {
-                toman(t)
-            },
+            toman(t),
             if u > 0.0 {
-                format!("\n💵 معادل: {}", ltr(&format!("{}$", u)))
+                format!("\n💵 معادل: <b>{}</b>", ltr(&format!("{}$", u)))
             } else {
                 String::new()
             },
             crypto,
-            {
-                let mut s = match deal.key.as_str() {
-                    "" => String::new(),
-                    "offer" => format!("\n\n🎁 تخفیف {} خرید اول شما اعمال شد.", pct_fa(deal.pct)),
-                    k if k.starts_with("camp:") => format!(
-                        "\n\n🎉 {} · تخفیف {} اعمال شد.{}",
-                        esc(&deal.title),
-                        pct_fa(deal.pct),
-                        // the code that was typed gives less: it stays unspent
-                        if pe.discount.is_empty() {
-                            ""
-                        } else {
-                            "\nاز کد شما بیشتر است؛ کدتان مصرف نمی‌شود."
-                        }
-                    ),
-                    _ => format!("\n\n🎟 تخفیف {} اعمال شد.", pct_fa(deal.pct)),
-                };
-                if deal.bonus > 0 {
-                    s.push_str(&format!("\n🎉 {}", esc(&deal.bonus_text)));
+        );
+        let mut got: Vec<String> = match deal.key.as_str() {
+            "" => vec![],
+            "offer" => vec![format!("🎁 تخفیف خرید اول: <b>{}</b>", pct_fa(deal.pct))],
+            k if k.starts_with("camp:") => {
+                let mut v = vec![format!(
+                    "🎉 {}: <b>{} تخفیف</b>",
+                    esc(&deal.title),
+                    pct_fa(deal.pct)
+                )];
+                // the code that was typed gives less: it stays unspent
+                if !pe.discount.is_empty() {
+                    v.push("🎟 کد شما کمتر بود و مصرف نمی‌شود.".into());
                 }
-                s
+                v
             }
+            _ => vec![format!("🎟 کد تخفیف: <b>{}</b>", pct_fa(deal.pct))],
+        };
+        if deal.bonus > 0 {
+            got.push(format!("🎉 {}", esc(&deal.bonus_text)));
+        }
+        let txt = page(
+            if pe.kind == "renew" {
+                "🧾 فاکتور تمدید"
+            } else {
+                "🧾 فاکتور خرید"
+            },
+            &[
+                &format!("{}{}", whose, plan_facts(&p)),
+                &price,
+                &got.join("\n"),
+                "👇 روش پرداخت را انتخاب کنید:",
+            ],
         );
         self.edit_ok(chat, mid.unwrap_or(0), &txt, Some(ik(rows)))
             .await
@@ -6050,14 +6266,14 @@ impl Bot {
             return self.edit(chat, 0, SALES_CLOSED, home).await;
         }
         let Some((target, offer)) = crate::appapi::take_renew(&self.app, token) else {
-            return self.edit(chat, 0, "⚠️ این لینک تمدید منقضی شده یا قبلاً استفاده شده است.\nاز داخل اپلیکیشن دوباره «تمدید اشتراک» را بزنید.", home).await;
+            return self.edit(chat, 0, "⚠️ <b>این لینک تمدید دیگر معتبر نیست</b>\n\n▫️ در اپلیکیشن دوباره «تمدید اشتراک» را بزنید.", home).await;
         };
         if self.db().user(target).is_none() {
             return self
                 .edit(
                     chat,
                     0,
-                    "⚠️ این اشتراک دیگر وجود ندارد؛ با پشتیبانی تماس بگیرید.",
+                    "⚠️ <b>این اشتراک دیگر وجود ندارد</b>\n\n▫️ به پشتیبانی پیام دهید.",
                     home,
                 )
                 .await;
@@ -6093,7 +6309,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ این پلن برای این خرید نیست؛ از «خرید اشتراک» دوباره شروع کنید.",
+                    "⚠️ <b>این پلن برای این خرید نیست</b>\n\n▫️ دوباره «خرید اشتراک» را بزنید.",
                     Some(ik(vec![vec![b("⬅️ بازگشت", "home")]])),
                 )
                 .await;
@@ -6113,7 +6329,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ این روش پرداخت الان فعال نیست؛ روش دیگری انتخاب کنید.",
+                    "⚠️ <b>این روش پرداخت الان فعال نیست</b>\n\n▫️ روش دیگری انتخاب کنید.",
                     home,
                 )
                 .await;
@@ -6131,9 +6347,28 @@ impl Bot {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(uid, Wait::Receipt("card".into(), Box::new(quoted)));
-                self.edit(chat, mid, &format!(
-                    "💳 <b>کارت به کارت</b>\n\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
-                    toman(t), esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder"))), home).await;
+                let no = card_digits(&db.get("card_number"));
+                self.edit(
+                    chat,
+                    mid,
+                    &page(
+                        "💳 کارت به کارت",
+                        &[
+                            &format!("💰 مبلغ: <b>{}</b>", toman(t)),
+                            &format!(
+                                "▫️ شماره کارت:\n<code>{}</code>\n{}",
+                                esc(&no),
+                                fact("به نام", &esc(&db.get("card_holder")))
+                            ),
+                            "📸 بعد از واریز، عکس رسید را همین‌جا بفرستید.",
+                        ],
+                    ),
+                    Some(ik(vec![
+                        vec![b("📋 کپی شماره کارت", &format!("copy:{}", no))],
+                        vec![b(&self.bt("back"), "home")],
+                    ])),
+                )
+                .await;
             }
             "wallet" => {
                 self.waits
@@ -6147,22 +6382,39 @@ impl Bot {
                     db.get("ton_address").trim().to_string()
                 };
                 let usdt = db.get("usdt_address").trim().to_string();
-                let mut txt = format!("💰 <b>پرداخت ارزی</b>\n\nمبلغ: <b>{}$</b>", u);
+                let mut txt = page(
+                    "💰 کیف پول ارزی",
+                    &[&format!("💵 مبلغ: <b>{}</b>", ltr(&format!("{}$", u)))],
+                );
                 let mut rows: Kb = vec![];
                 if !ton.is_empty() {
                     // the amount in TON at today's price (when the price can be read), for a ready Tonkeeper link
                     match ton_usd(&self.app).await {
                         Some(rate) if rate > 0.0 => {
                             let amount = ((u / rate) * 1000.0).ceil() / 1000.0;
-                            txt.push_str(&format!("\n\n💎 <b>TON</b> (شبکه‌ی TON): <b>{} TON</b>\nآدرس کیف پول:\n<code>{}</code>", amount, esc(&ton)));
-                            rows.push(vec![b("💎 پرداخت با Tonkeeper", &format!("url:https://app.tonkeeper.com/transfer/{}?amount={}", ton, (amount * 1e9).round() as u64))]);
+                            txt.push_str(&format!(
+                                "\n\n💎 <b>TON</b>\n▫️ مقدار: <b>{}</b>\n▫️ آدرس:\n<code>{}</code>",
+                                ltr(&format!("{} TON", amount)),
+                                esc(&ton)
+                            ));
+                            rows.push(vec![b(
+                                "💎 پرداخت با Tonkeeper",
+                                &format!(
+                                    "url:https://app.tonkeeper.com/transfer/{}?amount={}",
+                                    ton,
+                                    (amount * 1e9).round() as u64
+                                ),
+                            )]);
                         }
-                        _ => txt.push_str(&format!("\n\n💎 <b>TON</b> (شبکه‌ی TON) به اندازه‌ی {}$\nآدرس کیف پول:\n<code>{}</code>", u, esc(&ton))),
+                        _ => txt.push_str(&format!(
+                            "\n\n💎 <b>TON</b>\n▫️ آدرس:\n<code>{}</code>",
+                            esc(&ton)
+                        )),
                     }
                 }
                 if !usdt.is_empty() {
                     txt.push_str(&format!(
-                        "\n\n💵 <b>USDT</b> (شبکه‌ی TRC20): <b>{} USDT</b>\nآدرس:\n<code>{}</code>",
+                        "\n\n💵 <b>USDT · TRC20</b>\n▫️ مقدار: <b>{} USDT</b>\n▫️ آدرس:\n<code>{}</code>",
                         u,
                         esc(&usdt)
                     ));
@@ -6171,7 +6423,7 @@ impl Bot {
                 if !extra.trim().is_empty() {
                     txt.push_str(&format!("\n\n{}", esc(&extra)));
                 }
-                txt.push_str("\n\n👆 آدرس را لمس کنید تا کپی شود.\n📸 بعد از پرداخت، <b>عکس رسید یا TXID</b> را همین‌جا بفرستید.");
+                txt.push_str("\n\n📸 بعد از پرداخت، عکس رسید یا TXID را همین‌جا بفرستید.");
                 rows.push(vec![b("⬅️ بازگشت", "home")]);
                 self.edit(chat, mid, &txt, Some(ik(rows))).await;
             }
@@ -6189,7 +6441,7 @@ impl Bot {
                 self.edit(
                     chat,
                     mid,
-                    "🪙 <b>پرداخت ارزی</b>\n\n👇 ارز پرداخت را انتخاب کنید:",
+                    "🪙 <b>درگاه ارزی</b>\n\n👇 ارز پرداخت را انتخاب کنید:",
                     Some(ik(rows)),
                 )
                 .await;
@@ -6239,13 +6491,29 @@ impl Bot {
                     Err(e) => {
                         self.order_failed(oid, &e);
                         return self
-                            .edit(chat, mid, "⚠️ خطای درگاه زرین‌پال؛ بعداً امتحان کنید.", home)
+                            .edit(chat, mid, "⚠️ <b>درگاه پرداخت جواب نداد</b>\n\n▫️ چند دقیقه بعد دوباره امتحان کنید.", home)
                             .await;
                     }
                 };
-                self.edit(chat, mid, &format!("🏦 مبلغ: <b>{}</b>\n\n1. «پرداخت» را بزنید\n2. بعد از پرداخت «بررسی پرداخت» را بزنید.", toman(t)),
-                    Some(ik(vec![vec![b("💳 پرداخت", &format!("url:https://payment.zarinpal.com/pg/StartPay/{}", auth))],
-                                 vec![b("🔍 بررسی پرداخت", &format!("chk:{}", oid))]]))).await;
+                self.edit(
+                    chat,
+                    mid,
+                    &page(
+                        "🏦 درگاه بانکی",
+                        &[
+                            &format!("💰 مبلغ: <b>{}</b>", toman(t)),
+                            "1️⃣ «پرداخت» را بزنید\n2️⃣ بعد از پرداخت، «بررسی پرداخت» را بزنید",
+                        ],
+                    ),
+                    Some(ik(vec![
+                        vec![b(
+                            "💳 پرداخت",
+                            &format!("url:https://payment.zarinpal.com/pg/StartPay/{}", auth),
+                        )],
+                        vec![b("🔍 بررسی پرداخت", &format!("chk:{}", oid))],
+                    ])),
+                )
+                .await;
             }
             _ => {}
         }
@@ -6267,7 +6535,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ این پلن برای این خرید نیست؛ از «خرید اشتراک» دوباره شروع کنید.",
+                    "⚠️ <b>این پلن برای این خرید نیست</b>\n\n▫️ دوباره «خرید اشتراک» را بزنید.",
                     Some(ik(vec![vec![b("⬅️ بازگشت", "home")]])),
                 )
                 .await;
@@ -6283,7 +6551,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ این روش پرداخت الان فعال نیست؛ روش دیگری انتخاب کنید.",
+                    "⚠️ <b>این روش پرداخت الان فعال نیست</b>\n\n▫️ روش دیگری انتخاب کنید.",
                     home,
                 )
                 .await;
@@ -6298,7 +6566,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ این ارز الان برای پرداخت فعال نیست؛ ارز دیگری انتخاب کنید.",
+                    "⚠️ <b>این ارز الان فعال نیست</b>\n\n▫️ ارز دیگری انتخاب کنید.",
                     home,
                 )
                 .await;
@@ -6338,13 +6606,18 @@ impl Bot {
             Err(e) => {
                 self.order_failed(oid, &e);
                 return self
-                    .edit(chat, mid, "⚠️ خطای درگاه ارزی؛ بعداً امتحان کنید.", home)
+                    .edit(
+                        chat,
+                        mid,
+                        "⚠️ <b>درگاه ارزی جواب نداد</b>\n\n▫️ چند دقیقه بعد دوباره امتحان کنید.",
+                        home,
+                    )
                     .await;
             }
         };
         self.edit(chat, mid, &format!(
-            "🪙 دقیقاً این مقدار را بفرستید:\n<b>{} {}</b>\n\nبه آدرس:\n<code>{}</code>\n\n✅ بعد از تأیید شبکه، اشتراک <b>خودکار</b> فعال می‌شود.",
-            v["pay_amount"], esc(&coin.to_uppercase()), esc(v["pay_address"].as_str().unwrap_or(""))),
+            "🪙 <b>درگاه ارزی</b>\n\n▫️ مقدار دقیق: <b>{}</b>\n▫️ آدرس:\n<code>{}</code>\n\n✅ بعد از تأیید شبکه، اشتراک خودکار فعال می‌شود.",
+            ltr(&format!("{} {}", v["pay_amount"], esc(&coin.to_uppercase()))), esc(v["pay_address"].as_str().unwrap_or(""))),
             Some(ik(vec![vec![b("🔍 بررسی پرداخت", &format!("chk:{}", oid))]]))).await;
     }
 
@@ -6356,7 +6629,7 @@ impl Bot {
         let (_, _, _, h, m, _) = crate::util::civil(r.at + 12600);
         let hm = format!("{:02}:{:02}", h, m);
         format!(
-            "📊 هر {} ≈ <b>{} تومان</b>\n🕒 به‌روزرسانی: ساعت {}",
+            "📊 هر {} ≈ <b>{} تومان</b>\n🕒 ساعت {}",
             ltr("TON"),
             crate::pay::group(r.ton_toman()),
             ltr(&hm)
@@ -6376,11 +6649,25 @@ impl Bot {
     ) {
         let home = Some(ik(vec![vec![b(&self.bt("back"), "home")]]));
         let Some(r) = crate::pay::rates(&self.app).await else {
-            return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای TON الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
+            return self
+                .edit(
+                    chat,
+                    mid,
+                    "⚠️ <b>قیمت TON الان در دسترس نیست</b>\n\n▫️ روش دیگری انتخاب کنید.",
+                    home,
+                )
+                .await;
         };
         let addr = self.db().get("ton_address").trim().to_string();
         let Some(nano) = crate::pay::ton_nano(t, &r) else {
-            return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای TON الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
+            return self
+                .edit(
+                    chat,
+                    mid,
+                    "⚠️ <b>قیمت TON الان در دسترس نیست</b>\n\n▫️ روش دیگری انتخاب کنید.",
+                    home,
+                )
+                .await;
         };
         let oid = match self.new_order(
             uid,
@@ -6403,7 +6690,7 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.",
+                    "⚠️ <b>سفارش ثبت نشد</b>\n\n▫️ چند لحظه بعد دوباره امتحان کنید.",
                     home,
                 )
                 .await;
@@ -6413,10 +6700,26 @@ impl Bot {
             .unwrap_or_else(|e| e.into_inner())
             .insert(uid, Wait::TonTx(oid));
         let ton = crate::pay::ton_text(nano);
-        let txt = format!(
-            "💎 <b>پرداخت با TON</b> · سفارش {}\n\n💰 مبلغ:\n{}\n(معادل {})\n\n{}\n\n👛 آدرس کیف پول:\n{}\n\n📝 کامنت (Comment) — <b>حتماً وارد کنید</b>:\n{}\n\n\
-             ✅ با دکمه‌ی Tonkeeper، مبلغ و کامنت به‌صورت خودکار وارد می‌شوند.\n🤖 پس از پرداخت، تأیید <b>خودکار</b> است (معمولاً کمتر از یک دقیقه).\nمی‌توانید «بررسی پرداخت» را بزنید یا لینک تراکنش (Tonviewer / Tonscan) را همین‌جا ارسال کنید.\n⏱ این قیمت تا 2 ساعت معتبر است.",
-            ltr(&format!("#{}", oid)), ltr(&format!("<b>{} TON</b>", ton)), toman(t), Self::rate_line(&r), ltr(&format!("<code>{}</code>", esc(&addr))), ltr(&format!("<code>{}</code>", memo)));
+        let txt = page(
+            "💎 پرداخت با TON",
+            &[
+                &[
+                    fact("سفارش", &ltr(&format!("#{}", oid))),
+                    fact("مبلغ", &ltr(&format!("{} TON", ton))),
+                    fact("معادل", &toman(t)),
+                ]
+                .join("\n"),
+                &format!(
+                    "👛 آدرس کیف پول:\n{}",
+                    ltr(&format!("<code>{}</code>", esc(&addr)))
+                ),
+                &format!(
+                    "📝 کامنت (<b>حتماً وارد کنید</b>):\n{}",
+                    ltr(&format!("<code>{}</code>", memo))
+                ),
+                "✅ بعد از پرداخت، اشتراک خودکار فعال می‌شود.\n⏱ این مبلغ تا 2 ساعت معتبر است.",
+            ],
+        );
         let link = format!(
             "url:https://app.tonkeeper.com/transfer/{}?amount={}&text={}",
             addr, nano, memo
@@ -6542,7 +6845,7 @@ impl Bot {
                 tg,
                 0,
                 &format!(
-                    "✅ پرداخت <b>{} TON</b> سفارش #{} روی شبکه‌ی TON تأیید شد؛ در حال ساخت اشتراک…",
+                    "✅ <b>پرداخت شما رسید</b>\n\n▫️ مبلغ: <b>{} TON</b>\n▫️ سفارش: <b>#{}</b>\n\n⏳ اشتراک در حال ساخت است…",
                     crate::pay::ton_text(tx.nano as u64),
                     oid
                 ),
@@ -6592,7 +6895,7 @@ impl Bot {
         self.send(
             tg,
             &format!(
-                "👀 پرداخت شما برای سفارش #{} روی شبکه دیده شد ({}). پشتیبانی بررسی و تأیید می‌کند.",
+                "👀 <b>پرداخت شما دیده شد</b>\n\n▫️ سفارش: <b>#{}</b>\n▫️ وضعیت: <b>{}</b>\n\n⏳ پشتیبانی آن را بررسی و تأیید می‌کند.",
                 oid, why
             ),
             None,
@@ -6628,20 +6931,25 @@ impl Bot {
         let addr = self.db().get("ton_address");
         let list = crate::pay::recent(&self.app, &addr, created - 120)
             .await
-            .map_err(|_| {
-                "الان به شبکه‌ی TON دسترسی نیست؛ چند ثانیه بعد دوباره امتحان کنید.".to_string()
-            })?;
+            .map_err(|_| "شبکه‌ی TON جواب نداد.\nچند ثانیه بعد دوباره امتحان کنید.".to_string())?;
         if let Some(tx) = self.pick_ton(&list, &memo, need) {
             return self.ton_settle(oid, tx, true).await;
         }
         let Some(h) = hash else { return Ok(false) };
         match crate::pay::by_hash(&self.app, &addr, h).await {
-            Ok(Some(tx)) if crate::pay::same_memo(&tx.comment, &memo) => self.ton_settle(oid, &tx, true).await,
+            Ok(Some(tx)) if crate::pay::same_memo(&tx.comment, &memo) => {
+                self.ton_settle(oid, &tx, true).await
+            }
             // a payment with another order's comment belongs to that order
-            Ok(Some(tx)) if !tx.comment.trim().is_empty() && tx.comment.to_uppercase().starts_with("KANKI-") => Err("این تراکنش با کامنت سفارش دیگری است.".into()),
+            Ok(Some(tx))
+                if !tx.comment.trim().is_empty()
+                    && tx.comment.to_uppercase().starts_with("KANKI-") =>
+            {
+                Err("این تراکنش با کامنت سفارش دیگری است.".into())
+            }
             Ok(Some(tx)) => self.ton_settle(oid, &tx, false).await,
-            Ok(None) => Err("این تراکنش به کیف پول ما پیدا نشد (یا هنوز روی شبکه نهایی نشده است). لطفاً چند ثانیه بعد دوباره ارسال کنید.".into()),
-            Err(_) => Err("الان به شبکه‌ی TON دسترسی نیست؛ چند ثانیه بعد دوباره امتحان کنید.".into()),
+            Ok(None) => Err("این تراکنش پیدا نشد.\nچند ثانیه بعد دوباره بفرستید.".into()),
+            Err(_) => Err("شبکه‌ی TON جواب نداد.\nچند ثانیه بعد دوباره امتحان کنید.".into()),
         }
     }
 
@@ -6695,7 +7003,14 @@ impl Bot {
     ) {
         let home = Some(ik(vec![vec![b(&self.bt("back"), "home")]]));
         let Some(r) = crate::pay::rates(&self.app).await else {
-            return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای دلار الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
+            return self
+                .edit(
+                    chat,
+                    mid,
+                    "⚠️ <b>قیمت استارز الان در دسترس نیست</b>\n\n▫️ روش دیگری انتخاب کنید.",
+                    home,
+                )
+                .await;
         };
         let su = crate::pay::star_usd(self.db());
         let n = crate::pay::stars_for(t, &r, su);
@@ -6720,15 +7035,30 @@ impl Bot {
                 .edit(
                     chat,
                     mid,
-                    "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.",
+                    "⚠️ <b>سفارش ثبت نشد</b>\n\n▫️ چند لحظه بعد دوباره امتحان کنید.",
                     home,
                 )
                 .await;
         }
         // 3.73: no dollar rate or formula for the customer; the amount alone on its line
-        self.edit(chat, mid, &format!(
-            "⭐️ <b>پرداخت با استارز تلگرام</b> · سفارش {}\n\n💰 مبلغ:\n{}\n(معادل {})\n\n👇 روی دکمه پرداخت در پیام زیر بزنید.\nپس از پرداخت، اشتراک به‌صورت <b>خودکار</b> همین‌جا تحویل می‌شود.",
-            ltr(&format!("#{}", oid)), ltr(&format!("<b>{} ⭐️</b>", n)), toman(t)), home).await;
+        self.edit(
+            chat,
+            mid,
+            &page(
+                "⭐️ پرداخت با استارز",
+                &[
+                    &[
+                        fact("سفارش", &ltr(&format!("#{}", oid))),
+                        fact("مبلغ", &ltr(&format!("{} ⭐️", n))),
+                        fact("معادل", &toman(t)),
+                    ]
+                    .join("\n"),
+                    "👇 در پیام زیر، دکمه‌ی پرداخت را بزنید.",
+                ],
+            ),
+            home,
+        )
+        .await;
         let title: String = format!("{} · #{}", brand_raw(self.db()), oid);
         let res = self.call_res("sendInvoice", json!({
             "chat_id": chat, "title": title, "description": format!("{} · {}", p.name, crate::shop::service_name(&p.service)).chars().take(250).collect::<String>(),
@@ -6739,7 +7069,7 @@ impl Bot {
             self.send(
                 chat,
                 &format!(
-                    "⚠️ ساختن فاکتور استارز نشد: {}\nروش دیگری انتخاب کنید.",
+                    "⚠️ <b>فاکتور استارز ساخته نشد</b>\n\n▫️ {}\n▫️ روش دیگری انتخاب کنید.",
                     esc(&e)
                 ),
                 None,
@@ -6786,7 +7116,7 @@ impl Bot {
             .is_some();
         let mut body = json!({"pre_checkout_query_id": q["id"], "ok": ok});
         if !ok {
-            body["error_message"] = json!("این فاکتور دیگر معتبر نیست؛ از ربات دوباره خرید کنید.");
+            body["error_message"] = json!("این فاکتور دیگر معتبر نیست. دوباره خرید کنید.");
         }
         self.best_effort("answerPreCheckoutQuery", body).await;
     }
@@ -6834,7 +7164,7 @@ impl Bot {
                         uid,
                         0,
                         &format!(
-                            "✅ پرداخت <b>{} استارز</b> سفارش #{} تأیید شد؛ در حال ساخت اشتراک…",
+                            "✅ <b>پرداخت شما رسید</b>\n\n▫️ مبلغ: <b>{} استارز</b>\n▫️ سفارش: <b>#{}</b>\n\n⏳ اشتراک در حال ساخت است…",
                             total, oid
                         ),
                         None,
@@ -6851,7 +7181,7 @@ impl Bot {
                     )
                     .await
                     .is_ok();
-                self.send(uid, if back { "↩️ این پرداخت به سفارش فعالی نمی‌خورد و استارزها برگردانده شد. لطفاً دوباره از ربات خرید کنید." } else { "⚠️ این پرداخت به سفارش فعالی نمی‌خورد؛ پشتیبانی بررسی می‌کند." }, None).await;
+                self.send(uid, if back { "↩️ <b>استارزهای شما برگشت</b>\n\n▫️ آن فاکتور دیگر باز نبود.\n▫️ دوباره خرید کنید." } else { "⚠️ <b>آن فاکتور دیگر باز نبود</b>\n\n▫️ پشتیبانی پرداخت شما را پیگیری می‌کند." }, None).await;
                 self.notify_admins(&format!("⚠️ پرداخت {} استارز از <code>{}</code> به سفارش فعالی نخورد{}.\nشناسه: <code>{}</code>", total, uid, if back { " و برگردانده شد" } else { " و برگرداندن نشد" }, esc(&charge)), None, None).await;
             }
         }
@@ -6971,7 +7301,7 @@ impl Bot {
                     .unwrap_or(0)
                     == 1
                 {
-                    self.send(o.1, &format!("⚠️ پرداخت سفارش #{} <b>کامل نشد</b> ({}).\nاشتراک فقط با پرداخت کامل ساخته می‌شود؛ پشتیبانی برای تکمیل یا بازگشت وجه با شما در تماس است: {}", oid, esc(&what), esc(&self.db().get("support"))), None).await;
+                    self.send(o.1, &format!("⚠️ <b>پرداخت کامل نشد</b>\n\n▫️ سفارش: <b>#{}</b>\n▫️ رسیده: <b>{}</b>\n▫️ پشتیبانی: {}\n\n👇 برای تکمیل یا بازگشت وجه پیام دهید.", oid, esc(&what), esc(&self.db().get("support"))), None).await;
                     self.notify_admins(
                         &format!(
                             "⚠️ سفارش #{} ناقص پرداخت شد ({}).\nمشتری: <code>{}</code>",
@@ -6996,7 +7326,7 @@ impl Bot {
                     .unwrap_or(0)
                     == 1
                 {
-                    self.send(o.1, &format!("❌ پرداخت سفارش #{} انجام نشد ({}). مبلغی کسر نشده باشد چیزی ساخته نمی‌شود؛ می‌توانید دوباره خرید کنید.", oid, esc(&why)), None).await;
+                    self.send(o.1, &format!("❌ <b>پرداخت انجام نشد</b>\n\n▫️ سفارش: <b>#{}</b>\n▫️ دلیل: <b>{}</b>\n\n👇 می‌توانید دوباره خرید کنید.", oid, esc(&why)), None).await;
                 }
                 false
             }
@@ -7021,7 +7351,7 @@ impl Bot {
             if marked == 1 {
                 self.notify_admins(&format!("⚠️ سفارش #{} پرداخت شده ولی پلن آن (#{}) حذف شده و اشتراکی ساخته نشد.\nمشتری: <code>{}</code>\nلطفاً اشتراک را دستی بسازید یا تمدید کنید.", oid, o.2, o.1), None, None).await;
             }
-            self.send(o.1, &format!("⚠️ پرداخت سفارش #{} ثبت شد ولی پلن آن دیگر وجود ندارد و اشتراک خودکار ساخته نشد.\nپشتیبانی آن را دستی پیگیری می‌کند؛ پرداخت شما محفوظ است.", oid), None).await;
+            self.send(o.1, &format!("✅ <b>پرداخت شما ثبت شد</b>\n\n▫️ سفارش: <b>#{}</b>\n\n⏳ پشتیبانی اشتراک شما را دستی می‌سازد.", oid), None).await;
             return;
         };
         // everything read from settings before the database is locked
@@ -7058,7 +7388,7 @@ impl Bot {
                 .await;
                 self.send(
                     o.1,
-                    "⚠️ پرداخت ثبت شد ولی ساخت اشتراک خطا داد؛ پشتیبانی پیگیری می‌کند.",
+                    "✅ <b>پرداخت شما ثبت شد</b>\n\n⏳ ساخت اشتراک کمی طول می‌کشد؛ پشتیبانی پیگیر است.",
                     None,
                 )
                 .await;
@@ -7069,10 +7399,9 @@ impl Bot {
         let renewed = o.3 == "renew" && o.4 > 0;
         let mut head = if o.3 == "upgrade" {
             if crate::upgrade::fresh(&p.category) {
-                format!("⬆️ <b>اشتراک شما به {} ارتقا یافت</b>\n\u{200F}همان لینک و کد اشتراک؛ دوره‌ی تازه‌ی کامل: {} و {}.",
-                    tier_name(u.tier()), ltr(&format!("{} روز", p.days)), ltr(&format!("{} GB", fa_amount(p.gb, 2))))
+                "✅ <b>ارتقای شما انجام شد</b>".to_string()
             } else {
-                format!("⬆️ <b>اشتراک شما به {} ارتقا یافت</b>\nهمان کد اشتراک، همان حجم و همان تاریخ پایان؛ پروتکل‌های جدید باز شد.", ltr(u.tier().badge()))
+                "✅ <b>ارتقای شما انجام شد</b>\n▫️ لینک، حجم و تاریخ همان است".to_string()
             }
         } else if renewed {
             self.tx("txt_renewed")
@@ -7081,7 +7410,7 @@ impl Bot {
         };
         if out.bonus_gb > 0.0 {
             head.push_str(&format!(
-                "\n🎁 هدیه‌ی تمدید به‌موقع: <b>{}+</b>",
+                "\n🎁 هدیه‌ی تمدید به‌موقع: <b>{}</b>",
                 gb_fa(out.bonus_gb)
             ));
         }
@@ -7089,7 +7418,7 @@ impl Bot {
             head.push_str(&format!(
                 "\n🎉 {}: <b>{}</b>",
                 esc(title),
-                gift_line(*days, *gb)
+                gift_text(*days, *gb)
             ));
         }
         let (t, kb) = self.delivery(&head, &u, &p.name);
@@ -7114,10 +7443,13 @@ impl Bot {
         if let Some((gb, days)) = out.bank {
             self.send(
                 o.1,
-                &format!(
-                    "🎁 <b>هدیه‌های دعوت دوستانت</b> به سرویس <b>{}</b> اضافه شد:\n{}",
-                    esc(&u.username),
-                    gift_line(days, gb)
+                &page(
+                    "🎁 پاداش دعوت‌ها اضافه شد",
+                    &[&[
+                        fact("مقدار", &gift_text(days, gb)),
+                        fact("به اشتراک", &esc(&u.username)),
+                    ]
+                    .join("\n")],
                 ),
                 None,
             )
@@ -7167,36 +7499,70 @@ impl Bot {
 
     /// Tells an inviter what their friend's purchase gave them
     async fn tell_referrer(&self, r: &RefOut) {
-        let what = gift_line(r.days, r.gb);
-        let why = if r.first {
-            "دوست شما اولین خرید خود را انجام داد"
+        let what = gift_text(r.days, r.gb);
+        let title = if r.first {
+            "🎉 دوست شما اولین خرید را انجام داد"
         } else {
-            "دوست شما دوباره خرید کرد"
+            "🎉 دوست شما دوباره خرید کرد"
         };
-        match &r.account {
-            Some(name) => {
-                self.send(r.by, &format!("🎉 <b>{}</b>\n\n🎁 پاداش شما به سرویس <b>{}</b> اضافه شد:\n{}\n\nبا هر خرید یا تمدید دوستانتان، دوباره پاداش دریافت می‌کنید 💛", why, esc(name), what),
-                    Some(ik(vec![vec![b(&self.bt("ref"), "ref")]]))).await;
-            }
-            None => {
-                self.send(r.by, &format!("🎉 <b>{}</b>\n\n🎁 این پاداش برای شما ذخیره شد:\n{}\n\nبا اولین خرید یا تمدید شما، به سرویستان اضافه می‌شود.", why, what),
-                    Some(ik(vec![vec![b(&self.bt("buy"), "buy")]]))).await;
-            }
-        }
+        let (facts, go) = match &r.account {
+            Some(name) => (
+                [fact("پاداش", &what), fact("به اشتراک", &esc(name))].join("\n"),
+                "ref",
+            ),
+            None => (
+                [
+                    fact("پاداش", &what),
+                    "▫️ با خرید یا تمدید بعدی به اشتراک شما اضافه می‌شود".to_string(),
+                ]
+                .join("\n"),
+                "buy",
+            ),
+        };
+        self.send(
+            r.by,
+            &page(title, &[&facts]),
+            Some(ik(vec![vec![b(&self.bt(go), go)]])),
+        )
+        .await;
     }
 
     /// A new customer from a friend's link: the first-purchase discount, and the friend hears of it
     async fn welcome_friend(&self, uid: i64, by: i64, name: &str) {
         let pct: i64 = self.db().get("ref_new_pct").parse().unwrap_or(0);
         if self.give_offer(uid, pct, 7 * 86400) {
-            self.send(uid, &format!("🎁 <b>خوش آمدید</b>\n\nبه دعوت دوستتان، <b>{} تخفیف</b> خرید اول تا 7 روز برای شما فعال است.\nاین تخفیف هنگام پرداخت به‌صورت خودکار اعمال می‌شود.", pct_fa(pct)), None).await;
+            self.send(
+                uid,
+                &page(
+                    "🎁 هدیه‌ی خوش‌آمد",
+                    &[&[
+                        fact("تخفیف خرید اول", &pct_fa(pct)),
+                        fact("اعتبار", "7 روز"),
+                    ]
+                    .join("\n")],
+                ),
+                Some(ik(vec![vec![b(&self.bt("buy"), "buy")]])),
+            )
+            .await;
         }
         let n = if name.trim().is_empty() {
             "یک نفر".to_string()
         } else {
             esc(name.trim())
         };
-        self.send(by, &format!("👋 <b>{}</b> با لینک دعوت شما وارد ربات شد.\n\nبا هر خرید یا تمدید ایشان، پاداش حجم برای شما ارسال می‌شود 🎁", n), None).await;
+        self.send(
+            by,
+            &page(
+                "👋 یک دوست با لینک شما آمد",
+                &[&[
+                    fact("نام", &n),
+                    "▫️ با هر خرید او، پاداش شما اضافه می‌شود".to_string(),
+                ]
+                .join("\n")],
+            ),
+            None,
+        )
+        .await;
     }
 
     /// The invite page: what both sides get, the link with a share button, and how it went so far
@@ -7217,46 +7583,46 @@ impl Bot {
             db.get("ref_gb").parse::<f64>().unwrap_or(0.0),
             db.get("ref_days").parse::<i64>().unwrap_or(0),
         );
-        let mut t = "🤝 <b>دعوت از دوستان</b>\n\n".to_string();
+        let mut gives: Vec<String> = vec![];
         if newp > 0 {
-            t.push_str(&format!(
-                "🎁 دوستان شما با لینک دعوت: <b>{} تخفیف</b> در خرید اول\n",
+            gives.push(format!(
+                "🎁 دوست شما: <b>{} تخفیف</b> خرید اول",
                 pct_fa(newp)
             ));
         }
         if gb > 0.0 || days > 0 {
-            t.push_str(&format!(
-                "🥇 با اولین خرید دوستتان: {} برای شما\n",
-                gift_line(days, gb).replace('\n', " ")
+            gives.push(format!(
+                "🥇 شما، با اولین خرید او: <b>{}</b>",
+                gift_text(days, gb)
             ));
         }
         let pf = pct.trim().parse::<f64>().unwrap_or(0.0);
         if pf > 0.0 {
-            t.push_str(&format!(
-                "♾ با <b>هر</b> خرید و تمدید دوستتان: <b>{} حجم</b> همان خرید برای شما\n",
+            gives.push(format!(
+                "♾ شما، با هر خرید او: <b>{} حجم</b> همان خرید",
                 ltr(&format!("{}%", pf))
             ));
         }
-        t.push_str(&format!(
-            "\n📊 دعوت‌ها: <b>{}</b>\n🛒 خریداران: <b>{}</b>\n🎁 پاداش دریافتی: <b>{}</b>",
-            fa_digits(&invited.to_string()),
-            fa_digits(&buyers.to_string()),
-            gb_fa((earned * 10.0).round() / 10.0)
-        ));
+        let mut now_ = vec![
+            fact("دعوت‌شده", &invited.to_string()),
+            fact("خریدار", &buyers.to_string()),
+            fact("پاداش گرفته‌شده", &gb_fa((earned * 10.0).round() / 10.0)),
+        ];
         if bank > 0.0 {
-            t.push_str(&format!(
-                "\n💰 ذخیره برای خرید بعدی شما: <b>{}</b>",
-                gb_fa((bank * 10.0).round() / 10.0)
+            now_.push(fact(
+                "ذخیره برای خرید بعدی",
+                &gb_fa((bank * 10.0).round() / 10.0),
             ));
         }
+        let mut t = page("🤝 دعوت دوستان", &[&gives.join("\n"), &now_.join("\n")]);
         let mut rows: Kb = vec![];
         if me.is_empty() {
             // Telegram did not say the bot's name yet and none is saved: no broken link, a retry instead
-            t.push_str("\n\n⚠️ لینک دعوت لحظاتی دیگر آماده می‌شود؛ لطفاً دوباره همین دکمه را بزنید.");
+            t.push_str("\n\n⚠️ لینک دعوت چند لحظه‌ی دیگر آماده می‌شود.");
         } else {
             let link = format!("https://t.me/{}?start=ref_{}", me, uid);
             t.push_str(&format!(
-                "\n\n🔗 <b>لینک دعوت شما</b>\n{}",
+                "\n\n🔗 <b>لینک شما</b>\n{}",
                 ltr(&format!("<code>{}</code>", esc(&link)))
             ));
             let share = format!(
@@ -7273,10 +7639,7 @@ impl Bot {
                 })
             );
             rows.push(vec![b("📋 کپی لینک دعوت", &format!("copy:{}", link))]);
-            rows.push(vec![b(
-                "📤 ارسال لینک برای دوستان",
-                &format!("url:{}", share),
-            )]);
+            rows.push(vec![b("📤 ارسال برای دوستان", &format!("url:{}", share))]);
         }
         rows.push(vec![b(&self.bt("back"), "home")]);
         (t, ik(rows))
@@ -7388,12 +7751,21 @@ impl Bot {
             .await;
             let left = REJECT_LIMIT - self.rejected_recently(o.1);
             let warn = if left <= 0 {
-                "\n⛔️ به دلیل رسیدهای ردشده‌ی پیاپی، تا 24 ساعت رسید جدید پذیرفته نمی‌شود."
-                    .to_string()
+                "\n▫️ تا 24 ساعت رسید تازه پذیرفته نمی‌شود.".to_string()
             } else {
                 String::new()
             };
-            self.send(o.1, &format!("❌ <b>رسید سفارش #{} رد شد</b> و اشتراکی ساخته نشد.\nاگر واقعاً پرداخت کرده‌اید، با پشتیبانی تماس بگیرید: {}{}", oid, esc(&self.db().get("support")), warn), None).await;
+            self.send(
+                o.1,
+                &format!(
+                    "❌ <b>رسید شما تأیید نشد</b>\n\n▫️ سفارش: <b>#{}</b>\n▫️ پشتیبانی: {}{}",
+                    oid,
+                    esc(&self.db().get("support")),
+                    warn
+                ),
+                None,
+            )
+            .await;
         }
         self.order_msgs
             .lock()
@@ -7409,9 +7781,9 @@ impl Bot {
             Ok(c) => c,
             Err(e) => {
                 let t = if e == "off" {
-                    "⏳ تحویل جایزه‌ها هنوز فعال نشده؛ کمی بعد دوباره امتحان کنید."
+                    "⏳ <b>تحویل جایزه‌ها هنوز شروع نشده</b>\n\n▫️ کمی بعد دوباره امتحان کنید."
                 } else {
-                    "⛔️ این لینک جایزه معتبر نیست."
+                    "⛔️ <b>این لینک جایزه معتبر نیست</b>"
                 };
                 self.send(chat, t, home).await;
                 return;
@@ -7420,7 +7792,7 @@ impl Bot {
         if c.tg != uid {
             self.send(
                 chat,
-                "⛔️ این جایزه متعلق به حساب تلگرام دیگری است و فقط برنده می‌تواند آن را دریافت کند.",
+                "⛔️ <b>این جایزه برای حساب دیگری است</b>\n\n▫️ فقط برنده می‌تواند آن را بگیرد.",
                 home,
             )
             .await;
@@ -7453,7 +7825,7 @@ impl Bot {
             Ok(None) => {
                 self.send(
                     chat,
-                    "✅ این جایزه قبلاً تحویل داده شده.\nاکانتت رو از «سرویس‌های من» ببین.",
+                    "✅ <b>این جایزه را قبلاً گرفته‌اید</b>\n\n▫️ در «سرویس‌های من» آن را ببینید.",
                     home,
                 )
                 .await;
@@ -7467,7 +7839,7 @@ impl Bot {
                 let a = self.app.clone();
                 tokio::spawn(async move { sync::sync_all(&a).await });
                 let head = format!(
-                    "🎁 <b>جایزه‌ی قرعه‌کشی شما آماده است</b> ({} گیگ، {} روزه)",
+                    "🎁 <b>جایزه‌ی شما آماده است</b>\n\n▫️ حجم: <b>{} گیگ</b>\n▫️ اعتبار: <b>{} روز</b>",
                     c.gb, c.days
                 );
                 self.send(
@@ -7492,7 +7864,7 @@ impl Bot {
                 .await;
                 self.send(
                     chat,
-                    "⚠️ ساخت اکانت جایزه ناموفق بود؛ کمی بعد دوباره امتحان کنید.",
+                    "⚠️ <b>جایزه ساخته نشد</b>\n\n▫️ کمی بعد دوباره امتحان کنید.",
                     home,
                 )
                 .await;
@@ -7525,13 +7897,16 @@ impl Bot {
 
     /// The free trial; true when the customer got the new account in the chat
     async fn trial_ok(&self, uid: i64, chat: i64, mid: i64) -> bool {
-        let back = Some(ik(vec![vec![b(&self.bt("back"), "home")]]));
+        let back = Some(ik(vec![
+            vec![b(&self.bt("buy"), "buy")],
+            vec![b(&self.bt("back"), "home")],
+        ]));
         if !self.db().on("trial_on") {
-            self.edit(chat, mid, "تست رایگان فعلاً غیرفعال است.", back)
+            self.edit(chat, mid, "🎁 <b>تست رایگان</b>\n\n▫️ الان فعال نیست.", back)
                 .await;
             return false;
         }
-        let again = "🎁 شما قبلاً تست رایگان خود را دریافت کرده‌اید.\n\n🛒 برای ادامه، از «خرید اشتراک» استفاده کنید.";
+        let again = "🎁 <b>تست رایگان</b>\n\n▫️ شما قبلاً تست خود را گرفته‌اید.";
         if self.trial_taken(uid) {
             self.edit(chat, mid, again, back).await;
             return false;
@@ -7632,8 +8007,13 @@ impl Bot {
                     None,
                 )
                 .await;
-                self.edit(chat, mid, "⚠️ ساخت اکانت تست ناموفق بود.", back)
-                    .await;
+                self.edit(
+                    chat,
+                    mid,
+                    "⚠️ <b>تست ساخته نشد</b>\n\n▫️ چند دقیقه بعد دوباره امتحان کنید.",
+                    back,
+                )
+                .await;
                 false
             }
         }
@@ -7657,6 +8037,7 @@ impl Bot {
         };
         let mini = crate::miniapp::url(&self.app);
         let mut rows: Kb = vec![
+            vec![b("🎉 هدیه و کمپین", &format!("@{}@a:camp", GREEN))],
             vec![b(&orders, "ag:o")],
             vec![b("👥 کاربران و اتصالات", "ag:u")],
             vec![b("⚙️ تنظیمات و تعرفه پلن‌ها", "ag:s")],
@@ -7698,7 +8079,7 @@ impl Bot {
                         b("🔍 جستجوی کاربر", "a:search"),
                         b("➕ ساخت کانفیگ", "a:mk"),
                     ],
-                    vec![b("🎁 هدیه حجم و زمان (جبران قطعی)", "a:gift")],
+                    vec![b("🎉 هدیه و کمپین", "a:camp"), b("🎁 جبران قطعی", "a:gift")],
                     vec![b("🎁 تست رایگان", "a:trial")],
                     back,
                 ],
@@ -7768,7 +8149,7 @@ impl Bot {
                 self.edit(
                     chat,
                     mid,
-                    "👑 <b>پنل مدیریت</b>\nیک بخش را انتخاب کنید:",
+                    "👑 <b>پنل مدیریت</b>\n\n👇 یک بخش را انتخاب کنید:",
                     Some(self.adm_kb()),
                 )
                 .await;
@@ -7833,7 +8214,7 @@ impl Bot {
                     ));
                 }
                 let txt = format!(
-                    "📈 <b>آمار</b>\n\n👥 کاربران: <b>{}</b> (فعال: {})\n🟢 آنلاین: <b>{}</b>\n⛔ منقضی/تمام‌حجم: {}\n📊 مصرف کل: {:.1} GB\n🖥 نودها: {}/{} آنلاین\n\n🤖 کاربران ربات: <b>{}</b>\n🧾 فروش: <b>{}</b> (24 ساعت اخیر: {})\n{}",
+                    "📈 <b>آمار</b>\n\n▫️ اشتراک‌ها: <b>{}</b>\n▫️ فعال: <b>{}</b>\n▫️ آنلاین: <b>{}</b>\n▫️ تمام‌شده: <b>{}</b>\n▫️ مصرف کل: <b>{:.1} گیگ</b>\n▫️ سرورها: <b>{}/{} آنلاین</b>\n\n▫️ کاربران ربات: <b>{}</b>\n▫️ فروش: <b>{}</b>\n▫️ فروش 24 ساعت اخیر: <b>{}</b>\n\n{}",
                     us.len(), us.iter().filter(|u| u.active()).count(), us.iter().filter(|u| u.online > 0).count(),
                     us.iter().filter(|u| !u.active()).count(), us.iter().map(|u| u.used_gb()).sum::<f64>(),
                     ns.iter().filter(|n| n.online).count(), ns.len(), bu, r.count, today, money);
@@ -7897,8 +8278,12 @@ impl Bot {
                     true
                 }
             }
+            "a:camp" => {
+                self.camp_view(chat, mid).await;
+                true
+            }
             "a:gift" => {
-                let txt = "🎁 <b>هدیه‌ی حجم و زمان</b>\n\nبرای جبران قطعی سرورها یا هدیه دادن، روز و گیگ به اشتراک اضافه کنید. به هر کاربری که در ربات است، یک پیام زیبا می‌رود.\n\n👥 <b>همه</b>: همه‌ی کاربران روشن و منقضی‌نشده (بدون اکانت‌های تست)\n👤 <b>یک نفر</b>: کاربر را پیدا کنید و در صفحه‌اش «🎁 هدیه حجم و زمان» را بزنید\n\nزمان یا حجم نامحدود، نامحدود می‌ماند.";
+                let txt = "🎁 <b>هدیه‌ی حجم و زمان</b>\n\n▫️ همه: اشتراک‌های فعال، بدون تست‌ها\n▫️ یک نفر: از صفحه‌ی همان کاربر\n▫️ برای هر کاربر ربات یک پیام می‌رود\n\n👇 برای چه کسی؟";
                 let kb = ik(vec![
                     vec![
                         b("👥 هدیه به همه", "gf:all"),
@@ -7913,7 +8298,7 @@ impl Bot {
             "a:mk" => {
                 set_wait(Wait::Make);
                 {
-                    self.edit(chat, mid, "➕ بفرستید: <code>حجم_گیگ روز تعداد_اتصال [نام]</code>\nمثلاً: <code>50 30 2 ali</code>", back).await;
+                    self.edit(chat, mid, "➕ <b>اشتراک تازه</b>\n\n▫️ قالب: <code>گیگ روز کاربر [نام]</code>\n▫️ مثال: <code>50 30 2 ali</code>\n\n👇 بفرستید:", back).await;
                     true
                 }
             }
@@ -7929,7 +8314,7 @@ impl Bot {
                 kb.push(vec![b("⚡ ساخت دوباره‌ی پلن‌ها از جدول قیمت", "pkp")]);
                 kb.push(vec![b("⬅️ پنل مدیریت", "adm")]);
                 {
-                    self.edit(chat, mid, "📦 <b>پلن‌ها</b>\n🟢 فعال · ⚪️ غیرفعال · 💠 \u{2066}V2Ray\u{2069} · 💠 آمنزیا و وایرگارد · 👑 \u{2066}Kanki VPN\u{2069}\nروی هر پلن بزنید تا همه‌چیزش (نام، نوع سرویس، مدت، حجم، قیمت، تعداد کاربر، کشورها، دسته) را عوض کنید، روشن/خاموش یا حذفش کنید.", Some(ik(kb))).await;
+                    self.edit(chat, mid, "📦 <b>پلن‌ها</b>\n\n▫️ 🟢 فعال\n▫️ ⚪️ غیرفعال\n\n👇 پلن را برای ویرایش انتخاب کنید:", Some(ik(kb))).await;
                     true
                 }
             }
@@ -7952,9 +8337,9 @@ impl Bot {
                 kb.push(vec![b("📦 پلن‌ها", "a:plans")]);
                 kb.push(vec![b("⬅️ پنل مدیریت", "adm")]);
                 let txt = if cats.is_empty() {
-                    "📂 <b>دسته‌بندی‌ها</b>\n\nهنوز دسته‌ای نیست. از صفحه‌ی هر پلن («📂 دسته») یا موقع افزودن پلن، اسم دسته را بدهید تا ساخته شود."
+                    "📂 <b>دسته‌بندی‌ها</b>\n\n▫️ هنوز دسته‌ای نیست.\n▫️ دسته از صفحه‌ی هر پلن ساخته می‌شود."
                 } else {
-                    "📂 <b>دسته‌بندی‌ها</b>\n\nروی هر دسته بزنید تا اسمش را عوض یا حذفش کنید. دسته‌ی هر پلن از صفحه‌ی همان پلن تعیین می‌شود."
+                    "📂 <b>دسته‌بندی‌ها</b>\n\n👇 دسته را برای تغییر نام یا حذف انتخاب کنید:"
                 };
                 self.edit(chat, mid, txt, Some(ik(kb))).await;
                 true
@@ -7976,7 +8361,13 @@ impl Bot {
                         vec![b("⬅️ پنل مدیریت", "adm")],
                     ])
                     .collect());
-                self.edit(chat, mid, "🎨 <b>دکمه‌ها و متن‌ها</b>\n\nاز اینجا متن همه‌ی دکمه‌ها و پیام‌های ربات، لینک‌ها و آموزش‌ها را عوض کنید. دکمه‌های منوی اصلی را می‌شود پنهان هم کرد.", Some(kb)).await;
+                self.edit(
+                    chat,
+                    mid,
+                    "🎨 <b>دکمه‌ها و متن‌ها</b>\n\n👇 چه چیزی را عوض می‌کنید؟",
+                    Some(kb),
+                )
+                .await;
                 true
             }
             "a:btns" => {
@@ -8002,7 +8393,13 @@ impl Bot {
                     );
                 }
                 kb.push(vec![b("⬅️ دکمه‌ها و متن‌ها", "a:ui")]);
-                self.edit(chat, mid, "🔘 <b>دکمه‌ها</b>\n\nبا «🎨 مدیریت دکمه‌ها» همه را یک‌جا با نمونه ببینید و متن، ایموجی پریمیوم و رنگ هر دکمه را عوض کنید؛ یا روی هر دکمه‌ی پایین بزنید (🚫 = پنهان).", Some(ik(kb))).await;
+                self.edit(
+                    chat,
+                    mid,
+                    "🔘 <b>دکمه‌ها</b>\n\n▫️ 🚫 یعنی پنهان\n\n👇 دکمه را انتخاب کنید:",
+                    Some(ik(kb)),
+                )
+                .await;
                 true
             }
             "a:txts" => {
@@ -8014,7 +8411,7 @@ impl Bot {
                 self.edit(
                     chat,
                     mid,
-                    "📝 <b>متن پیام‌ها</b>\n\nروی هر پیام بزنید تا متنش را ببینید و عوض کنید.",
+                    "📝 <b>متن پیام‌ها</b>\n\n👇 پیام را انتخاب کنید:",
                     Some(ik(kb)),
                 )
                 .await;
@@ -8076,7 +8473,7 @@ impl Bot {
                         esc(&v)
                     }
                 };
-                let txt = format!("🔗 <b>لینک‌ها</b>\n\n📱 لینک دانلود اپ:\n{}\n\n💻 لینک دانلود اپ ویندوز:\n{}\n\n💬 پشتیبانی:\n{}\n\n📢 کانال اجباری:\n{}", show("app_link"), show("win_link"), show("support"), show("channel"));
+                let txt = format!("🔗 <b>لینک‌ها</b>\n\n▫️ اپ اندروید:\n{}\n\n▫️ اپ ویندوز:\n{}\n\n▫️ پشتیبانی:\n{}\n\n▫️ کانال اجباری:\n{}", show("app_link"), show("win_link"), show("support"), show("channel"));
                 let kb = ik(vec![
                     vec![
                         b("✏️ لینک دانلود اپ", "set:app_link"),
@@ -8111,20 +8508,20 @@ impl Bot {
                 kb.push(vec![b("➕ آموزش جدید", "gn")]);
                 kb.push(vec![b("⬅️ پنل مدیریت", "adm")]);
                 let txt = if g.is_empty() {
-                    "🎬 <b>آموزش‌ها</b>\n\nهنوز آموزشی نیست، پس دکمه‌ی «آموزش اتصال» به کاربرها نشان داده نمی‌شود.\n«➕ آموزش جدید» را بزنید و ویدیو را بفرستید تا دکمه روشن شود."
+                    "🎬 <b>آموزش‌ها</b>\n\n▫️ هنوز آموزشی نیست.\n▫️ با اولین آموزش، دکمه‌اش برای کاربرها روشن می‌شود."
                 } else {
-                    "🎬 <b>آموزش‌ها</b>\n\n⭐️ آموزش اول همان است که با دکمه‌ی «آموزش اتصال» زیر پیام اشتراک و دانلود اپ فرستاده می‌شود. اگر بیشتر از یکی باشد، دکمه‌ی منوی اصلی فهرست همه را نشان می‌دهد."
+                    "🎬 <b>آموزش‌ها</b>\n\n▫️ ⭐️ آموزش اصلی، زیر پیام اشتراک\n\n👇 آموزش را انتخاب کنید:"
                 };
                 self.edit(chat, mid, txt, Some(ik(kb))).await;
                 true
             }
             "gn" => {
                 set_wait(Wait::GuideNew);
-                self.edit(chat, mid, "🎬 ویدیوی آموزش را بفرستید (یا گیف، فایل، عکس یا یک متن).\nاگر زیر ویدیو متنی بنویسید، خط اولش عنوان آموزش و کلش متن زیر ویدیو می‌شود.", Some(ik(vec![vec![b("⬅️ آموزش‌ها", "a:guides")]]))).await;
+                self.edit(chat, mid, "🎬 <b>آموزش جدید</b>\n\n▫️ ویدیو، گیف، فایل، عکس یا متن\n▫️ خط اول متن، عنوان آموزش می‌شود\n\n👇 بفرستید:", Some(ik(vec![vec![b("⬅️ آموزش‌ها", "a:guides")]]))).await;
                 true
             }
             "a:trial" => {
-                self.edit(chat, mid, &format!("🎁 <b>تست رایگان</b>\n💠 تست {}: {} MB | {} ساعت\n👑 تست VIP اپلیکیشن: {} MB | {} ساعت\n🎁 تخفیف خرید اول بعد از تست اپ: {}٪ تا {} ساعت بعد از پایان تست", ltr("V2Ray"), db.get("trial_mb"), db.get("trial_hours"), db.get("app_trial_mb"), db.get("app_trial_hours"), db.get("app_offer_pct"), db.get("app_offer_hours")),
+                self.edit(chat, mid, &format!("🎁 <b>تست رایگان</b>\n\n▫️ تست {}: <b>{} مگابایت · {} ساعت</b>\n▫️ تست اپلیکیشن: <b>{} مگابایت · {} ساعت</b>\n▫️ تخفیف بعد از تست اپ: <b>{}٪ تا {} ساعت</b>", ltr("V2Ray"), db.get("trial_mb"), db.get("trial_hours"), db.get("app_trial_mb"), db.get("app_trial_hours"), db.get("app_offer_pct"), db.get("app_offer_hours")),
                 Some(ik(vec![vec![b(&format!("{} روشن/خاموش", self.onoff("trial_on")), "tg:trial_on")],
                     vec![b("✏️ حجم V2Ray", "set:trial_mb"), b("✏️ مدت V2Ray", "set:trial_hours")],
                     vec![b("✏️ حجم VIP اپ", "set:app_trial_mb"), b("✏️ مدت VIP اپ", "set:app_trial_hours")],
@@ -8133,11 +8530,15 @@ impl Bot {
             }
             "a:pay" => {
                 let rate = match crate::pay::rates(&self.app).await {
-                    Some(r) => format!("\n\n{}\n⭐️ هر استارز ≈ {} تومان", Self::rate_line(&r), crate::pay::group(crate::pay::star_usd(db) * r.usd_toman)),
-                    None => "\n\n⚠️ قیمت لحظه‌ای الان خوانده نشد (TON و استارز تا خوانده نشود فروخته نمی‌شوند).".into(),
+                    Some(r) => format!(
+                        "\n\n{}\n⭐️ هر استارز ≈ {} تومان",
+                        Self::rate_line(&r),
+                        crate::pay::group(crate::pay::star_usd(db) * r.usd_toman)
+                    ),
+                    None => "\n\n⚠️ قیمت لحظه‌ای خوانده نشد؛ TON و استارز فعلاً بسته‌اند.".into(),
                 };
                 let ton = db.get("ton_address");
-                self.edit(chat, mid, &format!("💳 <b>روش‌های پرداخت</b>\nکارت: {}\nکیف پول TON: <code>{}</code>{}\n\n💎 TON خودکار: مبلغ با قیمت لحظه‌ای، پرداخت با کامنت سفارش، تأیید با خواندن خود شبکه‌ی TON (فقط آدرس عمومی؛ ربات کلید کیف پول ندارد).\n⭐️ استارز: فقط وقتی تلگرام پرداخت را تأیید کند تحویل می‌شود.",
+                self.edit(chat, mid, &format!("💳 <b>روش‌های پرداخت</b>\n\n▫️ کارت: {}\n▫️ کیف پول TON: <code>{}</code>{}\n\n👇 برای روشن یا خاموش کردن بزنید:",
                     esc(&db.get("card_number")), if ton.trim().is_empty() { "—".into() } else { esc(&ton) }, rate),
                 Some(ik(vec![
                     vec![b(&format!("{} کارت", self.onoff("card_on")), "tg:card_on"), b("✏️ شماره", "set:card_number"), b("✏️ نام", "set:card_holder")],
@@ -8189,7 +8590,7 @@ impl Bot {
                     self.edit(
                         chat,
                         mid,
-                        "بفرستید: <code>کد درصد تعداد</code>\nمثلاً: <code>NOWRUZ 20 100</code>",
+                        "🎟 <b>کد تخفیف تازه</b>\n\n▫️ قالب: <code>کد درصد تعداد</code>\n▫️ مثال: <code>NOWRUZ 20 100</code>\n\n👇 بفرستید:",
                         back,
                     )
                     .await;
@@ -8197,7 +8598,7 @@ impl Bot {
                 }
             }
             "a:ref" => {
-                self.edit(chat, mid, &format!("👥 <b>دعوت، تخفیف‌ها و نگه‌داشتن مشتری</b>\n\n🥇 اولین خرید دوست: <b>{} GB + {} روز</b> برای دعوت‌کننده\n♾ هر خرید دوست: <b>{}%</b> حجم برای دعوت‌کننده\n🎁 تخفیف خرید اول دوست: <b>{}%</b>\n⚡ بعد از تست ({}): <b>{}%</b> تا {} ساعت\n💙 بازگشت ({}، 5 روز بعد از پایان): <b>{}%</b> تا {} ساعت\n🔄 هدیه‌ی تمدید به‌موقع: <b>{}%</b> حجم\n\n0 = خاموش.",
+                self.edit(chat, mid, &format!("👥 <b>دعوت و تخفیف‌ها</b>\n\n▫️ اولین خرید دوست: <b>{} گیگ و {} روز</b>\n▫️ هر خرید دوست: <b>{}% حجم</b>\n▫️ تخفیف خرید اول دوست: <b>{}%</b>\n▫️ بعد از تست ({}): <b>{}% تا {} ساعت</b>\n▫️ بازگشت ({}): <b>{}% تا {} ساعت</b>\n▫️ تمدید به‌موقع: <b>{}% حجم</b>\n\n▫️ 0 یعنی خاموش",
                 db.get("ref_gb"), db.get("ref_days"), db.get("ref_pct"), db.get("ref_new_pct"), self.test_code(), db.get("trial_offer_pct"), db.get("trial_offer_hours"),
                 self.back_code(), db.get("back_pct"), db.get("back_hours"), db.get("renew_bonus_pct")),
                 Some(ik(vec![vec![b("✏️ گیگ اولین خرید", "set:ref_gb"), b("✏️ روز اولین خرید", "set:ref_days")],
@@ -8234,7 +8635,13 @@ impl Bot {
                     return true;
                 }
                 set_wait(Wait::BroadcastPin);
-                self.edit(chat, mid, "📌 پیامی که می‌خواید برای همه سنجاق بشه رو بفرستید.\n(یا اول همون پیام رو همین‌جا تو چت ربات سنجاق کنید و دوباره این دکمه رو بزنید.)", back).await;
+                self.edit(
+                    chat,
+                    mid,
+                    "📌 <b>سنجاق برای همه</b>\n\n👇 پیام را بفرستید:",
+                    back,
+                )
+                .await;
                 true
             }
             "a:ch" | "a:cht" => {
@@ -8243,7 +8650,7 @@ impl Bot {
                 }
                 let id = db.get("ch_id");
                 let txt = format!(
-                    "📢 <b>کانال هوشمند</b>\n\nکانال: {}\nوضعیت: {}\nهر {} ساعت یک پست (به‌جز 1 تا 8 صبح)\nپست‌های ارسال‌شده: {}\n\nربات باید ادمین کانال باشد. تنظیمات کامل در پنل وب > ربات فروش.",
+                    "📢 <b>کانال هوشمند</b>\n\n▫️ کانال: {}\n▫️ وضعیت: {}\n▫️ هر <b>{} ساعت</b> یک پست\n▫️ ارسال‌شده: <b>{}</b>\n\n⚠️ ربات باید ادمین کانال باشد.",
                     if id.is_empty() { "تنظیم نشده".to_string() } else { esc(&id) },
                     if db.on("ch_on") { "🟢 روشن" } else { "⚪️ خاموش" },
                     db.get("ch_hours").parse::<i64>().unwrap_or(8), db.get("ch_count").parse::<i64>().unwrap_or(0)
@@ -8302,7 +8709,7 @@ impl Bot {
                 }
                 let msg = match r {
                     Ok(_) => "✅ در کانال منتشر شد.".to_string(),
-                    Err(e) => format!("⚠️ ارسال نشد: <code>{}</code>\nآیدی کانال را در پنل وب بررسی کنید و ربات را ادمین کانال کنید.", esc(&e)),
+                    Err(e) => format!("⚠️ <b>در کانال ارسال نشد</b>\n\n▫️ <code>{}</code>\n▫️ ربات باید ادمین کانال باشد.", esc(&e)),
                 };
                 self.edit(chat, mid, &msg, back).await;
                 true
@@ -8313,8 +8720,8 @@ impl Bot {
                     Ok(code) => {
                         let (_, text) = crate::channel::make_post(&self.app, "offer");
                         match crate::channel::send_to_channel(&self.app, &text).await {
-                            Ok(_) => format!("🔥 کمپین ساخته و منتشر شد.\nکد: <code>{}</code> · 20% · 48 ساعت", esc(&code)),
-                            Err(e) => format!("کد <code>{}</code> ساخته شد ولی ارسال به کانال نشد: <code>{}</code>", esc(&code), esc(&e)),
+                            Ok(_) => format!("🔥 <b>کد تخفیف در کانال منتشر شد</b>\n\n▫️ کد: <code>{}</code>\n▫️ تخفیف: <b>20%</b>\n▫️ اعتبار: <b>48 ساعت</b>", esc(&code)),
+                            Err(e) => format!("⚠️ <b>کد ساخته شد، ولی در کانال ارسال نشد</b>\n\n▫️ کد: <code>{}</code>\n▫️ <code>{}</code>", esc(&code), esc(&e)),
                         }
                     }
                     Err(e) => format!("⚠️ {}", esc(&e)),
@@ -8327,10 +8734,10 @@ impl Bot {
                     chat,
                     mid,
                     &format!(
-                        "⚙️ <b>تنظیمات عمومی</b>\nپشتیبانی: {}\nکانال اجباری: {}\nلینک اپ: {}",
-                        esc(&db.get("support")),
-                        esc(&db.get("channel")),
-                        esc(&db.get("app_link"))
+                        "⚙️ <b>تنظیمات عمومی</b>\n\n▫️ پشتیبانی: {}\n▫️ کانال اجباری: {}\n▫️ لینک اپ: {}",
+                        or_dash(&db.get("support")),
+                        or_dash(&db.get("channel")),
+                        or_dash(&db.get("app_link"))
                     ),
                     Some(ik(vec![
                         vec![
@@ -8392,7 +8799,7 @@ impl Bot {
                 .await;
         };
         let txt = format!(
-            "📦 <b>{}</b>  {}\n\n🛍 نوع سرویس: <b>{}</b>\n📅 مدت: {} روز\n📊 حجم: {}\n💰 قیمت: {} · {}$\n👤 تعداد کاربر: {}\n🌍 کشورها: {}\n📂 دسته: {}\n🏷 برچسب: {}\n💸 قیمت خط‌خورده: {}",
+            "📦 <b>{}</b>  {}\n\n▫️ سرویس: <b>{}</b>\n▫️ مدت: <b>{} روز</b>\n▫️ حجم: <b>{}</b>\n▫️ قیمت: <b>{} · {}$</b>\n▫️ کاربر: <b>{}</b>\n▫️ کشورها: {}\n▫️ دسته: {}\n▫️ برچسب: {}\n▫️ قیمت خط‌خورده: {}",
             esc(&p.name), if active { "🟢 فعال" } else { "⚪️ غیرفعال" },
             match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "💠 V2Ray: لینک ساب V2Ray", crate::access::Tier::Pro => "💠 آمنزیا و وایرگارد: بکاپ آمنزیا و کانفیگ وایرگارد", crate::access::Tier::Vip => "👑 Kanki VPN: اپلیکیشن و کد فعال‌سازی" }, p.days,
             if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() }, toman(p.toman), p.usd, p.conns,
@@ -8462,7 +8869,18 @@ impl Bot {
             ],
             vec![b("⬅️ دسته‌بندی‌ها", "a:cats")],
         ]);
-        self.edit(chat, mid, &format!("📂 <b>{}</b> · {} پلن\n\n{}\n\nبا حذف دسته، پلن‌هایش پاک نمی‌شوند؛ فقط بدون دسته می‌شوند.", esc(&name), n, plans.join("\n")), Some(kb)).await;
+        self.edit(
+            chat,
+            mid,
+            &format!(
+                "📂 <b>{}</b> · {} پلن\n\n{}\n\n▫️ با حذف دسته، پلن‌ها می‌مانند.",
+                esc(&name),
+                n,
+                plans.join("\n")
+            ),
+            Some(kb),
+        )
+        .await;
     }
 
     /// Every customer button, two in a row, as customers see them, to each admin of the bot (the panel's
@@ -8476,7 +8894,7 @@ impl Bot {
         let mut sent = 0;
         let mut last = String::from("the bot has no admin");
         for a in self.admins.iter().filter(|a| only.is_none_or(|o| o == **a)) {
-            let body = json!({"chat_id": a, "text": "👁 <b>پیش‌نمایش دکمه‌های ربات</b>\nهمه‌ی دکمه‌ها با متن، ایموجی پریمیوم و رنگشان؛ روی هر کدام بزنید تا تنظیمش باز شود.", "parse_mode": "HTML", "reply_markup": kb});
+            let body = json!({"chat_id": a, "text": "👁 <b>پیش‌نمایش دکمه‌ها</b>\n\n👇 دکمه را برای تنظیم بزنید:", "parse_mode": "HTML", "reply_markup": kb});
             match self.call_strict("sendMessage", body).await {
                 Ok(_) => sent += 1,
                 Err(e) => last = e,
@@ -8500,7 +8918,10 @@ impl Bot {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(*a, Wait::Icon(k.to_string()));
-            let t = format!("⭐️ <b>ایموجی پریمیوم برای «{}»</b> \n\nهمین حالا یک ایموجی پریمیوم این‌جا بفرستید؛ نمونه‌ی دکمه برایتان می‌آید و مینی‌اپ خودش به‌روز می‌شود.", esc(&self.bt(k)));
+            let t = format!(
+                "⭐️ <b>ایموجی پریمیوم برای «{}»</b>\n\n👇 یک ایموجی پریمیوم بفرستید:",
+                esc(&self.bt(k))
+            );
             if self
                 .send(
                     *a,
@@ -8537,7 +8958,7 @@ impl Bot {
                 true
             }
             Err(why) => {
-                self.send(chat, &format!("⚠️ تلگرام این ایموجی را روی دکمه قبول نکرد و ذخیره نشد.\nدلیل: <code>{}</code>\n\nسازنده‌ی ربات (حسابی که ربات را در BotFather ساخته) باید تلگرام پریمیوم داشته باشد.", esc(&why)), None).await;
+                self.send(chat, &format!("⚠️ <b>تلگرام این ایموجی را قبول نکرد</b>\n\n▫️ دلیل: <code>{}</code>\n▫️ سازنده‌ی ربات باید تلگرام پریمیوم داشته باشد.", esc(&why)), None).await;
                 false
             }
         }
@@ -8557,7 +8978,7 @@ impl Bot {
             "danger" => "🔴 قرمز",
             _ => "⚪️ ساده",
         });
-        let mut txt = format!("🔘 <b>دکمه</b>\n\nمتن فعلی: <b>{}</b>\nپیش‌فرض: {}\nجای دکمه: {}\n⭐️ ایموجی پریمیوم: {}{}",
+        let mut txt = format!("🔘 <b>دکمه</b>\n\n▫️ متن: <b>{}</b>\n▫️ پیش‌فرض: {}\n▫️ جا: {}\n▫️ ایموجی پریمیوم: {}{}",
             esc(&self.bt(k)), esc(def), place,
             if icon.is_some() { "دارد (نمونه‌اش همین دکمه‌ی پایین است)" } else { "ندارد" },
             colour.map(|c| format!("\n🎨 رنگ: {}{}", c, if sk != Some(k) { " (مشترک با دکمه‌های هم‌گروه)" } else { "" })).unwrap_or_default());
@@ -8572,9 +8993,7 @@ impl Bot {
             ));
         }
         if k == "guide" || k == "guide_acc" {
-            txt.push_str(
-                "\n\nاین دکمه فقط وقتی دیده می‌شود که در «🎬 آموزش‌ها» حداقل یک آموزش باشد.",
-            );
+            txt.push_str("\n\n⚠️ بدون آموزش، این دکمه دیده نمی‌شود.");
         }
         // the button itself first: with its premium emoji and colour, the same as customers see it
         let mut rows: Kb = vec![vec![b(&self.bt(k), &format!("bv:{}", k))]];
@@ -8656,7 +9075,7 @@ impl Bot {
             })
             .unwrap_or_default();
         let txt = format!(
-            "🎬 <b>{}</b>{}\nنوع: {}\nمتن زیر آموزش: {}\n📌 در راهنمای اتصال: {}",
+            "🎬 <b>{}</b>{}\n\n▫️ نوع: {}\n▫️ متن: {}\n▫️ در راهنمای اتصال: {}",
             esc(x["title"].as_str().unwrap_or("")),
             if pos == 0 {
                 "  ⭐️ (آموزش اتصال اصلی)"
@@ -8743,7 +9162,7 @@ impl Bot {
                     chat,
                     mid,
                     &format!(
-                        "✏️ مقدار جدید برای {} را بفرستید.\n\nمقدار فعلی:\n<code>{}</code>",
+                        "✏️ <b>{}</b>\n\n▫️ مقدار فعلی:\n<code>{}</code>\n\n👇 مقدار جدید را بفرستید:",
                         key_title(rest),
                         esc(&cur)
                     ),
@@ -8767,7 +9186,7 @@ impl Bot {
             "bv" => self.btn_view(chat, mid, rest).await,
             "bic" if BTNS.iter().any(|x| x.0 == rest) => {
                 set_wait(Wait::Icon(rest.to_string()));
-                self.edit(chat, mid, &format!("⭐️ <b>ایموجی پریمیوم برای «{}»</b>\n\nیک ایموجی پریمیوم (از پک‌های ایموجی تلگرام پریمیوم) بفرستید؛ می‌تواند تنها باشد یا وسط یک متن.\n\nربات یک نمونه از دکمه با همان ایموجی برایتان می‌فرستد و فقط اگر تلگرام قبولش کرد ذخیره می‌کند. ایموجی ساده‌ی اول متن دکمه خودش برداشته می‌شود.\n\nℹ️ تلگرام ایموجی پریمیوم را روی دکمه‌ها فقط وقتی نشان می‌دهد که سازنده‌ی ربات (حسابی که ربات را در BotFather ساخته) پریمیوم باشد.", esc(&self.bt(rest))),
+                self.edit(chat, mid, &format!("⭐️ <b>ایموجی پریمیوم برای «{}»</b>\n\n▫️ سازنده‌ی ربات باید تلگرام پریمیوم داشته باشد.\n\n👇 یک ایموجی پریمیوم بفرستید:", esc(&self.bt(rest))),
                     Some(ik(vec![vec![b("⬅️ انصراف", &format!("bv:{}", rest))]]))).await;
             }
             "bix" => {
@@ -8839,7 +9258,7 @@ impl Bot {
                         }
                     ));
                 }
-                self.edit(chat, mid, &format!("⚡ <b>پلن‌های منتخب</b> (چهار پلن برای هر سطح)\n\n{}\n\nپلن‌های فعلی کنار می‌روند: پلنی که سفارشی به آن اشاره دارد فقط <b>غیرفعال</b> می‌شود (سفارش‌ها و اشتراک‌ها دست نمی‌خورند)، بقیه حذف می‌شوند و این {} پلن اضافه می‌شوند. ادامه؟", list.join("\n"), list.len()),
+                self.edit(chat, mid, &format!("⚡ <b>پلن‌های منتخب</b>\n\n{}\n\n▫️ پلن‌های فعلی کنار می‌روند.\n▫️ سفارش‌ها و اشتراک‌ها دست نمی‌خورند.\n▫️ این <b>{}</b> پلن اضافه می‌شود.\n\n👇 ادامه می‌دهید؟", list.join("\n"), list.len()),
                     Some(ik(vec![vec![b("✅ بله، جایگزین کن", "pkpy")], vec![b("⬅️ نه", "a:plans")]]))).await;
             }
             "pkpy" => {
@@ -9032,7 +9451,7 @@ impl Bot {
                     })
                     .collect();
                 rows.push(vec![b("⬅️ همین آموزش", &format!("gv:{}", id))]);
-                self.edit(chat, mid, &format!("📌 <b>{}</b>\n\nوقتی مشتری در «راهنمای اتصال» این برنامه و دستگاه رو انتخاب کنه، این آموزش هم براش فرستاده می‌شه. هر چند تا رو می‌خواید روشن کنید:", esc(g["title"].as_str().unwrap_or(""))), Some(ik(rows))).await;
+                self.edit(chat, mid, &format!("📌 <b>{}</b>\n\n▫️ در راهنمای اتصالِ برنامه‌های روشن، این آموزش هم فرستاده می‌شود.\n\n👇 برنامه‌ها را انتخاب کنید:", esc(g["title"].as_str().unwrap_or(""))), Some(ik(rows))).await;
             }
             "gu" => {
                 let id: i64 = rest.parse().unwrap_or(0);
@@ -9062,6 +9481,7 @@ impl Bot {
                 self.edit_guides(|g| g.retain(|x| x["id"].as_i64() != Some(id)));
                 self.admin_view(uid, chat, mid, "a:guides").await;
             }
+            "cq" => self.camp_cb(uid, chat, mid, rest).await,
             "gf" if rest == "all" => {
                 set_wait(Wait::Gift(0));
                 self.edit(
@@ -9098,7 +9518,7 @@ impl Bot {
                 .await;
                 let targets = self.gift_targets(days, gb);
                 let (n, sent) = self.give_gift(&targets, days, gb, &why).await;
-                self.edit(chat, mid, &format!("✅ هدیه داده شد\n\n{}\n👥 سرویس‌ها: <b>{}</b>\n✉️ پیام در تلگرام: <b>{}</b> نفر", gift_line(days, gb), n, sent),
+                self.edit(chat, mid, &format!("✅ هدیه داده شد\n\n{}\n👥 سرویس‌ها: <b>{}</b>\n✉️ پیام در تلگرام: <b>{}</b> نفر", gift_text(days, gb), n, sent),
                     Some(ik(vec![vec![b("⬅️ پنل مدیریت", "adm")]]))).await;
             }
             "dd" => {
@@ -9262,7 +9682,7 @@ impl Bot {
                     return;
                 }
                 if k == "ton_address" && crate::pay::raw_address(v).is_none() {
-                    self.send(chat, "⚠️ این آدرس TON درست نیست. آدرس کیف پول رو از Tonkeeper کپی کنید (با UQ یا EQ شروع می‌شه، 48 حرف).", retry(to)).await;
+                    self.send(chat, "⚠️ <b>این آدرس TON درست نیست</b>\n\n▫️ با UQ یا EQ شروع می‌شود و 48 حرف است.", retry(to)).await;
                     return;
                 }
                 // numbers of the referral and offer settings: whole numbers in range (Persian digits too)
@@ -9554,7 +9974,7 @@ impl Bot {
                 });
                 self.send(
                     chat,
-                    "✅ آموزش ذخیره شد. دکمه‌ی «آموزش اتصال» حالا برای کاربرها فعال است.",
+                    "✅ <b>آموزش ذخیره شد</b>\n\n▫️ دکمه‌اش برای کاربرها روشن است.",
                     None,
                 )
                 .await;
@@ -9705,6 +10125,7 @@ impl Bot {
                     }
                 }
             }
+            Wait::Camp(kind) => self.camp_typed(uid, chat, &kind, text).await,
             Wait::Gift(target) => {
                 let (days, gb, why) = match parse_gift(text) {
                     Ok(g) => g,
@@ -9747,7 +10168,7 @@ impl Bot {
                     } else {
                         format!("\n📝 {}", esc(&why))
                     };
-                    self.send(chat, &format!("🎁 <b>هدیه به همه</b>\n\n{}{}\n\n👥 سرویس‌ها: <b>{}</b>\n✉️ پیام در تلگرام: <b>{}</b> نفر\n\nداده شود؟", gift_line(days, gb), note, targets.len(), tgs.len()),
+                    self.send(chat, &format!("🎁 <b>هدیه به همه</b>\n\n{}{}\n\n👥 سرویس‌ها: <b>{}</b>\n✉️ پیام در تلگرام: <b>{}</b> نفر\n\nداده شود؟", gift_text(days, gb), note, targets.len(), tgs.len()),
                         Some(ik(vec![vec![b("✅ بله، هدیه بده", "gfy")], vec![b("⬅️ انصراف", "a:gift")]]))).await;
                     return;
                 }
@@ -9766,11 +10187,11 @@ impl Bot {
                     (0, _) => "ℹ️ چیزی عوض نشد (زمان و حجم این کاربر نامحدود است).".to_string(),
                     (_, 0) => format!(
                         "✅ هدیه داده شد ({})\nاین کاربر در ربات نیست، پیامی نرفت.",
-                        gift_line(days, gb).replace('\n', " ")
+                        gift_text(days, gb)
                     ),
                     _ => format!(
                         "✅ هدیه داده شد ({})\n✉️ پیام برای کاربر رفت.",
-                        gift_line(days, gb).replace('\n', " ")
+                        gift_text(days, gb)
                     ),
                 };
                 self.send(
@@ -9863,7 +10284,7 @@ impl Bot {
         let note = if why.is_empty() {
             String::new()
         } else {
-            format!("\n\n📝 {}", esc(why))
+            format!("📝 {}", esc(why))
         };
         let kb = Some(ik(vec![vec![b(&self.bt("my"), "my")]]));
         let mut sent = 0;
@@ -9871,27 +10292,18 @@ impl Bot {
             let accs: Vec<String> = ids
                 .iter()
                 .filter_map(|id| db.user(*id))
-                .map(|u| {
-                    let left = if u.limit_gb > 0.0 {
-                        gb_fa((u.limit_gb - u.used_gb()).max(0.0))
-                    } else {
-                        "نامحدود".into()
-                    };
-                    format!(
-                        "👤 <b>{}</b>\n📦 حجم باقی‌مانده: <b>{}</b>\n⏳ زمان باقی‌مانده: <b>{}</b>",
-                        esc(&u.username),
-                        left,
-                        fa_digits(&left_text(&u))
-                    )
-                })
+                .map(|u| self.left_facts(&u))
                 .collect();
-            let msg = format!(
-                "{}\n\n{}{}\n\n{}\n\n✨ از همراهی شما سپاسگزاریم 💙",
+            let msg = [
                 self.tx("txt_gift"),
-                gift_line(days, gb),
-                note,
-                accs.join("\n\n")
-            );
+                format!("🎁 هدیه: <b>{}</b>", gift_text(days, gb)),
+                note.clone(),
+                accs.join("\n\n"),
+            ]
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
             if self.send(*tg, &msg, kb.clone()).await.is_some() {
                 sent += 1;
             }
@@ -9901,6 +10313,21 @@ impl Bot {
             }
         }
         (n, sent)
+    }
+
+    /// What is left of one account, for a gift or a reminder
+    pub(crate) fn left_facts(&self, u: &User) -> String {
+        let left = if u.limit_gb > 0.0 {
+            gb_fa((u.limit_gb - u.used_gb()).max(0.0))
+        } else {
+            "نامحدود".into()
+        };
+        [
+            fact("اشتراک", &esc(&u.username)),
+            fact("حجم باقی‌مانده", &left),
+            fact("زمان باقی‌مانده", &fa_digits(&left_text(u))),
+        ]
+        .join("\n")
     }
 
     /// A campaign's message to one customer: with the button to their services (a gift they got) or to the shop
@@ -9993,29 +10420,39 @@ impl Bot {
         self.give_offer(tg, pct, hours * 3600);
         let got = self.offer(tg).0;
         let head = if over {
-            "⏳ <b>تست رایگان شما به پایان رسید</b>"
+            "⏳ تست رایگان شما تمام شد"
         } else {
-            "⏳ <b>تست رایگان شما رو به پایان است</b>"
+            "⏳ تست رایگان شما رو به پایان است"
         };
         if got <= 0 {
             // already bought: no offer, only the way to the shop
             self.send(
                 tg,
-                &format!("{}\n\n👇 برای ادامه، اشتراک کامل خود را فعال کنید.", head),
+                &page(head, &["👇 برای ادامه، یک پلن انتخاب کنید:"]),
                 Some(ik(vec![vec![b(&self.bt("buy"), "buy")]])),
             )
             .await;
             return;
         }
-        let t = format!("{}\n\nامیدواریم از کیفیت سرویس راضی بوده باشید.\nهم‌اکنون می‌توانید با <b>{} تخفیف ویژه</b> اشتراک کامل خود را فعال کنید (معتبر تا {} ساعت).\n\n🎟 کد تخفیف: <code>{}</code>",
-            head, pct_fa(got), fa_digits(&hours.to_string()), self.test_code());
+        let t = page(
+            head,
+            &[
+                &[
+                    fact("تخفیف خرید", &pct_fa(got)),
+                    fact("اعتبار", &format!("{} ساعت", hours)),
+                    fact("کد", &format!("<code>{}</code>", self.test_code())),
+                ]
+                .join("\n"),
+                "✅ تخفیف خودش حساب می‌شود.",
+            ],
+        );
         self.send(
             tg,
             &t,
-            Some(ik(vec![
-                vec![b(&format!("🛒 خرید با {} تخفیف", pct_fa(got)), "buy")],
-                vec![b("👑 پلن‌های VIP", "psv:b:p")],
-            ])),
+            Some(ik(vec![vec![b(
+                &format!("🛒 خرید با {} تخفیف", pct_fa(got)),
+                "buy",
+            )]])),
         )
         .await;
     }
@@ -10067,19 +10504,16 @@ impl Bot {
                         self.db()
                             .set(&format!("rbonus:{}", u.id), &until.to_string());
                     }
-                    let left = if u.limit_gb > 0.0 {
-                        gb_fa((u.limit_gb - u.used_gb()).max(0.0))
+                    let gift = if pct > 0 {
+                        format!("🎁 هدیه‌ی تمدید تا قبل از پایان: <b>{} حجم</b>", pct_fa(pct))
                     } else {
-                        "نامحدود".into()
+                        String::new()
                     };
-                    let mut msg = format!("⏳ <b>اشتراک {} رو به پایان است</b>\n\n📦 حجم باقی‌مانده: <b>{}</b>\n⏳ زمان باقی‌مانده: <b>{}</b>", esc(&u.username), left, fa_digits(&left_text(u)));
-                    if pct > 0 {
-                        msg.push_str(&format!(
-                            "\n\n🎁 با تمدید در همین زمان، <b>{} حجم هدیه</b> دریافت می‌کنید.",
-                            pct_fa(pct)
-                        ));
-                    }
-                    self.send(u.tg_id, &msg, Some(ik(renew(u.id, "🔄 تمدید همین سرویس"))))
+                    let msg = page(
+                        "⏳ اشتراک شما رو به پایان است",
+                        &[&self.left_facts(u), &gift],
+                    );
+                    self.send(u.tg_id, &msg, Some(ik(renew(u.id, &self.bt("renew_this")))))
                         .await;
                     pace().await;
                 }
@@ -10088,7 +10522,18 @@ impl Bot {
             if flag & 4 == 0 {
                 flag |= 4;
                 if mark(flag) {
-                    self.send(u.tg_id, &format!("⛔ <b>اشتراک {} به پایان رسید</b>\n\n👇 برای اتصال مجدد، اشتراک خود را تمدید کنید.", esc(&u.username)), Some(ik(renew(u.id, "🔄 تمدید همین سرویس")))).await;
+                    self.send(
+                        u.tg_id,
+                        &page(
+                            "⛔️ اشتراک شما تمام شد",
+                            &[
+                                &fact("اشتراک", &esc(&u.username)),
+                                "👇 برای اتصال دوباره، تمدید کنید:",
+                            ],
+                        ),
+                        Some(ik(renew(u.id, &self.bt("renew_this")))),
+                    )
+                    .await;
                     pace().await;
                 }
                 continue;
@@ -10116,8 +10561,16 @@ impl Bot {
                     &format!("pc_back:{}", u.tg_id),
                     &(t + hours * 3600).to_string(),
                 );
-                let msg = format!("💙 <b>منتظر بازگشت شما هستیم</b>\n\nاشتراک <b>{}</b> را می‌توانید با <b>{} تخفیف</b> تمدید کنید (معتبر تا {} ساعت).\n\n🎟 کد تخفیف: <code>{}</code>",
-                    esc(&u.username), pct_fa(pct), fa_digits(&hours.to_string()), self.back_code());
+                let msg = page(
+                    "💙 دلتنگ شما هستیم",
+                    &[&[
+                        fact("اشتراک", &esc(&u.username)),
+                        fact("تخفیف تمدید", &pct_fa(pct)),
+                        fact("اعتبار", &format!("{} ساعت", hours)),
+                        fact("کد", &format!("<code>{}</code>", self.back_code())),
+                    ]
+                    .join("\n")],
+                );
                 self.send(
                     u.tg_id,
                     &msg,
@@ -10161,7 +10614,7 @@ impl Bot {
             let told: i64 = self.db().get("bot_conflict_told").parse().unwrap_or(0);
             if now() - conflict < 300 && now() - told > 6 * 3600 {
                 self.db().set("bot_conflict_told", &now().to_string());
-                self.notify_admins_pub("⚠️ <b>یک برنامه‌ی دیگر هم از همین ربات فروش استفاده می‌کند</b> (مثلاً پنل روی سرور قبلی هنوز روشن است).\nهر دو به مشتری‌ها جواب می‌دهند و هر دو در کانال پست می‌گذارند. پنل قدیمی را خاموش کن: <code>systemctl disable --now kanki-panel</code>", None).await;
+                self.notify_admins_pub("⚠️ <b>این ربات در جای دیگری هم روشن است</b>\n\n▫️ مثلاً پنل روی سرور قبلی\n▫️ مشتری‌ها دو جواب می‌گیرند\n\n👇 روی سرور قبلی اجرا کنید:\n<code>systemctl disable --now kanki-panel</code>", None).await;
             }
             // پرداخت‌های ارزی خودکار
             let waiting: Vec<i64> = self
@@ -10196,7 +10649,7 @@ impl Bot {
 /// One step of sending the app's files: what to send now
 fn app_step_text(step: usize) -> String {
     let (_, what, _) = APP_STEPS[step.min(APP_STEPS.len() - 1)];
-    format!("⬆️ <b>قدم {} از {}</b>\n\nفایل {} را همین‌جا بفرستید (به‌صورت فایل).\nاگر این نوع را ندارید «رد شدن» را بزنید؛ فایل قبلی‌اش می‌ماند.", step + 1, APP_STEPS.len(), what)
+    format!("⬆️ <b>قدم {} از {}</b>\n\n▫️ فایل <b>{}</b> را بفرستید.\n▫️ با «رد شدن»، فایل قبلی می‌ماند.", step + 1, APP_STEPS.len(), what)
 }
 
 fn app_step_kb() -> Value {
@@ -10208,7 +10661,7 @@ fn app_step_kb() -> Value {
 
 /// "Which app and how": sent before the config files of one protocol (w = WireGuard, a = AmneziaWG, h = Hysteria2)
 fn gift_prompt(who: &str) -> String {
-    format!("🎁 هدیه برای <b>{}</b>\n\nبفرستید: <code>روز گیگ [دلیل]</code>\nمثلاً: <code>2 10 قطعی سرورها در شب گذشته</code>\n(فقط زمان: <code>1 0</code> · فقط حجم: <code>0 5</code>)\n\nدلیل اختیاری است و در پیام کاربر نوشته می‌شود.", who)
+    format!("🎁 <b>هدیه برای {}</b>\n\n▫️ قالب: <code>روز گیگ [دلیل]</code>\n▫️ مثال: <code>2 10 جبران قطعی</code>\n▫️ فقط زمان: <code>1 0</code>\n▫️ فقط حجم: <code>0 5</code>\n\n👇 بفرستید:", who)
 }
 
 /// "days GB [reason]" (Persian digits too) -> (days, GB, reason)
@@ -10236,16 +10689,16 @@ pub(crate) fn parse_gift(text: &str) -> Result<(i64, f64, String), String> {
     Ok((days, gb, why))
 }
 
-/// "➕ 2 روز\n➕ 10 گیگ"
-fn gift_line(days: i64, gb: f64) -> String {
+/// «10 گیگ و 2 روز»
+pub(crate) fn gift_text(days: i64, gb: f64) -> String {
     let mut v = vec![];
-    if days > 0 {
-        v.push(format!("➕ <b>{}</b> روز", fa_digits(&days.to_string())));
-    }
     if gb > 0.0 {
-        v.push(format!("➕ <b>{}</b> گیگ", fa_amount(gb, 2)));
+        v.push(gb_fa(gb));
     }
-    v.join("\n")
+    if days > 0 {
+        v.push(format!("{} روز", days));
+    }
+    v.join(" و ")
 }
 
 /// Every app of the connection guide on every device it is offered on: (app, device), for pinning a tutorial
@@ -10274,19 +10727,14 @@ fn app_icon(app: &str) -> &'static str {
     }
 }
 
-fn how_app_line(app: &str, os: &str) -> (&'static str, &'static str) {
-    match app {
-        "k" => ("اپلیکیشن کانکی", "همه‌ی سرورها با یک کد فعال‌سازی."),
-        "z" => ("AmneziaVPN", "همه‌ی سرورها با یک فایل بکاپ."),
-        "v" => (
-            match os {
-                "i" => "V2Box",
-                "w" => "v2rayN",
-                _ => "v2rayNG",
-            },
-            "با لینک اشتراک (Xray و Hysteria2).",
-        ),
-        _ => ("WireGuard", "هر سرور یک فایل جدا."),
+fn how_app_name(app: &str, os: &str) -> &'static str {
+    match (app, os) {
+        ("k", _) => "اپلیکیشن کانکی",
+        ("z", _) => "AmneziaVPN",
+        ("v", "i") => "V2Box",
+        ("v", "w") => "v2rayN",
+        ("v", _) => "v2rayNG",
+        _ => "WireGuard",
     }
 }
 
@@ -10294,7 +10742,7 @@ fn how_app_line(app: &str, os: &str) -> (&'static str, &'static str) {
 fn how_target_title(app: &str, os: &str) -> String {
     format!(
         "{} · {}",
-        how_app_line(app, os).0,
+        how_app_name(app, os),
         match os {
             "i" => "آیفون",
             "w" => "ویندوز",
@@ -10304,31 +10752,12 @@ fn how_target_title(app: &str, os: &str) -> String {
 }
 
 fn cfg_help(code: &str) -> String {
-    let easy = "\n\n💡 <b>روش ساده‌تر:</b> همه‌ی سرورها با یک فایل در AmneziaVPN (دکمه‌ی «بکاپ AmneziaVPN»)، یا با کد فعال‌سازی در اپلیکیشن کانکی.";
     match code {
-        "w" => format!("📘 <b>کانفیگ WireGuard</b>\n\n\
-            ✅ سازگار با: <b>WireGuard</b>، <b>AmneziaWG</b> و <b>کانکی</b>\n\
-            🇮🇷 همه‌ی فایل‌ها از راه ایران وصل می‌شوند.\n\n\
-            <b>نحوه‌ی اتصال با WireGuard</b>\n<blockquote expandable>\
-            1. برنامه‌ی WireGuard را از Google Play نصب کنید.\n\
-            2. فایل زیر را با یک لمس دانلود کنید.\n\
-            3. در برنامه: <code>➕ › Import from file or archive</code> و همین فایل را انتخاب کنید.\n\
-            4. کلید کنار نام کانفیگ را روشن کنید ✅</blockquote>{}", easy),
-        "a" => format!("📙 <b>کانفیگ AmneziaWG</b>\n\n\
-            ⚠️ این کانفیگ با برنامه‌ی WireGuard معمولی <b>متصل نمی‌شود</b>.\n\
-            ✅ فقط با: <b>کانکی</b> یا <b>AmneziaWG</b>\n\n\
-            <b>نحوه‌ی اتصال با AmneziaWG</b>\n<blockquote expandable>\
-            1. برنامه‌ی AmneziaWG را از Google Play نصب کنید.\n\
-            2. فایل زیر را با یک لمس دانلود کنید.\n\
-            3. در برنامه: <code>➕ › Import from file or archive</code> و همین فایل را انتخاب کنید.\n\
-            4. کلید کنار نام کانفیگ را روشن کنید ✅</blockquote>{}", easy),
-        _ => format!("📗 <b>کانفیگ Hysteria2</b>\n\n\
-            ✅ سازگار با: <b>کانکی</b>، <b>Hiddify</b> و <b>v2rayNG</b>\n\n\
-            <b>نحوه‌ی اتصال با Hiddify یا v2rayNG</b>\n<blockquote expandable>\
-            1. برای کپی، روی لینک زیر بزنید.\n\
-            2. در برنامه: <code>➕ › Import from clipboard</code>\n\
-            3. کانفیگ را انتخاب کنید و دکمه‌ی اتصال را بزنید ✅</blockquote>{}", easy),
+        "w" => "📥 <b>فایل‌های WireGuard</b>\n\n▫️ برنامه: <b>WireGuard</b>\n▫️ در برنامه: <code>➕ › Import from file</code>",
+        "a" => "📥 <b>فایل‌های AmneziaWG</b>\n\n▫️ برنامه: <b>AmneziaWG</b> یا <b>AmneziaVPN</b>\n▫️ در برنامه: <code>➕ › Import from file</code>\n⚠️ با برنامه‌ی WireGuard معمولی وصل نمی‌شود",
+        _ => "📥 <b>لینک‌های Hysteria2</b>\n\n▫️ برنامه: <b>v2rayNG</b> یا <b>V2Box</b>\n▫️ در برنامه: <code>➕ › Import from clipboard</code>",
     }
+    .to_string()
 }
 
 /// The plan's dollar price: its own, or the toman price at the admin's rate (Sales › Toman per dollar)
@@ -10597,6 +11026,7 @@ mod flow_tests {
             pend: Mutex::new(HashMap::new()),
             answered: Mutex::new(Default::default()),
             gifts: Mutex::new(HashMap::new()),
+            camp_notes: Mutex::new(HashMap::new()),
             order_msgs: Mutex::new(HashMap::new()),
             members: Mutex::new(HashMap::new()),
             me_name: Mutex::new(String::new()),
@@ -10704,7 +11134,7 @@ mod flow_tests {
         )
         .await;
         assert!(
-            last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"),
+            last(&log, buyer).contains("این لینک تمدید دیگر معتبر نیست"),
             "{}",
             last(&log, buyer)
         );
@@ -10714,7 +11144,7 @@ mod flow_tests {
             "/start rn_ZZZZZZZZZZZZZZZZZZZZZZ",
         )
         .await;
-        assert!(last(&log, buyer).contains("منقضی شده یا قبلاً استفاده شده"));
+        assert!(last(&log, buyer).contains("این لینک تمدید دیگر معتبر نیست"));
         // someone else's account by the button alone (no handover): never a renewal of it
         let other = 7302;
         tap(&bot, from(other, "Reza", "reza"), &rpl).await;
@@ -10950,7 +11380,7 @@ mod flow_tests {
         let want = toman(crate::shop::pricing(db).price("vip", 25.0, 30, 1, true));
         assert!(
             t.replace(['\u{2066}', '\u{2069}'], "").contains(
-                "📦 <b>پلن 25 گیگ · 30 روزه · 1 کاربر</b>\n▫️ سرویس: اپلیکیشن Kanki VPN · اختصاصی"
+                "▫️ سرویس: <b>👑 Kanki VPN</b>\n▫️ حجم: <b>25 گیگ</b>\n▫️ مدت: <b>30 روز</b>\n▫️ کاربر همزمان: <b>1</b>"
             ) && t.contains(&want),
             "{} / {}",
             t,
@@ -10989,8 +11419,9 @@ mod flow_tests {
         let t = last(&log, buyer);
         assert!(!t.contains("300,000") && !t.contains("GB"), "{}", t);
         assert!(
-            bs.iter()
-                .any(|b| b.0 == "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 300,000 ت" && b.2.is_empty()),
+            bs.iter().any(
+                |b| b.0 == "\u{200F}50 گیگ · 30 روزه · 2 کاربر | 300,000 ت" && b.2 == "success"
+            ),
             "{:?}",
             bs
         );
@@ -11196,31 +11627,29 @@ mod flow_tests {
         );
         let t = last(&log, buyer);
         assert!(
-            t.contains("خرید شما با موفقیت انجام شد")
-                && t.contains("/v2")
-                && t.contains("📦 پلن: <b>Std</b>"),
+            t.contains("خرید شما انجام شد")
+                && t.contains("/sub/h/")
+                && t.contains("▫️ پلن: <b>Std</b>"),
             "{}",
             t
         );
-        // the link sits in the collapsible box, isolated left to right outside its <code>
+        // the link is isolated left to right outside its <code>
         assert!(
-            t.contains("<blockquote expandable>")
-                && t.contains("\u{2066}<code>")
-                && !t.contains("کد فعال‌سازی اپلیکیشن"),
+            t.contains("\u{2066}<code>") && !t.contains("کد ورود اپلیکیشن"),
             "{}",
             t
         );
         // the short delivery: the one-tap copy of the link, the apps, the tutorial (when there is one) and support
         let full = buttons(&log, buyer);
         assert!(
-            full.iter().any(|b| b.0 == "📋 کپی لینک V2Ray"
+            full.iter().any(|b| b.0 == "📋 کپی لینک اشتراک"
                 && b.1.starts_with("copy:https://")
-                && b.1.contains("/v2")),
+                && b.1.contains("/sub/h/")),
             "{:?}",
             full
         );
         assert!(
-            !full.iter().any(|b| b.0 == "📋 کپی کد فعال‌سازی اپ"),
+            !full.iter().any(|b| b.0 == "📋 کپی کد ورود"),
             "a v2ray account has no app code to copy: {:?}",
             full
         );
@@ -11248,7 +11677,7 @@ mod flow_tests {
                 .filter(|b| b.1.starts_with("hw:") && b.1.matches(':').count() == 3)
                 .map(|b| b.0.clone())
                 .collect::<Vec<_>>(),
-            vec!["✅ V2Box (پیشنهادی)".to_string()],
+            vec!["🚀 V2Box".to_string()],
             "{:?}",
             bs
         );
@@ -11260,7 +11689,7 @@ mod flow_tests {
         .await;
         let t = last(&log, buyer);
         assert!(
-            t.contains("Add subscription") && t.contains("/v2") && !t.contains("AmneziaVPN"),
+            t.contains("Add subscription") && t.contains("/sub/h/") && !t.contains("AmneziaVPN"),
             "{}",
             t
         );
@@ -11271,7 +11700,7 @@ mod flow_tests {
             .iter()
             .any(|(m, v)| m == "sendMessage"
                 && v["chat_id"] == 4242
-                && v["text"].as_str().unwrap_or("").contains("/v2")));
+                && v["text"].as_str().unwrap_or("").contains("/sub/h/")));
         // a second tap on approve: already decided
         tap_id(
             &bot,
@@ -11312,7 +11741,7 @@ mod flow_tests {
         )
         .await;
         assert!(
-            last(&log, buyer).contains("همان سطح"),
+            last(&log, buyer).contains("این پلن برای تمدید نیست"),
             "{}",
             last(&log, buyer)
         );
@@ -11352,14 +11781,14 @@ mod flow_tests {
             "{:?}",
             bs
         );
-        // the admin menu: four groups
+        // the admin menu: the gift and the campaigns first, then four groups
         tap(&bot, from(ADMIN, "Admin", "admin"), "adm").await;
         let g: Vec<String> = buttons(&log, ADMIN).into_iter().map(|b| b.1).collect();
         // first the whole management in the admin mini app (3.48), then the four groups
-        assert_eq!(g.len(), 6);
+        assert_eq!(g.len(), 7);
         assert!(g[0].ends_with("/tg/?admin=bot"), "{}", g[0]);
-        assert_eq!(&g[1..5], &["ag:o", "ag:u", "ag:s", "ag:t"]);
-        assert_eq!(g[5], "home");
+        assert_eq!(&g[1..6], &["a:camp", "ag:o", "ag:u", "ag:s", "ag:t"]);
+        assert_eq!(g[6], "home");
         // 4.0: the sales bot only sells: no backup, no server or tunnel state, on any of its admin pages, and an old
         // message's button for one does nothing
         for page in ["adm", "ag:o", "ag:u", "ag:s", "ag:t", "a:gen"] {
@@ -11467,6 +11896,23 @@ mod flow_tests {
         let u = bot.create_account(c, 50.0, 30, 1, "order #1").unwrap();
         let (t, kb) = bot.delivery(&bot.tx("txt_bought"), &u, "VIP 50 GB");
         bot.send(c, &t, Some(kb)).await;
+        for (svc, title) in [("basic", "تحویل V2Ray"), ("pro", "تحویل آمنزیا و وایرگارد")]
+        {
+            step(title);
+            let o = bot.create_account_svc(c, 60.0, 30, 2, "", 0, svc).unwrap();
+            let (t, kb) = bot.delivery(&bot.tx("txt_bought"), &o, "");
+            bot.send(c, &t, Some(kb)).await;
+            step(&format!("{} › راهنمای اندروید", title));
+            let app = if svc == "basic" { "v" } else { "z" };
+            tap(
+                &bot,
+                from(c, "Sara", "sara"),
+                &format!("hw:{}:a:{}", o.id, app),
+            )
+            .await;
+            step(&format!("{} › صفحه‌ی اشتراک", title));
+            tap(&bot, from(c, "Sara", "sara"), &format!("acc:{}", o.id)).await;
+        }
         step("راهنمای اتصال › اندروید");
         tap(&bot, from(c, "Sara", "sara"), &format!("hw:{}:a", u.id)).await;
         step("📦 سرویس‌های من");
@@ -11499,8 +11945,19 @@ mod flow_tests {
         step("ادمین › /start و پنل مدیریت");
         say(&bot, from(ADMIN, "Admin", "admin"), "/start").await;
         tap(&bot, from(ADMIN, "Admin", "admin"), "adm").await;
-        step("ادمین › آمار");
-        tap(&bot, from(ADMIN, "Admin", "admin"), "a:stats").await;
+        for (title, data) in [
+            ("ادمین › هدیه و کمپین", "a:camp"),
+            ("ادمین › هدیه به همه › مقدار", "cq:g"),
+            ("ادمین › هدیه به همه › پیش‌نمایش", "cq:g:5:0"),
+            ("ادمین › هدیه به همه › انجام", "cq:g:5:0:go"),
+            ("ادمین › تخفیف › پیش‌نمایش", "cq:d:20:1"),
+            ("ادمین › پلن‌ها", "a:plans"),
+            ("ادمین › تنظیمات عمومی", "a:gen"),
+            ("ادمین › آمار", "a:stats"),
+        ] {
+            step(title);
+            tap(&bot, from(ADMIN, "Admin", "admin"), data).await;
+        }
         step("ادمین › دعوت و تخفیف‌ها");
         tap(&bot, from(ADMIN, "Admin", "admin"), "a:ref").await;
         let out = std::env::var("TOUR_OUT").unwrap_or_else(|_| "/tmp/bot_tour.json".into());
@@ -11519,12 +11976,18 @@ mod flow_tests {
         // an older custom welcome and button text give way once to the new layout
         db.set("welcome", "old long welcome");
         db.set("btn_my", "📊 old");
+        // so do the colours of the old layout; one the admin picks after that stays
+        db.set("bst_miniapp", "danger");
         assert!(ux_once(db));
+        assert_eq!(db.get("bst_miniapp"), "");
+        db.set("bst_miniapp", "danger");
         assert!(!ux_once(db));
+        assert_eq!(db.get("bst_miniapp"), "danger");
+        db.set("bst_miniapp", "");
         let c = 7801;
         say(&bot, from(c, "Sara", "sara"), "/start").await;
         let t = last(&log, c);
-        assert_eq!(t, "✨ <b>به کانکی وی‌پی‌ان خوش آمدید</b>\n\nسرویس اختصاصی و یکپارچه برای دسترسی آزاد، امن و پایدار.\n\n♦️ تحویل آنی و خودکار بلافاصله پس از پرداخت\n♦️ اپلیکیشن اختصاصی کانکی وی‌پی‌ان و پشتیبانی از کلاینت‌های استاندارد\n♦️ مدیریت کامل اشتراک، حجم و تمدید در ربات و مینی‌اپ\n\n👇 برای شروع، بخش مورد نظر خود را انتخاب کنید:");
+        assert_eq!(t, "👋 <b>به کانکی وی‌پی‌ان خوش آمدید</b>\n\n▫️ تحویل فوری بعد از پرداخت\n▫️ سرعت بالا و اتصال پایدار\n▫️ پشتیبانی همیشه در دسترس\n\n👇 از منوی زیر انتخاب کنید:");
         assert!(
             !t.chars().any(|c| ('\u{06F0}'..='\u{06F9}').contains(&c)),
             "English digits only: {}",
@@ -11537,7 +12000,7 @@ mod flow_tests {
         db.set("brand_name", "Nova");
         say(&bot, from(c, "Sara", "sara"), "/start").await;
         assert!(
-            last(&log, c).starts_with("✨ <b>به Nova خوش آمدید</b>"),
+            last(&log, c).starts_with("👋 <b>به Nova خوش آمدید</b>"),
             "{}",
             last(&log, c)
         );
@@ -11567,10 +12030,34 @@ mod flow_tests {
         assert_eq!(
             rows,
             vec![
-                vec!["🛒 خرید اشتراک", "🎁 تست رایگان"],
-                vec!["📦 سرویس‌های من", "🔄 تمدید اشتراک"],
-                vec!["📱 دانلود اپلیکیشن", "📖 راهنمای اتصال"],
-                vec!["🤝 دعوت از دوستان", "💬 پشتیبانی"]
+                vec!["🛒 خرید اشتراک"],
+                vec!["🔄 تمدید اشتراک", "🎁 تست رایگان"],
+                vec!["📦 سرویس‌های من", "📱 دانلود اپلیکیشن"],
+                vec!["📖 راهنمای اتصال", "🤝 دعوت دوستان"],
+                vec!["💬 پشتیبانی"]
+            ]
+        );
+        // 4.2: blocks of one colour from the top (green, blue, red), never a chessboard
+        let tones: Vec<Vec<String>> = v["reply_markup"]["inline_keyboard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| b["style"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            tones,
+            vec![
+                vec!["success"],
+                vec!["success", "success"],
+                vec!["primary", "primary"],
+                vec!["primary", "primary"],
+                vec!["danger"]
             ]
         );
         // the admin's menu has the management row under them
@@ -11701,7 +12188,7 @@ mod flow_tests {
         bot.retention(now()).await;
         assert!(
             last(&log, c).contains("رو به پایان است")
-                && last(&log, c).contains("\u{2066}10%\u{2069} حجم هدیه")
+                && last(&log, c).contains("\u{2066}10%\u{2069} حجم</b>")
                 && last(&log, c).contains("50 گیگ"),
             "{}",
             last(&log, c)
@@ -11719,7 +12206,11 @@ mod flow_tests {
             "{}",
             r.limit_gb
         );
-        assert!(last(&log, c).contains("5 گیگ+"), "{}", last(&log, c));
+        assert!(
+            last(&log, c).contains("هدیه‌ی تمدید به‌موقع: <b>5 گیگ</b>"),
+            "{}",
+            last(&log, c)
+        );
         // a second renewal gets no second gift
         let lim = r.limit_gb;
         let o = order(&bot, c, plan, "renew", u.id, "approved");
@@ -11732,7 +12223,7 @@ mod flow_tests {
         )
         .unwrap();
         bot.retention(now()).await;
-        assert!(last(&log, c).contains("به پایان رسید"));
+        assert!(last(&log, c).contains("اشتراک شما تمام شد"));
         db.exec(
             "UPDATE users SET expires_at=?1 WHERE id=?2",
             &[&(now() - 5 * 86400 - 60), &u.id],
@@ -11860,7 +12351,7 @@ mod flow_tests {
 👑 اپلیکیشن Kanki VPN · اختصاصی
 اتصال با یک کلیک، پینگ پایین و سرورهای خلوت اختصاصی
 
-👇 سرویس مورد نظرت رو انتخاب کن:"
+👇 سرویس خود را انتخاب کنید:"
         );
         // every Persian line of the head opens right to left (a mark or a Persian first letter)
         for line in t.lines().filter(|l| !l.is_empty()) {
@@ -11894,12 +12385,12 @@ mod flow_tests {
                 "💠 اشتراک 🔸 V2Ray 🔸 اقتصادی",
                 "💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای",
                 "👑 اپلیکیشن 🔸 Kanki VPN 🔸 اختصاصی",
-                "🛍️ فروشگاه مینی‌اپ",
+                "🛍️ فروشگاه",
                 "↩️ بازگشت"
             ]
         );
         assert!(
-            !labels.iter().any(|l| l.contains("ساخت پلن دلخواه")),
+            !labels.iter().any(|l| l.contains("پلن دلخواه")),
             "{:?}",
             labels
         );
@@ -11990,23 +12481,17 @@ mod flow_tests {
                 "{}",
                 head
             );
-            assert!(
-                head.ends_with("\n\n👇 پلن مورد نظر را انتخاب کنید:"),
-                "{}",
-                head
-            );
+            assert!(head.ends_with("\n\n👇 پلن خود را انتخاب کنید:"), "{}", head);
             assert!(
                 head.matches('\u{2066}').count() == head.matches('\u{2069}').count(),
                 "{}",
                 head
             );
-            // the featured plans stand out in green
+            // 4.2: the plans are one green block
             assert!(
                 bs.iter()
                     .filter(|b| b.1.starts_with("pl:"))
-                    .all(|b| (b.2 == "success")
-                        == (b.0.trim_start_matches('\u{200F}').starts_with('🔥')
-                            || b.0.trim_start_matches('\u{200F}').starts_with('⭐'))),
+                    .all(|b| b.2 == "success"),
                 "{:?}",
                 bs
             );
@@ -12018,7 +12503,13 @@ mod flow_tests {
         )
         .unwrap();
         tap(&bot, from(buyer, "Sara", "sara"), "psv:b:p").await;
-        assert!(last(&log, buyer).ends_with("\n\n🎁 تخفیف \u{2066}15%\u{2069} خرید اول شما هنگام پرداخت اعمال می‌شود.\n👇 پلن مورد نظر را انتخاب کنید:"), "{}", last(&log, buyer));
+        assert!(
+            last(&log, buyer).ends_with(
+                "\n\n🎁 تخفیف خرید اول: <b>\u{2066}15%\u{2069}</b>\n\n👇 پلن خود را انتخاب کنید:"
+            ),
+            "{}",
+            last(&log, buyer)
+        );
         // 3.82: a PRO account: its name in the account message, the configs page, no V2Ray link and no app code
         let u = bot
             .create_account_svc(buyer, 20.0, 30, 1, "", 0, "pro")
@@ -12183,14 +12674,14 @@ mod flow_tests {
             let t = last(&log, buyer);
             let plain = t.replace(['\u{2066}', '\u{2069}', '\u{200F}'], "");
             let label = match svc.as_str() {
-                "basic" => "▫️ سرویس: V2Ray · اقتصادی",
-                "pro" => "▫️ سرویس: آمنزیا و وایرگارد · حرفه‌ای",
-                _ => "▫️ سرویس: اپلیکیشن Kanki VPN · اختصاصی",
+                "basic" => "💠 V2Ray",
+                "pro" => "💠 آمنزیا و وایرگارد",
+                _ => "👑 Kanki VPN",
             };
             assert!(
                 plain.starts_with(&format!(
-                    "📦 <b>پلن {} گیگ · {} روزه · {} کاربر</b>\n{}\n",
-                    gb, days, users, label
+                    "<b>🧾 فاکتور خرید</b>\n\n▫️ سرویس: <b>{}</b>\n▫️ حجم: <b>{} گیگ</b>\n▫️ مدت: <b>{} روز</b>\n▫️ کاربر همزمان: <b>{}</b>\n\n💰 مبلغ: ",
+                    label, gb, days, users
                 )),
                 "{}",
                 t
@@ -12344,14 +12835,10 @@ mod flow_tests {
             let d = crate::api::web_data(&bot.app, u);
             assert_eq!(d["sections"]["v2ray"].as_bool(), Some(v2), "{}", d);
             assert_eq!(d["v2"].as_array().map(|a| a.is_empty()), Some(!v2), "{}", d);
-            assert_eq!(
-                d["code"].as_str().map(|c| !c.is_empty()),
-                Some(code),
-                "{}",
-                d
-            );
+            assert!(d.get("code").is_none(), "{}", d);
             let t = bot.account_text(u);
-            assert_eq!(t.contains("لینک اشتراک V2Ray"), v2, "{}", t);
+            assert_eq!(t.contains("🔗 <b>لینک اشتراک</b>"), v2, "{}", t);
+            assert_eq!(t.contains("🔗 <b>صفحه‌ی کانفیگ‌ها</b>"), wg, "{}", t);
             assert_eq!(t.contains(&u.sub_code()), code, "{}", t);
         }
         // the V2Ray link of the PRO account answers nothing to a V2Ray client (no config in it)
@@ -12410,10 +12897,7 @@ mod flow_tests {
         );
         let t = last(&log, c);
         assert!(
-            t.contains("لینک اشتراک V2Ray")
-                && t.contains("AmneziaVPN · WireGuard")
-                && t.contains("شامل هر دو سرویس")
-                && !t.contains("کد فعال‌سازی"),
+            t.contains("لینک اشتراک") && t.contains("/sub/h/") && !t.contains("کد ورود"),
             "{}",
             t
         );
@@ -12421,7 +12905,7 @@ mod flow_tests {
             buttons(&log, c)
                 .iter()
                 .any(|b| b.1 == format!("amz:{}", tr.id))
-                && buttons(&log, c).iter().any(|b| b.0 == "📋 کپی لینک V2Ray"),
+                && buttons(&log, c).iter().any(|b| b.0 == "📋 کپی لینک اشتراک"),
             "{:?}",
             buttons(&log, c)
         );
@@ -12440,7 +12924,7 @@ mod flow_tests {
         assert!(!crate::api::v2_groups(&bot.app, &tr).is_empty());
         let d = crate::api::web_data(&bot.app, &tr);
         assert!(
-            d["sections"]["v2ray"] == true && d["sections"]["amnezia"] == true && d["code"] == "",
+            d["sections"]["v2ray"] == true && d["sections"]["amnezia"] == true,
             "{}",
             d
         );
@@ -12517,10 +13001,7 @@ mod flow_tests {
         );
         let t = last(&log, buyer);
         assert!(
-            t.contains("0.252 TON")
-                && t.contains(&memo)
-                && t.contains("317,655 تومان")
-                && t.contains(MY_TON),
+            t.contains("0.252 TON") && t.contains(&memo) && t.contains(MY_TON),
             "{}",
             t
         );
@@ -12582,10 +13063,7 @@ mod flow_tests {
         assert_eq!(last_order(&bot, buyer).2, "done");
         assert_eq!(db.users_of_tg(buyer).len(), 1);
         assert!(log.lock().unwrap().iter().any(|(m, v)| m == "sendMessage"
-            && v["text"]
-                .as_str()
-                .unwrap_or("")
-                .contains("روی شبکه‌ی TON تأیید شد")));
+            && v["text"].as_str().unwrap_or("").contains("پرداخت شما رسید")));
         // the same transaction cannot pay a second order (sent as a link)
         tap(&bot, from(buyer, "Ali", "ali"), "buy").await;
         paying(&bot, buyer).await;
@@ -12838,7 +13316,7 @@ mod flow_tests {
         paying(&bot, buyer).await;
         // the Stars and TON amounts each alone on a line, isolated left to right
         assert!(
-            last(&log, buyer).contains("\n⭐️ معادل: \u{2066}23 Stars\u{2069}"),
+            last(&log, buyer).contains("\n⭐️ معادل: <b>\u{2066}23 Stars\u{2069}</b>"),
             "{}",
             last(&log, buyer)
         );
@@ -13034,7 +13512,7 @@ mod flow_tests {
         tap(&bot, z(), "pay:card").await;
         bot.on_message(&photo(z(), "R1", 90_001)).await;
         assert_eq!(orders().len(), 1);
-        assert!(last(&log, 7712).contains("قبلاً برای یک سفارش"));
+        assert!(last(&log, 7712).contains("قبلاً ثبت شده"));
         // the same picture uploaded again (a new id, the same size): taken, and the admin is told of the first one
         bot.on_message(&photo(z(), "R2", 90_001)).await;
         assert_eq!(orders().len(), 2);
@@ -13110,7 +13588,7 @@ mod flow_tests {
         let bs = buttons(&log, tg);
         assert_eq!(
             (bs[0].0.as_str(), bs[0].2.as_str()),
-            ("✅ اپلیکیشن کانکی وی‌پی‌ان (پیشنهادی)", "success"),
+            ("📱 اپلیکیشن کانکی وی‌پی‌ان", "success"),
             "{:?}",
             bs
         );
@@ -13124,7 +13602,7 @@ mod flow_tests {
             "qg",
         )
         .await;
-        assert!(answers(&log, "qg")[0].contains("فعال نیست"));
+        assert!(answers(&log, "qg")[0].contains("برای سرویس شما نیست"));
         // a tutorial pinned to «Kanki · Android» comes with it; the admin pins it with a switch
         bot.save_guides(&[json!({"id": 1, "title": "Kanki", "kind": "text", "file": "", "caption": "ویدیوی کانکی"})]);
         tap(&bot, from(ADMIN, "Admin", "admin"), "gwt:1:k:a").await;
@@ -13166,7 +13644,7 @@ mod flow_tests {
         .await;
         let t = last(&log, tg);
         assert!(
-            t.contains("لینک اشتراک V2Ray") && t.contains("/v2") && t.contains("Add subscription"),
+            t.contains("🔗 لینک اشتراک") && t.contains("/sub/h/"),
             "{}",
             t
         );
@@ -13234,13 +13712,13 @@ mod flow_tests {
             let mini = crate::miniapp::url(&bot.app);
             let want: Vec<Vec<&str>> = if mini.starts_with("https://") {
                 vec![
-                    vec!["📋 کپی کد فعال‌سازی اپ"],
+                    vec!["📋 کپی کد ورود"],
                     vec!["🤖 دانلود اندروید", "💻 دانلود ویندوز"],
                     vec!["👤 مدیریت اشتراک", "💬 پشتیبانی"],
                 ]
             } else {
                 vec![
-                    vec!["📋 کپی کد فعال‌سازی اپ"],
+                    vec!["📋 کپی کد ورود"],
                     vec!["🤖 دانلود اندروید", "💻 دانلود ویندوز"],
                     vec!["💬 پشتیبانی"],
                 ]
@@ -13282,7 +13760,7 @@ mod flow_tests {
         bot.db().set("app_link", "");
         let (_, kb) = bot.delivery("✅", &vip, "P");
         assert!(!kb.to_string().contains("دانلود"), "{}", kb);
-        assert_eq!(rows_of(&kb)[0][0].0, "📋 کپی کد فعال‌سازی اپ");
+        assert_eq!(rows_of(&kb)[0][0].0, "📋 کپی کد ورود");
         // BASIC and PRO keep their own delivery: the device chooser with iPhone and the account page
         for svc in ["basic", "pro"] {
             let u = bot.create_account_svc(tg, 20.0, 30, 1, "", 0, svc).unwrap();
@@ -13329,29 +13807,26 @@ mod flow_tests {
         for (u, sub, app) in [(&v, true, false), (&g, false, false), (&c, false, true)] {
             let (t, kb) = bot.delivery("✅ <b>خرید</b>", u, "P");
             tg_html_ok(&t).unwrap_or_else(|e| panic!("{}: {}", e, t));
-            // the code and the link in one collapsible box, each isolated left to right outside its <code>
-            assert!(
-                t.contains("<blockquote expandable>") && !t.contains("<pre"),
-                "{}",
-                t
-            );
+            // the code and the link are isolated left to right outside their <code>
+            assert!(!t.contains("<pre"), "{}", t);
             assert_eq!(
                 t.contains(&format!("\u{2066}{}\u{2069}", code_of(u)))
-                    && t.contains("کد فعال‌سازی اپلیکیشن کانکی"),
+                    && t.contains("کد ورود اپلیکیشن"),
                 app,
                 "{:?}: {}",
                 u.tier(),
                 t
             );
-            let link = crate::api::v2_sub_link(&bot.app, u);
+            let link = crate::api::account_link(&bot.app, u);
             assert_eq!(
                 t.contains(&format!("\u{2066}<code>{}</code>\u{2069}", link)),
-                sub,
+                // 4.2: the PRO account's page has the same address; a VIP one has none
+                !app,
                 "{:?}: {}",
                 u.tier(),
                 t
             );
-            assert_eq!(t.contains("لینک اشتراک V2Ray"), sub, "{}", t);
+            assert_eq!(t.contains("🔗 <b>لینک اشتراک</b>"), sub, "{}", t);
             // the one-tap copy buttons, as for the tier, with the bare values
             let rows = kb["inline_keyboard"].as_array().unwrap().clone();
             let copies: Vec<(String, String)> = rows
@@ -13366,7 +13841,7 @@ mod flow_tests {
             assert_eq!(
                 copies
                     .iter()
-                    .any(|x| x.0 == "📋 کپی کد فعال‌سازی اپ" && x.1 == u.sub_code()),
+                    .any(|x| x.0 == "📋 کپی کد ورود" && x.1 == u.sub_code()),
                 app,
                 "{:?}",
                 copies
@@ -13374,7 +13849,7 @@ mod flow_tests {
             assert_eq!(
                 copies
                     .iter()
-                    .any(|x| x.0 == "📋 کپی لینک V2Ray" && x.1 == link),
+                    .any(|x| x.0 == "📋 کپی لینک اشتراک" && x.1 == link),
                 sub,
                 "{:?}",
                 copies
@@ -13392,7 +13867,7 @@ mod flow_tests {
                 datas
             );
             assert_eq!(
-                t.contains("AmneziaVPN · WireGuard") && t.contains("/sub/h/"),
+                t.contains("صفحه‌ی کانفیگ‌ها") && t.contains("/sub/h/"),
                 pro,
                 "{}",
                 t
@@ -13404,7 +13879,7 @@ mod flow_tests {
                 "{:?}",
                 datas
             );
-            assert_eq!(t.contains("V2Box · v2rayNG · v2rayN"), sub, "{}", t);
+            assert_eq!(t.contains("🔗 <b>لینک اشتراک</b>"), sub, "{}", t);
             if app {
                 assert!(
                     !t.contains("/sub/") && !copies.iter().any(|x| x.1.contains("/sub/")),
@@ -13431,7 +13906,7 @@ mod flow_tests {
             tg_html_ok(&bot.account_msg(u))
                 .unwrap_or_else(|e| panic!("{}: {}", e, bot.account_msg(u)));
             // the account message and its buttons say the same
-            assert_eq!(bot.account_text(u).contains("لینک اشتراک V2Ray"), sub);
+            assert_eq!(bot.account_text(u).contains("🔗 <b>لینک اشتراک</b>"), sub);
             if !sub {
                 assert!(!bot
                     .acct_kb(u, vec![])
@@ -13452,8 +13927,8 @@ mod flow_tests {
             .unwrap();
         assert!(sent["_rlm"].as_u64().unwrap_or(0) >= 3, "{}", sent);
         assert!(sent["text"].as_str().unwrap().contains(&code_of(&c)));
-        // the mark of a line that opens the box goes inside the box, never in front of the tag
-        let marked = rtl_lines(&bot.delivery("✅ <b>خرید</b>", &c, "P").0);
+        // the mark of a line that opens a box goes inside the box, never in front of the tag
+        let marked = rtl_lines("📥 <b>فایل</b>\n<blockquote expandable>📱 متن</blockquote>");
         assert!(
             marked.contains("<blockquote expandable>\u{200F}📱")
                 && !marked.contains("\u{200F}<blockquote"),
@@ -13463,15 +13938,10 @@ mod flow_tests {
         tg_html_ok(&marked).unwrap();
         // the device menu of a PRO account: AmneziaVPN first, never a V2Ray app nor the Kanki app (VIP only)
         let (t, rows) = bot.how_device(&g, "a");
-        assert!(
-            t.contains("💠 آمنزیا و وایرگارد") && t.contains("✅"),
-            "{}",
-            t
-        );
+        assert!(t.contains("🤖 اندروید") && t.contains("آمنزیا"), "{}", t);
         let first = &rows[0][0];
         assert!(
-            first.0.starts_with("✅ ")
-                && first.0.contains("(پیشنهادی)")
+            first.0.contains("AmneziaVPN")
                 && first.1.starts_with("@success@")
                 && first.1.ends_with(":z"),
             "{:?}",
@@ -13503,7 +13973,7 @@ mod flow_tests {
         assert!(
             !t.contains("گوگل‌پلی")
                 && !t.contains("Google Play")
-                && t.contains(&crate::api::v2_sub_link(&bot.app, &v)),
+                && t.contains(&crate::api::account_link(&bot.app, &v)),
             "{}",
             t
         );
@@ -13518,9 +13988,8 @@ mod flow_tests {
             })
             .collect();
         for (label, url) in [
-            ("⬇️ دانلود مستقیم v2rayNG (arm64)", V2RAYNG_ARM64),
-            ("⬇️ دانلود نسخه عمومی (Universal)", V2RAYNG_UNIVERSAL),
-            ("📄 صفحه‌ی دانلود در GitHub", V2RAYNG_RELEASE),
+            ("⬇️ v2rayNG (64 بیتی)", V2RAYNG_ARM64),
+            ("⬇️ همه‌ی گوشی‌ها", V2RAYNG_UNIVERSAL),
         ] {
             assert!(
                 urls.iter().any(|x| x.0 == label && x.1 == url),
@@ -13558,9 +14027,7 @@ mod flow_tests {
         );
         let steps = amz["text"].as_str().unwrap();
         assert!(
-            ["1.", "2.", "3.", "4."].iter().all(|n| steps.contains(n))
-                && !steps.contains("5.")
-                && steps.contains("<blockquote expandable>"),
+            ["1️⃣", "2️⃣", "3️⃣", "4️⃣"].iter().all(|n| steps.contains(n)) && !steps.contains("5️⃣"),
             "{}",
             steps
         );
@@ -13634,6 +14101,7 @@ mod flow_tests {
             pend: Mutex::new(HashMap::new()),
             answered: Mutex::new(Default::default()),
             gifts: Mutex::new(HashMap::new()),
+            camp_notes: Mutex::new(HashMap::new()),
             order_msgs: Mutex::new(HashMap::new()),
             members: Mutex::new(HashMap::new()),
             me_name: Mutex::new(String::new()),
@@ -13708,7 +14176,7 @@ mod flow_tests {
         });
         order(&bot, 9, sold, "new", 0, "done");
         assert!(
-            last(&log, ADMIN).contains("12 پلن"),
+            last(&log, ADMIN).contains("<b>12</b> پلن"),
             "{}",
             last(&log, ADMIN)
         );
@@ -13795,16 +14263,16 @@ mod flow_tests {
         let (bot, log) = bot().await;
         const ID: &str = "5368324170671202286";
         // the admin opens the button and sends a message with a premium emoji in it
-        tap(&bot, from(ADMIN, "Admin", "admin"), "bic:buy").await;
+        tap(&bot, from(ADMIN, "Admin", "admin"), "bic:renew").await;
         bot.on_message(&json!({"from": from(ADMIN, "Admin", "admin"), "chat": {"id": ADMIN}, "text": "🔥",
             "entities": [{"type": "custom_emoji", "offset": 0, "length": 2, "custom_emoji_id": ID}]})).await;
         assert_eq!(
             crate::buttons::icons(bot.db())
-                .get("buy")
+                .get("renew")
                 .map(|s| s.as_str()),
             Some(ID)
         );
-        // alone in its row (beside «trial» without one) it is not used: the row keeps its plain emoji
+        // beside «trial» without one it is not used: the row keeps its plain emoji
         let c = 7701;
         say(&bot, from(c, "Sara", "sara"), "/start").await;
         assert!(
@@ -13833,8 +14301,8 @@ mod flow_tests {
             .iter()
             .flat_map(|r| r.as_array().unwrap().clone())
             .find(|b| b["icon_custom_emoji_id"] == ID)
-            .expect("the buy button has the emoji");
-        assert_eq!(btn["text"], "خرید اشتراک");
+            .expect("the renew button has the emoji");
+        assert_eq!(btn["text"], "تمدید اشتراک");
         crate::buttons::set_icon(bot.db(), "trial", None);
         // a text that is not a premium emoji is refused and nothing changes
         tap(&bot, from(ADMIN, "Admin", "admin"), "bic:trial").await;
@@ -13858,7 +14326,7 @@ mod flow_tests {
         let (api, log2) = no_premium_telegram().await;
         let b2 = bot_at(bot.app.clone(), &api, "T");
         assert!(b2
-            .send(c, "menu", Some(ik(vec![vec![b(&b2.bt("buy"), "buy")]])))
+            .send(c, "menu", Some(ik(vec![vec![b(&b2.bt("renew"), "renew")]])))
             .await
             .is_some());
         let sent: Vec<Value> = log2
@@ -13870,7 +14338,7 @@ mod flow_tests {
         assert_eq!(sent.len(), 2);
         assert_eq!(
             sent[1]["reply_markup"]["inline_keyboard"][0][0]["text"],
-            "🛒 خرید اشتراک"
+            "🔄 تمدید اشتراک"
         );
         // and a new emoji is not saved
         assert!(!b2.try_icon(ADMIN, "trial", ID).await);
@@ -14004,7 +14472,7 @@ mod flow_tests {
         tap(&bot, f(), &format!("pl:{}", plan)).await;
         let page = last(&log, buyer);
         assert!(
-            page.contains("75,000") && page.contains("شب یلدا") && page.contains("4 GB"),
+            page.contains("75,000") && page.contains("شب یلدا") && page.contains("4 گیگ هدیه"),
             "{}",
             page
         );
@@ -14045,7 +14513,10 @@ mod flow_tests {
             .filter(|(m, v)| {
                 m == "sendMessage"
                     && v["chat_id"] == buyer
-                    && v["text"].as_str().unwrap_or("").contains("هدیه</b>")
+                    && v["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("هدیه‌ی شما: <b>5 گیگ</b>")
             })
             .count();
         assert_eq!(told, 1);
@@ -14195,14 +14666,14 @@ mod flow_tests {
             .unwrap();
         bot.fulfill(o).await;
         assert_eq!(bot.order(o).unwrap().6, "error");
-        assert!(last(&log, buyer).contains("پلن آن دیگر وجود ندارد"));
+        assert!(last(&log, buyer).contains("اشتراک شما را دستی می‌سازد"));
         assert!(last(&log, ADMIN).contains(&format!("#{}", o)));
 
         // a renewal of an account that is gone makes a new account and says so
         let o = order(&bot, buyer, plan, "renew", 0, "approved");
         bot.fulfill(o).await;
         assert!(
-            last(&log, buyer).contains("خرید شما با موفقیت انجام شد"),
+            last(&log, buyer).contains("خرید شما انجام شد"),
             "{}",
             last(&log, buyer)
         );
@@ -14466,7 +14937,7 @@ mod flow_tests {
         bot.on_callback(&json!({"id": "a", "from": f(), "data": "buy", "message": {"message_id": 7, "chat": {"id": tg}, "text": "menu"}})).await;
         bot.on_callback(&json!({"id": "b", "from": f(), "data": format!("pl:{}", plan), "message": {"message_id": 7, "chat": {"id": tg}, "text": "plans"}})).await;
         assert!(
-            last(&log, tg).contains("پلن \u{2066}20\u{2069} گیگ"),
+            last(&log, tg).contains("حجم: <b>20 گیگ</b>"),
             "{}",
             last(&log, tg)
         );
@@ -14485,7 +14956,7 @@ mod flow_tests {
         assert!(d.contains(&41), "{:?}", d);
         assert!(
             last(&log, tg).contains("80,000 تومان")
-                && last(&log, tg).contains("تخفیف \u{2066}20%\u{2069}"),
+                && last(&log, tg).contains("کد تخفیف: <b>\u{2066}20%\u{2069}</b>"),
             "{}",
             last(&log, tg)
         );
@@ -14496,7 +14967,7 @@ mod flow_tests {
         assert!(deleted(&log, tg).len() > before);
         let t = last(&log, tg);
         assert!(
-            t.contains("خرید شما") && t.contains("کد فعال‌سازی") && !t.contains("لینک اشتراک V2Ray"),
+            t.contains("خرید شما") && t.contains("کد ورود") && !t.contains("لینک اشتراک"),
             "{}",
             t
         );
@@ -14531,7 +15002,7 @@ mod flow_tests {
         assert_eq!(r, 0);
         bot.on_message(&json!({"message_id": 2, "from": from(friend, "Ali", "ali"), "chat": {"id": friend}, "text": format!("/start ref_{}", host)})).await;
         assert!(
-            last(&log, host).contains("با لینک دعوت شما"),
+            last(&log, host).contains("با لینک شما آمد"),
             "{}",
             last(&log, host)
         );
@@ -14565,7 +15036,7 @@ mod flow_tests {
         bot.fulfill(o).await;
         assert!((db.user(mine.id).unwrap().limit_gb - lim - 8.0).abs() < 1e-6);
         assert!(
-            last(&log, host).contains("اولین خرید خود") && last(&log, host).contains("پاداش"),
+            last(&log, host).contains("اولین خرید") && last(&log, host).contains("پاداش"),
             "{}",
             last(&log, host)
         );
@@ -14580,7 +15051,11 @@ mod flow_tests {
         // Telegram's getMe gives no name here: with none saved, no broken link, only a retry note
         tap(&bot, from(host, "Host", "host"), "ref").await;
         let t = last(&log, host);
-        assert!(!t.contains("t.me/") && t.contains("لحظاتی دیگر"), "{}", t);
+        assert!(
+            !t.contains("t.me/") && t.contains("چند لحظه‌ی دیگر"),
+            "{}",
+            t
+        );
         assert!(
             !buttons(&log, host).iter().any(|b| b.1.contains("t.me/")),
             "{:?}",
@@ -14596,8 +15071,8 @@ mod flow_tests {
             t
         );
         assert!(
-            t.contains("خریداران: <b>1</b>")
-                && t.contains("پاداش دریافتی: <b>11 گیگ</b>")
+            t.contains("خریدار: <b>1</b>")
+                && t.contains("پاداش گرفته‌شده: <b>11 گیگ</b>")
                 && !t.contains("هدیه‌ی گرفته"),
             "{}",
             t
@@ -14605,7 +15080,7 @@ mod flow_tests {
         // the link always names the bot (never «https://t.me/?start=»), with a one-tap copy and a share button
         let bs = buttons(&log, host);
         assert!(
-            bs.iter().any(|b| b.0.contains("ارسال لینک"))
+            bs.iter().any(|b| b.0.contains("ارسال برای دوستان"))
                 && bs.iter().any(|b| b.0 == "📋 کپی لینک دعوت"
                     && b.1.starts_with("copy:https://t.me/")
                     && !b.1.contains("t.me/?")),
@@ -14624,7 +15099,7 @@ mod flow_tests {
         .unwrap();
         bot.clean_trials().await;
         assert!(
-            last(&log, tg).contains("تخفیف ویژه") && last(&log, tg).contains("TEST15"),
+            last(&log, tg).contains("تخفیف خرید") && last(&log, tg).contains("TEST15"),
             "{}",
             last(&log, tg)
         );
@@ -14668,7 +15143,7 @@ mod flow_tests {
         let link = claim_link(secret, 6, 1, 501, 5, 30, "ElClasico");
         // not configured yet
         say(&bot, from(501, "Ali", "ali"), &link).await;
-        assert!(last(&log, 501).contains("فعال نشده"));
+        assert!(last(&log, 501).contains("هنوز شروع نشده"));
         assert!(accounts(&bot, 501).is_empty());
         // only an admin sets the key; too short is refused
         say(
@@ -14689,7 +15164,7 @@ mod flow_tests {
         assert_eq!(bot.db().get("giveaway_secret"), secret);
         // someone else can't use the winner's link
         say(&bot, from(502, "Reza", "reza"), &link).await;
-        assert!(last(&log, 502).contains("حساب تلگرام دیگری"));
+        assert!(last(&log, 502).contains("برای حساب دیگری است"));
         assert!(accounts(&bot, 502).is_empty());
         // the winner gets one account with the prize's volume and days
         say(&bot, from(501, "Ali", "ali"), &link).await;
@@ -14702,7 +15177,7 @@ mod flow_tests {
         assert!(u.expires_at > now() + 29 * 86400 && u.expires_at <= now() + 30 * 86400);
         // the same link again: nothing new
         say(&bot, from(501, "Ali", "ali"), &link).await;
-        assert!(last(&log, 501).contains("قبلاً تحویل"));
+        assert!(last(&log, 501).contains("قبلاً گرفته‌اید"));
         assert_eq!(accounts(&bot, 501).len(), 1);
         // a changed volume / user / padded number breaks the signature
         let forged = link.replace("_5_30_", "_50_30_");
@@ -14776,9 +15251,7 @@ mod flow_tests {
         tap(&bot, u.clone(), "app").await;
         let text = last(&log, 500);
         assert!(
-            text.contains("اپلیکیشن کانکی")
-                && text.contains("1.15.1")
-                && !text.contains("Kanki VPN"),
+            text.contains("دانلود کانکی") && text.contains("1.15.1") && !text.contains("Kanki VPN"),
             "{}",
             text
         );
@@ -14824,10 +15297,7 @@ mod flow_tests {
             .find(|(m, v)| m == "sendMessage" && v["chat_id"] == 501)
             .map(|(_, v)| v.clone())
             .unwrap();
-        assert!(m["text"]
-            .as_str()
-            .unwrap()
-            .contains("دانلود اپلیکیشن کانکی"));
+        assert!(m["text"].as_str().unwrap().contains("📱 دانلود کانکی"));
         assert!(m["reply_markup"].to_string().contains("apk:arm64-v8a"));
     }
 
@@ -14894,11 +15364,11 @@ mod flow_tests {
         assert!((db.user(no_tg.id).unwrap().limit_gb - 22.0).abs() < 0.01);
         let msg = last(&log, 701);
         assert!(
-            msg.contains("کاربر گرامی")
+            msg.contains("یک هدیه برای شما")
                 && msg.contains("قطعی دیشب")
                 && msg.contains("<b>ali</b>")
                 && !msg.contains("ali2")
-                && msg.contains("➕ <b>10</b> گیگ"),
+                && msg.contains("🎁 هدیه: <b>10 گیگ و 2 روز</b>"),
             "{}",
             msg
         );
@@ -14916,8 +15386,88 @@ mod flow_tests {
             "{}",
             o.expires_at
         );
-        assert!(last(&log, 703).contains("➕ <b>3</b> روز"));
+        assert!(last(&log, 703).contains("🎁 هدیه: <b>3 روز</b>"));
         assert!(last(&log, ADMIN).contains("پیام برای کاربر رفت"));
+    }
+
+    /// 4.2: «🎉 هدیه و کمپین»: what, how much, yes: every account in use gets it once and its owner hears of it; a second
+    /// «yes» starts nothing; a customer cannot open or start it
+    #[tokio::test]
+    async fn the_admin_gives_everyone_a_gift_in_three_taps() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        let ali = db
+            .create_user("ali", 10.0, 5, 1, "wg", "", "order #1", 701)
+            .unwrap();
+        let sara = db
+            .create_user("sara", 20.0, 5, 1, "wg", "", "", 702)
+            .unwrap();
+        let trial = db
+            .create_user("tst", 1.0, 1, 1, "wg", "", "trial", 703)
+            .unwrap();
+        for id in [701, 702, 703] {
+            bot.touch(id, &from(id, "N", "n"), 0);
+        }
+        order(&bot, 701, 1, "new", ali.id, "done");
+        let gb = |u: &User| db.user(u.id).unwrap().limit_gb;
+        let adm = || from(ADMIN, "admin", "");
+        for d in ["a:camp", "cq:g", "cq:g:5:0", "cq:g:5:0:go"] {
+            tap(&bot, from(701, "Ali", ""), d).await;
+        }
+        assert_eq!((gb(&ali), gb(&sara)), (10.0, 20.0));
+        tap(&bot, adm(), "a:camp").await;
+        let t = last(&log, ADMIN);
+        assert!(
+            t.contains("اشتراک فعال: <b>2</b>") && t.contains("از خریدارها: <b>1</b>"),
+            "{}",
+            t
+        );
+        tap(&bot, adm(), "cq:g").await;
+        assert!(buttons(&log, ADMIN).iter().any(|b| b.1 == "cq:g:5:0"));
+        tap(&bot, adm(), "cq:g:5:0").await;
+        let t = last(&log, ADMIN);
+        assert!(
+            t.contains("هدیه: <b>5 گیگ</b>") && t.contains("گیرنده: <b>2 اشتراک</b>"),
+            "{}",
+            t
+        );
+        assert_eq!(gb(&ali), 10.0, "nothing before yes");
+        for _ in 0..2 {
+            tap(&bot, adm(), "cq:g:5:0:go").await;
+        }
+        assert_eq!((gb(&ali), gb(&sara), gb(&trial)), (15.0, 25.0, 1.0));
+        assert!(last(&log, ADMIN).contains("دوباره داده نمی‌شود"));
+        let t = last(&log, 702);
+        assert!(
+            t.contains("هدیه‌ی شما: <b>5 گیگ</b>")
+                && t.contains("<b>sara</b>")
+                && t.contains("25 گیگ"),
+            "{}",
+            t
+        );
+        assert!(!last(&log, 703).contains("هدیه‌ی شما"));
+        // only the buyers, an amount of one's own with days and some words
+        tap(&bot, adm(), "cq:y:own").await;
+        say(&bot, adm(), "2 3 ممنون که با ما هستید").await;
+        assert!(last(&log, ADMIN).contains("ممنون که با ما هستید"));
+        tap(&bot, adm(), "cq:y:2:3:go").await;
+        assert_eq!((gb(&ali), gb(&sara)), (17.0, 25.0));
+        assert!(
+            last(&log, 701).contains("2 گیگ و 3 روز")
+                && last(&log, 701).contains("ممنون که با ما هستید"),
+            "{}",
+            last(&log, 701)
+        );
+        // an amount that cannot be is refused
+        tap(&bot, adm(), "cq:g:own").await;
+        say(&bot, adm(), "سلام").await;
+        assert!(last(&log, ADMIN).contains("قبول نشد"));
+        tap(&bot, adm(), "cq:d:95:0:go").await;
+        assert!(last(&log, ADMIN).contains("شروع نشد"));
+        // a discount runs at once and the customers hear of it
+        tap(&bot, adm(), "cq:d:20:0:go").await;
+        assert!(last(&log, 703).contains("20%"), "{}", last(&log, 703));
+        assert_eq!(crate::campaign::shown(&bot.app, now()).len(), 1);
     }
 
     #[tokio::test]
@@ -14932,13 +15482,13 @@ mod flow_tests {
         let a = from(100, "🌙✨ 𝓜𝓪𝓱", "");
         tap(&bot, a.clone(), "trial:v").await;
         assert!(
-            last(&log, 100).contains("یک نام برای اشتراک خود"),
+            last(&log, 100).contains("✏️ <b>نام اشتراک</b>"),
             "{}",
             last(&log, 100)
         );
         assert!(accounts(&bot, 100).is_empty());
         say(&bot, a.clone(), "ma tab!").await;
-        assert!(last(&log, 100).contains("قابل قبول نیست"));
+        assert!(last(&log, 100).contains("این نام قبول نشد"));
         say(&bot, a.clone(), "mahtab87").await;
         assert_eq!(
             accounts(&bot, 100),
@@ -14953,7 +15503,7 @@ mod flow_tests {
         assert!(
             buttons(&log, 200)
                 .iter()
-                .any(|b| b.0 == "⏭ استفاده از نام تلگرام: mahtab87" && b.1 == "cfgsk:trial"),
+                .any(|b| b.0 == "⏭ نام تلگرام: mahtab87" && b.1 == "cfgsk:trial"),
             "{:?}",
             buttons(&log, 200)
         );
@@ -14965,7 +15515,7 @@ mod flow_tests {
 
         // one trial per person
         tap(&bot, a.clone(), "trial:v").await;
-        assert!(last(&log, 100).contains("قبلاً تست رایگان"));
+        assert!(last(&log, 100).contains("قبلاً تست خود را گرفته‌اید"));
 
         // A's trial ends: it is deleted and A is told; number 1 is free again
         bot.db()
@@ -14973,10 +15523,10 @@ mod flow_tests {
             .unwrap();
         bot.clean_trials().await;
         assert!(accounts(&bot, 100).is_empty());
-        assert!(last(&log, 100).contains("به پایان رسید"));
+        assert!(last(&log, 100).contains("تست رایگان شما تمام شد"));
         tap(&bot, a.clone(), "trial:v").await;
         assert!(
-            last(&log, 100).contains("قبلاً تست رایگان"),
+            last(&log, 100).contains("قبلاً تست خود را گرفته‌اید"),
             "a finished trial cannot be taken again"
         );
 
@@ -15027,7 +15577,7 @@ mod flow_tests {
         tap(&bot, adm.clone(), "ren:2").await;
         assert!(last(&log, ADMIN).contains("نام فعلی"));
         say(&bot, adm.clone(), "ERFAN").await;
-        assert!(last(&log, ADMIN).contains("قبلاً ثبت شده"));
+        assert!(last(&log, ADMIN).contains("قبلاً گرفته شده"));
         say(&bot, adm.clone(), "sara22").await;
         assert_eq!(accounts(&bot, 200)[0].1, "sara22");
         // nor anyone else
@@ -15038,7 +15588,7 @@ mod flow_tests {
         // a new buyer without a usable name is asked before the plans are shown
         let d = from(400, "علی", "");
         tap(&bot, d.clone(), "buy").await;
-        assert!(last(&log, 400).contains("یک نام برای اشتراک خود"));
+        assert!(last(&log, 400).contains("✏️ <b>نام اشتراک</b>"));
         say(&bot, d.clone(), "ali2").await;
         let o = order(&bot, 400, plan, "new", 0, "approved");
         bot.fulfill(o).await;
@@ -15309,11 +15859,11 @@ mod flow_tests {
         let inv = last(&log, buyer);
         for want in [
             "فاکتور ارتقا",
-            "\u{2066}190,000 تومان\u{2069}",
+            "قیمت پلن: <b>190,000 تومان</b>",
             "\u{2066}-35,000 تومان\u{2069}",
-            "\u{2066}155,000 تومان\u{2069}",
-            "دوره‌ی کامل تازه",
-            "▫️ سرویس: اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی",
+            "قابل پرداخت: <b>155,000 تومان</b>",
+            "دوره و حجم از نو شروع می‌شود",
+            "▫️ سرویس: <b>👑 \u{2066}Kanki VPN\u{2069}</b>",
         ] {
             assert!(inv.contains(want), "{}: {}", want, inv);
         }
@@ -15359,7 +15909,7 @@ mod flow_tests {
         );
         let done = last(&log, buyer);
         assert!(
-            done.contains("ارتقا یافت") && done.contains("کد فعال‌سازی اپلیکیشن"),
+            done.contains("ارتقای شما انجام شد") && done.contains("کد ورود اپلیکیشن"),
             "{}",
             done
         );
@@ -15445,7 +15995,7 @@ mod flow_tests {
             tap(&bot, from(ADMIN, "Admin", "admin"), &format!("rj:{}", oid)).await;
             assert_eq!(status(&bot, oid), "rejected");
             let t = last(&log, buyer);
-            assert!(t.contains("رد شد"), "{}", t);
+            assert!(t.contains("رسید شما تأیید نشد"), "{}", t);
             assert_eq!(t.contains("24 ساعت"), i == 1, "{}", t);
             // an admin tapping approve after the rejection changes nothing
             tap_id(
@@ -15474,7 +16024,7 @@ mod flow_tests {
         });
         assert_eq!(orders_before, orders_after);
         assert!(
-            last(&log, buyer).contains("پذیرفته نمی‌شود"),
+            last(&log, buyer).contains("ارسال رسید بسته است"),
             "{}",
             last(&log, buyer)
         );

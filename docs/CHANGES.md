@@ -1,3 +1,23 @@
+# v4.2.0 — a new account page, gifts in three taps, no music
+
+**Account page (the subscription link)**
+- One link for everything: a V2Ray app takes the subscription from it, a browser opens the account's page.
+- The page is new: remaining volume in a ring, expiry, used, devices and last connection; then tabs for the link with its QR
+  code, the apps with one-tap import, every config by itself, the AmneziaVPN backup and each Amnezia or WireGuard file.
+- A Kanki VPN account has no link and no page: only the login code of the app, given and shown by the bot.
+
+**Sales bot**
+- «🎉 هدیه و کمپین»: volume or days for everyone with an active subscription, for buyers, or a discount, in three taps and
+  without any occasion. The preview says how many accounts get it; each account gets it once. The occasion campaigns are
+  still there, and open as a gift.
+- Every message is written again: one thing a line, blocks with space between them, nothing a customer has no use for.
+- Button colours in blocks from the top: green goes on, blue looks at something, red goes back. A row has one colour.
+
+**Out**
+- The music and everything about it: files, code, routes, buttons, in the mini app and the account page.
+- Code nothing uses: the panel-wide join token (each server has its own command), bulk plans, category rename and sync-all
+  endpoints, clean-ups of versions long gone, 25 KB of old styles in the mini app, unused translations.
+
 # v4.1.0 — a port for everything, tunnels that heal, campaigns
 
 **Ports**

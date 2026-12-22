@@ -34,7 +34,6 @@ pub const SEALED_SETTINGS: &[&str] = &[
     "toncenter_key",
     "card_number",
     "giveaway_secret",
-    "join_token",
     "tun_servers",
     "xray_cfg",
     "cred_key",

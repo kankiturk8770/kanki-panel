@@ -310,7 +310,6 @@ pub const BOT_KEYS: &[&str] = &[
     "cp_max_gb",
     "cp_days",
     "cp_users",
-    "price_rules",
     "pricing",
     "upgrade_credit_pct",
     "game_protocols",
@@ -350,7 +349,6 @@ fn bridge_ok(method: &str, path: &str) -> bool {
         }
         "PUT" => {
             exact("/api/settings")
-                || exact("/api/plans/category")
                 || under("/api/plans/")
                 || under("/api/campaigns/")
                 || exact("/api/channel")
@@ -358,14 +356,11 @@ fn bridge_ok(method: &str, path: &str) -> bool {
         }
         "POST" => {
             exact("/api/plans")
-                || exact("/api/plans/bulk")
                 || exact("/api/plans/standard")
                 || exact("/api/discounts")
                 || exact("/api/campaigns")
                 || exact("/api/channel/preview")
                 || exact("/api/channel/post")
-                || exact("/api/channel/ai-test")
-                || exact("/api/channel/campaign")
         }
         "DELETE" => {
             under("/api/plans/")
@@ -1103,7 +1098,7 @@ fn account_json(app: &App, u: &User) -> Value {
         "used_gb": (u.used_gb() * 100.0).round() / 100.0, "limit_gb": u.limit_gb,
         "expires_ts": u.expires_at, "days_left": left, "connections": u.max_conn,
         // the hashed form: the page never shows the account's code inside a link
-        "link": format!("{}/sub/h/{}", crate::api::sub_origin(app), crate::sublink::hash_of(app, u)),
+        "link": crate::api::account_link(app, u),
         // the lowest tier its protocols make ('basic' = only the V2Ray link: the page leaves out AmneziaWG / WireGuard)
         "service": u.service(),
         // 3.78: the account's tier and, for basic / pro, the upgrades on offer with their trade-in credit (priced here;
@@ -1115,8 +1110,8 @@ fn account_json(app: &App, u: &User) -> Value {
         // 3.82: only what the account's tier delivers (an account from before keeps what it had): the V2Ray link
         // (basic), the AmneziaVPN backup and the WireGuard files (pro), the app's code (vip)
         "strict": u.strict, "show": { "v2": show_v2, "wg": show_wg, "code": show_code },
-        "page": format!("{}/sub/h/{}", crate::api::sub_origin(app), crate::sublink::hash_of(app, u)),
-        "v2link": if show_v2 { crate::api::v2_sub_link(app, u) } else { String::new() },
+        "page": crate::api::account_link(app, u),
+        "v2link": if show_v2 { crate::api::account_link(app, u) } else { String::new() },
         "code": if show_code { u.sub_code() } else { String::new() },
         "wg": show_wg && protos.contains(&"wireguard"), "awg": show_wg && protos.contains(&"amneziawg"), "hy2": show_v2 && protos.contains(&"hysteria2"),
         // an AmneziaVPN backup can be made (WireGuard, AmneziaWG or an Xray link the app reads)
@@ -1305,7 +1300,7 @@ async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Response 
             let Some(file) = crate::amnezia::backup(&cfgs, plat) else {
                 return fail(StatusCode::NOT_FOUND, "no WireGuard or AmneziaWG config");
             };
-            if !bot.send_amnezia_file(tg, &u, plat, &cfgs, file).await {
+            if !bot.send_amnezia_file(tg, &u, &cfgs, file).await {
                 return undelivered();
             }
         }
@@ -2164,7 +2159,7 @@ mod tests {
         assert_eq!(
             lines[0],
             format!(
-                "https://panel.example.com/sub/h/{}/v2",
+                "https://panel.example.com/sub/h/{}",
                 crate::sublink::hash_of(&app, &u)
             )
         );

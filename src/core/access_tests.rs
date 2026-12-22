@@ -1122,7 +1122,7 @@ async fn the_subscription_works_without_its_code_in_the_url() {
     let (st, _, by_code) = get_raw(&app, &format!("/sub/{}/v2", u.sub_code())).await;
     assert_eq!(st, StatusCode::OK);
     // the link the panel gives: no code in it, the same lines
-    let link = crate::api::v2_sub_link(&app, &u);
+    let link = crate::api::account_link(&app, &u);
     assert!(
         !link.contains(&u.code) && link.contains("/sub/h/"),
         "{}",
@@ -1159,7 +1159,7 @@ async fn the_subscription_works_without_its_code_in_the_url() {
     for (uri, hs) in [
         (format!("/sub/h/{}/v2", "0".repeat(40)), vec![]),
         (format!("/sub/h/{}/v2", &oh[..39]), vec![]),
-        (format!("{}/admin", path.trim_end_matches("/v2")), vec![]),
+        (format!("{}/admin", path), vec![]),
         ("/sub/me/v2".to_string(), vec![]),
         (
             "/sub/me/v2".to_string(),
@@ -1839,7 +1839,8 @@ async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
         crate::api::node_protos(&app, &v, &de),
         vec!["amneziawg", "hysteria2"]
     );
-    // 3.82: the browser page: V2Ray only the V2Ray tab; PRO only the AmneziaVPN backup and the files; VIP only the app
+    // 3.82: the browser page: V2Ray only the V2Ray tab; PRO only the AmneziaVPN backup and the files; VIP has
+    // no page
     let sec = |u: &crate::db::User| {
         let d = crate::api::web_data(&app, u);
         (
@@ -1847,13 +1848,12 @@ async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
             d["sections"]["amnezia"].as_bool(),
             d["sections"]["wg"].as_bool(),
             d["wg"].as_array().map(|a| a.len()).unwrap_or(0),
-            d["code"].as_str().unwrap_or("").is_empty(),
         )
     };
-    assert_eq!(sec(&b), (Some(true), Some(false), Some(false), 0, true));
+    assert_eq!(sec(&b), (Some(true), Some(false), Some(false), 0));
     // (4.1: its one file opens only in the Amnezia apps, so it is in their tab; plain WireGuard has none here)
-    assert_eq!(sec(&p), (Some(false), Some(true), Some(false), 1, true));
-    assert_eq!(sec(&v), (Some(false), Some(false), Some(false), 0, false));
+    assert_eq!(sec(&p), (Some(false), Some(true), Some(false), 1));
+    assert_eq!(sec(&v), (Some(false), Some(false), Some(false), 0));
     // the AmneziaVPN backup: nothing for BASIC (its download answers 404); PRO and VIP have it (the sections above)
     assert!(crate::api::amnezia_configs(&app, &b).await.is_empty());
     let (st, _) = call(

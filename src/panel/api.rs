@@ -443,71 +443,6 @@ pub const PANEL_JS: &str = concat!(
     include_str!("../../assets/panel/js/18-start.js")
 );
 
-/// 3.79: the media of the binary (the logo loop, its poster, the ambient music): one byte range when asked (Safari and
-/// the Telegram WebView on iOS play a video only through ranges), the whole file otherwise, 416 for a range past the
-/// end; a week in every cache (`immutable`: a new file comes with a new version of the binary and a new page).
-pub(crate) fn media(h: &HeaderMap, body: &'static [u8], ctype: &'static str) -> Response {
-    let len = body.len();
-    // one byte range is served; several ranges or another unit get the whole file (RFC 9110 lets a server ignore them)
-    let asked = h
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| v.starts_with("bytes=") && !v.contains(','));
-    let (status, part, range) = match asked.map(|v| byte_range(v, len)) {
-        None => (StatusCode::OK, body, None),
-        Some(Some((a, b))) => (
-            StatusCode::PARTIAL_CONTENT,
-            &body[a..=b],
-            Some(format!("bytes {}-{}/{}", a, b, len)),
-        ),
-        Some(None) => (
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            &body[..0],
-            Some(format!("bytes */{}", len)),
-        ),
-    };
-    let mut r = (status, part).into_response();
-    let hs = r.headers_mut();
-    hs.insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static(ctype),
-    );
-    hs.insert(
-        header::ACCEPT_RANGES,
-        header::HeaderValue::from_static("bytes"),
-    );
-    hs.insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("public, max-age=604800, immutable"),
-    );
-    if let Some(v) = range.and_then(|v| header::HeaderValue::from_str(&v).ok()) {
-        hs.insert(header::CONTENT_RANGE, v);
-    }
-    r
-}
-
-/// One `bytes=a-b`, `bytes=a-` or `bytes=-n` range of a body of `len` bytes, inclusive and inside it; None when it
-/// cannot be served (a unit other than bytes, a start past the end, an end before the start, a number too long)
-pub(crate) fn byte_range(v: &str, len: usize) -> Option<(usize, usize)> {
-    let (a, b) = v.strip_prefix("bytes=")?.split_once('-')?;
-    let (a, b) = (a.trim(), b.trim());
-    if len == 0 || a.len() > 15 || b.len() > 15 {
-        return None;
-    }
-    if a.is_empty() {
-        let n: usize = b.parse().ok().filter(|n| *n > 0)?;
-        return Some((len.saturating_sub(n), len - 1));
-    }
-    let s: usize = a.parse().ok().filter(|s| *s < len)?;
-    let e = if b.is_empty() {
-        len - 1
-    } else {
-        b.parse::<usize>().ok()?.min(len - 1)
-    };
-    (e >= s).then_some((s, e))
-}
-
 /// The gzipped copy when the browser takes gzip, else the plain one
 fn maybe_gzip(
     h: &HeaderMap,
@@ -686,7 +621,9 @@ mod versioned_tests {
 pub fn user_json(app: &App, u: &User) -> Value {
     json!({
         "id": u.id, "username": u.username, "subscription_id": u.code, "code": u.sub_code(),
-        "link": format!("{}/sub/{}", sub_origin(app), u.sub_code()),
+        // the account page and subscription (the hashed form, never the code); none for a Kanki VPN account, which has
+        // only its activation code
+        "link": if u.shows_v2() || u.shows_wg() { account_link(app, u) } else { String::new() },
         "traffic_limit_gb": u.limit_gb, "traffic_used_gb": (u.used_gb() * 100.0).round() / 100.0, "used_bytes": u.used_bytes,
         "expires_at": iso(u.expires_at), "expires_ts": u.expires_at,
         "max_connections": u.max_conn, "online_connections": u.online, "enabled": u.enabled,
@@ -705,9 +642,9 @@ pub fn user_json(app: &App, u: &User) -> Value {
 /// The admin page's Content-Security-Policy (3.68): only this panel's own script, styles, fonts and API; no
 /// frames, plugins or other origins. (The panel's markup still has inline handlers, hence 'unsafe-inline'.)
 pub const ADMIN_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
-/// 3.79: the browser's subscription page (`assets/sub/sub.html`): its own inline script and styles, its own font, the
-/// logo loop and its poster, the ambient music and the QR image of its own origin; nothing from elsewhere, never framed
-pub const SUB_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+/// The browser's subscription page (`assets/sub/sub.html`): its own inline script and styles, its own font, logo and QR
+/// image; nothing from elsewhere, never framed
+pub const SUB_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 /// Every SVG answer (QR codes) is a sandboxed document: a script inside one can never run on the panel's origin
 pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
@@ -782,41 +719,16 @@ pub fn master_router(app: Arc<App>) -> Router {
                 )
             }),
         )
-        // 3.80: the crisp static K shield (256 px WebP, replaces the 3.79 video loop and its poster) and the ambient
-        // music of the mini app and the subscription page — all inside the binary
+        // the K shield of the mini app and the subscription page (256 px WebP)
         .route(
             "/assets/kanki-logo.webp",
-            get(|h: HeaderMap| async move {
-                media(
-                    &h,
-                    include_bytes!("../../assets/sub/kanki-logo.webp"),
-                    "image/webp",
-                )
-            }),
-        )
-        // the music, the beat, the motes and the logo's lifecycle of both pages; asked with ?v=<version>
-        .route(
-            "/assets/kanki-fx.js",
-            get(|h: HeaderMap| async move {
-                static GZ: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-                let js = include_str!("../../assets/fx/kanki-fx.js").as_bytes();
-                maybe_gzip(
-                    &h,
-                    js,
-                    GZ.get_or_init(|| gzip(js)),
-                    "application/javascript; charset=utf-8",
-                    "public, max-age=31536000, immutable",
-                    false,
-                )
-            }),
-        )
-        .route(
-            "/assets/kanki-ambient.mp3",
-            get(|h: HeaderMap| async move {
-                media(
-                    &h,
-                    include_bytes!("../../assets/audio/kanki-ambient.mp3"),
-                    "audio/mpeg",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "image/webp"),
+                        (header::CACHE_CONTROL, "public, max-age=604800, immutable"),
+                    ],
+                    &include_bytes!("../../assets/sub/kanki-logo.webp")[..],
                 )
             }),
         )
@@ -870,7 +782,6 @@ pub fn master_router(app: Arc<App>) -> Router {
         )
         .route("/api/nodes/:id/:action", post(nodes_action))
         .route("/api/protocols/:proto/:action", post(proto_all))
-        .route("/api/node-join", post(node_join_token))
         .route("/join/register", post(node_join_register))
         .route("/api/settings", get(settings_get).put(settings_put))
         .route("/api/settings/apply-endpoint", post(apply_endpoint_all))
@@ -879,14 +790,11 @@ pub fn master_router(app: Arc<App>) -> Router {
             get(app_msg_get).put(app_msg_put).delete(app_msg_delete),
         )
         .route("/api/plans", get(plans_list).post(plans_add))
-        .route("/api/plans/bulk", post(plans_bulk))
         .route("/api/plans/standard", post(plans_standard))
-        .route("/api/plans/category", axum::routing::put(plans_cat_rename))
         .route(
             "/api/plans/:id",
             axum::routing::delete(plans_delete).put(plans_update),
         )
-        .route("/api/sync", post(force_sync))
         .route("/sub/:code", get(sub_page))
         .route("/sub/:code/raw", get(sub_raw))
         .route("/sub/:code/json", get(sub_json))
@@ -896,7 +804,8 @@ pub fn master_router(app: Arc<App>) -> Router {
         .route("/sub/:code/xqr/:i", get(sub_xray_qr))
         .route("/sub/:code/xl/:i", get(sub_xray_link))
         .route("/sub/:code/v2qr", get(sub_v2_qr))
-        .route("/sub/:code/v2c/:i", get(sub_v2_country))
+        .route("/sub/:code/v2l/:i", get(sub_v2_one))
+        .route("/sub/:code/v2l/:i/qr", get(sub_v2_one_qr))
         .route("/sub/:code/v2all", get(sub_v2_all))
         .route("/sub/:code/qr", get(sub_link_qr))
         .route("/sub/:code/amnezia/:platform", get(sub_amnezia))
@@ -2262,51 +2171,6 @@ async fn proto_all(
 }
 
 #[cfg(test)]
-mod plan_tests {
-    /// a plan list with one wrong plan adds nothing and keeps the old plans; days may not be negative
-    #[tokio::test]
-    async fn a_bulk_plan_load_is_all_or_nothing() {
-        use axum::http::StatusCode;
-        use tower::ServiceExt;
-        let app = crate::test_app();
-        let t = crate::auth::test_session(&app);
-        let count = || {
-            app.db.with(|c| {
-                c.query_row("SELECT COUNT(*) FROM plans WHERE active=1", [], |r| {
-                    r.get::<_, i64>(0)
-                })
-                .unwrap()
-            })
-        };
-        let before = count();
-        let call = |b: serde_json::Value| {
-            let (app, t) = (app.clone(), t.clone());
-            async move {
-                let r = axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/api/plans/bulk")
-                    .header("content-type", "application/json")
-                    .header("x-forwarded-for", "203.0.113.72")
-                    .header("authorization", format!("Bearer {}", t))
-                    .body(axum::body::Body::from(b.to_string()))
-                    .unwrap();
-                crate::api::master_router(app)
-                    .oneshot(r)
-                    .await
-                    .unwrap()
-                    .status()
-            }
-        };
-        let bad = serde_json::json!({"replace": true, "plans": [{"name": "a", "days": 30, "toman": 1000}, {"name": "b", "days": -5}]});
-        assert_eq!(call(bad).await, StatusCode::BAD_REQUEST);
-        assert_eq!(count(), before);
-        let ok = serde_json::json!({"replace": true, "plans": [{"name": "a", "days": 30, "toman": 1000}, {"name": "b", "days": 0, "gb": 10}]});
-        assert_eq!(call(ok).await, StatusCode::OK);
-        assert_eq!(count(), 2);
-    }
-}
-
-#[cfg(test)]
 mod token_rights_tests {
     use axum::extract::State;
     use axum::http::{HeaderMap, StatusCode};
@@ -2461,19 +2325,26 @@ mod token_rights_tests {
     #[test]
     fn the_join_token_is_taken_once_and_given_back_on_failure() {
         let app = app();
-        app.db.set("join_token", "abc");
-        app.db
-            .set("join_expires", &(crate::util::now() + 3600).to_string());
-        let c = super::JoinClaim::take(&app, "abc").unwrap();
+        const T: &str = "join-token-of-one-server-0123456789";
+        crate::agents::save_servers(
+            &app,
+            &[crate::agents::TServer {
+                id: "s-de".into(),
+                name: "DE".into(),
+                join: T.into(),
+                join_exp: crate::util::now() + 3600,
+                ..Default::default()
+            }],
+        );
+        let c = super::JoinClaim::take(&app, T).unwrap();
         // a second registration at the same time is refused
-        assert!(super::JoinClaim::take(&app, "abc").is_none());
+        assert!(super::JoinClaim::take(&app, T).is_none());
         drop(c);
         // failed (not used): the installer can run the same command again
-        let mut c = super::JoinClaim::take(&app, "abc").unwrap();
+        let mut c = super::JoinClaim::take(&app, T).unwrap();
         c.used = true;
         drop(c);
-        assert!(super::JoinClaim::take(&app, "abc").is_none());
-        assert_eq!(app.db.get("join_token"), "");
+        assert!(super::JoinClaim::take(&app, T).is_none());
     }
 }
 
@@ -2724,32 +2595,46 @@ mod node_route_tests {
         assert!(app.db.node("n1").unwrap().accept_all);
     }
 
-    /// the panel-wide join token adds a server; it cannot take over one added in Servers, and a refused join
+    /// a server's join token speaks for that server only: it cannot take over another one's node, and a refused join
     /// gives the token back
     #[tokio::test]
-    async fn the_panel_wide_token_cannot_take_over_a_servers_node() {
+    async fn a_join_token_cannot_take_over_another_servers_node() {
+        const T: &str = "join-token-of-one-server-0123456789";
         let app = crate::test_app();
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode) VALUES('n-de','DE','https://5.5.5.9:2096','','tok','panel')", &[]).unwrap();
         crate::agents::save_servers(
             &app,
-            &[crate::agents::TServer {
-                id: "s-de".into(),
-                name: "DE".into(),
-                node: "n-de".into(),
-                ..Default::default()
-            }],
+            &[
+                crate::agents::TServer {
+                    id: "s-de".into(),
+                    name: "DE".into(),
+                    node: "n-de".into(),
+                    ..Default::default()
+                },
+                crate::agents::TServer {
+                    id: "s-nl".into(),
+                    name: "NL".into(),
+                    join: T.into(),
+                    join_exp: crate::util::now() + 3600,
+                    ..Default::default()
+                },
+            ],
         );
-        app.db.set("join_token", "panel-wide-join-token-0123456789");
-        app.db
-            .set("join_expires", &(crate::util::now() + 3600).to_string());
-        let (st, _) = call(&app, "", "POST", "/join/register", json!({ "token": "panel-wide-join-token-0123456789", "address": "https://5.5.5.9:2096", "node_token": "new-token" })).await;
+        let (st, _) = call(
+            &app,
+            "",
+            "POST",
+            "/join/register",
+            json!({ "token": T, "address": "https://5.5.5.9:2096", "node_token": "new-token" }),
+        )
+        .await;
         assert_eq!(st, StatusCode::CONFLICT);
         assert_eq!(app.db.node("n-de").unwrap().token, "tok");
-        assert_eq!(
-            app.db.get("join_token"),
-            "panel-wide-join-token-0123456789",
-            "given back"
-        );
+        let nl = crate::agents::servers(&app)
+            .into_iter()
+            .find(|s| s.id == "s-nl")
+            .unwrap();
+        assert_eq!(nl.join, T, "given back");
         let (st, _) = call(
             &app,
             "",
@@ -2809,85 +2694,29 @@ mod proto_all_tests {
 
 // ============================================================ node join (one-time token)
 
-/// Admin: make a one-time token (3.69: valid for 15 minutes). The new server runs the installer with it and registers itself.
-async fn node_join_token(State(app): St, h: HeaderMap) -> Response {
-    guard!(app, h, "nodes");
-    let token = rand_token(40);
-    // 3.69: 15 minutes, one use
-    let exp = now() + crate::servers::JOIN_VALID;
-    app.db.set("join_token", &token);
-    app.db.set("join_expires", &exp.to_string());
-    crate::servers::panel_pin(&app).await;
-    Json(json!({ "token": token, "expires": exp, "panel": crate::servers::panel_url(&app), "repo": crate::admin::repo(), "pin": crate::servers::panel_pin_word() })).into_response()
-}
-
-/// The join token of a registration, taken (out of the settings, or out of its server) while the registration
-/// runs, so two registrations at once cannot both use it. Dropped without `used` (the registration failed), it is
-/// put back unless a new token was made meanwhile.
+/// The join token of a registration, taken out of its server while the registration runs, so two registrations at
+/// once cannot both use it. Dropped without `used` (the registration failed), it is put back unless a new token was
+/// made meanwhile.
 struct JoinClaim {
     app: Arc<App>,
-    what: Claimed,
+    server: Box<crate::agents::TServer>,
     used: bool,
 }
 
-enum Claimed {
-    /// the panel-wide token of Add node, and when it runs out
-    Panel { token: String, expires: String },
-    /// the token of one server added in Servers (its VPN part)
-    Server(Box<crate::agents::TServer>),
-}
-
-static JOIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 impl JoinClaim {
     fn take(app: &Arc<App>, given: &str) -> Option<JoinClaim> {
-        let _g = JOIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = crate::servers::claim_join(app, given) {
-            return Some(JoinClaim {
-                app: app.clone(),
-                what: Claimed::Server(Box::new(s)),
-                used: false,
-            });
-        }
-        let want = app.db.get("join_token");
-        let exp: i64 = app.db.get("join_expires").parse().unwrap_or(0);
-        if want.is_empty() || given.is_empty() || !util::ct_eq(given, &want) || exp < now() {
-            return None;
-        }
-        app.db.set("join_token", "");
-        Some(JoinClaim {
+        crate::servers::claim_join(app, given).map(|s| JoinClaim {
             app: app.clone(),
-            what: Claimed::Panel {
-                token: want,
-                expires: exp.to_string(),
-            },
+            server: Box::new(s),
             used: false,
         })
-    }
-
-    fn server(&self) -> Option<&crate::agents::TServer> {
-        match &self.what {
-            Claimed::Server(s) => Some(s),
-            Claimed::Panel { .. } => None,
-        }
     }
 }
 
 impl Drop for JoinClaim {
     fn drop(&mut self) {
-        if self.used {
-            return;
-        }
-        let _g = JOIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        match &self.what {
-            Claimed::Server(s) => crate::servers::give_join_back(&self.app, s),
-            Claimed::Panel { token, expires } => {
-                if self.app.db.get("join_token").is_empty()
-                    && self.app.db.get("join_expires") == *expires
-                {
-                    self.app.db.set("join_token", token);
-                }
-            }
+        if !self.used {
+            crate::servers::give_join_back(&self.app, &self.server);
         }
     }
 }
@@ -2909,20 +2738,16 @@ impl Drop for ProbePin {
 /// Public: called by the installer on the new server once its agent runs. The one-time token is the only credential.
 async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
     let given = b["token"].as_str().unwrap_or("").trim().to_string();
-    // the token of one server added in Servers (its VPN part), or the panel-wide one of Add node, taken here
-    // before any wait, so two registrations at once cannot both use it; it is given back if this one fails (the
-    // installer says "run the same command again")
+    // the token of one server added in Servers (its VPN part), taken here before any wait, so two registrations at
+    // once cannot both use it; it is given back if this one fails (the installer says "run the same command again")
     let Some(mut claim) = JoinClaim::take(&app, &given) else {
         return err(
             StatusCode::FORBIDDEN,
             "the join token is wrong, already used or expired",
         );
     };
-    let server = claim.server().cloned();
-    let name = server
-        .as_ref()
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| b["name"].as_str().unwrap_or("").trim().to_string());
+    let server = claim.server.clone();
+    let name = server.name.clone();
     let addr = b["address"]
         .as_str()
         .unwrap_or("")
@@ -2950,10 +2775,9 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
     // the same server registering twice (re-run after a firewall fix, or a reinstall with a new
     // self-signed certificate) updates its row instead of adding a copy, with fresh pins
     // a replaced machine (Servers › ⋯ › Replace the machine) is the server's own node, whatever its new address
-    let replacing = server
-        .as_ref()
-        .filter(|s| s.replace && !s.node.is_empty())
-        .and_then(|s| app.db.node(&s.node));
+    let replacing = (server.replace && !server.node.is_empty())
+        .then(|| app.db.node(&server.node))
+        .flatten();
     let existing = match &replacing {
         Some(n) => Some(n.id.clone()),
         None => app
@@ -2965,29 +2789,16 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
     };
     // one server's own join token only ever speaks for that server: it cannot take over (and reset the pinned
     // certificate of) another server's node that happens to have this address
-    if let (Some(s), Some(id)) = (&server, &existing) {
-        if replacing.is_none() && !s.node.is_empty() && &s.node != id {
+    if let Some(id) = existing.as_ref().filter(|_| replacing.is_none()) {
+        let others = if server.node.is_empty() {
+            id == "local" || crate::servers::node_owner(&app, id).is_some_and(|o| o != server.id)
+        } else {
+            &server.node != id
+        };
+        if others {
             return err(
                 StatusCode::CONFLICT,
                 "this address belongs to another server's node",
-            );
-        }
-        if replacing.is_none()
-            && s.node.is_empty()
-            && crate::servers::node_owner(&app, id).is_some_and(|o| o != s.id)
-        {
-            return err(
-                StatusCode::CONFLICT,
-                "this address belongs to another server's node",
-            );
-        }
-    }
-    // the panel-wide token adds a server; it never takes over the panel server or one added in Servers
-    if let (None, Some(id)) = (&server, &existing) {
-        if id == "local" || crate::servers::node_owner(&app, id).is_some() {
-            return err(
-                StatusCode::CONFLICT,
-                "this address belongs to a server added in Servers: use its own command",
             );
         }
     }
@@ -3009,7 +2820,7 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
         "custom"
     };
     // a server added in Servers says whether its VPN serves users (a relay in Iran: off)
-    let enabled = server.as_ref().map(|s| s.vpn).unwrap_or(true) as i64;
+    let enabled = server.vpn as i64;
     let id = match existing {
         Some(id) => {
             let r = app.db.exec(
@@ -3041,9 +2852,7 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
     app.take_probe_pin(&probe.key, &id, &old_addr, &addr);
     // one use only
     claim.used = true;
-    if let Some(s) = &server {
-        crate::servers::joined(&app, &s.id, &id);
-    }
+    crate::servers::joined(&app, &server.id, &id);
     // a new server never shares a VPN port with another one (a tunnel entry could not carry both)
     let a = app.clone();
     let nid = id.clone();
@@ -3145,12 +2954,11 @@ pub const SETTING_KEYS: &[&str] = &[
     "conn_limit_on",
     "tg_alerts",
     "logo",
-    "price_rules",
     // v2.8.4: ready values of the "New user" form
     "def_gb",
     "def_days",
     "def_conns",
-    // 3.23: custom purchase in the mini app (shop.rs), the chat menu button, button colours of the bot
+    // 3.23: custom purchase in the mini app (shop.rs), the chat menu button
     "cp_on",
     "cp_min_gb",
     "cp_max_gb",
@@ -3158,21 +2966,6 @@ pub const SETTING_KEYS: &[&str] = &[
     "cp_users",
     "mini_menu",
     "brand_name",
-    "bst_buy",
-    "bst_trial",
-    "bst_my",
-    "bst_renew",
-    "bst_guide",
-    "bst_ref",
-    "bst_app",
-    "bst_support",
-    "bst_renew_this",
-    "bst_pay",
-    "bst_disc",
-    "bst_shop",
-    "bst_miniapp",
-    "bst_amz",
-    "bst_cfg",
     // 3.29: TON checked on the chain and Telegram Stars, both at today's price (pay.rs)
     "ton_on",
     "stars_on",
@@ -3445,9 +3238,9 @@ async fn settings_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
 pub(crate) fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, String> {
     let t = s.trim();
     // a value that ends up in a config file or a header never carries a line break or another control character
-    if t.chars().any(|c| {
-        c.is_control() && !matches!(k, "welcome" | "wallet_text" | "price_rules" | "pricing")
-    }) {
+    if t.chars()
+        .any(|c| c.is_control() && !matches!(k, "welcome" | "wallet_text" | "pricing"))
+    {
         return Err("no line breaks or control characters".into());
     }
     if let Some(r) = crate::corecfg::check(k, t) {
@@ -3711,7 +3504,7 @@ async fn plans_list(State(app): St, h: HeaderMap) -> Response {
     Json(json!(v)).into_response()
 }
 
-/// A plan button colour the bot knows ('' = by users)
+/// A plan button colour the bot knows ('' = the one of every plan)
 fn plan_style(s: &str) -> String {
     let s = s.trim();
     if ["success", "primary", "danger", "none"].contains(&s) {
@@ -3800,54 +3593,11 @@ async fn plans_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
     }
 }
 
-/// Smart plan builder: many plans at once (the panel computes the prices).
 /// The listed plans of the shop's price list (V2Ray, gaming and VIP) in place of every plan on sale now
 async fn plans_standard(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "settings");
     let n = crate::shop::load_standard(&app.db);
     Json(json!({ "ok": true, "added": n })).into_response()
-}
-
-async fn plans_bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    guard!(app, h, "settings");
-    // every plan checked first, then the old ones go and the new ones come in ONE transaction: a wrong plan changes nothing
-    let list = b["plans"].as_array().cloned().unwrap_or_default();
-    if list.len() > 200 {
-        return err(StatusCode::BAD_REQUEST, "200 plans at most");
-    }
-    let mut plans = vec![];
-    for (i, p) in list.iter().enumerate() {
-        match new_plan(p) {
-            Ok(p) => plans.push(p),
-            Err(e) => return err(StatusCode::BAD_REQUEST, &format!("plan {}: {}", i + 1, e)),
-        }
-    }
-    let rules = match b.get("rules") {
-        None | Some(Value::Null) => None,
-        Some(r) if r.is_object() && r.to_string().len() <= 64 << 10 => Some(r.to_string()),
-        Some(_) => return err(StatusCode::BAD_REQUEST, "rules: a JSON object"),
-    };
-    let replace = b["replace"].as_bool() == Some(true);
-    let res = app.db.immediate(|c| {
-        if replace {
-            crate::plans::remove(c, None)?;
-        }
-        for p in &plans {
-            insert_plan(c, p)?;
-        }
-        if let Some(r) = &rules {
-            c.execute(
-                "INSERT OR REPLACE INTO settings(k,v) VALUES('price_rules',?1)",
-                [r],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        Ok(plans.len())
-    });
-    match res {
-        Ok(n) => Json(json!({ "ok": true, "added": n })).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
-    }
 }
 
 /// One plan edited (3.78: the Plans page edits a plan whole: title, GB, days, users, price, tier, active). Every field
@@ -3963,21 +3713,6 @@ async fn plans_update(
     }
 }
 
-/// Rename a plan category (from = "" renames the uncategorised plans, to = "" removes the category).
-async fn plans_cat_rename(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    guard!(app, h, "settings");
-    let from = b["from"].as_str().unwrap_or("").trim().to_string();
-    let to = b["to"].as_str().unwrap_or("").trim().to_string();
-    let to: String = to.chars().take(40).collect();
-    match app.db.exec(
-        "UPDATE plans SET category=?1 WHERE COALESCE(category,'')=?2 AND COALESCE(active,1) IN (0,1)",
-        &[&to, &from],
-    ) {
-        Ok(_) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
-    }
-}
-
 async fn plans_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
     guard!(app, h, "settings");
     match app.db.immediate(|c| crate::plans::remove(c, Some(id))) {
@@ -3985,12 +3720,6 @@ async fn plans_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Resp
         Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
-}
-
-async fn force_sync(State(app): St, h: HeaderMap) -> Response {
-    guard!(app, h, "nodes");
-    sync::sync_all(&app).await;
-    Json(json!({ "ok": true })).into_response()
 }
 
 // ============================================================ subscription page (Kanki app)
@@ -4311,16 +4040,26 @@ async fn sub_page(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
         Ok(u) => u,
         Err(r) => return r,
     };
+    let sealed = crate::devices::wants_seal(&h);
+    // 4.2: an old link with the code in it works in a V2Ray app too (it got the page's HTML)
+    if !sealed && v2_client(&h) {
+        return sub_v2(State(app), Path(code), h).await;
+    }
     crate::devices::note(&app, &u, &h);
     // the Kanki app's answer is sealed (it reads the data block of this page; its direct WireGuard is only there)
-    let r = sub_page_of(&app, &u, crate::devices::wants_seal(&h));
+    let r = sub_page_of(&app, &u, sealed);
     crate::devices::reply(&h, &code, r).await
 }
 
 fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
     // 3.77: a browser gets the account page (sub.html); the Kanki app (sealed) keeps the page it reads
     if !sealed {
-        return web_page(app, u);
+        // 4.2: a Kanki VPN account has only the app's activation code (the bot gives it), never a page
+        return if u.shows_v2() || u.shows_wg() {
+            web_page(app, u)
+        } else {
+            crate::devices::miss()
+        };
     }
     let sub = u.sub_code();
     // server-rendered config links keep the exact URL format the Kanki Android app reads
@@ -4384,10 +4123,9 @@ fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Html(page)).into_response()
 }
 
-/// 3.77: the browser's account page (`assets/sub/sub.html`): a summary card and three folds (one open at a time) —
-/// V2Ray (Xray · Hysteria2) by country, the AmneziaVPN backup, the WireGuard files. Never Kanki DNS (the
-/// Kanki app's own, reached with its activation code), never a raw data dump, never a link with a secret in the markup:
-/// every copy fetches its text when it is tapped.
+/// The browser's account page (`assets/sub/sub.html`), 4.2: one card with what is left, then tabs: the subscription link
+/// and its QR code, the apps with one-tap import, and every config by itself (V2Ray); the AmneziaVPN backup and each
+/// Amnezia / WireGuard file (PRO). No link with a secret is in the markup: a copy fetches its text when it is tapped.
 fn web_page(app: &App, u: &User) -> Response {
     let page = fill(
         include_str!("../../assets/sub/sub.html"),
@@ -4395,7 +4133,6 @@ fn web_page(app: &App, u: &User) -> Response {
             ("TITLE", esc(&u.username)),
             ("SUB", esc(&u.sub_code())),
             ("DATA", script_json(&web_data(app, u))),
-            ("V", crate::VERSION.to_string()),
         ],
     );
     (
@@ -4449,14 +4186,63 @@ pub(crate) fn v2_groups(app: &App, u: &User) -> Vec<(String, Vec<String>)> {
     g
 }
 
-/// What the browser's page shows, and nothing more: the account's summary, the V2Ray countries (a count, never a
-/// link), each WireGuard / AmneziaWG file (its readable name, route and fetch address) and whether a backup exists
+/// What a V2Ray link is, for the page's row: its protocol, its security and its way («VLESS», «REALITY», «XHTTP»)
+fn link_tags(link: &str) -> Vec<String> {
+    let (scheme, rest) = link.split_once("://").unwrap_or((link, ""));
+    let mut v = vec![match scheme {
+        "hysteria2" | "hy2" => "HY2".to_string(),
+        x => x.to_ascii_uppercase(),
+    }];
+    let q = rest.split('#').next().unwrap_or("");
+    let of = |k: &str| {
+        q.split_once('?')
+            .and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix(k)))
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    };
+    if scheme != "hysteria2" && scheme != "hy2" {
+        for x in [of("security="), of("type=")] {
+            if !["", "NONE", "TCP", "RAW"].contains(&x.as_str()) {
+                v.push(x);
+            }
+        }
+    }
+    v
+}
+
+/// A link's own name (after its `#`; a vmess one keeps it inside), else the country's
+fn link_name(link: &str, cc: &str) -> String {
+    let own = match link.strip_prefix("vmess://") {
+        Some(b) => util::b64decode(b.trim())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["ps"].as_str().map(|s| s.to_string()))
+            .unwrap_or_default(),
+        None => util::pct_decode(link.split_once('#').map(|x| x.1).unwrap_or("")),
+    };
+    if own.trim().is_empty() {
+        format!("{} {}", crate::amnezia::flag(cc), country_label(cc))
+    } else {
+        own
+    }
+}
+
+/// Every V2Ray link of the account in the page's order, with its exit country
+fn v2_list(app: &App, u: &User) -> Vec<(String, String)> {
+    v2_groups(app, u)
+        .into_iter()
+        .flat_map(|(cc, l)| l.into_iter().map(move |x| (cc.clone(), x)))
+        .collect()
+}
+
+/// What the browser's page shows, and nothing more: the account's summary, each V2Ray config (its name and what it is,
+/// never the link), each WireGuard / AmneziaWG file (its readable name, route and fetch address) and whether a backup
+/// exists
 pub(crate) fn web_data(app: &App, u: &User) -> Value {
     let sub = u.sub_code();
-    // 3.80: a country is its Persian name and how many servers it has (no core names on the page)
-    let v2: Vec<Value> = v2_groups(app, u).into_iter().enumerate().map(|(i, (cc, links))| json!({
-        "i": i, "cc": cc, "flag": crate::amnezia::flag(&cc), "country": country_label(&cc), "fa": country_fa(&cc), "n": links.len(),
-    })).collect();
+    let v2: Vec<Value> = v2_list(app, u)
+        .into_iter()
+        .map(|(cc, l)| json!({ "cc": cc, "name": link_name(&l, &cc), "tags": link_tags(&l) }))
+        .collect();
     let mut wg: Vec<Value> = vec![];
     for n in user_nodes(app, u) {
         let cc = crate::exitgeo::cc(app, &n.id).to_ascii_uppercase();
@@ -4480,9 +4266,9 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
             }
         }
     }
-    // 3.82: each tier only its own: V2Ray (basic) · the AmneziaVPN backup and the WireGuard files (pro) · the Kanki
-    // app's code (vip); an account from before keeps what 3.81 showed it (`User::shows_*`)
-    let (show_v2, show_wg, vip) = (u.shows_v2(), u.shows_wg(), u.shows_code());
+    // 3.82: each tier only its own: V2Ray (basic) · the AmneziaVPN backup and the files (pro); an account from before
+    // keeps what 3.81 showed it (`User::shows_*`)
+    let (show_v2, show_wg) = (u.shows_v2(), u.shows_wg());
     let backup = show_wg && (u.has_proto("wg") || u.has_proto("awg") || u.has_proto("xray"));
     if !show_wg {
         wg.clear();
@@ -4493,15 +4279,10 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
         "tier": u.tier().as_str(), "tier_name": u.tier().label(), "strict": u.strict,
         "sections": { "v2ray": show_v2, "amnezia": backup, "wg": wg.iter().any(|x| x["proto"] == "WG") },
         "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at, "max_conn": u.max_conn,
-        "brand": "KANKI VPN", "support": app.db.get("support"),
+        "last_seen": u.last_seen, "support": app.db.get("support"),
         // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
-        "link": format!("{}/sub/h/{}", sub_origin(app), crate::sublink::hash_of(app, u)),
+        "link": account_link(app, u),
         "v2": v2, "wg": wg, "amnezia": backup,
-        // 3.80: VIP only — the Kanki app's activation code and its Android file (the panel's own upload through the
-        // subscriber's code, else the admin's https download link); "" for PRO and BASIC
-        "code": if vip { u.sub_code() } else { String::new() },
-        "apk": if vip { kanki_apk(app, u) } else { String::new() },
-        "win": if vip { kanki_win(app, u) } else { String::new() },
     })
 }
 
@@ -4515,22 +4296,6 @@ pub(crate) fn kanki_win(app: &App, u: &User) -> String {
         return format!("/sub/{}/app/windows", u.sub_code());
     }
     safe_link(&app.db.get("win_link"))
-}
-
-/// The Kanki app's Android download for a subscriber: the uploaded 64-bit (else universal) build through their code,
-/// else the admin's own `https://` download link; "" with neither
-fn kanki_apk(app: &App, u: &User) -> String {
-    let files: Vec<crate::apps::AppFile> = crate::apps::list(app)
-        .into_iter()
-        .filter(|f| !f.tg_only)
-        .collect();
-    if let Some(abi) = ["arm64-v8a", "universal"]
-        .iter()
-        .find(|abi| files.iter().any(|f| f.abi == **abi))
-    {
-        return format!("/sub/{}/app/{}", u.sub_code(), abi);
-    }
-    app_link(app)
 }
 
 /// The admin's own Android download link (`app_link`) when it is a plain `https://` URL; "" otherwise
@@ -4651,10 +4416,7 @@ async fn sub_v2_all(State(app): St, Path(code): Path<String>) -> Response {
         Ok(u) => u,
         Err(r) => return r,
     };
-    let all: Vec<String> = v2_groups(&app, &u)
-        .into_iter()
-        .flat_map(|(_, l)| l)
-        .collect();
+    let all: Vec<String> = v2_list(&app, &u).into_iter().map(|x| x.1).collect();
     if all.is_empty() {
         return (StatusCode::NOT_FOUND, "no V2Ray config").into_response();
     }
@@ -4668,23 +4430,44 @@ async fn sub_v2_all(State(app): St, Path(code): Path<String>) -> Response {
         .into_response()
 }
 
-/// GET /sub/:code/v2c/:i: every V2Ray link (Xray and Hysteria2) of the account's i-th country, one a line (the
-/// page's «کپی» of that country; the links are never in the page itself)
-async fn sub_v2_country(State(app): St, Path((code, i)): Path<(String, usize)>) -> Response {
-    let u = match sub_user(&app, &code) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    match v2_groups(&app, &u).into_iter().nth(i) {
-        Some((_, links)) => (
+/// The `i`-th V2Ray link of the account, as the page lists them
+fn v2_nth(app: &App, code: &str, i: usize) -> Result<String, Response> {
+    let u = sub_user(app, code)?;
+    v2_list(app, &u)
+        .into_iter()
+        .nth(i)
+        .map(|x| x.1)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "not found").into_response())
+}
+
+/// GET /sub/:code/v2l/:i: one V2Ray config of the page (its «copy»; the links are never in the page itself)
+async fn sub_v2_one(State(app): St, Path((code, i)): Path<(String, usize)>) -> Response {
+    match v2_nth(&app, &code, i) {
+        Ok(l) => (
             [
                 (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
                 (header::CACHE_CONTROL, "no-store"),
             ],
-            links.join("\n"),
+            l,
         )
             .into_response(),
-        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(r) => r,
+    }
+}
+
+/// GET /sub/:code/v2l/:i/qr: the same config as a QR code
+async fn sub_v2_one_qr(State(app): St, Path((code, i)): Path<(String, usize)>) -> Response {
+    match v2_nth(&app, &code, i).map(|l| util::qr_svg(&l)) {
+        Ok(Some(svg)) => (
+            [
+                (header::CONTENT_TYPE, "image/svg+xml".to_string()),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            svg,
+        )
+            .into_response(),
+        Ok(None) => (StatusCode::PAYLOAD_TOO_LARGE, "too large for a QR code").into_response(),
+        Err(r) => r,
     }
 }
 
@@ -4694,12 +4477,7 @@ async fn sub_link_qr(State(app): St, Path(code): Path<String>) -> Response {
         Ok(u) => u,
         Err(r) => return r,
     };
-    let link = format!(
-        "{}/sub/h/{}",
-        sub_origin(&app),
-        crate::sublink::hash_of(&app, &u)
-    );
-    match util::qr_svg(&link) {
+    match util::qr_svg(&account_link(&app, &u)) {
         Some(svg) => (
             [
                 (header::CONTENT_TYPE, "image/svg+xml".to_string()),
@@ -4834,7 +4612,7 @@ async fn sub_v2_qr(State(app): St, Path(code): Path<String>) -> Response {
     if !(u.has_proto("xray") || u.has_proto("hy2")) {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
-    match util::qr_svg(&v2_sub_link(&app, &u)) {
+    match util::qr_svg(&account_link(&app, &u)) {
         Some(svg) => (
             [
                 (header::CONTENT_TYPE, "image/svg+xml".to_string()),
@@ -5051,11 +4829,11 @@ pub(crate) fn v2_links(app: &App, u: &User) -> Vec<String> {
     lines
 }
 
-/// The combined subscription link (Hysteria2 + Xray) that v2rayNG, Hiddify, NekoBox and V2Box keep up to date.
-/// Hashed (3.65): the code itself never goes into a URL a proxy or CDN may log.
-pub fn v2_sub_link(app: &App, u: &User) -> String {
+/// The account's one link (4.2: one for everything): a V2Ray app gets the subscription from it and keeps it up to date,
+/// a browser the account's page. Hashed (3.65): the code itself never goes into a URL a proxy or CDN may log.
+pub fn account_link(app: &App, u: &User) -> String {
     format!(
-        "{}/sub/h/{}/v2",
+        "{}/sub/h/{}",
         sub_origin(app),
         crate::sublink::hash_of(app, u)
     )
@@ -5087,35 +4865,27 @@ async fn sub_kind(app: Arc<App>, u: User, kind: &str, h: HeaderMap) -> Response 
     r
 }
 
-/// A V2Ray client (v2rayNG, V2Box, Hiddify, Streisand, NekoBox …) by its User-Agent: the one subscription link of an
-/// account gives it the V2Ray subscription, a browser the account page
+/// Whether a request for the account's one link comes from a V2Ray app (it gets the subscription) and not from a browser
+/// (it gets the page). 4.2: a browser asks for a page (`Accept: text/html`); every other program is an app, also one
+/// whose name the panel does not know (it got the page's HTML and showed no server). The Kanki app asks its own way.
 pub(crate) fn v2_client(h: &HeaderMap) -> bool {
-    let ua = h
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    matches!(
-        crate::devices::kind_of(ua).1,
-        "v2rayNG"
-            | "V2Box"
-            | "Streisand"
-            | "Shadowrocket"
-            | "FoXray"
-            | "NPV Tunnel"
-            | "NekoBox"
-            | "Hiddify"
-            | "v2rayN"
-            | "NekoRay"
-            | "Happ"
-            | "Karing"
-    )
+    let of = |k: header::HeaderName| {
+        h.get(k)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let (_, name) = crate::devices::kind_of(&of(header::USER_AGENT));
+    let accept = of(header::ACCEPT);
+    match name {
+        "Kanki Windows" | "Kanki Android" => false,
+        "Browser" => !accept.is_empty() && !accept.contains("text/html"),
+        _ => true,
+    }
 }
 
 async fn sub_hashed(State(app): St, Path(hash): Path<String>, h: HeaderMap) -> Response {
     match crate::sublink::user_by_hash(&app, &hash) {
-        Some(u) if v2_client(&h) && !crate::devices::wants_seal(&h) => {
-            sub_kind(app, u, "v2", h).await
-        }
         Some(u) => sub_kind(app, u, "", h).await,
         None => crate::devices::miss(),
     }
@@ -5172,7 +4942,7 @@ pub fn links_text(app: &App, u: &User) -> Option<String> {
     if links.is_empty() {
         return None;
     }
-    Some(format!("{}\n{}\n", v2_sub_link(app, u), links.join("\n")))
+    Some(format!("{}\n{}\n", account_link(app, u), links.join("\n")))
 }
 
 /// Subscription of only the user's Xray links (base64, for v2rayNG / V2Box)
@@ -5849,7 +5619,7 @@ mod account_page_tests {
     }
 
     /// 3.77: the browser's account page holds no secret in its markup or data, a value that closes the script block
-    /// or holds a template mark cannot break out, its V2Ray links come one country at a time from `/v2c/<i>`, and the
+    /// or holds a template mark cannot break out, its V2Ray links come one at a time from `/v2l/<i>`, and the
     /// app's sealed page keeps what the Kanki app reads
     #[tokio::test]
     async fn the_account_page_leaks_no_secret_and_cannot_be_broken_out_of() {
@@ -5883,34 +5653,27 @@ mod account_page_tests {
                 && !web.contains("hysteria2://"),
             "the browser page carries a link"
         );
-        // the server's address and name never reach the page
-        assert!(!web.contains("198.51.100.7") && !web.contains("alert(1)"));
-        // 3.79: the data, the same-origin effects script and the page's own script; nothing from elsewhere
+        // the server's address never reaches the page, and a name that is a script stays a text
+        assert!(!web.contains("198.51.100.7") && !web.contains("<script>alert(1)"));
+        // the data and the page's own script; nothing from elsewhere
         assert_eq!(
             web.matches("<script").count(),
-            3,
+            2,
             "only the page's own scripts"
         );
-        assert!(
-            web.contains("<script src=\"/assets/kanki-fx.js?v=")
-                && !web.contains("<script src=\"http")
-        );
+        assert!(!web.contains("<script src="));
         let d = data_of(&web);
         assert_eq!(
             (
                 d["tier"].as_str(),
                 d["v2"][0]["cc"].as_str(),
-                d["v2"][0]["n"].as_i64(),
-                d["v2"][0]["fa"].as_str()
+                d["v2"][0]["tags"][0].as_str(),
+                d["v2"].as_array().map(|a| a.len())
             ),
-            (Some("basic"), Some("DE"), Some(1), Some("آلمان"))
+            (Some("basic"), Some("DE"), Some("HY2"), Some(1))
         );
-        // 3.80: no core names in the page's data or markup; no Kanki app code or file for BASIC
-        assert!(d["v2"][0].get("xray").is_none() && d["v2"][0].get("hy2").is_none());
-        assert_eq!(
-            (d["code"].as_str(), d["apk"].as_str()),
-            (Some(""), Some(""))
-        );
+        // 4.2: the Kanki app's code is only in the bot
+        assert!(d.get("code").is_none() && d.get("apk").is_none());
         // 3.78: a BASIC account's page has only the V2Ray fold
         assert_eq!(
             (
@@ -5930,10 +5693,10 @@ mod account_page_tests {
             d["link"].as_str().unwrap().contains("/sub/h/"),
             "the link to copy never holds the code"
         );
-        // the page's «کپی» of the country fetches the real links
+        // the page's «کپی» of a config fetches the real link, and its QR code
         let r = crate::api::master_router(app.clone())
             .oneshot(
-                axum::http::Request::get(format!("/sub/{}/v2c/0", u.sub_code()))
+                axum::http::Request::get(format!("/sub/{}/v2l/0", u.sub_code()))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -5943,7 +5706,7 @@ mod account_page_tests {
         assert_eq!(body(r).await, link);
         let r = crate::api::master_router(app.clone())
             .oneshot(
-                axum::http::Request::get(format!("/sub/kanki-{}-0000000000/v2c/0", u.id))
+                axum::http::Request::get(format!("/sub/kanki-{}-0000000000/v2l/0", u.id))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -6035,33 +5798,74 @@ mod account_page_tests {
             "{:?}",
             lines
         );
-        // 3.82: VIP's page: its activation code only (no V2Ray countries, no sublink tab); the same account from
-        // before 3.82 keeps its countries in Persian, no core names in the markup's data
-        let d = data_of(&body(super::sub_page_of(&app, &v, false)).await);
-        assert_eq!(d["code"].as_str(), Some(v.sub_code().as_str()));
-        assert!(
-            d["v2"].as_array().unwrap().is_empty()
-                && d["sections"]["v2ray"] == false
-                && d["wg"].as_array().unwrap().is_empty(),
-            "{}",
-            d
-        );
+        // 4.2: a Kanki VPN account has no page at all (its activation code is only in the bot); the same account from
+        // before 3.82 keeps its configs there
+        let r = super::sub_page_of(&app, &v, false);
+        assert_eq!(r.status(), axum::http::StatusCode::NOT_FOUND);
         app.db
             .exec("UPDATE users SET strict=0 WHERE id=?1", &[&v.id])
             .unwrap();
         let old = app.db.user(v.id).unwrap();
         let d = data_of(&body(super::sub_page_of(&app, &old, false)).await);
-        assert_eq!(d["code"].as_str(), Some(v.sub_code().as_str()));
         assert!(
-            d["v2"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|c| c["fa"] == "سوئد")
+            d["v2"].as_array().unwrap().iter().any(|c| c["cc"] == "SE")
                 && d["sections"]["v2ray"] == true
         );
         geo["vp"]["cc"] = serde_json::json!("NL");
         app.db.set("exit_geo", &geo.to_string());
+    }
+
+    /// 4.2: an app the panel does not know by name got the page's HTML from the account's one link and showed no server
+    #[test]
+    fn only_a_browser_gets_the_page() {
+        let ask = |ua: &str, accept: &str| {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert("user-agent", ua.parse().unwrap());
+            if !accept.is_empty() {
+                h.insert("accept", accept.parse().unwrap());
+            }
+            super::v2_client(&h)
+        };
+        let html = "text/html,application/xhtml+xml,*/*;q=0.8";
+        for ua in [
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+        ] {
+            assert!(!ask(ua, html) && !ask(ua, ""), "{}", ua);
+            assert!(ask(ua, "*/*"), "an app with a browser's name: {}", ua);
+        }
+        for ua in [
+            "v2rayNG/2.4.2",
+            "v2raytun/android",
+            "Happ/3.1",
+            "NewApp/1.0",
+        ] {
+            assert!(ask(ua, "") && ask(ua, "*/*"), "{}", ua);
+        }
+        assert!(!ask("KankiVPN-Android/1.53.0", "*/*"));
+    }
+
+    #[test]
+    fn a_config_says_what_it_is() {
+        let t = |l: &str| super::link_tags(l).join(" ");
+        assert_eq!(
+            t("vless://u@h:443?type=xhttp&security=reality&pbk=k#x"),
+            "VLESS REALITY XHTTP"
+        );
+        assert_eq!(
+            t("vless://u@h:443?encryption=none&type=tcp&security=reality#x"),
+            "VLESS REALITY"
+        );
+        assert_eq!(t("vless://u@h:2087?type=ws&security=tls#x"), "VLESS TLS WS");
+        assert_eq!(t("hysteria2://p@h:8443/?obfs=salamander#x"), "HY2");
+        let n = |l: &str| super::link_name(l, "DE");
+        assert_eq!(
+            n("vless://u@h:443?type=tcp#%F0%9F%87%B8%F0%9F%87%AA%20Sweden"),
+            "🇸🇪 Sweden"
+        );
+        assert_eq!(n("vless://u@h:443?type=tcp"), "🇩🇪 Germany");
+        let vm = crate::util::b64(br#"{"ps":"NL 2","add":"h"}"#);
+        assert_eq!(n(&format!("vmess://{}", vm)), "NL 2");
     }
 
     #[test]
@@ -6305,7 +6109,6 @@ mod media_tests {
     }
 
     const LOGO: &[u8] = include_bytes!("../../assets/sub/kanki-logo.webp");
-    const MUSIC: &[u8] = include_bytes!("../../assets/audio/kanki-ambient.mp3");
 
     /// The width and height in a WebP's first chunk (lossy VP8, lossless VP8L or extended VP8X)
     fn webp_size(f: &[u8]) -> Option<(u32, u32)> {
@@ -6321,127 +6124,45 @@ mod media_tests {
         }
     }
 
-    /// 3.79: the logo loop, its poster and the ambient music come out of the binary whole (200) or by one byte range
-    /// (206, as Safari asks for a video), with their type, `Accept-Ranges` and a week of immutable cache; a range past
-    /// the end or backwards is 416, several ranges or another unit get the whole file; the files stay in their budget
+    /// The K shield comes out of the binary with its type and a week of immutable cache; 4.2: no music, effects script or
+    /// video is in the program any more
     #[tokio::test]
-    async fn the_media_are_served_whole_or_by_range_with_a_week_of_cache() {
+    async fn the_logo_is_the_only_media() {
         let app = crate::test_app();
-        for (path, ctype, file) in [
-            ("/assets/kanki-logo.webp", "image/webp", LOGO),
-            ("/assets/kanki-ambient.mp3", "audio/mpeg", MUSIC),
-        ] {
-            let n = file.len();
-            let (st, h, b) = get(&app, path, &[]).await;
-            assert_eq!(st, StatusCode::OK, "{}", path);
-            assert_eq!(
-                (
-                    h["content-type"].to_str().unwrap(),
-                    h["accept-ranges"].to_str().unwrap()
-                ),
-                (ctype, "bytes"),
-                "{}",
-                path
-            );
-            assert_eq!(h["cache-control"], "public, max-age=604800, immutable");
-            assert_eq!(b, file, "{}", path);
-            let (st, h, b) = get(&app, path, &[("range", "bytes=0-99")]).await;
-            assert_eq!(
-                (st, h["content-range"].to_str().unwrap(), b.as_slice()),
-                (
-                    StatusCode::PARTIAL_CONTENT,
-                    format!("bytes 0-99/{}", n).as_str(),
-                    &file[..100]
-                )
-            );
-            let (st, h, b) = get(&app, path, &[("range", "bytes=-10")]).await;
-            assert_eq!(
-                (st, h["content-range"].to_str().unwrap(), b.as_slice()),
-                (
-                    StatusCode::PARTIAL_CONTENT,
-                    format!("bytes {}-{}/{}", n - 10, n - 1, n).as_str(),
-                    &file[n - 10..]
-                )
-            );
-            let (st, _, b) = get(&app, path, &[("range", &format!("bytes={}-", n - 1))]).await;
-            assert_eq!(
-                (st, b.as_slice()),
-                (StatusCode::PARTIAL_CONTENT, &file[n - 1..])
-            );
-            let (st, _, b) =
-                get(&app, path, &[("range", &format!("bytes=100-{}", n + 5000))]).await;
-            assert_eq!(
-                (st, b.len()),
-                (StatusCode::PARTIAL_CONTENT, n - 100),
-                "an end past the file is cut to it"
-            );
-            for bad in [
-                format!("bytes={}-", n),
-                "bytes=5-2".to_string(),
-                "bytes=-0".to_string(),
-                "bytes=99999999999999999999-".to_string(),
-                "bytes=a-b".to_string(),
-            ] {
-                let (st, h, b) = get(&app, path, &[("range", &bad)]).await;
-                assert_eq!(
-                    (st, h["content-range"].to_str().unwrap(), b.len()),
-                    (
-                        StatusCode::RANGE_NOT_SATISFIABLE,
-                        format!("bytes */{}", n).as_str(),
-                        0
-                    ),
-                    "{} {}",
-                    path,
-                    bad
-                );
-            }
-            for whole in ["bytes=0-1,5-6", "items=0-1"] {
-                let (st, _, b) = get(&app, path, &[("range", whole)]).await;
-                assert_eq!((st, b.len()), (StatusCode::OK, n), "{} {}", path, whole);
-            }
-        }
-        // the budget: a 256 px static emblem (<= 40 KB), a 57 s loop of music
-        assert!(
-            LOGO.len() <= 40 * 1024 && MUSIC.len() <= 600 * 1024,
-            "{} {}",
-            LOGO.len(),
-            MUSIC.len()
-        );
-        // a WebP of 256 x 256 (VP8 / VP8L / VP8X header), an MP3
+        let (st, h, b) = get(&app, "/assets/kanki-logo.webp", &[]).await;
+        assert_eq!((st, b.as_slice()), (StatusCode::OK, LOGO));
+        assert_eq!(h["content-type"], "image/webp");
+        assert_eq!(h["cache-control"], "public, max-age=604800, immutable");
+        assert!(LOGO.len() <= 40 * 1024, "{}", LOGO.len());
         assert!(&LOGO[..4] == b"RIFF" && &LOGO[8..12] == b"WEBP");
-        let (w, h) = webp_size(LOGO).expect("a readable WebP header");
-        assert_eq!((w, h), (256, 256));
-        // the old video loop and its poster are gone from the binary and from the router
-        for gone in ["/assets/kanki-logo.mp4", "/assets/kanki-logo-poster.webp"] {
+        assert_eq!(webp_size(LOGO), Some((256, 256)));
+        for gone in [
+            "/assets/kanki-ambient.mp3",
+            "/assets/kanki-fx.js",
+            "/assets/kanki-logo.mp4",
+        ] {
             let (st, _, _) = get(&app, gone, &[]).await;
             assert_ne!(st, StatusCode::OK, "{}", gone);
         }
-        assert!(&MUSIC[..3] == b"ID3" || (MUSIC[0] == 0xFF && MUSIC[1] & 0xE0 == 0xE0));
-        // the shared effects script, gzipped for a browser that takes it
-        let (st, h, _) = get(&app, "/assets/kanki-fx.js", &[("accept-encoding", "gzip")]).await;
-        assert_eq!(
-            (
-                st,
-                h["content-type"].to_str().unwrap(),
-                h["content-encoding"].to_str().unwrap()
-            ),
-            (
-                StatusCode::OK,
-                "application/javascript; charset=utf-8",
-                "gzip"
-            )
-        );
+        for (name, html) in [
+            ("miniapp", include_str!("../../assets/bot/miniapp.html")),
+            ("sub", include_str!("../../assets/sub/sub.html")),
+            ("app-page", include_str!("../../assets/sub/app-page.html")),
+        ] {
+            for x in ["<audio", "<video", "AudioContext", ".mp3", "kanki-fx"] {
+                assert!(!html.contains(x), "{} has {}", name, x);
+            }
+        }
     }
 
-    /// 3.79: the mini app and the browser's account page are sent with a CSP that lets in their own media (the logo
-    /// loop, its poster, the music) and images and nothing from elsewhere; both say «KANKI VPN», never «KANKI PING»
+    /// The mini app and the browser's account page are sent with a CSP that lets in their own images and nothing from
+    /// elsewhere; both say «KANKI VPN», never «KANKI PING»
     #[tokio::test]
     async fn the_pages_take_their_own_media_and_say_kanki_vpn() {
         let app = crate::test_app();
         for csp in [super::SUB_CSP, crate::miniapp::MINIAPP_CSP] {
             assert!(
-                csp.contains("media-src 'self'")
-                    && csp.contains("img-src 'self'")
+                csp.contains("img-src 'self'")
                     && csp.contains("default-src 'self'")
                     && csp.contains("object-src 'none'"),
                 "{}",
@@ -6457,7 +6178,6 @@ mod media_tests {
         let mini = String::from_utf8(b).unwrap();
         assert!(
             mini.contains("KANKI <span>VPN</span>")
-                && mini.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION))
                 && mini.contains("<img src=\"/assets/kanki-logo.webp\"")
         );
         let u = app
@@ -6476,11 +6196,7 @@ mod media_tests {
             (StatusCode::OK, super::SUB_CSP)
         );
         let page = String::from_utf8(b).unwrap();
-        assert!(
-            page.contains("<img src=\"/assets/kanki-logo.webp\"")
-                && page.contains(&format!("/assets/kanki-fx.js?v={}", crate::VERSION))
-                && !page.contains("{{V}}")
-        );
+        assert!(page.contains("<img src=\"/assets/kanki-logo.webp\"") && !page.contains("{{V}}"));
         for (name, html) in [
             ("miniapp", mini.as_str()),
             ("sub", page.as_str()),
@@ -6507,14 +6223,11 @@ mod media_tests {
                 assert!(!html.contains(ball), "{} {}", name, ball);
             }
         }
-        // 3.80: the browser page's own copy never names a core (the template; its data is checked in the sub tests)
-        let tpl = include_str!("../../assets/sub/sub.html");
-        for bad in ["Xray", "Hysteria2", "AWG", "github.com"] {
-            assert!(!tpl.contains(bad), "sub.html says {}", bad);
-        }
         // the copy-all button fetches the plain list; every download goes through /dl/ or an official store
+        let tpl = include_str!("../../assets/sub/sub.html");
+        assert!(!tpl.contains("github.com"));
         assert!(
-            tpl.contains("'/sub/'+SUB+'/v2all'")
+            tpl.contains("BASE+'/v2all'")
                 && tpl.contains("/dl/v2rayn-win")
                 && tpl.contains("/dl/v2rayng-apk")
                 && tpl.contains("/dl/amnezia-win")

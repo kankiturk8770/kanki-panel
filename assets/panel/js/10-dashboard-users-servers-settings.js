@@ -43,7 +43,7 @@ function pUsers(){var pg=$('#pg');
  $('#ust').onclick=function(e){var b=e.target.closest('[data-f]');if(!b)return;S.filter=b.dataset.f;S.pg=1;pruneSel();drawUsers();drawStats()};
  $('#ul').onkeydown=function(e){if((e.key=='Enter'||e.key==' ')&&e.target.classList&&e.target.classList.contains('uchip')){e.preventDefault();e.target.click()}};
  $('#ul').onclick=function(e){var q=e.target.closest('[data-q]'),b=e.target.closest('[data-id]');
-  if(q&&b&&!S.selMode){var u=findU(+b.dataset.id);if(!u)return;if(q.dataset.q=='link')copy(u.link);else editUser(u.id,q.dataset.q=='qr'?'qr':'');return}
+  if(q&&b&&!S.selMode){var u=findU(+b.dataset.id);if(!u)return;if(q.dataset.q=='link')copy(u.link||u.code);else editUser(u.id,q.dataset.q=='qr'?'qr':'');return}
   if(b){var id=+b.dataset.id;
    if(S.selMode){if(S.sel[id])delete S.sel[id];else S.sel[id]=1;b.classList.toggle('sel',!!S.sel[id]);drawSelBar(filtered());drawBulk()}else editUser(id);return}
   if(e.target.closest('[data-a=new]'))newUser()};

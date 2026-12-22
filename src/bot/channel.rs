@@ -1227,8 +1227,6 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/channel", get(ch_get).put(ch_put))
         .route("/api/channel/preview", post(ch_preview))
         .route("/api/channel/post", post(ch_post))
-        .route("/api/channel/ai-test", post(ai_test))
-        .route("/api/channel/campaign", post(ch_campaign))
         .route("/api/discounts", get(disc_list).post(disc_add))
         .route("/api/discounts/:code", axum::routing::delete(disc_del))
 }
@@ -1395,23 +1393,6 @@ async fn ch_preview(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
         .into_response()
 }
 
-/// "Test the key": one short call to Grok with the saved key and model (nothing is posted).
-async fn ai_test(State(app): St, h: HeaderMap) -> Response {
-    guard!(app, h, "settings");
-    let f = facts(&app);
-    let (system, user) = super::ai::prompt(&app, "mood", &facts_text(&app, &f, "mood"), &[]);
-    match super::ai::write(&app, &system, &user).await {
-        Ok((model, text)) => {
-            app.db.set("ai_status", &format!("ok:{}", model));
-            Json(json!({"ok": true, "model": model, "text": text})).into_response()
-        }
-        Err(e) => {
-            app.db.set("ai_status", &format!("error: {}", e));
-            err(StatusCode::BAD_GATEWAY, &e)
-        }
-    }
-}
-
 async fn ch_post(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "settings");
     let text = b["text"].as_str().unwrap_or("").to_string();
@@ -1431,30 +1412,6 @@ async fn ch_post(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
         }
         Err(e) => err(StatusCode::BAD_GATEWAY, &e),
     }
-}
-
-async fn ch_campaign(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    guard!(app, h, "settings");
-    let pct = b["percent"].as_i64().unwrap_or(15);
-    let hours = b["hours"].as_i64().unwrap_or(48);
-    let uses = b["uses"].as_i64().unwrap_or(200);
-    let code = match new_campaign(&app, pct, hours, uses) {
-        Ok(c) => c,
-        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
-    };
-    let (_, text) = make_post(&app, "offer");
-    let posted = if b["post"].as_bool().unwrap_or(true) {
-        match send_to_channel(&app, &text).await {
-            Ok(_) => {
-                remember(&app, "offer");
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
-    } else {
-        Ok(())
-    };
-    Json(json!({"ok": true, "code": code, "text": text, "posted": posted.is_ok(), "error": posted.err()})).into_response()
 }
 
 async fn disc_list(State(app): St, h: HeaderMap) -> Response {

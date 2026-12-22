@@ -1235,14 +1235,6 @@ async fn edit(
         Some(Err(e)) => return err(StatusCode::BAD_REQUEST, &e),
         None => None,
     };
-    // { tunnel_core: { core, host } }: from an older page; only checked (a core has no address of its own since 3.61)
-    if let Some(Err(e)) = b
-        .get("tunnel_core")
-        .filter(|t| t.is_object())
-        .map(crate::twin::check_core)
-    {
-        return err(StatusCode::BAD_REQUEST, &e);
-    }
     let addr = b["addr"].as_str().map(|a| a.trim().to_string());
     if addr
         .as_deref()
@@ -2231,12 +2223,7 @@ fn dl_token_ok(app: &App, id: &str, t: &str) -> bool {
     {
         return true;
     }
-    if join_server(app, t).is_some() {
-        return true;
-    }
-    let want = app.db.get("join_token");
-    let exp: i64 = app.db.get("join_expires").parse().unwrap_or(0);
-    !want.is_empty() && exp > now() && crate::util::ct_eq(t, &want)
+    join_server(app, t).is_some()
 }
 
 async fn dl_script() -> Response {
@@ -2669,9 +2656,13 @@ mod tests {
         // an agent that signs its downloads: its bare token opens nothing any more
         tp::save_servers(&app, &[srv(true)]);
         assert_eq!(code(dl_ok(&app, &hdr("198.51.100.3", "s1", tok))), 403);
-        // a join token of the panel, while it is valid
-        app.db.set("join_token", "join-token-0123456789abcdef");
-        app.db.set("join_expires", &(now() + 600).to_string());
+        // a server's join token, while it is valid
+        let joining = |exp: i64| tp::TServer {
+            join: "join-token-0123456789abcdef".into(),
+            join_exp: exp,
+            ..srv(true)
+        };
+        tp::save_servers(&app, &[joining(now() + 600)]);
         assert_eq!(
             code(dl_ok(
                 &app,
@@ -2679,7 +2670,7 @@ mod tests {
             )),
             200
         );
-        app.db.set("join_expires", &(now() - 1).to_string());
+        tp::save_servers(&app, &[joining(now() - 1)]);
         assert_eq!(
             code(dl_ok(
                 &app,

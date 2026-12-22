@@ -348,7 +348,8 @@ mod tests {
         assert_eq!(style_key("buy"), Some("buy"));
         assert_eq!(style_key("pay_ton"), Some("pay"));
         assert_eq!(style_key("cfg_w"), Some("cfg"));
-        assert_eq!(style_key("back"), None);
+        assert_eq!(style_key("back"), Some("back"));
+        assert_eq!(style_key("other_plans"), None);
         assert!(valid_id("5368324170671202286") && !valid_id("12a") && !valid_id(""));
     }
 }

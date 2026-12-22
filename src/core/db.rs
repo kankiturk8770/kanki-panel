@@ -617,7 +617,7 @@ fn migrate_columns(c: &Connection) -> rusqlite::Result<()> {
         // v2.5: plans carry how many countries (servers) they give; discount codes can expire
         ("plans", "countries", "INTEGER DEFAULT 0"),
         ("plans", "category", "TEXT DEFAULT ''"),
-        // 3.23: the colour of a plan's button in the bot (success / primary / danger, '' = by users)
+        // 3.23: the colour of a plan's button in the bot (success / primary / danger, '' = the one of every plan)
         ("plans", "style", "TEXT DEFAULT ''"),
         // 3.26: what a plan sells ('vip', or 'v2ray': only the subscription link). Plans made before stay 'vip'.
         ("plans", "service", "TEXT DEFAULT 'vip'"),

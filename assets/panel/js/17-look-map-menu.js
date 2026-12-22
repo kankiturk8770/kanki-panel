@@ -331,7 +331,7 @@ new MutationObserver(reality).observe($('#mbox'),{childList:true,subtree:true});
    // user has are in the edit window
    '<div class="uc-p">'+(lv.length?'<span class="ulv">'+liveBadges(lv)+'</span>':
     '<small class="muted">'+(seen?t('Last online')+' '+ago(typeof seen=='number'?seen:Date.parse(seen)/1000):t('Not connected right now'))+'</small>')+'</div>'+
-   '<div class="uc-a">'+btn('link','link',t('Copy link'))+btn('qr','qr','QR')+btn('edit','edit',t('Edit'))+'</div></div>'};
+   '<div class="uc-a">'+btn('link',u.link?'link':'key',t(u.link?'Copy link':'Copy the login code'))+btn('qr','qr','QR')+btn('edit','edit',t('Edit'))+'</div></div>'};
 
 look();
 })();

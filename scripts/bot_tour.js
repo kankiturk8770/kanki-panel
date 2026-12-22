@@ -13,7 +13,7 @@ fs.mkdirSync(outDir, { recursive: true });
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Telegram's HTML: only b, i, u, s, code, pre, a, tg-emoji; the rest is text
 function tgHtml(t) {
-  const allowed = /^<\/?(b|i|u|s|code|pre|tg-emoji|a)(\s[^>]*)?>$/;
+  const allowed = /^<\/?(b|i|u|s|code|pre|blockquote|tg-emoji|a)(\s[^>]*)?>$/;
   return String(t || '').split(/(<[^>]+>)/).map(p => p.startsWith('<') ? (allowed.test(p) ? p.replace(/<tg-emoji[^>]*>/, '<span class="ce">').replace('</tg-emoji>', '</span>') : esc(p)) : p).join('').replace(/\n/g, '<br>');
 }
 const colour = { success: '#2ea043', primary: '#2f81f7', danger: '#da3633' };

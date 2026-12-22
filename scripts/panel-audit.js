@@ -7,9 +7,8 @@
 // scrolled shows through), core fields two by two, the quick adds four in a row (English digits), the tier as three
 // cards, only the user's own cores (whole names) until «سایر هسته‌ها (+N)», the servers as a summary until «تغییر
 // سرورها», the save button pinned in view. Plans: three tier tabs in one row. The browser's account page (sub.html,
-// served with the panel's own CSP and media): 3.81 one tabbed panel by tier (V2Ray · Amnezia · WireGuard · دانلودها), the
-// VIP app bar whose «کپی کد» copies a key that is never shown, a compact first screen, the tier badge, Persian expiry with English digits, the
-// logo loop and its poster, the speaker toggle, the QR modal, no «KANKI PING», no CSP or console error. Everywhere: no
+// served with the panel's own CSP): the ring and the facts, the tabs a tier has, a link or a config asked for only when it
+// is tapped, the QR window, both languages and themes, nothing that plays or draws by itself, no CSP or console error. Everywhere: no
 // horizontal overflow, no clipped button text, no script error.
 // Usage: node scripts/panel-audit.js   (exit 1 on any failure)
 'use strict';
@@ -29,9 +28,7 @@ const API_RS = fs.readFileSync(path.join(ROOT, 'src/panel/api.rs'), 'utf8');
 const SUB_CSP = (API_RS.match(/pub const SUB_CSP: &str = "([^"]+)";/) || [])[1];
 if (!SUB_CSP) throw new Error('SUB_CSP not found in src/panel/api.rs');
 const MEDIA = {
-  '/assets/kanki-fx.js': ['application/javascript', 'assets/fx/kanki-fx.js'],
   '/assets/kanki-logo.webp': ['image/webp', 'assets/sub/kanki-logo.webp'],
-  '/assets/kanki-ambient.mp3': ['audio/mpeg', 'assets/audio/kanki-ambient.mp3'],
   '/assets/vazirmatn.woff': ['font/woff', 'assets/fonts/vazirmatn.woff'],
 };
 for (const k of Object.keys(MEDIA)) MEDIA[k].push(fs.readFileSync(path.join(ROOT, MEDIA[k][1])));
@@ -192,6 +189,134 @@ async function form(p, where, isNew) {
   if (!(await p.$eval('.uf-srv[data-tiers="vip"]', e => e.classList.contains('dim') && !e.querySelector('input').checked))) fail(where, 'the VIP-only server is not left out for PRO');
 }
 
+// 4.2: the browser's account page, by tier: one card (who, how much is left, six facts), then tabs of rows. The V2Ray
+// one has the link, the apps and every config by itself; the PRO one the backup, its Amnezia files (straight and through
+// Iran), its WireGuard files (always through Iran) and the apps; an account from before the strict tiers has all of
+// them. Persian and English, night and day, no digit but English ones, nothing that plays.
+const LINKS = ['vless://a@192.0.2.1:443?type=xhttp&security=reality#SE', 'hysteria2://b@192.0.2.2:8443#NL', 'vless://c@192.0.2.3:2087?type=ws&security=tls#CDN'];
+const V2 = [{ cc: 'SE', name: '🇸🇪 Sweden · XHTTP', tags: ['VLESS', 'REALITY', 'XHTTP'] }, { cc: 'NL', name: '🇳🇱 Netherlands', tags: ['HY2'] }, { cc: 'SE', name: '🇸🇪 Sweden · CDN with a rather long name for a phone', tags: ['VLESS', 'TLS', 'WS'] }];
+const wgFile = (file, proto, cc, flag, country, fa, iran, n) => ({ file, proto, cc, flag, country, fa, iran, path: `/api/config/1/${proto === 'WG' ? 'wireguard' : 'amneziawg'}`, q: 'sub=x&node=' + n });
+const WG = [wgFile('Amz.DE.conf', 'AWG', 'DE', '🇩🇪', 'Germany', 'آلمان', false, 'n1'), wgFile('Iran.Germany.conf', 'WG', 'DE', '🇩🇪', 'Germany', 'آلمان', true, 'n1~t'), wgFile('Amz.Iran.DE.conf', 'AWG', 'DE', '🇩🇪', 'Germany', 'آلمان', true, 'n1~t'), wgFile('Iran.Sweden.conf', 'WG', 'SE', '🇸🇪', 'Sweden', 'سوئد', true, 'n4~t')];
+const ACCOUNTS = [
+  { key: 'v2ray', tier: 'basic', v2: true, wg: false, tabs: ['link', 'apps', 'conf'], apps: { a: 'v2rayNG,V2Box,v2RayTun', i: 'V2Box,Streisand,Happ', w: 'v2rayN' } },
+  { key: 'pro', tier: 'pro', v2: false, wg: true, tabs: ['am', 'wg', 'apps'], apps: { a: 'AmneziaVPN,AmneziaWG,WireGuard', i: 'AmneziaVPN,AmneziaWG,WireGuard', w: 'AmneziaVPN,WireGuard' } },
+  { key: 'old', tier: 'vip', v2: true, wg: true, tabs: ['link', 'apps', 'conf', 'am', 'wg'], apps: { a: 'v2rayNG,V2Box,v2RayTun,AmneziaVPN,AmneziaWG,WireGuard', i: 'V2Box,Streisand,Happ,AmneziaVPN,AmneziaWG,WireGuard', w: 'v2rayN,AmneziaVPN,WireGuard' } },
+  { key: 'ended', tier: 'basic', v2: true, wg: false, tabs: ['link', 'apps', 'conf'], over: { active: false, status: 'Limited', used_gb: 30, v2: [], last_seen: 0 } },
+];
+
+async function accountPages(browser, vp, w) {
+  for (const c of ACCOUNTS) for (const [lang, theme] of [['fa', 'dark'], ['en', 'light']]) {
+    const where = `${w} account ${c.key} ${lang}`;
+    const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
+    await ctx.addInitScript(([l, t]) => { localStorage.setItem('kk_sub_lang', l); localStorage.setItem('kk_sub_theme', t); }, [lang, theme]);
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://sub.kanki.test' }).catch(() => null);
+    const q = await ctx.newPage();
+    const errs = [], went = [];
+    q.on('pageerror', e => errs.push(e.message));
+    q.on('console', m => { if (m.type() === 'error' && !/v2rayng|v2box|streisand|scheme/i.test(m.text())) errs.push('console: ' + m.text()); });
+    const data = Object.assign({ sub: 'kanki-1-x', username: 'mahtab87', status: 'Active', active: true, tier: c.tier, strict: c.key !== 'old', limit_gb: 30, used_gb: 5.54, expires_ts: NOW + 12 * 86400 - 60, max_conn: 2,
+      last_seen: NOW - 4000, support: '@kanki', link: 'https://sub.kanki.test/sub/h/abc', v2: c.v2 ? V2 : [], wg: c.wg ? WG : [], amnezia: c.wg, sections: { v2ray: c.v2, amnezia: c.wg, wg: c.wg } }, c.over || {});
+    const html = SUB.replace(/\{\{TITLE\}\}/g, 'mahtab87').replace('{{DATA}}', JSON.stringify(data).replace(/</g, '\\u003c'));
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="1" height="1"/></svg>';
+    await q.route('**/*', r => {
+      const pn = new URL(r.request().url()).pathname;
+      went.push(pn);
+      if (pn === '/sub/kanki-1-x') return r.fulfill({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': SUB_CSP }, body: html });
+      if (MEDIA[pn]) return r.fulfill({ status: 200, headers: { 'content-type': MEDIA[pn][0] }, body: MEDIA[pn][2] });
+      if (/\/qr$/.test(pn)) return r.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
+      const one = pn.match(/\/v2l\/(\d+)$/);
+      if (one) return r.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: LINKS[+one[1]] });
+      if (/\/v2all$/.test(pn)) return r.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: LINKS.join('\n') });
+      if (/\/text$/.test(pn)) return r.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: '[Interface]' });
+      return r.fulfill({ status: 404, body: '' });
+    });
+    await q.goto('https://sub.kanki.test/sub/kanki-1-x');
+    await q.waitForSelector('#tabs button', { timeout: 5000 });
+    const clip = async () => { await q.waitForTimeout(250); return q.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e)); };
+    // who, what is left, and the six facts
+    const top = await q.evaluate(() => ({ dir: document.documentElement.dir, th: document.documentElement.dataset.theme, un: document.getElementById('un').textContent, big: document.getElementById('bn').textContent + document.getElementById('bu').textContent,
+      pct: document.getElementById('pct').textContent, facts: [...document.querySelectorAll('.st dd')].map(e => e.textContent.trim()), bad: document.getElementById('hero').classList.contains('bad'), logo: document.querySelector('.hd img').naturalWidth }));
+    const ended = c.key === 'ended';
+    if (top.dir !== (lang === 'fa' ? 'rtl' : 'ltr') || top.th !== theme || top.un !== 'mahtab87' || top.logo !== 256) fail(where, 'head ' + JSON.stringify(top));
+    if (top.big !== (ended ? '0GB' : '24.46GB') || top.pct !== (ended ? '100%' : '18%') || top.bad !== ended || top.facts.length !== 6 || top.facts[0] !== '12' || top.facts[4] !== '30 GB') fail(where, 'what is left ' + JSON.stringify(top));
+    const tabs = await q.$$eval('#tabs button', es => es.map(e => e.dataset.t));
+    if (tabs.join() !== c.tabs.join()) fail(where, 'tabs ' + tabs);
+    for (const t of tabs) {
+      await q.click(`#tabs [data-t="${t}"]`);
+      await q.waitForTimeout(60);
+      const st = await q.evaluate(() => {
+        const cw = document.documentElement.clientWidth, out = [];
+        if (document.documentElement.scrollWidth > cw) out.push('scrolls sideways');
+        for (const b of document.querySelectorAll('main button, main a')) { const r = b.getBoundingClientRect(); if (r.width && !b.closest('.tabs') && (r.left < 0 || r.right > cw + 1)) out.push('outside: ' + b.textContent); if (b.scrollWidth > b.clientWidth + 1) out.push('cut: ' + b.textContent); }
+        const tx = document.body.innerText;
+        if (/[۰-۹]/.test(tx)) out.push('Persian digits');
+        if (/undefined|NaN|\[object/.test(tx)) out.push('a broken value');
+        if (/kanki-1-x/.test(tx)) out.push('the code is shown');
+        if (document.querySelector('audio,video,canvas')) out.push('media');
+        return out;
+      });
+      st.forEach(x => fail(`${where} ${t}`, x));
+      if (SHOTS && lang === 'fa') await q.screenshot({ path: `${SHOTS}/account-${c.key}-${w}-${t}.png`, fullPage: true });
+      if (SHOTS && lang === 'en' && t === tabs[0]) await q.screenshot({ path: `${SHOTS}/account-${c.key}-${w}-en.png`, fullPage: true });
+    }
+    if (c.v2) {
+      await q.click('#tabs [data-t=link]');
+      await q.click('#pane .row [data-a=lc]');
+      if ((await clip()) !== data.link) fail(where, 'the link was not copied');
+      await q.click('#pane [data-a=lq]');
+      if (!(await q.$eval('#mod', e => e.classList.contains('on'))) || !/\/sub\/kanki-1-x\/qr$/.test(await q.$eval('#qi', e => e.src))) fail(where, 'QR of the link');
+      await q.click('#mc');
+      await q.click('#tabs [data-t=conf]');
+      const n = await q.$$eval('#pane .row', es => es.length);
+      if (n !== data.v2.length) fail(where, `${n} config rows`);
+      if (n) {
+        if ((await q.$eval('#pane .row .tgs', e => e.innerText.replace(/\s+/g, ' ').trim())) !== 'VLESS REALITY XHTTP') fail(where, 'tags of a config');
+        await q.click('#pane [data-a=vc][data-i="1"]');
+        if ((await clip()) !== LINKS[1]) fail(where, 'a config was not copied');
+        await q.click('#pane [data-a=all]');
+        if ((await clip()) !== LINKS.join('\n')) fail(where, 'copy all');
+        await q.click('#pane [data-a=vq][data-i="2"]');
+        if (!/\/v2l\/2\/qr$/.test(await q.$eval('#qi', e => e.src))) fail(where, 'QR of a config');
+        await q.keyboard.press('Escape');
+      } else if (!(await q.$('#pane .empty'))) fail(where, 'nothing says that there is no config');
+    } else if (went.some(x => /v2l|v2all/.test(x))) fail(where, 'a V2Ray link was asked for');
+    if (c.wg) {
+      // plain WireGuard does not connect straight from Iran: its tab holds only its own files, all through Iran
+      const files = async (t) => { await q.click(`#tabs [data-t=${t}]`); return q.$$eval('#pane .row', es => es.map(e => e.querySelector('.tag').textContent + ':' + e.querySelector('small').textContent).join('|')); };
+      const [iran, straight] = lang === 'fa' ? ['از راه ایران', 'مستقیم'] : ['through Iran', 'direct'];
+      const am = await files('am');
+      if (!am.startsWith('VPN:') || !am.endsWith(`|AWG:${straight}|AWG:${iran}`)) fail(where, 'Amnezia rows ' + am);
+      await q.click('#pane [data-a=wq]');
+      if (!/\/api\/config\/1\/amneziawg\/qr$/.test(new URL(await q.$eval('#qi', e => e.src)).pathname)) fail(where, 'QR of a file');
+      await q.click('#mc');
+      const wg = await files('wg');
+      if (wg !== `WG:${iran}|WG:${iran}`) fail(where, 'WireGuard rows ' + wg);
+      await q.click('#pane [data-a=wc]');
+      if ((await clip()) !== '[Interface]') fail(where, 'a file was not copied');
+    }
+    if (c.apps) {
+      await q.click('#tabs [data-t=apps]');
+      for (const os of ['i', 'w', 'a']) {
+        await q.click(`#pane [data-a=os][data-i=${os}]`);
+        const got = await q.$$eval('.apps .m b', es => es.map(e => e.textContent).join());
+        if (got !== c.apps[os]) fail(where, `apps on ${os}: ${got}`);
+        const links = await q.$$eval('.apps a', es => es.map(e => e.getAttribute('href')));
+        if (links.some(l => !/^(\/dl\/|https:\/\/(play\.google\.com|apps\.apple\.com|download\.wireguard\.com)\/)/.test(l))) fail(where, 'a download from elsewhere ' + links);
+      }
+      const adds = await q.$$eval('.apps [data-a=add]', es => es.map(e => e.dataset.u));
+      if (c.v2 ? !(adds.length === 3 && adds.every(a => /^(v2rayng|v2box|v2raytun):\/\//.test(a) && (a.includes(data.link) || a.includes(encodeURIComponent(data.link))))) : adds.length) fail(where, 'one-tap import ' + JSON.stringify(adds));
+    }
+    // the choices are kept
+    await q.click('#lg');
+    await q.click('#th');
+    const now = await q.evaluate(() => [document.documentElement.lang, document.documentElement.dataset.theme, localStorage.getItem('kk_sub_lang'), localStorage.getItem('kk_sub_theme')].join());
+    const L2 = lang === 'fa' ? 'en' : 'fa', T2 = theme === 'dark' ? 'light' : 'dark';
+    if (now !== [L2, T2, L2, T2].join()) fail(where, 'language or look: ' + now);
+    errs.forEach(e => fail(where, e));
+    await ctx.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu'] });
   for (const vp of [{ width: 360, height: 780 }, { width: 430, height: 932 }, { width: 1280, height: 800 }]) {
@@ -274,158 +399,7 @@ async function form(p, where, isNew) {
     }
     errors.forEach(e => fail(w, e));
     await ctx.close();
-    // the browser's account page, by tier
-    // 3.82: the three strict tiers (V2Ray only · آمنزیا و وایرگارد only · the Kanki app only) and a VIP account from
-    // before 3.82, which keeps everything it had (every tab and the app bar)
-    const CASES = [
-      ['basic', 'basic', true, ['V2Ray', 'دانلودها'], 'V2Ray'],
-      ['pro', 'pro', true, ['Amnezia', 'WireGuard', 'دانلودها'], 'آمنزیا و وایرگارد'],
-      ['vip', 'vip', true, [], 'Kanki VPN'],
-      ['vip-old', 'vip', false, ['V2Ray', 'Amnezia', 'WireGuard', 'دانلودها'], 'Kanki VPN'],
-    ];
-    for (const [key, tier, strict, tabs, crownName] of CASES) {
-      const ctx2 = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36' });
-      const q = await ctx2.newPage();
-      const errs = [];
-      q.on('pageerror', e => errs.push(e.message));
-      q.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
-      const vip = tier === 'vip';
-      const showV2 = tier === 'basic' || !strict, showWg = strict ? tier === 'pro' : tier !== 'basic';
-      const V2 = [{ i: 0, cc: 'NL', flag: '🇳🇱', country: 'Netherlands', fa: 'هلند', n: 1 }, { i: 1, cc: 'SE', flag: '🇸🇪', country: 'Sweden', fa: 'سوئد', n: 6 }, { i: 2, cc: 'TR', flag: '🇹🇷', country: 'Turkey', fa: 'ترکیه', n: 1 }];
-      const WG = [{ file: 'Amz.DE.conf', proto: 'AWG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: false, path: '/api/config/1/amneziawg', q: 'sub=x&node=n1' }, { file: 'Iran.Germany.conf', proto: 'WG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: true, path: '/api/config/1/wireguard', q: 'sub=x&node=n1~t' }, { file: 'Amz.Iran.DE.conf', proto: 'AWG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: true, path: '/api/config/1/amneziawg', q: 'sub=x&node=n1~t' }, { file: 'Iran.Sweden.conf', proto: 'WG', cc: 'SE', flag: '🇸🇪', country: 'Sweden', fa: 'سوئد', iran: true, path: '/api/config/1/wireguard', q: 'sub=x&node=n4~t' }];
-      const data = { sub: 'kanki-1-x', username: 'mahtab87', status: 'Active', active: true, tier, tier_name: crownName, strict, limit_gb: 30, used_gb: 24.46, expires_ts: NOW + 12 * 86400 - 60, max_conn: 1, brand: 'KANKI VPN', support: '@kanki', link: 'https://sub.kanki.test/sub/h/abc',
-        v2: showV2 ? V2 : [], wg: showWg ? WG : [], amnezia: showWg, sections: { v2ray: showV2, amnezia: showWg, wg: showWg },
-        code: vip ? 'kanki-1-123456789012' : '', apk: vip ? '/sub/kanki-1-x/app/arm64-v8a' : '', win: vip ? 'https://example.com/KankiVPN-Setup.exe' : '' };
-      const html = SUB.replace(/\{\{TITLE\}\}/g, 'mahtab87').replace(/\{\{SUB\}\}/g, 'kanki-1-x').replace(/\{\{V\}\}/g, 'audit').replace('{{DATA}}', JSON.stringify(data).replace(/</g, '\\u003c'));
-      const ALL = 'vless://a@1.2.3.4:443#NL\nhy2://b@5.6.7.8:8443#SE';
-      await q.route('**/*', r => {
-        const pn = new URL(r.request().url()).pathname;
-        if (pn === '/sub/kanki-1-x') return r.fulfill({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': SUB_CSP }, body: html });
-        if (MEDIA[pn]) return r.fulfill({ status: 200, headers: { 'content-type': MEDIA[pn][0], 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=604800, immutable' }, body: MEDIA[pn][2] });
-        if (pn === '/sub/kanki-1-x/qr') return r.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="1" height="1"/></svg>' });
-        if (pn === '/sub/kanki-1-x/v2all') return r.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: ALL });
-        return r.fulfill({ status: 404, body: '' });
-      });
-      await ctx2.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://sub.kanki.test' }).catch(() => null);
-      await q.goto('https://sub.kanki.test/sub/kanki-1-x');
-      await q.waitForSelector('#un', { timeout: 5000 });
-      await q.waitForTimeout(150);
-      const where = `${w} sub ${key}`;
-      const ids = { V2Ray: 'p-v2', Amnezia: 'p-am', WireGuard: 'p-wg', 'دانلودها': 'p-dl' };
-      const panes = async () => q.$$eval('#secs > .pane', es => es.map(e => e.id + ':' + (e.hidden || e.getBoundingClientRect().height === 0 ? 0 : 1)).join());
-      const only = (k) => tabs.map(t => ids[t] + ':' + (ids[t] === k ? 1 : 0)).join();
-      // the tabbed panel: exactly the tier's tabs on one row, the first open; a strict VIP has no panel at all
-      const tb = await q.$$eval('#tbar button', es => es.map(e => { const r = e.getBoundingClientRect(); return { t: e.textContent.trim(), top: Math.round(r.top), h: r.height, cut: e.scrollWidth > e.clientWidth + 1, on: e.getAttribute('aria-selected') }; }));
-      if (tb.map(x => x.t).join() !== tabs.join()) fail(where, 'tabs ' + JSON.stringify(tb.map(x => x.t)));
-      if (tabs.length) {
-        if (new Set(tb.map(x => x.top)).size !== 1 || tb.some(x => x.cut || x.h > 44) || tb[0].on !== 'true') fail(where, 'tab bar ' + JSON.stringify(tb));
-        if ((await panes()) !== only(ids[tabs[0]])) fail(where, 'panes at load ' + (await panes()));
-      } else if (!(await q.$eval('#tp', e => e.hidden && e.getBoundingClientRect().height === 0))) fail(where, 'a tabbed panel for a VIP account');
-      for (const t of ['V2Ray', 'Amnezia', 'WireGuard']) if (!tabs.includes(t) && (await q.$(`#${ids[t]}`))) fail(where, 'a pane of another tier: ' + t);
-      // compact: the first screen never scrolls sideways and stays short
-      const ph = await q.evaluate(() => ({ h: document.documentElement.scrollHeight, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
-      if (ph.h > 1000 || ph.sw > ph.cw) fail(where, 'initial page ' + JSON.stringify(ph));
-      // the activation key is never a visible text
-      const keyText = await q.evaluate(() => { const out = [], tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n;
-        while ((n = tw.nextNode())) { const p = n.parentElement; if (p && p.closest('script')) continue; if (/kanki-/i.test(n.nodeValue)) out.push(n.nodeValue); }
-        return out.concat([...document.querySelectorAll('[aria-label],[title]')].map(e => (e.getAttribute('aria-label') || '') + (e.getAttribute('title') || '')).filter(t => /kanki-/i.test(t))); });
-      if (keyText.length) fail(where, 'the raw key is on the page ' + JSON.stringify(keyText));
-      if (/kanki-1-123456789012/.test(await q.evaluate(() => document.body.innerText))) fail(where, 'the raw key in innerText');
-      // the hero's subscription link only where V2Ray is delivered
-      const heroLink = await q.$eval('#cpl', e => !e.parentNode.hidden && e.getBoundingClientRect().height > 0);
-      if (heroLink !== showV2) fail(where, 'hero link shown: ' + heroLink);
-      if (vip) {
-        const kb = await q.evaluate(() => { const b = document.getElementById('kbar'), r = b.getBoundingClientRect(), c = document.getElementById('kcp');
-          const d = [...document.querySelectorAll('#kdl a')].map(a => { const x = a.getBoundingClientRect(); return { href: a.getAttribute('href'), t: a.textContent.trim(), h: x.height, top: Math.round(x.top) }; });
-          return { shown: !b.hidden, h: r.height, t: b.innerText.replace(/\s+/g, ' ').trim(), btn: c && c.textContent.trim(), cr: c && Math.round(c.getBoundingClientRect().top + c.getBoundingClientRect().height / 2), mid: Math.round(r.top + r.height / 2), d }; });
-        if (!kb.shown || kb.h < 54 || kb.h > 64 || kb.btn !== 'کپی کد' || Math.abs(kb.cr - kb.mid) > 3 || !/اپلیکیشن Kanki VPN/.test(kb.t) || !/کد ورود مستقیم به برنامه/.test(kb.t)) fail(where, 'VIP bar ' + JSON.stringify(kb));
-        if (kb.d.map(x => x.href).join() !== [data.apk, data.win].join() || kb.d.map(x => x.t).join() !== 'دانلود برای اندروید,دانلود برای ویندوز' || kb.d.some(x => x.h < 40) || new Set(kb.d.map(x => x.top)).size !== 1) fail(where, 'VIP downloads ' + JSON.stringify(kb.d));
-        await q.click('#kcp');
-        await q.waitForTimeout(300);
-        const kc = await q.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e));
-        if (kc !== data.code) fail(where, 'copy code ' + JSON.stringify(kc));
-        if ((await q.$eval('#kcp', e => e.textContent.trim())) !== '✓ کپی شد') fail(where, 'copy code: no «✓ کپی شد»');
-      } else if (!(await q.$eval('#kbar', e => e.hidden && e.getBoundingClientRect().height === 0)) || !(await q.$eval('#kdl', e => e.hidden))) fail(where, 'the Kanki bar outside VIP');
-      // the hero: name + crown + live dot on one row, the gauge, days + Persian date with English digits, no jargon
-      const sum = await q.evaluate(() => { const c = document.querySelector('#crn .kc'), u = document.getElementById('un').getBoundingClientRect(), cr = c.getBoundingClientRect(), l = document.getElementById('live').getBoundingClientRect();
-        return { crown: c.querySelector('title').textContent, tname: document.getElementById('tname').textContent, row: Math.abs((u.top + u.bottom) / 2 - (cr.top + cr.bottom) / 2) < 10 && Math.abs((l.top + l.bottom) / 2 - (cr.top + cr.bottom) / 2) < 10,
-          left: document.getElementById('left').textContent, of: document.getElementById('of').textContent, days: document.getElementById('days').textContent, date: document.getElementById('date').textContent,
-          txt: document.body.innerText, html: document.documentElement.outerHTML,
-          img: (() => { const i = document.querySelector('.emb img'); const r = i.getBoundingClientRect(); return { ok: i.complete && i.naturalWidth === 256, round: getComputedStyle(i).borderRadius, w: r.width }; })() }; });
-      if (sum.crown !== crownName || sum.tname !== crownName || !sum.row) fail(where, 'hero row ' + JSON.stringify({ c: sum.crown, t: sum.tname, row: sum.row }));
-      if (sum.left !== '5.54GB' || !/^از\s*30 GB$/.test(sum.of) || sum.days !== '12 روز' || !/^تا \d{1,2} \S+ \d{4}$/.test(sum.date)) fail(where, 'telemetry ' + JSON.stringify([sum.left, sum.of, sum.days, sum.date]));
-      if (/KANKI PING/i.test(sum.html) || !/KANKI VPN/.test(sum.txt) || /[۰-۹]/.test(sum.txt)) fail(where, 'brand or digits');
-      for (const bad of ['Xray', 'Hysteria2', 'AWG', '🔵', '🟣', '🟡']) if (sum.txt.includes(bad)) fail(where, 'jargon or ball on the page: ' + bad);
-      if (!showV2 && /V2Ray|v2rayNG|V2Box|v2rayN/.test(sum.txt.replace(/Kanki VPN/g, ''))) fail(where, 'V2Ray on a page without it');
-      if (!showWg && /AmneziaVPN|WireGuard/.test(sum.txt)) fail(where, 'AmneziaVPN / WireGuard on a page without it');
-      if (!sum.img.ok || sum.img.round !== '50%' || sum.img.w < 48 || sum.img.w > 56) fail(where, 'emblem ' + JSON.stringify(sum.img));
-      if (await q.$('video')) fail(where, 'a video is still on the page');
-      await q.waitForTimeout(1500);
-      const arc = await q.evaluate(() => +document.getElementById('arc').getAttribute('stroke-dashoffset'));
-      if (Math.abs(arc - 389.56 * (1 - 5.54 / 30)) > 1) fail(where, 'gauge ' + arc);
-      const fx = await q.evaluate(() => ({ st: window.KankiFX && window.KankiFX.state(), snd: !!document.querySelector('#snd svg'), cv: !!document.querySelector('canvas.kfx-motes') }));
-      if (!fx.st || fx.st.err || !fx.snd || !fx.cv || fx.st.motes < 26 || fx.st.motes > 32 || fx.st.dpr > 1.5) fail(where, 'fx ' + JSON.stringify(fx));
-      if (showV2) {
-        // copy all: the plain newline list of the endpoint, then the toast; the countries open
-        await q.click('#cpa');
-        await q.waitForTimeout(400);
-        const clip = await q.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e));
-        if (clip !== ALL) fail(where, 'copy all ' + JSON.stringify(clip));
-        if (!(await q.$eval('#toast', e => e.classList.contains('on') && /کپی شد/.test(e.textContent)))) fail(where, 'copy toast');
-        await q.click('#v2d > button');
-        const opened = await q.waitForFunction(() => { const e = document.getElementById('v2d'); return e.classList.contains('open') && getComputedStyle(e.querySelector('.fold')).gridTemplateRows !== '0px'; }, null, { timeout: 5000 }).then(() => true, () => false);
-        if (!opened) fail(where, 'countries did not open');
-      }
-      if (showWg) {
-        // Amnezia: the backup button, then its own files by country (straight and through Iran); no store buttons (those
-        // live in «دانلودها»)
-        await q.click('#t-am');
-        if ((await panes()) !== only('p-am')) fail(where, 'Amnezia tab ' + (await panes()));
-        const am = await q.$eval('#p-am', e => ({ b: e.querySelectorAll('button').length, a: e.querySelectorAll('a').length, t: e.innerText }));
-        if (am.b !== 1 + 1 + 2 * 3 || am.a !== 0 || !/یک فایل برای آیفون، اندروید و ویندوز/.test(am.t) || !/فقط با برنامه‌ی AmneziaVPN/.test(am.t)) fail(where, 'Amnezia pane ' + JSON.stringify(am));
-        // 4.1: plain WireGuard does not connect straight from Iran: its tab holds only its own files, all through Iran
-        const kinds = await q.evaluate(() => ['p-am', 'p-wg'].map(id => [...document.querySelectorAll('#' + id + ' .file')].map(f => f.querySelector('.fn').textContent + ':' + f.querySelector('.tag').textContent).join('|')));
-        if (kinds[0] !== 'Amz.DE.conf:مستقیم|Amz.Iran.DE.conf:از راه ایران' || kinds[1] !== 'Iran.Germany.conf:از راه ایران|Iran.Sweden.conf:از راه ایران') fail(where, 'files ' + JSON.stringify(kinds));
-        await q.click('#t-wg');
-        if ((await panes()) !== only('p-wg')) fail(where, 'WireGuard tab ' + (await panes()));
-        if ((await q.$$('#p-wg .grp')).length !== 2) fail(where, 'WireGuard: one row a country');
-        if ((await q.$$eval('#p-wg .grp .fold', es => es.filter(e => e.getBoundingClientRect().height > 2).length)) !== 0) fail(where, 'WireGuard files open by default');
-        await q.click('#p-wg .grp .row-b');
-        await q.waitForTimeout(400);
-        if ((await q.$$eval('#p-wg .grp.open .file', es => es.filter(e => e.getBoundingClientRect().height > 20).length)) !== 1) fail(where, 'WireGuard country files');
-      }
-      if (tabs.length) {
-        await q.click('#t-dl');
-        if ((await panes()) !== only('p-dl')) fail(where, 'downloads tab ' + (await panes()));
-        // downloads: only the clients of what the account has, through /dl/* and the official stores
-        const apps = await q.$$eval('#osb .app .rt b', es => es.map(e => e.textContent));
-        const wantApps = { basic: 'v2rayNG,V2Box', pro: 'AmneziaVPN,WireGuard', 'vip-old': 'Kanki VPN,AmneziaVPN,WireGuard,v2rayNG,V2Box' }[key];
-        if (apps.join() !== wantApps) fail(where, 'android apps ' + JSON.stringify(apps));
-        const hrefs = await q.$$eval('#osb a.bt', es => es.map(e => e.getAttribute('href')));
-        if (hrefs.includes('/dl/v2rayng-apk') !== showV2 || hrefs.includes('/dl/amnezia-apk') !== showWg || hrefs.some(h => /github\.com/.test(h))) fail(where, 'download links ' + JSON.stringify(hrefs));
-        await q.click('#seg [data-os="w"]');
-        const win = await q.$$eval('#osb a.bt', es => es.map(e => e.getAttribute('href')));
-        if (win.includes('/dl/v2rayn-win') !== showV2 || win.includes('/dl/amnezia-win') !== showWg || win.some(h => /wireguard-installer/.test(h)) !== showWg || win.includes(data.win || '-') !== (key === 'vip-old')) fail(where, 'windows links ' + JSON.stringify(win));
-        await q.click('#seg [data-os="a"]');
-      }
-      if (showV2) {
-        // the QR modal with its frame and scan line
-        await q.click('#qrl');
-        await q.waitForTimeout(250);
-        const qr = await q.evaluate(() => ({ on: document.getElementById('mod').classList.contains('on'), corners: document.querySelectorAll('.qf i').length, scan: !!document.querySelector('.qr .scan'), src: document.getElementById('qi').getAttribute('src') }));
-        if (!qr.on || qr.corners !== 4 || !qr.scan || qr.src !== '/sub/kanki-1-x/qr') fail(where, 'QR modal ' + JSON.stringify(qr));
-        if (SHOTS) await q.screenshot({ path: `${SHOTS}/sub-${key}-${w}-qr.png` });
-        await q.click('#mc');
-      }
-      if (tabs.length) {
-        await q.click(`#t-${ids[tabs[0]].slice(2)}`);
-        if ((await panes()) !== only(ids[tabs[0]])) fail(where, 'back to the first tab');
-      }
-      if (SHOTS) await q.screenshot({ path: `${SHOTS}/sub-${key}-${w}.png`, fullPage: true });
-      await clean(q, where, 'body');
-      errs.forEach(e => fail(`${w} sub ${key}`, e));
-      await ctx2.close();
-    }
+    await accountPages(browser, vp, w);
   }
   await browser.close();
   if (fails.length) {

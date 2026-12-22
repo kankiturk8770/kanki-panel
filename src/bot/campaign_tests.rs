@@ -284,7 +284,7 @@ fn the_promised_extra_is_given_once_even_after_the_campaign_ended() {
     );
     let d = deal(&app, &buy(7, "new"), Own::default());
     assert_eq!((d.pct, d.bonus), (0, id));
-    assert!(d.bonus_text.contains("10%") && d.bonus_text.contains("3 GB"));
+    assert!(d.bonus_text.contains("10%") && d.bonus_text.contains("3 گیگ هدیه"));
     let oid = order(&app, 7, &d, "pending");
     app.db
         .exec("UPDATE campaigns SET state='stopped'", &[])

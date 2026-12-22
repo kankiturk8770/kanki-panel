@@ -10,7 +10,7 @@
 //! it was given (`orders.deal`, `orders.bonus`), and the limits (per person, in all) are checked again inside the
 //! transaction that writes the order. Reductions never add up: the best single one counts.
 use crate::api::err;
-use crate::bot::ltr;
+use crate::bot::{fact, ltr, page};
 use crate::channel::{fa_datetime, jalali};
 use crate::guard;
 use crate::util::now;
@@ -260,7 +260,7 @@ impl Campaign {
                 v.push(format!("{} حجم بیشتر", pct(self.pct)));
             }
             if self.gb > 0.0 {
-                v.push(format!("{} حجم هدیه", ltr(&format!("{} GB", num(self.gb)))));
+                v.push(format!("{} گیگ هدیه", num(self.gb)));
             }
             if self.days > 0 {
                 v.push(format!("{} روز اضافه", self.days));
@@ -590,47 +590,182 @@ fn num(x: f64) -> String {
     }
 }
 
-/// The announcement of a campaign
+/// The announcement of a discount or a bonus
 fn news_text(k: &Campaign) -> String {
-    let on = match (k.kind.as_str(), k.applies.as_str()) {
-        ("gift", _) => "برای همه‌ی اشتراک‌های فعال، بدون نیاز به خرید",
-        (_, "new") => "برای خرید اشتراک جدید",
-        (_, "renew") => "برای تمدید اشتراک",
-        _ => "برای خرید و تمدید",
-    };
+    let mut facts = vec![fact(
+        "برای",
+        match k.applies.as_str() {
+            "new" => "خرید اشتراک جدید",
+            "renew" => "تمدید اشتراک",
+            _ => "خرید و تمدید",
+        },
+    )];
     let tiers: Vec<&str> = k
         .tiers
         .split(',')
         .filter(|t| !t.is_empty())
         .map(crate::shop::service_name)
         .collect();
-    let mut s = format!(
-        "{} <b>{}</b>\n\n🎁 <b>{}</b>\n{}",
-        sign(&k.occasion),
-        crate::util::esc(&k.title),
-        k.gives(),
-        on
-    );
     if !tiers.is_empty() {
-        s.push_str(&format!(" ({})", tiers.join("، ")));
+        facts.push(fact("سرویس", &tiers.join("، ")));
     }
     if k.min_toman > 0 {
-        s.push_str(&format!(
-            "\nبرای خریدهای بالای {} تومان",
-            crate::pay::grouped(k.min_toman)
+        facts.push(fact(
+            "از مبلغ",
+            &format!("{} تومان", crate::pay::grouped(k.min_toman)),
         ));
     }
-    if !k.note.is_empty() {
-        s.push_str(&format!("\n\n{}", crate::util::esc(&k.note)));
+    if k.max_uses > 0 {
+        facts.push(fact("ظرفیت", "محدود"));
     }
-    if k.kind != "gift" {
-        s.push_str(&format!("\n\n⏳ تا {}", ltr(&write_date(k.ends))));
-        if k.max_uses > 0 {
-            s.push_str("\nظرفیت محدود است.");
+    facts.push(fact("تا", &ltr(&write_date(k.ends))));
+    page(
+        &format!("{} {}", sign(&k.occasion), crate::util::esc(&k.title)),
+        &[
+            &format!("🎁 <b>{}</b>", k.gives()),
+            &facts.join("\n"),
+            &crate::util::esc(&k.note),
+            "✅ هنگام پرداخت خودش حساب می‌شود.",
+        ],
+    )
+}
+
+/// What the owner of a gift reads; `accounts` = their accounts as they are now (empty in the admin's preview)
+fn gift_note(k: &Campaign, accounts: &str) -> String {
+    // «شب یلدا مبارک»; a title of the admin's own, and a day nobody congratulates on, stay as they are
+    let wish = if ["custom", "school", "blackfriday"].contains(&k.occasion.as_str()) {
+        ""
+    } else {
+        " مبارک"
+    };
+    page(
+        &format!(
+            "{} {}{}",
+            sign(&k.occasion),
+            crate::util::esc(&k.title),
+            wish
+        ),
+        &[
+            &format!(
+                "🎁 هدیه‌ی شما: <b>{}</b>",
+                crate::bot::gift_text(k.days, k.gb)
+            ),
+            &crate::util::esc(&k.note),
+            accounts,
+        ],
+    )
+}
+
+// ------------------------------------------------------------------ a gift or a discount right now (`quick.rs`)
+
+/// What the admin asked for in the chat
+pub struct Quick {
+    pub gift: bool,
+    /// only accounts whose owner paid at least once
+    pub buyers: bool,
+    pub gb: f64,
+    pub days: i64,
+    pub pct: i64,
+    pub note: String,
+}
+
+/// Today's occasion (its key, its days' end), else a day of one's own
+fn occasion_now(t: i64) -> (&'static str, &'static str, i64) {
+    OCCASIONS
+        .iter()
+        .filter(|o| !matches!(o.3, When::Today))
+        .find_map(|(key, name, _, w, len)| {
+            let (a, b) = window(w, *len, t);
+            (a <= t && t < b).then_some((*key, *name, b))
+        })
+        .unwrap_or(("custom", "هدیه‌ی ویژه", window(&When::Today, 3, t).1))
+}
+
+/// (sign, name) of today's occasion, for the admin's page
+pub fn today(t: i64) -> (&'static str, String) {
+    let (key, name, _) = occasion_now(t);
+    (
+        sign(key),
+        if key == "custom" {
+            "مناسبتی نیست".into()
+        } else {
+            name.into()
+        },
+    )
+}
+
+/// The campaign a quick gift or discount is, checked as one made in the mini app
+fn quick_campaign(q: &Quick, t: i64) -> Result<Campaign, String> {
+    let (key, name, ends) = occasion_now(t);
+    let title = match (key, q.gift) {
+        ("custom", false) => "تخفیف ویژه",
+        _ => name,
+    };
+    read(
+        &json!({
+            "occasion": key, "title": title, "kind": if q.gift { "gift" } else { "discount" },
+            "pct": q.pct, "gb": q.gb, "days": q.days, "applies": if q.buyers { "buyers" } else { "all" },
+            "tiers": "", "per_user": 0, "max_uses": 0, "min_toman": 0, "note": q.note,
+            // a gift is given at once; its last hour of an occasion must not end before that
+            "ends": write_date(ends.max(t + 3600)), "announce": if q.gift { "" } else { "users" },
+        }),
+        t,
+    )
+}
+
+/// The message its customers will get (Err: why it cannot be)
+pub fn preview(q: &Quick, t: i64) -> Result<String, String> {
+    let k = quick_campaign(q, t)?;
+    Ok(if q.gift {
+        gift_note(&k, "")
+    } else {
+        news_text(&k)
+    })
+}
+
+/// How long the same gift or discount cannot be started again (a second tap on «yes»)
+const TWICE_SECS: i64 = 600;
+
+/// Makes and starts it; Err for the admin. The next `round` does the rest.
+pub fn quick(app: &App, q: &Quick, t: i64) -> Result<i64, String> {
+    let k = quick_campaign(q, t)?;
+    app.db.immediate(|c| {
+        let e = |e: rusqlite::Error| e.to_string();
+        let same: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM campaigns WHERE state='on' AND created>?1 AND kind=?2 AND applies=?3 AND gb=?4 AND days=?5 AND pct=?6)",
+                params![t - TWICE_SECS, k.kind, k.applies, k.gb, k.days, k.pct],
+                |r| r.get(0),
+            )
+            .map_err(e)?;
+        if same {
+            return Err("همین چند دقیقه پیش شروع شد؛ دوباره داده نمی‌شود.".into());
         }
-        s.push_str("\nنیازی به کد نیست؛ هنگام پرداخت خودش حساب می‌شود.");
-    }
-    s
+        insert(c, &k, t, "on").map_err(e)
+    })
+}
+
+/// How many accounts got a gift
+pub fn given(app: &App, id: i64) -> i64 {
+    app.db
+        .with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM campaign_gifts WHERE campaign=?1",
+                [id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or_else(|e| {
+            eprintln!("campaigns: the gifts of {} were not counted: {}", id, e);
+            0
+        })
+}
+
+/// A new campaign's row
+fn insert(c: &Connection, k: &Campaign, t: i64, state: &str) -> rusqlite::Result<i64> {
+    c.execute("INSERT INTO campaigns(occasion,title,kind,pct,gb,days,applies,tiers,min_toman,per_user,max_uses,starts,ends,announce,note,created,state) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+        params![k.occasion, k.title, k.kind, k.pct, k.gb, k.days, k.applies, k.tiers, k.min_toman, k.per_user, k.max_uses, k.starts, k.ends, k.announce, k.note, t, state])?;
+    Ok(c.last_insert_rowid())
 }
 
 // ------------------------------------------------------------------ the admin's side
@@ -740,7 +875,7 @@ fn internal(e: impl std::fmt::Display) -> Response {
 }
 
 /// How many accounts a gift would reach now: (in use, of them with an owner who paid)
-fn reach(app: &App) -> (usize, usize) {
+pub fn reach(app: &App) -> (usize, usize) {
     let paid = buyers(app);
     let v: Vec<crate::db::User> = app
         .db
@@ -844,9 +979,7 @@ async fn save(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Value>) -
                 params![k.occasion, k.title, k.kind, k.pct, k.gb, k.days, k.applies, k.tiers, k.min_toman, k.per_user, k.max_uses, k.starts, k.ends, k.announce, k.note, id]).map_err(e)?;
             Ok(id)
         } else {
-            c.execute("INSERT INTO campaigns(occasion,title,kind,pct,gb,days,applies,tiers,min_toman,per_user,max_uses,starts,ends,announce,note,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
-                params![k.occasion, k.title, k.kind, k.pct, k.gb, k.days, k.applies, k.tiers, k.min_toman, k.per_user, k.max_uses, k.starts, k.ends, k.announce, k.note, t]).map_err(e)?;
-            Ok(c.last_insert_rowid())
+            insert(c, &k, t, "draft").map_err(e)
         }
     });
     match r {
@@ -983,6 +1116,9 @@ fn give(app: &App, k: &Campaign, account: i64, tg: i64, t: i64) -> Result<bool, 
 /// goes on where it stopped when the panel restarts in the middle: no account gets a gift twice, and nobody a message
 /// twice.
 pub(crate) async fn round(app: &Arc<App>, bot: &crate::bot::Bot) {
+    // one at a time: the bot's minute and an admin's «now» together would tell people twice
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let t = now();
     let on = match app.db.with(|c| running(c, t)) {
         Ok(v) => v,
@@ -1025,7 +1161,7 @@ pub(crate) async fn round(app: &Arc<App>, bot: &crate::bot::Bot) {
         }
         bot.notify_admins_pub(
             &format!(
-                "{} <b>{}</b>\n🎁 {} به {} اشتراک داده شد.",
+                "{} <b>{}</b>\n\n▫️ هدیه: <b>{}</b>\n▫️ اشتراک‌ها: <b>{}</b>",
                 sign(&k.occasion),
                 crate::util::esc(&k.title),
                 k.gives(),
@@ -1068,7 +1204,15 @@ async fn tell_gifts(app: &Arc<App>, bot: &crate::bot::Bot, left: &mut usize) {
             continue;
         };
         *left = left.saturating_sub(1);
-        bot.campaign_note(tg, &news_text(&k), true).await;
+        let accounts: Vec<String> = app
+            .db
+            .users_of_tg(tg)
+            .iter()
+            .filter(|u| u.enabled && u.notes != "trial" && !u.expired())
+            .map(|u| bot.left_facts(u))
+            .collect();
+        bot.campaign_note(tg, &gift_note(&k, &accounts.join("\n\n")), true)
+            .await;
         tokio::time::sleep(PACE).await;
     }
 }
@@ -1082,7 +1226,11 @@ async fn announce(app: &Arc<App>, bot: &crate::bot::Bot, k: &Campaign, left: &mu
             false
         }
     };
-    let text = news_text(k);
+    let text = if k.kind == "gift" {
+        gift_note(k, "")
+    } else {
+        news_text(k)
+    };
     if k.news == 0 {
         if !set(
             "UPDATE campaigns SET news=1 WHERE id=?1 AND news=0",

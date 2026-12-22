@@ -433,8 +433,6 @@ async fn main() {
             netq::spawn();
             tokio::task::spawn_blocking(selfup::refresh_menu);
             tokio::spawn(selfup::settle());
-            // what the retired cores (microtun, KPING, the old gaming core) left on this server
-            let _ = tokio::task::spawn_blocking(sync::forget_retired).await;
             agents::agent::run(VERSION).await;
             return;
         }
@@ -598,14 +596,6 @@ async fn main() {
         pin_clients: Mutex::new(HashMap::new()),
     });
 
-    // OpenVPN left by a very old version (servers installed before it was dropped)
-    if let Err(e) = tokio::task::spawn_blocking(admin::drop_legacy_openvpn).await {
-        eprintln!("old OpenVPN cleanup: {}", e);
-    }
-    // and what the retired cores (microtun, KPING, the old gaming core) left
-    if let Err(e) = tokio::task::spawn_blocking(sync::forget_retired).await {
-        eprintln!("retired cores cleanup: {}", e);
-    }
     // short, fair network queues (games): panel and VPN node alike
     netq::spawn();
     tokio::task::spawn_blocking(selfup::refresh_menu);
@@ -674,7 +664,6 @@ async fn main() {
     // upgrade legacy sha256 admin hash stored in the db is done at next successful login
 
     // 3.61: the typed Iran addresses of the second config go once (the tunnels give them)
-    twin::drop_retired(&app);
     agents::forget_old_tunnels(&app);
     tokio::spawn(sync::run(app.clone()));
     // deleted nodes that were off at the time are asked again to remove themselves

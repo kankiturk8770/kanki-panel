@@ -24,9 +24,8 @@ Protocols: `wg`, `awg`, `hy2`, `xray`. Empty `nodes` = every node that accepts u
 | POST | `/api/nodes/:id/{toggle,drain,maint,sync,health,repair,update}` | nodes |
 | POST | `/api/nodes/:id/assign-all` | nodes | node accepts unassigned users and is added to every user that has a node list |
 | POST | `/api/nodes/:id/unassign-all` | nodes | the reverse (not allowed for `local`) |
-| POST | `/api/node-join` | nodes | returns `{token, expires, panel, repo}`: one-time join token, valid 1 hour |
 
-Public (no auth): `POST /join/register` with `{token, node_token, address, endpoint, insecure, name}`. Called by the installer; the panel checks the node answers on `address`, adds it and burns the token.
+Public (no auth): `POST /join/register` with `{token, node_token, address, endpoint, insecure, name}`. Called by the installer with the server's own token (its command in Servers); the panel checks the node answers on `address`, adds it and burns the token.
 
 ## Settings & backup
 | Method | Path | Scope |
@@ -48,7 +47,9 @@ Public (no auth): `POST /join/register` with `{token, node_token, address, endpo
 ## Public (no auth)
 | Path | What |
 |---|---|
-| `/sub/kanki-<id>-<code>` | subscription page (older links with another prefix keep working) |
+| `/sub/h/<hash>` | the account's link (`link` of a user): the subscription for a V2Ray app, the account page for a browser. `404` for a Kanki VPN account, whose `link` is empty: it has only `code` |
+| `/sub/kanki-<id>-<code>` | the same, with the code (older links with another prefix keep working) |
+| `/sub/…/v2l/<n>`, `/sub/…/v2l/<n>/qr` | the n-th V2Ray config of the account and its QR code; `/sub/…/v2all`: all of them, one a line |
 | `/sub/kanki-<id>-<code>/raw` | base64 list for v2rayNG / Hiddify |
 | `/sub/kanki-<id>-<code>/json` | JSON for apps; `app_msg` is `{id, text, until}` (unix seconds, 0 = no end) while an app message is active for this user, else `null`. The same JSON is inside the subscription page (`<script id="data">`) |
 | `/api/config/:id/{wireguard,amneziawg,hysteria2}?sub=..&node=..` | config file; add `/qr` or `/uri` |
@@ -87,7 +88,6 @@ Tunnels live on the kanki-tunnel controller; the panel passes changes on.
 ## v2.5 additions
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/plans/bulk` `{plans:[{name,days,gb,toman,conns,countries}], replace?, rules?}` | add many plans (smart builder); `replace` deletes the old ones first |
 | PUT | `/api/plans/:id` `{active?, toman?, name?}` | show / hide or edit a plan |
 | GET / POST | `/api/discounts` `{code, percent, uses, hours}` | list / add codes (`hours` 0 = no end) |
 | DELETE | `/api/discounts/:code` | remove a code |
@@ -95,7 +95,6 @@ Tunnels live on the kanki-tunnel controller; the panel passes changes on.
 | GET / PUT | `/api/channel` | smart channel settings: `on, id, hours, kinds, sign, code, auto_offer` |
 | POST | `/api/channel/preview` `{kind}` | build a post (`auto` or a kind) without sending |
 | POST | `/api/channel/post` `{text, kind?}` | publish to the channel |
-| POST | `/api/channel/campaign` `{percent, hours, uses, post?}` | new expiring code + offer post |
 | POST | `/api/db/clean` | clean and compact the database |
 
 

@@ -2,13 +2,12 @@
 // The mini app's layout and behaviour gate (3.74): headless Chromium at 360, 390 and 430 px, every customer tab
 // (services, shop, custom builder, servers, guide, orders) with a recorded API, asserting no script error, no
 // horizontal overflow, a one-row header, no clipped button text, the custom plan's bar in view, plan entitlements,
-// English digits, the price formula against shop.rs, and the music stopping on hide and on «بستن».
-// 3.79: served with the binary's own CSP and media (kanki-fx.js, the logo loop and poster, the ambient mp3): the brand
+// English digits and the price formula against shop.rs. 4.2: nothing plays, no effects script, no canvas.
+// 3.79: served with the binary's own CSP and logo: the brand
 // «KANKI VPN», one shared guide / downloads block under the services (the union of the owner's tiers: two BASIC
-// accounts → the V2Ray clients once), the shop's tiers (3.80: crowns, no balls, no core names) with their colour and chips,
-// the music (0.30, 400 ms fades) with its beat and the motes, the emblem pausing when hidden, reduced motion.
+// accounts → the V2Ray clients once), the shop's tiers (3.80: crowns, no balls, no core names) with their colour and chips.
 // 3.81: a 40-44 px one-row tab bar, the shop's slim tier strip, two sub-tabs and four plan rows ≤ 96 px (the first within
-// 260 px of the top), «اشتراک من» cards ≤ 125 px whose VIP «کپی کد» copies a key never shown, music muted by default.
+// 260 px of the top), «اشتراک من» cards ≤ 125 px whose VIP «کپی کد» copies a key never shown.
 // Usage: node scripts/miniapp-audit.js   (exit 1 on any failure)
 'use strict';
 const fs = require('fs');
@@ -22,9 +21,7 @@ const MINI_RS = fs.readFileSync(path.join(ROOT, 'src/bot/miniapp.rs'), 'utf8');
 const CSP = (MINI_RS.match(/pub const MINIAPP_CSP: &str = "([^"]+)";/) || [])[1];
 if (!CSP) throw new Error('MINIAPP_CSP not found in src/bot/miniapp.rs');
 const MEDIA = {
-  '/assets/kanki-fx.js': ['application/javascript', 'assets/fx/kanki-fx.js'],
   '/assets/kanki-logo.webp': ['image/webp', 'assets/sub/kanki-logo.webp'],
-  '/assets/kanki-ambient.mp3': ['audio/mpeg', 'assets/audio/kanki-ambient.mp3'],
 };
 for (const k of Object.keys(MEDIA)) MEDIA[k].push(fs.readFileSync(path.join(ROOT, MEDIA[k][1])));
 const SHOTS = process.env.SHOTS || '';
@@ -82,21 +79,15 @@ const PINNED_BARE = [['basic', 10, 15, 1, 40000], ['vip', 120, 90, 3, 470000], [
 const PINNED_FLOOR = [['vip', 50, 30, 1, 220000], ['basic', 30, 30, 1, 105000], ['pro', 80, 30, 2, 285000]];
 
 const TG_STUB = `(() => {
-  const ev = {};
   window.__tg = { closed: false, sent: [] };
   window.Telegram = { WebApp: {
     initData: 'query_id=audit&user=%7B%22id%22%3A1%7D&hash=0', platform: 'android', version: '8.0', isActive: true, viewportHeight: 780, colorScheme: 'dark',
     themeParams: {}, ready() {}, expand() {}, close() { window.__tg.closed = true; },
     setHeaderColor() {}, setBackgroundColor() {}, setBottomBarColor() {}, openLink() {}, downloadFile() {},
-    isVersionAtLeast() { return true; }, onEvent(n, f) { (ev[n] = ev[n] || []).push(f); }, offEvent() {},
+    isVersionAtLeast() { return true; }, onEvent() {}, offEvent() {},
     HapticFeedback: { impactOccurred() {}, notificationOccurred() {}, selectionChanged() {} },
     BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
   } };
-  window.__tgFire = (n) => (ev[n] || []).forEach(f => f());
-  let hidden = false;
-  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' });
-  window.__setHidden = (h) => { hidden = h; document.dispatchEvent(new Event('visibilitychange')); };
 })();`;
 
 // 4.1: the bot's admin and the occasion campaigns, over a small stand-in of the panel's own routes
@@ -107,7 +98,7 @@ const CAMPS = () => {
     ['fetr', 'عید فطر', '🌙', '1405/12/19 00:00', '1405/12/22 00:00', false, true], ['newyear', 'کریسمس و سال نو میلادی', '🎄', '1405/10/04 00:00', '1405/10/13 00:00', true, false],
     ['custom', 'مناسبت دلخواه', '🎉', '1405/10/01 10:00', '1405/10/04 00:00', true, false]]
     .map(o => ({ key: o[0], name: o[1], sign: o[2], starts_fa: o[3], ends_fa: o[4], now: o[5], about: o[6] }));
-  const say = (k) => k.kind === 'discount' ? `\u2066${k.pct}%\u2069 تخفیف` : [k.gb ? `\u2066${k.gb} GB\u2069 حجم هدیه` : '', k.days ? `${k.days} روز اضافه` : ''].filter(Boolean).join(' + ');
+  const say = (k) => k.kind === 'discount' ? `\u2066${k.pct}%\u2069 تخفیف` : [k.gb ? `${k.gb} گیگ هدیه` : '', k.days ? `${k.days} روز اضافه` : ''].filter(Boolean).join(' + ');
   st.answer = (b) => {
     st.sent.push([b.method, b.path, b.body]);
     const id = +(b.path.match(/^\/api\/campaigns\/(\d+)$/) || [])[1];
@@ -173,7 +164,7 @@ async function geometry(p, where) {
     if (de.scrollWidth > window.innerWidth) out.issues.push(`horizontal overflow ${de.scrollWidth} > ${window.innerWidth}`);
     const hdr = document.getElementById('hdr').getBoundingClientRect();
     if (hdr.height > 64) out.issues.push(`header ${hdr.height}px tall`);
-    const parts = ['.hdr .logo', '.hdr .bn', '#snd', '#cls'].map(s => [s, document.querySelector(s)]);
+    const parts = ['.hdr .logo', '.hdr .bn', '#cls'].map(s => [s, document.querySelector(s)]);
     for (const [s, e] of parts) {
       if (!e) { out.issues.push(`${s} missing`); continue; }
       const b = e.getBoundingClientRect();
@@ -453,64 +444,12 @@ async function noKey(p, where) {
     const otxt = await p.$eval('#app', e => e.innerText);
     if (!/185,000/.test(otxt) || !/14\d\d\/\d\d\/\d\d/.test(otxt)) fail(w, 'orders: amounts or dates not in English digits: ' + otxt.slice(0, 120));
 
-    // the music (kanki-fx.js): the ambient mp3 at 0.30 after a 400 ms fade, its bass as --beat, stops within 150 ms on
-    // hide and on Telegram's deactivation, comes back, and is gone after «بستن»; the emblem pauses while hidden
+    // 4.2: nothing plays and nothing floats; «بستن» closes the app
     await tab(p, 'sub');
-    // 3.81: muted by default — nothing stored, nothing plays, not even after a tap anywhere; only the speaker starts it
-    let st0 = await p.evaluate(() => Object.assign(window.kankiSound.state(), { kept: localStorage.getItem('kk_snd') }));
-    await p.mouse.click(5, 300);
-    await p.waitForTimeout(500);
-    st0 = Object.assign(st0, { after: await p.evaluate(() => window.kankiSound.state()) });
-    if (st0.on || st0.live || st0.kept !== null || st0.after.on || st0.after.live || !st0.after.paused) fail(w, 'music is not muted by default: ' + JSON.stringify(st0));
-    if (!(await p.$('#snd svg path[d^="M16 9.5"]'))) fail(w, 'the speaker does not show muted at first');
-    const tapAt = Date.now();
-    await p.click('#snd');
-    await p.waitForFunction(() => window.kankiSound.state().live && window.kankiSound.state().ctx === 'running', null, { timeout: 8000 }).catch(() => null);
-    if (Date.now() - tapAt > 1500) fail(w, `music started ${Date.now() - tapAt} ms after the tap`);
-    let st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.live || st.ctx !== 'running' || !/\/assets\/kanki-ambient\.mp3$/.test(st.src) || st.paused) fail(w, 'music did not start from the ambient loop: ' + JSON.stringify(st));
-    await p.waitForTimeout(700);
-    st = await p.evaluate(() => window.kankiSound.state());
-    if (Math.abs(st.gain - 0.30) > 0.03) fail(w, 'music not at 0.30 after the fade-in: ' + st.gain);
-    if (!(await p.$('#snd.on svg path[d^="M18.3"]'))) fail(w, 'music pill shows no speaker with waves while playing');
-    // the beat moves with the music; the motes are drawn behind the glass
-    const beats = [];
-    for (let i = 0; i < 10; i++) { beats.push(await p.evaluate(() => +getComputedStyle(document.documentElement).getPropertyValue('--beat'))); await p.waitForTimeout(90); }
-    if (beats.some(b => !(b >= 0 && b <= 1)) || Math.max(...beats) - Math.min(...beats) < 0.01) fail(w, '--beat does not follow the music: ' + JSON.stringify(beats));
-    if (st.motes < 26 || st.motes > 32 || st.dpr > 1.5 || !st.raf) fail(w, 'motes: ' + JSON.stringify(st));
-    const cv = await p.$eval('canvas.kfx-motes', e => { const c = getComputedStyle(e); return c.position + ' ' + c.pointerEvents + ' ' + c.zIndex; }).catch(() => '');
-    if (cv !== 'fixed none -1') fail(w, 'motes canvas: ' + cv);
+    if (await p.$('#snd, audio, video, canvas')) fail(w, 'music, a video or a canvas is on the page');
     if (!(await p.$eval('.hdr .logo img', e => e.complete && e.naturalWidth === 256 && getComputedStyle(e).borderRadius === '50%'))) fail(w, 'the static K emblem');
-    if (await p.$('video')) fail(w, 'a video is still on the page');
-    await p.evaluate(() => window.__setHidden(true));
-    await p.waitForTimeout(150);
-    st = await p.evaluate(() => window.kankiSound.state());
-    if (st.live || !st.paused || st.gain > 0.01 || st.raf) fail(w, 'music, motes or emblem still running when hidden: ' + JSON.stringify(st));
-    await p.evaluate(() => window.__setHidden(false));
-    await p.waitForTimeout(500);
-    st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.live || !st.raf) fail(w, 'music, motes or emblem did not come back when shown again: ' + JSON.stringify(st));
-    await p.evaluate(() => window.__tgFire('deactivated'));
-    await p.waitForTimeout(150);
-    st = await p.evaluate(() => window.kankiSound.state());
-    if (st.live || !st.paused) fail(w, 'music still playing after Telegram deactivated');
-    await p.evaluate(() => window.__tgFire('activated'));
-    await p.waitForTimeout(500);
-    st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.live) fail(w, 'music did not come back after Telegram activated');
     await p.click('#cls');
-    st = await p.evaluate(() => window.kankiSound.state());
-    const closed = await p.evaluate(() => window.__tg.closed);
-    if (st.live || !st.paused || st.ctx !== 'none' || !closed) fail(w, '«بستن» did not stop the music and close: ' + JSON.stringify(st) + ' closed=' + closed);
-    // muted stays muted
-    await p.click('#snd');
-    await p.mouse.click(5, 300);
-    await p.waitForTimeout(300);
-    st = await p.evaluate(() => window.kankiSound.state());
-    if (st.live || st.on) fail(w, 'muted music started: ' + JSON.stringify(st));
-    if (st.err) fail(w, 'audio error: ' + st.err);
-    // the choice is kept: a new page of the same browser opens muted
-    if ((await p.evaluate(() => localStorage.getItem('kk_snd'))) !== '0') fail(w, 'the muted choice is not kept');
+    if (!(await p.evaluate(() => window.__tg.closed))) fail(w, '«بستن» did not close the app');
 
     errors.forEach(e => fail(w, e));
     await ctx.close();
@@ -567,15 +506,6 @@ async function noKey(p, where) {
     errors.forEach(e => fail(w, e));
     await ctx.close();
   }
-  // reduced motion: no motes, the emblem still (its poster), the beat fixed
-  {
-    const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { rm: true });
-    await p.waitForTimeout(400);
-    const st = await p.evaluate(() => window.kankiSound.state());
-    if (!st.rm || st.motes || st.raf || (await p.$('canvas.kfx-motes'))) fail('reduced motion', JSON.stringify(st));
-    errors.forEach(e => fail('reduced motion', e));
-    await ctx.close();
-  }
   {
     const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { q: '?admin=bot', wait: '.empty' });
     if (!(await p.$eval('#nav', e => e.hidden))) fail('admin page', 'the customer tab bar is shown');
@@ -592,6 +522,11 @@ async function noKey(p, where) {
     const last = (m, path) => camps.sent.filter(x => x[0] === m && x[1] === path).pop();
     await p.click('[data-at="camp"]');
     await p.waitForSelector('#cp_new');
+    // 4.2: today's occasion offers its gift first
+    const now = await p.$$eval('[data-ok]', es => es.map(e => e.dataset.oc + ':' + e.dataset.ok).join());
+    if (now !== 'newyear:gift,newyear:discount,newyear:bonus') fail(w, 'today: ' + now);
+    await geometry(p, w + ' today');
+    await shot('today');
     await p.click('#cp_new');
     await p.waitForSelector('.cocc');
     if ((await p.$$('.cocc button')).length !== 7) fail(w, 'the occasions are not listed');
@@ -601,6 +536,8 @@ async function noKey(p, where) {
     await p.waitForSelector('#cp_save');
     await geometry(p, w + ' form');
     await shot('form');
+    if (!(await p.$eval('[data-cn="kind"][data-cv="gift"]', e => e.classList.contains('on'))) || (await p.inputValue('[data-cf="gb"]')) !== '5') fail(w, 'an occasion does not open as a gift');
+    await p.click('[data-cn="kind"][data-cv="discount"]');
     // a percent off: 25%, only VIP, only new purchases
     await p.fill('[data-cf="pct"]', '25');
     await p.click('[data-cn="applies"][data-cv="new"]');
@@ -613,7 +550,6 @@ async function noKey(p, where) {
     // a gift to every account
     await p.click('#cp_new');
     await p.click('[data-oc="custom"]');
-    await p.click('[data-cn="kind"][data-cv="gift"]');
     await p.fill('[data-cf="title"]', 'قدردانی');
     await p.fill('[data-cf="gb"]', '5');
     if (!/184/.test(await p.$eval('#app', e => e.innerText))) fail(w, 'the gift does not say how many accounts get it');
@@ -668,5 +604,5 @@ async function noKey(p, where) {
     console.error('mini app audit: ' + fails.length + ' failure(s)\n' + fails.map(x => ' - ' + x).join('\n'));
     process.exit(1);
   }
-  console.log('mini app audit: all checks passed (360, 390, 412, 430, 1280 px; 4 tabs + servers; compact shop (plans ≤ 96 px, first ≤ 260 px); muted by default; shared guide; tier colours; sliders; music, beat, motes and emblem lifecycle; reduced motion; prices)');
+  console.log('mini app audit: all checks passed (360, 390, 412, 430, 1280 px; 4 tabs + servers; compact shop (plans ≤ 96 px, first ≤ 260 px); shared guide; tier colours; sliders; prices; campaigns)');
 })().catch(e => { console.error(e); process.exit(1); });

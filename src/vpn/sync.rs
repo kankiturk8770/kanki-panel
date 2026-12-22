@@ -215,68 +215,6 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     }
 }
 
-/// 4.0: Kanki DNS is removed. What an older version left on a server that ran it goes: its service (which would
-/// otherwise start `kanki-panel dns`, a command that no longer exists), its config, state and firewall ports.
-/// Once a start, by the node; every step is harmless where there is nothing to take away.
-pub fn forget_retired() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        const UNIT_FILE: &str = "/etc/systemd/system/kanki-dns.service";
-        if std::path::Path::new(UNIT_FILE).exists() {
-            match std::process::Command::new("systemctl")
-                .args(["disable", "--now", "-q", "kanki-dns.service"])
-                .output()
-            {
-                Ok(o) if !o.status.success() => {
-                    eprintln!("retire Kanki DNS: systemctl disable failed ({})", o.status)
-                }
-                Ok(_) => {}
-                Err(e) => eprintln!("retire Kanki DNS: cannot run systemctl: {}", e),
-            }
-            remove_logged(UNIT_FILE, false);
-            match std::process::Command::new("systemctl")
-                .arg("daemon-reload")
-                .output()
-            {
-                Ok(o) if !o.status.success() => eprintln!(
-                    "retire Kanki DNS: systemctl daemon-reload failed ({})",
-                    o.status
-                ),
-                Ok(_) => {}
-                Err(e) => eprintln!("retire Kanki DNS: cannot reload systemd: {}", e),
-            }
-        }
-        // the old report script, a cron job of the panel's server (the report bot does its work since 3.48)
-        for f in [
-            "/etc/cron.d/kanki-watch",
-            "/etc/cron.d/kanki-watch.off",
-            "/usr/local/bin/kanki-watch.py",
-            "/etc/kanki/watch.tok",
-            "/var/log/kanki-watch.log",
-        ] {
-            remove_logged(f, false);
-        }
-        remove_logged("/var/lib/kanki-watch", true);
-        crate::fw::close("dns");
-        remove_logged("/etc/kanki/dns.json", false);
-        remove_logged("/var/lib/kanki/dns", true);
-    });
-}
-
-/// Removes a file or a folder; a missing one is fine, any other failure is logged
-fn remove_logged(path: &str, dir: bool) {
-    let r = if dir {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    };
-    if let Err(e) = r {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("cannot remove {}: {}", path, e);
-        }
-    }
-}
-
 /// Hysteria2 devices of a user on this server: `open` sessions, `real` of them seen moving data (a
 /// session that only logged in is a ping). When none is seen moving, the sessions may move only UDP
 /// (no streams to see): every open one counts, so many UDP-only devices never pass as one.
