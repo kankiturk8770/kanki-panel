@@ -1,3 +1,8 @@
+# v4.2.1 — certificates renew behind the firewall
+
+- The firewall keeps port 80 open on a server whose certificate is renewed over it. It was closed as unused, so the
+  certificate of a server with the firewall on could not be renewed and would have ended.
+
 # v4.2.0 — a new account page, gifts in three taps, no music
 
 **Account page (the subscription link)**

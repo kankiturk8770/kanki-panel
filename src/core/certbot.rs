@@ -1058,9 +1058,56 @@ fn renew(domain: &str) -> Result<(), String> {
     }
 }
 
+/// Where certbot keeps how each certificate is renewed
+const RENEWAL_DIR: &str = "/etc/letsencrypt/renewal";
+
+/// Is a certificate with this renewal file checked over port 80? (one taken through DNS or by hand is not)
+fn renews_on_80(conf: &str) -> bool {
+    conf.lines()
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| {
+            k.trim() == "authenticator"
+                && matches!(v.trim(), "standalone" | "webroot" | "nginx" | "apache")
+        })
+}
+
+/// 4.2.1: port 80 stays open in the firewall while a certificate here renews over it. Nothing listens there between
+/// renewals, so it counted as unused and was closed: the certificate the installer took (certbot's own timer renews it)
+/// could not be renewed behind a firewall, and the server went off the panel when it ended. Blocking.
+fn keep_port80() {
+    let files = match std::fs::read_dir(RENEWAL_DIR) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            crate::fw::close("cert");
+            return;
+        }
+        // not known: whatever is open stays open
+        Err(e) => {
+            eprintln!("certbot: {}: {}", RENEWAL_DIR, e);
+            return;
+        }
+    };
+    let needs = files
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|x| x == "conf"))
+        .any(|f| match std::fs::read_to_string(f.path()) {
+            Ok(t) => renews_on_80(&t),
+            Err(e) => {
+                eprintln!("certbot: {}: {}", f.path().display(), e);
+                true
+            }
+        });
+    if needs {
+        crate::fw::sync("cert", ["80/tcp".to_string()]);
+    } else {
+        crate::fw::close("cert");
+    }
+}
+
 /// every 12 hours (a thread: certbot blocks)
 pub fn renew_loop() {
     std::thread::spawn(|| loop {
+        keep_port80();
         std::thread::sleep(std::time::Duration::from_secs(1800));
         forget_unused();
         renew_due();
@@ -1489,6 +1536,21 @@ pub fn taken_json(v: &[Taken]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 4.2.1: the certificate the installer took is renewed by certbot itself, over port 80
+    #[test]
+    fn a_certificate_renewed_over_http_keeps_port_80_open() {
+        for (conf, want) in [
+            ("version = 2.9.0\n[renewalparams]\nauthenticator = standalone\npre_hook = systemctl stop caddy\n", true),
+            ("[renewalparams]\nauthenticator = webroot\n[[webroot_map]]\nx.example.com = /var/www\n", true),
+            ("[renewalparams]\nauthenticator=nginx\n", true),
+            ("[renewalparams]\nauthenticator = dns-cloudflare\n", false),
+            ("[renewalparams]\nauthenticator = manual\npre_hook = echo authenticator standalone\n", false),
+            ("", false),
+        ] {
+            assert_eq!(renews_on_80(conf), want, "{:?}", conf);
+        }
+    }
 
     #[test]
     fn openssl_end_dates_are_read_and_junk_is_not() {

@@ -9,7 +9,7 @@ var FW_NOTE={'rolled back: the panel did not see this server working with the fi
  'ufw was turned off on the server':'Turned off on the server itself (ufw disable)','ufw is not installed and could not be installed':'ufw could not be installed on this server'};
 // what a port is for, the page that sets it
 var FW_FOR={ssh:['SSH'],wg:['WireGuard','wg/servers'],awg:['AmneziaWG','awg/servers'],hy2:['Hysteria2','hy2/servers'],xray:['Xray','xray/inbounds'],tunnel:['Tunnels','tunnels'],tunnels:['Tunnels','tunnels'],
- controller:['Tunnel controller'],panel:['Panel'],node:['Link to the panel'],web:['Web server'],acme:['SSL certificates'],'subsrv-acme':['SSL certificates'],subsrv:['Subscription links','settings'],subdomain:['Subscription links','settings'],cdn:['Panel CDN domain','settings'],vpn:['VPN'],nat:['Forwarded port'],kernel:['VPN']};
+ controller:['Tunnel controller'],panel:['Panel'],node:['Link to the panel'],web:['Web server'],acme:['SSL certificates'],cert:['SSL certificates'],'subsrv-acme':['SSL certificates'],subsrv:['Subscription links','settings'],subdomain:['Subscription links','settings'],cdn:['Panel CDN domain','settings'],vpn:['VPN'],nat:['Forwarded port'],kernel:['VPN']};
 function fwWhy(w){w=(w||[]).filter(function(x){return x!='vpn'&&x!='nat'&&x!='kernel'})[0]||(w||[])[0]||'';return w}
 function fwState(x){
  if(!x.online)return ['','Not connected'];

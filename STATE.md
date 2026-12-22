@@ -1,5 +1,8 @@
 # STATE
 
+## 4.2.1 — port 80 for renewals
+- `certbot::keep_port80` (start of the agent and the panel, then every 12 h): firewall owner `cert` = `80/tcp` while a file in `/etc/letsencrypt/renewal` answers over HTTP (`renews_on_80`). Owner `acme` is only for the certificates Kanki takes itself (`.units`).
+
 ## 4.2.0 — no music, a new account page, one layout for every bot message, gifts in three taps
 - Account link: `api::account_link` (`/sub/h/<hash>`) is the only one, for everything: `api::v2_client` (anything that does not ask for `text/html`) gets the subscription, a browser gets `assets/sub/sub.html`. A strict VIP account has none (404; `user_json.link` = ""), only its code. The Kanki app keeps `app-page.html`.
 - `sub.html`: tabs link / apps / configs / Amnezia / WireGuard; configs come from `/sub/:code/v2l/:i[/qr]` when tapped (`link_tags`, `v2_list`), never in the markup.
