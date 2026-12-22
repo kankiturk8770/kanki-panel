@@ -19,6 +19,7 @@ use crate::agents::{self as tp, TServer};
 use crate::api::err;
 use crate::db::Node;
 use crate::guard;
+use crate::ports;
 use crate::util::{now, rand_token};
 use crate::App;
 use axum::extract::{Path, Query, State};
@@ -247,7 +248,7 @@ fn node_uses(n: &Node) -> Vec<Use> {
 }
 
 /// Every VPN port of every server; the panel server first, then the others in the order they joined
-fn all_uses(app: &App) -> Vec<Use> {
+pub(crate) fn all_uses(app: &App) -> Vec<Use> {
     let mut nodes = app.db.nodes();
     nodes.sort_by_key(|n| n.id != "local");
     nodes.iter().flat_map(node_uses).collect()
@@ -271,56 +272,10 @@ pub fn clashes(uses: &[Use]) -> Vec<(u16, Vec<(String, &'static str)>)> {
     by
 }
 
-/// Every port a new VPN port must not be: the VPN ports of all servers, the ports of tunnels (both
-/// ends), Xray inbounds, servers being installed, and the well-known ones.
-fn taken(app: &App, uses: &[Use]) -> HashSet<u16> {
-    let mut t: HashSet<u16> = [22, 53, 80, 443, 853, 2053, 2083, 2087, 2096, 8080, 8880]
-        .into_iter()
-        .collect();
-    if let Some(p) = app
-        .env
-        .get("HTTPS_PORT")
-        .and_then(|p| p.trim().parse().ok())
-    {
-        t.insert(p);
-    }
-    t.extend(uses.iter().map(|u| u.port));
-    for tu in crate::tunnelapi::tunnels() {
-        t.extend(tu.needs.iter().map(|n| n.1));
-        for (a, b) in tu.carries.tcp.iter().chain(tu.carries.udp.iter()) {
-            t.insert(*a);
-            t.insert(*b);
-        }
-    }
-    for ib in crate::xray::panel::settings(app).inbounds {
-        t.insert(ib.port);
-    }
-    for s in tp::servers(app).iter().filter(|s| !s.join.is_empty()) {
-        t.extend(s.ports.iter().copied().filter(|p| *p > 0));
-    }
-    t
-}
-
-/// The first free port of a protocol's range
-fn pick(taken: &mut HashSet<u16>, proto: &str) -> u16 {
-    let ranges: &[(u16, u16)] = match proto {
-        "wg" | "awg" => &[(51820, 51999), (52000, 52999)],
-        _ => &[(8443, 8499), (30000, 30999)],
-    };
-    for (a, b) in ranges {
-        if let Some(p) = (*a..=*b).find(|p| !taken.contains(p)) {
-            taken.insert(p);
-            return p;
-        }
-    }
-    0
-}
-
 /// Free ports for a new server, one per `PROTOS`: [WireGuard, AmneziaWG, Hysteria2]
 pub fn allocate(app: &App) -> Vec<u16> {
-    let uses = all_uses(app);
-    let mut t = taken(app, &uses);
-    PROTOS.iter().map(|p| pick(&mut t, p)).collect()
+    let mut t = ports::numbers(&ports::book(app));
+    PROTOS.iter().map(|p| ports::pick(&mut t, p)).collect()
 }
 
 /// The cores that should run on node `n` and are not installed there (`info` is its last report), each with the port it
@@ -421,7 +376,7 @@ fn plan_moves(
         if held.insert((u.node.clone(), u.port)) || only.is_some_and(|o| o != u.node) {
             continue;
         }
-        let new = pick(t, u.proto);
+        let new = ports::pick(t, u.proto);
         if new > 0 {
             moves.push((u.node.clone(), u.proto, u.port, new));
         }
@@ -444,7 +399,7 @@ fn agent_of(app: &App, nid: &str) -> Option<String> {
 /// that just joined); None: every clash, the server that had the port first keeps it.
 pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
     let uses = all_uses(app);
-    let mut t = taken(app, &uses);
+    let mut t = ports::numbers(&ports::book(app));
     let mut report = vec![];
     // a port a tunnel of the controller brings to the server stays: the tunnel would lose it
     let moves: Vec<_> = plan_moves(&uses, &mut t, only)
@@ -1606,23 +1561,6 @@ fn node_of_key(app: &App, id: &str) -> Result<String, Response> {
     Ok(s.node.clone())
 }
 
-/// Who else uses UDP `port` for a VPN protocol (another server, or another protocol of this one)
-fn port_user(app: &App, nid: &str, proto: &str, port: u16) -> Option<String> {
-    let names: HashMap<String, String> =
-        app.db.nodes().into_iter().map(|n| (n.id, n.name)).collect();
-    all_uses(app)
-        .into_iter()
-        .find(|u| u.port == port && !(u.node == nid && u.proto == proto))
-        .map(|u| {
-            format!(
-                "UDP {} is already used by {} ({})",
-                port,
-                names.get(&u.node).cloned().unwrap_or(u.node.clone()),
-                crate::access::core_name(u.proto)
-            )
-        })
-}
-
 /// { wg?, awg?, hy2? }: new ports for this server's VPN. A port another server (or another
 /// protocol here) uses is refused, so a tunnel entry can always carry every server.
 async fn set_ports(
@@ -1649,42 +1587,53 @@ async fn set_ports(
             None => return err(StatusCode::BAD_REQUEST, "a port must be 1-65535"),
         }
     }
-    for (i, (p, port)) in want.iter().enumerate() {
+    for (i, (_, port)) in want.iter().enumerate() {
         if want.iter().skip(i + 1).any(|(_, q)| q == port) {
             return err(
                 StatusCode::BAD_REQUEST,
                 "two protocols cannot share one port",
             );
         }
-        if let Some(e) = port_user(&app, &nid, p, *port) {
-            return err(StatusCode::CONFLICT, &e);
-        }
     }
-    // 3.85: the ports this server's cores have now (a moved one takes its tunnels along) and every other port the
-    // panel knows taken (tunnels, Xray, servers being installed) or that a program holds on the server
-    let uses = all_uses(&app);
-    let old_ports: HashMap<&str, u16> = uses
-        .iter()
+    // a port no other server, core, inbound, tunnel or program of the panel has (a tunnel entry can then carry them
+    // all); only the port the core has now is its own
+    let old_ports: HashMap<&str, u16> = all_uses(&app)
+        .into_iter()
         .filter(|u| u.node == nid)
         .map(|u| (u.proto, u.port))
         .collect();
-    let others: Vec<Use> = uses.into_iter().filter(|u| u.node != nid).collect();
-    let t = taken(&app, &others);
+    let book = ports::book(&app);
+    let own = agent_of(&app, &nid).unwrap_or_else(|| format!("node:{}", nid));
+    let names = tp::server_names(&app);
     for (p, port) in want.iter() {
         if old_ports.get(p) == Some(port) {
             continue;
         }
-        if t.contains(port) || old_ports.values().any(|o| o == port) {
+        // the port kept for this very core is its own too
+        let holds: Vec<ports::Hold> = book
+            .iter()
+            .filter(|h| !(h.kind == ports::Kind::Planned && h.server == own && h.id == *p))
+            .cloned()
+            .collect();
+        if ports::numbers(&holds).contains(port) {
+            let who = holds
+                .iter()
+                .find(|h| h.port == *port)
+                .map(|h| {
+                    let on = names.get(&h.server).cloned().unwrap_or_else(|| {
+                        if h.server == "local" {
+                            tp::local_name(&app)
+                        } else {
+                            h.server.clone()
+                        }
+                    });
+                    format!("{} ({})", on, h.name)
+                })
+                .unwrap_or_else(|| "a tunnel, or it is a well-known port".into());
             return err(
                 StatusCode::CONFLICT,
-                &format!(
-                    "UDP {} is already used by the panel (a tunnel, Xray, or a well-known port)",
-                    port
-                ),
+                &format!("port {} is already used by {}", port, who),
             );
-        }
-        if let Some(e) = tp::port_busy(&app, &nid, *port, true, &[]) {
-            return err(StatusCode::CONFLICT, &e);
         }
         // the old port is brought here by a tunnel of the controller: it would lose it
         let carried = old_ports.get(p).copied().filter(|o| *o > 0).and_then(|o| {
@@ -2679,15 +2628,6 @@ mod tests {
             c[0].1,
             vec![("a".to_string(), "wg"), ("a".to_string(), "awg")]
         );
-    }
-
-    #[test]
-    fn picks_free_ports_per_protocol() {
-        let mut t: HashSet<u16> = [51820, 51821, 8443].into_iter().collect();
-        assert_eq!(pick(&mut t, "wg"), 51822);
-        assert_eq!(pick(&mut t, "awg"), 51823);
-        assert_eq!(pick(&mut t, "hy2"), 8444);
-        assert_eq!(pick(&mut t, "hy2"), 8445);
     }
 
     #[test]

@@ -1,3 +1,40 @@
+# v4.1.0 — a port for everything, tunnels that heal, campaigns
+
+**Ports**
+- One port book: the panel knows every port of every server (cores, planned ones, Xray, tunnels, the panel, other programs).
+  A new core, inbound or tunnel gets a port nothing uses on any server; a port that is taken is refused with who has it.
+  A port in use is never moved.
+
+**Tunnels (kanki-tunnel 4.1.0)**
+- The agent of a deleted server goes by itself after a day; one that tunnels still name is a red line with a delete button.
+  «Agent offline» is reported only for servers the panel has.
+- Whichever end of a tunnel restarts says goodbye, so the other end is back within seconds (UDP ones took up to 37 s).
+- AmneziaWG, GRE and NAT tunnels look after their own interface and rules and leave nothing behind. FakeTCP carries five times
+  more on a long line. A port scan no longer fills the controller's log.
+- Every transport is tested for real on each change, also with the last release on one end.
+
+**Cores**
+- Xray: optional VLESS encryption (native, xorpub, random). A REALITY target that is changed loses its warning at once.
+
+**Sales bot**
+- Campaigns for occasions (Yalda, Nowruz …), only for the managers: gift volume for everyone with a config, a discount on
+  buying or renewing, or bonus volume for buyers; from a date to a date, stopped at any time, given once a person.
+- Discount codes: uses a person, least amount, only new or only renewals, tiers. One discount a purchase, worked out by the
+  bot itself; the best one counts, never two.
+- Price multipliers and the upgrade credit are in the bot's prices.
+- Against cheating: a receipt is for exactly the plan and price the customer was shown, and stands for one order only,
+  whoever sends it; the admin sees with it the customer's purchases and rejected receipts, a forwarded or repeated picture
+  and a discount that is over. An old custom plan is no longer sold at its old price. Gifts (campaigns, invites) and
+  discounts are never turned into upgrade credit.
+
+**Panel**
+- Bots: a part of Settings with the token and the admins of the sales bot and the report bot. Plans, prices and sales are only
+  in the sales bot.
+- Logs: at the bottom of the dashboard, every one of them, by level and server; no page of their own.
+- English digits everywhere. Short texts. An error is one red line. Boxes as big as what they hold.
+- Account page: files only the Amnezia apps open (straight or through Iran, `Amz.DE.conf`) are in their own tab; plain
+  WireGuard files, always through Iran, in the other.
+
 # v4.0.0 — one place for each thing, nothing by itself
 
 **Install, servers and cores**

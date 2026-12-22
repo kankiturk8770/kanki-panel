@@ -7,8 +7,9 @@ var S={lang:lsGet('kk_lang')||'fa',theme:lsGet('kk_theme')||'dark',color:lsGet('
 var WFA=[
  // the panel's answers with a port or a name in them (tunnels, the smart test)
  [/^(UDP|TCP) port (\d+) is already used by the tunnel "([^"]*)"$/,'پورت $1 $2 را تانل «$3» گرفته است'],
- [/^(UDP|TCP) port (\d+) is already used by (Xray|WireGuard|AmneziaWG|Hysteria2)$/,'پورت $1 $2 را $3 گرفته است'],
   [/^(UDP|TCP) port (\d+) on (.+?) is already used by (.+?): pick another port$/,'پورت $1 $2 روی $3 را $4 گرفته است؛ پورت دیگری انتخاب کن'],
+ [/^(UDP|TCP) port (\d+) is already used by (.+)$/,'پورت $1 $2 را «$3» گرفته است'],
+ [/^port (\d+) is already used by (.+)$/,'پورت $1 را «$2» گرفته است'],
  [/^(UDP|TCP) port (\d+) is used twice in this tunnel$/,'پورت $1 $2 در این تانل دو بار آمده'],
  [/^UDP port ([\d, ]+) is busy$/,'پورت UDP $1 اشغال است'],
  [/^the clocks of the two servers differ by (\d+) s \(more than (\d+) s\): set the time on both$/,'ساعت دو سرور $1 ثانیه با هم فرق دارد (بیش از $2 ثانیه): ساعت هر دو را درست کن'],
@@ -114,12 +115,13 @@ function gbtxt(g){g=+g||0;return g<1?Math.round(g*1024)+' MB':g.toFixed(2)+' GB'
 // the exact amount, unit by unit: "56 GB 69 MB 412 KB" (kb=false: without the KB)
 // (3.71) one clean number with one unit: «12.19 GB», «193.4 MB», «739 KB»
 function exactB(n){n=Math.max(0,+n||0);if(n>=1073741824)return N((n/1073741824).toFixed(2)+' GB');if(n>=1048576)return N((n/1048576).toFixed(1)+' MB');if(n>=1024)return N(Math.round(n/1024)+' KB');return N(Math.round(n)+' B')}
-// money with thousand separators: «۲,۲۵۳,۰۰۰ تومان»
+// money with thousand separators: «2,253,000 تومان»
 function money(n){return N(Math.round(+n||0).toLocaleString('en-US'))+' '+t('Toman')}
 
-// ---------------------------------------------------------------- Persian digits + Jalali (Shamsi) calendar
+// ---------------------------------------------------------------- numbers + Jalali (Shamsi) calendar
+// (4.1) every number of the panel is in English digits, in both languages; Persian digits are only read (typed by hand)
 var PD='۰۱۲۳۴۵۶۷۸۹',AD='٠١٢٣٤٥٦٧٨٩';
-function N(x){x=String(x==null?'':x);return S.lang=='fa'?x.replace(/\d/g,function(d){return PD.charAt(+d)}):x}
+function N(x){return String(x==null?'':x)}
 function unN(s){return String(s==null?'':s).replace(/[۰-۹]/g,function(d){return PD.indexOf(d)}).replace(/[٠-٩]/g,function(d){return AD.indexOf(d)})}
 function dv(a,b){return Math.floor(a/b)}
 function g2j(gy,gm,gd){var gdm=[0,31,59,90,120,151,181,212,243,273,304,334],gy2=gm>2?gy+1:gy,days=355666+365*gy+dv(gy2+3,4)-dv(gy2+99,100)+dv(gy2+399,400)+gd+gdm[gm-1],jy=-1595+33*dv(days,12053);
@@ -131,7 +133,7 @@ function j2g(jy,jm,jd){jy+=1595;var days=-355668+365*jy+dv(jy,33)*8+dv(jy%33+3,4
  var gd=days+1,leap=(gy%4==0&&gy%100!=0)||gy%400==0,sa=[0,31,leap?29:28,31,30,31,30,31,31,30,31,30,31],gm;
  for(gm=0;gm<13&&gd>sa[gm];gm++)gd-=sa[gm];return [gy,gm,gd]}
 function p2(n){return (n<10?'0':'')+n}
-// Jalali "1405/07/11" in Persian mode, "2026-10-03" in English mode (+ " HH:MM")
+// Jalali "1405/07/11" with the Persian texts, "2026-10-03" in English mode (+ " HH:MM")
 // (3.71) every date and time of the panel is Tehran time (UTC+3:30, no summer time), the zone the server's schedules
 // (nightly backup, nightly update) run in, whatever zone the browser is set to
 var TZ_TEHRAN=12600;
@@ -141,7 +143,7 @@ function jdate(ts,time){if(!ts)return '∞';var d=new Date((ts+TZ_TEHRAN)*1000),
 function fmtDate(ts,withTime){return jdate(ts,withTime)}
 // how long ago, to the minute ("1 hour and 45 minutes ago"); a week or more: the date and time
 // (3.71) the number first and the whole phrase isolated, so it never turns around inside a left-to-right box
-// («۲ ثانیه پیش», never «ثانیه پیش ۲»); under 5 seconds «just now»
+// («2 ثانیه پیش», never «ثانیه پیش 2»); under 5 seconds «just now»
 function bidi(x){return S.lang=='fa'?'\u2067'+x+'\u2069':x}
 function ago(ts){if(!ts)return t('never');var s=Math.max(0,Math.floor(Date.now()/1000-ts));if(s<5)return t('just now');if(s<60)return bidi(N(s)+' '+t('seconds ago'));
  var u=function(n,one,many){return N(n)+' '+t(n==1?one:many)},d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
@@ -288,7 +290,7 @@ function loginView(otp){endSession();$('#app').innerHTML='';document.body.classN
 function logout(silent){if(!silent&&S.token)api('POST','/api/logout').catch(function(){});S.token='';endSession();loginView()}
 
 // ---------------------------------------------------------------- shell
-var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['plans','Plans','bot'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['firewall','Firewall','shield2'],['bot','Sales bot','bot'],['logs','Logs','logs'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
+var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['firewall','Firewall','shield2'],['bots','Bots','bot'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
 function pgOf(k){for(var i=0;i<PAGES.length;i++)if(PAGES[i][0]==k)return PAGES[i];return PAGES[0]}
 function decoratePh(){var ph=$('#pg .ph');if(!ph||ph.querySelector('.phi'))return;var d=ph.firstElementChild;if(!d||d.tagName!='DIV')return;
  var inner=document.createElement('div');while(d.firstChild)inner.appendChild(d.firstChild);

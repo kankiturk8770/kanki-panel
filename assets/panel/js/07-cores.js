@@ -5,11 +5,11 @@ var CORE4=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['xray','X
 window.p_vpn=function(){
  $('#pg').innerHTML='<div class="ku">'+kuHead('cores',t('Cores'),t('What runs on each server. A switch installs a core that is not there yet, and stops one that is.'))+
   '<section class="pnl"><div id="cx">'+skel()+'</div></section>'+
-  setForm('cs','Settings every core shares','',[['dns','text','DNS','DNS servers given to every user config, comma separated.','1.1.1.1, 8.8.8.8'],
-   ['mtu_budget','num','Largest packet on mobile data','Bytes of the whole packet. Mobile networks in Iran pass about 1420; 1380 leaves a safe margin.','1380'],
+  setForm('cs','Settings every core shares','',[['dns','text','DNS','Written in every config, comma separated.','1.1.1.1, 8.8.8.8'],
+   ['mtu_budget','num','Largest packet on mobile data','Bytes; 1380 is safe on Iran\'s mobile networks.','1380'],
    ['mtu','num','MTU when the automatic one is off','','1380'],
-   ['mtu_auto','sw1','Automatic MTU','Each config gets the largest MTU that fits, counting the core and the tunnel on its way.'],
-   ['conn_limit_on','sw1','Enforce the connection limit','A user cannot connect from more devices than their limit, on every core.']],function(){stMtu()})+
+   ['mtu_auto','sw1','Automatic MTU','Each config gets the largest MTU that fits.'],
+   ['conn_limit_on','sw1','Enforce the connection limit','No more devices than the user\'s limit.']],function(){stMtu()})+
   '<details class="pnl"><summary>'+t('MTU of every config')+'</summary><div id="mtu_rep">'+skel()+'</div></details></div>';
  setFill(['cs']);stMtu();cxLoad();autoRefresh(cxLoad)};
 function cxLoad(){return api('GET','/api/servers').then(function(d){SV.d=d;cxDraw()}).catch(function(e){if(!SV.d)fail(e)})}

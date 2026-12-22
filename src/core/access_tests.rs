@@ -1851,7 +1851,8 @@ async fn each_tier_gets_its_own_configs_on_the_servers_tagged_for_it() {
         )
     };
     assert_eq!(sec(&b), (Some(true), Some(false), Some(false), 0, true));
-    assert_eq!(sec(&p), (Some(false), Some(true), Some(true), 1, true));
+    // (4.1: its one file opens only in the Amnezia apps, so it is in their tab; plain WireGuard has none here)
+    assert_eq!(sec(&p), (Some(false), Some(true), Some(false), 1, true));
     assert_eq!(sec(&v), (Some(false), Some(false), Some(false), 0, false));
     // the AmneziaVPN backup: nothing for BASIC (its download answers 404); PRO and VIP have it (the sections above)
     assert!(crate::api::amnezia_configs(&app, &b).await.is_empty());

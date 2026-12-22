@@ -15,6 +15,10 @@
 //! cheapest listed plan of the account's tier (a hand-made account). `factor` is the setting `upgrade_credit_pct`
 //! (85 %). Only plans dearer than `base` are offered.
 //!
+//! 4.1: only what was paid for counts: gifts (a campaign's volume and days, an invite's, a reminder's) are kept apart
+//! (`users.gift_gb`, `gift_days`) and what is used is paid volume first; a purchase with a discount is worth what it
+//! cost in every payment method (`orders.pct`).
+//!
 //! 3.85: an invoice keeps its quote for `QUOTE_TTL` and remembers what was left of the account; a payment started
 //! after that, or after the account lost more than `QUOTE_DROP` of what was left, is refused (a fresh upgrade prices
 //! it again). Invoice rows no purchase points at go after `PRUNE_AFTER`.
@@ -160,7 +164,8 @@ fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
     );
     let bot_sql = format!(
         "SELECT COALESCE({},0), COALESCE({},0), COALESCE({},0), COALESCE({},''), COALESCE(o.method,''),
-                COALESCE(o.amount,''), COALESCE(o.created,0), COALESCE({},0)
+                COALESCE(o.amount,''), COALESCE(o.created,0), COALESCE({},0),
+                COALESCE(NULLIF(o.pct,0), (SELECT d.percent FROM discounts d WHERE d.code=o.discount AND o.discount<>''), 0)
          FROM orders o LEFT JOIN plans p ON p.id=o.plan_id
          WHERE o.status='done' AND (p.id IS NOT NULL OR o.plan_was<>'') AND (o.target=?1 OR ('order #'||o.id)=?2)
          ORDER BY o.id DESC LIMIT 1",
@@ -174,7 +179,8 @@ fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
     );
     db.with(|c| -> rusqlite::Result<Option<(i64, i64, f64)>> {
         // a bot order: a renewal names its account, a new account carries «order #<id>» in its note
-        let bot: Option<(i64, i64, i64, String, String, String, i64, f64)> = c
+        #[allow(clippy::type_complexity)]
+        let bot: Option<(i64, i64, i64, String, String, String, i64, f64, i64)> = c
             .query_row(&bot_sql, rusqlite::params![u.id, note], |r| {
                 Ok((
                     r.get(0)?,
@@ -185,6 +191,7 @@ fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
                 ))
             })
             .optional()?;
@@ -194,8 +201,13 @@ fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?;
-        let from_bot = bot.map(|(toman, old, days, cat, method, amount, at, gb)| {
-            (bot_price(toman, old, &cat, &method, &amount), days, at, gb)
+        let from_bot = bot.map(|(toman, old, days, cat, method, amount, at, gb, pct)| {
+            (
+                bot_price(toman, old, &cat, &method, &amount, pct),
+                days,
+                at,
+                gb,
+            )
         });
         let from_app = app.map(|(list, paid, days, at, gb)| {
             (if paid > 0 { list.min(paid) } else { list }, days, at, gb)
@@ -213,9 +225,9 @@ fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
 }
 
 /// What a delivered bot order is worth: its plan's list price, or less when less was paid (card, bank gateway, TON and
-/// Stars record toman; another method's amount is not toman). An upgrade's row holds the payable price and its
+/// Stars record toman; another method's amount is dollars: the plan's price less the order's discount `pct`). An upgrade's row holds the payable price and its
 /// target's list price (`old`): it is worth that list price, never more than what was paid for it plus its credit.
-fn bot_price(toman: i64, old: i64, cat: &str, method: &str, amount: &str) -> i64 {
+fn bot_price(toman: i64, old: i64, cat: &str, method: &str, amount: &str, pct: i64) -> i64 {
     let paid = amount
         .trim()
         .parse::<f64>()
@@ -233,7 +245,7 @@ fn bot_price(toman: i64, old: i64, cat: &str, method: &str, amount: &str) -> i64
     }
     match paid {
         Some(x) if in_toman => toman.min(x),
-        _ => toman,
+        _ => toman * (100 - pct.clamp(0, 100)) / 100,
     }
 }
 
@@ -260,7 +272,20 @@ pub fn basis(db: &Db, u: &User, now: i64) -> Result<Basis, String> {
     } else {
         (u.expires_at - u.created_at).max(remaining)
     };
+    // what was given and is still there is not what was paid for
+    let (gift_gb, gift_days): (f64, i64) = db
+        .with(|c| {
+            c.query_row(
+                "SELECT gift_gb, gift_days FROM users WHERE id=?1",
+                [u.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    let remaining = (remaining - gift_days.max(0) * 86400).max(0);
     let limit_bytes = (u.limit_gb.max(0.0) * GIB) as i64;
+    let left = limit_bytes.saturating_sub(u.used_bytes).max(0);
+    let given = ((gift_gb.max(0.0) * GIB) as i64).min(left);
     let plan_bytes = if plan_gb.is_finite() && plan_gb > 0.0 {
         (plan_gb * GIB) as i64
     } else {
@@ -269,11 +294,17 @@ pub fn basis(db: &Db, u: &User, now: i64) -> Result<Basis, String> {
     let (time_ratio, data_ratio) = ratios(
         remaining,
         total,
-        limit_bytes,
+        limit_bytes - given,
         u.used_bytes,
         has_end,
         plan_bytes,
     );
+    // only gifts are left of a limited volume
+    let data_ratio = if limit_bytes > 0 && left == given {
+        0.0
+    } else {
+        data_ratio
+    };
     Ok(Basis {
         base_price,
         time_ratio,
@@ -456,7 +487,7 @@ pub fn fulfil(
         ps = to.strict_protocols().join(",");
     }
     let n = c.execute(
-        "UPDATE users SET tier=?1, protocols=?2, expires_at=?3, limit_gb=?4, used_bytes=0, max_conn=?5, warned=0, enabled=1, strict=1 WHERE id=?6 AND tier=?7",
+        "UPDATE users SET tier=?1, protocols=?2, expires_at=?3, limit_gb=?4, used_bytes=0, max_conn=?5, warned=0, enabled=1, strict=1, gift_gb=0, gift_days=0 WHERE id=?6 AND tier=?7",
         rusqlite::params![to.as_str(), ps, now + days * 86400, gb, users.max(1), id, u.tier_raw],
     ).map_err(|e| e.to_string())?;
     if n != 1 {
@@ -897,22 +928,63 @@ mod tests {
     fn a_prior_upgrade_is_worth_what_was_paid_plus_its_credit() {
         // list 270,000, payable 200,000 (credit 70,000), paid 200,000 by card: 270,000
         assert_eq!(
-            super::bot_price(200_000, 270_000, "upgrade:5:9", "card", "200000"),
+            super::bot_price(200_000, 270_000, "upgrade:5:9", "card", "200000", 0),
             270_000
         );
         // a discount paid only 150,000 of the 200,000: 150,000 + 70,000
         assert_eq!(
-            super::bot_price(200_000, 270_000, "upgrade:5:9", "card", "150000"),
+            super::bot_price(200_000, 270_000, "upgrade:5:9", "card", "150000", 0),
             220_000
         );
         // an amount that is not toman (NOWPayments): the payable price counts
         assert_eq!(
-            super::bot_price(200_000, 270_000, "upgrade:5:9", "np", "5.2"),
+            super::bot_price(200_000, 270_000, "upgrade:5:9", "np", "5.2", 0),
             270_000
         );
         // a plain plan: the list price, or less when less was paid in toman
-        assert_eq!(super::bot_price(90_000, 0, "", "card", "60000"), 60_000);
-        assert_eq!(super::bot_price(90_000, 0, "", "np", "2"), 90_000);
+        assert_eq!(super::bot_price(90_000, 0, "", "card", "60000", 0), 60_000);
+        assert_eq!(super::bot_price(90_000, 0, "", "np", "2", 0), 90_000);
+        // 4.1: paid in dollars with a discount: worth what it cost, not the list price
+        assert_eq!(super::bot_price(90_000, 0, "", "np", "1", 50), 45_000);
+    }
+
+    /// 4.1: a campaign's volume and days (or an invite's) are not turned into money: what is used is paid volume first,
+    /// and a renewal carries only the part of a gift that is still there
+    #[test]
+    fn gifts_are_never_a_part_of_the_credit() {
+        let d = db();
+        let now = crate::util::now();
+        let (b30, v50) = (plan(&d, "basic", 30.0), plan(&d, "vip", 50.0));
+        // half the month and half the volume used: 35,000, as without a gift
+        let u = bought(&d, "half", "xray,hy2", b30, 90_000, 15.0, 15.0, 15 * 86400);
+        assert_eq!(quote(&d, &u, v50, now).unwrap().credit, 35_000);
+        assert!(d.gift(u.id, 15, 30.0).unwrap());
+        let u = d.user(u.id).unwrap();
+        assert_eq!(u.limit_gb, 60.0);
+        assert_eq!(quote(&d, &u, v50, now).unwrap().credit, 35_000);
+        // the whole paid volume used, only the gift is left: nothing
+        d.exec(
+            "UPDATE users SET used_bytes=?1 WHERE id=?2",
+            &[&(30i64 << 30), &u.id],
+        )
+        .unwrap();
+        let u = d.user(u.id).unwrap();
+        let (bs, _) = quotes(&d, &u, now).unwrap();
+        assert_eq!(bs.data_ratio, 0.0);
+        assert_eq!(quote(&d, &u, v50, now).unwrap().credit, 0);
+        // renewed: the 30 GB of gift that are left stay a gift beside the new plan's 30
+        d.renew_plan(u.id, 30, 30.0).unwrap();
+        let left: (f64, i64) = d.with(|c| {
+            c.query_row(
+                "SELECT gift_gb, gift_days FROM users WHERE id=?1",
+                [u.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        });
+        assert_eq!(left, (30.0, 15));
+        let (bs, _) = quotes(&d, &d.user(u.id).unwrap(), now).unwrap();
+        assert_eq!(bs.data_ratio, 1.0);
     }
 
     #[test]

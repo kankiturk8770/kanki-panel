@@ -6,7 +6,7 @@ var XR={d:null,q:'',srv:'',tab:'status'};
 var XTABS=[['status','Status'],['servers','Servers'],['tunnel','Tunnel'],['inbounds','Inbounds'],['outbounds','Outbounds'],['routing','Routing'],['settings','Settings']];
 function p_xray(){KAcc.open.xr='';KAcc.open.xrt='';XR.tab=xrTabOf(S.sub);
  if(XR.tab!=(S.sub||'')){location.replace('#xray/'+XR.tab);return}
- $('#pg').innerHTML='<div class="ku">'+kuHead('xray','Xray',t('VLESS, VMess, Trojan and Shadowsocks inbounds. Every user with Xray ticked gets the link of every inbound.'))+
+ $('#pg').innerHTML='<div class="ku">'+kuHead('xray','Xray',t('Every user with Xray gets the link of every inbound.'))+
   '<nav class="ptabs ku-tabs" id="xr_tabs"></nav><div id="xr">'+skel()+'</div></div>';
  xrLoad();clearInterval(S.timer);S.timer=setInterval(function(){if(!$('#modal').classList.contains('on')&&document.visibilityState=='visible'&&!(document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))&&['status','servers','inbounds'].indexOf(XR.tab)>=0)xrLoad(true)},refreshMs());srvLoad(true)}
 // the tabs of 3.20 and before: overview was the servers, online clients are on the status tab now
@@ -33,7 +33,7 @@ function xrStatus(d,el){
   kuGroup('Xray',null,'',kuSwitch(t('Xray is on'),d.on,'xrOn(this.checked)',t('Off: Xray stops on every server and the links leave the subscriptions'))+
    kuLine(t('Every user'),'<button class="b2 sm" onclick="protoAll(\'xray\',0)">'+t('Off for all users')+'</button><button class="b2 sm" onclick="protoAll(\'xray\',1)">'+t('On for all users')+'</button>'))+
   kuGroup(t('Online now'),(d.online||[]).length,'','<div id="xr_on">'+xrOnline(d)+'</div>')+
-  '<details class="ku-help"><summary>'+t('How it works')+'</summary><p>'+t('1) Add a server (the panel server or any tunnel server). 2) Make inbounds on it. 3) Tick Xray for a user: the links of every inbound go into the user\'s subscription, and the traffic counts toward the user\'s volume.')+'</p></details>'}
+  '<details class="ku-help"><summary>'+t('How it works')+'</summary><p>'+t('Add a server, make inbounds on it, then tick Xray for the users.')+'</p></details>'}
 function xrOn(on){api('PUT','/api/xray',{on:on}).then(function(){toast(t('Saved'));xrLoad()}).catch(fail)}
 function xrOnline(d){var on=d.online||[];if(!on.length)return '<p class="muted ku-empty">'+t('Nobody is online right now')+'</p>';
  return on.map(function(u){return kuItem({dot:'g',name:'<bdi>'+esc(u.name)+'</bdi>',tags:kuTag(esc(u.server))})}).join('')}
@@ -41,7 +41,7 @@ function xrOnline(d){var on=d.online||[];if(!on.length)return '<p class="muted k
 function xrSrvTab(d,el){el.innerHTML=kuGroup(t('Servers with Xray'),d.servers.length,'<button class="btn sm" onclick="xrAddNode()">'+ic('plus',14)+' '+t('Add Xray to a server')+'</button>','<div id="xr_srv">'+xrServers(d)+'</div>')}
 // ---- tunnel tab: the second config of each Xray server, through an Iran server
 function xrTunTab(d,el){if(!SV.d){el.innerHTML=t('Loading…');srvLoad(true).then(function(){if(S.page=='xray'&&XR.tab=='tunnel'&&XR.d)xrDraw(XR.d)});return}var list=d.servers.map(function(x){return xrSv(x.server)}).filter(function(s){return s&&s.key});
- el.innerHTML=kuGroup(t('Second config through the tunnel'),list.length,'','<p class="muted ku-note">'+t('Users get a second copy of every Xray inbound through the Iran server chosen here. Empty = the tunnel domain of the server (Servers page).')+'</p>'+
+ el.innerHTML=kuGroup(t('Second config through the tunnel'),list.length,'','<p class="muted ku-note">'+t('Every inbound gets a second link through this Iran server. Empty = the server\'s tunnel domain.')+'</p>'+
   '<div id="xr_tun">'+coreTunRows('xray','xrt',list)+'</div>');
  KAcc.draw.xrt=function(){var c=$('#xr_tun');if(c)c.innerHTML=coreTunRows('xray','xrt',d.servers.map(function(x){return xrSv(x.server)}).filter(function(s){return s&&s.key}))}}
 function xrSv(id){return ((SV.d&&SV.d.servers)||[]).filter(function(z){return (z.local?'local':(z.agent?z.agent.id:''))==id})[0]}
@@ -64,7 +64,7 @@ function xrInbounds(d){var q=(XR.q||'').toLowerCase(),list=d.inbounds.filter(fun
    ((ib.only||[]).length?kuTag(N(ib.only.length)+' '+t('users only'),'y'):'')+kuTag(esc(ib.server_name||ib.server))+kuTag(t(st[1]),st[0])+(ib.relay?kuTag(t('Open to strangers'),'r'):'');
   return kuItem({dot:st[0],off:!ib.enabled,name:esc(ib.remark||ib.protocol),tags:tags,addr:esc(xrPublic(d,ib)),
    act:'<button class="b2 sm" onclick="xrClients(\''+jsa(id)+'\')">'+ic('link',14)+' '+t('Links')+'</button>',menu:'xrIbMenu(\''+jsa(id)+'\')',
-   extra:(ib.relay?'<p class="ku-warn">'+t('Its REALITY target is behind a shared CDN: anyone can open the sites of that CDN through your server, for free. Edit it and choose another target.')+'</p>':'')+'<div class="ku-i4"><span>'+t('Traffic')+': <b class="ltr">'+N(bytes(used))+(lim>0?' / '+N(lim)+' GB':'')+'</b></span><span>'+t('Clients')+': <b>'+N(ib.clients)+'</b></span>'+(ib.expire?'<span>'+t('Expires')+': '+xrDate(ib.expire)+'</span>':'')+
+   extra:(ib.relay?'<p class="ku-warn">'+t('Strangers can use it: its REALITY target is on a shared CDN. Choose another target.')+'</p>':'')+'<div class="ku-i4"><span>'+t('Traffic')+': <b class="ltr">'+N(bytes(used))+(lim>0?' / '+N(lim)+' GB':'')+'</b></span><span>'+t('Clients')+': <b>'+N(ib.clients)+'</b></span>'+(ib.expire?'<span>'+t('Expires')+': '+xrDate(ib.expire)+'</span>':'')+
     '<span class="sp"></span>'+kuSwitch(t('On'),ib.enabled,'xrToggle(\''+jsa(id)+'\')')+'</div>'})}).join('')}
 function xrIbMenu(id){var ib=XR.d.inbounds.filter(function(x){return x.id==id})[0];if(!ib)return;var q="'"+jsa(id)+"'";
  kuMenu(ib.remark||ib.protocol,ib.server_name,[[ic('edit',15)+' '+t('Edit'),'xrInbound('+q+')'],[ic('copy',15)+' '+t('Make a copy'),'xrClone('+q+')'],['{ } JSON','xrIbJson('+q+')'],
@@ -116,7 +116,7 @@ function xrOutEdit(i){var o=i>=0?Object.assign({},XR.outs[i]):{tag:'',kind:'link
  var kinds=[['link',t('Another server (from its link)')],['socks','SOCKS5'],['http','HTTP proxy'],['freedom',t('Direct (freedom)')],['blackhole',t('Block (blackhole)')],['json','JSON']];
  modal(mhead(t(i>=0?'Edit outbound':'Add outbound'))+
   '<div class="g2"><div><label class="f">'+t('Tag (name)')+'</label><input id="xo_tag" class="ltr" placeholder="germany" value="'+esc(o.tag)+'"></div><div><label class="f">'+t('Type')+'</label><select id="xo_k">'+kinds.map(function(k){return '<option value="'+k[0]+'"'+(o.kind==k[0]?' selected':'')+'>'+k[1]+'</option>'}).join('')+'</select></div></div>'+
-  '<div id="xo_link"><label class="f">'+t('Link of the other server (vless, vmess, trojan or ss)')+'</label><textarea id="xo_l" rows="3" class="ltr" placeholder="vless://…">'+esc(o.link)+'</textarea><p class="hint">'+t('Typical use: this server is in Iran and the link is of a server abroad, so users connect inside Iran and leave from abroad.')+'</p></div>'+
+  '<div id="xo_link"><label class="f">'+t('Link of the other server (vless, vmess, trojan or ss)')+'</label><textarea id="xo_l" rows="3" class="ltr" placeholder="vless://…">'+esc(o.link)+'</textarea><p class="hint">'+t('For example a server in Iran that sends its traffic out through a server abroad.')+'</p></div>'+
   '<div id="xo_px" class="g2"><div><label class="f">'+t('Address')+'</label><input id="xo_a" class="ltr" value="'+esc(o.address)+'"></div><div><label class="f">'+t('Port')+'</label><input id="xo_p" type="number" class="ltr" value="'+(o.port||'')+'"></div><div><label class="f">'+t('Username (optional)')+'</label><input id="xo_u" class="ltr" value="'+esc(o.user)+'"></div><div><label class="f">'+t('Password')+'</label><input id="xo_pw" class="ltr" value="'+esc(o.pass)+'"></div></div>'+
   '<div id="xo_js"><label class="f">'+t('The whole outbound (JSON object)')+'</label><textarea id="xo_j" rows="6" class="ltr" placeholder=\'{"protocol":"freedom"}\'>'+esc(o.json)+'</textarea></div>'+
   '<div class="row u-mt3 u-g2"><button class="b2 u-f1" id="xo_t">'+t('Check')+'</button><button class="btn u-f2" id="xo_go">'+t('OK')+'</button></div><pre id="xo_out" class="hide" style="max-height:220px;overflow:auto;margin-top:10px"></pre>');
@@ -182,7 +182,7 @@ function xrIsDomain(v){v=(v||'').trim();return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.te
 function xrSrvEdit(id){var x=XR.d.servers.filter(function(s){return s.server==id})[0];if(!x)return;var ad=x.effective||x.address||'',dom=xrIsDomain(ad);
  modal(mhead(t('Address and SSL'),x.name)+'<dl class="kv"><div><dt>'+t('Main address')+'</dt><dd class="ltr">'+esc(ad||'—')+'</dd></div><div><dt>'+t('CDN address')+'</dt><dd class="ltr">'+esc(x.cdn||'—')+'</dd></div></dl>'+
   '<p class="muted">'+t('Both are written in the settings of the server.')+' <a href="#nodes" onclick="closeModal()">'+t('Servers')+'</a></p>'+
-  '<label class="ku-sw" for="xa_ssl"><span class="ku-swt"><b>'+t('SSL for the main address')+'</b><small>'+t(dom?'The server takes a Let\'s Encrypt certificate and renews it by itself; every TLS inbound here uses it. Port 80 must be open.':'Only for a domain: this server is reached by its IP.')+'</small></span><span class="sw"><input type="checkbox" id="xa_ssl"'+(x.ssl&&dom?' checked':'')+(dom?'':' disabled')+'><span></span></span></label>'+
+  '<label class="ku-sw" for="xa_ssl"><span class="ku-swt"><b>'+t('SSL for the main address')+'</b><small>'+t(dom?'The server takes the certificate and renews it by itself. Port 80 must be open.':'Only for a domain: this server is reached by its IP.')+'</small></span><span class="sw"><input type="checkbox" id="xa_ssl"'+(x.ssl&&dom?' checked':'')+(dom?'':' disabled')+'><span></span></span></label>'+
   '<button class="btn u-wfull u-mt3" id="xe_go">'+t('Save')+'</button>');
  $('#xe_go').onclick=function(){var b=this,ssl=$('#xa_ssl').checked;b.disabled=true;api('POST','/api/xray/servers',{server:id,ssl:ssl}).then(function(){closeModal();toast(t(ssl?'Saved: getting SSL (about a minute)':'Saved'));xrLoad();setTimeout(function(){xrLoad(true)},5000)}).catch(function(e){b.disabled=false;fail(e)})}}
 /** SSL of a server's domain, as the server reports it (certbot runs there) */
@@ -227,6 +227,8 @@ document.addEventListener('input',function(e){if(e.target&&e.target.classList&&e
 
 // ---- the inbound form
 function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInbound(id)});if(!d.servers.length){toast(t('Add an Xray server first'),1);return xrAddNode()}
+ return pbLoad().then(function(){xrInForm(id,d)})}
+function xrInForm(id,d){
  var ib=d.inbounds.filter(function(x){return x.id==id})[0]||{enabled:true,protocol:'vless',network:'tcp',security:'reality',port:xrFreePort(d.servers[0].server),server:d.servers[0].server,flow:'xtls-rprx-vision',dest:'',names:'',fp:'chrome',sniffing:true,ss_method:'2022-blake3-aes-128-gcm',only:[],fallbacks:[],sniff_dest:[]};
  var opt=function(list,v){return list.map(function(o){o=[].concat(o);return '<option value="'+esc(o[0])+'"'+(String(o[0])==String(v)?' selected':'')+'>'+esc(o[1]||o[0])+'</option>'}).join('')};
  var inp=function(idn,label,v,ph,type){return '<div><label class="f">'+t(label)+'</label><input id="'+idn+'" class="ltr"'+(type?' type="'+type+'"':'')+' value="'+esc(v==null?'':v)+'" placeholder="'+esc(ph||'')+'"></div>'};
@@ -238,7 +240,7 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
   // basic
   '<div class="fsec on" data-fs="b"><div class="g2">'+inp('xi_rm','Remark',ib.remark,'DE-Reality')+'<div><label class="f">'+t('Agent server')+'</label><select id="xi_sv">'+opt(d.servers.map(function(x){return [x.server,x.name||x.server]}),ib.server)+'</select></div>'+
    '<div><label class="f">'+t('Protocol')+'</label><select id="xi_pr">'+opt([['vless','VLESS'],['vmess','VMess'],['trojan','Trojan'],['shadowsocks','Shadowsocks']],ib.protocol)+'</select></div>'+
-   '<div><label class="f">'+t('Port')+'</label><div class="inl"><input id="xi_pt" class="ltr" type="number" min="1" max="65535" value="'+(ib.port||'')+'"><button type="button" class="ib" id="xi_rp" title="'+t('Random free port')+'">🎲</button></div></div>'+
+   '<div><label class="f">'+t('Port')+'</label><div class="inl"><input id="xi_pt" class="ltr" type="number" min="1" max="65535" value="'+(ib.port||'')+'"><button type="button" class="ib" id="xi_rp" title="'+t('Random free port')+'">🎲</button></div><small class="ferr" id="xi_pte"></small></div>'+
    inp('xi_ls0','Listen address',ib.listen,'0.0.0.0')+'</div>'+
    '<div id="xi_ss" class="g2"><div><label class="f">'+t('Method')+'</label><select id="xi_sm">'+opt(['2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm','2022-blake3-chacha20-poly1305','chacha20-ietf-poly1305','aes-256-gcm','aes-128-gcm'],ib.ss_method)+'</select></div></div>'+
    '<div class="xpre u-mt3" role="group" aria-label="'+esc(t('Recommended presets'))+'"><span class="muted">'+t('Recommended presets')+':</span>'+XR_PRESETS.map(function(x){return '<button type="button" class="xpre-b" data-pre4="'+x[0]+'"><b>'+t(x[1])+'</b><small>'+t(x[2])+'</small></button>'}).join('')+'</div>'+
@@ -247,9 +249,9 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
    // (3.64) the explicit CDN address: filled, every link and client config of this inbound goes through the CDN
    '<div class="u-mt3" id="xi_cdaw"><label class="f" for="xi_cda">'+t('CDN address (to route the traffic through a CDN)')+'</label>'+
    '<input id="xi_cda" class="ltr" autocomplete="off" spellcheck="false" maxlength="253" value="'+esc(ib.cdn_address||'')+'" placeholder="'+esc(t('domain behind the CDN, or a clean CDN IP'))+'">'+
-   '<small class="muted" id="xi_cdah">'+t('Filled in: the users\' links and configs of this inbound connect to this address, so their traffic passes through the CDN. Empty: they connect straight to the server.')+'</small>'+
+   '<small class="muted" id="xi_cdah">'+t('Filled in: users connect through this address. Empty: straight to the server.')+'</small>'+
    // (3.85) only the CDN reaches the port; only then is the user's address taken from the CDN's header
-   '<div class="u-mt2">'+ck('xi_cdo','🔒 '+t('Only through the CDN'),!!ib.cdn_only,'The port takes connections from the CDN only, and the connection limit sees each user\'s own address. Needs the CDN address; a tunnel to this port stops working.')+'</div></div></div>'+
+   '<div class="u-mt2">'+ck('xi_cdo','🔒 '+t('Only through the CDN'),!!ib.cdn_only,'The port takes connections from the CDN only; a tunnel to it stops working.')+'</div></div></div>'+
   // transport
   '<div class="fsec" data-fs="tr"><div class="g2"><div><label class="f">'+t('Transport')+'</label><select id="xi_nw">'+opt([['tcp','TCP (RAW)'],['ws','WebSocket'],['grpc','gRPC'],['httpupgrade','HTTPUpgrade'],['xhttp','XHTTP'],['kcp','mKCP']],ib.network)+'</select></div></div>'+
    '<div id="xi_tp" class="g2">'+inp('xi_pa','Path',ib.path,t('random if empty'))+inp('xi_ho','Host',ib.host,'')+'</div>'+
@@ -262,11 +264,13 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
    '<div id="xi_so_w">'+ck('xi_tfo','TCP Fast Open',ib.tfo,'One round trip less for a new connection; some networks drop it')+ck('xi_mpt','Multipath TCP',ib.mptcp,'A phone keeps its connection between Wi-Fi and mobile data, when its app supports it')+'<div class="g2">'+inp('xi_ut','Drop a dead connection after (ms, 0 = system)',ib.user_timeout||'','0','number')+'</div></div></div>'+
   // security
   '<div class="fsec" data-fs="sec"><div id="xi_secw" class="g2"><div><label class="f">'+t('Security')+'</label><select id="xi_sc">'+opt([['none','None'],['tls','TLS'],['reality','REALITY']],ib.security)+'</select></div>'+
-   '<div id="xi_fl"><label class="f">'+t('Flow')+'</label><select id="xi_flw">'+opt([['','none'],['xtls-rprx-vision','xtls-rprx-vision']],ib.flow||'')+'</select></div></div>'+
+   '<div id="xi_fl"><label class="f">'+t('Flow')+'</label><select id="xi_flw">'+opt([['','none'],['xtls-rprx-vision','xtls-rprx-vision']],ib.flow||'')+'</select></div>'+
+    // (4.1) VLESS's own encryption (post-quantum key exchange): the bytes stay unreadable even where TLS ends early
+    '<div id="xi_ve"><label class="f">'+t('VLESS encryption')+'</label><select id="xi_ven">'+opt([['',t('off')],['native','native'],['xorpub','xorpub'],['random','random']],ib.vless_enc||'')+'</select><small class="muted">'+t('Only for apps with a recent Xray core, such as v2rayNG.')+'</small></div></div>'+
    '<div id="xi_tls"><div class="g2">'+inp('xi_sni','SNI',ib.sni,'example.com')+'<div><label class="f">'+t('Lowest TLS version')+'</label><select id="xi_tm">'+opt([['',t('Default')],'1.2','1.3'],ib.tls_min||'')+'</select></div></div>'+
     '<label class="f">ALPN</label><div class="ckrow">'+['h3','h2','http/1.1'].map(function(a){return '<label class="chk"><input type="checkbox" class="xi_al" value="'+a+'" '+((alpn.length?alpn:['h2','http/1.1']).indexOf(a)>=0?'checked':'')+'>'+a+'</label>'}).join('')+'</div>'+
     ck('xi_rs','Refuse unknown SNI',ib.reject_sni,'Only connections for the name above are answered')+
-    ck('xi_fg','TLS Fragment (client side)',ib.fragment,'The client splits its TLS hello so a filter cannot read the SNI from one packet (in the links and full configs)')+
+    ck('xi_fg','TLS Fragment (client side)',ib.fragment,'The app sends its first packet in pieces, so a filter cannot read the SNI')+
     '<label class="f">'+t('Certificate')+'</label><div class="ftabs u-mb2"><button type="button" data-cm="auto" class="'+(ib.acme?'on':'')+'">'+t('Automatic (Let\'s Encrypt)')+'</button><button type="button" data-cm="pem" class="'+(ib.cert_file||ib.acme?'':'on')+'">'+t('Paste (PEM)')+'</button><button type="button" data-cm="file" class="'+(ib.cert_file&&!ib.acme?'on':'')+'">'+t('Files on the server')+'</button></div>'+
     '<div id="xi_cauto">'+xrCertAuto(ib)+'</div>'+
     '<div id="xi_cpem"><textarea id="xi_ce" rows="3" class="ltr" placeholder="-----BEGIN CERTIFICATE-----">'+esc(ib.cert||'')+'</textarea><textarea id="xi_ke" rows="3" class="ltr" style="margin-top:6px" placeholder="'+(ib.key=='set'?t('unchanged'):'-----BEGIN PRIVATE KEY-----')+'"></textarea></div>'+
@@ -287,11 +291,11 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
    ck('xi_lt','TLS at the CDN',ib.link_tls,'The CDN has the certificate; the server itself speaks plain WS / gRPC / XHTTP')+'</div>'+
   // limits
   '<div class="fsec" data-fs="lim"><div class="g2">'+inp('xi_tg','Total traffic of the inbound (GB, 0 = unlimited)',ib.total_gb||'','0','number')+'<div><label class="f">'+t('Stops on (empty = never)')+'</label><input id="xi_ex" type="date" class="ltr" value="'+expv+'"></div></div>'+
-   '<p class="hint">'+t('When the traffic is used up or the date passes, the inbound stops by itself; users keep their own limits as well.')+'</p>'+
+   '<p class="hint">'+t('The inbound stops by itself when either is reached.')+'</p>'+
    '<label class="f">'+t('Only these users (empty = everyone with Xray)')+'</label><div class="row u-g2 u-nowrap"><input id="xi_uq" placeholder="'+t('Search')+'…" style="flex:1"><button type="button" class="b2" id="xi_ua">'+t('All')+'</button><button type="button" class="b2" id="xi_un">'+t('None')+'</button></div>'+
    '<div class="ckrow" id="xi_ul" style="max-height:220px;overflow:auto">'+((d.user_list||[]).length?d.user_list.map(function(u){return '<label class="chk" data-un="'+esc(u.name.toLowerCase())+'"><input type="checkbox" class="xi_u" value="'+u.id+'" '+((ib.only||[]).indexOf(u.id)>=0?'checked':'')+'><span class="ltr">'+esc(u.name)+'</span></label>'}).join(''):'<p class="muted">'+t('No users with Xray yet: tick Xray in a user\'s form')+'</p>')+'</div></div>'+
   // fallbacks
-  '<div class="fsec" data-fs="fb"><p class="muted u-mb2">'+t('VLESS / Trojan over TCP with TLS: traffic that is not ours goes to these destinations (a website, another service).')+'</p><div id="xi_fbl"></div><button type="button" class="b2" id="xi_fba">'+ic('plus',14)+' '+t('Add fallback')+'</button></div>'+
+  '<div class="fsec" data-fs="fb"><p class="muted u-mb2">'+t('Traffic that is not ours goes to these destinations (VLESS / Trojan over TCP with TLS).')+'</p><div id="xi_fbl"></div><button type="button" class="b2" id="xi_fba">'+ic('plus',14)+' '+t('Add fallback')+'</button></div>'+
   '<button class="btn u-wfull u-mt3" id="xi_go">'+t('Save')+'</button>';
  modal(mhead(t(id?'Edit':'New inbound'),id?ib.remark:'Xray')+h,'wide');
  var FB=JSON.parse(JSON.stringify(ib.fallbacks||[]));
@@ -310,7 +314,8 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
   if($('#xi_sc').value=='reality'&&(['vless','trojan'].indexOf(pr)<0||['tcp','grpc','xhttp'].indexOf(nw)<0))$('#xi_sc').value='tls';
   var sc=ss?'none':$('#xi_sc').value;
   show('#xi_secw',!ss);show('#xi_ssn',ss);show('#xi_ss',ss);show('#xi_tp',['ws','httpupgrade','xhttp'].indexOf(nw)>=0||nw=='tcp'&&sc=='none'&&!ss&&$('#xi_hh').checked);show('#xi_wsx',nw=='ws');show('#xi_xm',nw=='xhttp');show('#xi_gr',nw=='grpc');show('#xi_th',nw=='tcp'&&sc=='none'&&!ss);show('#xi_kc',nw=='kcp');show('#xi_ppw',nw!='kcp');show('#xi_so_w',nw!='kcp');
-  show('#xi_fl',pr=='vless'&&nw=='tcp'&&sc!='none');show('#xi_tls',sc=='tls');show('#xi_rl',sc=='reality');show('#xi_fpw',sc!='none'||$('#xi_lt').checked);$('#xi_nw').disabled=ss;
+  show('#xi_fl',pr=='vless'&&nw=='tcp'&&sc!='none');show('#xi_ve',pr=='vless');
+  var ho=(id&&$('#xi_sv').value==ib.server&&+$('#xi_pt').value==ib.port)?null:pbHolder($('#xi_sv').value,$('#xi_pt').value,nw=='kcp',id);$('#xi_pte').textContent=ho?t('This port is used by')+' '+ho.name:'';show('#xi_tls',sc=='tls');show('#xi_rl',sc=='reality');show('#xi_fpw',sc!='none'||$('#xi_lt').checked);$('#xi_nw').disabled=ss;
   show('#xi_cpem',cm=='pem');show('#xi_cfile',cm=='file');show('#xi_cauto',cm=='auto');sniPh();
   var fbOk=(pr=='vless'||pr=='trojan')&&nw=='tcp'&&sc!='reality';$('#xi_tabs [data-ft="fb"]').style.display=fbOk?'':'none';
   [].forEach.call($('#xi_sc').options,function(o){if(o.value=='reality')o.disabled=['vless','trojan'].indexOf(pr)<0||['tcp','grpc','xhttp'].indexOf(nw)<0});
@@ -318,20 +323,20 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
   // the CDN address only for an inbound a CDN can carry (never REALITY, Shadowsocks or plain TCP / mKCP)
   var hard=xrCdnWhy({protocol:pr,network:nw,security:sc,port:+$('#xi_pt').value||0,host:''},''),cda=$('#xi_cda');
   if(cda){var ok=!hard||/^with(out)? TLS/.test(hard);cda.disabled=!ok;show('#xi_cdaw',ok);if(!ok)cda.value='';
-   $('#xi_cdah').innerHTML=ok&&hard?'<span style="color:var(--warn)">'+t(hard)+'</span>':t('Filled in: the users\' links and configs of this inbound connect to this address, so their traffic passes through the CDN. Empty: they connect straight to the server.')}
+   $('#xi_cdah').innerHTML=ok&&hard?'<span style="color:var(--warn)">'+t(hard)+'</span>':t('Filled in: users connect through this address. Empty: straight to the server.')}
   $('#xi_cdnst').innerHTML=why?'<span style="color:var(--warn)">✕ '+t('Does not go through a CDN')+': '+t(why)+'</span>':
    '<span style="color:var(--ok)">✓ '+t('Goes through a CDN')+'</span>'+(cdn?' · <span class="ltr">'+esc(cdn)+'</span>'+(on?'':' · '+t('switch it on to give users the CDN link')):' · '+t('write the CDN address of this server first (Servers)'))};
  ['#xi_pr','#xi_nw','#xi_sc','#xi_lt','#xi_hh','#xi_sv','#xi_cdn'].forEach(function(s){$(s).onchange=ui});['#xi_pt','#xi_ho'].forEach(function(s){$(s).addEventListener('input',ui)});ui();
  $('#xi_dp').onchange=function(){if(!this.value)return;$('#xi_de').value=this.value;$('#xi_na').value=this.value.split(':')[0];this.value=''};
  $('#xi_sig').onclick=function(){var b=this;b.disabled=true;api('POST','/api/xray/keys').then(function(k){b.disabled=false;$('#xi_si').value=(k.short_ids||[k.short_id]).join(',')}).catch(function(e){b.disabled=false;fail(e)})};
- $('#xi_rp').onclick=function(){$('#xi_pt').value=xrFreePort($('#xi_sv').value,true)};
+ $('#xi_rp').onclick=function(){$('#xi_pt').value=xrFreePort($('#xi_sv').value,true);ui()};
  $('#xi_kg').onclick=function(){api('POST','/api/xray/keys').then(function(k){$('#xi_pk').value=k.private;$('#xi_pb').value=k.public;if(!$('#xi_si').value)$('#xi_si').value=(k.short_ids||[k.short_id]).join(',')}).catch(fail)};
  $('#xi_uq').oninput=function(){var q=this.value.toLowerCase();$$('#xi_ul [data-un]').forEach(function(l){l.style.display=!q||l.dataset.un.indexOf(q)>=0?'':'none'})};
  $('#xi_ua').onclick=function(){$$('.xi_u').forEach(function(c){if(c.parentNode.style.display!='none')c.checked=true})};$('#xi_un').onclick=function(){$$('.xi_u').forEach(function(c){c.checked=false})};
  $$('[data-pre]').forEach(function(b){b.onclick=function(){var k=b.dataset.pre,set=function(i,v){$(i).value=v};
   var P={vr:['vless','tcp','reality','xtls-rprx-vision',443],vx:['vless','xhttp','reality','',443],vw:['vless','ws','none','',8080],vg:['vless','grpc','reality','',443],gc:['vless','grpc','tls','',443],tt:['trojan','tcp','tls','',443],ss:['shadowsocks','tcp','none','',8388]}[k];
   set('#xi_pr',P[0]);set('#xi_nw',P[1]);set('#xi_sc',P[2]);set('#xi_flw',P[3]);if(!$('#xi_rm').value)$('#xi_rm').value=b.textContent.replace(/\s+/g,'').replace(/\+/g,'-');
-  var used=XR.d.inbounds.some(function(x){return x.id!=id&&x.server==$('#xi_sv').value&&x.port==P[4]});$('#xi_pt').value=used?xrFreePort($('#xi_sv').value,true):P[4];
+  $('#xi_pt').value=pbHolder($('#xi_sv').value,P[4],null,id)?xrFreePort($('#xi_sv').value,true):P[4];
   if(P[2]=='reality'&&!$('#xi_de').value)xrMark(['#xi_de','#xi_na'],'sec');if(k=='vw')$('#xi_lt').checked=false;if(k=='vw'||k=='gc')$('#xi_cdn').checked=true;ui();toast(t('Filled in: check the Security tab'))}});
  // the four recommended presets (3.65): every field they need, nothing the admin must choose (a REALITY
  // target, a CDN address) is made up; those fields are marked instead
@@ -344,7 +349,7 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
   if(c.security=='tls'&&srvDom()){cm='auto';$$('[data-cm]').forEach(function(x){x.classList.toggle('on',x.dataset.cm==cm)})}
   // the name: the preset's, unless the admin wrote one (another preset's name is replaced)
   var rm=$('#xi_rm').value.trim();if(!rm||XR_PRESETS.some(function(x){return t(x[1])==rm}))$('#xi_rm').value=t(P[1]);
-  var used=XR.d.inbounds.some(function(x){return x.id!=id&&x.server==$('#xi_sv').value&&x.port==c.port});$('#xi_pt').value=used?xrFreePort($('#xi_sv').value,true):c.port;
+  $('#xi_pt').value=pbHolder($('#xi_sv').value,c.port,null,id)?xrFreePort($('#xi_sv').value,true):c.port;
   ui();
   if(c.security=='reality'&&(!$('#xi_de').value||!$('#xi_na').value))xrMark(['#xi_de','#xi_na'],'sec');
   else if(c.cdn)xrMark(['#xi_cda'],'b');
@@ -353,7 +358,7 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
  $('#xi_go').onclick=function(){var me=this,v=function(i){return $(i).value.trim()};
   var ex=v('#xi_ex'),expire=0;if(ex){var pd=ex.split('-');expire=Math.floor(new Date(+pd[0],+pd[1]-1,+pd[2],23,59,0).getTime()/1000)}
   var b={id:id||'',enabled:ib.enabled!==false,remark:v('#xi_rm'),server:$('#xi_sv').value,protocol:$('#xi_pr').value,port:+v('#xi_pt')||0,listen:v('#xi_ls0'),network:$('#xi_nw').value,security:$('#xi_pr').value=='shadowsocks'?'none':$('#xi_sc').value,
-   path:v('#xi_pa'),host:v('#xi_ho'),mode:$('#xi_md').value,service:v('#xi_svn'),header:$('#xi_hh').checked?'http':'',flow:$('#xi_flw').value,ss_method:$('#xi_sm').value,ss_key:ib.ss_key||'',
+   path:v('#xi_pa'),host:v('#xi_ho'),mode:$('#xi_md').value,service:v('#xi_svn'),header:$('#xi_hh').checked?'http':'',flow:$('#xi_flw').value,vless_enc:$('#xi_pr').value=='vless'?$('#xi_ven').value:'',ss_method:$('#xi_sm').value,ss_key:ib.ss_key||'',
    heartbeat:+v('#xi_hb')||0,x_padding:v('#xi_xp'),authority:v('#xi_au'),multi_mode:$('#xi_mm').checked,kcp_mtu:+v('#xi_km')||0,kcp_tti:+v('#xi_kt')||0,kcp_up:+v('#xi_ku')||0,kcp_down:+v('#xi_kd')||0,kcp_cong:$('#xi_kg2').checked,proxy_protocol:$('#xi_pp').checked,
    sni:v('#xi_sni'),alpn:$$('.xi_al').filter(function(c){return c.checked}).map(function(c){return c.value}).join(','),tls_min:$('#xi_tm').value,reject_sni:$('#xi_rs').checked,
    acme:cm=='auto',cert:cm=='pem'?$('#xi_ce').value.trim():'',key:cm=='pem'?($('#xi_ke').value.trim()||(ib.key=='set'?'set':'')):'',cert_file:cm=='file'?v('#xi_cf'):'',key_file:cm=='file'?v('#xi_kf'):'',fp:$('#xi_fp').value,fragment:$('#xi_pr').value!='shadowsocks'&&$('#xi_sc').value=='tls'&&$('#xi_fg').checked,
@@ -370,9 +375,15 @@ function xrInbound(id){var d=XR.d;if(!d)return xrLoad().then(function(){xrInboun
 function xrCertAuto(ib){
  var st=!ib.acme?'':ib.state=='nocert'?'<div class="vrow"><span class="dot '+(ib.cert_err?'r':'y')+'"></span><div class="nm"><b>'+(ib.cert_err?t('Certificate error'):t('Waiting for the certificate'))+'</b>'+(ib.cert_err?'<small class="ltr" style="color:var(--bad)">'+esc(ib.cert_err)+'</small>':'')+'</div></div>'
   :'<div class="vrow"><span class="dot g"></span><div class="nm"><b>SSL ✓</b><small>'+t('renewed by itself')+'</small></div></div>';
- return '<p class="hint u-mt0" id="xi_cdom"></p><p class="hint u-mt0">'+t('certbot on the server gets a Let\'s Encrypt certificate for this domain by itself (no e-mail needed) and renews it. The domain must point to the server; whatever uses port 80 is set aside for a few seconds and comes back by itself. The links use the domain.')+'</p>'+st}
-function xrFreePort(sid,random){var used=(XR.d&&XR.d.inbounds||[]).filter(function(x){return x.server==sid}).map(function(x){return +x.port}),bad=[53,80,853,10085,10853,10854];
- if(!random&&used.indexOf(443)<0)return 443;for(var i=0;i<200;i++){var p=10000+Math.floor(Math.random()*50000);if(used.indexOf(p)<0&&bad.indexOf(p)<0)return p}return 20000}
+ return '<p class="hint u-mt0" id="xi_cdom"></p><p class="hint u-mt0">'+t('The server takes the certificate and renews it. The domain must point to the server.')+'</p>'+st}
+// (4.1) the port book: what every core, inbound, tunnel and program of every server uses (GET /api/ports). A new inbound
+// gets a port that nothing uses on any server; 443 only while it is free on its own server
+var PB=null;
+function pbLoad(){return api('GET','/api/ports').then(function(r){PB=r}).catch(function(e){PB={used:[],free:{}};fail(e)})}
+function pbHolder(sid,port,udp,id){return ((PB||{}).used||[]).filter(function(x){return x.server==sid&&x.port==+port&&(udp==null||x.udp==udp)&&x.id!=id})[0]}
+function xrFreePort(sid,random){if(!random&&!pbHolder(sid,443,false))return 443;
+ var used=((PB||{}).used||[]).map(function(x){return x.port}),bad=[10085,10853,10854];
+ for(var i=0;i<200;i++){var p=10000+Math.floor(Math.random()*20000);if(used.indexOf(p)<0&&bad.indexOf(p)<0)return p}return PB.free.xray||''}
 
 
 // ---------------------------------------------------------------- (3.64) a user's full Xray client configs

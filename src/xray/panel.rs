@@ -133,6 +133,12 @@ pub struct Inbound {
     /// first packet does not see it whole. Links carry `fragment=<FRAGMENT>`, and the full client configs
     /// send the proxy through a freedom outbound that fragments.
     pub fragment: bool,
+    /// 4.1: VLESS' own encryption (ML-KEM-768 + X25519 between the user's app and this server): "" = off, or how it
+    /// looks on the wire: "native", "xorpub" or "random". Without TLS it is what keeps a CDN or a relay in the middle
+    /// from reading; only apps with a recent Xray (26 and later, Kanki's too) can use its links
+    pub vless_enc: String,
+    pub enc_private: String,
+    pub enc_public: String,
 }
 
 /// REALITY hands every connection that is not one of our users' on to the target site: that is its disguise, and
@@ -774,10 +780,25 @@ fn fallbacks_json(ib: &Inbound) -> Vec<Value> {
         .collect()
 }
 
+/// How long a client may resume its session without a new handshake, as Xray writes it
+const ENC_RESUME: &str = "600s";
+/// The looks of VLESS' encryption on the wire
+const ENC_MODES: &[&str] = &["native", "xorpub", "random"];
+
+/// The server's `decryption` and the links' `encryption` value of a VLESS inbound ("none" without it)
+fn vless_enc(ib: &Inbound) -> (String, String) {
+    if ib.vless_enc.is_empty() || ib.enc_private.is_empty() || ib.enc_public.is_empty() {
+        return ("none".into(), "none".into());
+    }
+    let of =
+        |time: &str, key: &str| format!("mlkem768x25519plus.{}.{}.{}", ib.vless_enc, time, key);
+    (of(ENC_RESUME, &ib.enc_private), of("0rtt", &ib.enc_public))
+}
+
 fn inbound_json(ib: &Inbound, users: &[User]) -> Value {
     let cl = clients(ib, users);
     let mut settings = match ib.protocol.as_str() {
-        "vless" => json!({ "clients": cl, "decryption": "none" }),
+        "vless" => json!({ "clients": cl, "decryption": vless_enc(ib).0 }),
         "shadowsocks" if is_2022(&ib.ss_method) => {
             json!({ "method": ib.ss_method, "password": ib.ss_key, "clients": cl, "network": "tcp,udp" })
         }
@@ -1548,7 +1569,7 @@ fn check_link_values(ib: &Inbound) -> Result<(), String> {
 }
 
 /// The sockets an inbound listens on: (TCP, UDP)
-fn ib_sockets(ib: &Inbound) -> (bool, bool) {
+pub(crate) fn ib_sockets(ib: &Inbound) -> (bool, bool) {
     match (ib.protocol.as_str(), ib.network.as_str()) {
         (_, "kcp") => (false, true),
         ("shadowsocks", _) => (true, true),
@@ -1774,7 +1795,7 @@ fn link_with(_s: &XraySettings, ib: &Inbound, u: &User, server_addr: &str) -> Op
         if !ib.flow.is_empty() && net == "tcp" && ib.security != "none" {
             q.push(format!("flow={}", pct(&ib.flow)));
         }
-        q.push("encryption=none".into());
+        q.push(format!("encryption={}", pct(&vless_enc(ib).1)));
         crate::creds::xray_uuid(u)
     };
     Some(format!(
@@ -2589,24 +2610,24 @@ fn relays() -> &'static Mutex<Relays> {
     R.get_or_init(Default::default)
 }
 
-/// The shared CDN the REALITY target of inbound `id` is on ("" = none, or not looked at yet)
-fn relay_of(id: &str) -> String {
+/// The shared CDN the REALITY target of an inbound is on ("" = none, or not looked at yet). What was found belongs to
+/// the target it was found for: one that was changed since is not called a relay any more
+fn relay_of(ib: &Inbound) -> String {
     relays()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(id)
+        .get(&ib.id)
+        .filter(|x| ib.security == "reality" && x.0 == ib.dest.trim())
         .map(|x| x.1.clone())
         .unwrap_or_default()
 }
 
 /// Every running REALITY inbound whose target is on a shared CDN: (id, name, server, target)
 pub fn relayed_targets(app: &App) -> Vec<(String, String, String, String)> {
-    let r = relays().lock().unwrap_or_else(|e| e.into_inner()).clone();
     runnable(app)
         .inbounds
         .into_iter()
-        .filter(|ib| ib.enabled && ib.security == "reality")
-        .filter(|ib| r.get(&ib.id).is_some_and(|x| x.0 == ib.dest.trim()))
+        .filter(|ib| ib.enabled && !relay_of(ib).is_empty())
         .map(|ib| (ib.id, ib.remark, ib.server, ib.dest))
         .collect()
 }
@@ -2865,7 +2886,7 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
                 .filter(|u| (ib.only.is_empty() || ib.only.contains(&u.id)) && on_server(node, u))
                 .count());
             // its REALITY target sits on a CDN that serves other sites too (which one)
-            v["relay"] = json!(relay_of(&ib.id));
+            v["relay"] = json!(relay_of(ib));
             let used = totals.get(&ib.id).copied().unwrap_or(0);
             v["traffic"] = json!(used);
             v["state"] = json!(ib_state(ib, used));
@@ -2890,6 +2911,7 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
             // the private keys never leave the panel in a listing
             v["key"] = json!(if ib.key.is_empty() { "" } else { "set" });
             v["private"] = json!(if ib.private.is_empty() { "" } else { "set" });
+            v["enc_private"] = json!(if ib.enc_private.is_empty() { "" } else { "set" });
             v
         })
         .collect();
@@ -3306,6 +3328,12 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
         if ib.ss_key.is_empty() {
             ib.ss_key = o.ss_key.clone();
         }
+        // the pair stays while the option is on (and off): turning it on again gives the same links
+        ib.enc_private = o.enc_private.clone();
+        ib.enc_public = o.enc_public.clone();
+    } else {
+        ib.enc_private.clear();
+        ib.enc_public.clear();
     }
     // 3.85: the id as it was looked up (trimmed), or a new one
     ib.id = id;
@@ -3416,6 +3444,27 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             ib.short_ids = hex::encode(rand::random::<[u8; 8]>());
         }
     }
+    if ib.protocol != "vless" {
+        ib.vless_enc.clear();
+    }
+    if !ib.vless_enc.is_empty() {
+        if !ENC_MODES.contains(&ib.vless_enc.as_str()) {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "VLESS encryption: native, xorpub or random",
+            );
+        }
+        // Xray refuses the two together: a fallback gets the bytes as they are
+        if ib.network == "tcp" && ib.fallbacks.iter().any(|f| !f.dest.trim().is_empty()) {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "VLESS encryption does not work with fallbacks: remove them, or turn it off",
+            );
+        }
+        if ib.enc_private.is_empty() || ib.enc_public.is_empty() {
+            (ib.enc_private, ib.enc_public) = reality_keys();
+        }
+    }
     if ib.security != "tls" {
         ib.acme = false;
         // the fragment splits a TLS ClientHello: nothing to split without TLS (REALITY keeps its own)
@@ -3521,6 +3570,17 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             "this port is already used on that server",
         );
     }
+    // a tunnel's port, also while the tunnel is off: it would find its port taken when it is switched on
+    let (tcp, udp) = ib_sockets(&ib);
+    let holds = crate::ports::book(&app);
+    let not_tunnel = |h: &crate::ports::Hold| h.kind != crate::ports::Kind::Tunnel;
+    if let Some(h) = [(false, tcp), (true, udp)]
+        .into_iter()
+        .filter(|x| x.1)
+        .find_map(|(u, _)| crate::ports::holder(&holds, &ib.server, ib.port, u, not_tunnel))
+    {
+        return err(StatusCode::CONFLICT, &crate::ports::refusal(h));
+    }
     if ib.enabled {
         let mine = s
             .inbounds
@@ -3528,7 +3588,6 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             .any(|o| o.id == ib.id && o.server == ib.server && o.port == ib.port && o.enabled);
         if !mine {
             // 3.85: mKCP listens on UDP, Shadowsocks on both: the UDP port was never checked
-            let (tcp, udp) = ib_sockets(&ib);
             for u in [false, true]
                 .into_iter()
                 .filter(|u| if *u { udp } else { tcp })
@@ -3658,7 +3717,8 @@ pub(crate) fn mask_private(v: &mut Value) {
             for (k, x) in m.iter_mut() {
                 let filled = x.as_str().is_some_and(|s| !s.is_empty())
                     || x.as_array().is_some_and(|a| !a.is_empty());
-                let secret = matches!(k.as_str(), "privateKey" | "secretKey" | "key") && filled;
+                let secret = (matches!(k.as_str(), "privateKey" | "secretKey" | "key") && filled)
+                    || (k == "decryption" && x.as_str().is_some_and(|s| s.contains('.')));
                 if secret {
                     *x = json!(MASK);
                 } else {
@@ -5410,6 +5470,54 @@ mod cdn_tests {
 
     fn outbound_of(l: &str) -> Value {
         link_outbound(l).unwrap()
+    }
+
+    /// VLESS encryption: the server gets its private key, the link the public one, and nothing shows the private one
+    #[test]
+    fn an_encrypted_vless_gives_each_side_its_own_key() {
+        let app = crate::test_app();
+        let u = user();
+        let s = settings_with(vec![], "");
+        let mut ib = ws_tls("");
+        assert_eq!(inbound_json(&ib, &[])["settings"]["decryption"], "none");
+        (ib.enc_private, ib.enc_public) = reality_keys();
+        ib.vless_enc = "random".into();
+        let mut v = inbound_json(&ib, &[]);
+        assert_eq!(
+            v["settings"]["decryption"],
+            format!("mlkem768x25519plus.random.600s.{}", ib.enc_private)
+        );
+        let l = link(&app, &s, &ib, &u).unwrap();
+        assert!(!l.contains(&ib.enc_private));
+        let o = outbound_of(&l);
+        assert_eq!(
+            o["settings"]["vnext"][0]["users"][0]["encryption"],
+            format!("mlkem768x25519plus.random.0rtt.{}", ib.enc_public)
+        );
+        mask_private(&mut v);
+        assert!(!v.to_string().contains(&ib.enc_private));
+        // switched off: the keys stay, nothing uses them
+        ib.vless_enc.clear();
+        assert_eq!(inbound_json(&ib, &[])["settings"]["decryption"], "none");
+        assert!(link(&app, &s, &ib, &u).unwrap().contains("encryption=none"));
+    }
+
+    /// A site found to be on a CDN is called so only while the inbound still points at it
+    #[test]
+    fn a_changed_target_is_no_relay_any_more() {
+        let mut ib = Inbound {
+            id: "relay-test".into(),
+            security: "reality".into(),
+            dest: "www.example.com:443".into(),
+            ..Default::default()
+        };
+        relays().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            ib.id.clone(),
+            ("www.example.com:443".into(), "Cloudflare".into()),
+        );
+        assert_eq!(relay_of(&ib), "Cloudflare");
+        ib.dest = "www.samsung.com:443".into();
+        assert_eq!(relay_of(&ib), "");
     }
 
     #[test]

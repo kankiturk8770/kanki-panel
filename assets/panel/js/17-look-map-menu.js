@@ -274,8 +274,8 @@ window.route=function(){var hs=location.hash||'';S.navAt=Date.now();
  // (3.71) the Anti-DPI page is gone: its inbound methods are the Xray inbound presets, its transports the Tunnels
  if(hs.slice(1).split('/')[0]=='antidpi'){location.replace('#xray/inbounds');return}
  if(hs.slice(1).split('/')[0]=='servers'){location.replace('#nodes');return}
- // the emergency chat is gone (3.65): its old logs link opens the Logs page
- if({emergency:1,audit:1}[hs.slice(1).split('/')[0]]){location.replace('#logs');return}
+ // (4.1) the logs are on the dashboard, the bots in Settings, the plans in the sales bot
+ var moved={emergency:'#dash/logs',audit:'#dash/logs',logs:'#dash/logs',bot:'#bots',plans:'#bots'}[hs.slice(1).split('/')[0]];if(moved){location.replace(moved);return}
  if(hs.slice(1).split('/')[0]=='ports'){location.replace('#firewall');return}
  Object.keys(KAcc.open).forEach(function(k){KAcc.open[k]=''});
  var h=(hs||'#dash').slice(1).split('/'),p=h[0];S.sub=h[1]||'';if(!PAGES.some(function(x){return x[0]==p})){p='dash';S.sub=''}S.page=p;
@@ -283,7 +283,7 @@ window.route=function(){var hs=location.hash||'';S.navAt=Date.now();
   $('#tbsec').textContent=sec[3].length>1?t(sec[1]):'';tb.textContent=sec[3].length>1?t(lbl):t(sec[1]);
   document.title=t(sec[3].length>1?lbl:sec[1])+' · '+((S.me&&S.me.panel_name)||'Kanki Panel')}
  navMark(p,S.sub);clearPageTimers();window.scrollTo(0,0);
- (({dash:pDash,users:pUsers,nodes:pNodes,tunnels:pTunnels,traffic:pTraffic,bot:pBot,backup:pBackup,security:pSecurity,settings:pSettings})[p]||window['p_'+p])();
+ (({dash:pDash,users:pUsers,nodes:pNodes,tunnels:pTunnels,traffic:pTraffic,bots:pBots,backup:pBackup,security:pSecurity,settings:pSettings})[p]||window['p_'+p])();
  V.watchPg();V.drawSecTabs(S.page);
 };
 

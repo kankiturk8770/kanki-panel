@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Every page and every form of the panel, opened in a headless Chromium against a recorded API (sample data, no
 // server): Persian and English, night and day, a phone and a desktop. It fails on a script error, a request the sample
-// API does not know, a page wider than its screen, text cut off in a button, and a text without its Persian.
+// API does not know, a page wider than its screen, text cut off in a button, a digit that is not an English one, and a
+// text without its Persian.
 // Usage: node scripts/panel-pages.js [page …]    SHOTS=<dir> keeps a picture of each.
 'use strict';
 const fs = require('fs');
@@ -64,13 +65,14 @@ const USERS = [user(1, 'mahtab87', 'vip', { online_connections: 1, live: [{ p: '
 const ev = (id, kind, level, server, args, o) => Object.assign({ id, ts: NOW - 600 * id, last: NOW - 600 * id, n: 1, level, server, sid: server, kind, args, open: false, closed: 0 }, o || {});
 const EVENTS = [ev(1, 'server_offline', 3, 'TURKEY', { last: NOW - 900, error: 'timed out', after: { what: 'update', secs: 41 } }, { open: true }), ev(2, 'open_relay', 3, 'Sweden', { inbound: 'Old', target: 'www.example.org:443' }, { open: true }), ev(3, 'action', 1, 'Sweden', { what: 'update' }), ev(4, 'updated', 1, 'Sweden', { from: '3.89.0', to: '4.0.0' }), ev(5, 'cert_failed', 3, 'Sweden', { domain: 'de.example.com', days: 6, error: 'port 80 is closed' }, { closed: NOW - 100 }), ev(6, 'tunnel_bad', 2, 'IRAN 1', { name: 'Netherlands', ping: 420, loss: 8.1, jitter: 30 }, { closed: NOW - 200, n: 3 }), ev(7, 'core_down', 3, 'NETHERLANDS', { core: 'hy2', state: 'failed' }, { closed: NOW - 90 })];
 const fwRow = (s, o) => Object.assign({ id: s.key, name: s.name, cc: s.cc, online: s.key !== 'tr1', want: true, on: true, confirmed: true, active: true, installed: true, note: '', ports: [['22/tcp', ['ssh']], ['443/tcp', ['xray']], ['2087/tcp', ['xray']], ['51820/udp', ['vpn', 'wg']], ['8443/udp', ['hy2', 'vpn']], ['2096/tcp', ['node']]], unused: [], manual: [] }, o || {});
-const SETTINGS = { panel_name: 'Kanki Panel', lang: 'fa', theme: 'dark', color: 'gold', refresh: '15', dns: '1.1.1.1', mtu: '1380', mtu_auto: '1', mtu_budget: '1380', conn_limit_on: '1', wg_tunnel_on: '1', awg_compat: '0', domain: 'panel.example.com', https_port: '443', endpoint: '', sub_base: '', sub_domain: '', web_bind: '127.0.0.1', web_port: '8000', default_tier: 'vip', def_gb: '30', def_days: '30', def_conns: '1', upgrade_credit_pct: '85', pricing: '{}', update_repo: '', repo_env: false, endpoint_stale: false };
+const SETTINGS = { panel_name: 'Kanki Panel', lang: 'fa', theme: 'dark', color: 'gold', refresh: '15', dns: '1.1.1.1', mtu: '1380', mtu_auto: '1', mtu_budget: '1380', conn_limit_on: '1', wg_tunnel_on: '1', awg_compat: '0', domain: 'panel.example.com', https_port: '443', endpoint: '', sub_base: '', sub_domain: '', web_bind: '127.0.0.1', web_port: '8000', default_tier: 'vip', def_gb: '30', def_days: '30', def_conns: '1', update_repo: '', repo_env: false, endpoint_stale: false };
 const API = {
   '/api/me': { user: 'admin', version: '4.0.0', panel_name: 'Kanki Panel', lang: 'fa', theme: 'dark', color: 'gold', refresh: 15, logo: '', totp_on: true, default_tier: 'vip', def_gb: '30', def_days: '30', def_conns: '1' },
   '/api/update/check': { current: '4.0.0', latest: '4.1.0', error: '', signed: true, available: true, servers: ['TURKEY'] },
   '/api/servers': { servers: SERVERS, clashes: [], core_off: {}, version: '4.0.0', panel: 'https://panel.example.com', repo: 'x/y' },
   '/api/nodes': SERVERS.filter((s) => s.node).map((s) => s.node),
-  '/api/tunnels': { configured: true, at: NOW, error: '', routes: [], servers: SERVERS.map(tserv), tunnels: TUNNELS },
+  '/api/tunnels': { configured: true, at: NOW, error: '', routes: [], servers: SERVERS.map(tserv), tunnels: TUNNELS, strays: [{ id: 'gone1', name: 'Old Finland', seen_at: NOW - 9e6, online: false, tunnels: ['Finland-udp'] }] },
+  '/api/ports': { used: [{ server: 'se1', port: 443, udp: false, kind: 'xray', id: 'i1', name: 'Sweden-Reality' }, { server: 'nl1', port: 24443, udp: false, kind: 'tunnel', id: 'a2', name: 'Netherlands' }], free: { wg: 51821, awg: 51822, hy2: 8444, xray: 2053, tunnel: 20002 } },
   '/api/tunnel-api': { url: 'https://tunnel.example.com:7443', key_set: true, pin: '', connected: true, error: '' },
   '/api/live': { host: 'panel', iface: 'eth0', kernel: '6.8', cores: 1, cpu_total: 1000, cpu_idle: 700, load: [0.3, 0.2, 0.1], mem_used: 0.68 * GB, mem_total: GB, swap_used: 0.3 * GB, swap_total: 2 * GB, net_rx: 9 * GB, net_tx: 7 * GB, tcp_est: 30, tcp_listen: 9, udp: 7, uptime: 1980000, ts: Date.now() },
   '/api/system': { cores: 1, cpu: 31, disk_used: 7.4 * GB, disk_total: 19 * GB, mem_used: GB / 2, mem_total: GB, load: [0.3], net_rx: 1, net_tx: 1, iface: 'eth0', uptime: 1980000, version: '4.0.0', services: [{ key: 'panel', unit: 'kanki-panel.service', active: true, state: 'active' }, { key: 'web', unit: 'caddy.service', active: true, state: 'active' }] },
@@ -106,15 +108,16 @@ const answer = (url) => {
 // ------------------------------------------------------------------ what is opened
 // [name, hash, what to open there (runs in the page), the forms' own name]
 const PAGES = [
-  ['dash', '#dash'], ['logs', '#logs'], ['loglines', '#logs/lines'], ['traffic', '#traffic'],
-  ['users', '#users'], ['newuser', '#users', 'newUser()'], ['edituser', '#users', 'editUser(1)'], ['trials', '#trials'], ['plans', '#plans'], ['bots', '#bot'],
-  ['botform', '#bot', 'botMonModal()'], ['servers', '#nodes'], ['server', '#nodes', "srvOpen('se1')"], ['servercores', '#nodes', "SV.tab.nl1='net';srvOpen('nl1')"], ['serverctl', '#nodes', "SV.tab.local='ctl';srvOpen('local')"], ['serveriran', '#nodes', "SV.tab.ir1='net';srvOpen('ir1')"],
+  ['dash', '#dash'], ['logs', '#logs'], ['loglines', '#dash/logs', "$('[data-lk=lines]').click()"], ['traffic', '#traffic'],
+  ['users', '#users'], ['newuser', '#users', 'newUser()'], ['edituser', '#users', 'editUser(1)'], ['trials', '#trials'],
+  ['bots', '#bots'], ['botform', '#bots', "$('[data-be=sales]').click()"], ['botson', '#bots', "Object.assign(S.bot,{paused:true,mon_set:true,mon_online:false,mon_username:'report_bot',mon_masked:'456…def',mon_admins:'1',mon_error:'Unauthorized'});botDraw()"],
+  ['servers', '#nodes'], ['server', '#nodes', "srvOpen('se1')"], ['servercores', '#nodes', "SV.tab.nl1='net';srvOpen('nl1')"], ['serverctl', '#nodes', "SV.tab.local='ctl';srvOpen('local')"], ['serveriran', '#nodes', "SV.tab.ir1='net';srvOpen('ir1')"],
   ['addserver', '#nodes', 'srvAdd()'], ['addiran', '#nodes', "srvAdd('iran')"], ['delserver', '#nodes', "srvDel('se1')"], ['updateall', '#nodes', 'updateAll()'],
   ['tunnels', '#tunnels'], ['tunnelopen', '#tunnels', "accToggle('tn','a1')"], ['tunneledit', '#tunnels', "tunEdit('a2')"], ['tunnelnew', '#tunnels', 'tunEdit()'], ['tunnelapi', '#tunnels', 'tunApi()'],
-  ['cores', '#vpn'], ['wg', '#wg'], ['wgsrv', '#wg/servers', "accToggle('pv_wg','se1')"], ['wgtun', '#wg/tunnel'], ['wgset', '#wg/settings'], ['awgset', '#awg/settings'], ['awgsrv', '#awg/servers', "accToggle('pv_awg','se1')"], ['hy2set', '#hy2/settings'], ['hy2srv', '#hy2/servers'],
+  ['cores', '#vpn'], ['wg', '#wg'], ['wgsrv', '#wg', "accToggle('pv_wg','se1')"], ['wgtun', '#wg/tunnel'], ['wgset', '#wg/settings'], ['awgset', '#awg/settings'], ['awgsrv', '#awg', "accToggle('pv_awg','se1')"], ['hy2set', '#hy2/settings'], ['hy2srv', '#hy2'],
   ['xray', '#xray/status'], ['xrayservers', '#xray/servers', "accToggle('xr','se1')"], ['xraytun', '#xray/tunnel'], ['xrayin', '#xray/inbounds'], ['inbound', '#xray/inbounds', "xrInbound('i1')"], ['inboundnew', '#xray/inbounds', 'xrInbound()'], ['xrayout', '#xray/outbounds'], ['xrayoutnew', '#xray/outbounds', 'xrOutEdit()'], ['xrayroute', '#xray/routing'], ['xrayset', '#xray/settings'], ['xrayaddr', '#xray/servers', "xrSrvEdit('se1')"],
   ['firewall', '#firewall'], ['firewallopen', '#firewall', "FW.open='nl1';fwDraw()"],
-  ['settings', '#settings'], ['setnet', '#settings', "$('.stn [data-sec=net]').click()"], ['setnew', '#settings', "$('.stn [data-sec=newu]').click()"], ['setshop', '#settings', "$('.stn [data-sec=shop]').click()"], ['setupd', '#settings', "$('.stn [data-sec=upd]').click()"],
+  ['settings', '#settings'], ['setnet', '#settings', "$('.stn [data-sec=net]').click()"], ['setnew', '#settings', "$('.stn [data-sec=newu]').click()"], ['setupd', '#settings', "$('.stn [data-sec=upd]').click()"],
   ['security', '#security'], ['seclogin', '#security', "$('#sec_tabs [data-sv=login]').click()"], ['secsess', '#security', "$('#sec_tabs [data-sv=sess]').click()"], ['backup', '#backup'],
 ];
 const VIEWS = [
@@ -179,6 +182,16 @@ async function main() {
         for (const b of root.querySelectorAll('button,.btn,.b2,h2,h3')) {
           if (b.offsetParent && b.scrollWidth > b.clientWidth + 2 && getComputedStyle(b).overflow !== 'visible' && getComputedStyle(b).textOverflow !== 'ellipsis') out.push(`cut text in ${b.tagName}.${b.className}: "${b.textContent.trim().slice(0, 40)}"`);
         }
+        // a control pushed out of the screen (nothing scrolls there, so it cannot be reached)
+        for (const c of root.querySelectorAll('button,select,input,a.btn,a.b2')) {
+          const b = c.getBoundingClientRect();
+          if (!b.width || !c.offsetParent || (b.left >= -1 && b.right <= w + 1) || getComputedStyle(c).opacity === '0') continue;
+          let a = c.parentElement;
+          while (a && !/auto|scroll/.test(getComputedStyle(a).overflowX)) a = a.parentElement;
+          if (!a || a === document.documentElement || a === document.body) out.push(`outside the screen: ${c.tagName}#${c.id}.${c.className} (${Math.round(b.left)}…${Math.round(b.right)} of ${w})`);
+        }
+        const far = root.innerText.match(/.{0,20}[۰-۹٠-٩].{0,20}/);
+        if (far) out.push('digits that are not English: ' + far[0]);
         if (/\bundefined\b|\bNaN\b|\[object /.test(root.innerText)) out.push('a broken value in the text: ' + (root.innerText.match(/.{0,30}(undefined|NaN|\[object ).{0,20}/) || [''])[0]);
         const err = document.querySelector('#toast.e');
         if (err && getComputedStyle(err).display !== 'none') out.push('an error message: ' + err.textContent.trim());

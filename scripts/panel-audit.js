@@ -64,10 +64,6 @@ const NODES = [
   { id: 'n4', name: 'Sweden', role: 'gaming', cc: 'SE', allowed_tiers: ['pro', 'vip'], accept_all: true, enabled: true, online: true, info: {} },
   { id: 'ir', name: 'Iran entry', role: 'iran', cc: 'IR', allowed_tiers: ['basic', 'pro', 'vip'], accept_all: true, enabled: true, online: true, info: {} },
 ];
-const CURATED = [['basic', 30, 30, 1, 90000], ['basic', 60, 30, 2, 140000], ['basic', 120, 60, 2, 250000], ['basic', 200, 90, 3, 370000],
-  ['pro', 40, 30, 1, 140000], ['pro', 80, 30, 2, 200000], ['pro', 160, 60, 2, 360000], ['pro', 250, 90, 3, 520000],
-  ['vip', 50, 30, 1, 190000], ['vip', 100, 30, 2, 270000], ['vip', 200, 60, 2, 470000], ['vip', 300, 90, 3, 680000]];
-const PLANS = CURATED.map((p, i) => ({ id: i + 1, name: p[0].toUpperCase() + ' · ' + p[1] + ' گیگ · ' + p[2] + ' روزه · ' + p[3] + ' کاربر', service: p[0], gb: p[1], days: p[2], conns: p[3], toman: p[4], usd: 0, active: i !== 2, countries: 0, category: '', style: '', badge: '', old_toman: 0 }));
 const ME = { version: '3.78.0', lang: 'fa', theme: 'dark', color: 'gold', panel_name: 'Kanki', default_tier: 'vip', def_gb: 30, def_days: 30, def_conns: 1, user: 'admin', scopes: ['*'] };
 const OVERVIEW = { users: 7, active: 6, online: 3, expired: 1, trials: 0, traffic_gb: 120 };
 const SETTINGS = Object.assign({}, ME, { upgrade_credit_pct: '85', pricing: JSON.stringify({ services: { basic: { base: 25000, mult: 1 }, pro: { base: 37000, mult: 1.1 }, vip: { base: 50000, mult: 1 } } }) });
@@ -89,7 +85,7 @@ async function panel(browser, vp) {
     if (u.pathname.startsWith('/assets/kanki-panel.js')) return r.fulfill({ status: 200, contentType: 'text/javascript', body: PANEL_JS });
     if (u.pathname.startsWith('/assets/kanki-panel.css')) return r.fulfill({ status: 200, contentType: 'text/css', body: PANEL_CSS });
     if (m !== 'GET') { posts.push([m, u.pathname, r.request().postData()]); return json({ ok: true }); }
-    const map = { '/api/me': ME, '/api/users': USERS, '/api/overview': OVERVIEW, '/api/nodes': NODES, '/api/plans': PLANS, '/api/settings': SETTINGS, '/api/trials': { trials: [], devices_claimed: 0 } };
+    const map = { '/api/me': ME, '/api/users': USERS, '/api/overview': OVERVIEW, '/api/nodes': NODES, '/api/settings': SETTINGS, '/api/trials': { trials: [], devices_claimed: 0 } };
     if (map[u.pathname]) return json(map[u.pathname]);
     if (u.pathname.startsWith('/api/')) return json({});
     return r.fulfill({ status: 404, body: '' });
@@ -269,14 +265,13 @@ async function form(p, where, isNew) {
     await p.evaluate(() => newUser());
     await form(p, w + ' new', true);
     await p.evaluate(() => window.closeModal && closeModal());
-    // plans
-    await p.evaluate(() => { location.hash = '#plans'; });
-    await p.waitForSelector('.pl-c', { timeout: 5000 });
-    await grid(p, w + ' plans', '#pl_tabs button', 3, 3);
-    const first = await p.$eval('#pl_tabs button', e => e.dataset.pt);
-    if (first !== 'vip') fail(w, 'plans: the first tab is ' + first);
-    if ((await p.$$('.pl-c')).length !== 4) fail(w, 'plans: not 4 VIP plans');
-    await clean(p, w + ' plans', 'body');
+    // 4.1: the old addresses of the logs, the bots and the plans lead to where those are now
+    for (const [from, to, see] of [['#plans', '#bots', '#bt .bot'], ['#bot', '#bots', '#bt .bot'], ['#logs', '#dash/logs', '#dlogs']]) {
+      await p.evaluate(h => { location.hash = h; }, from);
+      await p.waitForSelector(see, { timeout: 5000 }).catch(() => fail(w, `${from}: nothing opened`));
+      const now = await p.evaluate(() => location.hash);
+      if (now !== to) fail(w, `${from} leads to ${now}, not ${to}`);
+    }
     errors.forEach(e => fail(w, e));
     await ctx.close();
     // the browser's account page, by tier
@@ -297,7 +292,7 @@ async function form(p, where, isNew) {
       const vip = tier === 'vip';
       const showV2 = tier === 'basic' || !strict, showWg = strict ? tier === 'pro' : tier !== 'basic';
       const V2 = [{ i: 0, cc: 'NL', flag: '🇳🇱', country: 'Netherlands', fa: 'هلند', n: 1 }, { i: 1, cc: 'SE', flag: '🇸🇪', country: 'Sweden', fa: 'سوئد', n: 6 }, { i: 2, cc: 'TR', flag: '🇹🇷', country: 'Turkey', fa: 'ترکیه', n: 1 }];
-      const WG = [{ file: 'Iran.Germany.conf', proto: 'AWG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: true, path: '/api/config/1/amneziawg', q: 'sub=x&node=n1' }, { file: 'Germany.conf', proto: 'WG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: false, path: '/api/config/1/wireguard', q: 'sub=x&node=n2' }, { file: 'Sweden.conf', proto: 'WG', cc: 'SE', flag: '🇸🇪', country: 'Sweden', fa: 'سوئد', iran: false, path: '/api/config/1/wireguard', q: 'sub=x&node=n4' }];
+      const WG = [{ file: 'Amz.DE.conf', proto: 'AWG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: false, path: '/api/config/1/amneziawg', q: 'sub=x&node=n1' }, { file: 'Iran.Germany.conf', proto: 'WG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: true, path: '/api/config/1/wireguard', q: 'sub=x&node=n1~t' }, { file: 'Amz.Iran.DE.conf', proto: 'AWG', cc: 'DE', flag: '🇩🇪', country: 'Germany', fa: 'آلمان', iran: true, path: '/api/config/1/amneziawg', q: 'sub=x&node=n1~t' }, { file: 'Iran.Sweden.conf', proto: 'WG', cc: 'SE', flag: '🇸🇪', country: 'Sweden', fa: 'سوئد', iran: true, path: '/api/config/1/wireguard', q: 'sub=x&node=n4~t' }];
       const data = { sub: 'kanki-1-x', username: 'mahtab87', status: 'Active', active: true, tier, tier_name: crownName, strict, limit_gb: 30, used_gb: 24.46, expires_ts: NOW + 12 * 86400 - 60, max_conn: 1, brand: 'KANKI VPN', support: '@kanki', link: 'https://sub.kanki.test/sub/h/abc',
         v2: showV2 ? V2 : [], wg: showWg ? WG : [], amnezia: showWg, sections: { v2ray: showV2, amnezia: showWg, wg: showWg },
         code: vip ? 'kanki-1-123456789012' : '', apk: vip ? '/sub/kanki-1-x/app/arm64-v8a' : '', win: vip ? 'https://example.com/KankiVPN-Setup.exe' : '' };
@@ -382,18 +377,22 @@ async function form(p, where, isNew) {
         if (!opened) fail(where, 'countries did not open');
       }
       if (showWg) {
-        // Amnezia: one backup button and one line, no store buttons (those live in «دانلودها»)
+        // Amnezia: the backup button, then its own files by country (straight and through Iran); no store buttons (those
+        // live in «دانلودها»)
         await q.click('#t-am');
         if ((await panes()) !== only('p-am')) fail(where, 'Amnezia tab ' + (await panes()));
         const am = await q.$eval('#p-am', e => ({ b: e.querySelectorAll('button').length, a: e.querySelectorAll('a').length, t: e.innerText }));
-        if (am.b !== 1 || am.a !== 0 || !/یک فایل برای آیفون، اندروید و ویندوز/.test(am.t)) fail(where, 'Amnezia pane ' + JSON.stringify(am));
+        if (am.b !== 1 + 1 + 2 * 3 || am.a !== 0 || !/یک فایل برای آیفون، اندروید و ویندوز/.test(am.t) || !/فقط با برنامه‌ی AmneziaVPN/.test(am.t)) fail(where, 'Amnezia pane ' + JSON.stringify(am));
+        // 4.1: plain WireGuard does not connect straight from Iran: its tab holds only its own files, all through Iran
+        const kinds = await q.evaluate(() => ['p-am', 'p-wg'].map(id => [...document.querySelectorAll('#' + id + ' .file')].map(f => f.querySelector('.fn').textContent + ':' + f.querySelector('.tag').textContent).join('|')));
+        if (kinds[0] !== 'Amz.DE.conf:مستقیم|Amz.Iran.DE.conf:از راه ایران' || kinds[1] !== 'Iran.Germany.conf:از راه ایران|Iran.Sweden.conf:از راه ایران') fail(where, 'files ' + JSON.stringify(kinds));
         await q.click('#t-wg');
         if ((await panes()) !== only('p-wg')) fail(where, 'WireGuard tab ' + (await panes()));
         if ((await q.$$('#p-wg .grp')).length !== 2) fail(where, 'WireGuard: one row a country');
         if ((await q.$$eval('#p-wg .grp .fold', es => es.filter(e => e.getBoundingClientRect().height > 2).length)) !== 0) fail(where, 'WireGuard files open by default');
         await q.click('#p-wg .grp .row-b');
         await q.waitForTimeout(400);
-        if ((await q.$$eval('#p-wg .grp.open .file', es => es.filter(e => e.getBoundingClientRect().height > 20).length)) !== 2) fail(where, 'WireGuard country files');
+        if ((await q.$$eval('#p-wg .grp.open .file', es => es.filter(e => e.getBoundingClientRect().height > 20).length)) !== 1) fail(where, 'WireGuard country files');
       }
       if (tabs.length) {
         await q.click('#t-dl');
@@ -434,5 +433,5 @@ async function form(p, where, isNew) {
     fails.forEach(f => console.log(' - ' + f));
     process.exit(1);
   }
-  console.log('panel audit: all checks passed (360, 430, 1280 px; users list, edit and new user, plans, sub.html by tier)');
+  console.log('panel audit: all checks passed (360, 430, 1280 px; users list, edit and new user, moved pages, sub.html by tier)');
 })().catch(e => { console.error(e); process.exit(1); });

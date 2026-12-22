@@ -959,6 +959,10 @@ impl Db {
             "what purchases keep of their plan (4.0)",
             crate::plans::migrate(&c),
         )?;
+        step(
+            "occasion campaigns and rules of discount codes (4.1)",
+            crate::campaign::migrate(&c),
+        )?;
         // keep logs bounded
         trim_logs(&c);
         let db = Db(Mutex::new(c), Memo::default(), Kept::default());
@@ -2102,9 +2106,12 @@ pub mod txn {
             0
         };
         let lim = if gb > 0.0 { added_limit(&u, gb) } else { 0.0 };
+        // what is carried over of earlier gifts is still a gift (what is used counts as paid volume first)
+        let left_gb = (u.limit_gb - u.used_gb()).max(0.0);
+        let left_days = ((u.expires_at - now()).max(0) + 86399) / 86400;
         c.execute(
-            "UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3",
-            params![exp, lim, id],
+            "UPDATE users SET expires_at=?1, limit_gb=?2, warned=0, gift_gb=MIN(gift_gb,?4), gift_days=MIN(gift_days,?5) WHERE id=?3",
+            params![exp, lim, id, left_gb, left_days],
         )
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -2131,9 +2138,11 @@ pub mod txn {
         if exp == u.expires_at && lim == u.limit_gb {
             return Ok(false);
         }
+        let given_gb = if lim == u.limit_gb { 0.0 } else { add_gb };
+        let given_days = if exp == u.expires_at { 0 } else { days };
         c.execute(
-            "UPDATE users SET expires_at=?1, limit_gb=?2, warned=0 WHERE id=?3",
-            params![exp, lim, id],
+            "UPDATE users SET expires_at=?1, limit_gb=?2, warned=0, gift_gb=gift_gb+?4, gift_days=gift_days+?5 WHERE id=?3",
+            params![exp, lim, id, given_gb, given_days],
         )
         .map(|_| true)
         .map_err(|e| e.to_string())

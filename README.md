@@ -18,21 +18,21 @@ ticked. A core can be added or stopped later with its switch (**Cores**). A serv
 ## The panel
 | Section | What is there |
 |---|---|
-| Dashboard | open faults, the panel server's load, every server with CPU, RAM and disk, the newest log lines |
-| Reports | the log (each fault with its cause, and what was changed), the programs' own lines, traffic by server and user |
+| Dashboard | open faults, the panel server's load, every server with CPU, RAM and disk, every log at the bottom (each fault with its cause, what was changed, the programs' own lines); traffic by server and user |
 | Users | accounts, configs, devices, trials |
-| Sales | plans, the sales bot, the report bot |
 | Servers | addresses (one main, one CDN), cores, operating system updates, replace or delete a server |
 | Tunnels | the kanki-tunnel controller: map, list, one form for every kind |
 | Cores | servers × cores with switches; each core's servers, tunnel configs and settings |
 | Firewall | one switch per server, every open port with what it is for, unused ports |
-| Settings | the look, addresses, new users, shop, updates, security, backup and move |
+| Settings | the look, addresses, new users, updates, the two bots, security, backup and move |
 
 Nothing updates by itself: a new version shows in a band at the top, and **Update all** updates the panel, every server and
 its cores (and, if ticked, the operating systems). An update that does not start takes the previous version back.
 
 ## The two bots
-- **Sales bot**: customers only (plans, payments, configs, renewals, trials, invites).
+The panel holds only their tokens and admins (**Settings › Bots**).
+- **Sales bot**: everything about selling, managed in Telegram: plans, prices, payments, renewals, trials, invites, discount
+  codes and campaigns for occasions.
 - **Report bot** (second token): faults of servers and tunnels, and one encrypted backup a day. The sales bot never sends these.
 
 ## Project layout

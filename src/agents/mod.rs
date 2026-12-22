@@ -114,7 +114,7 @@ pub(crate) fn servers_edit() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// The panel server's name: the one the admin gave it in Servers (its node), else the installer's
-fn local_name(app: &App) -> String {
+pub(crate) fn local_name(app: &App) -> String {
     app.db
         .node("local")
         .map(|n| n.name)
@@ -575,7 +575,8 @@ pub(crate) fn host_field(what: &str, v: &str) -> Result<String, String> {
 /// known (an agent older than 3.7.0, or no report yet).
 pub(crate) fn listening_on(sid: &str) -> Option<Vec<(u16, bool, String, String)>> {
     if sid == "local" {
-        return Some(crate::certbot::listeners());
+        // a test does not look at the machine it happens to run on
+        return (!cfg!(test)).then(crate::certbot::listeners);
     }
     let sn = seen().lock().unwrap_or_else(|e| e.into_inner());
     let x = sn.get(sid)?;
@@ -632,7 +633,7 @@ pub(crate) fn port_busy(
 }
 
 /// What a program holding a port is called in an error
-fn holder_name(prog: &str, unit: &str) -> String {
+pub(crate) fn holder_name(prog: &str, unit: &str) -> String {
     match unit {
         "kanki-dns.service" => "Kanki DNS".into(),
         "kanki-xray.service" => "Xray".into(),

@@ -1,6 +1,6 @@
 // ==================================================================== dashboard
-// What runs and what needs a look: the open problems, the panel's own server, every server with its load, and the
-// newest log lines at the bottom. Nothing is changed from here; each row opens the page where it is.
+// What runs and what needs a look: the open problems, the panel's own server, every server with its load, and every
+// log at the bottom. Nothing is changed from here; each row opens the page where it is.
 var DB={last:null,cpu:0,rx:[],tx:[],max:60};
 function pc(u,tt){return tt>0?Math.max(0,Math.min(100,100*u/tt)):0}
 function rate(b){b=+b||0;var u=['B/s','KB/s','MB/s','GB/s'],i=0;while(b>=1024&&i<3){b/=1024;i++}return (i==0||b>=100?Math.round(b):b.toFixed(b>=10?1:2))+' '+u[i]}
@@ -16,8 +16,9 @@ window.pDash=function(){DB.last=null;DB.cpu=0;DB.rx=[];DB.tx=[];
   '<section class="pnl"><div class="pnl-h"><h3>'+t('Panel server')+'</h3><small id="d_host">&nbsp;</small></div><div class="mtrs" id="d_m">'+['CPU','RAM','Storage','Swap'].map(function(x){return meter(x,null,'&nbsp;')}).join('')+'</div>'+
    '<div class="netl"><div class="netl-n"><span>'+t('Download')+'</span><b id="n_rx" class="ltr">—</b></div><div class="netl-n tx"><span>'+t('Upload')+'</span><b id="n_tx" class="ltr">—</b></div><div class="netl-c" id="ch_net" aria-hidden="true"></div></div></section>'+
   '<section class="pnl"><div class="pnl-h"><h3>'+t('Servers')+'</h3><small id="d_srvn">&nbsp;</small><a href="#nodes">'+t('Manage')+'</a></div><div class="srvl" id="d_srv">'+skel()+'</div></section>'+
-  '<section class="pnl"><div class="pnl-h"><h3>'+t('Logs')+'</h3><a href="#logs">'+t('All logs')+'</a></div><div id="d_log">'+skel()+'</div></section>';
+  logsPanel();
  $('#d_srv').onclick=function(e){var b=e.target.closest('[data-k]');if(b)goServer(b.dataset.k)};
+ logsWire();if(S.sub=='logs')$('#dlogs').scrollIntoView();
  dashTick();dashSys();clearInterval(S.timer);clearInterval(S.timer2);S.timer=setInterval(dashTick,2000);S.timer2=setInterval(dashSys,refreshMs())};
 // a server's window, from anywhere
 window.goServer=function(k){S.openSrv=k;if(S.page=='nodes')route();else location.hash='#nodes'};
@@ -40,8 +41,7 @@ function dashTick(){if(S.page!='dash'||document.visibilityState!='visible')retur
   $('#ch_net').innerHTML=areaChart([{v:DB.rx,c:'a'},{v:DB.tx,c:'b'}],{h:64,cap:DB.max})}).catch(function(){var x=$('#d_live');if(x)x.className='live bad'})}
 function dashSys(){if(S.page!='dash'||document.visibilityState!='visible')return;
  api('GET','/api/system').then(function(s){DB.disk=[s.disk_used,s.disk_total]}).catch(function(){});
- api('GET','/api/events?limit=12').then(function(r){if(!$('#d_log'))return;var l=r.events||[];
-  $('#d_att').innerHTML=evOpen(l);var rest=l.filter(function(x){return !x.open});$('#d_log').innerHTML=rest.length?evList(rest.slice(0,8)):'<p class="muted pnl-e">'+t('Nothing has happened yet')+'</p>'}).catch(function(e){var x=$('#d_log');if(x)x.innerHTML='<p class="muted pnl-e">'+esc(t(e.message||'Could not load'))+'</p>'});
+ api('GET','/api/events?limit=50').then(function(r){var el=$('#d_att');if(el)el.innerHTML=evOpen(r.events||[])}).catch(function(){});if($('#ev_l'))evLoad();
  api('GET','/api/servers').then(function(d){var el=$('#d_srv');if(!el)return;SV.d=d;var l=(d.servers||[]).slice().sort(srvOrder),up=l.filter(srvUp).length;
   $('#d_srvn').textContent=N(up)+' / '+N(l.length)+' '+t('connected');el.innerHTML=l.map(dashRow).join('')}).catch(function(e){var el=$('#d_srv');if(el)el.innerHTML='<p class="muted pnl-e">'+esc(t(e.message||'Could not load'))+'</p>'})}
 function srvOrder(x,y){return (y.local?1:0)-(x.local?1:0)||(x.loc=='iran')-(y.loc=='iran')||String(x.name).localeCompare(String(y.name))}

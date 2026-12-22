@@ -99,6 +99,32 @@ const TG_STUB = `(() => {
   window.__setHidden = (h) => { hidden = h; document.dispatchEvent(new Event('visibilitychange')); };
 })();`;
 
+// 4.1: the bot's admin and the occasion campaigns, over a small stand-in of the panel's own routes
+const CAMPS = () => {
+  const st = { list: [], next: 1, sent: [] };
+  const occ = [['yalda', 'شب یلدا', '🍉', '1405/09/30 00:00', '1405/10/02 00:00', false, false], ['nowruz', 'عید نوروز', '🌱', '1406/01/01 00:00', '1406/01/14 00:00', false, false],
+    ['chaharshanbe', 'چهارشنبه‌سوری', '🔥', '1405/12/25 00:00', '1405/12/27 00:00', false, false], ['school', 'شروع مدرسه و دانشگاه', '🎒', '1406/07/01 00:00', '1406/07/06 00:00', false, false],
+    ['fetr', 'عید فطر', '🌙', '1405/12/19 00:00', '1405/12/22 00:00', false, true], ['newyear', 'کریسمس و سال نو میلادی', '🎄', '1405/10/04 00:00', '1405/10/13 00:00', true, false],
+    ['custom', 'مناسبت دلخواه', '🎉', '1405/10/01 10:00', '1405/10/04 00:00', true, false]]
+    .map(o => ({ key: o[0], name: o[1], sign: o[2], starts_fa: o[3], ends_fa: o[4], now: o[5], about: o[6] }));
+  const say = (k) => k.kind === 'discount' ? `\u2066${k.pct}%\u2069 تخفیف` : [k.gb ? `\u2066${k.gb} GB\u2069 حجم هدیه` : '', k.days ? `${k.days} روز اضافه` : ''].filter(Boolean).join(' + ');
+  st.answer = (b) => {
+    st.sent.push([b.method, b.path, b.body]);
+    const id = +(b.path.match(/^\/api\/campaigns\/(\d+)$/) || [])[1];
+    if (b.path === '/api/settings') return b.method === 'GET' ? { upgrade_credit_pct: '85', trial_on: '1' } : { ok: true };
+    if (b.path === '/api/overview') return { sales: 12, revenue: 3400000, active: 40, pending_orders: 1 };
+    if (b.path === '/api/bot') return { online: true, username: 'kanki_bot' };
+    if (b.path === '/api/discounts') return b.method === 'GET' ? [{ code: 'OFF20', percent: 20, uses: 9, expires: 0, per_user: 1, min_toman: 100000, applies: 'new', tiers: 'pro,vip' }] : { ok: true };
+    if (b.path === '/api/campaigns' && b.method === 'GET') return { list: st.list, occasions: occ, reach: { all: 184, buyers: 120 }, now_fa: '1405/10/01 10:00' };
+    if (b.path === '/api/campaigns') { const k = Object.assign({ used: 0, ran: 0 }, b.body, { id: b.body.id || st.next++, phase: 'draft', starts_fa: b.body.starts || '1405/10/01 10:00', ends_fa: b.body.ends, sign: '🍉' });
+      k.gives = say(k); st.list = st.list.filter(x => x.id !== k.id).concat(k); return { ok: true, id: k.id }; }
+    if (id && b.method === 'PUT') { st.list.find(x => x.id === id).phase = b.body.act === 'start' ? 'running' : 'stopped'; return { ok: true }; }
+    if (id && b.method === 'DELETE') { st.list = st.list.filter(x => x.id !== id); return { ok: true }; }
+    return null;
+  };
+  return st;
+};
+
 const fails = [];
 const fail = (where, what) => { fails.push(`${where}: ${what}`); };
 
@@ -119,8 +145,12 @@ async function page(browser, vp, opt) {
     if (MEDIA[u.pathname]) return r.fulfill({ status: 200, headers: { 'content-type': MEDIA[u.pathname][0], 'accept-ranges': 'bytes' }, body: MEDIA[u.pathname][2] });
     if (u.pathname === '/assets/vazirmatn.woff') return r.fulfill({ status: 200, contentType: 'font/woff', body: FONT });
     if (u.pathname === '/tg/api/me') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opt.me || ME) });
-    if (u.pathname === '/tg/api/admin/whoami') return r.fulfill({ status: 200, contentType: 'application/json', body: '{"admin":false}' });
-    if (u.pathname === '/tg/api/shop') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(SHOP) });
+    if (u.pathname === '/tg/api/admin/whoami') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ admin: !!opt.camps }) });
+    if (opt.camps && u.pathname === '/tg/api/admin/panel') {
+      const v = opt.camps.answer(JSON.parse(r.request().postData() || '{}'));
+      return r.fulfill({ status: v ? 200 : 404, contentType: 'application/json', body: JSON.stringify(v || { error: 'not found' }) });
+    }
+    if (u.pathname === '/tg/api/shop') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opt.shop || SHOP) });
     if (u.pathname.startsWith('/tg/api/')) {
       const h = r.request().headers();
       if (r.request().method() !== 'POST' || !h['x-tg-init'] || !/^[0-9a-f]{36}$/.test(h['x-tg-nonce'] || '')) return r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' });
@@ -163,9 +193,12 @@ async function geometry(p, where) {
       if (!b.offsetParent && getComputedStyle(b).position !== 'fixed') continue;
       const cs = getComputedStyle(b);
       if (cs.visibility === 'hidden' || cs.display === 'none') continue;
-      if (b.scrollWidth > b.clientWidth + 2) out.issues.push(`clipped button «${b.textContent.trim().slice(0, 40)}» ${b.scrollWidth}>${b.clientWidth}`);
       const r = b.getBoundingClientRect();
-      if (r.right > window.innerWidth + 1 || r.left < -1) out.issues.push(`button out of the screen «${b.textContent.trim().slice(0, 30)}»`);
+      // what is written in it, not the light that runs over it (a wide pseudo-element)
+      const rg = document.createRange(); rg.selectNodeContents(b); const tx = rg.getBoundingClientRect();
+      if (tx.width && (tx.left < r.left - 1 || tx.right > r.right + 1) && ![...b.querySelectorAll('*')].some(e => getComputedStyle(e).textOverflow === 'ellipsis')) out.issues.push(`clipped button «${b.textContent.trim().slice(0, 40)}» ${Math.round(tx.width)}>${Math.round(r.width)}`);
+      // (the rail of the admin's parts scrolls inside itself)
+      if (!b.closest('.ad-tabs') && (r.right > window.innerWidth + 1 || r.left < -1)) out.issues.push(`button out of the screen «${b.textContent.trim().slice(0, 30)}»`);
       for (const s of b.querySelectorAll('span')) if (s.scrollWidth > s.clientWidth + 2 && getComputedStyle(s).overflow === 'hidden') out.issues.push(`clipped label «${s.textContent.trim().slice(0, 30)}»`);
     }
     // every icon sits on the middle line of its button (aligned with the Persian label)
@@ -548,6 +581,86 @@ async function noKey(p, where) {
     if (!(await p.$eval('#nav', e => e.hidden))) fail('admin page', 'the customer tab bar is shown');
     await geometry(p, 'admin page');
     errors.forEach(e => fail('admin page', e));
+    await ctx.close();
+  }
+  // 4.1: a campaign from the occasion to its start, stop and delete; the rules of a discount code; the shop's prices
+  for (const vp of [{ width: 360, height: 780 }, { width: 430, height: 932 }]) {
+    const w = 'campaigns ' + vp.width, camps = CAMPS();
+    const { p, ctx, errors } = await page(browser, vp, { q: '?admin=bot', wait: '[data-at="camp"]', camps });
+    p.on('dialog', d => d.accept());
+    const shot = async (n) => { if (SHOTS) await p.screenshot({ path: `${SHOTS}/mini-camp-${n}-${vp.width}.png`, fullPage: true }); };
+    const last = (m, path) => camps.sent.filter(x => x[0] === m && x[1] === path).pop();
+    await p.click('[data-at="camp"]');
+    await p.waitForSelector('#cp_new');
+    await p.click('#cp_new');
+    await p.waitForSelector('.cocc');
+    if ((await p.$$('.cocc button')).length !== 7) fail(w, 'the occasions are not listed');
+    await geometry(p, w + ' occasions');
+    await shot('occasions');
+    await p.click('[data-oc="yalda"]');
+    await p.waitForSelector('#cp_save');
+    await geometry(p, w + ' form');
+    await shot('form');
+    // a percent off: 25%, only VIP, only new purchases
+    await p.fill('[data-cf="pct"]', '25');
+    await p.click('[data-cn="applies"][data-cv="new"]');
+    await p.click('[data-ct="vip"]');
+    if ((await p.inputValue('[data-cf="pct"]')) !== '25') fail(w, 'a field is lost when another choice is tapped');
+    await p.click('#cp_save');
+    await p.waitForSelector('.ccard.draft');
+    const made = (last('POST', '/api/campaigns') || [])[2] || {};
+    if (made.pct !== '25' || made.applies !== 'new' || made.tiers !== 'vip' || made.kind !== 'discount' || made.ends !== '1405/10/02 00:00') fail(w, 'what was saved: ' + JSON.stringify(made));
+    // a gift to every account
+    await p.click('#cp_new');
+    await p.click('[data-oc="custom"]');
+    await p.click('[data-cn="kind"][data-cv="gift"]');
+    await p.fill('[data-cf="title"]', 'قدردانی');
+    await p.fill('[data-cf="gb"]', '5');
+    if (!/184/.test(await p.$eval('#app', e => e.innerText))) fail(w, 'the gift does not say how many accounts get it');
+    await geometry(p, w + ' gift');
+    await shot('gift');
+    await p.click('#cp_save');
+    await p.waitForFunction(() => document.querySelectorAll('.ccard').length === 2);
+    await p.click('[data-cg="1"]');
+    await p.waitForSelector('.ccard.running');
+    if (JSON.stringify((last('PUT', '/api/campaigns/1') || [])[2]) !== '{"act":"start"}') fail(w, 'start was not asked for');
+    await geometry(p, w + ' list');
+    await shot('list');
+    if (await p.$('[data-cd="1"]')) fail(w, 'a running campaign offers a delete button');
+    await p.click('[data-cs="1"]');
+    await p.waitForSelector('.ccard.stopped');
+    await p.click('[data-cd="2"]');
+    await p.waitForFunction(() => document.querySelectorAll('.ccard').length === 1);
+    // a code with its own rules
+    await p.click('[data-at="disc"]');
+    await p.waitForSelector('#dc_add');
+    await geometry(p, w + ' codes');
+    await shot('codes');
+    await p.fill('#dc_c', 'ONCE');
+    await p.fill('#dc_m', '50000');
+    await p.click('#dc_a [data-v="renew"]');
+    await p.click('#dc_t [data-v="pro"]');
+    await p.click('#dc_add');
+    await p.waitForTimeout(300);
+    const code = (last('POST', '/api/discounts') || [])[2] || {};
+    if (code.per_user !== 1 || code.min_toman !== 50000 || code.applies !== 'renew' || code.tiers !== 'pro') fail(w, 'the code: ' + JSON.stringify(code));
+    // the other parts of the bot's settings draw too
+    for (const t of ['ov', 'ref', 'pay', 'sales']) { await p.click(`[data-at="${t}"]`); await p.waitForTimeout(250); await geometry(p, w + ' ' + t); }
+    errors.forEach(e => fail(w, e));
+    await ctx.close();
+  }
+  {
+    // the customer's shop while a campaign runs: its banner, the price before and after (as the panel sent it)
+    const shop = JSON.parse(JSON.stringify(SHOP));
+    shop.campaigns = [{ title: 'شب یلدا', sign: '🍉', gives: '25% تخفیف', applies: 'new', ends_fa: '1405/10/02 00:00' }];
+    shop.plans.forEach(x => { x.deals = { new: { pct: 25, toman: Math.round(x.toman * .75), title: 'شب یلدا', bonus: '' }, renew: { pct: 0, toman: x.toman, title: '', bonus: '' } }; });
+    const { p, ctx, errors } = await page(browser, { width: 360, height: 780 }, { shop });
+    await tab(p, 'shop');
+    const txt = await p.$eval('#app', e => e.innerText);
+    if (!/شب یلدا/.test(txt) || !/142,500/.test(txt) || !/190,000/.test(txt)) fail('campaign shop', txt.replace(/\s+/g, ' ').slice(0, 300));
+    await geometry(p, 'campaign shop');
+    if (SHOTS) await p.screenshot({ path: `${SHOTS}/mini-camp-shop.png`, fullPage: true });
+    errors.forEach(e => fail('campaign shop', e));
     await ctx.close();
   }
   await browser.close();

@@ -1151,7 +1151,8 @@ fn campaign_code(db: &crate::db::Db, pct: i64, hours: i64, uses: i64) -> Result<
     let code = format!("{}{}-{}", base, pct, tag);
     let exp = expiry(hours);
     db.exec(
-        "INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires) VALUES(?1,?2,?3,?4)",
+        // (a public code: once a person, or one of them could use it up)
+        "INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires,per_user) VALUES(?1,?2,?3,?4,1)",
         &[&code, &pct, &uses.max(1), &exp],
     )?;
     // only codes made here are public: the channel never shows a code made for one customer
@@ -1467,8 +1468,9 @@ async fn disc_list(State(app): St, h: HeaderMap) -> Response {
         eprintln!("channel: old discount codes not removed: {}", e);
     }
     let v = app.db.with(|c| -> rusqlite::Result<Vec<Value>> {
-        let mut s = c.prepare("SELECT code,percent,uses_left,COALESCE(expires,0) FROM discounts ORDER BY percent DESC")?;
-        let v = s.query_map([], |r| Ok(json!({"code": r.get::<_, String>(0)?, "percent": r.get::<_, i64>(1)?, "uses": r.get::<_, i64>(2)?, "expires": r.get::<_, i64>(3)?})))?.collect();
+        let mut s = c.prepare("SELECT code,percent,uses_left,COALESCE(expires,0),per_user,min_toman,applies,tiers FROM discounts ORDER BY percent DESC")?;
+        let v = s.query_map([], |r| Ok(json!({"code": r.get::<_, String>(0)?, "percent": r.get::<_, i64>(1)?, "uses": r.get::<_, i64>(2)?, "expires": r.get::<_, i64>(3)?,
+            "per_user": r.get::<_, i64>(4)?, "min_toman": r.get::<_, i64>(5)?, "applies": r.get::<_, String>(6)?, "tiers": r.get::<_, String>(7)?})))?.collect();
         v
     });
     match v {
@@ -1494,9 +1496,25 @@ async fn disc_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respons
     let pct = b["percent"].as_i64().unwrap_or(10).clamp(1, 90);
     let uses = b["uses"].as_i64().unwrap_or(100).max(1);
     let exp = expiry(b["hours"].as_i64().unwrap_or(0));
+    // 4.1: whom the code is for: how often one person may use it (0 = no limit), the smallest purchase, new purchases
+    // or renewals only, and the tiers
+    let per_user = b["per_user"].as_i64().unwrap_or(1).clamp(0, 1000);
+    let min = b["min_toman"].as_i64().unwrap_or(0).clamp(0, 1_000_000_000);
+    let applies = b["applies"].as_str().unwrap_or("all");
+    if !["all", "new", "renew"].contains(&applies) {
+        return err(StatusCode::BAD_REQUEST, "applies: all, new or renew");
+    }
+    let tiers = b["tiers"].as_str().unwrap_or("").trim();
+    if !tiers.is_empty()
+        && !tiers
+            .split(',')
+            .all(|x| crate::access::TIERS.iter().any(|t| t.as_str() == x))
+    {
+        return err(StatusCode::BAD_REQUEST, "tiers: basic, pro, vip");
+    }
     match app.db.exec(
-        "INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires) VALUES(?1,?2,?3,?4)",
-        &[&code, &pct, &uses, &exp],
+        "INSERT OR REPLACE INTO discounts(code,percent,uses_left,expires,per_user,min_toman,applies,tiers) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        &[&code, &pct, &uses, &exp, &per_user, &min, &applies, &tiers],
     ) {
         Ok(_) => Json(json!({"ok": true, "code": code})).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, &e),

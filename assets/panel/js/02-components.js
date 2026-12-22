@@ -14,7 +14,7 @@ function kuSwitch(label,on,cb,sub){return '<label class="ku-sw"><span class="ku-
 function kuLine(words,btns){return '<div class="ku-line"><span class="ku-lt">'+words+'</span><span class="ku-lb">'+btns+'</span></div>'}
 // an item row that does not open: dot, flag, name, tags (line 2), address (line 3), main action and ⋯.
 // name, tags and addr are HTML: every caller passes user, server or inbound names through esc()
-function kuItem(o){return '<div class="ku-item'+(o.off?' off':'')+'"'+(o.click?' role="button" tabindex="0" onclick="'+o.click+'"':'')+'>'+
+function kuItem(o){return '<div class="ku-item'+(o.off?' off':'')+(o.tags&&!o.addr&&!o.extra&&!o.act&&!o.menu?' one':'')+'"'+(o.click?' role="button" tabindex="0" onclick="'+o.click+'"':'')+'>'+
   '<div class="ku-i1"><span class="dot '+(o.dot||'')+'"></span>'+(o.flag||'')+'<b class="ku-nm">'+o.name+'</b><span class="sp"></span>'+(o.act||'')+
   (o.menu?'<button type="button" class="ib ku-more" aria-label="'+esc(t('More'))+'" onclick="event.stopPropagation();'+o.menu+'">⋯</button>':'')+'</div>'+
   (o.tags?'<div class="ku-i2">'+o.tags+'</div>':'')+(o.addr?'<div class="ku-i3 ltr">'+o.addr+'</div>':'')+(o.extra||'')+'</div>'}

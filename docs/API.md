@@ -1,4 +1,4 @@
-# REST API (4.0.0)
+# REST API (4.1.0)
 
 Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API tokens** and pick scopes:
 `users:read`, `users:write`, `nodes`, `settings`, `backup`, `admin` (everything).
@@ -66,6 +66,7 @@ Public (no auth): `POST /join/register` with `{token, node_token, address, endpo
 | GET | `/api/firewall` | every server's firewall: `want, on, confirmed, active, note, ports [[rule, [reason]]], unused, manual` |
 | POST | `/api/firewall/guard` `{on}`, `/api/firewall/:id/guard` `{on}` | all servers, one server (login session) |
 | POST | `/api/firewall/:id/close` `{rules: ["8443/tcp"]}` | closes ports nothing uses (the server checks each one again) |
+| GET | `/api/ports` | `{used: [{server, port, udp, kind, id, name}], free: {wg, awg, hy2, xray, tunnel}}`: every held port, and a free one for each thing |
 | POST | `/api/update-all` | the panel, every server, their cores and kanki-tunnel |
 | GET | `/api/update/check?cached=1` | `{current, latest, available, servers: [names on an older version], error}` |
 
@@ -78,9 +79,9 @@ Tunnels live on the kanki-tunnel controller; the panel passes changes on.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/tunnels` | `{configured, error, servers, tunnels, routes}` |
+| GET | `/api/tunnels` | `{configured, error, servers, tunnels, routes, strays}`; `strays`: agents whose server was deleted, with the tunnels that still name them |
 | POST / PUT / DELETE | `/api/tunnels`, `/api/tunnels/:id` | the controller's fields; `via`: `main` or `cdn` = which address of the listening server is dialed (`cdn`: WSS on 443, 2053, 2083, 2087, 2096 or 8443) |
-| POST / DELETE | `/api/tunnels/agents/:sid/join`, `/api/tunnels/agents/:sid` | a server's install command, its removal |
+| POST / DELETE | `/api/tunnels/agents/:sid/join`, `/api/tunnels/agents/:sid` | a server's install command, its removal (a stray one goes with its tunnels) |
 | GET / PUT | `/api/tunnel-api` `{url, key, pin}` | the controller |
 
 ## v2.5 additions
@@ -90,6 +91,7 @@ Tunnels live on the kanki-tunnel controller; the panel passes changes on.
 | PUT | `/api/plans/:id` `{active?, toman?, name?}` | show / hide or edit a plan |
 | GET / POST | `/api/discounts` `{code, percent, uses, hours}` | list / add codes (`hours` 0 = no end) |
 | DELETE | `/api/discounts/:code` | remove a code |
+| GET / POST | `/api/campaigns`, PUT / DELETE `/api/campaigns/:id` `{act: start\|stop}` | occasion campaigns (scope `settings`) |
 | GET / PUT | `/api/channel` | smart channel settings: `on, id, hours, kinds, sign, code, auto_offer` |
 | POST | `/api/channel/preview` `{kind}` | build a post (`auto` or a kind) without sending |
 | POST | `/api/channel/post` `{text, kind?}` | publish to the channel |

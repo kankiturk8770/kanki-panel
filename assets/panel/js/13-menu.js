@@ -7,16 +7,15 @@
 // ---------------------------------------------------------------- sections and menu
 // [section key, label, icon, [[page, sub page, tab label], ...], menu group]
 // (4.0) one section for one thing, all of them in sight: the tunnels, the cores and the firewall each have their own
+// (4.1) the logs are at the bottom of the dashboard; what is sold is managed in the sales bot, which only connects here
 var SECS=[
- ['home','Dashboard','dash',[['dash','','Dashboard']],'Overview'],
- ['reports','Reports','logs',[['logs','','Logs'],['traffic','','Traffic']],'Overview'],
+ ['home','Dashboard','dash',[['dash','','Dashboard'],['traffic','','Traffic']],'Overview'],
  ['users','Users','users',[['users','','Users'],['trials','','Trials']],'Customers'],
- ['sales','Sales','card',[['plans','','Plans'],['bot','','Bots']],'Customers'],
  ['servers','Servers','nodes',[['nodes','','Servers']],'Network'],
  ['tunnels','Tunnels','tunnel',[['tunnels','','Tunnels']],'Network'],
  ['cores','Cores','cores',[['vpn','','All cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['xray','status','Xray']],'Network'],
  ['firewall','Firewall','shield2',[['firewall','','Firewall']],'Network'],
- ['settings','Settings','settings',[['settings','','Settings'],['security','','Security'],['backup','','Backup & move']],'System']];
+ ['settings','Settings','settings',[['settings','','Settings'],['bots','','Bots'],['security','','Security'],['backup','','Backup & move']],'System']];
 // the cores: their tabs carry a live dot
 var CORES=['wg','awg','hy2','xray'];
 function secOf(p){for(var i=0;i<SECS.length;i++)if(SECS[i][3].some(function(x){return x[0]==p}))return SECS[i];return SECS[0]}

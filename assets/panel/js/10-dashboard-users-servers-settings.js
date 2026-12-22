@@ -216,7 +216,7 @@ function nHealth(id){toast(t('Checking…'));api('POST','/api/nodes/'+encodeURIC
  '<div class="list">'+((r.services||[]).map(function(s){return '<div class="li"><span>'+esc(s.key)+' <small class="ltr">'+esc(s.unit)+'</small></span><span class="badge '+(s.active?'g':'r')+'">'+esc(s.state)+'</span></div>'}).join(''))+'</div>')}).catch(fail)}
 function nAssign(id,add){var n=findN(id);if(!confirm(t(add?'Add this node to ALL users?':'Remove this node from ALL users?')+(n?' ('+n.name+')':'')))return;
  toast(t('Checking…'));api('POST','/api/nodes/'+encodeURIComponent(id)+'/'+(add?'assign-all':'unassign-all')).then(function(){toast(t('Done'));loadNodes()}).catch(fail)}
-function updateAll(){modal(mhead(t('Update all'))+'<p class="kask">'+t('The panel, every server and its cores take their latest version, one restart each. Users reconnect by themselves within seconds.')+'</p>'+
+function updateAll(){modal(mhead(t('Update all'))+'<p class="kask">'+t('Each one restarts once; users reconnect within seconds.')+'</p>'+
   '<label class="ku-sw" for="ua_os"><span class="ku-swt"><b>'+t('The operating systems too')+'</b><small>'+t('Installs the waiting Ubuntu updates on every server. A server that then needs a restart says so.')+'</small></span><span class="sw"><input type="checkbox" id="ua_os"><span></span></span></label>'+
   '<div class="kxsave"><button class="b2" onclick="closeModal()">'+t('Cancel')+'</button><button class="btn" id="ua_go">'+t('Update all')+'</button></div>');
  $('#ua_go').onclick=function(){var os=$('#ua_os').checked;(os?api('GET','/api/servers').then(function(d){return Promise.all((d.servers||[]).map(function(s){return api('POST','/api/servers/'+encodeURIComponent(s.key)+'/upkeep',{what:'os'}).catch(function(e){toast(s.name+': '+t(e.message||''),1)})}))}):Promise.resolve()).then(updateGo).catch(fail)}}
@@ -248,7 +248,7 @@ function updTick(){clearTimeout(UPD.t);if(!$('#upd_l')||!$('#modal').classList.c
   .catch(function(){if(Date.now()<UPD.until)UPD.t=setTimeout(updTick,5000)})}
 function updateGo(){UPD.res=null;UPD.target='';UPD.until=Date.now()+15*60000;
  modal(mhead(t('Update all'),'')+'<div id="upd_b" class="upd-h"></div><div class="upd-l" id="upd_l"></div>'+
-  '<p class="muted ku-note">'+t('Every server is asked at once and takes the new version by itself; a tick shows each one that runs it. You can close this window: the update goes on.')+'</p>','wide');
+  '<p class="muted ku-note">'+t('A tick shows each server that runs the new version. You can close this window.')+'</p>','wide');
  var d0=window.SV&&SV.d;if(d0)updDraw(d0);
  api('POST','/api/update-all').then(function(r){UPD.res=r;UPD.target=r.latest||(d0&&((updList(d0).filter(function(s){return s.local})[0]||{}).agent||{}).version)||'';
   if(String(r.panel).indexOf('failed')==0)toast(t('Panel')+': '+r.panel);
@@ -263,11 +263,11 @@ function pBackup(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Backup')+'<
  '<label class="chk"><input type="checkbox" id="rs_full">'+t('Also restore server keys & configs (same/new server migration)')+'</label><div class="kfoot"><span class="muted" id="rs_st" aria-live="polite"></span><button class="b2 bd" id="rs_go">'+t('Restore backup')+'</button></div></section></div>'+
  moveCard()+
  '<section class="pnl" id="tgb"><div class="pnl-h"><h3>'+t('Daily backup to Telegram')+'</h3><label class="sw"><input type="checkbox" id="tg_on" aria-label="'+esc(t('Daily backup to Telegram'))+'"><span></span></label></div>'+
- '<p class="pnl-s">'+t('Once a day the database is cleaned and one encrypted copy is sent by the report bot.')+'</p><div id="tg_nobot" class="warnbox" hidden>'+t('The report bot is not set, so nothing can be sent.')+' <a href="#bot">'+t('Set the report bot')+'</a></div>'+
+ '<p class="pnl-s">'+t('Once a day, one encrypted copy by the report bot.')+'</p><div id="tg_nobot" class="warnbox" hidden>'+t('The report bot is not set, so nothing can be sent.')+' <a href="#bots">'+t('Set the report bot')+'</a></div>'+
  '<div class="setf"><div><label class="f" for="tg_at">'+t('Hour (Iran time)')+'</label><input id="tg_at" type="time" class="ltr" value="09:00"></div>'+
  '<div><label class="f">'+t('Passphrase (needed to restore)')+'</label><div class="row u-g2 u-nowrap"><b class="ltr" id="tg_pw">••••••••</b><button type="button" class="b2 sm" id="tg_eye">'+t('Show')+'</button><button type="button" class="b2 sm" id="tg_cp">'+t('Copy')+'</button><button type="button" class="b2 sm" id="tg_pch">'+t('Change')+'</button></div></div></div>'+
  '<div class="setf-a"><small class="muted" id="tg_st"></small><button type="button" class="b2" id="tg_send">'+t('Send one now')+'</button></div></section>'+
- '<div class="card"><div class="row" style="justify-content:space-between"><div><h3>🧹 '+t('Clean database')+'</h3><p class="sub">'+t('Removes old logs, expired sessions and abandoned unpaid orders, then compacts the file. Users and plans are not touched.')+'</p></div><button class="b2" id="db_cl">'+t('Clean now')+'</button></div><small class="muted" id="db_inf"></small></div>';
+ '<div class="card"><div class="row" style="justify-content:space-between"><div><h3>🧹 '+t('Clean database')+'</h3><p class="sub">'+t('Removes old logs, sessions and unpaid orders. Users are not touched.')+'</p></div><button class="b2" id="db_cl">'+t('Clean now')+'</button></div><small class="muted" id="db_inf"></small></div>';
  $('#bk_go').onclick=function(){var p=$('#bk_p').value,me=this;me.disabled=true;api('POST','/api/backup',{passphrase:p},{blob:1}).then(function(r){dl(r);me.disabled=false}).catch(function(e){me.disabled=false;fail(e)})};
  $('#rs_f').onchange=function(){$('#rs_n').textContent=this.files[0]?this.files[0].name:t('No file chosen')};
  $('#rs_go').onclick=function(){var f=$('#rs_f').files[0],me=this,st=$('#rs_st');if(!f)return toast(t('No file chosen'),1);
@@ -291,17 +291,17 @@ function pBackup(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Backup')+'<
  tgLoad();restoreBox();
  moveLoad();clearInterval(S.timer4);S.timer4=setInterval(function(){if(S.page=='backup'&&$('#v37move')&&!$('#modal').classList.contains('on'))moveLoad()},5000)}
 // move the whole panel to a new server
-function moveCard(){return '<div class="card" id="v37move"><h3>🚚 '+t('Move the panel to a new server')+'</h3><p class="sub">'+t("Everything moves: users, servers, tunnels, DNS, Xray, bot and plans, the panel settings, the keys of this server's WireGuard / AmneziaWG / Hysteria2 (users' configs keep working), the certificate and the app files.")+' '+t("Also the certificates of the other domains. From the moment the new server takes the backup this panel is locked, so nothing done in between is lost.")+'</p><div id="mv_in">'+skel()+'</div></div>'}
+function moveCard(){return '<div class="card" id="v37move"><h3>🚚 '+t('Move the panel to a new server')+'</h3><p class="sub">'+t("Everything moves, with the same keys: users' configs keep working.")+' '+t("This panel is locked once the new server takes the backup, so nothing is lost.")+'</p><div id="mv_in">'+skel()+'</div></div>'}
 function moveDraw(m){var el=$('#mv_in');if(!el)return;
- var steps='<ol class="steps" style="margin:6px 0 10px;line-height:2"><li><b>'+t("Point the panel's domain to the new server's IP")+'</b><br><small class="muted">'+t('In your DNS (Cloudflare / ArvanCloud): the A record of')+' <span class="ltr">'+esc(m.domain||'')+'</span> '+t('= the IP of the new server, without CDN (DNS only). The old panel keeps working by its IP until the move is done.')+'</small></li>'+
-  '<li><b>'+t('Run this on the new server (Ubuntu / Debian, as root)')+'</b><br><small class="muted">'+t('It downloads everything straight from this server, puts it back with the same keys and starts the panel there. Then this panel stops by itself.')+'</small></li></ol>';
+ var steps='<ol class="steps" style="margin:6px 0 10px;line-height:2"><li><b>'+t("Point the panel's domain to the new server's IP")+'</b><br><small class="muted">'+t('In your DNS (Cloudflare / ArvanCloud): the A record of')+' <span class="ltr">'+esc(m.domain||'')+'</span> '+t('= the IP of the new server, without a CDN. The old panel works until the move is done.')+'</small></li>'+
+  '<li><b>'+t('Run this on the new server (Ubuntu / Debian, as root)')+'</b><br><small class="muted">'+t('It takes everything from here and starts the panel there; then this panel stops.')+'</small></li></ol>';
  if(m.done>0){el.innerHTML='<div class="okbox" style="padding:10px;border-radius:12px;border:1px solid var(--ok)">✓ '+t('Moved: the panel runs on the new server. This one is stopping.')+'</div>';return}
  if(!m.active){el.innerHTML=steps+'<label class="f">'+t("This server's IP (empty = found by itself)")+'</label><div class="inl"><input id="mv_ip" class="ltr" value="'+esc(m.ip||'')+'" placeholder="1.2.3.4"><button class="btn" id="mv_go" style="flex:none">'+t('Make the move command')+'</button></div>'+
-   '<p class="hint">'+t('The backup above is complete too: it can also be restored by hand on a new server (Restore with «Also restore server keys»).')+'</p>';
+   '<p class="hint">'+t('The backup above can be restored by hand on a new server too.')+'</p>';
   $('#mv_go').onclick=function(){var b=this,ip=$('#mv_ip').value.trim();askPass(function(pw){b.disabled=true;api('POST','/api/migrate/start',{ip:ip,current:pw}).then(moveLoad).catch(function(e){b.disabled=false;fail(e)})})};return}
  el.innerHTML=steps+'<pre class="ltr" id="mv_cmd" style="white-space:pre-wrap;word-break:break-all;font-size:12px;padding:10px;border-radius:12px;background:var(--in);border:1px solid var(--gb2);margin:0">'+esc(m.command)+'</pre>'+
   '<p class="hint">'+t('Valid for 3 hours, one time. It holds the key of the backup: do not share it.')+'</p>'+
-  (m.frozen?'<div class="warnbox" style="margin:8px 0">🔒 '+t("This panel is locked: the new server has its backup, so no change is written here (it would be missing there). The bot leaves its messages at Telegram for the new panel, and the servers keep counting traffic for it. If the move did not work, cancel it to unlock this panel.")+'</div>':'')+
+  (m.frozen?'<div class="warnbox" style="margin:8px 0">🔒 '+t("This panel is locked: it moved to the new server. If the move failed, cancel it to unlock.")+'</div>':'')+
   '<p style="margin:6px 0">'+(m.fetched>0?'<span class="okt">✓ '+t('The new server downloaded the backup')+(m.new_ip?' (<span class="ltr">'+esc(m.new_ip)+'</span>)':'')+'</span>':'<span class="muted">⏳ '+t('Waiting for the new server…')+'</span>')+'</p>'+
   '<div class="g2"><button class="btn" id="mv_cp">'+t('Copy the command')+'</button><button class="b2 bd" id="mv_x">'+(m.frozen?t('Cancel the move and unlock this panel'):t('Cancel the command'))+'</button></div>';
  $('#mv_cp').onclick=function(){copy(m.command)};$('#mv_x').onclick=function(){api('DELETE','/api/migrate').then(moveLoad).catch(fail)}}
@@ -312,7 +312,7 @@ function restoreBox(){var pg=$('#pg');if(!pg||S.page!='backup'||$('#svp_rs'))ret
   var sv=r.servers||[],bad=sv.filter(function(x){return (x.agent===false)||(x.vpn===false&&x.vpn_on)});
   var c=document.createElement('div');c.className='card';c.id='svp_rs';
   c.innerHTML='<h3>'+t('After restore')+'</h3><p class="sub">'+t('Restored')+' '+ago(r.restored_at)+(r.moved_from?' · '+t('from')+' <span class="ltr">'+esc(r.moved_from)+'</span>':'')+'</p>'+
-   (r.bot_conflict?'<div class="warnbox">'+t('The panel on the old server still runs the same Telegram bot: both answer customers and both post to the channel. Stop it there: systemctl disable --now kanki-panel')+'</div>':'')+
+   (r.bot_conflict?'<div class="warnbox">'+t('The old server still runs this bot. Stop it there: systemctl disable --now kanki-panel')+'</div>':'')+
    (bad.length?'<div class="list">'+sv.map(function(x){var ok=x.agent!==false&&!(x.vpn===false&&x.vpn_on);return '<div class="li"><span>'+esc(x.name)+'</span><span>'+(ok?'✅':'⏳ '+t('Not connected yet'))+'</span></div>'}).join('')+'</div>':'<p>✅ '+t('Every server is connected')+'</p>');
   var ph=$('#pg .ph');if(ph)ph.parentNode.insertBefore(c,ph.nextSibling)}).catch(function(){})}
 
@@ -388,7 +388,6 @@ var STSEC=[
  ['look','Appearance','brush','Name, logo, language and theme of the panel',['panel_name','lang','theme','color','refresh']],
  ['net','Addresses','globe','Panel address, the public VPN address and subscription links',['endpoint','sub_base']],
  ['newu','New users','users','Ready values for the “New user” form',['default_tier','def_gb','def_days','def_conns']],
- ['shop','Shop & upgrades','bot','Upgrade credit and the price multiplier of each tier\'s custom plans',['upgrade_credit_pct','mult_basic','mult_pro','mult_vip']],
  ['upd','Update & version','refresh','Version, update source and installing updates',['update_repo']]];
 function stIn(k,label,ph,hint,cls,type){return '<div class="'+(cls||'')+'"><label class="f">'+t(label)+'</label><input data-k="'+k+'"'+(type?' type="'+type+'" min="0"':'')+' class="'+(type?'':'ltr')+'" placeholder="'+esc(ph||'')+'">'+(hint?'<div class="hint">'+t(hint)+'</div>':'')+'</div>'}
 function stPick(k,items,cls){return '<input type="hidden" data-k="'+k+'"><div class="'+cls+'" data-pick="'+k+'">'+items.join('')+'</div>'}
@@ -399,28 +398,25 @@ function stBody(id,s){var addr='https://'+(s.domain||'')+(s.https_port&&s.https_
   '<div class="full"><label class="f">'+t('Logo')+'</label><div class="row" style="gap:10px"><div class="'+logoCls()+'" id="lg_prev" style="width:52px;height:52px;border-radius:15px">'+logoInner(((S.me&&S.me.panel_name)||'K').charAt(0))+'</div>'+
   '<label class="b2" for="lg_file" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">'+ic('image',16)+' '+t('Choose image')+'</label><input type="file" id="lg_file" accept="image/*" class="hide">'+
   '<button class="b2 bd'+(curLogo()?'':' hide')+'" id="lg_rm">'+t('Remove')+'</button></div><div class="hint">'+t('Saved at once. Shown in the header, the menu, the login page and the subscription page.')+'</div></div>'+
-  '<div class="full"><label class="f">'+t('Language')+'</label>'+stPick('lang',['<button type="button" data-v="fa">فارسی<small class="muted" style="display:block;font-weight:500">راست به چپ</small></button>','<button type="button" data-v="en">English<small class="muted" style="display:block;font-weight:500">Left to right</small></button>'],'thc')+'</div>'+
+  '<div class="full"><label class="f">'+t('Language')+'</label>'+stPick('lang',['<button type="button" data-v="fa">فارسی</button>','<button type="button" data-v="en">English</button>'],'thc')+'</div>'+
   '<div class="full"><label class="f">'+t('Theme')+'</label>'+stPick('theme',['<button type="button" data-v="dark"><i class="th-d"></i>'+t('Dark')+'</button>','<button type="button" data-v="light"><i class="th-l"></i>'+t('Soft light')+'</button>'],'thc')+'</div>'+
   '<input type="hidden" data-k="color" value="gold"></div>';
  case 'net':return '<div class="sgrid"><div class="full"><label class="f">'+t('Panel address')+'</label><div class="cpy"><input class="ltr" readonly value="'+esc(addr)+'"><button class="b2" type="button" onclick="copy(\''+jsa(addr)+'\')">'+ic('copy',15)+'</button></div></div>'+
   stIn('endpoint','Public VPN host or IP',s.domain||'vpn.example.com','Written inside every user config. Empty = the panel domain.','full')+
   (s.endpoint_stale?'<div class="warnbox full">'+t('This address points to an IP that is not one of your servers (an old server?). Fix it or empty it.')+'</div>':'')+
   stIn('sub_base','Subscription base URL','https://sub.example.com','Base of the subscription links (for example a CDN domain). Empty = the panel address.','full')+
-  '<div class="full box"><b>'+t('Separate subscription domain')+'</b><div class="hint">'+t('A domain that points to this server. The panel gets its SSL by itself and serves only the subscription pages on it, so the panel address stays hidden.')+'</div><div class="cpy"><input class="ltr" id="sd_in" placeholder="sub.example.ir" value="'+esc(s.sub_domain||'')+'"><button class="btn" type="button" id="sd_go">'+t('Set up SSL and use it')+'</button>'+(s.sub_domain?'<button class="b2 bd" type="button" id="sd_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint" id="sd_msg">'+(s.sub_domain?'✓ https://'+esc(s.sub_domain)+'/sub/…':'')+'</div></div>'+
-  '<div class="full box" id="pc_box"><b>'+t('Panel CDN domain (for the servers)')+'</b><div class="hint">'+t('When the panel\'s IP is filtered in Iran, the Iran servers cannot report to it. Put another domain behind Cloudflare (orange cloud, SSL mode «Full») pointing to this server: the servers then reach the panel through it. Only the servers\' path goes through it; the panel and the subscription do not.')+'</div><div id="pc_in">'+skel()+'</div></div>'+
-  '<div class="full box" id="si_box"><b>'+t('Serve the subscription from an Iran server')+'</b><div class="hint">'+t('For ISPs that block the panel domain: a tunnel server inside Iran serves the subscription pages with its own SSL and carries them to the panel through a hidden tunnel. Subscription links use it once it works.')+'</div><div id="si_in">'+skel()+'</div></div>'+
+  '<div class="full box"><b>'+t('Separate subscription domain')+'</b><div class="hint">'+t('Only the subscription pages open on it; the panel\'s address stays hidden. SSL comes by itself.')+'</div><div class="cpy"><input class="ltr" id="sd_in" placeholder="sub.example.ir" value="'+esc(s.sub_domain||'')+'"><button class="btn" type="button" id="sd_go">'+t('Set up SSL and use it')+'</button>'+(s.sub_domain?'<button class="b2 bd" type="button" id="sd_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint" id="sd_msg">'+(s.sub_domain?'✓ https://'+esc(s.sub_domain)+'/sub/…':'')+'</div></div>'+
+  '<div class="full box" id="pc_box"><b>'+t('Panel CDN domain (for the servers)')+'</b><div class="hint">'+t('If the panel\'s IP is filtered in Iran, the servers reach it through this domain (Cloudflare, orange cloud, SSL «Full»).')+'</div><div id="pc_in">'+skel()+'</div></div>'+
+  '<div class="full box" id="si_box"><b>'+t('Serve the subscription from an Iran server')+'</b><div class="hint">'+t('For ISPs that block the panel: the subscription opens from an Iran server through a tunnel.')+'</div><div id="si_in">'+skel()+'</div></div>'+
   '<div class="full">'+'<div class="srow"><div class="tx"><b>'+t('Use this address on every node too')+'</b><small>'+t('Nodes that have their own address switch back to this one when you save.')+'</small></div><label class="sw"><input type="checkbox" id="st_all"><span></span></label></div></div>'+
-  '<div class="full box"><b>'+t('Web panel')+'</b><div class="g2"><div><label class="f">'+t('Web bind')+'</label><input class="ltr" readonly value="'+esc(s.web_bind)+'"></div><div><label class="f">'+t('Web port')+'</label><input class="ltr" readonly value="'+esc(s.web_port)+'"></div></div><div class="hint">'+t('Bind and port are where the panel itself listens; changing them needs a panel restart. File:')+' <span class="ltr">/etc/kanki/kanki.env</span></div></div></div>';
+  '<div class="full box"><b>'+t('Web panel')+'</b><div class="g2"><div><label class="f">'+t('Web bind')+'</label><input class="ltr" readonly value="'+esc(s.web_bind)+'"></div><div><label class="f">'+t('Web port')+'</label><input class="ltr" readonly value="'+esc(s.web_port)+'"></div></div><div class="hint">'+t('To change these, edit:')+' <span class="ltr">/etc/kanki/kanki.env</span></div></div></div>';
  case 'newu':return '<label class="f" style="margin-top:0" for="st_dtier">'+t('Default tier for new users')+'</label><select id="st_dtier" data-k="default_tier">'+
   TIER_KEYS.map(function(k){return '<option value="'+k+'">'+TIER_NAMES[k]+' · '+TIER_CORES[k].join(', ')+'</option>'}).join('')+'</select>'+
-  '<div class="hint">'+t('A new user gets exactly the cores of its tier; the tier is never widened by a default.')+'</div>'+
+  '<div class="hint">'+t('A new user gets the cores of its tier.')+'</div>'+
   '<div class="g3" style="margin-top:6px">'+stIn('def_gb','Volume (GB)','30','0 = unlimited','', 'number')+stIn('def_days','Days','30','','', 'number')+stIn('def_conns','Connections','1','','', 'number')+'</div>';
- case 'shop':return '<div class="sgrid">'+stIn('upgrade_credit_pct','Upgrade credit (%)','85','Share of what is left of the paid price that a mid-cycle upgrade deducts (never more than 50% of the new plan). 0 = no credit.','full','number')+
-  TIER_KEYS.map(function(k){return '<div><label class="f">'+TIER_NAMES[k]+' · '+t('Custom plan multiplier')+'</label><input data-k="mult_'+k+'" type="number" min="0.5" max="5" step="0.05" class="ltr" placeholder="1"></div>'}).join('')+
-  '<div class="full hint">'+t('1 = the price formula as it is; 1.1 = custom plans of that tier cost 10% more. Listed plans keep their own prices (Plans page).')+'</div></div>';
  case 'upd':return '<div class="vcard"><div><small>'+t('Current version')+'</small><b>v'+esc(S.me.version)+'</b></div><div><small>'+t('Latest version')+'</small><b id="st_lv">…</b></div></div><div class="vmsg" id="st_um">'+t('Checking…')+'</div>'+
   '<div class="row" style="margin-top:10px"><button class="b2" type="button" id="st_chk">'+ic('refresh',15)+' '+t('Check for update')+'</button><button class="btn" type="button" onclick="updateAll()">'+t('Update all')+'</button></div>'+
-  '<div class="sgrid" style="margin-top:8px">'+stIn('update_repo','Update source (GitHub repo)','owner/kanki-panel','Releases of this repository are used for updates, for “Update all” and for new tunnel servers.','full')+'</div>'+
+  '<div class="sgrid" style="margin-top:8px">'+stIn('update_repo','Update source (GitHub repo)','owner/kanki-panel','Updates come from this repository.','full')+'</div>'+
   (s.repo_env?'<div class="warnbox">'+t('KANKI_REPO in /etc/kanki/kanki.env is set; it wins over this field.')+'</div>':'')+
   '<div class="hint">'+t('Nothing updates by itself: a new version shows at the top of the panel.')+'</div>';
  }return ''}
@@ -434,8 +430,6 @@ function pSettings(){var cur=S.stsec||'look';
 function stVal(el){return el.type=='checkbox'?(el.checked?'1':'0'):el.value}
 function stFill(s){$$('#st [data-k]').forEach(function(el){var k=el.dataset.k,v=s[k]==null?'':String(s[k]);
   if(k=='refresh'&&!v)v='10';if(k=='lang'&&!v)v='fa';if(k=='theme'&&!v)v='dark';if(k=='color'&&!v)v='gold';
-    if(k.indexOf('mult_')==0){var pr={};try{pr=JSON.parse(s.pricing||'{}')||{}}catch(e){pr={}}var sv=(pr.services||{})[k.slice(5)]||{};v=String(sv.mult!=null?sv.mult:1)}
-  if(k=='upgrade_credit_pct'&&!v)v='85';
   if(el.type=='checkbox')el.checked=v=='1';else el.value=v;el._orig=stVal(el)});
  stSync($('#st'))}
 // pickers and protocol chips follow their hidden input
@@ -466,13 +460,6 @@ function stWire(){
 }
 function stSave(sec,btn){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEach(function(el){body[el.dataset.k]=stVal(el)});
  if(id=='newu'&&!TIER_CORES[body.default_tier])return toast(t('Choose a tier'),1);
- // (3.78) the multipliers live in the price list (setting `pricing`): each tier's part keeps its other values
- if(id=='shop'){var cp=+body.upgrade_credit_pct;if(!(cp>=0&&cp<=100))return toast(t('Upgrade credit (%)')+': 0-100',1);
-  var pr={};try{pr=JSON.parse((S.st&&S.st.pricing)||'{}')||{}}catch(e){pr={}}pr.services=pr.services||{};
-  var bad=TIER_KEYS.some(function(k){var m=+body['mult_'+k];if(!(m>=0.5&&m<=5))return true;var old={basic:'v2ray',pro:'game',vip:'vip'}[k];
-   pr.services[k]=Object.assign({},pr.services[old]||{},pr.services[k]||{},{mult:m});return false});
-  if(bad)return toast(t('Custom plan multiplier')+': 0.5-5',1);
-  body={upgrade_credit_pct:String(Math.round(cp)),pricing:JSON.stringify(pr),mult_basic:body.mult_basic,mult_pro:body.mult_pro,mult_vip:body.mult_vip}}
  if(id=='upd'&&body.update_repo&&!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.update_repo))return toast(t('Write it as owner/repo'),1);
  // (3.85) a number field is empty (the default) or a whole number in its range: text never turns into 0
  var bad=function(k,lo,hi,whole){var v=String(body[k]==null?'':body[k]).trim();body[k]=v;if(v==='')return false;var n=+v;return !Number.isFinite(n)||(whole&&n!==Math.floor(n))||n<lo||n>hi};
@@ -513,11 +500,11 @@ function stIran(){var box=$('#si_in');if(!box)return;api('GET','/api/sub-iran').
    else if(td.controller)why.push(t('The tunnel controller does not answer')+er(td.controller));
    else if(!ia||!ia.enrolled)why.push(t('Install the kanki-tunnel agent on the Iran server (Tunnels › Tunnel agents).'));
    else if(!pa||!pa.enrolled)why.push(t('Install the kanki-tunnel agent on the panel server (Tunnels › Tunnel agents).'));
-   else if(!ia.online)why.push(t('The Iran server\'s tunnel agent is not talking to the controller (offline, or the Iran server cannot reach it).'));
+   else if(!ia.online)why.push(t('The Iran server\'s tunnel agent does not answer.'));
    else if(!pa.online)why.push(t('The panel server\'s tunnel agent is not talking to the controller.'));
    else if(r.tunnel=='missing')why.push(t('The panel is making the tunnel on the controller (a few seconds).'));
    else if(ir.listening===false)why.push(t('The Iran server does not listen on port {p}: another program holds it.').replace('{p}',td.port)+er(ir.error));
-   else if(!pn.links)why.push(t('The panel cannot reach {a}: open port {p}/TCP in the firewall of the Iran data center for connections from abroad.').replace('{a}','<span class="ltr">'+esc(td.dial||'')+'</span>').replace('{p}',td.port)+er(pn.error));
+   else if(!pn.links)why.push(t('The panel cannot reach {a}: open port {p}/TCP in the Iran data center\'s firewall.').replace('{a}','<span class="ltr">'+esc(td.dial||'')+'</span>').replace('{p}',td.port)+er(pn.error));
    else if(ir.error)why.push(esc(ir.error));
    if(why.length)msg+='<br>'+t('Why')+': '+why.join('<br>')}}
  // (3.72) how the Iran server relays: TLS untouched (it holds no certificate and reads no request) or, until its agent
@@ -528,10 +515,10 @@ function stIran(){var box=$('#si_in');if(!box)return;api('GET','/api/sub-iran').
   '<div><label class="f">'+t('Port')+'</label><input class="ltr" id="si_port" inputmode="numeric" value="'+esc(String(r.port||2053))+'"></div></div>'+
   '<div class="hint" id="si_ip"></div><div class="row" style="margin-top:8px"><button class="btn" type="button" id="si_go">'+t('Save')+'</button>'+(r.server&&st.error?'<button class="b2" type="button" id="si_re">↻ '+t('Try SSL again')+'</button>':'')+(r.server?'<button class="b2 bd" type="button" id="si_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint">'+msg+'</div>'+
   (r.server&&st.error?'<details class="secc" style="margin-top:8px" open><summary>'+t('Why SSL is not taken')+'</summary><div class="bd2"><ul style="margin:0;padding-inline-start:18px;line-height:2">'+
-   ['The domain\'s A record must point to this Iran server\'s IP (not to a CDN while the certificate is taken: in ArvanCloud / Cloudflare set it to DNS only).',
-    'Let\'s Encrypt checks from outside Iran: port 80/TCP of the server must be open from abroad. Open it in the data center\'s firewall panel too; when international traffic is cut, SSL cannot be taken until it is back.',
-    'Port 80 busy: the error names the program. A Kanki tunnel that forwards port 80 holds it: take 80 out of that tunnel. Caddy / nginx are set aside by themselves for a few seconds.',
-    'After a failure the server waits (10 minutes, then longer) before it tries again; after fixing the cause press «Try SSL again».'].map(function(x){return '<li>'+esc(t(x))+'</li>'}).join('')+'</ul></div></details>':'');
+   ['The domain\'s A record must point to this Iran server\'s IP, without a CDN.',
+    'Port 80 of the server must be open from abroad, in the data center\'s firewall too.',
+    'Port 80 busy: the error names the program. If a tunnel carries port 80, take it out of it.',
+    'It tries again by itself; after fixing the cause press «Try SSL again».'].map(function(x){return '<li>'+esc(t(x))+'</li>'}).join('')+'</ul></div></details>':'');
  var ipHint=function(){var a=(r.agents||[]).filter(function(x){return x.id==$('#si_srv').value})[0];$('#si_ip').textContent=a?t('The domain\'s A record must point to this server\'s IP')+(a.ip?': '+a.ip:''):((r.agents||[]).some(function(x){return x.loc=='iran'})?'':t('Add a tunnel server inside Iran first (Servers), or set its location to Inside Iran.'))};
  ipHint();$('#si_srv').onchange=ipHint;
  $('#si_go').onclick=function(){var b=this;b.disabled=true;api('PUT','/api/sub-iran',{server:$('#si_srv').value,domain:$('#si_dom').value.trim(),port:+$('#si_port').value||2053}).then(function(){toast(t('Saved'));stIran()}).catch(function(e){b.disabled=false;fail(e)})};
@@ -540,8 +527,8 @@ function stIran(){var box=$('#si_in');if(!box)return;api('GET','/api/sub-iran').
 function stCdn(){var box=$('#pc_in');if(!box)return;api('GET','/api/panel-cdn').then(function(r){if(!$('#pc_in'))return;
  var cmd=r.url?"sed -i 's#^PANEL_URL=.*#PANEL_URL="+r.url+"#' /etc/kanki/tunnel.env && systemctl restart kanki-tunnel":'';
  box.innerHTML='<div class="cpy"><input class="ltr" id="pc_dom" placeholder="cdn.example.com" value="'+esc(r.domain||'')+'"><button class="btn" type="button" id="pc_go">'+t('Save')+'</button>'+(r.domain?'<button class="b2 bd" type="button" id="pc_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint" id="pc_msg">'+(r.url?'✓ <span class="ltr">'+esc(r.url)+'</span>':'')+'</div>'+
-  (r.url?'<div class="hint">'+t('Servers on this version learn this address by themselves. A server that cannot reach the panel now (so it cannot update): run this once on it over SSH:')+'</div><div class="cpy"><input class="ltr" readonly id="pc_cmd" value="'+esc(cmd)+'"><button class="b2" type="button" id="pc_cp">'+t('Copy')+'</button></div>':'');
- var go=function(d){var g=$('#pc_go'),m=$('#pc_msg');g.disabled=true;m.textContent='…';api('POST','/api/panel-cdn',{domain:d}).then(function(x){toast(t('Saved'));if(x.through_cdn===false)toast(t('Saved, but the panel could not reach itself through the CDN yet: check the DNS record (orange cloud) and SSL mode «Full» in Cloudflare.'));stCdn()}).catch(function(e){g.disabled=false;m.textContent=e.message||'';fail(e)})};
+  (r.url?'<div class="hint">'+t('On a server that cannot reach the panel now, run this once over SSH:')+'</div><div class="cpy"><input class="ltr" readonly id="pc_cmd" value="'+esc(cmd)+'"><button class="b2" type="button" id="pc_cp">'+t('Copy')+'</button></div>':'');
+ var go=function(d){var g=$('#pc_go'),m=$('#pc_msg');g.disabled=true;m.textContent='…';api('POST','/api/panel-cdn',{domain:d}).then(function(x){toast(t('Saved'));if(x.through_cdn===false)toast(t('Saved, but it does not answer yet: check the DNS record and SSL «Full» in Cloudflare.'));stCdn()}).catch(function(e){g.disabled=false;m.textContent=e.message||'';fail(e)})};
  $('#pc_go').onclick=function(){go($('#pc_dom').value.trim())};
  var rm=$('#pc_rm');if(rm)rm.onclick=function(){confirmDo(function(){go('')})};
  var cp=$('#pc_cp');if(cp)cp.onclick=function(){copy(cmd)}}).catch(function(e){box.textContent=e.message||''})}
@@ -558,7 +545,7 @@ function stUpdate(force){var m=$('#st_um');if(!m||(!force&&m._done))return;m._do
 // removal (finished ones go by themselves within minutes).
 var TRL={d:null};
 function p_trials(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Trials')+'</h2><p id="trl_n"></p></div><div class="row"><button type="button" class="kib" id="trl_rf" title="'+t('Refresh')+'" aria-label="'+t('Refresh')+'">'+ic('refresh',17)+'</button></div></div>'+
- '<div class="card"><small class="muted">'+t('Free trials from the bot and the app. They are not counted with the users; one trial per device and per Telegram account, removed automatically when they end.')+'</small></div>'+
+ '<div class="card"><small class="muted">'+t('One trial per device and Telegram account; it goes by itself when it ends.')+'</small></div>'+
  '<div class="uchips" id="trl_l"><div class="empty2">'+skel()+'</div></div>';
  $('#trl_rf').onclick=trLoad2;
  $('#trl_l').onclick=function(e){var b=e.target.closest('[data-trd]');if(!b)return;var id=+b.dataset.trd;confirmDo(function(){api('DELETE','/api/trials/'+id).then(function(){toast(t('Done'));trLoad2()}).catch(fail)})};
@@ -573,35 +560,4 @@ function trLoad2(){return api('GET','/api/trials').then(function(r){TRL.d=r;var 
    '<div class="row"><button type="button" class="b2 sm bd" data-trd="'+x.id+'">'+t('Delete')+'</button></div></div>'}).join(''):'<div class="empty2">'+t('No trials right now')+'</div>'}).catch(fail)}
 window.p_trials=p_trials;
 
-// ---------------------------------------------------------------- (3.78) plans, by tier
-// The plans on sale in the bot and the mini app (the Kanki app's store shows only VIP), under three tabs. Each plan is
-// edited whole (title, GB, days, users, price in toman, tier, on sale) and saved on its own.
-var PLN={d:null,tab:'vip'};
-function p_plans(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Plans')+'</h2><p>'+t('Plans on sale in the bot and the mini app, by tier. The Kanki app sells only VIP plans.')+'</p></div>'+
- '<div class="row"><button type="button" class="b2" id="pl_std">'+t('Load the 12 curated plans')+'</button><button type="button" class="btn" id="pl_add">'+ic('plus',16)+'<span>'+t('New plan')+'</span></button></div></div>'+
- '<div class="pl-tabs" id="pl_tabs" role="tablist" aria-label="'+esc(t('Plans'))+'"></div><div class="pl-list" id="pl_l"><div class="empty2">'+skel()+'</div></div>';
- $('#pl_tabs').onclick=function(e){var b=e.target.closest('[data-pt]');if(!b)return;PLN.tab=b.dataset.pt;plDraw()};
- $('#pl_add').onclick=function(){var me=this;me.disabled=true;
-  api('POST','/api/plans',{name:TIER_NAMES[PLN.tab].replace(/^\S+\s/,'')+' · '+t('New plan'),service:PLN.tab,gb:50,days:30,conns:1,toman:0}).then(function(){me.disabled=false;toast(t('Saved'));plLoad()}).catch(function(e){me.disabled=false;fail(e)})};
- $('#pl_std').onclick=function(){if(!confirm(t('Put the 12 curated plans (4 a tier) on sale in place of the plans on sale now? The old ones are deleted.')))return;var me=this;me.disabled=true;
-  api('POST','/api/plans/standard').then(function(r){me.disabled=false;toast(N(r.added||0)+' '+t('plans'));plLoad()}).catch(function(e){me.disabled=false;fail(e)})};
- $('#pl_l').onsubmit=function(e){e.preventDefault();var f=e.target.closest('[data-pl]');if(!f)return;var v=function(n){return f.elements[n]},b={name:v('name').value.trim(),gb:+v('gb').value,days:+v('days').value,conns:+v('conns').value,toman:+v('toman').value,service:v('service').value,active:v('active').checked};
-  if(!b.name)return toast(t('Title'),1);if(!(b.days>=1)||!(b.conns>=1)||b.gb<0||b.toman<0)return toast(t('Check the numbers'),1);
-  var sb=f.querySelector('[type=submit]');sb.disabled=true;api('PUT','/api/plans/'+f.dataset.pl,b).then(function(){sb.disabled=false;toast(t('Saved'));plLoad()}).catch(function(err){sb.disabled=false;fail(err)})};
- $('#pl_l').onclick=function(e){var d=e.target.closest('[data-pdel]');if(!d)return;if(!confirm(t('Delete this plan? Accounts already sold with it stay as they are.')))return;
-  api('DELETE','/api/plans/'+d.dataset.pdel).then(function(){toast(t('Done'));plLoad()}).catch(fail)};
- plLoad()}
-function plLoad(){return api('GET','/api/plans').then(function(r){PLN.d=r||[];plDraw()}).catch(fail)}
-function plDraw(){var tb=$('#pl_tabs'),el=$('#pl_l');if(!tb||!el||!PLN.d)return;var by={};TIER_KEYS.forEach(function(k){by[k]=[]});
- PLN.d.forEach(function(p){var k=tierKey(p.service)||'vip';by[k].push(p)});
- tb.innerHTML=['vip','pro','basic'].map(function(k){var on=k==PLN.tab;return '<button type="button" role="tab" aria-selected="'+on+'" data-pt="'+k+'" class="tb-'+k+(on?' on':'')+'"><b dir="ltr">'+crown(k,15)+' '+TIER_NAMES[k]+'</b><small>'+N(by[k].filter(function(p){return p.active}).length)+' / '+N(by[k].length)+'</small></button>'}).join('');
- var l=by[PLN.tab].slice().sort(function(a,b){return (b.active-a.active)||(a.days-b.days)||(a.gb-b.gb)||(a.toman-b.toman)});
- el.innerHTML=l.length?l.map(function(p){
-  return '<form class="card pl-c'+(p.active?'':' off')+'" data-pl="'+p.id+'"><div class="pl-h">'+tierBadge(p.service)+'<input name="name" aria-label="'+esc(t('Title'))+'" value="'+esc(p.name)+'" maxlength="80">'+
-   '<label class="sw" title="'+esc(t('On sale'))+'"><input type="checkbox" name="active"'+(p.active?' checked':'')+' aria-label="'+esc(t('On sale'))+'"><span></span></label></div>'+
-   '<div class="pl-g"><label><small>GB</small><input name="gb" type="number" min="0" step="0.5" class="ltr" value="'+p.gb+'"></label><label><small>'+t('Days')+'</small><input name="days" type="number" min="1" class="ltr" value="'+p.days+'"></label>'+
-   '<label><small>'+t('Users')+'</small><input name="conns" type="number" min="1" max="100" class="ltr" value="'+p.conns+'"></label><label><small>'+t('Price (Toman)')+'</small><input name="toman" type="number" min="0" step="1000" class="ltr" value="'+p.toman+'"></label></div>'+
-   '<div class="pl-f"><select name="service" aria-label="'+esc(t('Subscription tier'))+'">'+TIER_KEYS.map(function(k){return '<option value="'+k+'"'+(k==(tierKey(p.service)||'vip')?' selected':'')+'>'+TIER_NAMES[k]+'</option>'}).join('')+'</select>'+
-   '<button type="button" class="b2 sm bd" data-pdel="'+p.id+'">'+t('Delete')+'</button><button type="submit" class="btn sm">'+t('Save')+'</button></div></form>'}).join(''):
-  '<div class="empty2">'+t('No plans in this tier yet')+'</div>'}
-window.p_plans=p_plans;
+

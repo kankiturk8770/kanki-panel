@@ -57,7 +57,7 @@ ACC.draw.srv=function(){draw(true)};
 function draw(force){var g=$('#svp_g');if(!g||!SV.d)return;
  var cl=SV.d.clashes||[];
  $('#svp_clash').innerHTML=cl.length?'<div class="kxp-clash"><div><b>⚠ '+t('Port clash')+'</b><br>'+cl.map(function(c){return 'UDP <b class="ltr">'+N(c.port)+'</b> '+t('is used by')+' '+c.users.map(function(u){return esc(u.name)+' ('+protoName(u.proto)+')'}).join('، ')}).join('<br>')+
-  '<p class="muted" style="margin:6px 0 0">'+t('One tunnel entry cannot carry the same port to two servers. Fix moves the later server to a free port; tunnels that carry the old port follow.')+'</p></div><button class="btn" onclick="srvFixPorts()">'+t('Fix ports')+'</button></div>':'';
+  '<p class="muted" style="margin:6px 0 0">'+t('One Iran server cannot carry the same port to two servers. «Fix» moves the later one.')+'</p></div><button class="btn" onclick="srvFixPorts()">'+t('Fix ports')+'</button></div>':'';
  var list=(SV.d.servers||[]).slice(),by=function(x,y){return (y.local?1:0)-(x.local?1:0)||String(x.name).localeCompare(String(y.name))};
  var ab=list.filter(function(x){return !isIr(x)}).sort(by),ir=list.filter(isIr).sort(by);
  g.innerHTML=srvBox('abroad','Abroad servers','🌍',ab)+srvBox('iran','Iran servers',fl('IR'),ir);
@@ -143,7 +143,7 @@ function srvCores(s){if(isIr(s))return '<p class="muted">'+t('Tunnels only: no c
    return '<label class="csw'+(x.on?' on':'')+(x.can?'':' dis')+'" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'"'+(x.why?' title="'+esc(t(x.why))+'"':'')+'>'+
     '<span class="nm"><b>'+c[1]+'</b><small>'+(x.can?'<span class="c-'+cs.c+'">'+cs.t+'</span>':esc(t(x.why||'Not available')))+'</small></span>'+
     '<span class="sw"><input type="checkbox" data-csw="'+c[0]+'" data-key="'+esc(s.key)+'"'+(x.on?' checked':'')+(x.can||x.on?'':' disabled')+' aria-label="'+esc(c[1])+'"><span></span></span></label>'}).join('')+'</div>'+
-  '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('A switch installs a core that is not here yet, only that one. Off: it stops, its port closes and its settings stay.')+'</p>'}
+  '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('A switch installs a core that is not here yet. Off: it stops and its settings stay.')+'</p>'}
 // (3.78) a tier tag was flipped: at least one stays; users without their own server list follow on the next sync
 document.addEventListener('change',function(e){var x=e.target,g=x&&x.closest&&x.closest('[data-stiers]');if(!g)return;
  var on=$$('input',g).filter(function(c){return c.checked}).map(function(c){return c.value});
@@ -176,7 +176,7 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
   '<div><label class="f">'+t('Name')+'</label><input id="sx_nm" value="'+esc(s.name)+'" maxlength="40"></div>'+
   '<div><label class="f">'+t('Location')+'</label><div class="seg kxseg" id="sx_loc"><button type="button" data-l="abroad" class="'+(isIr(s)?'':'on')+'">'+t('Abroad')+'</button><button type="button" data-l="iran" class="'+(isIr(s)?'on':'')+'">'+t('Iran')+'</button></div></div>'+
   (a?'<div class="wide"><label class="f" for="sx_ad">'+t('Main address (domain or IP)')+'</label><input id="sx_ad" class="ltr" value="'+esc(s.main||'')+'" placeholder="'+esc(a.ip||'')+'"><small class="hint">'+t('Users, tunnels and the other servers reach it here. Tunnels that use the old address follow the new one.')+'</small></div>'+
-   '<div class="wide"><label class="f" for="sx_cdn">'+t('CDN address (optional)')+'</label><input id="sx_cdn" class="ltr" value="'+esc(s.cdn||'')+'" placeholder="cdn.example.com"><small class="hint">'+t('Another domain of this server behind Cloudflare (orange cloud, SSL mode Full). An inbound or a WSS tunnel uses it only where you choose it.')+'</small></div>':'')+
+   '<div class="wide"><label class="f" for="sx_cdn">'+t('CDN address (optional)')+'</label><input id="sx_cdn" class="ltr" value="'+esc(s.cdn||'')+'" placeholder="cdn.example.com"><small class="hint">'+t('A second domain behind Cloudflare (orange cloud, SSL Full); used only where you choose it.')+'</small></div>':'')+
   (s.domain&&!s.local?'<div class="wide"><label class="chk" style="margin:0"><input type="checkbox" id="sx_ssl"'+(s.ssl!==false?' checked':'')+'>'+t('Get SSL by itself (Let\'s Encrypt)')+'</label><small class="muted">'+t('Used by its install command (Show command).')+'</small></div>':'')+
   (n?'<div class="wide"><label class="f">'+t('Note')+'</label><input id="sx_no" value="'+esc(n.note||'')+'"></div>':'')+'</div>';
  var netH='';
@@ -185,7 +185,7 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
   netH+='<div class="kxr-sec">VPN</div>'+
    '<div class="kxsw"><span>'+t('VPN for users')+'<small>'+t(n.enabled?'VPN serves users':'VPN is installed but serves nobody (a relay)')+'</small></span>'+sw('',n.enabled,"srvVpn('"+jsa(k)+"',this.checked)")+'</div>'+
    '<label class="kxsw" style="cursor:pointer"><span>'+t('Users without their own server list get this server')+'</span><input type="checkbox" id="sx_acc" style="width:auto"'+(n.accept_all?' checked':'')+'></label>'+
-   (s.local?'':'<div class="kxf" style="margin-top:4px"><div class="wide"><label class="f">'+t('Server domain')+'</label><div style="display:flex;gap:6px"><input id="sx_dom" class="ltr" value="'+esc(urlHost(n.address))+'" placeholder="node1.example.com"><button type="button" class="btn sm" onclick="srvDomain(\''+jsa(k)+'\',this)">'+t('Change domain')+'</button></div><small class="muted">'+t('Point the new domain to this server first (an A record, no Cloudflare proxy). The server gets SSL for it, then the panel and the configs move to it; if anything fails, nothing changes.')+'</small></div></div>')+
+   (s.local?'':'<div class="kxf" style="margin-top:4px"><div class="wide"><label class="f">'+t('Server domain')+'</label><div style="display:flex;gap:6px"><input id="sx_dom" class="ltr" value="'+esc(urlHost(n.address))+'" placeholder="node1.example.com"><button type="button" class="btn sm" onclick="srvDomain(\''+jsa(k)+'\',this)">'+t('Change domain')+'</button></div><small class="muted">'+t('First point the domain here (A record, no proxy). If anything fails, nothing changes.')+'</small></div></div>')+
    (s.local?'':'<details class="box"><summary>'+t('Advanced')+'</summary><div class="kxf"><div class="wide"><label class="f">'+t('API address')+'</label><input id="sx_api" class="ltr" value="'+esc(n.address||'')+'"></div>'+
     '<div><label class="f">'+t('Node token')+'</label><input id="sx_tok" class="ltr" placeholder="'+t('empty = keep it')+'"></div>'+
     '<div style="align-self:end"><label class="chk" style="margin:0"><input type="checkbox" id="sx_ins"'+(n.insecure?' checked':'')+'>'+t('Self-signed certificate (no domain on the server)')+'</label></div></div></details>')+
@@ -236,16 +236,16 @@ function tunBox(s){var tn=s.tunnel||{},n=s.node,ents=entriesOf(s);
  var ep=n&&n.endpoint_mode!='panel'?(n.endpoint||''):'',viaIr=ep&&ents.some(function(e){return e.host==ep});
  var rows=(tn.ports||[]).map(function(p){return '<div class="kxtun-p"><b>'+esc(p.proto)+'</b><span class="kxtun-m ltr">'+(p.carried===false?'— · '+(p.tcp?'TCP':'UDP')+' '+p.port:esc(p.host)+':'+p.via+' → '+(p.tcp?'TCP':'UDP')+' '+p.port)+'</span></div>'}).join('');
  return '<div class="kxr-sec">'+t('Tunnel configs')+'</div>'+
-  '<p class="muted" style="font-size:12px;margin:0 2px 6px">'+t('Every core gets a second config through the Iran server of the tunnel that carries its port, by itself: change the tunnel and the users get the new address at their next update.')+' '+t('WireGuard comes only this way.')+'</p>'+
+  '<p class="muted" style="font-size:12px;margin:0 2px 6px">'+t('A core whose port a tunnel carries gets a second config through Iran by itself.')+' '+t('WireGuard comes only this way.')+'</p>'+
   '<div class="kxf"><div class="wide"><label class="f">'+t('Name of these configs in the app (optional)')+'</label><input id="sx_tn" value="'+esc(tn.name||'')+'" maxlength="40" placeholder="'+esc(s.name+' (تانل)')+'"></div></div>'+
-  (viaIr?'<p class="kxtun-w">'+t('Users connect to the Iran address already, so the main configs go through the tunnel too. For direct configs set it to this server\'s own address.')+'</p>':'')+
+  (viaIr?'<p class="kxtun-w">'+t('The main configs go through Iran too. For direct ones set this server\'s own address.')+'</p>':'')+
   (rows?'<div class="kxtun"><div class="muted" style="font-size:12px;margin-bottom:4px">'+t('Ports through the tunnel')+'</div>'+rows+'</div>':'')}
 
 // Save of the open server: its name, place and address (the server), who gets it and where users connect (its VPN)
 // what the operating system of a server waits for: its updates, or a restart
 window.srvUpkeep=function(key,what){var s=find(key)||{};
  kAsk(t(what=='os'?'Update the operating system of {s}? It runs in the background; its services may restart for a moment.':'Restart {s} now? Its users and tunnels are cut off for about a minute.').replace('{s}',s.name||''),t('Operating system')).then(function(ok){if(ok)api('POST','/api/servers/'+q(key)+'/upkeep',{what:what}).then(function(){toast(t('Sent: the server does it within a few seconds'))}).catch(fail)})};
-window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG and Hysteria2 from this server? Its tunnels and Xray stay. A core comes back with its switch.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
+window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG and Hysteria2 from this server? Its tunnels and Xray stay.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
  api('POST','/api/servers/'+q(key)+'/drop-vpn').then(function(r){if(window.kdFollowRemoval)kdFollowRemoval(r.removal);srvClose();load(true)}).catch(fail)})};
 window.srvSave=function(key){var s=find(key);if(!s)return;var n=s.node,a=s.agent,jobs=[];
  var loc=(($$('#sx_loc button.on')[0]||{}).dataset||{}).l||(isIr(s)?'iran':'abroad');
@@ -277,7 +277,7 @@ window.srvAdd=function(loc){loc=loc=='iran'?'iran':'abroad';
   '<label class="f">'+t('Location')+'</label><div class="seg kxseg" id="sa_loc"><button type="button" data-l="abroad">'+t('Abroad')+'</button><button type="button" data-l="iran">'+t('Inside Iran')+'</button></div>'+
   '<p class="hint" id="sa_ir">'+t('A server inside Iran only carries tunnels: no core is installed on it.')+'</p>'+
   '<div id="sa_ab"><label class="f">'+t('Cores to install')+'</label><div class="core-sw sa-cores">'+CORE4.map(function(c){return '<label class="csw"><span class="nm"><b>'+c[1]+'</b></span><span class="sw"><input type="checkbox" data-core="'+c[0]+'" aria-label="'+esc(c[1])+'"><span></span></span></label>'}).join('')+'</div><p class="hint">'+t('Only what you tick is installed. Others can be added later with their switch.')+'</p>'+
-  '<label class="f" for="sa_dm">'+t('Domain (optional, for a real SSL certificate)')+'</label><input id="sa_dm" class="ltr" placeholder="de1.example.com" autocomplete="off" autocapitalize="off"><p class="hint">'+t('It must point straight at the server, not through a CDN, with port 80 open. Without it the server makes its own certificate.')+'</p></div>'+
+  '<label class="f" for="sa_dm">'+t('Domain (optional, for a real SSL certificate)')+'</label><input id="sa_dm" class="ltr" placeholder="de1.example.com" autocomplete="off" autocapitalize="off"><p class="hint">'+t('It must point straight at the server, with port 80 open. Empty = a certificate of its own.')+'</p></div>'+
   '<label class="ku-sw" for="sa_fw"><span class="ku-swt"><b>'+t('Firewall')+'</b><small>'+t('Only SSH and the ports of the panel stay open there')+'</small></span><span class="sw"><input type="checkbox" id="sa_fw" checked><span></span></span></label>'+
   '<button class="btn u-wfull u-mt3" id="sa_go">'+t('Create command')+'</button></div><div id="sa_out"></div>','wide');
  var setLoc=function(l){loc=l;$$('#sa_loc button').forEach(function(b){b.classList.toggle('on',b.dataset.l==l)});$('#sa_ab').hidden=l=='iran';$('#sa_ir').hidden=l!='iran'};
@@ -309,9 +309,9 @@ function waitTick(){var el=$('#sa_steps');if(!el||!SV.wait||!SV.d)return;var s=f
 // the command makes the new machine this server again (tunnels, Xray, its VPN part and SSL come back).
 window.srvMovePanel=function(){location.hash='#backup';var n=0,iv=setInterval(function(){var el=$('#v37move');if(el||++n>40){clearInterval(iv);if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}},150)};
 window.srvReplace=function(id){var s=find(id)||{},a=s.agent||{};
- modal(mhead(t('Replace the machine'),s.name||id)+'<div id="sr_in"><p class="muted" style="margin:0 0 8px">'+t('For a server that is gone (switched off, or its IP filtered). Nothing is deleted: run the new command on the new machine and this server comes back there with its tunnels, Xray, its VPN cores and their ports, its users and SSL.')+'</p>'+
+ modal(mhead(t('Replace the machine'),s.name||id)+'<div id="sr_in"><p class="muted" style="margin:0 0 8px">'+t('Run the new command on the new machine: this server comes back there with everything it had.')+'</p>'+
   '<label class="f">'+t('New address (IP or domain) other servers dial')+'</label><input id="sr_addr" class="ltr" placeholder="'+esc(t('empty = the address it connects from'))+'" value="'+esc(a.addr||'')+'">'+
-  '<ul class="muted" style="margin:8px 0 0;padding-inline-start:18px;font-size:13px"><li>'+t('A domain on this server: point it to the new IP first, so SSL can be taken again.')+'</li><li>'+t('WireGuard and AmneziaWG get new server keys: the Kanki app takes the new files by itself; files imported by hand must be taken again.')+'</li><li>'+t('Make sure the old machine is off: two machines with one identity take turns.')+'</li></ul>'+
+  '<ul class="muted" style="margin:8px 0 0;padding-inline-start:18px;font-size:13px"><li>'+t('A domain on this server: point it to the new IP first, so SSL can be taken again.')+'</li><li>'+t('WireGuard and AmneziaWG get new keys: files imported by hand must be taken again.')+'</li><li>'+t('Make sure the old machine is off: two machines with one identity take turns.')+'</li></ul>'+
   '<button class="btn" style="width:100%;margin-top:12px" id="sr_go">'+t('Make the new command')+'</button></div><div id="sa_out"></div>','wide');
  $('#sr_go').onclick=function(){var me=this;me.disabled=true;
   api('POST','/api/servers/'+q(id)+'/replace',{addr:$('#sr_addr').value.trim()}).then(function(r){$('#sr_in').classList.add('hide');showCmd(r.command,null,id);load(true)}).catch(function(e){me.disabled=false;fail(e)})}};
@@ -337,7 +337,7 @@ window.srvDel=function(key){var s=find(key)||{},sid=s.agent?s.agent.id:'',tl=((T
  kAsk(t('Delete {s}? Everything Kanki put on it is removed there and here: its cores, settings, logs and numbers.').replace('{s}',s.name||'')+(tl.length?' '+t('These tunnels go with it: {l}. The other server stops them and closes their ports.').replace('{l}',tl.map(function(x){return x.name}).join('، ')):''),t('Delete server'),t('Delete'),1).then(function(ok){if(!ok)return;
   toast(t('Removing…'));api('DELETE','/api/servers/'+q(key)+'?tunnels=1').then(function(){toast(t('Removed'));srvClose();load(true)}).catch(fail)})};
 
-window.srvFixPorts=function(){if(!confirm(t("Users' WireGuard / AmneziaWG files of the moved server must be downloaded again (subscription links and the app update by themselves). Continue?")))return;
+window.srvFixPorts=function(){if(!confirm(t("WireGuard and AmneziaWG files of that server must be downloaded again. Continue?")))return;
  toast(t('Checking…'));api('POST','/api/servers/fix-ports').then(function(r){var m=r.moved||[];
   modal(mhead(t(m.length?'Ports moved':'No clash'))+(m.length?'<div class="list">'+m.map(function(x){return '<div class="li"><span><b>'+esc(x.server)+'</b> '+protoName(x.proto)+(x.error?'<small class="bad2">'+esc(x.error)+'</small>':'')+'</span><span class="ltr">'+N(x.old)+' → '+N(x.new)+' '+(x.ok?'✅':'❌')+'</span></div>'}).join('')+'</div>':''));
   load(true);svcReload()}).catch(fail)};

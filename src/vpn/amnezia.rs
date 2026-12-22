@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(cfgs[0].1, conf);
         // 3.77: a short, visual name in the app and a readable file name without an address
         assert_eq!(cfgs[0].0, "🇹🇷 AWG");
-        assert_eq!(file, "Turkey.conf");
+        assert_eq!(file, "Amz.TR.conf");
         let (v, list) = servers_of(&backup(&cfgs, "Windows").unwrap());
         assert_eq!(v["AppPlatform"], "Windows");
         assert_eq!(list[0]["defaultContainer"], "amnezia-awg");

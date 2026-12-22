@@ -1,5 +1,15 @@
 # STATE
 
+## 4.1.0 — the port book, tunnels that heal, campaigns, a smaller panel
+- `servers/ports.rs`: `book` (every `Hold` of every server), `free(app, what)`, `holder`/`refusal`, `tunnel_fits`; `GET /api/ports`. Used by cores, `tunnelapi/routes.rs` (auto port), `xray/panel.rs`, `subiran.rs`; in the page `pbLoad`/`pbHolder`/`xrFreePort` (`03-xray.js`).
+- `tunnelapi`: `strays` (agents whose server is gone), `sweep` (24 h, without tunnels), `health_in` = the panel's servers only.
+- Xray: `vless_enc` + `enc_private`/`enc_public` (`mlkem768x25519plus`); encrypted links stay out of the AmneziaVPN backup; `relay_of` compares the target.
+- `bot/campaign.rs` (`deal_of` = the one place a purchase's discount is decided, `deliver` once a person through `campaign_gifts`, `round` every minute), code rules in `code_rule`; mini app tab «کمپین». Tests: `campaign_tests.rs`, `miniapp-audit.js`.
+- Bot, against cheating: `Wait::Receipt` carries its `Quoted` (plan, price, deal); `orders.proof` = one order a receipt (`RECEIPT_USED`), `proof_look` = the same picture again (only told to the admin); `shop::custom_good` in `plan_on_sale`; `users.gift_gb`/`gift_days` (`txn::gift`, `renew_plan`) and `orders.pct` keep gifts and discounts out of `upgrade::basis`.
+- Pages: `#bots` (Settings), logs = `logsPanel` on the dashboard (`#dash/logs`; `#logs`, `#bot`, `#plans` lead there), core pages open on their servers. `N()` no longer changes digits. `panel.css`: `.redline`, `.warnbox`, slim `.ku-stats`, `.kcb` as wide as its words.
+- Account files: `WgRoute.awg` → `Amz.[Iran.]<CODE>`; `sections.wg` = a plain WireGuard file exists.
+- Needs kanki-tunnel 4.1.0 for the healing part; any 4.x agent works with it.
+
 ## 4.0.0 — one place for each thing, nothing by itself
 - Installs: panel = no core; `core/setup.rs` `Job` runs the embedded installer in the background (`KANKI_ADD_CORE`, `KANKI_DEPS`, `KANKI_OS_UPGRADE`); `servers::missing_cores` → `SyncReq.install` → `cores::install_missing` (one core at a time, failures shown in `switches.cores.*.setup`). Iran = no cores (`access::IRAN_NO_CORES`).
 - Addresses: `agents::main_of` / `cdn_of` / `set_cdn` are the only source (Xray's `XServer.cdn` is a copy filled on load); `tunnelapi::follow_address` re-dials tunnels; `routes::set_via` turns `via` into dial/host/sni.

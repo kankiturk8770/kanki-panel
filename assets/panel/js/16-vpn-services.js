@@ -3,11 +3,12 @@
 // lists the servers that run it (abroad and Iran apart); a row's arrow opens that service's settings
 // on that server (one row at a time, closed on leaving the page or after saving).
 // the tabs every core has (CLAUDE.md, design rules); a core with more adds its own
-var CTABS=[['status','Status'],['servers','Servers'],['tunnel','Tunnel'],['settings','Settings']];
-function ctabOf(sub,tabs){return (tabs||CTABS).some(function(x){return x[0]==sub})?sub:'status'}
-// a core page: the head, its tabs and the body (#<id>); an unknown tab opens the status tab
-function corePage(page,id,icon,title,desc,tabs){tabs=tabs||CTABS;var k=ctabOf(S.sub,tabs);if(S.sub&&k!=S.sub){location.replace('#'+page+'/'+k);return ''}
- $('#pg').innerHTML='<div class="ku">'+kuHead(icon,title,desc)+'<nav class="ptabs ku-tabs" id="'+id+'_tabs">'+kuTabs(page,tabs,k)+'</nav><div id="'+id+'">'+skel()+'</div></div>';return k}
+// (4.1) no page of its own for four numbers and two buttons: they head the list of servers
+var CTABS=[['servers','Servers'],['tunnel','Tunnel'],['settings','Settings']];
+function ctabOf(sub,tabs){tabs=tabs||CTABS;return tabs.some(function(x){return x[0]==sub})?sub:tabs[0][0]}
+// a core page: the head, its tabs and the body (#<id>); an unknown tab opens the first one
+function corePage(page,id,icon,title,desc,tabs,acts){tabs=tabs||CTABS;var k=ctabOf(S.sub,tabs);if(S.sub&&k!=S.sub){location.replace('#'+page+'/'+k);return ''}
+ $('#pg').innerHTML='<div class="ku">'+kuHead(icon,title,desc,acts)+'<nav class="ptabs ku-tabs" id="'+id+'_tabs">'+kuTabs(page,tabs,k)+'</nav><div id="'+id+'">'+skel()+'</div></div>';return k}
 function coreTabsMark(page,id,k,tabs){var el=$('#'+id+'_tabs');if(el)el.innerHTML=kuTabs(page,tabs||CTABS,k)}
 // (3.58.1) a server that serves no user (an Iran relay, or the panel without VPN) is left off every core page
 function srvRelay(s){return !!(s&&s.node&&!s.node.enabled)}
@@ -48,8 +49,8 @@ var PV={wg:{name:'WireGuard',svc:'wireguard',desc:'Plain WireGuard on every VPN 
  hy2:{name:'Hysteria2',svc:'hysteria2',desc:'QUIC-based, fast on lossy internet, with Salamander obfuscation.'}};
 var PD={dir:null,ov:null};
 // (4.0) the settings of each core of its own; what all of them share (DNS, MTU, the connection limit) is on the Cores page
-var CSUB={wg:'Part of every WireGuard config: the app takes a change with its next update, a file must be downloaded again.',
- awg:'Part of every AmneziaWG config. The junk packets belong to the user\'s side, so older configs keep working.',
+var CSUB={wg:'Written in every WireGuard config; a file must be downloaded again after a change.',
+ awg:'Written in every AmneziaWG config; older ones keep working.',
  hy2:'Sent to every server that runs Hysteria2. It restarts there for a moment when one of these changes.'};
 var CSET={wg:[['wg_keepalive','num','Keepalive (seconds)','Keeps the connection open behind mobile networks; 0 = never sent.','25'],
   ['wg_tunnel_on','sw1','Plain WireGuard through the Iran tunnels','Off: no plain WireGuard config goes through the tunnels; AmneziaWG through them stays.']],
@@ -71,28 +72,25 @@ function pvState(p,s){var n=s.node,i=(n&&n.info)||{},sv=(i.services||[]).filter(
  if(!srvUp(s))return ['r',t('No contact'),port];if(sv&&!sv.active)return ['r',t('stopped'),port];return ['g',t('running'),port]}
 var PVT={};
 function protoPage(p){var g='pv_'+p;ACC.open[g]='';ACC.open['tn_'+p]='';
- var k=corePage(p,'pv','shield2',PV[p].name,t(PV[p].desc));if(!k)return;PVT[p]=k;
+ var k=corePage(p,'pv','shield2',PV[p].name,t(PV[p].desc),null,'<button class="b2 sm" onclick="srvProtoAll(\''+p+'\',1)">'+t('On for all users')+'</button><button class="b2 sm" onclick="srvProtoAll(\''+p+'\',0)">'+t('Off for all users')+'</button>');if(!k)return;PVT[p]=k;
  var go=function(quiet){return Promise.all([srvLoad(true),api('GET','/api/overview').catch(function(){return null}),p=='awg'?api('GET','/api/servers/direct').catch(function(){return null}):null]).then(function(r){PD.ov=r[1]||PD.ov;if(r[2])PD.dir=r[2];if(S.page==p)drawPv(p,!quiet)})};
  ACC.draw[g]=function(){drawPv(p,true)};ACC.draw['tn_'+p]=function(){var c=$('#pv_tun');if(c)c.innerHTML=pvTunRows(p)};
  go(false);autoRefresh(function(){go(true)})}
 ['wg','awg','hy2'].forEach(function(p){window['tab_'+p]=function(sub){var k=ctabOf(sub);if(k!=sub){location.replace('#'+p+'/'+k);return}PVT[p]=k;coreTabsMark(p,'pv',k);drawPv(p,true)}});
 function pvList(){return ((SV.d&&SV.d.servers)||[]).filter(function(s){return !!s.node&&!srvRelay(s)})}
 function pvTunRows(p){return coreTunRows(p,'tn_'+p,pvList())}
-function drawPv(p,force){var g='pv_'+p,el=$('#pv'),tab=PVT[p]||'status';if(!el||!SV.d)return;
+function drawPv(p,force){var g='pv_'+p,el=$('#pv'),tab=PVT[p]||'servers';if(!el||!SV.d)return;
  var list=pvList(),run=list.filter(function(s){return pvState(p,s)[0]=='g'}).length,
   viaT=list.filter(function(s){return routeVia(agentOf(s),pvState(p,s)[2])||((s.tunnel||{}).ports||[]).some(function(z){return z.core==p})}).length,ov=PD.ov||{},users=((ov.protocols||{})[p]);
- var stats=kuStats([[t('Running servers'),N(run)+' / '+N(list.length),run<list.length?'y':''],[t('Users with it'),users==null?'—':N(users)],[t('Through a tunnel'),N(viaT)],[t('Servers'),N(list.length)]]);
- if(tab=='status'){if(!force&&$('#pv_st')){$('#pv_st').innerHTML=stats;return}
-  el.innerHTML='<div id="pv_st">'+stats+'</div>'+kuGroup(PV[p].name,null,'',kuLine(t('Every user'),'<button class="b2 sm" onclick="srvProtoAll(\''+jsa(p)+'\',0)">'+t('Off for all users')+'</button><button class="b2 sm" onclick="srvProtoAll(\''+jsa(p)+'\',1)">'+t('On for all users')+'</button>'))+
-   '';return}
+ var stats=kuStats([[t('Running servers'),N(run)+' / '+N(list.length),run<list.length?'y':''],[t('Users with it'),users==null?'—':N(users)],[t('Through a tunnel'),N(viaT)]]);
  if(tab=='tunnel'){if(!force&&accBusy('tn_'+p))return;
   el.innerHTML=(p=='wg'?'<div class="warnbox">'+t('WireGuard reaches users only through a tunnel: choose its Iran server below.')+'</div>':'')+
    kuGroup(t('Second config through the tunnel'),list.length,'','<p class="muted ku-note">'+t('Only for this core. Empty = the tunnel domain of the server (Servers page).')+'</p><div id="pv_tun">'+pvTunRows(p)+'</div>');return}
  if(tab=='settings'){if(!force)return;
   el.innerHTML=setForm('cs_'+p,PV[p].name,CSUB[p],CSET[p])+(p=='awg'?'<div id="pv_dir">'+skel()+'</div>':'');setFill(['cs_'+p]);
   if(p=='awg')dirDraw();return}
- if(!force&&accBusy(g))return;
- el.innerHTML=kuGroup(t('Servers'),list.length,'',list.length?boxes(g,list,function(s){return pvRow(p,s)}):'<p class="muted ku-empty">'+t('No VPN server yet')+' · <a href="#nodes">'+t('Add server')+'</a></p>')}
+ if(!force&&accBusy(g)){if($('#pv_st'))$('#pv_st').innerHTML=stats;return}
+ el.innerHTML='<div id="pv_st">'+stats+'</div>'+kuGroup(t('Servers'),list.length,'',list.length?boxes(g,list,function(s){return pvRow(p,s)}):'<p class="muted ku-empty">'+t('No VPN server yet')+' · <a href="#nodes">'+t('Add server')+'</a></p>')}
 
 window.srvByNode=function(nid){return srvByNode(nid)};
 function pvRow(p,s){var st=pvState(p,s),port=st[2];
@@ -108,7 +106,7 @@ function pvBody(p,s){var n=s.node,i=n.info||{},st=pvState(p,s),port=st[2],k=s.ke
   '<span>·</span><span>'+t('Users connect to')+': <b class="ltr">'+esc(n.effective_endpoint||'—')+'</b> <a href="#nodes" style="font-size:12px">'+t('change in Servers')+'</a></span></div>'+
   '<div class="kxr-line">'+(r?viaLine(r,s.name):'<span>'+t('No tunnel carries this port: users connect to the server directly')+'</span>')+'</div>';
  if(port||st[0]!='n')h+='<div class="kxr-sec">'+t('UDP port')+'</div><div class="kxm-row"><div><input id="pv_p" class="ltr" inputmode="numeric" value="'+esc(String(port||''))+'"></div><button class="btn sm" id="pv_ps">'+t('Save port')+'</button></div><div class="kxm-warn" id="pv_pw"></div>'+
-  (p!='hy2'?'<p class="muted" style="font-size:12px;margin:2px">'+t("Users' WireGuard / AmneziaWG files of this server must be downloaded again after a port change; subscription links and the app update by themselves.")+'</p>':'');
+  (p!='hy2'?'<p class="muted" style="font-size:12px;margin:2px">'+t("After a port change the files must be downloaded again; links and the app follow by themselves.")+'</p>':'');
  if(p=='awg'&&(i.awg||[]).length)h+='<div class="kxr-sec">'+t('Obfuscation')+'</div><div class="kxp-ports">'+(i.awg||[]).map(function(x){return '<span>'+esc(x[0])+' '+esc(x[1])+'</span>'}).join('')+'</div>';
  if(p=='awg'){var d=((PD.dir&&PD.dir.servers)||[]).filter(function(x){return x.node==n.id})[0];
   if(d)h+='<div class="kxr-sec">'+t('Direct name')+'</div><div class="kxr-line"><b class="ltr">'+esc(d.host||'—')+'</b><span>·</span><span>'+t('Point it at')+' <b class="ltr">'+esc(d.ip||'—')+'</b></span><span>·</span><span>'+dirSt(d)+'</span></div>'}
@@ -122,7 +120,7 @@ function pvBody(p,s){var n=s.node,i=n.info||{},st=pvState(p,s),port=st[2],k=s.ke
 function dirSt(r){return !r.host?'<span class="muted">'+t('Country not known yet')+'</span>':r.ok?'✅ '+t('Points at this server'):((r.points_to||[]).length?'⚠️ '+t('Points elsewhere')+' <span class="ltr muted">'+esc(r.points_to.join(', '))+'</span>':'⚪ '+t('Not set yet'))}
 function dirDraw(){var el=$('#pv_dir'),d=PD.dir;if(!el||!d)return;
  el.innerHTML=kuGroup(t('Direct domains'),(d.servers||[]).length,'<button class="b2 sm" onclick="svcDirBase()">'+t('Change the base domain')+'</button>',
-  '<p class="muted ku-note">'+t("Make each direct name an A record pointing at the server's IP (Cloudflare: DNS only, grey cloud). Until it points right, the app gets the server's own address.")+' *.<span class="ltr">'+esc(d.base||'—')+'</span></p>'+
+  '<p class="muted ku-note">'+t("Point each name at its server's IP (A record, no proxy). Until then the app gets the IP.")+' *.<span class="ltr">'+esc(d.base||'—')+'</span></p>'+
   (d.servers||[]).map(function(r){return kuItem({dot:r.ok?'g':r.host?'y':'',flag:fl(r.cc),name:esc(r.name),tags:'<span class="ku-tag">'+dirSt(r)+'</span>'+kuTag(t(r.via=='direct'?'Direct':'Tunnel')),
    addr:'<b>'+esc(r.host||'—')+'</b> → '+esc(r.ip||'—')})}).join(''))}
 window.svcDirBase=function(){var v=prompt(t('Base domain for the direct names (like example.com); empty = the panel domain without its first part'),(PD.dir&&PD.dir.base)||'');if(v===null)return;

@@ -491,30 +491,20 @@ mod cert_tests {
     }
 }
 
-/// TCP ports already used on server `sid`: port 80 (the SSL check), this link's own local ports, every other
-/// tunnel's TCP ports there (the controller's `needs`) and the enabled Xray inbounds there.
+/// TCP ports already used on server `sid`: port 80 (the SSL check), this link's own local ports and everything else
+/// the port book has there. A program that listens there now is named by `port_busy` instead (this link's own listener
+/// is one of them).
 fn taken_ports(app: &App, sid: &str) -> Vec<u16> {
+    use crate::ports::Kind;
     let own = settings(app).tunnel_id;
     let mut v = vec![80, LOCAL_PORT, LOCAL_TLS_PORT];
-    for t in crate::tunnelapi::tunnels()
-        .iter()
-        .filter(|t| t.enabled && t.id != own)
-    {
-        v.extend(
-            t.needs
-                .iter()
-                .filter(|(s, _, udp)| s == sid && !udp)
-                .map(|(_, p, _)| *p),
-        );
-    }
     v.extend(
-        crate::xray::panel::settings(app)
-            .inbounds
+        crate::ports::book(app)
             .iter()
-            .filter(|i| i.enabled && i.server == sid)
-            .map(|i| i.port),
+            .filter(|h| h.server == sid && !h.udp && h.kind != Kind::Program)
+            .filter(|h| !(h.kind == Kind::Tunnel && h.id == own))
+            .map(|h| h.port),
     );
-    v.retain(|p| *p > 0);
     v.sort_unstable();
     v.dedup();
     v

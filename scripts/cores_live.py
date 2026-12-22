@@ -271,6 +271,7 @@ def xray_inbounds(user: dict[str, Any], target: str) -> None:
         ("VLESS WebSocket", {"protocol": "vless", "network": "ws", "security": "none", "port": 24434}),
         ("Trojan TCP TLS", {"protocol": "trojan", "network": "tcp", "security": "tls", "acme": True, "sni": DOMAIN, "port": 24435}),
         ("VMess HTTPUpgrade", {"protocol": "vmess", "network": "httpupgrade", "security": "none", "port": 24436}),
+        ("VLESS XHTTP encrypted", {"protocol": "vless", "network": "xhttp", "mode": "auto", "security": "none", "vless_enc": "random", "port": 24439}),
         ("VLESS mKCP", {"protocol": "vless", "network": "kcp", "security": "none", "port": 24437}),
         ("Shadowsocks 2022", {"protocol": "shadowsocks", "network": "tcp", "security": "none", "ss_method": "2022-blake3-aes-128-gcm", "port": 24438}),
     ]
@@ -346,7 +347,7 @@ def firewall(user: dict[str, Any], up: set[str]) -> None:
     check("firewall: on, and the panel confirms the server still works", bool(wait("the firewall", confirmed, 200)), str(api.must("GET", "/api/firewall")["servers"][0])[:600])
     open_now = rules()
     check("firewall: SSH and the panel stay open", {"22/tcp", "2053/tcp"} <= open_now, str(open_now))
-    known = {"22", "80", "2053"} | {str(p) for p in me()["ports"].values()} | {str(p) for p in range(24431, 24439)}
+    known = {"22", "80", "2053"} | {str(p) for p in me()["ports"].values()} | {str(p) for p in range(24431, 24440)}
     extra = sorted(r for r in open_now if r.split("/")[0] not in known)
     check("firewall: nothing else is open", not extra, str(extra))
     if "awg" in up:

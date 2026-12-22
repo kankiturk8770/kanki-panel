@@ -86,9 +86,18 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
         (a["local"] != json!(true), a["name"].as_str())
             .cmp(&(b["local"] != json!(true), b["name"].as_str()))
     });
+    // agents of servers the panel no longer has that tunnels still name: shown until the admin deletes them
+    let strays: Vec<Value> = super::strays(&s, &super::known_servers(&app))
+        .into_iter()
+        .filter(|(_, on)| !on.is_empty())
+        .map(|(a, on)| {
+            json!({ "id": a.id, "name": a.name, "seen_at": a.seen_at, "online": a.online(now),
+                "tunnels": on.iter().map(|t| t.name.clone()).collect::<Vec<_>>() })
+        })
+        .collect();
     Json(json!({
         "configured": client::settings(&app).is_set(),
-        "at": s.at, "error": s.error,
+        "at": s.at, "error": s.error, "strays": strays,
         "tunnels": rows(&app, &s), "routes": s.routes, "servers": servers,
     }))
     .into_response()
@@ -177,7 +186,16 @@ fn set_via(app: &App, o: &mut serde_json::Map<String, Value>) -> Result<(), Stri
             if text(o, "transport") != "wss" {
                 return Err("only the WSS transport goes through a CDN".into());
             }
-            let port = o.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
+            let mut port = o.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
+            if port == 0 {
+                let holds = crate::ports::book(app);
+                port = CDN_PORTS
+                    .iter()
+                    .find(|p| crate::ports::holder(&holds, &sid, **p, false, |_| false).is_none())
+                    .map(|p| u64::from(*p))
+                    .ok_or("every port a CDN passes is already used on this server")?;
+                o.insert("port".into(), json!(port));
+            }
             if !CDN_PORTS.iter().any(|p| u64::from(*p) == port) {
                 return Err(
                     "a CDN passes only the ports 443, 2053, 2083, 2087, 2096 and 8443".into(),
@@ -192,10 +210,31 @@ fn set_via(app: &App, o: &mut serde_json::Map<String, Value>) -> Result<(), Stri
     Ok(())
 }
 
-/// The admin's tunnel as the controller takes it: known fields only, ends translated to agent ids
-fn to_controller(app: &App, b: &Value) -> Result<Value, String> {
+/// A tunnel left without a port of its own gets one nothing uses on any server (the controller knows only the other
+/// tunnels' ports, not the cores' and the inbounds')
+fn set_ports(app: &App, o: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    let none = |v: Option<&Value>| v.and_then(|p| p.as_u64()).unwrap_or(0) == 0;
+    let kind = o.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    let (link, awg) = (matches!(kind, "" | "link"), kind == "awg");
+    let wrap = awg && o.get("awg").is_some_and(|a| a["wrap"] == true);
+    if (link || wrap) && none(o.get("port")) {
+        o.insert("port".into(), json!(crate::ports::free(app, "tunnel")?));
+    }
+    if awg && none(o.get("awg").map(|a| &a["port"])) {
+        let p = crate::ports::free(app, "awg")?;
+        if let Some(a) = o.get_mut("awg").filter(|a| a.is_object()) {
+            a["port"] = json!(p);
+        }
+    }
+    Ok(())
+}
+
+/// The admin's tunnel as the controller takes it: known fields only, ends translated to agent ids, on ports that
+/// belong to nothing else on their servers. `id`: the tunnel being changed (None = a new one)
+fn to_controller(app: &App, b: &Value, id: Option<&str>) -> Result<Value, String> {
     let mut o = b.as_object().ok_or("a tunnel is a JSON object")?.clone();
     set_via(app, &mut o)?;
+    set_ports(app, &mut o)?;
     if let Some(k) = o.keys().find(|k| !TUNNEL_FIELDS.contains(&k.as_str())) {
         return Err(format!(
             "unknown field: {}",
@@ -210,6 +249,7 @@ fn to_controller(app: &App, b: &Value) -> Result<Value, String> {
         }
         out.insert(end.into(), json!(agent_id(sid)));
     }
+    crate::ports::tunnel_fits(app, &Value::Object(o), id)?;
     Ok(Value::Object(out))
 }
 
@@ -234,7 +274,7 @@ fn ends_of(b: &Value) -> Vec<String> {
 
 async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "nodes");
-    let body = match to_controller(&app, &b) {
+    let body = match to_controller(&app, &b, None) {
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
@@ -259,7 +299,7 @@ async fn edit(
     if !id_ok(&id) {
         return err(StatusCode::BAD_REQUEST, "bad tunnel id");
     }
-    let body = match to_controller(&app, &b) {
+    let body = match to_controller(&app, &b, Some(&id)) {
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
@@ -364,6 +404,8 @@ async fn join(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Response
     }
 }
 
+/// Takes a server's agent off the controller. The agent of a server the panel no longer has goes with its tunnels
+/// (nothing else in the panel can reach them any more); any other must have none
 async fn agent_del(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Response {
     guard!(app, h, "nodes");
     if sid != "local" && !id_ok(&sid) {
@@ -373,10 +415,15 @@ async fn agent_del(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Res
         Ok(c) => c,
         Err(r) => return r,
     };
+    let with = if known_server(&app, &sid) {
+        ""
+    } else {
+        "?tunnels=1"
+    };
     let r = c
         .call(
             reqwest::Method::DELETE,
-            &format!("/v1/agents/{}", agent_id(&sid)),
+            &format!("/v1/agents/{}{}", agent_id(&sid), with),
             None,
         )
         .await;
@@ -445,6 +492,7 @@ mod tests {
         let ok = to_controller(
             &app,
             &json!({ "name": "a", "entry": "local", "exit": "local", "tcp": ["443"] }),
+            None,
         )
         .unwrap();
         // the panel's own server is the controller's agent "panel"
@@ -457,7 +505,7 @@ mod tests {
             json!({ "name": "a", "entry": "local" }),
             json!(["not", "an", "object"]),
         ] {
-            assert!(to_controller(&app, &bad).is_err(), "{}", bad);
+            assert!(to_controller(&app, &bad, None).is_err(), "{}", bad);
         }
         assert!(id_ok("t1abc") && id_ok("x-1"));
         assert!(!id_ok("") && !id_ok("../v1") && !id_ok("A") && !id_ok(&"a".repeat(MAX_ID + 1)));
@@ -499,28 +547,33 @@ mod via_tests {
     #[test]
     fn a_tunnel_dials_the_address_that_was_chosen() {
         let app = app();
-        let v = to_controller(&app, &tunnel("cdn", json!({}))).unwrap();
+        let v = to_controller(&app, &tunnel("cdn", json!({})), None).unwrap();
         for k in ["dial", "host", "sni"] {
             assert_eq!(v[k], "cdn.example.com", "{}", k);
         }
         assert!(v.get("via").is_none());
         // back to the main address: nothing of the CDN stays
         let was = json!({ "sni": "cdn.example.com", "host": "cdn.example.com" });
-        let v = to_controller(&app, &tunnel("main", was)).unwrap();
+        let v = to_controller(&app, &tunnel("main", was), None).unwrap();
         assert_eq!(
             (&v["dial"], &v["sni"], &v["host"]),
             (&json!("ir.example.com"), &json!(""), &json!(""))
         );
         // direct: the exit listens
-        let v = to_controller(&app, &tunnel("main", json!({ "mode": "direct" }))).unwrap();
+        let v = to_controller(&app, &tunnel("main", json!({ "mode": "direct" })), None).unwrap();
         assert_eq!(v["dial"], "5.6.7.8");
         // a name of the admin's own in the hello is left alone
-        let v = to_controller(&app, &tunnel("main", json!({ "sni": "www.example.org" }))).unwrap();
+        let v = to_controller(
+            &app,
+            &tunnel("main", json!({ "sni": "www.example.org" })),
+            None,
+        )
+        .unwrap();
         assert_eq!(v["sni"], "www.example.org");
         // an older page sends no `via`: its fields go through as they are
         let mut old = tunnel("main", json!({ "dial": "9.9.9.9" }));
         old.as_object_mut().unwrap().remove("via");
-        assert_eq!(to_controller(&app, &old).unwrap()["dial"], "9.9.9.9");
+        assert_eq!(to_controller(&app, &old, None).unwrap()["dial"], "9.9.9.9");
     }
 
     #[test]
@@ -532,9 +585,55 @@ mod via_tests {
             (tunnel("cdn", json!({ "mode": "direct" })), "no CDN address"),
             (tunnel("x", json!({})), "main or cdn"),
         ] {
-            let e = to_controller(&app, &bad).unwrap_err();
+            let e = to_controller(&app, &bad, None).unwrap_err();
             assert!(e.contains(why), "{}", e);
         }
+    }
+
+    /// A tunnel left without a port gets one nothing uses, and one that would take a core's port is refused
+    #[test]
+    fn a_tunnel_gets_a_free_port_and_never_a_core_s() {
+        let app = app();
+        crate::tunnelapi::test_set(vec![crate::tunnelapi::Tunnel {
+            id: "t1".into(),
+            needs: vec![("ir1".into(), 20000, false)],
+            ..Default::default()
+        }]);
+        let mut t = tunnel("main", json!({ "transport": "hq", "udp": ["51820"] }));
+        t["port"] = json!(0);
+        assert_eq!(to_controller(&app, &t, None).unwrap()["port"], 20001);
+        // through the CDN: one of the ports it passes
+        t["transport"] = json!("wss");
+        t["via"] = json!("cdn");
+        let p = to_controller(&app, &t, None).unwrap()["port"]
+            .as_u64()
+            .unwrap();
+        assert!(CDN_PORTS.iter().any(|x| u64::from(*x) == p), "{}", p);
+        // an AmneziaWG link: its own port, from the AmneziaWG range
+        let awg = json!({ "name": "t", "kind": "awg", "entry": "ir1", "exit": "de1", "mode": "direct", "awg": { "profile": "classic" } });
+        let v = to_controller(&app, &awg, None).unwrap();
+        assert!(v["awg"]["port"].as_u64().unwrap() >= 51820);
+        // Germany's WireGuard port cannot be the tunnel's
+        crate::agents::save_servers(
+            &app,
+            &[
+                crate::agents::TServer {
+                    id: "ir1".into(),
+                    ..Default::default()
+                },
+                crate::agents::TServer {
+                    id: "de1".into(),
+                    ports: vec![51820, 0, 0],
+                    ..Default::default()
+                },
+            ],
+        );
+        let mut t = tunnel(
+            "main",
+            json!({ "transport": "hq", "mode": "direct", "udp": ["51820"] }),
+        );
+        t["port"] = json!(51820);
+        assert!(to_controller(&app, &t, None).unwrap_err().contains("51820"));
     }
 
     #[test]

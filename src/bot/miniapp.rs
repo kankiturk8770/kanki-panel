@@ -312,6 +312,7 @@ pub const BOT_KEYS: &[&str] = &[
     "cp_users",
     "price_rules",
     "pricing",
+    "upgrade_credit_pct",
     "game_protocols",
     "v2ray_protocols",
 ];
@@ -341,6 +342,7 @@ fn bridge_ok(method: &str, path: &str) -> bool {
             exact("/api/settings")
                 || exact("/api/plans")
                 || exact("/api/discounts")
+                || exact("/api/campaigns")
                 || exact("/api/channel")
                 || exact("/api/app-msg")
                 || exact("/api/overview")
@@ -350,6 +352,7 @@ fn bridge_ok(method: &str, path: &str) -> bool {
             exact("/api/settings")
                 || exact("/api/plans/category")
                 || under("/api/plans/")
+                || under("/api/campaigns/")
                 || exact("/api/channel")
                 || exact("/api/app-msg")
         }
@@ -358,12 +361,18 @@ fn bridge_ok(method: &str, path: &str) -> bool {
                 || exact("/api/plans/bulk")
                 || exact("/api/plans/standard")
                 || exact("/api/discounts")
+                || exact("/api/campaigns")
                 || exact("/api/channel/preview")
                 || exact("/api/channel/post")
                 || exact("/api/channel/ai-test")
                 || exact("/api/channel/campaign")
         }
-        "DELETE" => under("/api/plans/") || under("/api/discounts/") || exact("/api/app-msg"),
+        "DELETE" => {
+            under("/api/plans/")
+                || under("/api/discounts/")
+                || under("/api/campaigns/")
+                || exact("/api/app-msg")
+        }
         _ => false,
     }
 }
@@ -1416,10 +1425,11 @@ async fn file(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, Stri
 
 /// GET /tg/api/shop: the plans on sale (with their button colour) and the custom purchase rules
 async fn shop(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = who(&app, &h) {
-        return r;
-    }
-    let plans: Vec<Value> = app.db.with(|c| {
+    let tg = match who(&app, &h) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let mut plans: Vec<Value> = app.db.with(|c| {
         let Ok(mut s) = c.prepare("SELECT id,name,COALESCE(days,0),COALESCE(gb,0),COALESCE(toman,0),COALESCE(conns,1),COALESCE(countries,0),COALESCE(category,''),COALESCE(style,''),COALESCE(service,'vip'),COALESCE(badge,''),COALESCE(old_toman,0) FROM plans WHERE active=1 ORDER BY days, conns, toman") else { return vec![] };
         let rows = s.query_map([], |r| Ok(json!({
             "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "days": r.get::<_, i64>(2)?, "gb": r.get::<_, f64>(3)?,
@@ -1431,6 +1441,37 @@ async fn shop(State(app): St, h: HeaderMap) -> Response {
             Err(_) => vec![],
         }
     });
+    // 4.1: what a running campaign takes off or adds for this customer, worked out here as the bot does at the payment
+    let bot = crate::bot::running();
+    let offer = bot.as_ref().map(|b| b.offer_pct(tg)).unwrap_or(0);
+    for p in plans.iter_mut() {
+        let (service, toman) = (
+            p["service"].as_str().unwrap_or("vip").to_string(),
+            p["toman"].as_i64().unwrap_or(0),
+        );
+        for (kind, offer) in [("new", offer), ("renew", 0)] {
+            let buy = crate::campaign::Buy {
+                tg,
+                kind,
+                service: &service,
+                toman,
+            };
+            let own = crate::campaign::Own {
+                offer_pct: offer,
+                ..Default::default()
+            };
+            match app
+                .db
+                .with(|c| crate::campaign::deal_of(c, &buy, &own, now()))
+            {
+                Ok(d) => {
+                    p["deals"][kind] = json!({ "pct": d.pct, "title": d.title, "bonus": d.bonus_text,
+                        "toman": if toman > 0 { crate::appapi::discounted(toman, d.pct) } else { 0 } })
+                }
+                Err(e) => eprintln!("miniapp: a deal was not worked out: {}", e),
+            }
+        }
+    }
     let on = app.db.on("sales_on");
     // the header's badge: how many servers answer now (only counts, never a name or an address)
     let (up, all): (i64, i64) = app.db.with(|c| c.query_row(
@@ -1451,7 +1492,7 @@ async fn shop(State(app): St, h: HeaderMap) -> Response {
             )
         })
         .collect();
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "sales": on, "plans": plans, "custom": crate::shop::custom_json(&app.db), "live": live, "locs": locs }))).into_response()
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "sales": on, "plans": plans, "custom": crate::shop::custom_json(&app.db), "live": live, "locs": locs, "campaigns": crate::campaign::shown(&app, now()) }))).into_response()
 }
 
 /// POST /tg/api/buy {pid} or {svc, gb, days, users} (+ renew: <account>, name): the bot shows that plan and the

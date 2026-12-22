@@ -79,6 +79,8 @@ mod direct;
 mod domain;
 #[path = "servers/exitgeo.rs"]
 mod exitgeo;
+#[path = "servers/ports.rs"]
+mod ports;
 #[path = "servers/servers.rs"]
 mod servers;
 #[path = "servers/traffic.rs"]
@@ -127,6 +129,8 @@ mod appapi;
 mod bot;
 #[path = "bot/buttons.rs"]
 mod buttons;
+#[path = "bot/campaign.rs"]
+mod campaign;
 #[path = "bot/channel.rs"]
 mod channel;
 #[path = "bot/miniapp.rs"]

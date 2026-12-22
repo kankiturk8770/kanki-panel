@@ -371,17 +371,20 @@ if(S.v2ray){
     '<button type="button" class="cpy" data-v2="'+(+g.i)+'" aria-label="کپی کانفیگ‌های '+esc(g.fa||g.country)+'">'+I.cp+'کپی</button></div>'}).join('')+'</div></div></div>'}
  else body='<p class="empty">فعلاً کانفیگی برای این اشتراک فعال نیست.</p>';
  P.push(['v2','V2Ray','#CBD5E1',body])}
-if(S.amnezia&&D.amnezia)
- P.push(['am','Amnezia','#F97316','<button type="button" class="b2 solid" id="amd" style="--ac:#F97316">'+I.dl+'دانلود فایل بکاپ '+L('AmneziaVPN')+'</button>'+
-  '<p class="hint1">یک فایل برای آیفون، اندروید و ویندوز — در بخش '+L('Restore')+' وارد کنید</p>']);
-if(S.wg&&wg.length){
- var by={},ord=[];wg.forEach(function(x,i){var k=x.cc||'?';if(!by[k]){by[k]={x:x,l:[]};ord.push(k)}by[k].l.push(i)});
- P.push(['wg','WireGuard','#34D399',ord.map(function(k){var g=by[k];
+// the files of one kind by country. (4.1) a file of the Amnezia kind opens only in its own apps, straight or through
+// Iran; a plain WireGuard one opens anywhere and always goes through Iran: they are never in one list
+function files(kind){var by={},ord=[];wg.forEach(function(x,i){if((x.proto!='WG')!=(kind=='am'))return;var k=x.cc||'?';if(!by[k]){by[k]={x:x,l:[]};ord.push(k)}by[k].l.push(i)});
+ return ord.map(function(k){var g=by[k];
    return '<div class="grp"><button type="button" class="row-b" aria-expanded="false"><span class="fl">'+esc(g.x.flag||'🌐')+'</span><span class="rt"><b>'+esc(g.x.fa||g.x.country)+' <small>· '+g.l.length+' فایل</small></b></span>'+I.chev+'</button>'+
     '<div class="fold"><div><div class="files">'+g.l.map(function(i){var x=wg[i];
-     return '<div class="file"><span class="rt"><b>'+(x.iran?'<span class="tag t">تانل ایران</span>':'<span class="tag d">مستقیم</span>')+'</b><small><span class="fn">'+esc(x.file)+'</span></small></span>'+
-      '<span class="bs"><button type="button" class="ib" data-wd="'+i+'" aria-label="دانلود '+esc(x.file)+'">'+I.dl+'</button><button type="button" class="ib" data-wc="'+i+'" aria-label="کپی '+esc(x.file)+'">'+I.cp+'</button><button type="button" class="ib" data-wq="'+i+'" aria-label="QR '+esc(x.file)+'">'+I.qr+'</button></span></div>'}).join('')+'</div></div></div></div>'}).join('')+
-  '<p class="hint1">'+I.info+'بهترین برنامه برای این فایل‌ها '+L('AmneziaVPN')+' است</p>'])}
+     return '<div class="file"><span class="rt"><b>'+(x.iran?'<span class="tag t">از راه ایران</span>':'<span class="tag d">مستقیم</span>')+'</b><small><span class="fn">'+esc(x.file)+'</span></small></span>'+
+      '<span class="bs"><button type="button" class="ib" data-wd="'+i+'" aria-label="دانلود '+esc(x.file)+'">'+I.dl+'</button><button type="button" class="ib" data-wc="'+i+'" aria-label="کپی '+esc(x.file)+'">'+I.cp+'</button><button type="button" class="ib" data-wq="'+i+'" aria-label="QR '+esc(x.file)+'">'+I.qr+'</button></span></div>'}).join('')+'</div></div></div></div>'}).join('')}
+if(S.amnezia&&D.amnezia){var af=files('am');
+ P.push(['am','Amnezia','#F97316','<button type="button" class="b2 solid" id="amd" style="--ac:#F97316">'+I.dl+'دانلود فایل بکاپ '+L('AmneziaVPN')+'</button>'+
+  '<p class="hint1">یک فایل برای آیفون، اندروید و ویندوز — در بخش '+L('Restore')+' وارد کنید</p>'+
+  (af?af+'<p class="hint1">'+I.info+'فایل جدای هر کشور؛ فقط با برنامه‌ی '+L('AmneziaVPN')+' باز می‌شود</p>':'')])}
+var wf=files('wg');
+if(S.wg&&wf)P.push(['wg','WireGuard','#34D399',wf+'<p class="hint1">'+I.info+'با هر برنامه‌ی '+L('WireGuard')+' کار می‌کند؛ همه از راه ایران وصل می‌شوند</p>']);
 
 // ---- downloads and a short guide (only the apps of this tier)
 var ua=navigator.userAgent,OS=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&'ontouchend' in document)?'i':/Android/.test(ua)?'a':'w';

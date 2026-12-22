@@ -93,6 +93,8 @@ const NAME_ERR: &str = "name: English letters and digits only, 3-12 characters, 
 /// (the import fails with "Invalid name"). 3.77: the name says where the config leaves to the internet and how it
 /// gets there, never an address: `Germany.conf` straight, `Iran.Germany.conf` through the Iran tunnel; a long
 /// country name is its code (`NL`, `UK`), and a second config of the same route gets a number (`Iran.DE2.conf`).
+/// 4.1: a config only the Amnezia apps open says so (`Amz.DE.conf`, `Amz.Iran.DE.conf`): in the plain WireGuard app it
+/// never connects.
 /// `tunnel`: the copy through the server's tunnel.
 pub fn conf_file_name_via(app: &App, u: &User, n: &Node, proto: &str, tunnel: bool) -> String {
     let nodes = user_nodes(app, u);
@@ -109,7 +111,7 @@ pub fn conf_file_name_via(app: &App, u: &User, n: &Node, proto: &str, tunnel: bo
             for p in ["wireguard", "amneziawg"] {
                 if has.contains(&p) {
                     keys.push((x.id.clone(), t, p));
-                    routes.push(wg_route(app, x, t));
+                    routes.push(wg_route(app, x, t, p));
                 }
             }
         }
@@ -117,7 +119,7 @@ pub fn conf_file_name_via(app: &App, u: &User, n: &Node, proto: &str, tunnel: bo
     let want = (n.id.as_str(), tunnel, proto);
     match keys.iter().position(|k| (k.0.as_str(), k.1, k.2) == want) {
         Some(i) => wg_names(&routes).swap_remove(i),
-        None => wg_names(&[wg_route(app, n, tunnel)]).swap_remove(0),
+        None => wg_names(&[wg_route(app, n, tunnel, proto)]).swap_remove(0),
     }
 }
 
@@ -127,10 +129,13 @@ pub struct WgRoute {
     pub iran: bool,
     /// the exit's country code ("" while unknown)
     pub cc: String,
+    /// AmneziaWG: opens only in the Amnezia apps
+    pub awg: bool,
 }
 
-fn wg_route(app: &App, n: &Node, tunnel: bool) -> WgRoute {
+fn wg_route(app: &App, n: &Node, tunnel: bool, proto: &str) -> WgRoute {
     WgRoute {
+        awg: proto == "amneziawg",
         iran: tunnel || crate::direct::through_tunnel(app, n),
         cc: crate::exitgeo::cc(app, &n.id),
     }
@@ -207,9 +212,9 @@ fn wg_code(cc: &str) -> String {
 }
 
 /// The file names of a list of configs (same order): `<Country>` or `Iran.<Country>`, a repeat of a route
-/// `<CODE><n>` / `Iran.<CODE><n>`; every stem matches `^[a-zA-Z0-9_.-]{1,15}$` and holds no address.
+/// `<CODE><n>` / `Iran.<CODE><n>`, an AmneziaWG one always `Amz.` and the code; every stem matches `^[a-zA-Z0-9_.-]{1,15}$` and holds no address.
 pub fn wg_names(routes: &[WgRoute]) -> Vec<String> {
-    let mut seen: Vec<(bool, String)> = vec![];
+    let mut seen: Vec<(bool, bool, String)> = vec![];
     routes
         .iter()
         .map(|r| {
@@ -226,19 +231,20 @@ pub fn wg_names(routes: &[WgRoute]) -> Vec<String> {
             } else {
                 ("Server".to_string(), "Srv".to_string())
             };
-            let key = (r.iran, if known { cc.clone() } else { full.clone() });
+            let key = (r.awg, r.iran, if known { cc.clone() } else { full.clone() });
             let n = seen.iter().filter(|k| **k == key).count() + 1;
             seen.push(key);
-            let stem = if n == 1 {
-                full
-            } else {
-                format!("{}{}", code, n)
+            let stem = match (n, r.awg) {
+                (1, false) => full,
+                (1, true) => code,
+                _ => format!("{}{}", code, n),
             };
             let stem = if r.iran {
                 format!("Iran.{}", stem)
             } else {
                 stem
             };
+            let stem = if r.awg { format!("Amz.{}", stem) } else { stem };
             let stem: String = stem
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || "_.-".contains(*c))
@@ -265,6 +271,41 @@ mod conf_name_tests {
         WgRoute {
             iran,
             cc: cc.into(),
+            awg: false,
+        }
+    }
+
+    /// 4.1: a customer opened the AmneziaWG file of a server in the plain WireGuard app, where it can never connect:
+    /// its name says which app it is for, and counting one kind never renames the other
+    #[test]
+    fn a_file_only_the_amnezia_apps_open_says_so() {
+        let a = |iran: bool, cc: &str| WgRoute {
+            awg: true,
+            ..r(iran, cc, "")
+        };
+        let names = wg_names(&[
+            a(false, "DE"),
+            r(true, "DE", ""),
+            a(true, "DE"),
+            a(true, "DE"),
+            a(true, "LU"),
+            a(true, ""),
+            a(true, ""),
+        ]);
+        assert_eq!(
+            names,
+            vec![
+                "Amz.DE.conf",
+                "Iran.Germany.conf",
+                "Amz.Iran.DE.conf",
+                "Amz.Iran.DE2.conf",
+                "Amz.Iran.LU.conf",
+                "Amz.Iran.Srv.conf",
+                "Amz.Iran.Srv2.conf"
+            ]
+        );
+        for n in &names {
+            assert!(ok(n), "{}", n);
         }
     }
 
@@ -881,8 +922,10 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::srvtraffic::router())
         .merge(crate::events::router())
         .merge(crate::servers::router())
+        .merge(crate::ports::router())
         .merge(crate::domain::router())
         .merge(crate::channel::router())
+        .merge(crate::campaign::router())
         .merge(crate::agents::router())
         .merge(crate::tunnelapi::routes::router())
         .merge(crate::xray::panel::router())
@@ -4448,7 +4491,7 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
     json!({
         "sub": sub, "username": u.username, "status": u.status(), "active": u.active(),
         "tier": u.tier().as_str(), "tier_name": u.tier().label(), "strict": u.strict,
-        "sections": { "v2ray": show_v2, "amnezia": backup, "wg": !wg.is_empty() },
+        "sections": { "v2ray": show_v2, "amnezia": backup, "wg": wg.iter().any(|x| x["proto"] == "WG") },
         "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at, "max_conn": u.max_conn,
         "brand": "KANKI VPN", "support": app.db.get("support"),
         // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
@@ -5349,7 +5392,9 @@ pub async fn amnezia_configs(app: &Arc<App>, u: &User) -> Vec<(String, String)> 
     }
     // then every Xray link the app can read (VLESS with Reality or TLS, VMess, Trojan, Shadowsocks); Hysteria2 it cannot
     for (link, cc, via) in crate::xray::panel::user_links_geo(app, u) {
-        if crate::amnezia::server(&link, "Xray").is_none() {
+        // (an encrypted VLESS needs a newer Xray than the app has)
+        let sealed = link.starts_with("vless://") && !link.contains("encryption=none");
+        if sealed || crate::amnezia::server(&link, "Xray").is_none() {
             continue;
         }
         out.push((amnezia_name(via == "tunnel", &cc, "Xray"), link));
@@ -5753,10 +5798,10 @@ mod panel_js_tests {
         assert!(
             at("function kuHead") < at("var FA={")
                 && at("var FA={") < at("function t(k)")
-                && at("function t(k)") < at("function pBot()")
+                && at("function t(k)") < at("function pBots()")
         );
         assert!(
-            at("function pBot()")
+            at("function pBots()")
                 < at(
                     "// ==================================================================== start"
                 )
@@ -6088,7 +6133,9 @@ mod account_page_tests {
             .map(|x| x["file"].as_str().unwrap())
             .collect();
         // AmneziaWG straight to the server (a browser gets no direct WireGuard): the country, never the address
-        assert_eq!(files, vec!["Sweden.conf"]);
+        assert_eq!(files, vec!["Amz.SE.conf"]);
+        // 4.1: a file only the Amnezia apps open is never listed as a WireGuard one
+        assert_eq!(d["sections"]["wg"], false);
         assert!(d["amnezia"].as_bool().unwrap());
         // `/json` without the app's seal: no Hysteria2 link with its password, and Kanki DNS is gone for everyone
         let r = crate::api::master_router(app.clone())
@@ -6216,13 +6263,18 @@ mod users_page_tests {
                 && !js.contains("['users','Xray users']")
                 && !js.contains("function xrUsersTab")
         );
-        assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials']],'Customers']") && js.contains("window.p_trials=p_trials") && js.contains("window.p_plans=p_plans"));
+        assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials']],'Customers']") && js.contains("window.p_trials=p_trials"));
         // the router knows both pages (a page it does not know opens the dashboard)
-        assert!(js.contains("['trials','Trials','users'],['plans','Plans','bot']"));
+        assert!(js.contains("['trials','Trials','users'],"));
         assert!(
             js.contains("api('GET','/api/trials')")
                 && js.contains("api('DELETE','/api/trials/'+id)")
         );
+        // 4.1: what is sold is managed in the sales bot; the panel only connects the two bots, in Settings, and the logs
+        // are at the bottom of the dashboard
+        assert!(!js.contains("p_plans") && !js.contains("/api/plans") && !js.contains("'Sales'"));
+        assert!(js.contains("['settings','','Settings'],['bots','','Bots']"));
+        assert!(js.contains("[['dash','','Dashboard'],['traffic','','Traffic']]"));
     }
 }
 

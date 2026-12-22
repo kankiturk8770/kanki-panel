@@ -10,7 +10,7 @@ pub mod routes;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::RwLock;
@@ -22,6 +22,8 @@ pub const PANEL_AGENT: &str = "panel";
 const REFRESH: Duration = Duration::from_secs(10);
 /// An agent that synced within this many seconds is online (agents sync every 5 s)
 const ONLINE_SECS: i64 = 30;
+/// The agent of a server the panel no longer has goes from the controller this long after it was last heard
+const STRAY_SECS: i64 = 24 * 3600;
 /// A tunnel whose ping is over this is slow (an alert of its own)
 pub const TUNNEL_SLOW_MS: u64 = 800;
 /// How many tunnels a port is followed back through (Iran → Turkey → Germany is two)
@@ -99,6 +101,7 @@ pub struct Agent {
     pub seen_ip: String,
     pub version: String,
     pub join_exp: i64,
+    pub created: i64,
 }
 
 impl Agent {
@@ -257,6 +260,58 @@ pub fn wake() {
     wake_signal().notify_one();
 }
 
+/// The panel server ids an agent may belong to
+fn known_servers(app: &crate::App) -> HashSet<String> {
+    let mut v: HashSet<String> = crate::agents::server_names(app).into_keys().collect();
+    v.insert("local".into());
+    v
+}
+
+/// The agents the panel once made for servers it no longer has (deleted while the controller did not answer, or
+/// before the panel took them off itself), each with the tunnels that still name it. An agent somebody added at
+/// the controller by hand carries no server's name and is never one of them.
+fn strays<'a>(s: &'a Snapshot, known: &HashSet<String>) -> Vec<(&'a Agent, Vec<&'a Tunnel>)> {
+    s.agents
+        .iter()
+        .filter(|a| a.reference == a.id && !known.contains(&server_id(&a.id)))
+        .map(|a| {
+            let on = s
+                .tunnels
+                .iter()
+                .filter(|t| t.entry == a.id || t.exit == a.id)
+                .collect();
+            (a, on)
+        })
+        .collect()
+}
+
+/// Takes the strays nothing uses off the controller, a day after they were last heard: each was reported as an
+/// offline tunnel agent for ever. One that still has tunnels stays for the admin to decide (the tunnels page shows
+/// it): a panel put back from an older backup may not know a server that is in use.
+async fn sweep(app: &crate::App) -> Result<(), String> {
+    let s = snapshot();
+    let now = crate::util::now();
+    let known = known_servers(app);
+    let gone: Vec<String> = strays(&s, &known)
+        .into_iter()
+        .filter(|(a, on)| {
+            on.is_empty() && !a.online(now) && now - a.seen_at.max(a.created) > STRAY_SECS
+        })
+        .map(|(a, _)| a.id.clone())
+        .collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    for id in &gone {
+        forget_agent(app, id).await?;
+        eprintln!(
+            "tunnel controller: the agent {} of a server that was deleted is gone",
+            id
+        );
+    }
+    Ok(())
+}
+
 /// Keeps the copy fresh and the Iran subscription relay's tunnel in step, for the panel's lifetime. This task is
 /// the only one that changes the relay's tunnel on the controller, so two changes never race.
 pub async fn refresh_loop(app: Arc<crate::App>) {
@@ -270,6 +325,10 @@ pub async fn refresh_loop(app: Arc<crate::App>) {
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),
+        };
+        let r = match r {
+            Ok(()) => sweep(&app).await,
+            e => e,
         };
         match r {
             Ok(()) => last_err.clear(),
@@ -632,7 +691,13 @@ fn health_in(
         .map(|x| (x.id, x.node))
         .collect();
     let mut out = vec![];
-    for a in s.agents.iter().filter(|a| a.enrolled) {
+    let known = known_servers(app);
+    // only the panel's own servers: an agent of a server that was deleted is nobody's fault to report
+    for a in s
+        .agents
+        .iter()
+        .filter(|a| a.enrolled && known.contains(&server_id(&a.id)))
+    {
         let sid = server_id(&a.id);
         let node = node_of.get(&sid).cloned().unwrap_or_default();
         // a VPN server that is down itself: its own alert says it once

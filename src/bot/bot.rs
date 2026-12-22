@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 enum Wait {
-    Receipt(String),
+    /// the receipt of a payment by `method`, for exactly what the customer was told to pay
+    Receipt(String, Box<Quoted>),
     Set(String),
     Plan,
     Search,
@@ -57,6 +58,61 @@ struct Pending {
     /// that handover's token: the order its receipt makes is linked to it (its delivery spends the trial's offer)
     intent: String,
 }
+
+/// A purchase as the customer was told to pay for it: a plan opened afterwards, a campaign that ended or a price that
+/// changed meanwhile never changes what a receipt is for
+#[derive(Clone)]
+struct Quoted {
+    pe: Pending,
+    toman: i64,
+    usd: f64,
+    deal: crate::campaign::Deal,
+    at: i64,
+}
+
+/// What a receipt is known by when it is sent again (empty = nothing to know it by)
+#[derive(Default)]
+struct Proof {
+    /// the photo's own id at Telegram, or the transaction's id
+    id: String,
+    /// a photo's size in pixels and bytes: the same picture uploaded again has the same one
+    look: String,
+}
+
+impl Proof {
+    fn photo(m: &Value) -> Proof {
+        let Some(p) = m["photo"].as_array().and_then(|a| a.last()) else {
+            return Proof::default();
+        };
+        let id = p["file_unique_id"].as_str().unwrap_or("");
+        let n = |k: &str| p[k].as_i64().unwrap_or(0);
+        Proof {
+            id: if id.is_empty() {
+                String::new()
+            } else {
+                format!("photo:{}", id)
+            },
+            look: if n("file_size") > 0 {
+                format!("{}x{}:{}", n("width"), n("height"), n("file_size"))
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    fn tx(id: &str) -> Proof {
+        // a link to an explorer ends with the same id; hex is written in both cases
+        let id = id.trim().trim_end_matches('/');
+        let id = id.rsplit(['/', '=']).next().unwrap_or(id);
+        Proof {
+            id: format!("tx:{}", id.to_lowercase()),
+            look: String::new(),
+        }
+    }
+}
+
+/// A quote older than this is named to the admin with its receipt
+const QUOTE_OLD: i64 = 3 * 3600;
 
 impl Default for Pending {
     fn default() -> Self {
@@ -151,6 +207,8 @@ struct Delivered {
     user: User,
     code_ok: bool,
     bonus_gb: f64,
+    /// what a campaign added: (its name, GB, days)
+    campaign: Option<(String, f64, i64)>,
     bank: Option<(f64, i64)>,
     referral: Option<RefOut>,
 }
@@ -189,6 +247,10 @@ struct RefOut {
     days: i64,
     account: Option<String>,
 }
+
+/// Why an order was not written, for the customer
+const DEAL_GONE: &str = "⚠️ این تخفیف دیگر باز نیست یا سفارش باز دیگری با آن دارید. پلن را دوباره انتخاب کنید تا قیمت تازه حساب شود.";
+const RECEIPT_USED: &str = "⛔️ این رسید قبلاً برای یک سفارش ثبت شده است.";
 
 /// Rejected receipts in 24 hours after which a customer's new receipts are refused for the rest of the 24 hours
 const REJECT_LIMIT: i64 = 2;
@@ -545,7 +607,7 @@ fn deliver_tx(
         };
         let lim = if p.gb > 0.0 { t.used_gb() + p.gb } else { 0.0 };
         let note = format!("order #{}", d.oid);
-        c.execute("UPDATE users SET expires_at=?1, limit_gb=?2, max_conn=?3, notes=?4, warned=0, enabled=1 WHERE id=?5",
+        c.execute("UPDATE users SET expires_at=?1, limit_gb=?2, max_conn=?3, notes=?4, warned=0, enabled=1, gift_gb=0, gift_days=0 WHERE id=?5",
             rusqlite::params![exp, lim, p.conns, note, t.id]).map_err(sqlerr)?;
         // the servers the purchase is for, as a new account would get them
         if !d.nodes.is_empty() {
@@ -593,6 +655,11 @@ fn deliver_tx(
         code_ok = c.execute("UPDATE discounts SET uses_left=uses_left-1 WHERE code=?1 AND uses_left>0 AND (COALESCE(expires,0)=0 OR expires>?2)",
             rusqlite::params![d.discount, now()]).map_err(sqlerr)? == 1;
     }
+    let campaign = if d.kind == "upgrade" {
+        None
+    } else {
+        crate::campaign::deliver(c, d.oid, user.id, p.gb)?
+    };
     let bank = bank_tx(c, d.tg, user.id)?;
     let referral = if d.kind == "upgrade" {
         None
@@ -610,6 +677,7 @@ fn deliver_tx(
         user,
         code_ok,
         bonus_gb,
+        campaign,
         bank,
         referral,
     }))
@@ -901,7 +969,7 @@ fn key_title(k: &str) -> String {
         "trial_hours" => "مدت تست (ساعت)".into(),
         "app_trial_mb" => "حجم تست VIP اپلیکیشن (MB)".into(),
         "app_trial_hours" => "مدت تست VIP اپلیکیشن (ساعت)".into(),
-        "app_offer_pct" => "تخفیف خرید اول بعد از تست اپ (درصد، ۰ = خاموش)".into(),
+        "app_offer_pct" => "تخفیف خرید اول بعد از تست اپ (درصد، 0 = خاموش)".into(),
         "app_offer_hours" => "مهلت تخفیف بعد از پایان تست اپ (ساعت)".into(),
         "trial_offer_hours" => "اعتبار تخفیف بعد از تست (ساعت)".into(),
         "back_pct" => "درصد تخفیف بازگشت مشتری (BACK)".into(),
@@ -2928,6 +2996,19 @@ impl Bot {
             .into_iter()
             .find(|(p, a)| p.id == id && (*a || p.custom))
             .map(|x| x.0)
+            // the row of an earlier custom purchase is for sale only at today's price
+            .filter(|p| {
+                !p.custom
+                    || crate::upgrade::target(&p.category).is_some()
+                    || crate::shop::custom_good(
+                        self.db(),
+                        &p.service,
+                        p.gb,
+                        p.days,
+                        p.conns,
+                        p.toman,
+                    )
+            })
     }
 
     fn account_text(&self, u: &User) -> String {
@@ -3619,10 +3700,15 @@ impl Bot {
                 sent |= self.send(chat, &format!("📥 <b>{} · {}</b>\n\n<blockquote expandable>{}</blockquote>\n\n☝️ برای کپی، روی لینک بزنید.", title, esc(&server), ltr(&format!("<code>{}</code>", esc(text.trim())))), None).await.is_some();
             } else {
                 let cap = format!(
-                    "📥 {} · {}\nاسم داخل برنامه: {}",
+                    "📥 {} · {}\nاسم داخل برنامه: {}{}",
                     title,
                     server,
-                    name.trim_end_matches(".conf")
+                    name.trim_end_matches(".conf"),
+                    if proto == "amneziawg" {
+                        "\nفقط با AmneziaVPN، AmneziaWG یا کانکی وصل می‌شود."
+                    } else {
+                        ""
+                    }
                 );
                 sent |= self.send_doc(chat, text.into_bytes(), &name, &cap).await;
             }
@@ -3930,22 +4016,46 @@ impl Bot {
         ik(rows)
     }
 
-    /// The price of a plan for this buyer: a discount code, else (on a new purchase) their first-purchase offer
-    fn price(&self, uid: i64, p: &Plan, pe: &Pending) -> (i64, f64) {
-        // 3.78: an upgrade's price is its invoice (the trade-in credit already off it): no code or offer on top
-        let pct = if pe.kind == "upgrade" {
-            0
-        } else if pe.percent > 0 {
-            pe.percent
-        } else if pe.kind == "new" || pe.kind.is_empty() {
-            self.offer(uid).0
-        } else {
-            0
+    /// This purchase as a campaign or a code judges it
+    fn buy_of<'a>(&self, uid: i64, p: &'a Plan, pe: &'a Pending) -> crate::campaign::Buy<'a> {
+        crate::campaign::Buy {
+            tg: uid,
+            kind: if pe.kind.is_empty() { "new" } else { &pe.kind },
+            service: &p.service,
+            toman: p.toman,
+        }
+    }
+
+    /// What this buyer gets on this plan: the best one of a running campaign, their code (or the app's handover) and,
+    /// on a new purchase, their first-purchase offer; and a campaign's extra volume. Never two reductions together,
+    /// and none on an upgrade (its price is an invoice). What cannot be read is no deal: the plan's own price.
+    fn deal(&self, uid: i64, p: &Plan, pe: &Pending) -> crate::campaign::Deal {
+        let own = crate::campaign::Own {
+            code: &pe.discount,
+            code_pct: pe.percent,
+            offer_pct: if pe.kind.is_empty() || pe.kind == "new" {
+                self.offer(uid).0
+            } else {
+                0
+            },
         };
-        let f = (100 - pct.clamp(0, 100)) as f64 / 100.0;
+        let b = self.buy_of(uid, p, pe);
+        self.db()
+            .with(|c| crate::campaign::deal_of(c, &b, &own, now()))
+            .unwrap_or_else(|e| {
+                eprintln!("bot: the deal of {} was not worked out: {}", uid, e);
+                Default::default()
+            })
+    }
+
+    /// The price of a plan for this buyer (toman, USD) and the deal it comes from
+    fn price(&self, uid: i64, p: &Plan, pe: &Pending) -> (i64, f64, crate::campaign::Deal) {
+        let d = self.deal(uid, p, pe);
+        let f = (100 - d.pct.clamp(0, 100)) as f64 / 100.0;
         (
             ((p.toman as f64) * f).round() as i64,
             ((plan_usd(self.db(), p) * f) * 100.0).round() / 100.0,
+            d,
         )
     }
 
@@ -4354,7 +4464,7 @@ impl Bot {
             return;
         };
         match w {
-            Wait::Receipt(method) => self.got_receipt(uid, chat, &name, &method, m).await,
+            Wait::Receipt(method, q) => self.got_receipt(uid, chat, &name, &method, *q, m).await,
             Wait::TonTx(oid) => {
                 self.drop_typed(m).await;
                 // the same limit as receipts: after REJECT_LIMIT rejected in 24 hours no transaction is taken
@@ -4486,7 +4596,19 @@ impl Bot {
                     .await;
                     return;
                 }
-                match self.code_percent(uid, &code) {
+                let started = self
+                    .pend
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&uid)
+                    .cloned()
+                    .unwrap_or_default();
+                let found = self.code_percent(uid, &code);
+                // a real code that does not take this purchase says why
+                let why = found
+                    .and_then(|_| self.code_rule(uid, &code, &started))
+                    .unwrap_or_else(|| "این کد تخفیف معتبر نیست یا به پایان رسیده است.".into());
+                match found.filter(|_| self.code_rule(uid, &code, &started).is_none()) {
                     Some(p) => {
                         let plan_id = {
                             let mut g = self.pend.lock().unwrap_or_else(|e| e.into_inner());
@@ -4517,7 +4639,7 @@ impl Bot {
                             (pid, "renew") if pe.target > 0 => format!("rpl:{}:{}", pid, pe.target),
                             (pid, _) => format!("pl:{}", pid),
                         };
-                        self.edit_ok(chat, 0, "❌ این کد تخفیف معتبر نیست یا به پایان رسیده است.\n\nلطفاً دوباره ارسال کنید یا بازگردید و بدون کد پرداخت کنید.", Some(ik(vec![vec![b(&self.bt("back"), &back)]]))).await;
+                        self.edit_ok(chat, 0, &format!("❌ {}\n\nلطفاً دوباره ارسال کنید یا بازگردید و بدون کد پرداخت کنید.", why), Some(ik(vec![vec![b(&self.bt("back"), &back)]]))).await;
                     }
                 }
             }
@@ -4585,10 +4707,29 @@ impl Bot {
             rusqlite::params![code, now(), now() - 86400], |r| r.get(0)).ok())
     }
 
+    /// Why a shop code does not take this purchase (its own rules: new or renewal, tier, smallest price, uses of one
+    /// person), for the customer; None = it does. A code that cannot be checked is not taken.
+    fn code_rule(&self, uid: i64, code: &str, pe: &Pending) -> Option<String> {
+        if self.is_personal(code) {
+            return None;
+        }
+        let p = self.plan(pe.plan)?;
+        let b = self.buy_of(uid, &p, pe);
+        self.db()
+            .with(|c| crate::campaign::code_rule(c, code, &b, now()))
+            .unwrap_or_else(|e| {
+                eprintln!("bot: the rules of a code were not read: {}", e);
+                Some("این کد الان بررسی نشد؛ چند لحظه بعد دوباره امتحان کنید.".into())
+            })
+    }
+
     /// Is the discount of this purchase still good (the same code with the same percent)? When it is not, it is
     /// taken off the purchase, so the price is shown again without it.
     fn discount_still_ok(&self, uid: i64, pe: &Pending) -> bool {
-        if pe.discount.is_empty() || self.code_percent(uid, &pe.discount) == Some(pe.percent) {
+        if pe.discount.is_empty()
+            || (self.code_percent(uid, &pe.discount) == Some(pe.percent)
+                && self.code_rule(uid, &pe.discount, pe).is_none())
+        {
             return true;
         }
         if let Some(x) = self
@@ -4631,16 +4772,28 @@ impl Bot {
         .await;
     }
 
-    async fn got_receipt(&self, uid: i64, chat: i64, name: &str, method: &str, m: &Value) {
-        let pe = self
-            .pend
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&uid)
-            .cloned();
-        let Some(pe) = pe else { return };
+    /// The receipt of a payment the customer was told to make (`q`): an order that waits for the admin. The money is on
+    /// its way by now, so nothing that changed since refuses it: the admin sees it with the receipt and decides. Only a
+    /// receipt that already stands for another order is refused at once.
+    async fn got_receipt(
+        &self,
+        uid: i64,
+        chat: i64,
+        name: &str,
+        method: &str,
+        q: Quoted,
+        m: &Value,
+    ) {
+        // the next message is the receipt again (this one was not taken)
+        let again = |q: Quoted| {
+            self.waits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(uid, Wait::Receipt(method.to_string(), Box::new(q)));
+        };
         // at most 3 receipts an hour from one customer (the admins are not flooded with made-up ones)
         if !self.admin(uid) && !crate::limit::hit("receipt", &uid.to_string(), 3, 3600) {
+            again(q);
             self.send(chat, "⏳ رسیدهای شما در صف بررسی هستند.\nبرای ارسال رسید بیشتر، لطفاً یک ساعت بعد اقدام کنید یا با پشتیبانی در تماس باشید.", None).await;
             return;
         }
@@ -4649,12 +4802,11 @@ impl Bot {
             self.send(chat, "⛔️ چند رسید شما در 24 ساعت گذشته رد شده؛ تا پایان این مدت رسید جدید پذیرفته نمی‌شود. برای پیگیری با پشتیبانی تماس بگیرید.", None).await;
             return;
         }
-        let Some(p) = self.plan_on_sale(pe.plan) else {
+        let pe = &q.pe;
+        let Some(p) = self.plan(pe.plan).filter(|p| self.plan_fits(p, pe)) else {
+            self.send(chat, "⚠️ این پلن یا اشتراک دیگر وجود ندارد. اگر پول را واریز کرده‌اید، رسید را برای پشتیبانی بفرستید.", None).await;
             return;
         };
-        if !self.plan_fits(&p, &pe) {
-            return;
-        }
         let photo = m["photo"]
             .as_array()
             .and_then(|a| a.last())
@@ -4664,14 +4816,11 @@ impl Bot {
         let txid = m["text"].as_str().map(|s| s.trim()).filter(|s| {
             method != "card" && (8..=200).contains(&s.len()) && !s.contains(char::is_whitespace)
         });
-        let reference = match (&photo, txid) {
-            (Some(f), _) => f.clone(),
-            (None, Some(t)) => t.to_string(),
+        let (reference, proof) = match (&photo, txid) {
+            (Some(f), _) => (f.clone(), Proof::photo(m)),
+            (None, Some(t)) => (t.to_string(), Proof::tx(t)),
             (None, None) => {
-                self.waits
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(uid, Wait::Receipt(method.to_string()));
+                again(q);
                 let ask = if method == "card" {
                     "📸 لطفاً <b>عکس رسید</b> واریز را بفرستید."
                 } else {
@@ -4681,22 +4830,56 @@ impl Bot {
                 return;
             }
         };
-        // the customer has paid by now: the order is kept, and the admin sees when its code is no longer good
-        let code_ok =
-            pe.discount.is_empty() || self.code_percent(uid, &pe.discount) == Some(pe.percent);
-        let (t, u) = self.price(uid, &p, &pe);
+        // what the admin should know besides the receipt itself
+        let mut warn = vec![];
+        let what = self.buy_of(uid, &p, pe);
+        let open = self
+            .db()
+            .with(|c| crate::campaign::still_open(c, &q.deal, &what, now()))
+            .unwrap_or_else(|e| {
+                eprintln!("bot: the deal of a receipt was not checked: {}", e);
+                false
+            });
+        let code_ok = !q.deal.key.starts_with("code:")
+            || self.code_percent(uid, &pe.discount) == Some(pe.percent);
+        if !(open && code_ok) {
+            warn.push(
+                "⚠️ تخفیف این سفارش دیگر معتبر نیست (تمام، حذف یا منقضی شده، یا سهم این مشتری پر شده)"
+                    .to_string(),
+            );
+        }
+        if now() - q.at > QUOTE_OLD {
+            warn.push(format!(
+                "⏱ مشتری این مبلغ را {} ساعت پیش دیده است",
+                (now() - q.at) / 3600
+            ));
+        }
+        if !m["forward_origin"].is_null() || !m["forward_date"].is_null() {
+            warn.push("↪️ این رسید فوروارد شده است".to_string());
+        }
+        let alike = self.alike(&proof);
+        if !alike.is_empty() {
+            warn.push(format!(
+                "⚠️ این عکس عین رسید سفارش {} است؛ دقیق بررسی کنید",
+                ltr(&alike)
+            ));
+        }
+        let deal = &q.deal;
         let amount = if method == "card" {
-            t.to_string()
+            q.toman.to_string()
         } else {
-            u.to_string()
+            q.usd.to_string()
         };
-        let oid = match self.new_order(uid, &p, &pe, method, &amount, "pending", &reference) {
+        let oid = match self.new_order(
+            uid, &p, pe, deal, method, &amount, "pending", &reference, &proof,
+        ) {
             Ok(oid) => oid,
             Err(why) => {
+                again(q);
                 self.send(
                     chat,
                     &format!(
-                        "{}\nرسید شما را دوباره بفرستید یا با پشتیبانی تماس بگیرید.",
+                        "{}\nرسید همین پرداخت را دوباره بفرستید یا با پشتیبانی تماس بگیرید.",
                         why
                     ),
                     None,
@@ -4706,27 +4889,37 @@ impl Bot {
             }
         };
         // the purchase is an order now: another receipt starts from the plan again (never a second order of it)
-        self.pend
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&uid);
+        {
+            let mut g = self.pend.lock().unwrap_or_else(|e| e.into_inner());
+            if g.get(&uid).is_some_and(|x| x.plan == pe.plan) {
+                g.remove(&uid);
+            }
+        }
         self.edit_ok(chat, 0, &format!("✅ <b>رسید سفارش {} ثبت شد</b>\n\nپس از تأیید پشتیبانی، اشتراک به‌صورت خودکار همین‌جا ارسال می‌شود (معمولاً چند دقیقه).\nنیازی به اقدام دیگری نیست 🙏", ltr(&format!("#{}", oid))), Some(self.home_kb(uid))).await;
-        let offer = if pe.discount.is_empty() && pe.kind != "renew" && !pe.app {
-            self.offer(uid).0
-        } else {
-            0
+        // what the price was lowered by, and what the delivery adds
+        let mut got = match deal.key.as_str() {
+            "offer" => format!("\n🎁 تخفیف خرید اول {}%", deal.pct),
+            "app" => format!("\n📱 تخفیف تست اپ {}%", deal.pct),
+            k if k.starts_with("camp:") => {
+                format!("\n🎉 {} · تخفیف {}%", esc(&deal.title), deal.pct)
+            }
+            k if k.starts_with("code:") => {
+                format!("\n🎟 {} ({}%)", esc(&pe.discount), deal.pct)
+            }
+            _ => String::new(),
         };
-        // 3.82.3: a purchase from the app carries the app trial's offer the panel priced it with
-        let app_offer = if pe.app && pe.discount.is_empty() && pe.percent > 0 {
-            format!("\n📱 تخفیف تست اپ {}%", pe.percent)
-        } else {
-            String::new()
-        };
+        if deal.bonus > 0 {
+            got.push_str(&format!("\n🎉 {}", esc(&deal.bonus_text)));
+        }
+        for w in &warn {
+            got.push_str(&format!("\n{}", w));
+        }
         let cap = format!(
-            "🧾 <b>سفارش جدید #{}</b>\n👤 {} · <code>{}</code>\n📦 {} ({})\n💳 {} · {}{}{}{}",
+            "🧾 <b>سفارش جدید #{}</b>\n👤 {} · <code>{}</code>\n🗂 {}\n📦 {} ({})\n💳 {} · {}{}",
             oid,
             esc(name),
             uid,
+            self.history(uid, oid),
             esc(&p.name),
             match pe.kind.as_str() {
                 "renew" => "تمدید",
@@ -4734,27 +4927,12 @@ impl Bot {
                 _ => "جدید",
             },
             method,
-            amount,
-            if offer > 0 {
-                format!("\n🎁 تخفیف خرید اول {}%", offer)
+            if method == "card" {
+                toman(q.toman)
             } else {
-                String::new()
+                format!("{}$", amount)
             },
-            app_offer,
-            if pe.discount.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "\n🎟 {} ({}%){}",
-                    esc(&pe.discount),
-                    pe.percent,
-                    if code_ok {
-                        ""
-                    } else {
-                        "\n⚠️ این کد تخفیف دیگر معتبر نیست (تمام، حذف یا منقضی شده)"
-                    }
-                )
-            }
+            got
         );
         let kb = ik(vec![vec![
             b("✅ تأیید", &format!("ap:{}", oid)),
@@ -4773,18 +4951,72 @@ impl Bot {
         }
     }
 
+    /// The orders whose receipt was a picture of the very same size: «#12، #15» ("" = none)
+    fn alike(&self, p: &Proof) -> String {
+        if p.look.is_empty() {
+            return String::new();
+        }
+        self.db()
+            .rows(
+                "SELECT id FROM orders WHERE proof_look=?1 ORDER BY id DESC LIMIT 3",
+                [&p.look],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("bot: earlier receipts not read: {}", e);
+                vec![]
+            })
+            .iter()
+            .map(|x| format!("#{}", x))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The customer in one line for the admin who judges a receipt: purchases, rejected receipts, others that wait
+    fn history(&self, uid: i64, but: i64) -> String {
+        let n = |st: &str| {
+            self.db().with(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM orders WHERE tg_id=?1 AND status=?2 AND id<>?3",
+                    rusqlite::params![uid, st, but],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or_else(|e| {
+                    eprintln!("bot: a customer's orders not read: {}", e);
+                    0
+                })
+            })
+        };
+        let (done, bad, open) = (n("done"), n("rejected"), n("pending"));
+        let mut v = vec![if done > 0 {
+            format!("{} خرید", done)
+        } else {
+            "اولین خرید".to_string()
+        }];
+        if bad > 0 {
+            v.push(format!("⚠️ {} رسید ردشده", bad));
+        }
+        if open > 0 {
+            v.push(format!("{} رسید دیگر در صف", open));
+        }
+        v.join(" · ")
+    }
+
     #[allow(clippy::too_many_arguments)]
-    /// The order of a purchase, written before any payment starts. Err (for the customer) when it cannot be written
-    /// or its upgrade quote is no longer good (`upgrade::still_good`): nothing is charged then.
+    /// The order of a purchase, written before any payment starts, with the deal it was priced with. Err (for the
+    /// customer) when it cannot be written, its upgrade quote is no longer good (`upgrade::still_good`), or its deal was
+    /// taken meanwhile (the last use, another order of the same person): nothing is charged then.
     fn new_order(
         &self,
         uid: i64,
         p: &Plan,
         pe: &Pending,
+        deal: &crate::campaign::Deal,
         method: &str,
         amount: &str,
         status: &str,
         reference: &str,
+        proof: &Proof,
     ) -> Result<i64, String> {
         let kind = if pe.kind.is_empty() {
             "new".to_string()
@@ -4799,13 +5031,43 @@ impl Bot {
                 return Err(why);
             }
         }
-        let oid = self.db().with(|c| -> rusqlite::Result<i64> {
-            c.execute(
-                "INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                rusqlite::params![uid, p.id, kind, pe.target, method, amount, status, reference, pe.discount, at, if pe.app { "app" } else { "" }],
-            )?;
-            Ok(c.last_insert_rowid())
-        }).map_err(|e| { eprintln!("bot: order of {} not written: {}", uid, e); "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.".to_string() })?;
+        let b = self.buy_of(uid, p, pe);
+        // a code that a better campaign replaced is not spent
+        let code = if deal.key.starts_with("code:") {
+            pe.discount.as_str()
+        } else {
+            ""
+        };
+        let oid = self
+            .db()
+            .immediate(|c| {
+                let e = |e: rusqlite::Error| e.to_string();
+                if status == "waiting" && !crate::campaign::still_open(c, deal, &b, at).map_err(e)? {
+                    return Ok(Err(DEAL_GONE));
+                }
+                // one receipt, one order: whoever sends it again (a rejected one may be sent once more)
+                let used: bool = !proof.id.is_empty()
+                    && c.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM orders WHERE proof=?1 AND status NOT IN ('rejected','failed'))",
+                        [&proof.id],
+                        |r| r.get(0),
+                    )
+                    .map_err(e)?;
+                if used {
+                    return Ok(Err(RECEIPT_USED));
+                }
+                c.execute(
+                    "INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created,src,deal,bonus,pct,proof,proof_look) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                    rusqlite::params![uid, p.id, kind, pe.target, method, amount, status, reference, code, at, if pe.app { "app" } else { "" }, deal.key, deal.bonus, deal.pct, proof.id, proof.look],
+                )
+                .map_err(e)?;
+                Ok(Ok(c.last_insert_rowid()))
+            })
+            .map_err(|e| {
+                eprintln!("bot: order of {} not written: {}", uid, e);
+                "⚠️ ثبت سفارش نشد؛ چند لحظه بعد دوباره امتحان کنید.".to_string()
+            })?
+            .map_err(|why: &str| why.to_string())?;
         // the code belongs to this order now: an old button of the same purchase cannot use it again
         if !pe.discount.is_empty() {
             if let Some(x) = self
@@ -5588,6 +5850,20 @@ impl Bot {
         } else {
             String::new()
         };
+        // the running campaigns, one line each
+        let offer_line = crate::campaign::shown(&self.app, now())
+            .iter()
+            .filter(|k| k["applies"] == "all" || (k["applies"] == "new") == (pattern == "pl"))
+            .map(|k| {
+                format!(
+                    "{} <b>{}</b>: {}\n",
+                    k["sign"].as_str().unwrap_or("🎉"),
+                    esc(k["title"].as_str().unwrap_or("")),
+                    k["gives"].as_str().unwrap_or("")
+                )
+            })
+            .collect::<String>()
+            + &offer_line;
         let head = tier_head(&self.app, svc);
         let title = format!("{}\n\n{}👇 پلن مورد نظر را انتخاب کنید:", head, offer_line);
         let mut rows: Kb = vec![];
@@ -5632,12 +5908,7 @@ impl Bot {
             .get(&uid)
             .cloned()
             .unwrap_or_default();
-        let (t, u) = self.price(uid, &p, &pe);
-        let offer = if pe.percent == 0 && pe.kind != "renew" {
-            self.offer(uid).0
-        } else {
-            0
-        };
+        let (t, u, deal) = self.price(uid, &p, &pe);
         let mut methods: Vec<(String, String)> = vec![];
         for (m, k) in [
             ("card", "pay_card"),
@@ -5705,10 +5976,8 @@ impl Bot {
             } else {
                 String::new()
             },
-            if offer > 0 && p.toman > t {
+            if p.old_toman.max(p.toman) > t {
                 format!("<s>{}</s>  {}", toman(p.old_toman.max(p.toman)), toman(t))
-            } else if p.old_toman > t && pe.percent == 0 {
-                format!("<s>{}</s>  {}", toman(p.old_toman), toman(t))
             } else {
                 toman(t)
             },
@@ -5718,12 +5987,27 @@ impl Bot {
                 String::new()
             },
             crypto,
-            if pe.percent > 0 {
-                format!("\n\n🎟 تخفیف {} اعمال شد.", pct_fa(pe.percent))
-            } else if offer > 0 {
-                format!("\n\n🎁 تخفیف {} خرید اول شما اعمال شد.", pct_fa(offer))
-            } else {
-                String::new()
+            {
+                let mut s = match deal.key.as_str() {
+                    "" => String::new(),
+                    "offer" => format!("\n\n🎁 تخفیف {} خرید اول شما اعمال شد.", pct_fa(deal.pct)),
+                    k if k.starts_with("camp:") => format!(
+                        "\n\n🎉 {} · تخفیف {} اعمال شد.{}",
+                        esc(&deal.title),
+                        pct_fa(deal.pct),
+                        // the code that was typed gives less: it stays unspent
+                        if pe.discount.is_empty() {
+                            ""
+                        } else {
+                            "\nاز کد شما بیشتر است؛ کدتان مصرف نمی‌شود."
+                        }
+                    ),
+                    _ => format!("\n\n🎟 تخفیف {} اعمال شد.", pct_fa(deal.pct)),
+                };
+                if deal.bonus > 0 {
+                    s.push_str(&format!("\n🎉 {}", esc(&deal.bonus_text)));
+                }
+                s
             }
         );
         self.edit_ok(chat, mid.unwrap_or(0), &txt, Some(ik(rows)))
@@ -5821,7 +6105,7 @@ impl Bot {
         if let Some(why) = self.quote_problem(p.id) {
             return self.edit(chat, mid, &why, home).await;
         }
-        let (t, u) = self.price(uid, &p, &pe);
+        let (t, u, deal) = self.price(uid, &p, &pe);
         let db = self.db();
         // an old button (the method was switched off or the plan has no price for it since)
         if !self.method_ok(method, t, u) {
@@ -5834,12 +6118,19 @@ impl Bot {
                 )
                 .await;
         }
+        let quoted = Quoted {
+            pe: pe.clone(),
+            toman: t,
+            usd: u,
+            deal: deal.clone(),
+            at: now(),
+        };
         match method {
             "card" => {
                 self.waits
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(uid, Wait::Receipt("card".into()));
+                    .insert(uid, Wait::Receipt("card".into(), Box::new(quoted)));
                 self.edit(chat, mid, &format!(
                     "💳 <b>کارت به کارت</b>\n\n💰 مبلغ: <b>{}</b>\n💳 شماره کارت (لمس کنید تا کپی شود):\n<code>{}</code>\n👤 به نام: <b>{}</b>\n\n📸 بعد از واریز، <b>عکس رسید</b> را همین‌جا بفرستید.",
                     toman(t), esc(&card_digits(&db.get("card_number"))), esc(&db.get("card_holder"))), home).await;
@@ -5848,7 +6139,7 @@ impl Bot {
                 self.waits
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(uid, Wait::Receipt("wallet".into()));
+                    .insert(uid, Wait::Receipt("wallet".into(), Box::new(quoted)));
                 // with automatic TON on, TON is paid there (checked on the chain), not by a receipt here
                 let ton = if db.on("ton_on") {
                     String::new()
@@ -5884,8 +6175,8 @@ impl Bot {
                 rows.push(vec![b("⬅️ بازگشت", "home")]);
                 self.edit(chat, mid, &txt, Some(ik(rows))).await;
             }
-            "ton" => self.ton_start(uid, chat, mid, &p, &pe, t).await,
-            "stars" => self.stars_start(uid, chat, mid, &p, &pe, t).await,
+            "ton" => self.ton_start(uid, chat, mid, &p, &pe, (t, &deal)).await,
+            "stars" => self.stars_start(uid, chat, mid, &p, &pe, (t, &deal)).await,
             "np" => {
                 let coins: Vec<(String, String)> = db
                     .get("np_coins")
@@ -5904,7 +6195,17 @@ impl Bot {
                 .await;
             }
             "zp" => {
-                let oid = match self.new_order(uid, &p, &pe, "zp", &t.to_string(), "waiting", "") {
+                let oid = match self.new_order(
+                    uid,
+                    &p,
+                    &pe,
+                    &deal,
+                    "zp",
+                    &t.to_string(),
+                    "waiting",
+                    "",
+                    &Proof::default(),
+                ) {
                     Ok(oid) => oid,
                     Err(why) => return self.edit(chat, mid, &why, home).await,
                 };
@@ -5974,7 +6275,7 @@ impl Bot {
         if !self.discount_still_ok(uid, &pe) {
             return self.discount_gone(uid, chat, &pe).await;
         }
-        let (t, usd) = self.price(uid, &p, &pe);
+        let (t, usd, deal) = self.price(uid, &p, &pe);
         let home = Some(ik(vec![vec![b("⬅️ بازگشت", "home")]]));
         // an old button: the method switched off since, or a coin that is not offered (any text can come in a button)
         if !self.method_ok("np", t, usd) {
@@ -6002,7 +6303,17 @@ impl Bot {
                 )
                 .await;
         }
-        let oid = match self.new_order(uid, &p, &pe, "np", &usd.to_string(), "waiting", "") {
+        let oid = match self.new_order(
+            uid,
+            &p,
+            &pe,
+            &deal,
+            "np",
+            &usd.to_string(),
+            "waiting",
+            "",
+            &Proof::default(),
+        ) {
             Ok(oid) => oid,
             Err(why) => return self.edit(chat, mid, &why, home).await,
         };
@@ -6054,7 +6365,15 @@ impl Bot {
 
     /// An order paid in TON: a fixed amount at today's price and a comment of its own, so its payment is found
     /// on the chain without a receipt; the bot then checks every 20 seconds (and when the customer asks)
-    async fn ton_start(&self, uid: i64, chat: i64, mid: i64, p: &Plan, pe: &Pending, t: i64) {
+    async fn ton_start(
+        &self,
+        uid: i64,
+        chat: i64,
+        mid: i64,
+        p: &Plan,
+        pe: &Pending,
+        (t, deal): (i64, &crate::campaign::Deal),
+    ) {
         let home = Some(ik(vec![vec![b(&self.bt("back"), "home")]]));
         let Some(r) = crate::pay::rates(&self.app).await else {
             return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای TON الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
@@ -6063,7 +6382,17 @@ impl Bot {
         let Some(nano) = crate::pay::ton_nano(t, &r) else {
             return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای TON الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
         };
-        let oid = match self.new_order(uid, p, pe, "ton", &t.to_string(), "waiting", "") {
+        let oid = match self.new_order(
+            uid,
+            p,
+            pe,
+            deal,
+            "ton",
+            &t.to_string(),
+            "waiting",
+            "",
+            &Proof::default(),
+        ) {
             Ok(oid) => oid,
             Err(why) => return self.edit(chat, mid, &why, home).await,
         };
@@ -6355,14 +6684,32 @@ impl Bot {
 
     /// An order paid in Telegram Stars: Telegram's own invoice; the account is made only when Telegram reports
     /// the payment done (successful_payment), never when the button is tapped
-    async fn stars_start(&self, uid: i64, chat: i64, mid: i64, p: &Plan, pe: &Pending, t: i64) {
+    async fn stars_start(
+        &self,
+        uid: i64,
+        chat: i64,
+        mid: i64,
+        p: &Plan,
+        pe: &Pending,
+        (t, deal): (i64, &crate::campaign::Deal),
+    ) {
         let home = Some(ik(vec![vec![b(&self.bt("back"), "home")]]));
         let Some(r) = crate::pay::rates(&self.app).await else {
             return self.edit(chat, mid, "⚠️ قیمت لحظه‌ای دلار الان در دسترس نیست؛ چند دقیقه بعد دوباره امتحان کنید یا روش دیگری انتخاب کنید.", home).await;
         };
         let su = crate::pay::star_usd(self.db());
         let n = crate::pay::stars_for(t, &r, su);
-        let oid = match self.new_order(uid, p, pe, "stars", &t.to_string(), "waiting", "") {
+        let oid = match self.new_order(
+            uid,
+            p,
+            pe,
+            deal,
+            "stars",
+            &t.to_string(),
+            "waiting",
+            "",
+            &Proof::default(),
+        ) {
             Ok(oid) => oid,
             Err(why) => return self.edit(chat, mid, &why, home).await,
         };
@@ -6736,6 +7083,13 @@ impl Bot {
             head.push_str(&format!(
                 "\n🎁 هدیه‌ی تمدید به‌موقع: <b>{}+</b>",
                 gb_fa(out.bonus_gb)
+            ));
+        }
+        if let Some((title, gb, days)) = &out.campaign {
+            head.push_str(&format!(
+                "\n🎉 {}: <b>{}</b>",
+                esc(title),
+                gift_line(*days, *gb)
             ));
         }
         let (t, kb) = self.delivery(&head, &u, &p.name);
@@ -9435,11 +9789,11 @@ impl Bot {
                     }
                 };
                 let r = db.exec(
-                    "INSERT OR REPLACE INTO discounts(code,percent,uses_left) VALUES(?1,?2,?3)",
+                    "INSERT OR REPLACE INTO discounts(code,percent,uses_left,per_user) VALUES(?1,?2,?3,1)",
                     &[&code, &pct, &uses],
                 );
                 let msg = match r {
-                    Ok(_) => "✅ کد تخفیف ساخته شد".to_string(),
+                    Ok(_) => "✅ کد تخفیف ساخته شد (هر نفر یک بار)".to_string(),
                     Err(e) => format!("⚠️ کد ساخته نشد: {}", esc(&e)),
                 };
                 self.send(chat, &msg, kb).await;
@@ -9547,6 +9901,28 @@ impl Bot {
             }
         }
         (n, sent)
+    }
+
+    /// A campaign's message to one customer: with the button to their services (a gift they got) or to the shop
+    pub(crate) async fn campaign_note(&self, tg: i64, text: &str, gift: bool) {
+        let kb = if gift {
+            ik(vec![vec![b(&self.bt("my"), "my")]])
+        } else {
+            ik(vec![vec![
+                b(&self.bt("buy"), "buy"),
+                b(&self.bt("renew"), "renew"),
+            ]])
+        };
+        let body = json!({"chat_id": tg, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true, "reply_markup": kb});
+        if let Err(e) = self.call_res("sendMessage", body).await {
+            if gone_chat(&e) {
+                self.note_write(
+                    "a gone chat not marked",
+                    "UPDATE bot_users SET blocked=1 WHERE tg_id=?1",
+                    &[&tg],
+                );
+            }
+        }
     }
 
     // ============================================================ کارهای زمان‌بندی‌شده
@@ -9808,6 +10184,7 @@ impl Bot {
             self.prune_pend(now());
             self.trial_hook().await;
             self.clean_trials().await;
+            crate::campaign::round(&self.app, &self).await;
             // keeping customers (every 5 minutes): one renewal reminder per period, the end, and the win-back
             if tick.is_multiple_of(5) && self.db().on("warn_on") {
                 self.retention(now()).await;
@@ -9930,7 +10307,8 @@ fn cfg_help(code: &str) -> String {
     let easy = "\n\n💡 <b>روش ساده‌تر:</b> همه‌ی سرورها با یک فایل در AmneziaVPN (دکمه‌ی «بکاپ AmneziaVPN»)، یا با کد فعال‌سازی در اپلیکیشن کانکی.";
     match code {
         "w" => format!("📘 <b>کانفیگ WireGuard</b>\n\n\
-            ✅ سازگار با: <b>WireGuard</b>، <b>AmneziaWG</b> و <b>کانکی</b>\n\n\
+            ✅ سازگار با: <b>WireGuard</b>، <b>AmneziaWG</b> و <b>کانکی</b>\n\
+            🇮🇷 همه‌ی فایل‌ها از راه ایران وصل می‌شوند.\n\n\
             <b>نحوه‌ی اتصال با WireGuard</b>\n<blockquote expandable>\
             1. برنامه‌ی WireGuard را از Google Play نصب کنید.\n\
             2. فایل زیر را با یک لمس دانلود کنید.\n\
@@ -12597,6 +12975,124 @@ mod flow_tests {
         );
     }
 
+    /// 4.1: a receipt is for what the customer was told to pay: neither a dearer plan opened afterwards, nor a campaign
+    /// or a price that changed meanwhile, moves it; the same receipt never stands for two orders, whoever sends it
+    #[tokio::test]
+    async fn a_receipt_is_for_its_own_quote_and_counts_once() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        let plan = |name: &str, toman: i64| {
+            db.with(|c| {
+                c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,active,service) VALUES(?1,30,10,?2,1,1,1,'vip')", rusqlite::params![name, toman]).unwrap();
+                c.last_insert_rowid()
+            })
+        };
+        let (cheap, dear) = (plan("cheap", 100_000), plan("dear", 900_000));
+        let (a, z) = (|| from(7711, "Ali", "ali"), || from(7712, "Zed", "zed"));
+        for f in [a(), z()] {
+            let id = f["id"].as_i64().unwrap();
+            bot.touch(id, &f, 0);
+            db.exec(
+                "UPDATE bot_users SET cfg_name=?1 WHERE tg_id=?2",
+                &[&format!("u{}", id), &id],
+            )
+            .unwrap();
+        }
+        let photo = |f: Value, uniq: &str, size: i64| {
+            let chat = f["id"].clone();
+            json!({"from": f, "chat": {"id": chat}, "photo": [{"file_id": "s"}, {"file_id": format!("f-{}", uniq), "file_unique_id": uniq, "width": 720, "height": 1280, "file_size": size}]})
+        };
+        let orders = || {
+            db.rows(
+                "SELECT id, tg_id, plan_id, amount FROM orders ORDER BY id",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        // told to pay the cheap plan; the dear one opened and the cheap one's price raised before the receipt
+        tap(&bot, a(), &format!("pl:{}", cheap)).await;
+        tap(&bot, a(), "pay:card").await;
+        tap(&bot, a(), &format!("pl:{}", dear)).await;
+        db.exec("UPDATE plans SET toman=150000 WHERE id=?1", &[&cheap])
+            .unwrap();
+        bot.on_message(&photo(a(), "R1", 90_001)).await;
+        let o = orders();
+        assert_eq!(o.len(), 1);
+        assert_eq!((o[0].1, o[0].2, o[0].3.as_str()), (7711, cheap, "100000"));
+        // another customer sends the very same receipt: refused, and their own one is taken after it
+        tap(&bot, z(), &format!("pl:{}", dear)).await;
+        tap(&bot, z(), "pay:card").await;
+        bot.on_message(&photo(z(), "R1", 90_001)).await;
+        assert_eq!(orders().len(), 1);
+        assert!(last(&log, 7712).contains("قبلاً برای یک سفارش"));
+        // the same picture uploaded again (a new id, the same size): taken, and the admin is told of the first one
+        bot.on_message(&photo(z(), "R2", 90_001)).await;
+        assert_eq!(orders().len(), 2);
+        let seen = last(&log, ADMIN);
+        assert!(
+            seen.contains(&format!("#{}", o[0].0))
+                && seen.contains("اولین خرید")
+                && seen.contains("900,000"),
+            "{}",
+            seen
+        );
+        // a rejected receipt may be sent once more
+        assert_eq!(bot.decide(o[0].0, "rejected"), Ok(true));
+        tap(&bot, a(), &format!("pl:{}", cheap)).await;
+        tap(&bot, a(), "pay:card").await;
+        bot.on_message(&photo(a(), "R1", 90_001)).await;
+        let o = orders();
+        assert_eq!((o.len(), o[2].3.as_str()), (3, "150000"));
+        assert!(last(&log, ADMIN).contains("1 رسید ردشده"));
+    }
+
+    /// A transaction is the same one as a link, in capitals or with a slash after it
+    #[test]
+    fn a_transaction_is_known_by_its_id() {
+        let h = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        for x in [
+            h.to_string(),
+            h.to_uppercase(),
+            format!("https://tronscan.org/#/transaction/{}", h),
+            format!("https://tonviewer.com/transaction/{}/", h.to_uppercase()),
+            format!("https://x.example/tx?hash={}", h),
+        ] {
+            assert_eq!(Proof::tx(&x).id, format!("tx:{}", h), "{}", x);
+        }
+        assert!(Proof::photo(&json!({"photo": [{"file_id": "x"}]}))
+            .id
+            .is_empty());
+    }
+
+    /// 4.1: the row of an earlier custom purchase stays (its order names it), and a button can carry any plan id: it is
+    /// for sale only while its price is today's
+    #[tokio::test]
+    async fn an_old_custom_plan_is_not_sold_at_its_old_price() {
+        let (bot, _log) = bot().await;
+        let db = bot.db();
+        let id = crate::shop::custom_plan(db, "vip", 50, 30, 1).unwrap();
+        assert!(bot.plan_on_sale(id).is_some());
+        db.exec("UPDATE plans SET toman=toman-5000 WHERE id=?1", &[&id])
+            .unwrap();
+        assert!(bot.plan_on_sale(id).is_none() && bot.plan(id).is_some());
+        // today's price again, and custom purchases switched off
+        db.exec("UPDATE plans SET toman=toman+5000 WHERE id=?1", &[&id])
+            .unwrap();
+        assert!(bot.plan_on_sale(id).is_some());
+        db.set("cp_on", "0");
+        assert!(bot.plan_on_sale(id).is_none());
+    }
+
     #[tokio::test]
     async fn the_connection_guide_by_device_and_app() {
         let (bot, log) = bot().await;
@@ -13479,6 +13975,80 @@ mod flow_tests {
             fa_digits("V2Ray · ۲۰ گیگ · x86 · ۱۲٫۵"),
             "V2Ray · 20 گیگ · x86 · 12.5"
         );
+    }
+
+    /// 4.1: a running campaign: the price on the plan's page, the order that remembers it, the extra on delivery, one
+    /// use a person, and a gift to every account with one message
+    #[tokio::test]
+    async fn a_campaign_from_the_plan_page_to_the_delivery() {
+        let (bot, log) = bot().await;
+        let db = bot.db();
+        db.set("card_on", "1");
+        db.set("card_number", "6037000011112222");
+        let plan = db.with(|c| {
+            c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,active,service) VALUES('m',30,10,100000,1,1,1,'vip')", []).unwrap();
+            c.last_insert_rowid()
+        });
+        let buyer = 5101;
+        let f = || from(buyer, "Sara", "sara");
+        bot.touch(buyer, &f(), 0);
+        db.exec(
+            "UPDATE bot_users SET cfg_name='sara' WHERE tg_id=?1",
+            &[&buyer],
+        )
+        .unwrap();
+        for (kind, pct, gb) in [("discount", 25, 0.0), ("bonus", 0, 4.0)] {
+            db.exec("INSERT INTO campaigns(occasion,title,kind,pct,gb,per_user,starts,ends,state,created) VALUES('yalda','شب یلدا',?1,?2,?3,1,?4,?5,'on',0)",
+                &[&kind, &pct, &gb, &(now() - 10), &(now() + 9000)]).unwrap();
+        }
+        tap(&bot, f(), &format!("pl:{}", plan)).await;
+        let page = last(&log, buyer);
+        assert!(
+            page.contains("75,000") && page.contains("شب یلدا") && page.contains("4 GB"),
+            "{}",
+            page
+        );
+        tap(&bot, f(), "pay:card").await;
+        receipt(&bot, f()).await;
+        let (oid, amount, deal, bonus): (i64, String, String, i64) = db.with(|c| {
+            c.query_row(
+                "SELECT id,amount,deal,bonus FROM orders WHERE tg_id=?1",
+                [buyer],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            (amount.as_str(), deal.as_str(), bonus),
+            ("75000", "camp:1", 2)
+        );
+        tap(&bot, from(ADMIN, "Admin", "admin"), &format!("ap:{}", oid)).await;
+        let u = db
+            .users()
+            .into_iter()
+            .find(|u| u.tg_id == buyer)
+            .expect("the account");
+        assert_eq!(u.limit_gb, 14.0, "the plan's 10 GB and the campaign's 4");
+        // once a person: the next purchase is at the plan's own price
+        tap(&bot, f(), &format!("pl:{}", plan)).await;
+        assert!(!last(&log, buyer).contains("75,000"));
+        // a gift for every account: given and told once, however often the minute comes round
+        db.exec("INSERT INTO campaigns(occasion,title,kind,gb,starts,ends,state,created) VALUES('yalda','هدیه',  'gift',5,?1,?2,'on',0)", &[&(now() - 10), &(now() + 9000)]).unwrap();
+        for _ in 0..3 {
+            crate::campaign::round(&bot.app, &bot).await;
+        }
+        assert_eq!(db.user(u.id).unwrap().limit_gb, 19.0);
+        let told = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, v)| {
+                m == "sendMessage"
+                    && v["chat_id"] == buyer
+                    && v["text"].as_str().unwrap_or("").contains("هدیه</b>")
+            })
+            .count();
+        assert_eq!(told, 1);
     }
 
     #[tokio::test]

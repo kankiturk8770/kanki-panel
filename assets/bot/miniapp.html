@@ -557,6 +557,16 @@ details.app{border-inline-start:3px solid var(--ac)}
 .gtag{flex:none;font-size:11px;font-weight:800;padding:2px 8px;border-radius:9px;color:var(--ok,#00E676);background:rgba(0,230,118,.1)}
 .gbar{position:sticky;bottom:0;z-index:6;display:flex;align-items:center;gap:12px;margin:0 -16px 12px;padding:10px 16px calc(10px + env(safe-area-inset-bottom));background:rgba(9,13,22,.96);border-top:1px solid rgba(255,179,0,.3);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 .gbar>div{flex:1;min-width:0}.gbar b{display:block;font-size:16px}.gbar small{display:block;font-size:12px;color:var(--hint)}.gbar .b{flex:none;min-width:130px}
+/* 4.1: campaigns: an occasion a tile, a campaign a card whose edge says its state */
+.cocc{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.cocc button{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px;align-items:center;min-height:56px;padding:8px 10px;border-radius:14px;border:1px solid var(--sep);background:var(--bg);color:var(--tx);font:inherit;text-align:right;cursor:pointer}
+.cocc button>span{grid-row:1/3;font-size:22px}.cocc button b{font-size:13px;line-height:1.5}.cocc button small{color:var(--hint);font-size:11px}
+.cocc button.now{border-color:var(--gold1,#FFB300)}.cocc button.now small{color:var(--gold1,#FFB300)}
+.ccard{border-inline-start:3px solid var(--hint)}.ccard.running{border-color:var(--ok,#00E676)}.ccard.waiting{border-color:var(--gold1,#FFB300)}
+.ccard h3{display:flex;align-items:center;gap:6px;margin:0}.ccard h3 em{margin-inline-start:auto;font-style:normal;font-size:11px;font-weight:800;color:var(--hint)}
+.ccard.running h3 em{color:var(--ok,#00E676)}.ccard.waiting h3 em{color:var(--gold1,#FFB300)}
+.ccard p{margin:4px 0 0;font-size:13px}.ccard p.m{color:var(--hint);font-size:12px}
+.kcamp{display:flex;align-items:center;gap:10px}.kcamp>span{font-size:22px}.kcamp b{display:block;font-size:14px}.kcamp small{color:var(--hint);font-size:12px}
 .glog{display:grid;gap:8px}.glog>div{padding:8px 10px;border-radius:12px;background:rgba(6,10,20,.5)}.glog b{display:block;font-size:14px;color:var(--gold1,#FFB300)}.glog span,.glog small{display:block;font-size:12px;color:var(--hint)}
 .rib3{display:inline-flex;align-items:center;gap:4px}.rib3 svg{width:13px;height:13px}
 .p3s{display:inline-flex;align-items:center;gap:4px}.p3s svg{width:13px;height:13px}
@@ -1255,6 +1265,7 @@ function drawBuy(){var sh=A.shop,c=sh.custom,mine=A.list.filter(function(x){retu
  var ts=mine&&!mine.trial?[tk(mine.tier)]:tiersOn();if(ts.indexOf(A.svc)<0)A.svc=mine&&ts.indexOf(tk(mine.tier))>=0?tk(mine.tier):(ts.indexOf('vip')>=0?'vip':ts[0]||'vip');
  var T=tierOf(A.svc),ks=kindsOf(A.svc);if(ks.indexOf(A.cat)<0)A.cat=ks[0]||'';
  h+=nameCard();
+ (sh.campaigns||[]).filter(function(k){return k.applies=='all'||(k.applies=='renew')==!!mine}).forEach(function(k){h+='<div class="k-card kcamp glow2"><span>'+esc(k.sign)+'</span><div><b>'+esc(k.title)+': '+esc(k.gives)+'</b><small>تا '+L(esc(k.ends_fa))+' · بدون نیاز به کد</small></div></div>'});
  if(A.offer>0&&!mine)h+='<div class="k-card k-offer glow2"><span class="ob">'+L(fd(A.offer)+'%')+'</span><div><b>تخفیف خرید اول شما</b><small>هنگام پرداخت در چت، به‌صورت خودکار اعمال می‌شود.</small></div></div>';
  if(A.trial&&!mine)h+='<div class="k-card" style="--ac:#a78bfa;display:flex;align-items:center;gap:12px"><span class="k-ic">'+I('gift')+'</span><div style="flex:1;min-width:0"><b style="display:block;font-size:14px">تست رایگان</b><small style="color:var(--hint);font-size:12px">پیش از خرید، سرویس را امتحان کنید؛ یک بار برای هر حساب.</small></div><button class="k-btn sm pri" id="tri">'+I('sparkles')+'<span>دریافت</span></button></div>';
  if(mine)h+='<div class="k-card" style="display:flex;align-items:center;gap:10px"><span class="k-ic">'+I('refresh')+'</span><div style="flex:1;min-width:0;font-size:12.5px;color:#cbd5e1">تمدید سرویس '+L('<b>'+esc(mine.name)+'</b>')+': حجم و زمان به همین سرویس اضافه می‌شود.</div><button class="k-btn sm" id="nr"><span>سرویس جدید</span></button></div>';
@@ -1283,11 +1294,11 @@ function cbSum(cb){return fd(cb.g)+' گیگ · '+dur3(cb.d)+' · '+fd(cb.u)+' ک
 // 3.81: a curated plan is one horizontal glass row: the volume (and a پرفروش / ویژه pill on featured plans) over
 // «30 روزه · 1 کاربر» at the start, the price and a compact «خرید» at the end; the tier is already the active tab
 function planCard(p){var T=tierOf(p.service||'vip'),bd=String(p.badge||''),hot=/پرفروش|پیشنهاد|🔥/.test(bd)&&!/⭐/.test(bd),star=/⭐|ویژه/.test(bd)&&!hot,
-  old=+p.old_toman||0,off=old>p.toman?Math.round((1-p.toman/old)*100):0;
+  dl=((p.deals||{})[A.renew?'renew':'new'])||{},now=dl.pct?+dl.toman:p.toman,old=Math.max(+p.old_toman||0,dl.pct?p.toman:0),off=old>now?Math.round((1-now/old)*100):0;
  var vol=p.gb>0?L(fd(Math.round(p.gb*10)/10))+' گیگ':'نامحدود';
  return '<div class="k-plan k-prow'+(hot||star?' feat':'')+'" style="--ac:'+T.c+'"><div class="k-pv"><b>'+vol+(hot?'<span class="k-tag">پرفروش</span>':star?'<span class="k-tag">ویژه</span>':'')+'</b>'+
-  '<small>'+dur3(p.days)+' · '+fd(p.conns||1)+' کاربر'+(off?' · <span class="k-off">'+L(fd(off)+'%')+'</span>':'')+'</small></div>'+
-  '<div class="k-pp">'+(off?'<s>'+L(tmn(old))+'</s>':'')+'<strong>'+L(tmn(p.toman))+' <small>ت</small></strong></div>'+
+  '<small>'+dur3(p.days)+' · '+fd(p.conns||1)+' کاربر'+(off?' · <span class="k-off">'+L(fd(off)+'%')+'</span>':'')+(dl.bonus?' · 🎁':'')+'</small></div>'+
+  '<div class="k-pp">'+(off?'<s>'+L(tmn(old))+'</s>':'')+'<strong>'+L(tmn(now))+' <small>ت</small></strong></div>'+
   '<button class="k-btn pri k-buy" data-pid="'+p.id+'" aria-label="خرید '+(p.gb>0?fd(Math.round(p.gb*10)/10)+' گیگ':'نامحدود')+'">خرید</button></div>'}
 
 function wireBuy(){var $=function(s){return document.querySelector(s)},all=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))},c=A.shop.custom,cb=A.cb;
@@ -1579,7 +1590,7 @@ function drawPaths(){var el=document.getElementById('app');
 // payments, plans, discount codes, invites and the free trial, the smart channel, the message in the app. Each call
 // goes to the panel's own routes through /tg/api/admin/panel (only the bot's admins, only these routes).
 var AD={tab:'ov',d:{}};
-var ATABS=[['ov','نمای کلی'],['gift','🎁 هدیه'],['plans','پلن‌ها'],['sales','فروش'],['pay','پرداخت'],['disc','کد تخفیف'],['ref','دعوت و تست'],['chan','کانال'],['msg','پیام اپ']];
+var ATABS=[['ov','نمای کلی'],['camp','🎉 کمپین'],['gift','🎁 هدیه'],['plans','پلن‌ها'],['sales','فروش'],['pay','پرداخت'],['disc','کد تخفیف'],['ref','دعوت و تست'],['chan','کانال'],['msg','پیام اپ']];
 function pa(method,path,body){return post('/tg/api/admin/panel',{method:method,path:path,body:body==null?null:body})}
 function adNum(n){return Math.round(+n||0).toLocaleString('en-US')}
 // a form from fields: [key, label, kind (sw | text | num | area | ltr), hint]
@@ -1599,6 +1610,7 @@ function adLoad(){var need=[];
  if(AD.tab=='disc'&&!AD.d.disc)need.push(pa('GET','/api/discounts').then(function(v){AD.d.disc=v}));
  if(AD.tab=='chan'&&!AD.d.chan)need.push(pa('GET','/api/channel').then(function(v){AD.d.chan=v}));
  if(AD.tab=='msg'&&!AD.d.msg)need.push(pa('GET','/api/app-msg').then(function(v){AD.d.msg=v}));
+ if(AD.tab=='camp'&&!AD.d.camp)need.push(pa('GET','/api/campaigns').then(function(v){AD.d.camp=v}));
  if(AD.tab=='gift'&&!AD.d.gift)need.push(api('/tg/api/admin/gift').then(function(v){AD.d.gift=v}));
  return Promise.all(need)}
 function drawAdm(){var el=document.getElementById('app');backBtn(null);
@@ -1627,6 +1639,7 @@ var _drawAdm=drawAdm;drawAdm=function(){if(AD.busy)return;var need=adNeed();if(n
    adCard('🪙 NOWPayments',adForm([['np_on','روشن','sw'],['np_key','کلید API','ltr'],['np_coins','ارزها (با ویرگول)','ltr']],s))+adSaveBar('ad_save');
  }else if(AD.tab=='ref'){
   h+=adCard('🎁 تست رایگان',adForm([['trial_on','تست رایگان','sw','یک بار برای هر حساب تلگرام، یک کاربر']],s)+adForm([['trial_mb','حجم (MB)','num'],['trial_hours','مدت (ساعت)','num']],s))+
+   adCard('👑 تست اپ کانکی',adForm([['app_trial_mb','حجم (MB)','num'],['app_trial_hours','مدت (ساعت)','num'],['app_offer_pct','% تخفیف خرید اول','num'],['app_offer_hours','مهلت تخفیف (ساعت)','num']],s))+
    adCard('⚡ تخفیف بعد از تست',adForm([['trial_offer_pct','% تخفیف (کد TEST'+(s.trial_offer_pct||15)+')','num'],['trial_offer_hours','اعتبار (ساعت)','num']],s),'وقتی حجم تست تمام شد یا 2 ساعت گذشت، خودکار فرستاده می‌شود.')+
    adCard('🔄 نگه‌داشتن مشتری',adForm([['back_pct','% تخفیف بازگشت (BACK'+(s.back_pct||20)+')','num'],['back_hours','اعتبار آن (ساعت)','num'],['renew_bonus_pct','% حجم هدیه‌ی تمدید به‌موقع','num']],s),'یادآوری تمدید: 48 ساعت مانده یا 85% مصرف. بازگشت: 5 روز بعد از پایان، اگر تمدید نشده.')+
    adCard('👥 دعوت دوستان',adForm([['ref_gb','گیگ هدیه (اولین خرید دوست)','num'],['ref_days','روز هدیه (اولین خرید دوست)','num'],['ref_pct','% حجم هر خرید دوست','num'],['ref_new_pct','% تخفیف خرید اول دوست','num']],s),'0 = خاموش. هدیه فقط بعد از اولین پرداخت موفق دوست.')+adSaveBar('ad_save');
@@ -1645,19 +1658,22 @@ var _drawAdm=drawAdm;drawAdm=function(){if(AD.busy)return;var need=adNeed();if(n
   h+=shown.length?['vip','pro','basic'].map(function(k){var g=shown.filter(function(p){return tk(p.service)==k}).sort(function(a,b){return a.days-b.days||a.conns-b.conns||a.toman-b.toman});
    return g.length?'<h3 class="ad-gh">'+(SV[k]||SV.vip)[0]+' '+(SV[k]||SV.vip)[1]+' <small>'+fa(g.length)+' پلن</small></h3>'+g.map(card).join(''):''}).join(''):'<div class="empty"><b>'+(ps.length?'پلنی در این دسته نیست':'هنوز پلنی نیست')+'</b></div>';
  }else if(AD.tab=='disc'){var ds=AD.d.disc||[];
-  h+=adCard('کد تازه','<div class="ad-g2"><div><span class="lbl">کد</span><input class="in" id="dc_c" placeholder="OFF20"></div><div><span class="lbl">% تخفیف</span><input class="in" id="dc_p" inputmode="numeric" value="10"></div><div><span class="lbl">تعداد استفاده</span><input class="in" id="dc_u" inputmode="numeric" value="100"></div><div><span class="lbl">اعتبار (ساعت، 0 = همیشه)</span><input class="in" id="dc_h" inputmode="numeric" value="0"></div></div><div class="acts one"><button class="b main" id="dc_add">ساختن کد</button></div>');
-  h+=ds.length?'<div class="card">'+ds.map(function(d){return '<div class="row"><div class="nm"><b class="ltr">'+esc(d.code)+'</b><small>'+fa(d.percent)+'% · '+fa(d.uses)+' استفاده مانده'+(d.expires?' · تا '+dateFa(d.expires):'')+'</small></div><button class="b" data-dd="'+esc(d.code)+'">حذف</button></div>'}).join('')+'</div>':'<p class="lead">کدی نیست.</p>';
+  h+=adCard('کد تازه','<div class="ad-g2"><div><span class="lbl">کد</span><input class="in" id="dc_c" placeholder="OFF20"></div><div><span class="lbl">% تخفیف</span><input class="in" id="dc_p" inputmode="numeric" value="10"></div><div><span class="lbl">تعداد استفاده</span><input class="in" id="dc_u" inputmode="numeric" value="100"></div><div><span class="lbl">اعتبار (ساعت، 0 = همیشه)</span><input class="in" id="dc_h" inputmode="numeric" value="0"></div><div><span class="lbl">هر نفر چند بار (0 = بی‌حد)</span><input class="in" id="dc_n" inputmode="numeric" value="1"></div><div><span class="lbl">کمترین خرید (تومان)</span><input class="in" id="dc_m" inputmode="numeric" value="0"></div></div>'+
+   '<span class="lbl">برای</span><div class="gseg" id="dc_a">'+[['all','همه'],['new','خرید جدید'],['renew','تمدید']].map(function(x,i){return '<button type="button" data-v="'+x[0]+'" class="'+(i?'':'on')+'">'+x[1]+'</button>'}).join('')+'</div>'+
+   '<span class="lbl">سطح‌ها (هیچ‌کدام = همه)</span><div class="chips2" id="dc_t">'+CTIERS.map(function(x){return '<button type="button" data-v="'+x[0]+'">'+x[1]+'</button>'}).join('')+'</div><div class="acts one"><button class="b main" id="dc_add">ساختن کد</button></div>');
+  h+=ds.length?'<div class="card">'+ds.map(function(d){return '<div class="row"><div class="nm"><b class="ltr">'+esc(d.code)+'</b><small>'+fa(d.percent)+'% · '+fa(d.uses)+' استفاده مانده'+(d.expires?' · تا '+dateFa(d.expires):'')+(d.per_user?' · هر نفر '+fa(d.per_user)+' بار':'')+(d.min_toman?' · از '+adNum(d.min_toman)+' تومان':'')+(d.applies!='all'?' · '+({'new':'خرید جدید',renew:'تمدید'}[d.applies]||''):'')+(d.tiers?' · '+cTiers(d.tiers):'')+'</small></div><button class="b" data-dd="'+esc(d.code)+'">حذف</button></div>'}).join('')+'</div>':'<p class="lead">کدی نیست.</p>';
  }else if(AD.tab=='chan'){var c=AD.d.chan||{};
   h+=adCard('📢 کانال هوشمند',adForm([['on','پست خودکار در کانال','sw'],['id','آیدی کانال (مثل @mychannel)','ltr'],['times','ساعت‌های پست (با ویرگول، مثل 10:00, 18:00, 22:00)','ltr'],['sign','امضای آخر پست','text'],['ai_on','نویسنده‌ی هوش مصنوعی','sw'],['ai_provider','سرویس هوش مصنوعی (gemini / groq / xai)','ltr'],['ai_model','مدل (خالی = پیش‌فرض)','ltr'],['ai_brief','لحن و موضوع پست‌ها','area']],c),c.ai_has_key?'کلید هوش مصنوعی گذاشته شده'+(c.ai_key_hint?' ('+c.ai_key_hint+')':'')+'.':'')+
    '<div class="card ad-card"><span class="lbl">کلید هوش مصنوعی تازه (خالی = همان قبلی)</span><input class="in" id="ch_key" autocomplete="off"></div>'+
    '<div class="acts"><button class="b" id="ch_prev">نمونه‌ی پست</button><button class="b" id="ch_post">پست الان در کانال</button></div>'+adSaveBar('ch_save');
  }else if(AD.tab=='gift'){h+=giftView();
+ }else if(AD.tab=='camp'){h+=campView();
  }else if(AD.tab=='msg'){var m=AD.d.msg||{};
   h+=adCard('📣 پیام داخل اپ کانکی','<span class="lbl">متن پیام (خالی = بدون پیام)</span><textarea class="in ad-ta" id="am_t" rows="4">'+esc(m.text||'')+'</textarea><span class="lbl">تا چند ساعت دیگر (0 = تا وقتی برداشته شود)</span><input class="in" id="am_h" inputmode="numeric" value="0">','کاربرهای اپ کانکی موقع باز کردن اپ این پیام را می‌بینند.')+
    '<div class="bsave"><button class="b" id="am_del">برداشتن پیام</button><button class="b main" id="am_save">ذخیره</button></div>';
  }
- el.innerHTML=h;wireAdmTabs();wireAdm();if(AD.tab=='gift')giftWire()};
-function adNeed(){var s=AD.d;return !s.set||(AD.tab=='gift'&&!s.gift)||(AD.tab=='ov'&&!s.ov)||(AD.tab=='plans'&&!s.plans)||(AD.tab=='disc'&&!s.disc)||(AD.tab=='chan'&&!s.chan)||(AD.tab=='msg'&&!s.msg)}
+ el.innerHTML=h;wireAdmTabs();wireAdm();if(AD.tab=='gift')giftWire();if(AD.tab=='camp')campWire()};
+function adNeed(){var s=AD.d;return !s.set||(AD.tab=='camp'&&!s.camp)||(AD.tab=='gift'&&!s.gift)||(AD.tab=='ov'&&!s.ov)||(AD.tab=='plans'&&!s.plans)||(AD.tab=='disc'&&!s.disc)||(AD.tab=='chan'&&!s.chan)||(AD.tab=='msg'&&!s.msg)}
 function wireAdm(){var $=function(q){return document.querySelector(q)},all=function(q){return Array.prototype.slice.call(document.querySelectorAll(q))},app=document.getElementById('app');
  all('[data-reload]').forEach(function(b){b.onclick=function(){AD.d={};drawAdm()}});
  all('[data-go]').forEach(function(b){b.onclick=function(){AD.tab=b.dataset.go;drawAdm()}});
@@ -1673,7 +1689,10 @@ function wireAdm(){var $=function(q){return document.querySelector(q)},all=funct
   pa('PUT','/api/plans/'+p.id,{active:!p.active}).then(function(){AD.d.plans=null;drawAdm()}).catch(function(e){toast(e.message);b.disabled=false})}});
  // discount codes
  var da=$('#dc_add');if(da)da.onclick=function(){var c=$('#dc_c').value.trim();if(!c)return toast('کد رو بنویسید');da.disabled=true;
-  pa('POST','/api/discounts',{code:c,percent:+toEn($('#dc_p').value)||10,uses:+toEn($('#dc_u').value)||100,hours:+toEn($('#dc_h').value)||0}).then(function(){buzz('success');AD.d.disc=null;drawAdm()}).catch(function(e){toast(e.message);da.disabled=false})};
+  pa('POST','/api/discounts',{code:c,percent:+toEn($('#dc_p').value)||10,uses:+toEn($('#dc_u').value)||100,hours:+toEn($('#dc_h').value)||0,per_user:Math.max(0,Math.round(+toEn($('#dc_n').value)||0)),min_toman:Math.round(+toEn($('#dc_m').value)||0),
+   applies:($('#dc_a .on')||{dataset:{v:'all'}}).dataset.v,tiers:all('#dc_t .on').map(function(b){return b.dataset.v}).join(',')}).then(function(){buzz('success');AD.d.disc=null;drawAdm()}).catch(function(e){toast(e.message);da.disabled=false})};
+ all('#dc_a button').forEach(function(b){b.onclick=function(){all('#dc_a button').forEach(function(x){x.classList.toggle('on',x==b)})}});
+ all('#dc_t button').forEach(function(b){b.onclick=function(){b.classList.toggle('on')}});
  all('[data-dd]').forEach(function(b){b.onclick=function(){if(!confirm('کد '+b.dataset.dd+' حذف شود؟'))return;pa('DELETE','/api/discounts/'+encodeURIComponent(b.dataset.dd)).then(function(){AD.d.disc=null;drawAdm()}).catch(function(e){toast(e.message)})}});
  // channel
  var cs=$('#ch_save');if(cs)cs.onclick=function(){var v=adVals(app),k=$('#ch_key').value.trim(),b={on:v.on=='1',id:v.id,times:v.times,sign:v.sign,ai_on:v.ai_on=='1',ai_provider:v.ai_provider,ai_model:v.ai_model,ai_brief:v.ai_brief};if(k)b.ai_key=k;cs.disabled=true;
@@ -1725,6 +1744,53 @@ function giftWire(){var all=function(q){return Array.prototype.slice.call(docume
   if(!confirm('هدیه‌ی '+gfSum()+' به '+n+' حساب فرستاده شود؟'))return;go.disabled=true;
   var nonce=Date.now().toString(36)+Math.random().toString(36).slice(2,10);
   post('/tg/api/admin/gift',{to:GF.to,ids:GF.to=='ids'?t.map(function(a){return a.id}):[],days:GF.days,gb:GF.gb,why:GF.why,nonce:nonce}).then(function(r){buzz('success');toast('هدیه به '+r.count+' حساب اضافه شد'+(r.told?' و '+r.told+' نفر خبر گرفتند':''));GF.pick={};AD.d.gift=null;drawAdm()}).catch(function(e){buzz('error');toast(e.message||'نشد');go.disabled=false})}}
+// ===================================================== 4.1 — occasion campaigns
+// Made here from an occasion (its days are known), started and stopped here, by the bot's admin only. What each one
+// gives is worked out by the panel at the payment; nothing of it is decided in this page.
+var CTIERS=[['basic','🛡️ BASIC'],['pro','⚡ PRO'],['vip','👑 VIP']],CPH={draft:'پیش‌نویس',waiting:'در انتظار شروع',running:'در حال اجرا',ended:'تمام شده',stopped:'متوقف'};
+var CK={discount:['🎟 تخفیف','درصدی از قیمت هر خرید کم می‌شود'],bonus:['➕ حجم بیشتر','به هر خرید حجم یا روز اضافه می‌شود'],gift:['🎁 هدیه به همه','همه‌ی اشتراک‌های فعال یک بار هدیه می‌گیرند']};
+var CF=null;
+function cTiers(t){return String(t||'').split(',').filter(Boolean).map(function(k){return (CTIERS.filter(function(x){return x[0]==k})[0]||[k,k])[1]}).join(' ')}
+function cWho(k){return k.kind=='gift'?(k.applies=='buyers'?'اشتراک خریدارها':'همه‌ی اشتراک‌های فعال'):{all:'خرید و تمدید','new':'خرید جدید',renew:'تمدید'}[k.applies]||''}
+function campView(){var d=AD.d.camp||{},l=d.list||[];
+ if(CF)return campForm();
+ var h='<div class="acts one" style="margin:0 0 12px"><button class="b main" id="cp_new">+ کمپین تازه</button></div>';
+ if(AD.cocc)h+=adCard('مناسبت','<div class="cocc">'+(d.occasions||[]).map(function(o){return '<button type="button" data-oc="'+o.key+'" class="'+(o.now&&o.key!='custom'?'now':'')+'"><span>'+o.sign+'</span><b>'+esc(o.name)+'</b><small>'+(o.key=='custom'?'هر روزی':o.now?'همین الان':L(o.starts_fa.slice(0,10))+(o.about?' (حدودی)':''))+'</small></button>'}).join('')+'</div>');
+ h+=l.length?l.map(function(k){return '<div class="card ad-card ccard '+k.phase+'"><h3><span>'+k.sign+'</span><bdi>'+esc(k.title)+'</bdi><em>'+CPH[k.phase]+'</em></h3>'+
+   '<p><b>'+esc(k.gives)+'</b> · '+cWho(k)+(k.tiers?' · '+cTiers(k.tiers):'')+'</p><p class="m">'+L(esc(k.starts_fa))+' تا '+L(esc(k.ends_fa))+' · '+(k.kind=='gift'?fa(k.used)+' اشتراک گرفت':fa(k.used)+' خرید')+'</p>'+
+   '<div class="acts">'+(k.phase=='running'||k.phase=='waiting'?'<button class="b" data-cs="'+k.id+'">توقف</button>':k.phase=='ended'||k.ran?'':'<button class="b main" data-cg="'+k.id+'">شروع</button>')+
+    (k.phase=='draft'||(k.phase=='stopped'&&!k.used)?'<button class="b" data-ce="'+k.id+'">ویرایش</button>':'')+(k.phase=='running'||k.phase=='waiting'?'':'<button class="b" data-cd="'+k.id+'">حذف</button>')+'</div></div>'}).join(''):(AD.cocc?'':'<div class="empty"><b>هنوز کمپینی نیست</b><p class="muted">برای یلدا، نوروز یا هر مناسبتی یکی بسازید.</p></div>');
+ return h}
+function campForm(){var k=CF,g=k.kind=='gift',i=function(n,l,m,ph){return '<div><span class="lbl">'+l+'</span><input class="in" data-cf="'+n+'"'+(m?' inputmode="decimal"':'')+' value="'+esc(k[n]==null?'':k[n])+'" placeholder="'+esc(ph||'')+'"></div>'};
+ var sg=function(n,o){return '<div class="gseg" style="grid-template-columns:repeat('+o.length+',1fr)">'+o.map(function(x){return '<button type="button" data-cn="'+n+'" data-cv="'+x[0]+'" class="'+(k[n]==x[0]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div>'};
+ var re=(AD.d.camp||{}).reach||{};
+ return '<div class="card ad-card"><h3>'+esc(k.sign||'🎉')+' '+(k.id?'ویرایش کمپین':'کمپین تازه')+'</h3><span class="lbl">نام</span><input class="in ad-rtl" data-cf="title" maxlength="60" value="'+esc(k.title)+'">'+
+  '<span class="lbl">چه چیزی بدهد؟</span>'+sg('kind',Object.keys(CK).map(function(x){return [x,CK[x][0]]}))+'<small class="ad-h">'+CK[k.kind][1]+(g?' ('+fa(k.applies=='buyers'?re.buyers:re.all)+' اشتراک)':'')+'.</small>'+
+  '<div class="ad-g2">'+(k.kind=='discount'?i('pct','% تخفیف',1,'20'):(k.kind=='bonus'?i('pct','% حجم پلن',1,'0'):'')+i('gb','حجم (GB)',1,'0')+i('days','روز',1,'0'))+'</div>'+
+  '<span class="lbl">برای چه کسانی؟</span>'+sg('applies',g?[['all','همه‌ی فعال‌ها'],['buyers','فقط خریدارها']]:[['all','خرید و تمدید'],['new','خرید جدید'],['renew','تمدید']])+
+  '<span class="lbl">سطح‌ها (هیچ‌کدام = همه)</span><div class="chips2">'+CTIERS.map(function(x){return '<button type="button" data-ct="'+x[0]+'" class="'+(k.tiers.split(',').indexOf(x[0])>=0?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div>'+
+  '<div class="ad-g2">'+i('starts','شروع',0,'همین الان')+i('ends','پایان',0,'1405/10/02 00:00')+(g?'':i('per_user','هر نفر چند خرید (0 = بی‌حد)',1,'1')+i('max_uses','سقف کل (0 = بی‌حد)',1,'0')+i('min_toman','کمترین قیمت پلن (تومان)',1,'0'))+'</div>'+
+  '<span class="lbl">اعلام</span>'+sg('announce',g?[['','فقط به گیرنده‌ها'],['channel','کانال هم']]:[['','بی‌صدا'],['users','به همه'],['channel','کانال'],['both','هر دو']])+
+  '<span class="lbl">متن دلخواه زیر پیام (اختیاری)</span><textarea class="in ad-ta" data-cf="note" maxlength="600" rows="2">'+esc(k.note||'')+'</textarea></div>'+
+  '<div class="bsave"><button class="b" id="cp_back">انصراف</button><button class="b main" id="cp_save">ذخیره</button></div>'}
+function campRead(){Array.prototype.slice.call(document.querySelectorAll('[data-cf]')).forEach(function(e){CF[e.dataset.cf]=e.value.trim()})}
+function campWire(){var all=function(q){return Array.prototype.slice.call(document.querySelectorAll(q))},$=function(q){return document.querySelector(q)},d=AD.d.camp||{},of=function(id){return (d.list||[]).filter(function(x){return x.id==id})[0]};
+ var again=function(){AD.d.camp=null;drawAdm()},no=function(b){return function(e){buzz('error');toast(e.message||'نشد');b.disabled=false}};
+ var n=$('#cp_new');if(n)n.onclick=function(){AD.cocc=!AD.cocc;drawAdm()};
+ all('[data-oc]').forEach(function(b){b.onclick=function(){var o=d.occasions.filter(function(x){return x.key==b.dataset.oc})[0];AD.cocc=false;
+  CF={occasion:o.key,sign:o.sign,title:o.key=='custom'?'':o.name,kind:'discount',pct:20,gb:'',days:'',applies:'all',tiers:'',starts:o.now?'':o.starts_fa,ends:o.ends_fa,per_user:1,max_uses:0,min_toman:0,announce:'',note:''};drawAdm();window.scrollTo(0,0)}});
+ all('[data-ce]').forEach(function(b){b.onclick=function(){var k=of(b.dataset.ce);CF=Object.assign({},k,{starts:k.starts_fa,ends:k.ends_fa});drawAdm();window.scrollTo(0,0)}});
+ all('[data-cn]').forEach(function(b){b.onclick=function(){campRead();CF[b.dataset.cn]=b.dataset.cv;if(b.dataset.cn=='kind'){CF.applies='all';CF.announce=''}buzz2();drawAdm()}});
+ all('[data-ct]').forEach(function(b){b.onclick=function(){campRead();var t=CF.tiers.split(',').filter(Boolean),k=b.dataset.ct,i=t.indexOf(k);if(i<0)t.push(k);else t.splice(i,1);CF.tiers=t.length==CTIERS.length?'':t.join(',');buzz2();drawAdm()}});
+ var bk=$('#cp_back');if(bk)bk.onclick=function(){CF=null;drawAdm()};
+ var sv=$('#cp_save');if(sv)sv.onclick=function(){campRead();sv.disabled=true;var b={};['id','occasion','title','kind','pct','gb','days','applies','tiers','starts','ends','per_user','max_uses','min_toman','announce','note'].forEach(function(k){if(CF[k]!=null)b[k]=typeof CF[k]=='string'?toEn(CF[k]):CF[k]});
+  if(b.kind=='discount'){b.gb=0;b.days=0}if(b.kind=='gift')b.pct=0;
+  pa('POST','/api/campaigns',b).then(function(){buzz('success');toast('ذخیره شد؛ برای اجرا «شروع» را بزنید');CF=null;again()}).catch(no(sv))};
+ all('[data-cg]').forEach(function(b){b.onclick=function(){var k=of(b.dataset.cg),re=d.reach||{};
+  if(!confirm(k.kind=='gift'?'«'+k.title+'»: '+k.gives+' به حدود '+(k.applies=='buyers'?re.buyers:re.all)+' اشتراک داده می‌شود و برنمی‌گردد. شروع شود؟':'«'+k.title+'» شروع شود؟ '+k.gives+' برای '+cWho(k)+'، تا '+k.ends_fa))return;b.disabled=true;
+  pa('PUT','/api/campaigns/'+k.id,{act:'start'}).then(function(){buzz('success');toast('شروع شد');again()}).catch(no(b))}});
+ all('[data-cs]').forEach(function(b){b.onclick=function(){if(!confirm('کمپین همین الان متوقف شود؟ سفارش‌های ثبت‌شده قولشان را می‌گیرند.'))return;b.disabled=true;pa('PUT','/api/campaigns/'+b.dataset.cs,{act:'stop'}).then(again).catch(no(b))}});
+ all('[data-cd]').forEach(function(b){b.onclick=function(){if(!confirm('این کمپین حذف شود؟'))return;b.disabled=true;pa('DELETE','/api/campaigns/'+b.dataset.cd).then(again).catch(no(b))}})}
 function toEn(s){return String(s||'').replace(/[\u06F0-\u06F9]/g,function(d){return d.charCodeAt(0)-0x06F0})}
 // the shop's one price list: every listed plan and every custom plan is priced by it (shop.rs)
 function priceEdit(){var el=document.getElementById('app'),P=(A.shop&&A.shop.custom)||null;
@@ -1732,18 +1798,20 @@ function priceEdit(){var el=document.getElementById('app'),P=(A.shop&&A.shop.cus
  var f=function(k,l,v){return '<div><span class="lbl">'+l+'</span><input class="in" data-pr="'+k+'" inputmode="decimal" value="'+esc(v)+'"></div>'},sv=P.services;
  var h='<div class="bh"><h1>💰 قیمت‌گذاری</h1></div><p class="lead">قیمت = زمان + ضریب × حجم + (کاربر − 1) × هر کاربر × ماه‌ها. زمان تا 30 روز: پایه × روز ÷ 30 (کمتر از 65٪ یک ماه نمی‌شود)، بیشتر از آن: پایه + (روز ÷ 30 − 1) × هر ماه؛ کاربر اضافه در ماه‌های بعد از اول 85٪. پلن دلخواه: به‌اضافه‌ی سود، دست‌کم 15٪ بالاتر از پلن فروشی هم‌اندازه یا کوچک‌تر، رو به بالا به پله‌ی گرد (پیش‌فرض 5,000).</p>';
  [['basic','🛡️ BASIC'],['pro','⚡ PRO'],['vip','👑 VIP']].forEach(function(x){var o=sv[x[0]];
-  h+=adCard(x[1],'<div class="ad-g2">'+f(x[0]+'.base','پایه (تومان)',o.base)+f(x[0]+'.factor','ضریب حجم',o.factor)+f(x[0]+'.user','هر کاربر بیشتر',o.user)+f(x[0]+'.month','هر ماه بیشتر',o.month)+'</div>')});
+  h+=adCard(x[1],'<div class="ad-g2">'+f(x[0]+'.base','پایه (تومان)',o.base)+f(x[0]+'.factor','ضریب حجم',o.factor)+f(x[0]+'.user','هر کاربر بیشتر',o.user)+f(x[0]+'.month','هر ماه بیشتر',o.month)+f(x[0]+'.mult','ضریب پلن دلخواه',o.mult||1)+'</div>')});
  h+=adCard('حجم (پله‌ای)','<span class="lbl">تا چند گیگ : تومانِ هر گیگ (0 = بقیه)</span><input class="in" data-pr="tiers" value="'+esc(P.tiers.map(function(t){return t[0]+':'+t[1]}).join(', '))+'">','مثلاً 20:1500, 50:1000, 100:1200, 0:800');
  h+=adCard('خرید دلخواه','<div class="ad-g2">'+f('margin','% سود دلخواه',P.margin)+f('round','گرد کردن (تومان)',P.round)+f('gb0','کمترین گیگ',P.gb[0])+f('gb1','بیشترین گیگ',P.gb[1])+f('d0','کمترین روز',P.days[0])+f('d1','بیشترین روز',P.days[1])+f('d2','گام روز',P.days[2])+f('users','بیشترین کاربر',P.users)+'</div>');
+ h+=adCard('⬆️ ارتقای سطح','<div class="ad-g2">'+f('credit','% اعتبار اشتراک فعلی',(AD.d.set||{}).upgrade_credit_pct||85)+'</div>','چند درصد از ارزش باقی‌مانده از قیمت پلن تازه کم شود؛ حداکثر نصف قیمت آن. 0 = هیچ.');
  h+=adCard('پلن‌های منتخب','<p class="lead">4 پلن منتخب برای هر سرویس (12 پلن) دوباره ساخته می‌شود؛ پلنی که سفارشی به آن اشاره دارد فقط خاموش می‌شود و بقیه‌ی پلن‌های فعلی حذف می‌شوند. قیمت‌ها بعداً از فهرست پلن‌ها قابل ویرایش است.</p><div class="acts one"><button class="b" id="pr_gen">⚡ بازسازی پلن‌های منتخب</button></div>');
  h+='<div class="bsave"><button class="b" id="pr_back">برگشت</button><button class="b main" id="pr_save">ذخیره</button></div>';
  el.innerHTML=h;backBtn(function(){drawAdm()});window.scrollTo(0,0);
  var v=function(k){var e=el.querySelector('[data-pr="'+k+'"]');return e?+toEn(e.value):0};
  document.getElementById('pr_back').onclick=function(){drawAdm()};
  document.getElementById('pr_save').onclick=function(){var me=this,o={services:{},margin:v('margin'),round:v('round'),gb:[v('gb0'),v('gb1')],days:[v('d0'),v('d1'),v('d2')],users:v('users')};
-  ['basic','pro','vip'].forEach(function(k){o.services[k]={base:v(k+'.base'),factor:v(k+'.factor'),user:v(k+'.user'),month:v(k+'.month'),mult:+((sv[k]||{}).mult)||1}});
+  ['basic','pro','vip'].forEach(function(k){o.services[k]={base:v(k+'.base'),factor:v(k+'.factor'),user:v(k+'.user'),month:v(k+'.month'),mult:Math.min(5,Math.max(.5,v(k+'.mult')||1))}});
+  var credit=v('credit');if(!(credit>=0&&credit<=100))return toast('اعتبار ارتقا از 0 تا 100 است');
   o.tiers=toEn(el.querySelector('[data-pr="tiers"]').value).split(/[,،]/).map(function(x){var y=x.split(':');return [+y[0],+y[1]]}).filter(function(x){return x.length==2&&!isNaN(x[0])&&!isNaN(x[1])});
-  me.disabled=true;pa('PUT','/api/settings',{pricing:JSON.stringify(o)}).then(function(){return api('/tg/api/shop')}).then(function(r){A.shop=r;buzz('success');toast('ذخیره شد');priceEdit()}).catch(function(e){buzz('error');toast(e.message||'ذخیره نشد');me.disabled=false})};
+  me.disabled=true;pa('PUT','/api/settings',{pricing:JSON.stringify(o),upgrade_credit_pct:String(Math.round(credit))}).then(function(){AD.d.set=null;return api('/tg/api/shop')}).then(function(r){A.shop=r;buzz('success');toast('ذخیره شد');priceEdit()}).catch(function(e){buzz('error');toast(e.message||'ذخیره نشد');me.disabled=false})};
  document.getElementById('pr_gen').onclick=function(){if(!confirm('پلن‌های فعلی خاموش و 12 پلن تازه از روی جدول ساخته شوند؟'))return;var me=this;me.disabled=true;
   pa('POST','/api/plans/standard',{}).then(function(r){buzz('success');toast(fa(r.added||0)+' پلن ساخته شد');AD.d.plans=null;return api('/tg/api/shop')}).then(function(r){A.shop=r;me.disabled=false}).catch(function(e){toast(e.message);me.disabled=false})}}
 // a plan: new or edited, in a sheet over the list

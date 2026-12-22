@@ -28,6 +28,17 @@ fn snap(tunnels: Vec<Tunnel>) -> Snapshot {
     }
 }
 
+/// The panel has a server `id`
+fn server(app: &crate::App, id: &str) {
+    let mut v = crate::agents::servers(app);
+    v.push(crate::agents::TServer {
+        id: id.into(),
+        name: id.to_uppercase(),
+        ..Default::default()
+    });
+    crate::agents::save_servers(app, &v);
+}
+
 #[test]
 fn the_panel_and_the_controller_name_the_panel_server_apart() {
     assert_eq!(agent_id("local"), PANEL_AGENT);
@@ -94,9 +105,44 @@ fn the_address_asked_for_picks_its_own_route_or_none() {
     assert!(port_entry_at_in(&s, "de", 443, true, false, &none).is_some());
 }
 
+/// A server deleted while its agent stayed at the controller was reported offline every day, for ever
+#[test]
+fn the_agent_of_a_deleted_server_is_no_alert_and_only_an_unused_one_is_a_stray_to_remove() {
+    let app = crate::test_app();
+    server(&app, "ir");
+    let now = 1_000_000;
+    let agent = |id: &str, reference: &str, seen_at: i64| Agent {
+        id: id.into(),
+        reference: reference.into(),
+        enrolled: true,
+        seen_at,
+        ..Default::default()
+    };
+    let mut s = snap(vec![tun("a", "ir", "used", &[(443, 443)], &[])]);
+    s.agents = vec![
+        agent("ir", "ir", now - 5),
+        agent(PANEL_AGENT, "local", now - 5),
+        agent("old", "old", now - 40 * 86_400),
+        agent("used", "used", now - 40 * 86_400),
+        // added at the controller by hand: not the panel's to judge
+        agent("hand", "", now - 40 * 86_400),
+    ];
+    let h = health_in(&app, &s, &HashSet::new(), now);
+    let mut keys: Vec<&str> = h.iter().map(|x| x.0.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["ts:ir", "ts:panel"]);
+    let known = known_servers(&app);
+    let found: Vec<(&str, usize)> = strays(&s, &known)
+        .into_iter()
+        .map(|(a, on)| (a.id.as_str(), on.len()))
+        .collect();
+    assert_eq!(found, [("old", 0), ("used", 1)]);
+}
+
 #[test]
 fn alerts_judge_a_tunnel_only_while_both_ends_report() {
     let app = crate::test_app();
+    server(&app, "ir");
     let now = 10_000;
     let agent = |id: &str, seen_at: i64| Agent {
         id: id.into(),

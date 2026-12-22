@@ -65,7 +65,7 @@ function tunDraw(d){var m=$('#tn_map');if(!m)return;var sv=d.servers||[],tl=d.tu
  var vt=TNV.v=='all'?tl:tl.filter(function(x){return x.entry==TNV.v||x.exit==TNV.v});
  var up=vt.filter(function(x){return x.state=='up'}).length,on=sv.filter(function(s){return s.online}).length,rx=0,tx=0;
  vt.forEach(function(x){var s=x.entry_status;if(s){rx+=s.rx_bytes||0;tx+=s.tx_bytes||0}});
- $('#tn_cfg').innerHTML=tunCfgNote(d);
+ $('#tn_cfg').innerHTML=tunCfgNote(d)+tunStrays(d);
  var mt=$('#tn_mt');if(mt)mt.innerHTML=irs.length?[['all',t('All')]].concat(irs.map(function(s){return [s.id,esc(s.name)]})).map(function(x){
    return '<button type="button" role="tab" aria-selected="'+(TNV.v==x[0])+'" class="'+(TNV.v==x[0]?'on':'')+'" onclick="tunView(\''+jsa(x[0])+'\')">'+(col[x[0]]?'<i style="background:'+col[x[0]]+'"></i>':'')+x[1]+'</button>'}).join(''):'';
  var sig=TNV.v+JSON.stringify([sv.map(function(s){return [s.id,s.name,s.online,s.local,s.loc]}),tl.map(function(x){return [x.id,x.entry,x.exit,x.state,x.transport,Math.round(((x.entry_status||{}).rtt_ms||0)/10)]})]);
@@ -145,9 +145,6 @@ function tunDel(id){if(!confirm(t('Delete this tunnel? It stops on both servers 
 
 // ---- the tunnel form (one form for every kind: the parts that do not fit the kind are hidden)
 function tunPorts(v){return String(v||'').split(/[\s,]+/).map(function(z){return z.trim()}).filter(Boolean)}
-// a free tunnel port on a server, from what the controller's tunnels already hold there
-function tunFree(sid,skip){var u={};((TN.d&&TN.d.tunnels)||[]).forEach(function(x){if(x.id==skip)return;(x.needs||[]).forEach(function(n){if(n[0]==sid)u[n[1]]=1})});
- for(var p=3080;p<3500;p++)if(!u[p])return p;return 3080}
 function tunSel(id,v,opts){return '<select id="'+id+'">'+opts.map(function(o){return '<option value="'+esc(o[0])+'"'+(o[0]==v?' selected':'')+'>'+esc(o[1])+'</option>'}).join('')+'</select>'}
 function tunIn(id,label,v,ph,cls){return '<label class="f">'+label+'</label><input id="'+id+'" class="'+(cls||'ltr')+'" value="'+esc(v==null?'':String(v))+'"'+(ph?' placeholder="'+esc(ph)+'"':'')+'>'}
 function tunChk(id,label,on){return '<label style="display:flex;gap:8px;align-items:center;margin-top:10px;cursor:pointer"><input type="checkbox" id="'+id+'" style="width:auto"'+(on?' checked':'')+'><span>'+label+'</span></label>'}
@@ -164,17 +161,17 @@ function tunEdit(id){if(!TN.d)return tunLoad().then(function(){tunEdit(id)}).cat
   '<div><label class="f">'+t('Exit (traffic leaves here)')+'</label><select id="tf_ex">'+srvOptGroups(sv,srvOpt(x.exit))+'</select></div></div>'+
   '<label class="f">'+t('Kind')+'</label>'+tunSel('tf_kd',x.kind,[['link',t('Kanki link (TCP, WSS, KCP, HQ, H2, Game, FakeTCP)')],['awg','AmneziaWG'],['fwd',t('Direct (kernel)')+' · NAT / GRE']])+
   '<div data-k="fwd"><label class="f">'+t('Kernel mode')+'</label>'+tunSel('tf_fm',fw.mode,[['nat','NAT (iptables)'],['gre','GRE']])+'</div>'+
-  '<div data-k="awg">'+tunIn('tf_ap',t('AmneziaWG port (UDP)'),aw.port||'',String(tunFree(x.entry,id)))+
+  '<div data-k="awg">'+tunIn('tf_ap',t('AmneziaWG port (UDP)'),aw.port||'',t('automatic'))+
    '<label class="f">'+t('Profile')+'</label>'+tunSel('tf_apr',aw.profile||'classic',[['classic','Classic'],['heavy','Heavy'],['mimic','Mimic (awg-tools 1.5+)']])+
    '<div class="g2"><div>'+tunIn('tf_amt','MTU',aw.mtu||1280)+'</div><div>'+tunIn('tf_aka',t('Keepalive (s)'),aw.keepalive==null?25:aw.keepalive)+'</div></div>'+
    tunIn('tf_aft',t('TCP ports it carries'),(aw.fwd_tcp||[]).join(', '),'443, 8443:443')+tunIn('tf_afu',t('UDP ports it carries'),(aw.fwd_udp||[]).join(', '),'51820')+
    tunIn('tf_atg',t('Target on the exit (empty = the exit itself)'),aw.fwd_target||'')+
    tunIn('tf_art',t('Networks routed through the link'),(aw.routes||[]).join(', '),'0.0.0.0/0')+tunIn('tf_asr',t('Source networks sent into the link'),(aw.src_routes||[]).join(', '),'10.8.0.0/24')+
    tunChk('tf_anx',t('NAT on the exit'),aw.nat_exit)+tunChk('tf_awr',t('Carry AmneziaWG inside a Kanki link'),aw.wrap)+
-   '<div id="tf_awx">'+tunIn('tf_awp',t('Local wrapper port on the entry'),aw.wrap_port||'',String(tunFree(x.entry,id)+1))+tunChk('tf_alk',t('Only this machine may use the wrapper (lockdown)'),aw.lockdown)+'</div>'+
+   '<div id="tf_awx">'+tunIn('tf_awp',t('Local wrapper port on the entry'),aw.wrap_port||'',t('automatic'))+tunChk('tf_alk',t('Only this machine may use the wrapper (lockdown)'),aw.lockdown)+'</div>'+
    (id?tunChk('tf_ark',t('Make new keys'),false):'')+'</div>'+
   '<div data-k="link"><label class="f">'+t('Transport')+'</label>'+tunSel('tf_tr',x.transport||'tcp',TN_TR.map(function(k){return [k,tunTr(k)]}))+'<div id="tf_suit"></div>'+
-   '<div class="g2"><div>'+tunIn('tf_pt',t('Tunnel port'),x.port||'',String(tunFree(x.mode=='direct'?x.exit:x.entry,id)))+'</div><div>'+tunIn('tf_cn',t('Parallel links'),x.conns==null?4:x.conns)+'</div></div>'+
+   '<div class="g2"><div>'+tunIn('tf_pt',t('Tunnel port'),x.port||'',t('automatic'))+'</div><div>'+tunIn('tf_cn',t('Parallel links'),x.conns==null?4:x.conns)+'</div></div>'+
    '<label class="f">'+t('Mode')+'</label>'+tunSel('tf_md',x.mode||'reverse',[['reverse',t('reverse')+' · '+t('the exit dials the entry')],['direct',t('direct')+' · '+t('the entry dials the exit')]])+'</div>'+
   '<fieldset class="via"><legend>'+t('Address the other server dials')+'</legend><div id="tf_via"></div>'+tunIn('tf_dl','',x.dial||'',t('empty = the address the server reports from'))+'<small class="hint" id="tf_vh"></small></fieldset>'+
   '<div data-k="ports">'+tunIn('tf_tcp',t('TCP ports it carries'),(x.tcp||[]).join(', '),'443, 8443:443')+tunIn('tf_udp',t('UDP ports it carries'),(x.udp||[]).join(', '),'51820')+
@@ -213,6 +210,9 @@ function tunEdit(id){if(!TN.d)return tunLoad().then(function(){tunEdit(id)}).cat
 
 // ---- the servers' tunnel agents: each server runs a kanki-tunnel agent enrolled on the controller
 function tunAgentTxt(a){return !a?t('Not installed'):!a.enrolled?t('Waiting for the install command'):a.online?t('Connected'):t('Disconnected')}
+// the agent of a server that was deleted, still named by tunnels: only the admin knows whether they may go
+function tunStrays(d){return (d.strays||[]).map(function(x){return '<p class="redline"><span>'+t('This server was deleted, but {n} tunnels still name it').replace('{n}',N(x.tunnels.length))+': <b>'+esc(x.name)+'</b> <bdi class="ltr">'+esc(x.tunnels.join(', '))+'</bdi></span><button class="b2 sm bd" onclick="tunStrayDel(\''+jsa(x.id)+'\')">'+t('Delete them')+'</button></p>'}).join('')}
+function tunStrayDel(id){kAsk(t('Delete this agent and its tunnels?'),t('Tunnels'),t('Delete'),1).then(function(ok){if(ok)api('DELETE','/api/tunnels/agents/'+encodeURIComponent(id)).then(function(){toast(t('Done'));tunRefresh()}).catch(fail)})}
 function tunAgents(d){if(!d.configured)return '';var sv=d.servers||[];
  return kuGroup(t('Tunnel agents'),sv.length,'',sv.length?'<div class="list">'+sv.map(function(s){var a=s.agent,c=!a?'':a.online?'g':a.enrolled?'r':'y';
    return '<div class="li"><span><b>'+tnFlag(s)+esc(s.name)+'</b> <span class="badge '+c+'">'+tunAgentTxt(a)+'</span>'+
@@ -223,14 +223,14 @@ function tunJoin(sid){var s=tunSrv(sid);if(s.agent&&s.agent.enrolled&&!confirm(t
  api('POST','/api/tunnels/agents/'+encodeURIComponent(sid)+'/join').then(function(r){
   modal(mhead(t('Command for')+' '+s.name)+'<label class="f">'+t('Run this on the server, as root (Ubuntu / Debian)')+'</label><pre class="cmd" id="tn_cmd">'+esc(r.command||'')+'</pre>'+
    '<button class="btn" style="width:100%" id="tn_cp">'+ic('link',16)+' '+t('Copy command')+'</button>'+
-   '<p class="muted" style="margin:10px 0 0">'+t('It installs the kanki-tunnel agent and enrolls it on the controller. The command works once and only until it expires.')+(r.expires?' · '+esc(new Date(r.expires*1000).toLocaleString()):'')+'</p>');
+   '<p class="muted" style="margin:10px 0 0">'+t('The command works once, until it expires.')+(r.expires?' · '+esc(jdate(r.expires,true)):'')+'</p>');
   $('#tn_cp').onclick=function(){copy($('#tn_cmd').textContent)};tunRefresh(true)}).catch(fail)}
 function tunAgentDel(sid){var s=tunSrv(sid);if(!confirm(t('Remove the tunnel agent of this server from the controller? Its tunnels stop until it is installed again.')))return;
  api('DELETE','/api/tunnels/agents/'+encodeURIComponent(sid)).then(function(){toast(t('Done'));tunRefresh()}).catch(fail)}
 // the controller's address, admin key and certificate pin (the key is never shown back)
 function tunApi(){api('GET','/api/tunnel-api').then(function(c){
  modal(mhead(t('Tunnel controller'))+
-  '<p class="muted" style="margin:0 0 8px">'+t('Tunnels are made and run by the kanki-tunnel controller. The panel talks to it with its admin key; an empty address turns tunnels off in the panel.')+'</p>'+
+  '<p class="muted" style="margin:0 0 8px">'+t('The program that makes and runs the tunnels. An empty address turns tunnels off here.')+'</p>'+
   (c.url?'<div class="'+(c.connected?'muted':'warnbox')+' ltr">'+(c.connected?t('Connected'):t('The tunnel controller does not answer')+(c.error?': '+esc(c.error):''))+'</div>':'')+
   tunIn('ta_url',t('Controller address'),c.url||'','https://tunnel.example.com:7443')+
   '<label class="f">'+t('Admin key')+'</label><input id="ta_key" type="password" class="ltr" autocomplete="off" placeholder="'+esc(c.key_set?t('Saved: empty keeps it'):'')+'">'+

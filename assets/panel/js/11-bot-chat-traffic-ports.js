@@ -71,51 +71,41 @@ function userEditModal(id){var u=findU(id);if(!u)return;
  $('#s_rg').onclick=function(){confirmDo(function(){api('POST','/api/users/'+u.id+'/regen').then(function(){toast(t('Done'));return loadUsers()}).then(function(){editUser(id,'link')}).catch(fail)})};
  var f=$('#f_name');if(f)try{f.focus({preventScroll:true})}catch(e){}}
 
-// ---- Telegram sales bot page
-function pBot(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Telegram sales bot')+'</h2><p>'+t('Create and manage the sales bot')+'</p></div><div id="bt_top"></div></div><div id="bt">'+skel()+'</div>';botLoad()}
-function botLoad(){return Promise.all([api('GET','/api/bot'),api('GET','/api/overview').catch(function(){return {}})]).then(function(r){S.bot=r[0];S.bov=r[1]||{};botDraw()}).catch(fail)}
-function botDraw(){var b=S.bot||{},el=$('#bt');if(!el)return;var has=!!b.token_set;
- $('#bt_top').innerHTML='';
- // (3.40.1) the shop at a glance: sales, money in, active users, orders still open
- var o=S.bov||{},bst=kuStats([[t('Total sales'),N(o.sales||0)],[t('Revenue'),money(o.revenue)],[t('Active users'),N(o.active||0),'ok'],[t('Pending orders'),N(o.pending_orders||0),(o.pending_orders?'warn':'')]]);
- var st=b.paused?['y','Paused']:b.online?['g','Online']:['r','Offline'];
- var head=has?'<div class="card bcard"><div class="bh"><span class="bav">'+ic('bot',24)+'</span><div class="bn2"><b>'+esc(b.name||t('Sales bot'))+'</b>'+(b.username?'<a class="ltr" target="_blank" rel="noopener" href="https://t.me/'+encodeURIComponent(b.username)+'">@'+esc(b.username)+'</a>':'')+'</div>'+
-   '<span class="badge '+st[0]+'"><span class="dot '+st[0]+'"></span> '+t(st[1])+'</span></div>'+
-   (!b.paused&&!b.online&&b.error?'<div class="warnbox ltr" style="margin:10px 0">'+esc(b.error)+'</div>':'')+(b.conflict?'<div class="warnbox">'+t('Another program uses this bot token (an old panel still running?). Stop it, or make a new token in @BotFather.')+'</div>':'')+
-   '<p class="muted" style="margin:10px 0">'+t('Plans, prices and payments can also be managed inside the bot (Admin panel button).')+'</p><div class="bmeta"><span>'+t('Bot admins')+': <b class="ltr">'+esc(b.admins||'—')+'</b></span><span>'+t('Token')+': <b class="ltr">'+esc(b.token_masked||'')+'</b></span></div>'+
-   '<div class="g4b"><button class="b2" id="bt_test">'+ic('send',15)+' '+t('Test connection')+'</button><button class="b2" id="bt_pause">'+ic(b.paused?'play':'pause',15)+' '+t(b.paused?'Resume':'Pause')+'</button><button class="b2" id="bt_edit">'+ic('edit',15)+' '+t('Edit')+'</button><button class="b2 bd" id="bt_del">'+ic('trash',15)+' '+t('Delete bot')+'</button></div></div>'
-  :'<div class="card bempty"><span class="bav big">'+ic('bot',30)+'</span><h3>'+t('No sales bot yet')+'</h3><ol class="steps"><li>'+t('In Telegram open @BotFather, send /newbot and copy the token it gives.')+'</li><li>'+t('Get your numeric Telegram ID from @userinfobot.')+'</li><li>'+t('Press Create bot and paste both.')+'</li></ol><button class="btn" id="bt_new2">+ '+t('Create bot')+'</button></div>';
- // (3.48) the web panel keeps only the bot itself (token, admins) and the report bot: sales, payments, plans, discount
- // codes, the channel, the app message and the app files are set in the bot's own admin mini app
- el.innerHTML=(has?bst:'')+head+(has?'<div class="card bmove"><h3>⚙️ '+t('Bot management is in the bot now')+'</h3><p class="sub">'+t('Sales, payments, plans, discount codes, invites, the free trial, the smart channel, the app message and the app files are set inside Telegram: open the bot › Admin panel › «Bot management». The panel keeps only the bot\'s token.')+'</p>'+(b.username?'<a class="btn" target="_blank" rel="noopener" href="https://t.me/'+encodeURIComponent(b.username)+'">'+ic('send',15)+' '+t('Open the bot')+'</a>':'')+'</div>':'')+botMon();
+// ---------------------------------------------------------------- the two bots (Settings › Bots)
+// (4.1) the panel only connects them: each one's token and who its admins are. What is sold (plans, prices, payments,
+// codes, campaigns, the free trial) is managed in the sales bot itself.
+function pBots(){$('#pg').innerHTML='<div class="ku">'+kuHead('bot',t('Bots'),t('Only their connection is here; sales are managed inside the sales bot.'))+'<div class="bots" id="bt">'+skel()+'</div></div>';botLoad()}
+function botLoad(){return api('GET','/api/bot').then(function(b){S.bot=b;botDraw()}).catch(fail)}
+// what each card shows and sends: the same card for both
+function botCards(b){return [
+ {k:'sales',ic:'bot',name:t('Sales bot'),sub:t('Sells, renews and answers the customers.'),set:!!b.token_set,user:b.username,admins:b.admins,mask:b.token_masked,
+  st:b.paused?['y','Paused']:b.online?['g','Online']:['r','Offline'],err:b.conflict?t('Another program uses this token. Stop it, or make a new token in @BotFather.'):!b.paused&&!b.online?b.error||t('It does not answer'):''},
+ {k:'mon',ic:'bell',name:t('Report bot'),sub:t('Only for you: faults of servers and tunnels, and the daily backup.'),set:!!b.mon_set,user:b.mon_username,admins:b.mon_admins||b.admins,mask:b.mon_masked,
+  st:b.mon_online?['g','Online']:['r','Offline'],err:!b.mon_online?b.mon_error||t('It does not answer'):''}]}
+function botDraw(){var b=S.bot||{},el=$('#bt');if(!el)return;
+ el.innerHTML=botCards(b).map(function(x){
+  var head='<div class="bot-h"><span class="phi">'+ic(x.ic,18)+'</span><div><b>'+x.name+'</b><small>'+x.sub+'</small></div>'+(x.set?'<span class="badge '+x.st[0]+'"><span class="dot '+x.st[0]+'"></span> '+t(x.st[1])+'</span>':'')+'</div>';
+  if(!x.set)return '<section class="pnl bot">'+head+botForm(x,true)+'</section>';
+  return '<section class="pnl bot">'+head+(x.err?'<p class="redline">'+esc(x.err)+'</p>':'')+
+   '<dl class="bot-d"><div><dt>'+t('Bot')+'</dt><dd>'+(x.user?'<a class="ltr" target="_blank" rel="noopener" href="https://t.me/'+encodeURIComponent(x.user)+'">@'+esc(x.user)+'</a>':'—')+'</dd></div><div><dt>'+t('Admins')+'</dt><dd class="ltr">'+esc(x.admins||'—')+'</dd></div><div><dt>'+t('Token')+'</dt><dd class="ltr">'+esc(x.mask||'')+'</dd></div></dl>'+
+   '<div class="bot-a">'+(x.k=='sales'?'<button class="b2 sm" id="bt_test">'+t('Test connection')+'</button><button class="b2 sm" id="bt_pause">'+t(b.paused?'Resume':'Pause')+'</button>':'')+
+   '<button class="b2 sm" data-be="'+x.k+'">'+ic('edit',13)+' '+t('Edit')+'</button><button class="b2 sm bd" data-bx="'+x.k+'">'+t('Disconnect')+'</button></div></section>'}).join('');
  var w=function(id,fn){var x=$(id);if(x)x.onclick=fn};
- w('#bt_new',function(){botModal(false)});w('#bt_new2',function(){botModal(false)});w('#bt_edit',function(){botModal(true)});
  w('#bt_test',function(){toast(t('Checking…'));api('POST','/api/bot/test').then(function(r){toast(r.ok?'✓ @'+(r.username||''):(r.error||t('Failed')),!r.ok)}).catch(fail)});
  w('#bt_pause',function(){api('POST','/api/bot/pause').then(function(){toast(t('Done'));botLoad()}).catch(fail)});
- w('#bt_del',function(){confirmDo(function(){api('DELETE','/api/bot').then(waitRestart).catch(fail)})});}
+ $$('#bt [data-be]').forEach(function(e){e.onclick=function(){var x=botCards(S.bot||{}).filter(function(z){return z.k==e.dataset.be})[0];modal(mhead(x.name)+botForm(x,false));botWire($('#mbox'))}});
+ $$('#bt [data-bx]').forEach(function(e){e.onclick=function(){confirmDo(function(){(e.dataset.bx=='sales'?api('DELETE','/api/bot'):api('PUT','/api/bot',{mon_clear:true})).then(waitRestart).catch(fail)})}});
+ botWire(el)}
+function botForm(x,first){return '<form class="bot-f" data-bot="'+x.k+'"><div><label class="f">'+t('Bot token (from @BotFather)')+'</label><input name="token" class="ltr" autocomplete="off" placeholder="'+esc(first?'123456789:AA…':t('Empty = keep the current token'))+'"></div>'+
+ '<div><label class="f">'+t('Admins (numeric Telegram IDs)')+'</label><input name="admins" class="ltr" value="'+esc(first&&x.k=='mon'?'':x.k=='mon'?(S.bot||{}).mon_admins||'':x.admins||'')+'" placeholder="'+esc(x.k=='mon'?t('Empty = the sales bot admins'):'123456789')+'"></div>'+
+ '<button type="submit" class="btn">'+t(first?'Connect':'Save')+'</button></form>'}
+function botWire(root){$$('form[data-bot]',root).forEach(function(f){f.onsubmit=function(ev){ev.preventDefault();var mon=f.dataset.bot=='mon',set=mon?(S.bot||{}).mon_set:(S.bot||{}).token_set,
+  tok=f.elements.token.value.trim(),ad=unN(f.elements.admins.value).trim(),body={},go=$('[type=submit]',f);
+  if(!set&&!tok)return toast(t('Token is required'),1);if(!mon&&!ad)return toast(t('Write at least one admin'),1);
+  body[mon?'mon_admins':'admins']=ad;if(tok)body[mon?'mon_token':'token']=tok;go.disabled=true;
+  api('PUT','/api/bot',body).then(function(){closeModal();waitRestart()}).catch(function(e){go.disabled=false;fail(e)})}})}
 function verLt(a,b){var p=function(v){return String(v).replace(/^v/,'').split('.').map(function(x){return +x||0})},x=p(a),y=p(b);for(var i=0;i<3;i++){if((x[i]||0)!=(y[i]||0))return (x[i]||0)<(y[i]||0)}return false}
-
-function botModal(edit){var b=S.bot||{};modal(mhead(t(edit?'Edit bot':'Create bot'))+
- '<label class="f">'+t('Bot token (from @BotFather)')+'</label><input id="bm_t" class="ltr" autocomplete="off" placeholder="'+(edit?t('Empty = keep the current token'):'123456789:AA…')+'">'+
- '<label class="f">'+t('Admin numeric ID(s), comma separated')+'</label><input id="bm_a" class="ltr" value="'+esc(b.admins||'')+'" placeholder="123456789">'+
- '<p class="muted">'+t('The panel restarts for a few seconds after saving.')+'</p><button class="btn" style="width:100%" id="bm_go">'+t('Save')+'</button>');
- $('#bm_go').onclick=function(){var tok=$('#bm_t').value.trim(),ad=$('#bm_a').value.trim();if(!edit&&!tok)return toast(t('Token is required'),1);var me=this,body={admins:ad};if(tok)body.token=tok;me.disabled=true;
-  api('PUT','/api/bot',body).then(function(){closeModal();waitRestart()}).catch(function(e){me.disabled=false;fail(e)})}}
-// (3.47) the report bot: a second bot with its own token, only for the panel's owners (servers, tunnels, paths, backups)
-function botMon(){var b=S.bot||{},st=b.mon_set?(b.mon_online?['g','Online']:['r','Offline']):['y','Not set'];
- return '<div class="card"><h3>🛰 '+t('Report bot')+'</h3><p class="sub">'+t('A second bot, only for you: faults of servers and tunnels, and the daily backup. The sales bot never sends these; without this bot nothing is sent.')+'</p>'+
-  '<p><span class="badge '+st[0]+'"><span class="dot '+st[0]+'"></span> '+t(st[1])+'</span>'+(b.mon_username?' <a class="ltr" target="_blank" rel="noopener" href="https://t.me/'+encodeURIComponent(b.mon_username)+'">@'+esc(b.mon_username)+'</a>':'')+'</p>'+
-  (b.mon_set&&!b.mon_online&&b.mon_error?'<div class="warnbox ltr" style="margin:10px 0">'+esc(b.mon_error)+'</div>':'')+
-  (b.mon_set?'<div class="bmeta"><span>'+t('Report admins')+': <b class="ltr">'+esc(b.mon_admins||b.admins||'—')+'</b></span><span>'+t('Token')+': <b class="ltr">'+esc(b.mon_masked||'')+'</b></span></div>':'<ol class="steps"><li>'+t('In @BotFather make a second bot (/newbot) and copy its token.')+'</li><li>'+t('Paste it here; open the new bot and press Start.')+'</li></ol>')+
-  '<div class="g2f" style="margin-top:10px"><button class="btn" onclick="botMonModal()">'+ic('edit',15)+' '+t(b.mon_set?'Edit':'Set the report bot')+'</button>'+(b.mon_set?'<button class="b2 bd" onclick="botMonOff()">'+ic('trash',15)+' '+t('Turn off')+'</button>':'<div></div>')+'</div></div>'}
-function botMonModal(){var b=S.bot||{};modal(mhead(t('Report bot'))+
- '<label class="f">'+t('Bot token (from @BotFather)')+'</label><input id="mm_t" class="ltr" autocomplete="off" placeholder="'+(b.mon_set?t('Empty = keep the current token'):'123456789:AA…')+'">'+
- '<label class="f">'+t('Who gets the reports (numeric IDs, comma separated; empty = the sales bot admins)')+'</label><input id="mm_a" class="ltr" value="'+esc(b.mon_admins||'')+'" placeholder="123456789">'+
- '<p class="muted">'+t('The panel restarts for a few seconds after saving.')+'</p><button class="btn" style="width:100%" id="mm_go">'+t('Save')+'</button>');
- $('#mm_go').onclick=function(){var tok=$('#mm_t').value.trim();if(!b.mon_set&&!tok)return toast(t('Token is required'),1);var me=this,body={mon_admins:$('#mm_a').value.trim()};if(tok)body.mon_token=tok;me.disabled=true;
-  api('PUT','/api/bot',body).then(function(){closeModal();waitRestart()}).catch(function(e){me.disabled=false;fail(e)})}}
-function botMonOff(){confirmDo(function(){api('PUT','/api/bot',{mon_clear:true}).then(waitRestart).catch(fail)})}
-function waitRestart(){toast(t('Panel is restarting…'));var n=0;setTimeout(function(){var iv=setInterval(function(){n++;api('GET','/api/me').then(function(){clearInterval(iv);toast(t('Done'));if(S.page=='bot')botLoad()}).catch(function(){if(n>24){clearInterval(iv);location.reload()}})},2500)},3000)}
+function waitRestart(){toast(t('Panel is restarting…'));var n=0;setTimeout(function(){var iv=setInterval(function(){n++;api('GET','/api/me').then(function(){clearInterval(iv);toast(t('Done'));if(S.page=='bots')botLoad()}).catch(function(){if(n>24){clearInterval(iv);location.reload()}})},2500)},3000)}
 
 // ---- traffic & stats page
 var TR={h:{rx:[],tx:[]},last:null,max:40,q:'',all:false};
@@ -140,7 +130,7 @@ function trSrv(){var el=$('#tr_srv');if(!el)return;var d=TR.srv;
    '<td data-l="'+esc(t('Since counting began'))+'">'+trPair(r.total)+'</td><td data-l="'+esc(t('Now'))+'"><b class="ltr">↓ '+N(rate(lv[0]))+'</b><small class="muted ltr"><span>↑ '+N(rate(lv[1]))+'</span></small></td></tr>'};
  el.innerHTML='<div class="ku-tt-wrap"><table class="ku-tt ktr-st">'+th+'<tbody>'+l.map(tr).join('')+
   '<tr class="sum"><td class="nm"><b>'+t('All servers')+'</b></td><td data-l="'+esc(t('Today'))+'">'+trPair(sum.today)+'</td><td class="d7" data-l="'+esc(t('Last 7 days'))+'">'+trPair(sum.d7)+'</td><td data-l="'+esc(t('Last 30 days'))+'">'+trPair(sum.d30)+'</td><td data-l="'+esc(t('Since counting began'))+'">'+trPair(sum.total)+'</td><td></td></tr>'+
-  '</tbody></table></div><p class="muted ktr-note">'+t('Measured on each server\'s network card: users, tunnels and everything else. Traffic through a tunnel crosses two servers, so it is on both rows. Days are Tehran days.')+'</p>';
+  '</tbody></table></div><p class="muted ktr-note">'+t('Counted on each server\'s network card; traffic of a tunnel is on both its servers.')+'</p>';
  el.onclick=function(e){var b=e.target.closest('[data-sd]');if(b)trDays(b.dataset.sd)}}
 function trDays(key){var r=((TR.srv||{}).servers||[]).filter(function(x){return x.key==key})[0];if(!r||r.none)return;
  var d0=Math.floor((r.since+12600)/86400),ds=(r.days||[]).filter(function(x){return x[0]>=d0}).reverse(),mx=1;ds.forEach(function(x){mx=Math.max(mx,x[1]+x[2])});

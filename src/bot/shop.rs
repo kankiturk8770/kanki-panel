@@ -480,6 +480,12 @@ pub fn custom_plan(
     })
 }
 
+/// Whether a custom purchase's row still has today's price. The rows of earlier purchases stay (their orders name
+/// them), and a button can carry any plan id: without this an old row was for sale at its old price for ever.
+pub fn custom_good(db: &Db, service: &str, gb: f64, days: i64, users: i64, toman: i64) -> bool {
+    custom_quote(db, service, gb.round() as i64, days, users).is_ok_and(|q| q.2 == toman)
+}
+
 /// The badges of the two featured plans of each service (the mini app gives them a glow)
 pub const BADGE_OFFER: &str = "🔥 پرفروش";
 pub const BADGE_BEST: &str = "⭐ ویژه";
