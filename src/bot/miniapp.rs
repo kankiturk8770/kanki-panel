@@ -1018,9 +1018,9 @@ fn page_parts() -> &'static (Vec<u8>, Vec<u8>, String) {
 }
 
 /// 3.79: the mini app's Content-Security-Policy: its own inline script and styles, Telegram's WebApp script, its own font,
-/// the logo loop, its poster and the ambient music (media of its own origin), premium-emoji blobs, calls only to its
-/// own API. No `frame-ancestors`: Telegram Web shows the mini app in a frame.
-pub const MINIAPP_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'";
+/// premium-emoji blobs, calls only to its own API; nothing that plays (4.2). No `frame-ancestors`: Telegram Web shows
+/// the mini app in a frame.
+pub const MINIAPP_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'none'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'";
 
 /// 3.74: the page goes gzipped when the WebView takes it, with an ETag: Telegram asks again on every open and an
 /// unchanged page is answered 304 (nothing to download). `no-cache` = always asked again, so an update shows at once.

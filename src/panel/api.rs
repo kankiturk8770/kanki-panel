@@ -6169,6 +6169,12 @@ mod media_tests {
                 csp
             );
             assert!(!csp.contains('*') && !csp.contains("http:"), "{}", csp);
+            // neither page may play anything: refused, or not allowed by its own list
+            assert!(
+                csp.contains("media-src 'none'") || !csp.contains("media-src"),
+                "{}",
+                csp
+            );
         }
         let (st, h, b) = get(&app, "/tg/", &[]).await;
         assert_eq!(
