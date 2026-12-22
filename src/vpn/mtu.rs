@@ -536,8 +536,7 @@ mod tests {
             .all(|r| r[1] == "-w"));
     }
 
-    /// On a real machine (root, in a network namespace of its own):
-    /// `unshare -n sh -c 'ip link add wg0 type dummy; cargo test mtu_live -- --ignored'`
+    /// On a real machine, in a network namespace with an interface wg0 (root; `scripts/kernel_tests.sh`)
     #[test]
     #[ignore]
     fn mtu_live() {

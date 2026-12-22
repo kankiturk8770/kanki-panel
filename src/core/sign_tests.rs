@@ -448,19 +448,19 @@ async fn node_answers_are_signed_and_the_ratchet_holds() {
     });
     let panel = crate::test_app();
     // the node's info, signed both ways
-    let info = crate::sync::remote_info_res(&panel, &addr, NODE_TOKEN, false)
+    let info = crate::nodecall::remote_info_res(&panel, &addr, NODE_TOKEN, false)
         .await
         .expect("signed info");
     assert!(info.is_object());
     assert_eq!(
-        crate::sync::node_sig(&panel, &addr),
-        crate::sync::NodeSig {
+        crate::nodecall::node_sig(&panel, &addr),
+        crate::nodecall::NodeSig {
             signed: true,
             replies: true
         }
     );
     // a wrong token: the node refuses (401), and the panel never falls back to the bare token for it
-    let e = crate::sync::remote_info_res(&panel, &addr, "not-the-node-token", false)
+    let e = crate::nodecall::remote_info_res(&panel, &addr, "not-the-node-token", false)
         .await
         .unwrap_err();
     assert!(e.contains("401") || e.contains("answer"), "{}", e);
@@ -474,7 +474,7 @@ async fn node_answers_are_signed_and_the_ratchet_holds() {
     tokio::spawn(async move { axum::serve(l2, fake).await });
     // first contact with the fake: unsigned is taken (a node from before 3.69) …
     assert!(
-        crate::sync::remote_info_res(&panel, &addr2, NODE_TOKEN, false)
+        crate::nodecall::remote_info_res(&panel, &addr2, NODE_TOKEN, false)
             .await
             .is_ok()
     );
@@ -483,7 +483,7 @@ async fn node_answers_are_signed_and_the_ratchet_holds() {
         "node_sig",
         &json!({ addr2.clone(): {"signed": true, "replies": true} }).to_string(),
     );
-    let e = crate::sync::remote_info_res(&panel, &addr2, NODE_TOKEN, false)
+    let e = crate::nodecall::remote_info_res(&panel, &addr2, NODE_TOKEN, false)
         .await
         .unwrap_err();
     assert!(e.contains("not signed"), "{}", e);
@@ -530,7 +530,7 @@ async fn the_bare_token_is_never_given_to_a_node_that_is_not_known_to_be_old() {
     };
     let sync = |n: crate::db::Node| {
         let p = panel.clone();
-        async move { crate::sync::remote_post(&p, &n, "/agent/sync").await }
+        async move { crate::nodecall::remote_post(&p, &n, "/agent/sync").await }
     };
     // no version known (just added, info lost): no bare token
     assert!(sync(node("")).await.is_none());
@@ -547,8 +547,8 @@ async fn the_bare_token_is_never_given_to_a_node_that_is_not_known_to_be_old() {
     assert!(sync(node("3.60.0")).await.is_none());
     assert_eq!(bare.load(Ordering::SeqCst), 0);
     assert_eq!(
-        crate::sync::node_sig(&panel, "old1"),
-        crate::sync::NodeSig {
+        crate::nodecall::node_sig(&panel, "old1"),
+        crate::nodecall::NodeSig {
             signed: true,
             replies: true
         }
@@ -702,7 +702,7 @@ async fn a_sealed_request_is_opened_and_answered_sealed() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     // the node says it opens sealed bodies
-    assert_eq!(crate::sync::local_info(&app)["seal"], json!(true));
+    assert_eq!(crate::apply::local_info(&app)["seal"], json!(true));
 }
 
 #[test]
@@ -756,7 +756,7 @@ async fn the_panel_seals_a_call_to_a_plain_http_node() {
     panel.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all,info) VALUES('n1','DE',?1,'',?2,1,'panel',1,'{\"seal\":true}')", &[&addr, &NODE_TOKEN]).unwrap();
     let n = panel.db.node("n1").unwrap();
     let body = json!({ "wg": "not-a-port", "marker": "plaintext-marker-users" });
-    let got = crate::sync::remote_post_json(&panel, &n, "/agent/ports", &body).await;
+    let got = crate::nodecall::remote_post_json(&panel, &n, "/agent/ports", &body).await;
     server.abort();
     let got = got.expect("the sealed call failed");
     let wire = seen.lock().unwrap().clone();

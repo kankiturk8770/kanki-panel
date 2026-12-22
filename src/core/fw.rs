@@ -402,7 +402,15 @@ fn ssh_ports_now() -> BTreeSet<u16> {
         if ok {
             v.extend(out.lines().filter_map(sshd_port));
         } else {
-            eprintln!("firewall: sshd -T failed: {}", crate::sys::last_line(&out));
+            // (a socket activated sshd nobody has used since the start says no: the other ways below find its port) The
+            // same answer is logged once, not every minute
+            static SAID: Mutex<String> = Mutex::new(String::new());
+            let why = crate::sys::last_line(&out);
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if *said != why {
+                eprintln!("firewall: sshd -T failed: {}", why);
+                *said = why;
+            }
         }
     }
     if crate::sys::have("systemctl") {
@@ -1593,7 +1601,7 @@ mod tests {
 }
 
 /// The guard for real, with ufw and iptables, in a network namespace made for it (root; run by
-/// `scripts/fw_guard_live.sh`, which also checks from outside which ports answer).
+/// `scripts/kernel_tests.sh`, which also checks from outside which ports answer).
 #[cfg(test)]
 #[test]
 #[ignore]

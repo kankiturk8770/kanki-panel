@@ -91,6 +91,11 @@ pub fn acted(app: &App, sid: &str, what: &str) {
     mem()
         .acts
         .insert(sid.to_string(), (what.to_string(), now()));
+    did(app, sid, what);
+}
+
+/// The admin did something that can be the cause of nothing: the list says it, no more
+pub fn did(app: &App, sid: &str, what: &str) {
     note(app, INFO, sid, "action", json!({ "what": what }));
 }
 

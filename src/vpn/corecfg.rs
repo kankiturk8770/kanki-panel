@@ -1,60 +1,119 @@
 //! 4.0: the settings of each core of its own (their pages › Settings), kept with the panel's settings and checked there:
-//! WireGuard and AmneziaWG in every config a user downloads, AmneziaWG's junk packets (the user's side alone, so older
-//! configs keep working), and Hysteria2's timeouts and limits, which go to every server with its sync.
-//! Xray's are in `crate::xray::panel`.
+//! WireGuard and AmneziaWG in every config a user downloads (AmneziaWG: the user's side alone, so older configs keep
+//! working; what the server and its users must share is the server's own, see `awgconf`), and Hysteria2's, which go to
+//! every server with its sync (`hy2conf`). Xray's are in `crate::xray::panel`.
+use crate::awgconf;
+use crate::hy2conf::Hy2;
 use crate::App;
-use serde::{Deserialize, Serialize};
 
-/// The settings, in the order of the pages (all of them are in `api::SETTING_KEYS`)
-pub const KEYS: &[&str] = &[
-    "wg_keepalive",
-    "awg_keepalive",
-    "awg_jc",
-    "awg_jmin",
-    "awg_jmax",
-    "hy2_idle",
-    "hy2_udp_idle",
-    "hy2_up",
-    "hy2_down",
-    "hy2_ignore_bw",
-    "hy2_udp",
+/// What a setting may be (empty = the default, always)
+#[derive(Clone, Copy)]
+enum Kind {
+    Num(i64, i64),
+    Switch,
+    OneOf(&'static [&'static str]),
+    /// a parameter of AmneziaWG
+    Awg(&'static str),
+    /// a host name
+    Name,
+    /// a site: `https://…`
+    Site,
+    /// UDP ports, `from-to`
+    Ports,
+}
+
+/// The settings, in the order of the pages
+const FIELDS: &[(&str, Kind)] = &[
+    ("wg_keepalive", Kind::Num(0, 300)),
+    ("awg_keepalive", Kind::Num(0, 300)),
+    ("awg_jc", Kind::Awg("Jc")),
+    ("awg_jmin", Kind::Awg("Jmin")),
+    ("awg_jmax", Kind::Awg("Jmax")),
+    // what the first packet of a phone looks like: a ready-made one (`awgconf::signature`) or the admin's own
+    ("awg_sign", Kind::OneOf(&["dns", "quic", "stun", "own"])),
+    ("awg_sign_name", Kind::Name),
+    ("awg_i1", Kind::Awg("I1")),
+    ("awg_i2", Kind::Awg("I2")),
+    ("awg_i3", Kind::Awg("I3")),
+    ("awg_i4", Kind::Awg("I4")),
+    ("awg_i5", Kind::Awg("I5")),
+    ("awg_padding", Kind::Awg("ContentPaddingAddition")),
+    ("awg_rekey_after", Kind::Awg("RekeyAfterTime")),
+    ("awg_rekey_timeout", Kind::Awg("RekeyTimeout")),
+    ("awg_reject_after", Kind::Awg("RejectAfterTime")),
+    ("awg_idle_timeout", Kind::Awg("KeepaliveTimeout")),
+    ("awg_attempts", Kind::Awg("MaxHandshakeAttempts")),
+    // Hysteria's own limits: quic.maxIdleTimeout 4s to 120s, udpIdleTimeout 2s to 600s
+    ("hy2_idle", Kind::Num(4, 120)),
+    ("hy2_udp_idle", Kind::Num(2, 600)),
+    ("hy2_up", Kind::Num(0, 100_000)),
+    ("hy2_down", Kind::Num(0, 100_000)),
+    ("hy2_ignore_bw", Kind::Switch),
+    ("hy2_udp", Kind::Switch),
+    ("hy2_cc", Kind::OneOf(&["reno"])),
+    ("hy2_bbr", Kind::OneOf(&["conservative", "aggressive"])),
+    ("hy2_obfs_type", Kind::OneOf(&["gecko", "none"])),
+    ("hy2_masq", Kind::Site),
+    ("hy2_sniff", Kind::Switch),
+    ("hy2_hop", Kind::Ports),
 ];
+
+/// The names of all of them (they are saved like the panel's own settings)
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    FIELDS.iter().map(|f| f.0)
+}
 
 /// Seconds between the keepalive packets of a config when the setting is empty (NAT boxes forget a UDP flow after 30)
 const KEEPALIVE: u16 = 25;
-/// AmneziaWG's own limits of its junk packets
-const MAX_JC: i64 = 128;
-const MAX_JUNK: i64 = 1280;
+/// The fewest and the most ports users may hop over
+const HOP: std::ops::RangeInclusive<u16> = 10..=20_000;
 
-/// The smallest and largest value of a number setting
-fn range(k: &str) -> Option<(i64, i64)> {
-    Some(match k {
-        "wg_keepalive" | "awg_keepalive" => (0, 300),
-        "awg_jc" => (0, MAX_JC),
-        "awg_jmin" | "awg_jmax" => (0, MAX_JUNK),
-        // Hysteria's own limits: quic.maxIdleTimeout 4s to 120s, udpIdleTimeout 2s to 600s
-        "hy2_idle" => (4, 120),
-        "hy2_udp_idle" => (2, 600),
-        "hy2_up" | "hy2_down" => (0, 100_000),
-        _ => return None,
-    })
+/// «20000-30000»: from 1024 up, and below the ports the server opens its own connections from (Linux: 32768 up)
+pub fn port_range(t: &str) -> Option<(u16, u16)> {
+    let (a, b) = t.split_once('-')?;
+    let (a, b): (u16, u16) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    (a >= 1024 && a <= b && b < 32_768 && HOP.contains(&(b - a + 1))).then_some((a, b))
+}
+
+fn host_name(t: &str) -> bool {
+    t.len() <= 200
+        && t.split('.').count() >= 2
+        && t.split('.').all(|l| {
+            (1..=63).contains(&l.len()) && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
 }
 
 /// The value a setting of a core is saved as (empty = the default), or why it is refused. None = not one of them
 pub fn check(k: &str, t: &str) -> Option<Result<String, String>> {
-    if !KEYS.contains(&k) {
-        return None;
+    let (_, kind) = FIELDS.iter().find(|f| f.0 == k)?;
+    if t.is_empty() {
+        return Some(Ok(String::new()));
     }
-    let Some((lo, hi)) = range(k) else {
-        return Some(match t {
-            "" | "0" | "1" => Ok(t.to_string()),
-            _ => Err("on or off".into()),
-        });
-    };
-    Some(match t.parse::<i64>() {
-        _ if t.is_empty() => Ok(String::new()),
-        Ok(n) if (lo..=hi).contains(&n) => Ok(n.to_string()),
-        _ => Err(format!("{} to {}", lo, hi)),
+    let same = |ok: bool, want: String| if ok { Ok(t.to_string()) } else { Err(want) };
+    Some(match kind {
+        Kind::Num(lo, hi) => match t.parse::<i64>() {
+            Ok(n) if (*lo..=*hi).contains(&n) => Ok(n.to_string()),
+            _ => Err(format!("{} to {}", lo, hi)),
+        },
+        Kind::Switch => same(matches!(t, "0" | "1"), "on or off".into()),
+        Kind::OneOf(v) => same(v.contains(&t), v.join(", ")),
+        Kind::Awg(p) => awgconf::check(p, t).map(|()| t.to_string()),
+        Kind::Name => same(host_name(t), "a name like www.example.com".into()),
+        Kind::Site => {
+            let host = t.strip_prefix("https://").map(|h| h.trim_end_matches('/'));
+            match host.filter(|h| host_name(h)) {
+                Some(h) => Ok(format!("https://{}/", h)),
+                None => Err("a site like https://www.example.com/".into()),
+            }
+        }
+        Kind::Ports => match port_range(t) {
+            Some((a, b)) => Ok(format!("{}-{}", a, b)),
+            None => Err(format!(
+                "from-to, like 20000-30000 ({} to {} ports, below 32768)",
+                HOP.start(),
+                HOP.end()
+            )),
+        },
     })
 }
 
@@ -67,123 +126,67 @@ pub fn keepalive(app: &App, core: &str) -> u16 {
     number(app, &format!("{}_keepalive", core)).unwrap_or(KEEPALIVE)
 }
 
-/// The value of an AmneziaWG parameter in a user's config: the junk packets are the sender's own choice (the server
-/// takes any), every other parameter must be the server's
-pub fn awg_value(app: &App, k: &str, server: &str) -> String {
-    let own = match k {
-        "Jc" => "awg_jc",
-        "Jmin" => "awg_jmin",
-        "Jmax" => "awg_jmax",
-        _ => return server.to_string(),
-    };
-    // a pair the wrong way round (Jmin above Jmax) is refused by the client: then the server's own pair stays
-    let (lo, hi) = (
-        number::<i64>(app, "awg_jmin"),
-        number::<i64>(app, "awg_jmax"),
+/// AmneziaWG's parameters of a user's config, in their order: what the server's config says (every value both sides must
+/// share is in it), with the user's own side as set in the panel. In compatibility mode only what every AmneziaWG app
+/// knows, and what the server cannot do without.
+pub fn awg_params(app: &App, server: &[(String, String)]) -> Vec<(String, String)> {
+    let set = |k: &str| Some(app.db.get(k).trim().to_string()).filter(|v| !v.is_empty());
+    let mut s: awgconf::Set = server
+        .iter()
+        // (a value the panel would not write itself reaches no config)
+        .filter(|(k, v)| awgconf::check(k, v).is_ok())
+        .cloned()
+        .collect();
+    // it is the server's word on its own answers
+    s.remove("DisableCookies");
+    let own = FIELDS.iter().filter_map(|(k, kind)| match kind {
+        Kind::Awg(p) => Some((*p, set(k)?)),
+        _ => None,
+    });
+    // half a pair, or a pair the wrong way round, is refused by the client: then the server's own pair stays
+    let pair = matches!(
+        (number::<u32>(app, "awg_jmin"), number::<u32>(app, "awg_jmax")),
+        (Some(a), Some(b)) if a < b
     );
-    if k != "Jc" && !matches!((lo, hi), (Some(a), Some(b)) if a < b) {
-        return server.to_string();
+    let sign = set("awg_sign").unwrap_or_default();
+    for (p, v) in own {
+        let skip = match p {
+            "Jmin" | "Jmax" => !pair,
+            // the admin's own packets count only when they are chosen
+            "I1" | "I2" | "I3" | "I4" | "I5" => sign != "own",
+            _ => false,
+        };
+        if !skip {
+            s.insert(p.to_string(), v);
+        }
     }
-    number::<i64>(app, own)
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| server.to_string())
-}
-
-/// Hysteria2's settings as a server gets them. The default is Hysteria's own: then nothing is written there
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct Hy2 {
-    /// seconds without a packet after which a connection is closed (0 = Hysteria's 30)
-    pub idle: u16,
-    /// the same for one UDP flow of a user (0 = Hysteria's 60)
-    pub udp_idle: u16,
-    /// Mbit/s one user may send and get (0 = no limit)
-    pub up: u32,
-    pub down: u32,
-    /// the speed a client asks for is not used: every one gets BBR
-    pub ignore_bw: bool,
-    /// UDP of the users is not relayed
-    pub no_udp: bool,
+    let name = set("awg_sign_name").unwrap_or_else(|| "www.google.com".into());
+    if let Some(i1) = awgconf::signature(&sign, &name) {
+        s.insert("I1".into(), i1);
+    }
+    let compat = app.db.on("awg_compat");
+    awgconf::PARAMS
+        .iter()
+        .filter(|d| !compat || d.gen == 1 || d.shared)
+        .filter_map(|d| Some((d.key.to_string(), s.get(d.key)?.clone())))
+        .collect()
 }
 
 pub fn hy2(app: &App) -> Hy2 {
+    let s = |k: &str| app.db.get(k).trim().to_string();
     Hy2 {
         idle: number(app, "hy2_idle").unwrap_or(0),
         udp_idle: number(app, "hy2_udp_idle").unwrap_or(0),
         up: number(app, "hy2_up").unwrap_or(0),
         down: number(app, "hy2_down").unwrap_or(0),
-        ignore_bw: app.db.get("hy2_ignore_bw") == "1",
-        no_udp: app.db.get("hy2_udp") == "0",
-    }
-}
-
-const HEAD: &str = "# kanki settings (written by the panel, changed there)\n";
-const TAIL: &str = "# end of kanki settings\n";
-
-impl Hy2 {
-    /// The lines of Hysteria's config, without the keys the admin wrote in it by hand (`own`)
-    fn lines(&self, own: &[&str]) -> String {
-        let mut v: Vec<(&str, String)> = vec![];
-        if self.idle > 0 {
-            v.push((
-                "quic",
-                format!("quic:\n  maxIdleTimeout: {}s\n", self.idle.clamp(4, 120)),
-            ));
-        }
-        if self.udp_idle > 0 {
-            v.push((
-                "udpIdleTimeout",
-                format!("udpIdleTimeout: {}s\n", self.udp_idle.clamp(2, 600)),
-            ));
-        }
-        if self.up > 0 || self.down > 0 {
-            // the server's "up" is what the user downloads
-            v.push((
-                "bandwidth",
-                format!(
-                    "bandwidth:\n  up: {} mbps\n  down: {} mbps\n",
-                    self.down, self.up
-                ),
-            ));
-        }
-        if self.ignore_bw {
-            v.push((
-                "ignoreClientBandwidth",
-                "ignoreClientBandwidth: true\n".into(),
-            ));
-        }
-        if self.no_udp {
-            v.push(("disableUDP", "disableUDP: true\n".into()));
-        }
-        v.into_iter()
-            .filter(|(k, _)| !own.contains(k))
-            .map(|(_, l)| l)
-            .collect()
-    }
-
-    /// `conf` with these settings in it (None = they already are)
-    pub fn put_in(&self, conf: &str) -> Option<String> {
-        let rest = match (conf.find(HEAD), conf.find(TAIL)) {
-            (Some(a), Some(b)) if a < b => format!("{}{}", &conf[..a], &conf[b + TAIL.len()..]),
-            _ => conf.to_string(),
-        };
-        let own: Vec<&str> = rest
-            .lines()
-            .filter(|l| !l.starts_with([' ', '#', '-', '\t']))
-            .filter_map(|l| l.split_once(':').map(|x| x.0.trim()))
-            .collect();
-        let lines = self.lines(&own);
-        let new = if lines.is_empty() {
-            rest
-        } else {
-            let gap = if rest.is_empty() || rest.ends_with('\n') {
-                ""
-            } else {
-                "\n"
-            };
-            format!("{}{}{}{}{}", rest, gap, HEAD, lines, TAIL)
-        };
-        (new != conf).then_some(new)
+        ignore_bw: s("hy2_ignore_bw") == "1",
+        no_udp: s("hy2_udp") == "0",
+        cc: s("hy2_cc"),
+        bbr: s("hy2_bbr"),
+        obfs: s("hy2_obfs_type"),
+        masquerade: s("hy2_masq"),
+        sniff: s("hy2_sniff") == "1",
+        hop: s("hy2_hop"),
     }
 }
 
@@ -191,78 +194,73 @@ impl Hy2 {
 mod tests {
     use super::*;
 
-    const CONF: &str = "listen: :8443\nobfs:\n  type: salamander\nauth:\n  type: http\n";
-
     #[test]
-    fn hysterias_settings_go_in_change_and_come_out() {
-        let none = Hy2::default();
-        assert!(none.put_in(CONF).is_none(), "the default writes nothing");
-        let a = Hy2 {
-            idle: 60,
-            up: 20,
-            down: 100,
-            ignore_bw: true,
-            ..Default::default()
-        };
-        let one = a.put_in(CONF).unwrap();
-        assert!(one.starts_with(CONF));
-        assert!(one.contains("quic:\n  maxIdleTimeout: 60s\n"));
-        assert!(one.contains("bandwidth:\n  up: 100 mbps\n  down: 20 mbps\n"));
-        assert!(one.contains("ignoreClientBandwidth: true\n") && !one.contains("disableUDP"));
-        assert!(a.put_in(&one).is_none(), "nothing changed: no restart");
-        let b = Hy2 {
-            no_udp: true,
-            ..Default::default()
-        };
-        let two = b.put_in(&one).unwrap();
-        assert!(two.contains("disableUDP: true") && !two.contains("quic:"));
-        assert_eq!(two.matches(HEAD).count(), 1);
-        assert_eq!(none.put_in(&two).as_deref(), Some(CONF));
-    }
-
-    /// A key twice makes the whole file unreadable for Hysteria: the admin's own line wins
-    #[test]
-    fn a_key_the_admin_wrote_is_left_alone() {
-        let own = format!(
-            "{}udpIdleTimeout: 90s\nquic:\n  initStreamReceiveWindow: 1\n",
-            CONF
-        );
-        let h = Hy2 {
-            idle: 60,
-            udp_idle: 30,
-            no_udp: true,
-            ..Default::default()
-        };
-        let t = h.put_in(&own).unwrap();
-        assert_eq!(t.matches("udpIdleTimeout").count(), 1);
-        assert_eq!(t.matches("quic:").count(), 1);
-        assert!(t.contains("disableUDP: true"));
-    }
-
-    #[test]
-    fn values_are_checked_and_reach_the_configs() {
-        for k in KEYS {
-            assert!(
-                crate::api::SETTING_KEYS.contains(k),
-                "{} cannot be saved",
-                k
-            );
-        }
+    fn values_are_checked() {
         assert!(check("dns", "1").is_none());
-        assert_eq!(check("hy2_idle", "").unwrap().unwrap(), "");
-        assert_eq!(check("hy2_idle", "60").unwrap().unwrap(), "60");
+        for (k, good, saved) in [
+            ("hy2_idle", "", ""),
+            ("hy2_idle", "060", "60"),
+            ("hy2_udp", "0", "0"),
+            ("awg_i1", "<b 0x01><r 4>", "<b 0x01><r 4>"),
+            ("awg_sign", "dns", "dns"),
+            ("awg_sign_name", "www.example.com", "www.example.com"),
+            (
+                "hy2_masq",
+                "https://www.example.com",
+                "https://www.example.com/",
+            ),
+            ("hy2_hop", "20000 - 30000", "20000-30000"),
+            ("awg_rekey_after", "100-140", "100-140"),
+        ] {
+            assert_eq!(check(k, good).unwrap(), Ok(saved.to_string()), "{}", k);
+        }
         for (k, bad) in [
             ("hy2_idle", "3"),
             ("hy2_udp", "yes"),
             ("awg_jc", "1; x"),
             ("wg_keepalive", "-1"),
             ("awg_jmax", "9000"),
+            ("awg_i1", "<x>"),
+            ("awg_sign", "tls"),
+            ("awg_sign_name", "a b.c"),
+            ("hy2_masq", "http://www.example.com/"),
+            ("hy2_masq", "https://example.com/a?b"),
+            ("hy2_hop", "20000"),
+            ("hy2_hop", "30000-20000"),
+            ("hy2_hop", "80-200"),
+            ("hy2_hop", "1024-32000"),
+            ("hy2_hop", "30000-40000"),
+            ("hy2_cc", "cubic"),
         ] {
             assert!(check(k, bad).unwrap().is_err(), "{} {}", k, bad);
         }
+    }
+
+    fn server() -> Vec<(String, String)> {
+        [
+            ("Jc", "4"),
+            ("Jmin", "40"),
+            ("Jmax", "70"),
+            ("S1", "15"),
+            ("S2", "80"),
+            ("S4", "12"),
+            ("H1", "10-20"),
+            ("DisableCookies", "on"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into()
+    }
+
+    #[test]
+    fn a_users_side_of_amneziawg_is_the_panels_and_the_shared_one_the_servers() {
         let app = crate::test_app();
+        let get = |k: &str| {
+            let v = awg_params(&app, &server());
+            v.into_iter().find(|x| x.0 == k).map(|x| x.1)
+        };
         assert_eq!(keepalive(&app, "wg"), KEEPALIVE);
-        assert_eq!(awg_value(&app, "Jc", "4"), "4");
+        assert_eq!((get("Jc"), get("I1")), (Some("4".into()), None));
+        assert_eq!(get("DisableCookies"), None, "the server's own affair");
         app.db.set("wg_keepalive", "0");
         app.db.set("awg_jc", "8");
         app.db.set("awg_jmin", "900");
@@ -270,17 +268,46 @@ mod tests {
             (keepalive(&app, "wg"), keepalive(&app, "awg")),
             (0, KEEPALIVE)
         );
-        assert_eq!(awg_value(&app, "Jc", "4"), "8");
         // half a pair, and what must match the server, stay the server's
-        assert_eq!(awg_value(&app, "Jmin", "40"), "40");
-        assert_eq!(awg_value(&app, "S1", "15"), "15");
+        assert_eq!(get("Jc"), Some("8".into()));
+        assert_eq!(get("Jmin"), Some("40".into()));
+        assert_eq!(get("S1"), Some("15".into()));
         app.db.set("awg_jmax", "1000");
-        assert_eq!(awg_value(&app, "Jmax", "70"), "1000");
+        assert_eq!(get("Jmin"), Some("900".into()));
+        // a ready-made first packet, or the admin's own ones (kept while another is chosen)
+        app.db.set("awg_i1", "<t>");
+        app.db.set("awg_i2", "<r 5>");
+        app.db.set("awg_padding", "0-40");
+        app.db.set("awg_sign", "stun");
+        assert_eq!(get("I1"), awgconf::signature("stun", ""));
+        assert_eq!(get("I2"), None);
+        app.db.set("awg_sign", "own");
+        assert_eq!(get("I1"), Some("<t>".into()));
+        assert_eq!(get("I2"), Some("<r 5>".into()));
+        assert_eq!(get("ContentPaddingAddition"), Some("0-40".into()));
+        // old apps: nothing they do not know, but what the server needs
+        app.db.set("awg_compat", "1");
+        assert_eq!((get("I1"), get("ContentPaddingAddition")), (None, None));
+        assert_eq!(
+            (get("S4"), get("H1")),
+            (Some("12".into()), Some("10-20".into()))
+        );
+        // a line break in a server's answer adds nothing to a config
+        let bad = vec![("S1".to_string(), "15\nPostUp = x".to_string())];
+        assert!(!awg_params(&app, &bad).iter().any(|x| x.0 == "S1"));
+    }
+
+    #[test]
+    fn hysterias_settings_are_read() {
+        let app = crate::test_app();
+        assert_eq!(hy2(&app), Hy2::default());
         app.db.set("hy2_udp", "0");
+        app.db.set("hy2_hop", "20000-30000");
         assert_eq!(
             hy2(&app),
             Hy2 {
                 no_udp: true,
+                hop: "20000-30000".into(),
                 ..Default::default()
             }
         );

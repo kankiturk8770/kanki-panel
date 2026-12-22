@@ -1,4 +1,4 @@
-# REST API (4.1.0)
+# REST API (4.3.0)
 
 Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API tokens** and pick scopes:
 `users:read`, `users:write`, `nodes`, `settings`, `backup`, `admin` (everything).
@@ -41,13 +41,14 @@ Public (no auth): `POST /join/register` with `{token, node_token, address, endpo
 |---|---|---|---|
 | GET | `/api/system` | admin | cpu %, load, memory, disk, uptime, service states |
 | GET | `/api/live` | admin | `ts` (ms), `cpu_total` / `cpu_idle` (cumulative jiffies), `mem_*`, `swap_*`, `iface`, `net_rx` / `net_tx` (cumulative bytes), `tcp_est`, `tcp_listen`, `udp`, `load`, `cores`, `uptime`. Rates = difference between two samples |
-| GET | `/api/logs?src=all&n=300` | admin | live log from journald. `src`: `all`, `panel`, `wireguard`, `amneziawg`, `hysteria2`, `web`, `node`. Returns `{src, lines:[{ts, p (priority 0-7), u (unit), m}]}` |
+| GET | `/api/logs?src=all&n=300` | admin | live log from journald. `src`: `all`, `panel`, `wireguard`, `amneziawg`, `hysteria2`, `xray`, `tunnel`, `web`, `node`, `system` (everything the machine logs). Returns `{src, lines:[{ts, p (priority 0-7), u (unit), m}]}` |
+| POST | `/api/logs/clear` | login session | `{server: "local" \| <id> \| "all"}`: empties the logs of a server, or of every one: its journal and its log files |
 | POST | `/api/services/:name/:action` | admin | `name`: `wireguard`, `amneziawg`, `hysteria2`, `web`, `panel`, `node`. `action`: `start`, `stop`, `restart` (`web` / `panel` / `node`: restart only) |
 
 ## Public (no auth)
 | Path | What |
 |---|---|
-| `/sub/h/<hash>` | the account's link (`link` of a user): the subscription for a V2Ray app, the account page for a browser. `404` for a Kanki VPN account, whose `link` is empty: it has only `code` |
+| `/sub/h/<hash>[?format=…]` | the account's link (`link` of a user): a browser gets the account page, an app its configs in the form it reads (known by its User-Agent). `format` names one: `links` (base64), `plain`, `clash`, `singbox`, `xray`, `wireguard`, `amneziawg` (one .conf, or a zip), `page`. Headers: `Subscription-Userinfo`, `Profile-Title`, `Profile-Update-Interval`, `Support-Url`, `Profile-Web-Page-Url`. `404` for a Kanki VPN account, whose `link` is empty: it has only `code` |
 | `/sub/kanki-<id>-<code>` | the same, with the code (older links with another prefix keep working) |
 | `/sub/…/v2l/<n>`, `/sub/…/v2l/<n>/qr` | the n-th V2Ray config of the account and its QR code; `/sub/…/v2all`: all of them, one a line |
 | `/sub/kanki-<id>-<code>/raw` | base64 list for v2rayNG / Hiddify |

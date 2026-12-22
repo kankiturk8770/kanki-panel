@@ -580,6 +580,7 @@ pub async fn run(version: &str) {
     let id = env.get("AGENT_ID").cloned().unwrap_or_default();
     let token = env.get("AGENT_TOKEN").cloned().unwrap_or_default();
     let insecure = env.get("INSECURE").map(|v| v == "1").unwrap_or(false);
+    tokio::task::spawn_blocking(crate::certbot::mend_deploy_hook);
     if panel.is_empty() || id.is_empty() || token.is_empty() {
         eprintln!("{} is missing PANEL_URL / AGENT_ID / AGENT_TOKEN. Copy the command from the panel (Tunnels > Add server).", ENV_FILE);
         std::process::exit(1);
@@ -703,6 +704,8 @@ pub async fn run(version: &str) {
                 "kanki-tunnel",
                 "kanki-tunnel-agent",
                 "kanki-node",
+                "kanki-xray",
+                "caddy",
                 "hysteria-server",
                 "wg-quick@wg0",
                 "awg-quick@awg0",

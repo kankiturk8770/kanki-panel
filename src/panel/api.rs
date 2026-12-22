@@ -1,7 +1,8 @@
 //! Web: management API, subscription page, client configs, node agent, Hysteria2 auth
+use crate::apply::SyncReq;
 use crate::db::{Node, User};
 use crate::guard;
-use crate::sync::{self, SyncReq};
+use crate::sync;
 use crate::util::{self, esc, iso, now, pct, rand_token, valid_cfg_name};
 use crate::App;
 use axum::extract::{Path, Query, State};
@@ -410,9 +411,7 @@ pub fn valid_username(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
 }
 
-/// The panel page with the version on every script it loads (`/assets/kanki-panel.js?v=3.17.1`): a cache in
-/// front of the panel (Cloudflare caches .js by itself) then never hands out an old copy of one of them next
-/// to new ones, which drew the old look after an update.
+/// The page files compressed once, for the browsers that take it
 fn gzip(b: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
@@ -437,6 +436,7 @@ pub const PANEL_JS: &str = concat!(
     include_str!("../../assets/panel/js/12-tunnels.js"),
     include_str!("../../assets/panel/js/13-menu.js"),
     include_str!("../../assets/panel/js/14-servers.js"),
+    include_str!("../../assets/panel/js/15-xray-options.js"),
     include_str!("../../assets/panel/js/16-vpn-services.js"),
     include_str!("../../assets/panel/js/17-look-map-menu.js"),
     // the start code stays last
@@ -831,6 +831,7 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::srvtraffic::router())
         .merge(crate::events::router())
         .merge(crate::servers::router())
+        .merge(crate::awgset::router())
         .merge(crate::ports::router())
         .merge(crate::domain::router())
         .merge(crate::channel::router())
@@ -857,6 +858,7 @@ pub fn node_router(app: Arc<App>) -> Router {
         .route("/agent/repair", post(agent_repair))
         .route("/agent/update", post(agent_update))
         .route("/agent/ports", post(agent_ports))
+        .route("/agent/awg", post(agent_awg))
         .route("/agent/remove", post(agent_remove))
         .route("/agent/setup-tunnel", post(agent_setup_tunnel))
         .route("/agent/domain", post(crate::domain::agent_domain))
@@ -1570,9 +1572,9 @@ async fn users_action(
 // ============================================================ nodes
 
 pub fn node_info(n: &Node) -> Value {
-    // 3.85.2: an info stored before it was cleaned on arrival is cleaned here too (`sync::clean_info`)
+    // 3.85.2: an info stored before it was cleaned on arrival is cleaned here too (`crate::nodecall::clean_info`)
     serde_json::from_str(&n.info)
-        .map(|v| sync::clean_info(v, 0))
+        .map(|v| crate::nodecall::clean_info(v, 0))
         .unwrap_or(json!({}))
 }
 
@@ -1654,7 +1656,7 @@ async fn nodes_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respon
     if let Err(e) = crate::util::public_url(&addr, private_nodes_ok(&app)).await {
         return err(StatusCode::BAD_REQUEST, &format!("API address: {}", e));
     }
-    let info = match sync::remote_info_res(&app, &addr, &token, insecure).await {
+    let info = match crate::nodecall::remote_info_res(&app, &addr, &token, insecure).await {
         Ok(i) => i,
         Err(e) if e.contains(crate::pin::MISMATCH) => return err(StatusCode::BAD_GATEWAY, &e),
         Err(_) => {
@@ -1770,7 +1772,9 @@ async fn nodes_edit(
         key: format!("edit-{}", rand_token(10).to_lowercase()),
     };
     if moved {
-        if let Err(e) = sync::probe_info(&app, &probe.key, &addr, &token, insecure != 0).await {
+        if let Err(e) =
+            crate::nodecall::probe_info(&app, &probe.key, &addr, &token, insecure != 0).await
+        {
             eprintln!("nodes: {} not moved to {}: {}", n.name, addr, e);
             return err(
                 StatusCode::BAD_GATEWAY,
@@ -1847,13 +1851,13 @@ async fn remove_remote(app: &Arc<App>, n: &Node) -> bool {
         kcore: Some(json!({})),
         ..Default::default()
     };
-    if sync::remote_call_quiet(app, n, "/agent/sync", Some(&json!(empty)))
+    if crate::nodecall::remote_call_quiet(app, n, "/agent/sync", Some(&json!(empty)))
         .await
         .is_err()
     {
         return false;
     }
-    matches!(sync::remote_call_quiet(app, n, "/agent/remove", None).await, Ok(v) if v["ok"].as_bool() == Some(true))
+    matches!(crate::nodecall::remote_call_quiet(app, n, "/agent/remove", None).await, Ok(v) if v["ok"].as_bool() == Some(true))
 }
 
 /// Removes a deleted node from its server in the background; when it does not answer it is kept
@@ -2094,9 +2098,9 @@ async fn nodes_action(
         "health" => {
             let t0 = std::time::Instant::now();
             let info = if n.id == "local" {
-                Ok(sync::local_info_async(&app).await)
+                Ok(crate::apply::local_info_async(&app).await)
             } else {
-                sync::remote_info_res(&app, &n.address, &n.token, n.insecure).await
+                crate::nodecall::remote_info_res(&app, &n.address, &n.token, n.insecure).await
             };
             let ms = t0.elapsed().as_millis() as i64;
             return match info {
@@ -2110,7 +2114,7 @@ async fn nodes_action(
                     .await
                     .ok()
             } else {
-                sync::remote_post(&app, &n, "/agent/repair").await
+                crate::nodecall::remote_post(&app, &n, "/agent/repair").await
             };
             spawn_sync(&app);
             return Json(json!({"ok": r.is_some(), "result": r})).into_response();
@@ -2122,7 +2126,7 @@ async fn nodes_action(
                     "use the panel update button for the main server",
                 );
             }
-            let r = sync::remote_post(&app, &n, "/agent/update").await;
+            let r = crate::nodecall::remote_post(&app, &n, "/agent/update").await;
             let ok = r
                 .as_ref()
                 .map(|v| v["ok"].as_bool().unwrap_or(false))
@@ -2176,27 +2180,6 @@ mod token_rights_tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::Json;
     use serde_json::json;
-    use std::collections::HashMap;
-    use std::sync::{atomic::AtomicI64, Arc, Mutex};
-
-    fn app() -> Arc<crate::App> {
-        let dir = std::env::temp_dir().join(format!("kanki-rights-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        Arc::new(crate::App {
-            db,
-            env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        })
-    }
 
     fn token_headers(app: &crate::App, scopes: &str) -> HeaderMap {
         let t = "test-token-0123456789";
@@ -2213,7 +2196,7 @@ mod token_rights_tests {
     /// negative number of days is refused; an old default list with a name no longer known still works
     #[tokio::test]
     async fn new_users_take_only_known_names() {
-        let app = app();
+        let app = crate::test_app();
         let h = token_headers(&app, "users:write");
         let call = |b: serde_json::Value| {
             let (a, h) = (app.clone(), h.clone());
@@ -2296,7 +2279,7 @@ mod token_rights_tests {
 
     #[tokio::test]
     async fn an_api_token_cannot_change_the_update_source_or_the_bot_admins() {
-        let app = app();
+        let app = crate::test_app();
         let h = token_headers(&app, "settings");
         // an invalid repo: even if the check were missing nothing would be written to /etc/kanki/repo
         let r = super::settings_put(
@@ -2324,7 +2307,7 @@ mod token_rights_tests {
 
     #[test]
     fn the_join_token_is_taken_once_and_given_back_on_failure() {
-        let app = app();
+        let app = crate::test_app();
         const T: &str = "join-token-of-one-server-0123456789";
         crate::agents::save_servers(
             &app,
@@ -2807,7 +2790,7 @@ async fn node_join_register(State(app): St, Json(b): Json<Value>) -> Response {
         app: app.clone(),
         key: format!("join-{}", rand_token(10).to_lowercase()),
     };
-    let info = match sync::probe_info(&app, &probe.key, &addr, &token, insecure).await {
+    let info = match crate::nodecall::probe_info(&app, &probe.key, &addr, &token, insecure).await {
         Ok(i) => i,
         Err(e) => {
             eprintln!("join: {} did not answer: {}", addr, e);
@@ -2898,6 +2881,7 @@ pub fn mask_secret(v: &str) -> String {
     }
 }
 
+/// (the settings of each core are in `corecfg::keys`)
 pub const SETTING_KEYS: &[&str] = &[
     "dns",
     "mtu",
@@ -2939,18 +2923,6 @@ pub const SETTING_KEYS: &[&str] = &[
     "endpoint",
     "sub_base",
     "awg_compat",
-    // 4.0: the settings of each core (`corecfg::KEYS`)
-    "wg_keepalive",
-    "awg_keepalive",
-    "awg_jc",
-    "awg_jmin",
-    "awg_jmax",
-    "hy2_idle",
-    "hy2_udp_idle",
-    "hy2_up",
-    "hy2_down",
-    "hy2_ignore_bw",
-    "hy2_udp",
     "conn_limit_on",
     "tg_alerts",
     "logo",
@@ -3011,12 +2983,12 @@ fn valid_repo(r: &str) -> bool {
 async fn settings_get(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "settings");
     let mut m = serde_json::Map::new();
-    for k in SETTING_KEYS {
+    for k in setting_keys() {
         let v = app.db.get(k);
         // 3.68: payment keys never leave the panel whole: their last 4 characters show that one is set
         m.insert(
             k.to_string(),
-            json!(if MASKED_SETTINGS.contains(k) {
+            json!(if MASKED_SETTINGS.contains(&k) {
                 mask_secret(&v)
             } else {
                 v
@@ -3155,6 +3127,11 @@ async fn endpoint_stale(app: &App) -> bool {
     stale
 }
 
+/// Every setting the pages read and save
+fn setting_keys() -> impl Iterator<Item = &'static str> {
+    SETTING_KEYS.iter().copied().chain(crate::corecfg::keys())
+}
+
 async fn settings_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "settings");
     // the update source decides which program runs as root: only a login session may change it
@@ -3186,7 +3163,7 @@ async fn settings_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Res
     };
     let mut put: Vec<(&str, String)> = vec![];
     for (k, v) in o {
-        let Some(k) = SETTING_KEYS.iter().copied().find(|x| *x == k) else {
+        let Some(k) = setting_keys().find(|x| *x == k) else {
             continue;
         };
         let s = match v {
@@ -3767,10 +3744,25 @@ fn hy2_link(app: &App, u: &User, n: &Node, tw: Option<&crate::twin::Twin>) -> Op
     }
     if info["hy2_insecure"].as_str() == Some("1") {
         q.push("insecure=1".into());
+        // 4.3: no authority signed it, but it is this one and no other
+        if let Some(pin) = info["hy2_pin"].as_str().filter(|p| !p.is_empty()) {
+            q.push(format!("pinSHA256={}", pin));
+        }
     }
+    // (a server from before 4.3 says nothing of the kind: it is Salamander)
     let obfs = info["hy2_obfs"].as_str().unwrap_or("");
-    if !obfs.is_empty() {
-        q.push(format!("obfs=salamander&obfs-password={}", pct(obfs)));
+    match info["hy2_obfs_type"].as_str().unwrap_or("salamander") {
+        "none" => {}
+        kind if !obfs.is_empty() => {
+            q.push(format!("obfs={}&obfs-password={}", pct(kind), pct(obfs)))
+        }
+        _ => {}
+    }
+    // hopping over ports: only straight to the server (a tunnel brings one port)
+    if let Some(hop) = info["hy2_hop"].as_str().filter(|h| !h.is_empty()) {
+        if tw.is_none() && !crate::direct::through_tunnel(app, n) {
+            q.push(format!("mport={}", hop));
+        }
     }
     let (addr, name) = match tw {
         Some(t) => (
@@ -3795,7 +3787,7 @@ fn hy2_link(app: &App, u: &User, n: &Node, tw: Option<&crate::twin::Twin>) -> Op
 }
 
 /// `host:port`; an IPv6 address goes in brackets, or the apps read its last group as the port
-fn host_port(host: &str, port: &str) -> String {
+pub(crate) fn host_port(host: &str, port: &str) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{}]:{}", host, port)
     } else {
@@ -4035,20 +4027,45 @@ fn sub_user(app: &App, code: &str) -> Result<User, Response> {
         .ok_or_else(crate::devices::miss)
 }
 
-async fn sub_page(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Response {
-    let u = match sub_user(&app, &code) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    let sealed = crate::devices::wants_seal(&h);
-    // 4.2: an old link with the code in it works in a V2Ray app too (it got the page's HTML)
-    if !sealed && v2_client(&h) {
-        return sub_v2(State(app), Path(code), h).await;
+async fn sub_page(
+    State(app): St,
+    Path(code): Path<String>,
+    q: Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
+    match sub_user(&app, &code) {
+        Ok(u) => sub_open(&app, u, q.0.get("format"), &h).await,
+        Err(r) => r,
     }
-    crate::devices::note(&app, &u, &h);
-    // the Kanki app's answer is sealed (it reads the data block of this page; its direct WireGuard is only there)
-    let r = sub_page_of(&app, &u, sealed);
-    crate::devices::reply(&h, &code, r).await
+}
+
+/// The account's one address: the page for a browser, the configs for an app in the form it reads (or `format` names)
+async fn sub_open(app: &App, u: User, format: Option<&String>, h: &HeaderMap) -> Response {
+    use crate::formats::Format;
+    crate::devices::note(app, &u, h);
+    let sealed = crate::devices::wants_seal(h);
+    let ua = util::user_agent(h);
+    let f = match format.filter(|f| !f.is_empty()) {
+        // the Kanki app reads the data block of the page (its direct WireGuard is only there), sealed
+        _ if sealed => Format::Page,
+        Some(f) => match Format::named(f) {
+            Some(f) => f,
+            None => {
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    "format: links, plain, clash, singbox, xray, wireguard, amneziawg or page",
+                )
+            }
+        },
+        // 4.2: an old link with the code in it works in a V2Ray app too (it got the page's HTML)
+        None if v2_client(h) => Format::of_app(&ua),
+        None => Format::Page,
+    };
+    if f != Format::Page {
+        return crate::formats::reply(app, &u, f, &ua);
+    }
+    let r = sub_page_of(app, &u, sealed);
+    crate::devices::reply(h, &u.sub_code(), r).await
 }
 
 fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
@@ -4696,11 +4713,11 @@ async fn sub_v2(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Respo
         Err(r) => return r,
     };
     let lines = v2_links(&app, &u);
-    sub_lines_reply(&app, &u, lines)
+    sub_lines_reply(&app, &u, lines, &h)
 }
 
 /// The `subscription-userinfo` header value (V2Box, v2rayNG, Hiddify show the volume and the end date)
-fn sub_userinfo(u: &User) -> String {
+pub(crate) fn sub_userinfo(u: &User) -> String {
     let total = (u.limit_gb * 1_073_741_824.0) as i64;
     format!(
         "upload=0; download={}; total={}; expire={}",
@@ -4711,7 +4728,7 @@ fn sub_userinfo(u: &User) -> String {
 }
 
 /// The `profile-title` header value: the panel's name and the account's, base64 so any language passes
-fn sub_title(app: &App, u: &User) -> String {
+pub(crate) fn sub_title(app: &App, u: &User) -> String {
     format!(
         "base64:{}",
         util::b64(format!("{} · {}", app.db.get("panel_name").trim(), u.username).as_bytes())
@@ -4750,30 +4767,9 @@ pub(crate) fn status_line(u: &User, now_ts: i64) -> String {
     format!("vless://00000000-0000-0000-0000-000000000000@127.0.0.1:1?type=tcp&security=none&encryption=none#{}", pct(&status_name(u, now_ts)))
 }
 
-/// A base64 subscription of `lines` with the status entry first (accounts with Xray or Hysteria2) and the
-/// headers the apps read
-fn sub_lines_reply(app: &App, u: &User, mut lines: Vec<String>) -> Response {
-    if u.has_proto("xray") || u.has_proto("hy2") {
-        lines.insert(0, status_line(u, now()));
-    }
-    (
-        [
-            (
-                header::HeaderName::from_static("subscription-userinfo"),
-                sub_userinfo(u),
-            ),
-            (
-                header::HeaderName::from_static("profile-title"),
-                sub_title(app, u),
-            ),
-            (
-                header::CONTENT_TYPE,
-                "text/plain; charset=utf-8".to_string(),
-            ),
-        ],
-        util::b64(lines.join("\n").as_bytes()),
-    )
-        .into_response()
+/// A base64 subscription of `lines` for the app that asks (`formats::lines_reply`)
+fn sub_lines_reply(app: &App, u: &User, lines: Vec<String>, h: &HeaderMap) -> Response {
+    crate::formats::lines_reply(app, u, lines, &util::user_agent(h), false)
 }
 
 /// Every Xray link of a user as a full Xray client config (a JSON array, which v2rayNG imports as profiles)
@@ -4782,26 +4778,12 @@ async fn sub_xray_json(State(app): St, Path(code): Path<String>, h: HeaderMap) -
         Ok(u) => u,
         Err(r) => return r,
     };
-    match crate::xray::panel::user_client_configs(&app, &u) {
-        Ok(v) => (
-            [
-                (
-                    header::HeaderName::from_static("subscription-userinfo"),
-                    sub_userinfo(&u),
-                ),
-                (
-                    header::HeaderName::from_static("profile-title"),
-                    sub_title(&app, &u),
-                ),
-            ],
-            Json(v),
-        )
-            .into_response(),
-        Err(_) => err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "a link of this subscription could not be turned into a config",
-        ),
-    }
+    crate::formats::reply(
+        &app,
+        &u,
+        crate::formats::Format::Xray,
+        &util::user_agent(&h),
+    )
 }
 
 /// The links of the combined subscription: one Hysteria2 link per server (through its tunnel when it has one)
@@ -4841,10 +4823,16 @@ pub fn account_link(app: &App, u: &User) -> String {
 
 /// One subscription answer for an account found without its code in the URL: the same as
 /// `/sub/<code>/<kind>`, never cached and never handed on as a referrer
-async fn sub_kind(app: Arc<App>, u: User, kind: &str, h: HeaderMap) -> Response {
+async fn sub_kind(
+    app: Arc<App>,
+    u: User,
+    kind: &str,
+    q: &HashMap<String, String>,
+    h: HeaderMap,
+) -> Response {
     let code = u.sub_code();
     let mut r = match kind {
-        "" => sub_page(State(app), Path(code), h).await,
+        "" => sub_open(&app, u, q.get("format"), &h).await,
         "raw" => sub_raw(State(app), Path(code), h).await,
         "json" => sub_json(State(app), Path(code), h).await,
         "xray" => sub_xray(State(app), Path(code), h).await,
@@ -4884,9 +4872,14 @@ pub(crate) fn v2_client(h: &HeaderMap) -> bool {
     }
 }
 
-async fn sub_hashed(State(app): St, Path(hash): Path<String>, h: HeaderMap) -> Response {
+async fn sub_hashed(
+    State(app): St,
+    Path(hash): Path<String>,
+    q: Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
     match crate::sublink::user_by_hash(&app, &hash) {
-        Some(u) => sub_kind(app, u, "", h).await,
+        Some(u) => sub_kind(app, u, "", &q.0, h).await,
         None => crate::devices::miss(),
     }
 }
@@ -4900,7 +4893,7 @@ async fn sub_hashed_kind(
         return crate::devices::miss();
     }
     match crate::sublink::user_by_hash(&app, &hash) {
-        Some(u) => sub_kind(app, u, &kind, h).await,
+        Some(u) => sub_kind(app, u, &kind, &HashMap::new(), h).await,
         None => crate::devices::miss(),
     }
 }
@@ -4918,9 +4911,9 @@ fn header_user(app: &App, h: &HeaderMap) -> Result<User, Response> {
     sub_user(app, &code)
 }
 
-async fn sub_header(State(app): St, h: HeaderMap) -> Response {
+async fn sub_header(State(app): St, q: Query<HashMap<String, String>>, h: HeaderMap) -> Response {
     match header_user(&app, &h) {
-        Ok(u) => sub_kind(app, u, "", h).await,
+        Ok(u) => sub_kind(app, u, "", &q.0, h).await,
         Err(r) => r,
     }
 }
@@ -4930,7 +4923,7 @@ async fn sub_header_kind(State(app): St, Path(kind): Path<String>, h: HeaderMap)
         return crate::devices::miss();
     }
     match header_user(&app, &h) {
-        Ok(u) => sub_kind(app, u, &kind, h).await,
+        Ok(u) => sub_kind(app, u, &kind, &HashMap::new(), h).await,
         Err(r) => r,
     }
 }
@@ -4955,7 +4948,7 @@ async fn sub_xray(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Res
         .into_iter()
         .map(|x| x.1)
         .collect();
-    sub_lines_reply(&app, &u, lines)
+    sub_lines_reply(&app, &u, lines, &h)
 }
 
 /// Every standard link of a user for other apps (Hysteria2 and WireGuard URIs, then Xray)
@@ -5013,7 +5006,7 @@ async fn sub_raw(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Resp
     } else {
         other_app_links(&app, &u)
     };
-    sub_lines_reply(&app, &u, lines)
+    sub_lines_reply(&app, &u, lines, &h)
 }
 
 /// The WireGuard link, to the server's endpoint or through its tunnel (`tw`)
@@ -5021,33 +5014,9 @@ fn wg_uri(app: &App, u: &User, n: &Node, tw: Option<&crate::twin::Twin>) -> Opti
     if !u.active() || !u.has_proto("wg") || crate::cores::is_off(app, &n.id, "wg") {
         return None;
     }
-    let info = node_info(n);
-    let spub = info["wg_pub"]
-        .as_str()
-        .filter(|s| !s.is_empty())?
-        .to_string();
-    let port = info["wg_port"].as_str().unwrap_or("").to_string();
-    let peer = app.db.ensure_peer(u.id, &n.id, "wg")?;
-    let (addr, name) = match tw {
-        Some(t) => (
-            t.addr(t.port(app, port.parse().unwrap_or(0), false)),
-            format!("{}-{}-tunnel", n.name, u.username),
-        ),
-        None => (
-            host_port(&endpoint(app, n), &port),
-            format!("{}-{}", n.name, u.username),
-        ),
-    };
-    Some(format!(
-        "wireguard://{}@{}?publickey={}&presharedkey={}&address={}&mtu={}#{}",
-        pct(&peer.privkey),
-        addr,
-        pct(&spub),
-        pct(&peer.psk),
-        pct(&format!("{}/32", peer.ip)),
-        crate::mtu::client(app, n, "wg", tw.is_some()),
-        pct(&name)
-    ))
+    let c = crate::formats::WgConf::of(app, u, n, false, tw).ok()?;
+    let through = if tw.is_some() { "-tunnel" } else { "" };
+    Some(c.uri(&format!("{}-{}{}", n.name, u.username, through)))
 }
 
 async fn config_file_extra(
@@ -5306,7 +5275,6 @@ async fn build_config(
     if !app.db.serves(&u, &n, app.db.drain_keep(&n).as_ref()) {
         return (StatusCode::FORBIDDEN, "node not allowed").into_response();
     }
-    let info = node_info(&n);
     let qr = |s: &str| -> Response {
         match util::qr_svg(s) {
             Some(svg) => {
@@ -5369,60 +5337,10 @@ async fn build_config(
                 .into_response(),
         };
     }
-    let spub = info[format!("{}_pub", p)]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    let port = info[format!("{}_port", p)]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    if spub.is_empty() {
-        return (
-            StatusCode::NOT_FOUND,
-            "protocol not installed on this server",
-        )
-            .into_response();
-    }
-    let Some(peer) = app.db.ensure_peer(u.id, &n.id, p) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "keys").into_response();
+    let s = match crate::formats::WgConf::of(&app, &u, &n, p == "awg", tw.as_ref()) {
+        Ok(c) => c.text(),
+        Err(e) => return e.into_response(),
     };
-    let mut s = format!(
-        "[Interface]\nPrivateKey = {}\nAddress = {}/32\nDNS = {}\nMTU = {}\n",
-        peer.privkey,
-        peer.ip,
-        app.db.get("dns"),
-        crate::mtu::client(&app, &n, p, tw.is_some())
-    );
-    if p == "awg" {
-        let compat = app.db.on("awg_compat");
-        let classic = ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"];
-        if let Some(arr) = info["awg"].as_array() {
-            for kv in arr {
-                if let (Some(k), Some(v)) = (kv[0].as_str(), kv[1].as_str()) {
-                    if compat && !classic.contains(&k) {
-                        continue;
-                    }
-                    s.push_str(&format!(
-                        "{} = {}\n",
-                        k,
-                        crate::corecfg::awg_value(&app, k, v)
-                    ));
-                }
-            }
-        }
-    }
-    let ep = match &tw {
-        Some(t) => t.addr(t.port(&app, port.parse().unwrap_or(0), false)),
-        None => host_port(&endpoint(&app, &n), &port),
-    };
-    s.push_str(&format!(
-        "\n[Peer]\nPublicKey = {}\nPresharedKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = {}\n",
-        spub,
-        peer.psk,
-        ep,
-        crate::corecfg::keepalive(&app, p)
-    ));
     if extra == "qr" {
         return qr(&s);
     }
@@ -5470,17 +5388,20 @@ async fn hy2_auth(
     ) {
         return Json(json!({ "ok": false })).into_response();
     }
-    let auth = b["auth"].as_str().unwrap_or("").to_string();
     let name = crate::hy2::allowed_name(
         &app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner()),
-        &auth,
+        b["auth"].as_str().unwrap_or(""),
     );
-    if let Some(n) = name {
-        if sync::conn_allowed(&app, &n).await {
-            return Json(json!({ "ok": true, "id": n })).into_response();
-        }
+    // Hysteria knows this login by the id it gets here from now on
+    let id = match name {
+        Some(n) => crate::hy2meter::login(&app, &n).await,
+        None => None,
+    };
+    match id {
+        Some(id) => Json(json!({ "ok": true, "id": id })),
+        None => Json(json!({ "ok": false })),
     }
-    Json(json!({ "ok": false })).into_response()
+    .into_response()
 }
 
 /// The `k` of `/hy2/auth?k=…` against this machine's key. 3.68: no key file = no login (fail closed), except
@@ -5498,11 +5419,11 @@ pub(crate) fn hy2_key_ok(want: Option<&str>, keyless: bool, query: Option<&str>)
 // ============================================================ node agent
 
 async fn agent_info(State(app): St) -> Response {
-    Json(sync::local_info_async(&app).await).into_response()
+    Json(crate::apply::local_info_async(&app).await).into_response()
 }
 
 async fn agent_sync(State(app): St, Json(req): Json<SyncReq>) -> Response {
-    Json(sync::apply_local(&app, req).await).into_response()
+    Json(crate::apply::apply_local(&app, req).await).into_response()
 }
 
 async fn agent_repair(State(_): St) -> Response {
@@ -5520,6 +5441,14 @@ async fn agent_ports(State(_): St, Json(b): Json<Value>) -> Response {
             .await
             .unwrap_or_else(|_| json!({"ok": false})),
     )
+    .into_response()
+}
+
+async fn agent_awg(State(app): St, Json(b): Json<Value>) -> Response {
+    Json(match crate::apply::set_awg(&app, &b).await {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    })
     .into_response()
 }
 
@@ -6232,13 +6161,12 @@ mod media_tests {
         // the copy-all button fetches the plain list; every download goes through /dl/ or an official store
         let tpl = include_str!("../../assets/sub/sub.html");
         assert!(!tpl.contains("github.com"));
-        assert!(
-            tpl.contains("BASE+'/v2all'")
-                && tpl.contains("/dl/v2rayn-win")
-                && tpl.contains("/dl/v2rayng-apk")
-                && tpl.contains("/dl/amnezia-win")
-                && tpl.contains("/dl/amnezia-apk")
-        );
+        assert!(tpl.contains("BASE+'/v2all'") && tpl.matches("'/dl/app/").count() > 12);
+        // (every one of them is there)
+        for x in tpl.split("'/dl/app/").skip(1) {
+            let name = x.split('\'').next().unwrap_or("");
+            assert!(crate::clientdl::client(name).is_some(), "{}", name);
+        }
         let mini_tpl = include_str!("../../assets/bot/miniapp.html");
         assert!(
             mini_tpl.contains("['sub','اشتراک من','shield']")

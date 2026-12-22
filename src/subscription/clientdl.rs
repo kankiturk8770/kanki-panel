@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -27,11 +27,13 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The largest release answer read (GitHub's are ~30–200 KB)
 const MAX_BODY: usize = 2 << 20;
 
-/// One client: its public name, the official repository and the fixed address used when GitHub is out of reach
+/// One client on one system: its public name, the official repository, the fixed address used when GitHub is out of reach,
+/// and its files in a release, best first: the name contains all of a rule's words and ends with the last
 pub struct Client {
     pub name: &'static str,
     repo: &'static str,
     fallback: &'static str,
+    files: &'static [&'static [&'static str]],
 }
 
 pub const CLIENTS: &[Client] = &[
@@ -39,23 +41,129 @@ pub const CLIENTS: &[Client] = &[
         name: "v2rayn-win",
         repo: "2dust/v2rayN",
         fallback: "https://github.com/2dust/v2rayN/releases/latest/download/v2rayN-windows-64.zip",
+        files: &[
+            &["v2rayn-windows-64.zip"],
+            &["v2rayn-windows-64-selfcontained.zip"],
+            &["windows-64", ".zip"],
+            &["v2rayn-with-core.zip"],
+        ],
+    },
+    Client {
+        name: "v2rayn-mac",
+        repo: "2dust/v2rayN",
+        fallback: "https://github.com/2dust/v2rayN/releases/latest",
+        files: &[
+            &["v2rayn-macos-arm64.dmg"],
+            &["macos", ".dmg"],
+            &["macos", ".zip"],
+        ],
+    },
+    Client {
+        name: "v2rayn-linux",
+        repo: "2dust/v2rayN",
+        fallback: "https://github.com/2dust/v2rayN/releases/latest",
+        files: &[&["v2rayn-linux-64.deb"], &["linux-64", ".zip"]],
     },
     Client {
         name: "v2rayng-apk",
         repo: "2dust/v2rayNG",
         fallback: "https://github.com/2dust/v2rayNG/releases/latest",
+        files: &[&["universal", ".apk"], &["arm64-v8a", ".apk"], &[".apk"]],
+    },
+    Client {
+        name: "hiddify-apk",
+        repo: "hiddify/hiddify-app",
+        fallback: "https://github.com/hiddify/hiddify-app/releases/latest",
+        files: &[&["android", "universal.apk"], &["android", ".apk"]],
+    },
+    Client {
+        name: "hiddify-win",
+        repo: "hiddify/hiddify-app",
+        fallback: "https://github.com/hiddify/hiddify-app/releases/latest",
+        files: &[&["windows-setup", ".exe"], &["windows", ".exe"]],
+    },
+    Client {
+        name: "hiddify-mac",
+        repo: "hiddify/hiddify-app",
+        fallback: "https://github.com/hiddify/hiddify-app/releases/latest",
+        files: &[&["macos", ".dmg"], &["macos", ".pkg"]],
+    },
+    Client {
+        name: "hiddify-linux",
+        repo: "hiddify/hiddify-app",
+        fallback: "https://github.com/hiddify/hiddify-app/releases/latest",
+        files: &[&["linux-x64.appimage"], &["debian-x64.deb"]],
+    },
+    Client {
+        name: "flclash-apk",
+        repo: "chen08209/FlClash",
+        fallback: "https://github.com/chen08209/FlClash/releases/latest",
+        files: &[&["android-arm64", ".apk"], &["android", ".apk"]],
+    },
+    Client {
+        name: "flclash-win",
+        repo: "chen08209/FlClash",
+        fallback: "https://github.com/chen08209/FlClash/releases/latest",
+        files: &[&["windows-amd64-setup.exe"], &["windows", ".exe"]],
+    },
+    Client {
+        name: "flclash-mac",
+        repo: "chen08209/FlClash",
+        fallback: "https://github.com/chen08209/FlClash/releases/latest",
+        files: &[&["macos-arm64.dmg"], &["macos", ".dmg"]],
+    },
+    Client {
+        name: "flclash-linux",
+        repo: "chen08209/FlClash",
+        fallback: "https://github.com/chen08209/FlClash/releases/latest",
+        files: &[&["linux-amd64.appimage"], &["linux-amd64.deb"]],
     },
     Client {
         name: "amnezia-win",
         repo: "amnezia-vpn/amnezia-client",
         fallback: "https://github.com/amnezia-vpn/amnezia-client/releases/latest",
+        files: &[&["windows", "x64", ".exe"], &["windows", ".exe"], &[".exe"]],
     },
     Client {
         name: "amnezia-apk",
         repo: "amnezia-vpn/amnezia-client",
         fallback: "https://play.google.com/store/apps/details?id=org.amnezia.vpn",
+        files: &[
+            &["android11", "arm64", ".apk"],
+            &["android", "arm64", ".apk"],
+            &["android", ".apk"],
+            &[".apk"],
+        ],
+    },
+    Client {
+        name: "amnezia-mac",
+        repo: "amnezia-vpn/amnezia-client",
+        fallback: "https://github.com/amnezia-vpn/amnezia-client/releases/latest",
+        files: &[&["macos", ".pkg"], &["macos", ".dmg"]],
+    },
+    Client {
+        name: "amnezia-linux",
+        repo: "amnezia-vpn/amnezia-client",
+        fallback: "https://github.com/amnezia-vpn/amnezia-client/releases/latest",
+        files: &[&["linux", ".run"], &["linux", ".tar"]],
+    },
+    Client {
+        name: "amneziawg-win",
+        repo: "amnezia-vpn/amneziawg-windows-client",
+        fallback: "https://github.com/amnezia-vpn/amneziawg-windows-client/releases/latest",
+        files: &[&["amd64", ".msi"], &[".msi"]],
     },
 ];
+
+/// The names that were in links before 4.3 (`/dl/<name>`); all of them are under `/dl/app/` now
+pub const OLD: [&str; 4] = ["v2rayn-win", "v2rayng-apk", "amnezia-win", "amnezia-apk"];
+
+/// Is this path one of the app downloads (open on the subscription domain and the Iran relay)?
+pub fn is_app(path: &str) -> bool {
+    path.strip_prefix("/dl/app/")
+        .is_some_and(|n| client(n).is_some())
+        || path.strip_prefix("/dl/").is_some_and(|n| OLD.contains(&n))
+}
 
 pub fn client(name: &str) -> Option<&'static Client> {
     CLIENTS.iter().find(|c| c.name == name)
@@ -77,23 +185,7 @@ pub fn pick(name: &str, repo: &str, release: &Value) -> Option<String> {
             ok.then_some((n.to_ascii_lowercase(), u))
         })
         .collect();
-    // each rule: the name must end with / contain these; the first rule that matches a file wins
-    let rules: &[&[&str]] = match name {
-        "v2rayn-win" => &[
-            &["v2rayn-windows-64.zip"],
-            &["v2rayn-windows-64-selfcontained.zip"],
-            &["windows-64", ".zip"],
-            &["v2rayn-with-core.zip"],
-        ],
-        "v2rayng-apk" => &[&["universal", ".apk"], &["arm64-v8a", ".apk"], &[".apk"]],
-        "amnezia-win" => &[&["windows", "x64", ".exe"], &["windows", ".exe"], &[".exe"]],
-        "amnezia-apk" => &[
-            &["android", "arm64", ".apk"],
-            &["android", ".apk"],
-            &[".apk"],
-        ],
-        _ => return None,
-    };
+    let rules = client(name)?.files;
     rules.iter().find_map(|need| {
         files
             .iter()
@@ -104,7 +196,8 @@ pub fn pick(name: &str, repo: &str, release: &Value) -> Option<String> {
                     } else {
                         n.contains(w)
                     }
-                }) && !n.ends_with(".sha256")
+                }) && !n.contains("fdroid")
+                    && !n.ends_with(".sha256")
                     && !n.ends_with(".sig")
             })
             .map(|(_, u)| u.clone())
@@ -246,11 +339,18 @@ async fn download(app: Arc<App>, name: &str) -> Response {
 }
 
 pub fn router() -> Router<Arc<App>> {
-    let mut r = Router::new();
-    for c in CLIENTS {
+    let mut r = Router::new().route(
+        "/dl/app/:name",
+        get(
+            |State(app): State<Arc<App>>, Path(name): Path<String>| async move {
+                download(app, &name).await
+            },
+        ),
+    );
+    for name in OLD {
         r = r.route(
-            &format!("/dl/{}", c.name),
-            get(move |State(app): State<Arc<App>>| download(app, c.name)),
+            &format!("/dl/{}", name),
+            get(move |State(app): State<Arc<App>>| download(app, name)),
         );
     }
     r
@@ -318,6 +418,100 @@ mod tests {
         assert!(pick("amnezia-apk", "amnezia-vpn/amnezia-client", &am)
             .unwrap()
             .ends_with("AmneziaVPN_4.8_android9+_arm64-v8a.apk"));
+        // every client of today's releases (their names of 2026-12-22)
+        let today: &[(&str, &[&str])] = &[
+            (
+                "amnezia-vpn/amneziawg-windows-client",
+                &[
+                    "amneziawg-amd64-3.1.0.msi",
+                    "amneziawg-arm64-3.1.0.msi",
+                    "amneziawg-x86-3.1.0.msi",
+                ],
+            ),
+            (
+                "2dust/v2rayN",
+                &[
+                    "v2rayN-linux-64.deb",
+                    "v2rayN-linux-arm64.deb",
+                    "v2rayN-macos-64.dmg",
+                    "v2rayN-macos-arm64.dmg",
+                    "v2rayN-windows-64-desktop.zip",
+                    "v2rayN-windows-64.zip",
+                ],
+            ),
+            (
+                "2dust/v2rayNG",
+                &[
+                    "v2rayNG_2.3.15-fdroid_universal.apk",
+                    "v2rayNG_2.3.15_arm64-v8a.apk",
+                    "v2rayNG_2.3.15_universal.apk",
+                ],
+            ),
+            (
+                "hiddify/hiddify-app",
+                &[
+                    "Hiddify-Android-arm64.apk",
+                    "Hiddify-Android-universal.apk",
+                    "Hiddify-Linux-arm64.AppImage",
+                    "Hiddify-Linux-x64.AppImage",
+                    "Hiddify-Linux-x64.AppImage.tar.gz",
+                    "Hiddify-MacOS.dmg",
+                    "Hiddify-Windows-Setup-x64.exe",
+                    "Hiddify-Windows-Setup-x64.Msix",
+                ],
+            ),
+            (
+                "chen08209/FlClash",
+                &[
+                    "FlClash-0.9.7-android-amd64.apk",
+                    "FlClash-0.9.7-android-arm64.apk",
+                    "FlClash-0.9.7-linux-amd64.AppImage",
+                    "FlClash-0.9.7-macos-amd64.dmg",
+                    "FlClash-0.9.7-macos-arm64.dmg",
+                    "FlClash-0.9.7-windows-amd64-setup.exe",
+                    "FlClash-0.9.7-windows-arm64-setup.exe",
+                ],
+            ),
+            (
+                "amnezia-vpn/amnezia-client",
+                &[
+                    "AmneziaVPN_5.1.1.10_android11+_arm64-v8a.apk",
+                    "AmneziaVPN_5.1.1.10_android9-10_arm64-v8a.apk",
+                    "AmneziaVPN_5.1.1.10_linux_x64.run",
+                    "AmneziaVPN_5.1.1.10_macos_x64.pkg",
+                    "AmneziaVPN_5.1.1.10_windows_x64.exe",
+                ],
+            ),
+        ];
+        let want = [
+            ("amneziawg-win", "amneziawg-amd64-3.1.0.msi"),
+            ("v2rayn-win", "v2rayN-windows-64.zip"),
+            ("v2rayn-mac", "v2rayN-macos-arm64.dmg"),
+            ("v2rayn-linux", "v2rayN-linux-64.deb"),
+            ("v2rayng-apk", "v2rayNG_2.3.15_universal.apk"),
+            ("hiddify-apk", "Hiddify-Android-universal.apk"),
+            ("hiddify-win", "Hiddify-Windows-Setup-x64.exe"),
+            ("hiddify-mac", "Hiddify-MacOS.dmg"),
+            ("hiddify-linux", "Hiddify-Linux-x64.AppImage"),
+            ("flclash-apk", "FlClash-0.9.7-android-arm64.apk"),
+            ("flclash-win", "FlClash-0.9.7-windows-amd64-setup.exe"),
+            ("flclash-mac", "FlClash-0.9.7-macos-arm64.dmg"),
+            ("flclash-linux", "FlClash-0.9.7-linux-amd64.AppImage"),
+            ("amnezia-win", "AmneziaVPN_5.1.1.10_windows_x64.exe"),
+            (
+                "amnezia-apk",
+                "AmneziaVPN_5.1.1.10_android11+_arm64-v8a.apk",
+            ),
+            ("amnezia-mac", "AmneziaVPN_5.1.1.10_macos_x64.pkg"),
+            ("amnezia-linux", "AmneziaVPN_5.1.1.10_linux_x64.run"),
+        ];
+        assert_eq!(want.len(), CLIENTS.len());
+        for (name, file) in want {
+            let repo = client(name).unwrap().repo;
+            let files = today.iter().find(|x| x.0 == repo).unwrap().1;
+            let got = pick(name, repo, &rel(repo, files)).unwrap();
+            assert_eq!(got.rsplit('/').next(), Some(file), "{}", name);
+        }
         // no matching file, a file on another host or of another repository, a broken answer → None
         assert_eq!(
             pick(
@@ -353,6 +547,7 @@ mod tests {
             name: "flight-test",
             repo: "example/none",
             fallback: "https://github.com/example/none/releases/latest",
+            files: &[],
         };
         let lock = flight(T.name);
         let held = lock.lock().await;
@@ -390,10 +585,10 @@ mod tests {
                 "https://play.google.com/store/apps/details?id=org.amnezia.vpn",
             ),
         ];
-        for (name, host) in want {
+        for ((name, host), dir) in want.iter().flat_map(|w| [(*w, "/dl/"), (*w, "/dl/app/")]) {
             let r = crate::api::master_router(app.clone())
                 .oneshot(
-                    Request::get(format!("/dl/{}", name))
+                    Request::get(format!("{}{}", dir, name))
                         .body(axum::body::Body::empty())
                         .unwrap(),
                 )
@@ -427,6 +622,8 @@ mod tests {
         // reachable through the subscription domain and the Iran relay
         assert!(
             crate::subiran::allowed_path("/dl/amnezia-apk")
+                && crate::subiran::allowed_path("/dl/app/hiddify-win")
+                && !crate::subiran::allowed_path("/dl/app/kanki-panel")
                 && !crate::subiran::allowed_path("/dl/kanki-panel")
         );
     }

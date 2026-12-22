@@ -398,11 +398,23 @@ fn units(domain: &str) -> Vec<String> {
         .collect()
 }
 
-/// certbot's own renewals restart what uses the certificate (read from the state dir at that time)
+/// Programs that read a renewed certificate from its files by themselves (Xray within the hour, Hysteria2 with the next
+/// connection). 4.3: they were restarted for it, which disconnected everyone on them, for every domain, every two months.
+const READS_AGAIN: [&str; 2] = ["kanki-xray.service", "hysteria-server.service"];
+
+/// The hook an older version wrote restarts them: written anew when the program starts
+pub fn mend_deploy_hook() {
+    if Path::new(DEPLOY_HOOK).exists() {
+        write_deploy_hook();
+    }
+}
+
+/// certbot's own renewals tell what uses the certificate (read from the state dir at that time)
 fn write_deploy_hook() {
     let script = format!(
-        "#!/bin/sh\n# written by kanki-panel: restart the services that use a renewed certificate\nf={}/$(basename \"$RENEWED_LINEAGE\").units\n[ -f \"$f\" ] || exit 0\nwhile read -r u || [ -n \"$u\" ]; do case \"$u\" in *.service) systemctl restart \"$u\";; esac; done < \"$f\"\nexit 0\n",
-        STATE_DIR
+        "#!/bin/sh\n# written by kanki-panel: the services that use a renewed certificate and do not read it again by themselves\nf={}/$(basename \"$RENEWED_LINEAGE\").units\n[ -f \"$f\" ] || exit 0\nwhile read -r u || [ -n \"$u\" ]; do case \"$u\" in {}) ;; *.service) systemctl reload-or-restart \"$u\";; esac; done < \"$f\"\nexit 0\n",
+        STATE_DIR,
+        READS_AGAIN.join("|")
     );
     if std::fs::read_to_string(DEPLOY_HOOK)
         .map(|t| t != script)
@@ -555,9 +567,9 @@ fn mark_ours(domain: &str) {
     }
 }
 
-/// Get the certificate of `domain` if it is not there yet; `restart` = services that use it (restarted when
-/// it is taken or renewed). Blocking.
-pub fn ensure(domain: &str, restart: &[&str]) -> Result<(), String> {
+/// Get the certificate of `domain` if it is not there yet; `users` = services that use it (told when it is
+/// taken or renewed). Blocking.
+pub fn ensure(domain: &str, users: &[&str]) -> Result<(), String> {
     if !valid_domain(domain) {
         return Err(format!("SSL: {} is not a domain", domain));
     }
@@ -565,7 +577,7 @@ pub fn ensure(domain: &str, restart: &[&str]) -> Result<(), String> {
     // remember every service that uses the certificate (a domain may serve DNS and Xray together)
     let mut u = units(domain);
     let n = u.len();
-    for s in restart {
+    for s in users {
         if safe(s) && !u.iter().any(|x| x == s) {
             u.push(s.to_string());
         }
@@ -723,9 +735,9 @@ fn obtain(domain: &str, _held: &CertLock) -> Result<(), String> {
         // the services that use it (a name without ".service" marks a user inside the agent itself)
         for u in units(domain)
             .into_iter()
-            .filter(|u| u.ends_with(".service") && safe(u))
+            .filter(|u| u.ends_with(".service") && safe(u) && !READS_AGAIN.contains(&u.as_str()))
         {
-            crate::sys::logged("certbot", "systemctl", &["restart", &u], 90);
+            crate::sys::logged("certbot", "systemctl", &["reload-or-restart", &u], 90);
         }
         eprintln!("certbot: {} done", domain);
         return Ok(());

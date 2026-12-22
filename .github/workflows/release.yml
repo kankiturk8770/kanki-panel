@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# a newer push of a branch takes the place of the older one's run; main always finishes
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -35,11 +40,32 @@ jobs:
       - name: Tests (a real entry and exit on this machine, TCP and UDP)
         run: cargo test -- --nocapture --test-threads=4 || cargo test -- --nocapture --test-threads=1
 
-      # the runner is not root: the tests that need raw sockets are built as this user and run under sudo
-      - name: Tests that need root (raw sockets)
+      - name: The firewall guard, the device limit and the MTU on a real kernel
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ufw ipset >/dev/null
+          bin=$(cargo test --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test).executable')
+          sudo scripts/kernel_tests.sh "$bin"
+
+      # the programs our configs are for say whether they take them: Xray (the panel's own copy, fetched as root),
+      # mihomo, and every sing-box whose format we know
+      - name: What Xray, mihomo and sing-box say
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
-        run: cargo test the_raw_socket_sees_only_its_port -- --ignored --nocapture
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/apps"; mkdir -p "$d"; cd "$d"
+          curl -fsSL -o m.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-v1-v1.19.35.gz
+          gunzip -c m.gz > mihomo && chmod +x mihomo
+          list=""
+          for v in 1.10.7 1.11.15 1.12.25 1.13.21 1.14.10; do
+            curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v$v/sing-box-$v-linux-amd64.tar.gz" | tar xz
+            list="$list ${v%.*}=$d/sing-box-$v-linux-amd64/sing-box"
+          done
+          cd "$GITHUB_WORKSPACE"
+          export MIHOMO="$d/mihomo" SINGBOX="$list"
+          cargo test real_apps_take -- --ignored --nocapture
+          cargo test xray_itself -- --ignored --nocapture
 
       # 3.69: the release signing public key goes into the program: it checks every update with it before running
       # it. 3.72: it is the public half of the secret MINISIGN_SECRET_KEY itself (so the two can never disagree);

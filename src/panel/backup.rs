@@ -1295,35 +1295,10 @@ pub fn record(app: &App, r: &Result<(), String>) {
 
 #[cfg(test)]
 mod archive_tests {
-    use crate::App;
-    use std::collections::HashMap;
-    use std::sync::{atomic::AtomicI64, Arc, Mutex};
-
     #[test]
     fn a_panel_without_nodepins_still_backs_up() {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-bk-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        let app = Arc::new(App {
-            db,
-            env: HashMap::from([
-                ("DATA_DIR".to_string(), dir.to_string_lossy().to_string()),
-                (
-                    "BACKUP_PASS_FILE".to_string(),
-                    dir.join("backup.pass").to_string_lossy().to_string(),
-                ),
-            ]),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        });
+        let app = crate::test_app();
+        let dir = std::path::PathBuf::from(app.data_dir());
         assert!(!dir.join("nodepins").exists());
         // 3.69: never without a passphrase
         assert!(super::make_archive(&app, "").is_err());

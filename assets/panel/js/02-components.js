@@ -47,13 +47,16 @@ function coreTunRows(core,g,list){
    st:lost?['r',t('Port not in a tunnel')]:use?['g',t('Through a tunnel')]:['',t('No tunnel')],edit:''}}))}
 
 // ---------------------------------------------------------------- a settings form of its own (a core's page, the cores' common part)
-// spec: [key, kind, label, hint, placeholder] with kind num | text | sw (on by default: 'sw1'); only what changed is sent.
+// spec: [key, kind, label, hint, placeholder] with kind num | text | sw (on by default: 'sw1') | sel (its choices in the
+// place of the placeholder); ['','more','…'] folds the rest away. Only what changed is sent.
 var SETF={};
-function setForm(id,title,sub,spec,after){SETF[id]={spec:spec,after:after};
+function setField(id,x){var n=id+'_'+x[0],hint=x[3]?'<small class="hint">'+t(x[3])+'</small>':'';
+ if(x[1]=='sw'||x[1]=='sw1')return '<label class="ku-sw wide" for="'+n+'"><span class="ku-swt"><b>'+t(x[2])+'</b>'+(x[3]?'<small>'+t(x[3])+'</small>':'')+'</span><span class="sw"><input type="checkbox" id="'+n+'" data-k="'+x[0]+'" disabled><span></span></span></label>';
+ if(x[1]=='sel')return '<div><label class="f" for="'+n+'">'+t(x[2])+'</label><select id="'+n+'" data-k="'+x[0]+'" disabled>'+x[4].map(function(o){return '<option value="'+esc(o[0])+'">'+esc(t(o[1]))+'</option>'}).join('')+'</select>'+hint+'</div>';
+ return '<div><label class="f" for="'+n+'">'+t(x[2])+'</label><input id="'+n+'" data-k="'+x[0]+'" class="ltr" disabled'+(x[1]=='num'?' inputmode="numeric"':'')+' placeholder="'+esc(x[4]||'')+'" autocomplete="off">'+hint+'</div>'}
+function setForm(id,title,sub,spec,after){var m=spec.map(function(x){return x[1]}).indexOf('more'),all=spec.filter(function(x){return x[1]!='more'}),one=function(x){return setField(id,x)};SETF[id]={spec:all,after:after};
  return '<section class="pnl"><div class="pnl-h"><h3>'+t(title)+'</h3></div>'+(sub?'<p class="pnl-s">'+t(sub)+'</p>':'')+'<form class="setf" id="'+id+'" onsubmit="setSave(event,\''+id+'\')">'+
-  spec.map(function(x){var n=id+'_'+x[0];
-   if(x[1]=='sw'||x[1]=='sw1')return '<label class="ku-sw wide" for="'+n+'"><span class="ku-swt"><b>'+t(x[2])+'</b>'+(x[3]?'<small>'+t(x[3])+'</small>':'')+'</span><span class="sw"><input type="checkbox" id="'+n+'" data-k="'+x[0]+'" disabled><span></span></span></label>';
-   return '<div><label class="f" for="'+n+'">'+t(x[2])+'</label><input id="'+n+'" data-k="'+x[0]+'" class="ltr" disabled'+(x[1]=='num'?' inputmode="numeric"':'')+' placeholder="'+esc(x[4]||'')+'" autocomplete="off">'+(x[3]?'<small class="hint">'+t(x[3])+'</small>':'')+'</div>'}).join('')+
+  (m<0?all:all.slice(0,m)).map(one).join('')+(m<0?'':'<details class="wide setf-m"><summary>'+t(spec[m][2])+'</summary><div class="setf">'+all.slice(m).map(one).join('')+'</div></details>')+
   '<div class="setf-a wide"><button type="submit" class="btn" disabled>'+t('Save')+'</button></div></form></section>'}
 // fills every form on the page from one read of the settings
 function setFill(ids){return api('GET','/api/settings').then(function(s){ids.forEach(function(id){var f=$('#'+id);if(!f)return;

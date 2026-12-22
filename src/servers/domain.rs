@@ -133,7 +133,7 @@ async fn change(
         return err(StatusCode::BAD_REQUEST, &e);
     }
     // the server takes the certificate first, over its current address; nothing in the panel changes before
-    let r = crate::sync::remote_post_json_in(
+    let r = crate::nodecall::remote_post_json_in(
         &app,
         &n,
         "/agent/domain",
@@ -340,13 +340,43 @@ pub async fn agent_domain(Json(b): Json<Value>) -> Response {
     }
 }
 
-/// The renewal hook for `domain` (the same script install.sh writes)
+/// The renewal hook for `domain` (the same script install.sh writes). The new files take the place of the old ones whole;
+/// Caddy is told to read them, Hysteria2 sees them by itself (4.3: it was restarted, and everyone on it disconnected).
 fn tls_hook(domain: &str) -> String {
     format!(
-        "#!/bin/sh\ncp -L /etc/letsencrypt/live/{d}/fullchain.pem {t}/fullchain.pem\ncp -L /etc/letsencrypt/live/{d}/privkey.pem {t}/privkey.pem\nchgrp kankitls {t}/*.pem; chmod 640 {t}/*.pem\nsystemctl reload caddy 2>/dev/null || true\nsystemctl restart hysteria-server 2>/dev/null || true\n",
+        "#!/bin/sh\nset -e\nfor f in privkey fullchain; do\n  cp -L /etc/letsencrypt/live/{d}/$f.pem {t}/$f.pem.new\n  chgrp kankitls {t}/$f.pem.new; chmod 640 {t}/$f.pem.new\ndone\nfor f in privkey fullchain; do mv -f {t}/$f.pem.new {t}/$f.pem; done\nsystemctl reload caddy || true\n",
         d = domain,
         t = TLS_DIR
     )
+}
+
+/// The hook of a server installed before 4.3 restarts Hysteria2 at every renewal: written anew. Blocking.
+pub fn mend_hook() {
+    crate::certbot::mend_deploy_hook();
+    let Ok(old) = std::fs::read_to_string(TLS_HOOK) else {
+        return;
+    };
+    let Some(new) = mended(&old) else {
+        return;
+    };
+    let r = crate::util::write_private(TLS_HOOK, &new)
+        .and_then(|_| crate::util::chmod_if_present(TLS_HOOK, 0o755));
+    match r {
+        Ok(()) => eprintln!("domain: a renewed certificate no longer restarts Hysteria2"),
+        Err(e) => eprintln!("domain: {}: {}", TLS_HOOK, e),
+    }
+}
+
+/// An old hook as it should be (None = it is, or it is not ours)
+fn mended(hook: &str) -> Option<String> {
+    let name = hook
+        .split_once("/etc/letsencrypt/live/")?
+        .1
+        .split_once('/')?
+        .0;
+    let name = clean(name)?;
+    hook.contains("restart hysteria-server")
+        .then(|| tls_hook(&name))
 }
 
 /// `KEY=value` set in an env file's text (added when missing); every other line stays
@@ -412,13 +442,6 @@ fn on_server(domain: &str) -> Result<(), String> {
     if !ok {
         return Err(format!(
             "Caddy did not take the new certificate: {}",
-            crate::sys::last_line(&out)
-        ));
-    }
-    let (ok, out) = crate::sys::run("systemctl", &["try-restart", "hysteria-server"], 60);
-    if !ok {
-        return Err(format!(
-            "Hysteria2 did not restart with the new certificate: {}",
             crate::sys::last_line(&out)
         ));
     }
@@ -660,8 +683,62 @@ mod tests {
             env_with("MODE=node\n", "DOMAIN", "a.example.com"),
             "MODE=node\nDOMAIN=a.example.com\n"
         );
-        assert!(tls_hook("se.example.com").contains(
-            "/etc/letsencrypt/live/se.example.com/privkey.pem /etc/kanki/tls/privkey.pem"
-        ));
+    }
+
+    /// The real script with the paths of a test folder: the pair changes whole, and nothing is restarted
+    #[test]
+    fn a_renewed_certificate_takes_the_place_of_the_old_one_and_restarts_nobody() {
+        let d = std::env::temp_dir().join(format!("kanki-hook-{}", crate::util::rand_token(8)));
+        let (live, tls, bin) = (d.join("live"), d.join("tls"), d.join("bin"));
+        for x in [&live, &tls, &bin] {
+            std::fs::create_dir_all(x).unwrap();
+        }
+        let said = d.join("said");
+        let tool = |name: &str, body: String| {
+            let f = bin.join(name);
+            std::fs::write(&f, format!("#!/bin/sh\n{}\n", body)).unwrap();
+            let f = f.to_str().unwrap().to_string();
+            crate::util::chmod_if_present(&f, 0o755).unwrap();
+        };
+        tool("systemctl", format!("echo \"$@\" >> {}", said.display()));
+        tool("chgrp", "exit 0".into());
+        for f in ["fullchain", "privkey"] {
+            std::fs::write(live.join(format!("{}.pem", f)), format!("new {}", f)).unwrap();
+            std::fs::write(tls.join(format!("{}.pem", f)), "old").unwrap();
+        }
+        let script = tls_hook("se.example.com")
+            .replace(
+                "/etc/letsencrypt/live/se.example.com",
+                live.to_str().unwrap(),
+            )
+            .replace(TLS_DIR, tls.to_str().unwrap());
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let run = || {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("PATH", &path)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(run());
+        let has = |f: &str| std::fs::read_to_string(tls.join(f)).unwrap();
+        assert_eq!(has("fullchain.pem"), "new fullchain");
+        assert_eq!(has("privkey.pem"), "new privkey");
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), "reload caddy\n");
+        // half a pair never takes the place of a whole one
+        std::fs::write(live.join("privkey.pem"), "newer").unwrap();
+        std::fs::remove_file(live.join("fullchain.pem")).unwrap();
+        assert!(!run());
+        assert_eq!(has("privkey.pem"), "new privkey");
+        std::fs::remove_dir_all(&d).unwrap();
+        // a hook from before 4.3 is written anew for the same name, any other is left alone
+        let old = "#!/bin/sh\ncp -L /etc/letsencrypt/live/se.example.com/fullchain.pem /etc/kanki/tls/fullchain.pem\nsystemctl restart hysteria-server 2>/dev/null || true\n";
+        assert_eq!(mended(old), Some(tls_hook("se.example.com")));
+        assert_eq!(mended(&tls_hook("se.example.com")), None);
+        assert_eq!(
+            mended("#!/bin/sh\nsystemctl restart hysteria-server\n"),
+            None
+        );
     }
 }

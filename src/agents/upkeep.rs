@@ -16,10 +16,13 @@ const VALID: i64 = 15 * 60;
 /// How often the waiting system updates are counted
 const COUNT_EVERY: i64 = 6 * 3600;
 const REBOOT_DONE: &str = "/var/lib/kanki/reboot.req";
+const LOGS_DONE: &str = "/var/lib/kanki/logs.req";
 const KEY: &str = "upkeep_orders";
 
 /// What can be ordered
 pub const WHAT: [&str; 3] = ["deps", "os", "reboot"];
+/// … and on the page of the logs: they are emptied
+pub const LOGS: &str = "logs";
 
 // ------------------------------------------------------------------ on the panel
 
@@ -84,27 +87,37 @@ pub fn obey(orders: &Value) {
             eprintln!("upkeep: {} was not started: {}", what, e);
         }
     }
-    if let Some(n) = orders["reboot"].as_i64() {
-        reboot_once(n);
+    if orders[LOGS].as_i64().is_some_and(|n| first(LOGS_DONE, n)) {
+        if let Err(e) = crate::journal::clear() {
+            eprintln!("upkeep: the logs: {}", e);
+        }
+    }
+    if orders["reboot"]
+        .as_i64()
+        .is_some_and(|n| first(REBOOT_DONE, n))
+    {
+        eprintln!("the admin asked for a reboot in the panel: rebooting");
+        crate::sys::logged("upkeep", "systemctl", &["reboot"], 60);
     }
 }
 
-/// Reboots for order `n`, unless it did already: the number is written down first, or the server would come up to the
-/// same order and reboot again
-fn reboot_once(n: i64) {
-    let last = std::fs::read_to_string(REBOOT_DONE)
+/// Is `n` an order that was not carried out yet? Its number is written down first (`file`), or the server would come up to
+/// the same order and reboot again
+fn first(file: &str, n: i64) -> bool {
+    let last = std::fs::read_to_string(file)
         .ok()
         .and_then(|t| t.trim().parse::<i64>().ok())
         .unwrap_or(0);
     if n <= last {
-        return;
+        return false;
     }
-    if let Err(e) = crate::util::write_private(REBOOT_DONE, &n.to_string()) {
-        eprintln!("upkeep: no reboot: {}: {}", REBOOT_DONE, e);
-        return;
+    match crate::util::write_private(file, &n.to_string()) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("upkeep: not done: {}: {}", file, e);
+            false
+        }
     }
-    eprintln!("the admin asked for a reboot in the panel: rebooting");
-    crate::sys::logged("upkeep", "systemctl", &["reboot"], 60);
 }
 
 /// How many packages `apt-get -s upgrade` would install, and how many of them come from the security archive
@@ -173,6 +186,18 @@ mod tests {
         assert_eq!(orders_for(&app, "a", t + VALID * 1000 + 10), json!({}));
         order(&app, &["c".into()], "os", t + VALID * 1000 + 10);
         assert!(!app.db.get(KEY).contains("\"a\""));
+    }
+
+    #[test]
+    fn an_order_is_carried_out_once() {
+        let f = std::env::temp_dir().join(format!("kanki-order-{}", crate::util::rand_token(8)));
+        let f = f.to_string_lossy().to_string();
+        assert!(first(&f, 5) && !first(&f, 5) && !first(&f, 4) && first(&f, 6));
+        std::fs::remove_file(&f).unwrap();
+        assert!(
+            !first("/no/such/folder/x", 5),
+            "what cannot be written down is not done"
+        );
     }
 
     #[test]

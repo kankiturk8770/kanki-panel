@@ -33,7 +33,7 @@ const DEFAULT_PORT: u16 = 2053;
 const TUNNEL_PORT: u16 = 8447;
 /// paths that are served (the same as on the separate subscription domain)
 /// 3.77.1: the Kanki app's own API (catalog, trial, TON orders, toman handover) and its return link too
-/// 3.80: the one-tap client downloads (`clientdl`): their four exact paths (`subdomain::PUBLIC_DL`), never the
+/// 3.80: the one-tap client downloads (`clientdl`): their own paths (`clientdl::is_app`), never the
 /// agents' /dl/ files
 const PUBLIC: &[&str] = &["/sub/", "/api/config/", "/assets/", "/tg/", "/api/app/"];
 /// Under the public prefixes but never public: the bot admins' mini app API and the panel's own script
@@ -922,7 +922,7 @@ pub fn allowed_path(target: &str) -> bool {
     if path.contains("..") || path.contains("//") || path.contains('%') || path.contains('\\') {
         return false;
     }
-    if crate::subdomain::PUBLIC_DL.contains(&path) {
+    if crate::clientdl::is_app(path) {
         return true;
     }
     // the admin API's own root too (`/tg/api/admin` without the slash)
@@ -2166,8 +2166,8 @@ mod tests {
         ] {
             assert!(allowed_path(p), "{}", p);
         }
-        // only the four public downloads, exactly: never an agent's files or a longer name
-        for p in crate::subdomain::PUBLIC_DL {
+        // only the apps' downloads, exactly: never an agent's files or a longer name
+        for p in ["/dl/v2rayn-win", "/dl/amnezia-apk", "/dl/app/hiddify-mac"] {
             assert!(allowed_path(p), "{}", p);
             assert!(allowed_path(&format!("{}?v=1", p)), "{}", p);
             assert!(

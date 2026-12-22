@@ -324,7 +324,6 @@ fn record(applied: &mut Vec<String>, core: &str, off: bool) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::{atomic::AtomicI64, Arc, Mutex};
 
     #[test]
     fn only_a_wanted_core_that_is_not_there_is_installed_and_one_at_a_time() {
@@ -375,26 +374,6 @@ mod tests {
         assert_eq!(super::next_install(&zero, &[], none, 100), None);
     }
 
-    fn app() -> Arc<crate::App> {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-cores-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        Arc::new(crate::App {
-            db,
-            env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        })
-    }
-
     #[test]
     fn only_what_was_switched_is_recorded() {
         let mut a = vec!["wg".to_string()];
@@ -408,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_new_server_starts_with_its_cores_off_and_old_ones_stay_on() {
-        let a = app();
+        let a = crate::test_app();
         // a node from before: nothing stored, every core on
         assert!(!super::is_off(&a, "old", "wg") && !super::is_off(&a, "old", "hy2"));
         super::all_off(&a, "new");
@@ -429,7 +408,7 @@ mod tests {
 
     #[test]
     fn switches_pressed_at_once_all_stay() {
-        let a = app();
+        let a = crate::test_app();
         let hs: Vec<_> = (0..12)
             .map(|i| {
                 let a = a.clone();

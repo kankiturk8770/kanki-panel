@@ -100,6 +100,11 @@ class Api:
 
     def must(self, method: str, path: str, body: Any = None) -> Any:
         code, v = self.call(method, path, body)
+        # the panel starts itself anew when a core was installed: a question asked in that second is asked again
+        end = time.monotonic() + 15
+        while code == 0 and method == "GET" and time.monotonic() < end:
+            time.sleep(0.5)
+            code, v = self.call(method, path, body)
         if code not in (200, 201):
             raise SystemExit(f"{method} {path}: {code} {str(v)[:400]}")
         return v
@@ -261,26 +266,29 @@ def through_hysteria(user: dict[str, Any], name: str = "hy2") -> bool:
 
 
 # ---------------------------------------------------------------- Xray
-def xray_inbounds(user: dict[str, Any], target: str) -> None:
+def make_inbounds(target: str) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, str]]:
+    """One inbound of every kind on this server: what they are, and their ids by name (those that were saved)."""
     keys = api.must("POST", "/api/xray/keys")
     reality = {"security": "reality", "dest": target, "names": target.split(":")[0], "private": keys["private"], "public": keys["public"], "short_ids": ",".join(keys.get("short_ids") or [keys["short_id"]]), "fp": "chrome"}
     kinds: list[tuple[str, dict[str, Any]]] = [
         ("VLESS TCP REALITY Vision", dict(reality, protocol="vless", network="tcp", flow="xtls-rprx-vision", port=24431)),
         ("VLESS XHTTP REALITY", dict(reality, protocol="vless", network="xhttp", mode="auto", port=24432)),
         ("VLESS gRPC REALITY", dict(reality, protocol="vless", network="grpc", port=24433)),
-        ("VLESS WebSocket", {"protocol": "vless", "network": "ws", "security": "none", "port": 24434}),
+        ("VLESS WebSocket", {"protocol": "vless", "network": "ws", "security": "tls", "acme": True, "sni": DOMAIN, "port": 24434}),
         ("Trojan TCP TLS", {"protocol": "trojan", "network": "tcp", "security": "tls", "acme": True, "sni": DOMAIN, "port": 24435}),
         ("VMess HTTPUpgrade", {"protocol": "vmess", "network": "httpupgrade", "security": "none", "port": 24436}),
         ("VLESS XHTTP encrypted", {"protocol": "vless", "network": "xhttp", "mode": "auto", "security": "none", "vless_enc": "random", "port": 24439}),
-        ("VLESS mKCP", {"protocol": "vless", "network": "kcp", "security": "none", "port": 24437}),
+        ("VLESS mKCP", {"protocol": "vless", "network": "kcp", "security": "none", "vless_enc": "random", "port": 24437}),
         ("Shadowsocks 2022", {"protocol": "shadowsocks", "network": "tcp", "security": "none", "ss_method": "2022-blake3-aes-128-gcm", "port": 24438}),
     ]
-    made: list[tuple[str, str]] = []
     for name, ib in kinds:
         code, v = api.call("POST", "/api/xray/inbounds", dict(ib, id="", enabled=True, remark=name, server="local", sniffing=True))
-        if check(f"Xray: {name} is saved", code == 200, f"{code} {v}"):
-            made.append((name, str(v.get("id") or "")))
-    by_name = {x["remark"]: x["id"] for x in api.must("GET", "/api/xray")["inbounds"]}
+        check(f"Xray: {name} is saved", code == 200, f"{code} {v}")
+    return kinds, {x["remark"]: x["id"] for x in api.must("GET", "/api/xray")["inbounds"]}
+
+
+def inbounds_run(kinds: list[tuple[str, dict[str, Any]]], by_name: dict[str, str]) -> bool:
+    """Every saved inbound listens."""
 
     def running() -> bool:
         s = next((x for x in api.must("GET", "/api/xray")["servers"] if x["server"] == "local"), {})
@@ -289,26 +297,39 @@ def xray_inbounds(user: dict[str, Any], target: str) -> None:
         return bool(st.get("active")) and all(f":{ib['port']} " in ports for n, ib in kinds if n in by_name)
 
     up = wait("Xray with every inbound", running, 300)
-    if not check("Xray: installed, checked and listening on every inbound", bool(up), run(["journalctl", "-u", "kanki-xray", "-u", "kanki-panel", "-n", "25", "--no-pager"], ok=False)[-2500:]):
+    return check("Xray: installed, checked and listening on every inbound", bool(up), run(["journalctl", "-u", "kanki-xray", "-u", "kanki-panel", "-n", "25", "--no-pager"], ok=False)[-2500:])
+
+
+def xray_client(user: dict[str, Any], inbound: str) -> tuple[dict[str, Any], int]:
+    """The client config the panel gives for one inbound, as this test needs it, and its SOCKS port (0 = none given)."""
+    code, v = api.call("GET", f"/api/xray/inbounds/{inbound}/client/{user['id']}")
+    if code != 200:
+        return {"error": f"{code} {v}"}, 0
+    conf: dict[str, Any] = v["config"]
+    port = next(i["port"] for i in conf["inbounds"] if i["protocol"] == "socks")
+    # the client keeps private addresses to itself; without that rule they reach the server, which must refuse them
+    (conf.get("routing") or {}).pop("rules", None)
+    conf["log"] = {"loglevel": "info"}
+    for o in conf["outbounds"]:
+        # Xray knows only the public authorities: it is told of this test's own
+        if (o.get("streamSettings") or {}).get("security") == "tls":
+            o["streamSettings"]["tlsSettings"]["certificates"] = [{"usage": "verify", "certificateFile": str(WORK / "ca.pem")}]
+    return conf, int(port)
+
+
+def xray_inbounds(user: dict[str, Any], target: str) -> None:
+    kinds, by_name = make_inbounds(target)
+    if not inbounds_run(kinds, by_name):
         return
     conf = json.loads(Path("/etc/kanki/xray/config.json").read_text(encoding="utf8"))
     rs = [i["streamSettings"]["realitySettings"] for i in conf["inbounds"] if (i.get("streamSettings") or {}).get("security") == "reality"]
     check("Xray: a stranger's connection to a REALITY target is slowed down", bool(rs) and all(r.get("limitFallbackDownload") and r.get("limitFallbackUpload") for r in rs))
-    for name, _ in made:
-        code, v = api.call("GET", f"/api/xray/inbounds/{by_name[name]}/client/{user['id']}")
-        if code != 200:
-            check(f"Xray: {name} gives a client config", False, f"{code} {v}")
+    for name in [n for n, _ in kinds if n in by_name]:
+        client_conf, port = xray_client(user, by_name[name])
+        if not check(f"Xray: {name} gives a client config", port > 0, str(client_conf)[:400]):
             continue
-        port = next(i["port"] for i in v["config"]["inbounds"] if i["protocol"] == "socks")
-        # the client keeps private addresses to itself; without that rule they reach the server, which must refuse them
-        (v["config"].get("routing") or {}).pop("rules", None)
-        v["config"]["log"] = {"loglevel": "info"}
-        for o in v["config"]["outbounds"]:
-            # Xray knows only the public authorities: it is told of this test's own
-            if (o.get("streamSettings") or {}).get("security") == "tls":
-                o["streamSettings"]["tlsSettings"]["certificates"] = [{"usage": "verify", "certificateFile": str(WORK / "ca.pem")}]
         f = WORK / "xc.json"
-        f.write_text(json.dumps(v["config"]), encoding="utf8")
+        f.write_text(json.dumps(client_conf), encoding="utf8")
         with_proxy(f"Xray {name}", ["/usr/local/bin/kanki-xray", "run", "-c", str(f)], port)
     seen = client(["openssl", "s_client", "-connect", f"{HOST_IP}:24435", "-servername", DOMAIN, "-verify_return_error", "-verify_hostname", DOMAIN, "-brief"], 15)
     check("Xray: a TLS inbound shows the domain's own certificate", seen[0], seen[1][-500:])

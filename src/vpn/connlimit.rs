@@ -212,7 +212,7 @@ mod tests {
     }
 
     /// The real tools: blocked addresses go in, an emptied list takes them out, the chain matches the set.
-    /// Needs root, iptables and ipset (`cargo test -- --ignored`).
+    /// Needs root, iptables and ipset (`scripts/kernel_tests.sh`).
     #[test]
     #[ignore]
     fn the_kernel_takes_the_sets_and_the_rule() {

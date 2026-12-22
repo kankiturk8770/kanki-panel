@@ -38,10 +38,9 @@ pub fn flag(cc: &str) -> String {
 }
 
 /// The AmneziaWG keys the panel writes (the app copies every one it finds into last_config)
-const AWG_KEYS: [&str; 16] = [
-    "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4",
-    "I5",
-];
+fn awg_keys() -> impl Iterator<Item = &'static str> {
+    crate::awgconf::PARAMS.iter().map(|d| d.key)
+}
 
 /// The keys of a .conf's `[Peer]` section; every other key belongs to `[Interface]`
 const PEER_KEYS: [&str; 5] = [
@@ -185,7 +184,7 @@ pub fn server(conf: &str, description: &str) -> Option<Value> {
     // Endpoint = host:port, or [v6]:port
     let (host, port) = endpoint(s(&m, "Endpoint"))?;
     let port = port.to_string();
-    let awg = AWG_KEYS.iter().any(|k| !s(&m, k).is_empty());
+    let awg = awg_keys().any(|k| !s(&m, k).is_empty());
     let (proto, container) = if awg {
         ("awg", "amnezia-awg")
     } else {
@@ -214,7 +213,7 @@ pub fn server(conf: &str, description: &str) -> Option<Value> {
         .filter(|x| !x.is_empty())
         .collect();
     last.insert("allowed_ips".into(), json!(allowed));
-    for k in AWG_KEYS {
+    for k in awg_keys() {
         if !s(&m, k).is_empty() {
             last.insert(k.into(), json!(s(&m, k)));
         }
@@ -485,32 +484,9 @@ mod tests {
         assert_eq!(flag("1x"), "");
     }
 
-    fn test_app() -> std::sync::Arc<crate::App> {
-        use std::sync::{atomic::AtomicI64, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("kanki-amnezia-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::sync::Arc::new(crate::App {
-            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
-            env: std::collections::HashMap::from([(
-                "DOMAIN".to_string(),
-                "fi.example.com".to_string(),
-            )]),
-            hy2_allowed: Mutex::new(Default::default()),
-            limits: Mutex::new(Default::default()),
-            reported: Mutex::new(Default::default()),
-            login_fails: Mutex::new(Default::default()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(Default::default()),
-        })
-    }
-
     #[tokio::test]
     async fn the_backup_of_a_user_holds_the_same_config_the_panel_hands_out() {
-        let app = test_app();
+        let app = crate::test_app();
         let info = json!({"awg_pub": "c2VydmVycHVic2VydmVycHVic2VydmVycHVic2VydjA=", "awg_port": "51821", "awg": [["Jc", "4"], ["Jmin", "40"], ["H1", "1234"]]});
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('local','GERMANY','de1.example.net','','',?1,1)", &[&info.to_string()]).unwrap();
         app.db.set(

@@ -853,34 +853,6 @@ fn migrate_tiers(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// The copy kept of a database from before 4.0, whose one-time changes (plans, settings, addresses) cannot be undone
-pub const BEFORE_400: &str = "before-4.0.db";
-
-/// Before the first start of 4.0 opens the database: a copy of it next to it (`BEFORE_400`), for going back by hand;
-/// it goes after two weeks (`cleanup`). Nothing to do for a new or an already changed database.
-pub fn keep_before_400(path: &str) -> Result<(), String> {
-    let p = std::path::Path::new(path);
-    let copy = p.with_file_name(BEFORE_400);
-    if !p.exists() || copy.exists() {
-        return Ok(());
-    }
-    let e = |x: rusqlite::Error| format!("the copy before 4.0: {}", x);
-    let c = Connection::open(path).map_err(e)?;
-    let done: Option<String> = c
-        .query_row(
-            "SELECT v FROM settings WHERE k='mig_400_settings'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        // a file with no settings table yet is a new database
-        .unwrap_or(Some("1".into()));
-    if done.as_deref() == Some("1") {
-        return Ok(());
-    }
-    vacuum_into(&c, &copy.to_string_lossy())
-}
-
 /// A whole, tidy copy of the database at `path` (an older copy there is replaced); only root reads it
 fn vacuum_into(c: &Connection, path: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -1572,8 +1544,8 @@ impl Db {
         self.users_where("tg_id=?1", &[&tg])
     }
 
-    /// Lowest free user number: id n is unused and no user is called USERn / USERn-TEST.
-    /// Deleted users free their number, so the next new user takes it again.
+    /// Lowest free user number: id n is unused, no user is called USERn / USERn-TEST, and it is not resting.
+    /// Deleted users free their number, so a new user takes it again (4.3: ten minutes later).
     pub fn next_slot(&self) -> i64 {
         self.with(txn::next_slot)
     }
@@ -1606,7 +1578,7 @@ impl Db {
 
     /// Creates a user. An empty username (or "auto") gives USER<n>; "auto-test" gives USER<n>-TEST
     /// (a free trial); "pick:<name>" gives that name, or name2, name3… when it is taken.
-    /// The user's id is always the lowest free number, so the numbers of deleted users are used again.
+    /// The user's id is the lowest free number, so the numbers of deleted users are used again (ten minutes later).
     #[allow(clippy::too_many_arguments)]
     pub fn create_user(
         &self,
@@ -1875,7 +1847,31 @@ pub mod txn {
             > 0
     }
 
-    /// Lowest free user number: id n is unused and no user is called USERn / USERn-TEST.
+    /// How long the number of a deleted user rests. 4.3: it went to the next new user at once, who inherited what the
+    /// running program knew of the old one by it: with their connections still open, a new one-device account had no
+    /// place anywhere for a minute. (Traffic a server counted for the old one is kept apart by `fresh_numbers`.)
+    const REST: i64 = 600;
+
+    /// The numbers that rest, and since when
+    fn resting(c: &Connection) -> std::collections::BTreeMap<i64, i64> {
+        let v: Option<String> = c
+            .query_row("SELECT v FROM settings WHERE k='freed_numbers'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap_or_else(|e| {
+                eprintln!("db: the numbers of deleted users: {}", e);
+                None
+            });
+        let mut m: std::collections::BTreeMap<i64, i64> = v
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        let t = now();
+        m.retain(|_, at| (0..REST).contains(&(t - *at)));
+        m
+    }
+
+    /// See `Db::next_slot`
     pub fn next_slot(c: &Connection) -> i64 {
         let mut rows: Vec<(i64, String)> = vec![];
         if let Ok(mut st) = c.prepare("SELECT id, username FROM users") {
@@ -1887,8 +1883,10 @@ pub mod txn {
         let ids: std::collections::HashSet<i64> = rows.iter().map(|x| x.0).collect();
         let names: std::collections::HashSet<String> =
             rows.iter().map(|x| x.1.to_uppercase()).collect();
+        let rest = resting(c);
         let mut n = 1i64;
         while ids.contains(&n)
+            || rest.contains_key(&n)
             || names.contains(&format!("USER{}", n))
             || names.contains(&format!("USER{}-TEST", n))
         {
@@ -1956,6 +1954,13 @@ pub mod txn {
         )
         .map_err(|e| if e.to_string().contains("UNIQUE") { "this username already exists".to_string() } else { e.to_string() })?;
         let id = c.last_insert_rowid();
+        // what a server's Xray had counted by this number until now was somebody else's (`usage::count_report`)
+        c.execute(
+            "INSERT INTO settings(k,v) VALUES('fresh_numbers',json_object(?1,json_object('t',?2,'seen',json('[]'))))
+             ON CONFLICT(k) DO UPDATE SET v=json_patch(CASE WHEN json_valid(v) THEN v ELSE '{}' END, excluded.v)",
+            params![id.to_string(), now()],
+        )
+        .map_err(|e| e.to_string())?;
         user(c, id).ok_or_else(|| "not found".into())
     }
 
@@ -2038,7 +2043,15 @@ pub mod txn {
         ] {
             c.execute(sql, [id]).map_err(|e| format!("{}: {}", sql, e))?;
         }
-        // its number goes to the next new user: that one must not inherit a place on a drained server
+        let mut rest = resting(c);
+        rest.insert(id, now());
+        let rest = serde_json::to_string(&rest).map_err(|e| e.to_string())?;
+        c.execute(
+            "INSERT INTO settings(k,v) VALUES('freed_numbers',?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            [rest],
+        )
+        .map_err(|e| e.to_string())?;
+        // its number goes to another user one day: that one must not inherit a place on a drained server
         let keys: Vec<(String, String)> = {
             let mut s = c
                 .prepare("SELECT k,v FROM settings WHERE k LIKE 'drain\\_keep:%' ESCAPE '\\'")
@@ -2367,38 +2380,6 @@ mod tests {
         assert!(peer_ip("10.66", 64024).is_none());
     }
 
-    /// 4.0: the database as it was is kept once, before the first start changes it; a new one needs no copy
-    #[test]
-    fn the_database_before_4_0_is_kept_once() {
-        let d = std::env::temp_dir().join(format!("kanki-before-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&d).unwrap();
-        let (f, copy) = (d.join("kanki.db"), d.join(BEFORE_400));
-        let path = f.to_str().unwrap();
-        keep_before_400(path).unwrap();
-        assert!(!copy.exists() && !f.exists(), "nothing to copy yet");
-        let old = Connection::open(path).unwrap();
-        old.execute_batch("CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT); INSERT INTO settings VALUES('autodel_on','1');")
-            .unwrap();
-        drop(old);
-        keep_before_400(path).unwrap();
-        assert!(copy.exists());
-        let db = Db::open(path);
-        assert_eq!(db.get("mig_400_settings"), "1");
-        drop(db);
-        let was = Connection::open(&copy).unwrap();
-        let v: String = was
-            .query_row("SELECT v FROM settings WHERE k='autodel_on'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(v, "1");
-        // changed already: no second copy
-        std::fs::remove_file(&copy).unwrap();
-        keep_before_400(path).unwrap();
-        assert!(!copy.exists());
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
     /// 3.78: a database from before the three tiers: plans and the default tier renamed in place (the orders keep
     /// their plans), every server takes every tier, every account keeps every core it had
     #[test]
@@ -2558,6 +2539,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Until 4.2 a new account got the number of one that was deleted a second ago, and with it everything the running
+    /// program and the servers still knew by that number
+    #[test]
+    fn the_number_of_a_deleted_user_rests_for_a_while() {
+        let (dir, db) = temp_db();
+        let new = |n: &str| db.create_user(n, 1.0, 30, 1, "wg", "", "", 0).unwrap().id;
+        let (a, b) = (new("a"), new("b"));
+        db.delete_user(a).unwrap();
+        assert!(new("c") > b);
+        db.set("freed_numbers", &format!("{{\"{}\":{}}}", a, now() - 601));
+        assert_eq!(new("d"), a);
+        // a setting that does not read holds nothing back
+        db.delete_user(a).unwrap();
+        db.set("freed_numbers", "?");
+        assert_eq!(new("e"), a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn deleting_a_user_keeps_open_orders() {
         let (dir, db) = temp_db();
@@ -2637,6 +2636,8 @@ mod tests {
         );
         assert_eq!(db.count("SELECT COUNT(*) FROM app_orders"), 1);
         assert_eq!(db.get("drain_keep:n1"), "[99]");
+        // (its rest is over)
+        db.set("freed_numbers", "");
         let again = db.create_user("b", 1.0, 30, 1, "wg", "", "", 0).unwrap();
         assert_eq!(again.id, u.id);
         assert!(t > 0);

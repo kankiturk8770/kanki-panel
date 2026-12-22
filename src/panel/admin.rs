@@ -22,6 +22,12 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("panel", "kanki-panel"),
     ("node", "kanki-node"),
 ];
+/// Whose lines the logs page shows besides those (they are run from pages of their own)
+const LOGGED: &[(&str, &str)] = &[
+    ("xray", "kanki-xray"),
+    ("tunnel", "kanki-tunnel"),
+    ("tunnel", "kanki-tunnel-agent"),
+];
 
 /// 3.71: the CPU cores of this machine: the `processor` lines of /proc/cpuinfo, else what the process may use
 /// (some ARM kernels and containers list none), never 0
@@ -584,6 +590,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/system", get(system))
         .route("/api/live", get(live))
         .route("/api/logs", get(logs))
+        .route("/api/logs/clear", post(clear_logs))
         .route("/api/services/:name/:action", post(service_action))
         .route("/api/bot", get(bot_get).put(bot_put).delete(bot_delete))
         .route("/api/bot/test", post(bot_test))
@@ -860,20 +867,63 @@ async fn live(State(app): St, h: HeaderMap) -> Response {
 }
 
 // ---------------------------------------------------------------- live logs (journald) for the dashboard
-/// `src` is a key of SERVICES or "all"; returns the newest `n` lines, oldest first
+/// { server: id ("" or "local" = the panel's own) | "all" }: empties the logs of one server, or of every one. The panel's
+/// own at once, the others with the answer to their next report.
+async fn clear_logs(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    }
+    let which = b["server"].as_str().unwrap_or("");
+    let here = ["", "local", "all"].contains(&which);
+    let there: Vec<String> = crate::agents::servers(&app)
+        .into_iter()
+        .map(|s| s.id)
+        .filter(|id| which == "all" || id == which)
+        .collect();
+    if !here && there.is_empty() {
+        return err(StatusCode::NOT_FOUND, "unknown server");
+    }
+    if !there.is_empty() {
+        use crate::agents::upkeep;
+        upkeep::order(&app, &there, upkeep::LOGS, upkeep::now_ms());
+        there.iter().for_each(|s| crate::agents::forget_logs(s));
+    }
+    if here {
+        let r = tokio::task::spawn_blocking(crate::journal::clear)
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = r {
+            eprintln!("logs: {}", e);
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "some logs could not be cleared (the program log says which)",
+            );
+        }
+    }
+    match which {
+        "all" => crate::events::did(&app, "", "logs_all"),
+        "" => crate::events::did(&app, "local", "logs"),
+        id => crate::events::did(&app, id, "logs"),
+    }
+    Json(json!({ "ok": true, "later": there.len() })).into_response()
+}
+
+/// `src` is a key of SERVICES, "all" (all of these) or "system" (everything this machine logs); returns the newest `n`
+/// lines, oldest first
 async fn logs(State(app): St, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     guard!(app, h, "admin");
     let src = q.get("src").cloned().unwrap_or_else(|| "all".to_string());
     let n: usize = q.get("n").and_then(|x| x.parse().ok()).unwrap_or(300);
     let n = n.clamp(20, 2000);
-    let units: Vec<&str> = if src == "all" {
-        SERVICES.iter().map(|(_, u)| *u).collect()
-    } else {
-        match SERVICES.iter().find(|(k, _)| *k == src) {
-            Some((_, u)) => vec![*u],
-            None => return err(StatusCode::BAD_REQUEST, "unknown source"),
-        }
-    };
+    let units: Vec<&str> = SERVICES
+        .iter()
+        .chain(LOGGED)
+        .filter(|(k, _)| src == "all" || *k == src)
+        .map(|(_, u)| *u)
+        .collect();
+    if units.is_empty() && src != "system" {
+        return err(StatusCode::BAD_REQUEST, "unknown source");
+    }
     // another server: the warnings and errors its agent reported (3.58.1)
     if let Some(sid) = q
         .get("server")

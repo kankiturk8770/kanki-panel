@@ -689,25 +689,7 @@ mod tests {
 
     #[test]
     fn a_new_ip_of_this_server_replaces_the_old_one() {
-        let dir = std::env::temp_dir().join(format!("kanki-ip-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut env = std::collections::HashMap::new();
-        env.insert("DOMAIN".to_string(), "p.example.com".to_string());
-        env.insert("ENDPOINT".to_string(), "1.2.3.4".to_string());
-        use std::sync::Mutex;
-        let app = crate::App {
-            db: crate::db::Db::open(dir.join("k.db").to_str().unwrap()),
-            env,
-            hy2_allowed: Mutex::new(Default::default()),
-            limits: Mutex::new(Default::default()),
-            reported: Mutex::new(Default::default()),
-            login_fails: Mutex::new(Default::default()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: std::sync::atomic::AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(Default::default()),
-        };
+        let app = crate::test_app_env(&[("DOMAIN", "p.example.com"), ("ENDPOINT", "1.2.3.4")]);
         app.db.set("sub_base", "https://1.2.3.4:2053");
         app.db.set("tun_local_addr", "1.2.3.4");
         app.db.set(
@@ -724,7 +706,6 @@ mod tests {
         // users connected to the old IP (the settings file's ENDPOINT): now the domain
         assert_eq!(app.db.get("endpoint"), "p.example.com");
         assert_eq!(crate::api::panel_endpoint(&app), "p.example.com");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

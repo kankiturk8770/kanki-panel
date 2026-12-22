@@ -2094,25 +2094,7 @@ mod tests {
 
     #[test]
     fn the_mini_app_opens_on_the_panel_domain_even_with_the_iran_relay_on() {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-mini-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        let env: HashMap<String, String> =
-            [("DOMAIN".to_string(), "panel.example.com".to_string())].into();
-        let app = App {
-            db,
-            env,
-            hy2_allowed: std::sync::Mutex::new(HashMap::new()),
-            limits: std::sync::Mutex::new(HashMap::new()),
-            reported: std::sync::Mutex::new(HashMap::new()),
-            login_fails: std::sync::Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: std::sync::atomic::AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: std::sync::Mutex::new(HashMap::new()),
-        };
+        let app = crate::test_app_env(&[("DOMAIN", "panel.example.com")]);
         app.db.set(
             "sub_iran",
             r#"{"server":"ir1","domain":"sub.iran.example","port":2053,"ready":true}"#,
@@ -2129,24 +2111,7 @@ mod tests {
 
     #[test]
     fn every_link_comes_after_the_subscription_link() {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-links-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let env: HashMap<String, String> =
-            [("DOMAIN".to_string(), "panel.example.com".to_string())].into();
-        let app = App {
-            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
-            env,
-            hy2_allowed: std::sync::Mutex::new(HashMap::new()),
-            limits: std::sync::Mutex::new(HashMap::new()),
-            reported: std::sync::Mutex::new(HashMap::new()),
-            login_fails: std::sync::Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: std::sync::atomic::AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: std::sync::Mutex::new(HashMap::new()),
-        };
+        let app = crate::test_app_env(&[("DOMAIN", "panel.example.com")]);
         let info = json!({"hy2_port": "8443"});
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('local','GERMANY','de1.example.net','','',?1,1)", &[&info.to_string()]).unwrap();
         let u = app

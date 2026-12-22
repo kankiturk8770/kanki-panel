@@ -198,9 +198,9 @@ const V2 = [{ cc: 'SE', name: '🇸🇪 Sweden · XHTTP', tags: ['VLESS', 'REALI
 const wgFile = (file, proto, cc, flag, country, fa, iran, n) => ({ file, proto, cc, flag, country, fa, iran, path: `/api/config/1/${proto === 'WG' ? 'wireguard' : 'amneziawg'}`, q: 'sub=x&node=' + n });
 const WG = [wgFile('Amz.DE.conf', 'AWG', 'DE', '🇩🇪', 'Germany', 'آلمان', false, 'n1'), wgFile('Iran.Germany.conf', 'WG', 'DE', '🇩🇪', 'Germany', 'آلمان', true, 'n1~t'), wgFile('Amz.Iran.DE.conf', 'AWG', 'DE', '🇩🇪', 'Germany', 'آلمان', true, 'n1~t'), wgFile('Iran.Sweden.conf', 'WG', 'SE', '🇸🇪', 'Sweden', 'سوئد', true, 'n4~t')];
 const ACCOUNTS = [
-  { key: 'v2ray', tier: 'basic', v2: true, wg: false, tabs: ['link', 'apps', 'conf'], apps: { a: 'v2rayNG,V2Box,v2RayTun', i: 'V2Box,Streisand,Happ', w: 'v2rayN' } },
-  { key: 'pro', tier: 'pro', v2: false, wg: true, tabs: ['am', 'wg', 'apps'], apps: { a: 'AmneziaVPN,AmneziaWG,WireGuard', i: 'AmneziaVPN,AmneziaWG,WireGuard', w: 'AmneziaVPN,WireGuard' } },
-  { key: 'old', tier: 'vip', v2: true, wg: true, tabs: ['link', 'apps', 'conf', 'am', 'wg'], apps: { a: 'v2rayNG,V2Box,v2RayTun,AmneziaVPN,AmneziaWG,WireGuard', i: 'V2Box,Streisand,Happ,AmneziaVPN,AmneziaWG,WireGuard', w: 'v2rayN,AmneziaVPN,WireGuard' } },
+  { key: 'v2ray', tier: 'basic', v2: true, wg: false, tabs: ['link', 'apps', 'conf'], apps: { a: 'v2rayNG,Hiddify,v2RayTun,FlClash', i: 'Streisand,V2Box,Happ,Shadowrocket', w: 'v2rayN,Hiddify,FlClash', m: 'Hiddify,v2rayN,FlClash,Streisand', l: 'v2rayN,Hiddify,FlClash' } },
+  { key: 'pro', tier: 'pro', v2: false, wg: true, tabs: ['am', 'wg', 'apps'], apps: { a: 'AmneziaVPN,AmneziaWG,WireGuard', i: 'AmneziaVPN,AmneziaWG,WireGuard', w: 'AmneziaVPN,AmneziaWG,WireGuard', m: 'AmneziaVPN,AmneziaWG,WireGuard', l: 'AmneziaVPN,WireGuard' } },
+  { key: 'old', tier: 'vip', v2: true, wg: true, tabs: ['link', 'apps', 'conf', 'am', 'wg'], apps: { a: 'v2rayNG,Hiddify,v2RayTun,FlClash,AmneziaVPN,AmneziaWG,WireGuard', i: 'Streisand,V2Box,Happ,Shadowrocket,AmneziaVPN,AmneziaWG,WireGuard', w: 'v2rayN,Hiddify,FlClash,AmneziaVPN,AmneziaWG,WireGuard', m: 'Hiddify,v2rayN,FlClash,Streisand,AmneziaVPN,AmneziaWG,WireGuard', l: 'v2rayN,Hiddify,FlClash,AmneziaVPN,WireGuard' } },
   { key: 'ended', tier: 'basic', v2: true, wg: false, tabs: ['link', 'apps', 'conf'], over: { active: false, status: 'Limited', used_gb: 30, v2: [], last_seen: 0 } },
 ];
 
@@ -213,7 +213,7 @@ async function accountPages(browser, vp, w) {
     const q = await ctx.newPage();
     const errs = [], went = [];
     q.on('pageerror', e => errs.push(e.message));
-    q.on('console', m => { if (m.type() === 'error' && !/v2rayng|v2box|streisand|scheme/i.test(m.text())) errs.push('console: ' + m.text()); });
+    q.on('console', m => { if (m.type() === 'error' && !/v2rayng|v2box|streisand|hiddify|clash|scheme/i.test(m.text())) errs.push('console: ' + m.text()); });
     const data = Object.assign({ sub: 'kanki-1-x', username: 'mahtab87', status: 'Active', active: true, tier: c.tier, strict: c.key !== 'old', limit_gb: 30, used_gb: 5.54, expires_ts: NOW + 12 * 86400 - 60, max_conn: 2,
       last_seen: NOW - 4000, support: '@kanki', link: 'https://sub.kanki.test/sub/h/abc', v2: c.v2 ? V2 : [], wg: c.wg ? WG : [], amnezia: c.wg, sections: { v2ray: c.v2, amnezia: c.wg, wg: c.wg } }, c.over || {});
     const html = SUB.replace(/\{\{TITLE\}\}/g, 'mahtab87').replace('{{DATA}}', JSON.stringify(data).replace(/</g, '\\u003c'));
@@ -233,12 +233,12 @@ async function accountPages(browser, vp, w) {
     await q.goto('https://sub.kanki.test/sub/kanki-1-x');
     await q.waitForSelector('#tabs button', { timeout: 5000 });
     const clip = async () => { await q.waitForTimeout(250); return q.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e)); };
-    // who, what is left, and the six facts
-    const top = await q.evaluate(() => ({ dir: document.documentElement.dir, th: document.documentElement.dataset.theme, un: document.getElementById('un').textContent, big: document.getElementById('bn').textContent + document.getElementById('bu').textContent,
-      pct: document.getElementById('pct').textContent, facts: [...document.querySelectorAll('.st dd')].map(e => e.textContent.trim()), bad: document.getElementById('hero').classList.contains('bad'), logo: document.querySelector('.hd img').naturalWidth }));
+    // who, what is left of the volume and of the time (a bar each), and the four facts
+    const top = await q.evaluate(() => ({ dir: document.documentElement.dir, th: document.documentElement.dataset.theme, un: document.getElementById('un').textContent, big: [...document.querySelectorAll('.big')].map(e => e.textContent).join('|'),
+      pct: [...document.querySelectorAll('.br')].map(e => e.getAttribute('aria-valuenow')).join('|'), facts: [...document.querySelectorAll('.st dd')].map(e => e.textContent.trim()), bad: !!document.querySelector('.mt.bad'), logo: document.querySelector('.hd img').naturalWidth }));
     const ended = c.key === 'ended';
     if (top.dir !== (lang === 'fa' ? 'rtl' : 'ltr') || top.th !== theme || top.un !== 'mahtab87' || top.logo !== 256) fail(where, 'head ' + JSON.stringify(top));
-    if (top.big !== (ended ? '0GB' : '24.46GB') || top.pct !== (ended ? '100%' : '18%') || top.bad !== ended || top.facts.length !== 6 || top.facts[0] !== '12' || top.facts[4] !== '30 GB') fail(where, 'what is left ' + JSON.stringify(top));
+    if (top.big !== (ended ? '0GB|12' : '24.46GB|12') + (lang === 'fa' ? 'روز' : 'days') || top.pct !== (ended ? '0|40' : '82|40') || top.bad !== ended || top.facts.length !== 4 || !/2/.test(top.facts[2])) fail(where, 'what is left ' + JSON.stringify(top));
     const tabs = await q.$$eval('#tabs button', es => es.map(e => e.dataset.t));
     if (tabs.join() !== c.tabs.join()) fail(where, 'tabs ' + tabs);
     for (const t of tabs) {
@@ -285,26 +285,26 @@ async function accountPages(browser, vp, w) {
       const files = async (t) => { await q.click(`#tabs [data-t=${t}]`); return q.$$eval('#pane .row', es => es.map(e => e.querySelector('.tag').textContent + ':' + e.querySelector('small').textContent).join('|')); };
       const [iran, straight] = lang === 'fa' ? ['از راه ایران', 'مستقیم'] : ['through Iran', 'direct'];
       const am = await files('am');
-      if (!am.startsWith('VPN:') || !am.endsWith(`|AWG:${straight}|AWG:${iran}`)) fail(where, 'Amnezia rows ' + am);
+      if (!am.startsWith('VPN:') || !am.includes('|ZIP:') || !am.endsWith(`|AWG:${straight}|AWG:${iran}`)) fail(where, 'Amnezia rows ' + am);
       await q.click('#pane [data-a=wq]');
       if (!/\/api\/config\/1\/amneziawg\/qr$/.test(new URL(await q.$eval('#qi', e => e.src)).pathname)) fail(where, 'QR of a file');
       await q.click('#mc');
       const wg = await files('wg');
-      if (wg !== `WG:${iran}|WG:${iran}`) fail(where, 'WireGuard rows ' + wg);
+      if (!wg.startsWith('ZIP:') || !wg.endsWith(`|WG:${iran}|WG:${iran}`)) fail(where, 'WireGuard rows ' + wg);
       await q.click('#pane [data-a=wc]');
       if ((await clip()) !== '[Interface]') fail(where, 'a file was not copied');
     }
     if (c.apps) {
       await q.click('#tabs [data-t=apps]');
-      for (const os of ['i', 'w', 'a']) {
+      for (const os of ['i', 'w', 'm', 'l', 'a']) {
         await q.click(`#pane [data-a=os][data-i=${os}]`);
         const got = await q.$$eval('.apps .m b', es => es.map(e => e.textContent).join());
         if (got !== c.apps[os]) fail(where, `apps on ${os}: ${got}`);
         const links = await q.$$eval('.apps a', es => es.map(e => e.getAttribute('href')));
-        if (links.some(l => !/^(\/dl\/|https:\/\/(play\.google\.com|apps\.apple\.com|download\.wireguard\.com)\/)/.test(l))) fail(where, 'a download from elsewhere ' + links);
+        if (links.some(l => !/^(\/dl\/|https:\/\/(play\.google\.com|apps\.apple\.com|download\.wireguard\.com|www\.wireguard\.com\/install)\/)/.test(l))) fail(where, 'a download from elsewhere ' + links);
       }
       const adds = await q.$$eval('.apps [data-a=add]', es => es.map(e => e.dataset.u));
-      if (c.v2 ? !(adds.length === 3 && adds.every(a => /^(v2rayng|v2box|v2raytun):\/\//.test(a) && (a.includes(data.link) || a.includes(encodeURIComponent(data.link))))) : adds.length) fail(where, 'one-tap import ' + JSON.stringify(adds));
+      if (c.v2 ? !(adds.length === 4 && adds.every(a => /^(v2rayng|hiddify|clash|v2raytun):\/\//.test(a) && (a.includes(data.link) || a.includes(encodeURIComponent(data.link))))) : adds.length) fail(where, 'one-tap import ' + JSON.stringify(adds));
     }
     // the choices are kept
     await q.click('#lg');

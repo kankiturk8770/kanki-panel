@@ -427,13 +427,7 @@ fn unescape(s: &str) -> String {
 /// every number of the post (prices, percentages, codes) is still in the edited text
 fn keeps_numbers(old: &str, new: &str) -> bool {
     let digits = |s: &str| -> Vec<String> {
-        let s: String = s
-            .chars()
-            .map(|c| match c {
-                '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
-                _ => c,
-            })
-            .collect();
+        let s = super::bot::fa_digits(s);
         s.split(|c: char| !c.is_ascii_digit())
             .filter(|x| !x.is_empty())
             .map(|x| x.to_string())

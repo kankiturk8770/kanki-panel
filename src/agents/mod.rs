@@ -257,6 +257,14 @@ pub(crate) fn agent_log_lines(sid: &str) -> Value {
         .unwrap_or_else(|| json!([]))
 }
 
+/// What this server had reported goes with its logs
+pub(crate) fn forget_logs(sid: &str) {
+    agent_logs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid);
+}
+
 /// The machine stats a server last sent (Null = none yet, or an older agent)
 pub(crate) fn agent_stats(sid: &str) -> Value {
     seen()
@@ -1105,8 +1113,8 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
     // the VPN part of this machine, when the admin asked for it (sent until the agent says it started)
     let setup = crate::servers::setup_for(&app, &s, &b["setup"]);
     let (xray_block, xray_drop) = (
-        crate::xray::panel::shut_on(&id),
-        crate::xray::panel::ip_blocks(&id),
+        crate::xray::panel::closed_on(&id),
+        crate::xray::panel::drops_on(&id),
     );
     // "tunnels": [] stops the tunnels an agent from before 4.0 still runs (they moved to kanki-tunnel)
     signed_json(
@@ -1306,7 +1314,7 @@ pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
         }
         let a = app.clone();
         jobs.push(tokio::spawn(async move {
-            let r = crate::sync::remote_post(&a, &n, "/agent/update").await;
+            let r = crate::nodecall::remote_post(&a, &n, "/agent/update").await;
             let ok = r
                 .as_ref()
                 .map(|v| v["ok"].as_bool().unwrap_or(false))

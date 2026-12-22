@@ -1035,9 +1035,9 @@ html[dir=ltr] .lgb>.muted{direction:ltr}
 .ku-stats>div{flex:1 1 128px;display:flex;align-items:baseline;justify-content:space-between;gap:2px 10px;min-width:0;padding:9px 14px;background:var(--c1)}
 .ku-stats small{display:block;font-size:12.5px;font-weight:500;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ku-stats b{display:block;font-size:15.5px;line-height:1.4;font-weight:800;white-space:nowrap}
-.ku-stats b.c-g,.ku-stats b.c-ok{color:var(--ok)}
-.ku-stats b.c-y,.ku-stats b.c-warn{color:var(--warn)}
-.ku-stats b.c-r,.ku-stats b.c-bad{color:var(--bad)}
+.ku-stats b.c-g{color:var(--ok)}
+.ku-stats b.c-y{color:var(--warn)}
+.ku-stats b.c-r{color:var(--bad)}
 @media(max-width:619px){
  .ku-stats>div{flex-basis:40%;padding:8px 12px}
 }
@@ -1245,7 +1245,6 @@ body.kg .ku-tabs a:hover,body.kg .ksn-it:hover,body.kg .kst-it:hover,body.kg .kc
 .u-f1{flex:1}
 .u-f2{flex:2}
 .u-nowrap{flex-wrap:nowrap}
-.u-ts{text-align:start}
 .u-g2{gap:var(--sp2)}
 .u-b{font-weight:800}
 .u-fs12{font-size:12px}
@@ -1454,9 +1453,6 @@ body.light .kcb-t.on{background:var(--sel)}
 .ku .kxr .tn-flow .tn-p,.ku .kxr .tn-flow .tn-ar{flex:none}
 .tnpc i[dir]{unicode-bidi:isolate}
 /* the tunnel form: the cores of the exit server as an even grid */
-.ts-how{margin:0 0 var(--sp3)}
-.ts-how>summary small{color:var(--s);margin-inline-start:auto;font-size:12px}
-.ts-how .sub,.ts-how ul{padding-inline:var(--sp4)}
 /* (3.63) what a tunnel is good for */
 .tsuit{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
 .tsuit i{font-style:normal;font-size:11px;font-weight:700;line-height:18px;padding:0 6px;border-radius:999px;border:1px solid var(--line);color:var(--s);white-space:nowrap}
@@ -1774,6 +1770,9 @@ details.pnl>div{padding:0 16px 16px}
 /* a settings form of its own */
 .setf{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:10px 16px;padding:12px 16px 14px}
 .setf .wide{grid-column:1/-1}
+.setf.in{padding:0}
+.setf-m>summary{cursor:pointer;font-weight:700;font-size:13px;padding:4px 0}
+.setf-m>.setf{padding:8px 0 0}
 .setf-a{display:flex;justify-content:flex-end;align-items:center;gap:12px}
 .pnl>.setf-a{padding:0 16px 12px;justify-content:space-between}
 .hint{display:block;margin-top:5px;color:var(--s);font-size:12.5px;line-height:1.75;max-width:70ch}

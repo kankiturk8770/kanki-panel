@@ -295,27 +295,6 @@ pub async fn run(app: Arc<App>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicI64;
-
-    fn app() -> Arc<App> {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-direct-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        Arc::new(App {
-            db,
-            env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        })
-    }
 
     /// a node behind the Iran tunnel (endpoint = the Iran name) or straight (endpoint = its own address)
     fn node(app: &App, id: &str, addr: &str, endpoint: &str, ip: &str, cc: &str) {
@@ -336,7 +315,7 @@ mod tests {
 
     #[test]
     fn names_and_routes() {
-        let a = app();
+        let a = crate::test_app();
         a.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online) VALUES('local','Main','','','',1)", &[]).unwrap();
         a.db.set(
             "exit_geo",
@@ -414,7 +393,7 @@ mod tests {
 
     #[test]
     fn wireguard_only_through_a_tunnel() {
-        let a = app();
+        let a = crate::test_app();
         node(
             &a,
             "n-tun",

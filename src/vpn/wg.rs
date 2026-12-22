@@ -1,4 +1,5 @@
-//! کنترل WireGuard و AmneziaWG با ابزارهای wg/awg
+//! WireGuard and AmneziaWG on a server, through their own tools (`wg`, `awg`): the users' keys, what they moved, and from
+//! which addresses each key is used
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
@@ -7,7 +8,7 @@ use std::process::{Command, Stdio};
 pub const WG_IF: &str = "wg0";
 pub const AWG_IF: &str = "awg0";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PeerSpec {
     pub pubkey: String,
     pub psk: String,
@@ -19,13 +20,16 @@ pub struct PeerStat {
     pub rx: i64,
     pub tx: i64,
     pub handshake: i64,
-    /// the addresses this key was used from in the last minute, oldest first (an older node sends none)
+    /// the addresses data came from with this key in the last minute, oldest first (an older node sends none)
     #[serde(default)]
     pub eps: Vec<Ep>,
     /// how many times the key's address changed in the last minute: one device that changes network
     /// changes it once, two devices with the same config keep taking it from each other
     #[serde(default)]
     pub flips: u32,
+    /// seconds since data last came with this key (4.3; None = an older node, or nothing came since the node started)
+    #[serde(default)]
+    pub idle: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -35,68 +39,122 @@ pub struct Ep {
     pub last: i64,
 }
 
+/// What the node saw of one key
 #[derive(Default)]
 struct Track {
     eps: Vec<Ep>,
     cur: String,
     flips: std::collections::VecDeque<i64>,
+    rx: i64,
+    /// when data last came (0 = not since the node started)
+    last: i64,
+    /// the key was in the last reading
+    seen: i64,
 }
 
-fn tracks() -> &'static std::sync::Mutex<HashMap<(String, String), Track>> {
+fn tracks() -> std::sync::MutexGuard<'static, HashMap<(String, String), Track>> {
     static T: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, String), Track>>> =
         std::sync::OnceLock::new();
     T.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Every 2 seconds: from which address each key sends (`wg show <if> endpoints`)
+/// Every 2 seconds: from which address each key sends, and when it last did
 fn start_sampler() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::thread::spawn(|| loop {
             for proto in ["wg", "awg"] {
-                if !available(proto) {
-                    continue;
-                }
                 let (t, i) = tool(proto);
-                let out = run(t, &["show", i, "endpoints"], None).unwrap_or_default();
-                note_endpoints(proto, &out, crate::util::now());
+                // (the kernel lists every interface there: no program is started for one that is not up)
+                if std::path::Path::new("/sys/class/net").join(i).exists() {
+                    let out = run(t, &["show", i, "dump"], None).unwrap_or_default();
+                    note(proto, &rows(&out), crate::util::now());
+                }
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
         });
     });
 }
 
-fn note_endpoints(proto: &str, out: &str, now: i64) {
-    let mut tr = tracks().lock().unwrap_or_else(|e| e.into_inner());
-    for line in out.lines() {
-        let Some((k, at)) = line.split_once('\t') else {
-            continue;
-        };
-        if at.trim().is_empty() || at.contains("(none)") {
+/// A key as `wg show <if> dump` prints it
+struct Row<'a> {
+    key: &'a str,
+    psk: &'a str,
+    at: &'a str,
+    ips: &'a str,
+    handshake: i64,
+    rx: i64,
+    tx: i64,
+}
+
+fn rows(dump: &str) -> Vec<Row<'_>> {
+    dump.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let n = |i: usize| f.get(i).and_then(|x| x.parse().ok()).unwrap_or(0);
+            // (none) stands for nothing
+            let s = |i: usize| f.get(i).copied().filter(|x| *x != "(none)").unwrap_or("");
+            (f.len() >= 7).then(|| Row {
+                key: f[0],
+                psk: s(1),
+                at: s(2),
+                ips: s(3),
+                handshake: n(4),
+                rx: n(5),
+                tx: n(6),
+            })
+        })
+        .collect()
+}
+
+/// 4.3: an address counts when data came from it (the kernel names a key's last address for ever, also when nobody is
+/// there any more)
+fn note(proto: &str, rows: &[Row], now: i64) {
+    let mut tr = tracks();
+    for r in rows {
+        let new = !tr.contains_key(&(proto.to_string(), r.key.to_string()));
+        let t = tr
+            .entry((proto.to_string(), r.key.to_string()))
+            .or_default();
+        t.seen = now;
+        let came = r.rx > t.rx || (r.rx > 0 && r.rx < t.rx);
+        t.rx = r.rx;
+        if new || !came {
+            // (the first reading does not say when it came)
+            if new {
+                t.cur = r.at.to_string();
+            }
             continue;
         }
-        let t = tr.entry((proto.to_string(), k.to_string())).or_default();
-        let at = at.trim().to_string();
-        if t.cur != at {
+        t.last = now;
+        if r.at.is_empty() {
+            continue;
+        }
+        if t.cur != r.at {
             if !t.cur.is_empty() {
                 t.flips.push_back(now);
             }
-            t.cur = at.clone();
+            t.cur = r.at.to_string();
         }
-        match t.eps.iter_mut().find(|e| e.at == at) {
+        match t.eps.iter_mut().find(|e| e.at == r.at) {
             Some(e) => e.last = now,
             None => t.eps.push(Ep {
-                at,
+                at: r.at.to_string(),
                 first: now,
                 last: now,
             }),
         }
+    }
+    tr.retain(|(p, _), t| p != proto || t.seen == now);
+    for t in tr.values_mut() {
         t.eps.retain(|e| now - e.last < 60);
         while t.flips.front().is_some_and(|f| now - f >= 60) {
             t.flips.pop_front();
         }
     }
-    tr.retain(|_, t| t.eps.iter().any(|e| now - e.last < 60));
 }
 
 /// The interface's listen port, read at most once a minute (the block list asked the tool once per address)
@@ -118,28 +176,37 @@ pub(crate) fn port_of(proto: &str) -> Option<u16> {
     p
 }
 
-fn run(cmd: &str, args: &[&str], stdin: Option<&str>) -> Option<String> {
+/// Runs one of the tools: what it wrote, or what it said when it failed. Secrets go on stdin, never on its command line.
+pub(crate) fn tool_run(cmd: &str, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
     let mut c = Command::new(cmd);
-    c.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
-    if stdin.is_some() {
-        c.stdin(Stdio::piped());
-    }
-    let mut ch = c.spawn().ok()?;
-    if let Some(s) = stdin {
-        // the pipe is closed when `i` goes, so the tool sees the end of its input
-        if let Some(mut i) = ch.stdin.take() {
-            if i.write_all(s.as_bytes()).is_err() {
-                let _ = ch.kill();
-                let _ = ch.wait();
-                return None;
-            }
-        }
-    }
-    let out = ch.wait_with_output().ok()?;
+    c.args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut ch = c.spawn().map_err(|e| format!("{}: {}", cmd, e))?;
+    // the pipe is closed when `i` goes, so the tool sees the end of its input (one that stopped reading says why below)
+    let sent = match (stdin, ch.stdin.take()) {
+        (Some(s), Some(mut i)) => i.write_all(s.as_bytes()),
+        _ => Ok(()),
+    };
+    let out = ch
+        .wait_with_output()
+        .map_err(|e| format!("{}: {}", cmd, e))?;
     if !out.status.success() {
-        return None;
+        let said = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{}: {}", cmd, crate::sys::last_line(&said)));
     }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    sent.map_err(|e| format!("{}: {}", cmd, e))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// … and nothing when it failed (no such interface, no such tool)
+fn run(cmd: &str, args: &[&str], stdin: Option<&str>) -> Option<String> {
+    tool_run(cmd, args, stdin).ok()
 }
 
 /// A WireGuard key pair (private, public) as `wg genkey` / `wg pubkey` make it. Made here: the panel's own server runs
@@ -166,12 +233,6 @@ fn tool(proto: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// اینترفیس روشن است؟
-pub fn available(proto: &str) -> bool {
-    let (t, i) = tool(proto);
-    run(t, &["show", i, "public-key"], None).is_some()
-}
-
 pub fn iface_pub(proto: &str) -> String {
     let (t, i) = tool(proto);
     run(t, &["show", i, "public-key"], None).unwrap_or_default()
@@ -182,69 +243,59 @@ pub fn listen_port(proto: &str) -> String {
     run(t, &["show", i, "listen-port"], None).unwrap_or_default()
 }
 
-/// آمار پیرها: کلید عمومی ← (rx, tx, آخرین هندشیک)
-pub fn dump(proto: &str) -> HashMap<String, PeerStat> {
-    start_sampler();
+/// How many keys the interface has (None = it is not up)
+pub fn peers(proto: &str) -> Option<usize> {
     let (t, i) = tool(proto);
-    let mut m = HashMap::new();
-    if let Some(out) = run(t, &["show", i, "dump"], None) {
-        for line in out.lines().skip(1) {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() >= 7 {
-                let (eps, flips) = tracks()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&(proto.to_string(), f[0].to_string()))
-                    .map(|t| {
-                        let mut e = t.eps.clone();
-                        e.sort_by_key(|x| x.first);
-                        (e, t.flips.len() as u32)
-                    })
-                    .unwrap_or_default();
-                m.insert(
-                    f[0].to_string(),
-                    PeerStat {
-                        handshake: f[4].parse().unwrap_or(0),
-                        rx: f[5].parse().unwrap_or(0),
-                        tx: f[6].parse().unwrap_or(0),
-                        eps,
-                        flips,
-                    },
-                );
-            }
-        }
-    }
-    m
+    run(t, &["show", i, "peers"], None).map(|out| out.lines().count())
 }
 
-/// پیرهای اینترفیس را دقیقاً برابر لیست خواسته‌شده می‌کند و آمار را برمی‌گرداند
-/// (a key taken off is in it too, with its last counters and no handshake, so its last traffic counts)
+/// What every key moved, and what the node saw of it
+fn stats(proto: &str, rows: &[Row], now: i64) -> HashMap<String, PeerStat> {
+    let tr = tracks();
+    rows.iter()
+        .map(|r| {
+            let t = tr.get(&(proto.to_string(), r.key.to_string()));
+            let mut eps = t.map(|t| t.eps.clone()).unwrap_or_default();
+            eps.sort_by_key(|e| e.first);
+            let st = PeerStat {
+                rx: r.rx,
+                tx: r.tx,
+                handshake: r.handshake,
+                eps,
+                flips: t.map_or(0, |t| t.flips.len() as u32),
+                idle: t.filter(|t| t.last > 0).map(|t| (now - t.last).max(0)),
+            };
+            (r.key.to_string(), st)
+        })
+        .collect()
+}
+
+/// Makes the interface's keys exactly the wanted ones and says what every key moved (a key taken off is in it too, with
+/// its last counters and no handshake, so its last traffic counts)
 pub fn apply(proto: &str, desired: &[PeerSpec]) -> HashMap<String, PeerStat> {
-    if !available(proto) {
-        return HashMap::new();
-    }
+    start_sampler();
     let (t, i) = tool(proto);
-    let current = dump(proto);
+    let dump = || run(t, &["show", i, "dump"], None);
+    // not here, or not up
+    let Some(before) = dump() else {
+        return HashMap::new();
+    };
+    let current = rows(&before);
     let want: HashMap<&str, &PeerSpec> = desired.iter().map(|p| (p.pubkey.as_str(), p)).collect();
-    let mut removed: HashMap<String, PeerStat> = HashMap::new();
+    // 4.3: also a key whose address or preshared key is another one now (it was left as it was, and nothing worked with it)
     let gone: Vec<&str> = current
-        .keys()
-        .filter(|k| !want.contains_key(k.as_str()))
-        .map(|k| k.as_str())
+        .iter()
+        .filter(|r| !want.get(r.key).is_some_and(|p| same_peer(r, p)))
+        .map(|r| r.key)
         .collect();
-    for k in &gone {
-        if let Some(st) = current.get(*k) {
-            removed.insert(
-                k.to_string(),
-                PeerStat {
-                    rx: st.rx,
-                    tx: st.tx,
-                    handshake: 0,
-                    eps: vec![],
-                    flips: 0,
-                },
-            );
-        }
+    let mut removed = stats(proto, &current, 0);
+    removed.retain(|k, _| gone.contains(&k.as_str()));
+    for st in removed.values_mut() {
+        *st = PeerStat {
+            rx: st.rx,
+            tx: st.tx,
+            ..Default::default()
+        };
     }
     // 3.85: many keys per call (one process per key took minutes on a server with thousands of users)
     for chunk in gone.chunks(BATCH) {
@@ -253,9 +304,14 @@ pub fn apply(proto: &str, desired: &[PeerSpec]) -> HashMap<String, PeerStat> {
             eprintln!("{}: {} peer(s) could not be taken off", proto, chunk.len());
         }
     }
+    let here: std::collections::HashSet<&str> = current
+        .iter()
+        .map(|r| r.key)
+        .filter(|k| !gone.contains(k))
+        .collect();
     let new: Vec<&PeerSpec> = desired
         .iter()
-        .filter(|p| !current.contains_key(&p.pubkey))
+        .filter(|p| !here.contains(p.pubkey.as_str()))
         .filter(|p| peer_ok(p, proto))
         .collect();
     for chunk in new.chunks(BATCH) {
@@ -273,7 +329,14 @@ pub fn apply(proto: &str, desired: &[PeerSpec]) -> HashMap<String, PeerStat> {
             }
         }
     }
-    with_removed(dump(proto), removed)
+    let now = crate::util::now();
+    let after = dump().unwrap_or_default();
+    with_removed(stats(proto, &rows(&after), now), removed)
+}
+
+/// The peer on the interface is the wanted one
+fn same_peer(r: &Row, p: &PeerSpec) -> bool {
+    r.psk == p.psk && r.ips == format!("{}/32", p.ip)
 }
 
 /// Keys added or taken off per call
@@ -340,12 +403,9 @@ fn with_removed(
     now
 }
 
-/// پارامترهای مخفی‌سازی AmneziaWG از فایل کانفیگ سرور
+/// AmneziaWG's parameters from the server's config file
 pub fn awg_params() -> Vec<(String, String)> {
-    let keys = [
-        "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3",
-        "I4", "I5",
-    ];
+    let keys: Vec<&str> = crate::awgconf::PARAMS.iter().map(|d| d.key).collect();
     match std::fs::read_to_string("/etc/amnezia/amneziawg/awg0.conf") {
         Ok(t) => interface_params(&t, &keys),
         // no AmneziaWG on this server: nothing to say
@@ -358,7 +418,7 @@ pub fn awg_params() -> Vec<(String, String)> {
 }
 
 /// `keys` from the `[Interface]` section of a config (3.85: a `[Peer]` section or a comment no longer adds values)
-fn interface_params(conf: &str, keys: &[&str]) -> Vec<(String, String)> {
+pub(crate) fn interface_params(conf: &str, keys: &[&str]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
     let mut iface = true;
     for line in conf.lines() {
@@ -384,24 +444,68 @@ fn interface_params(conf: &str, keys: &[&str]) -> Vec<(String, String)> {
 mod ep_tests {
     use super::*;
 
+    fn dump(key: &str, at: &str, rx: i64) -> String {
+        format!(
+            "private\tpublic\t51820\toff\n{}\t(none)\t{}\t10.66.0.9/32\t1700000000\t{}\t500\toff\n",
+            key, at, rx
+        )
+    }
+
     #[test]
     fn two_devices_on_one_key_keep_changing_its_address() {
         let k = "KEYTEST2DEV";
-        for (i, at) in [
-            "1.1.1.1:1000",
-            "2.2.2.2:2000",
-            "1.1.1.1:1000",
-            "2.2.2.2:2000",
-        ]
-        .iter()
-        .enumerate()
-        {
-            note_endpoints("wg", &format!("{}\t{}\n", k, at), 1000 + i as i64 * 2);
+        let (a, b) = ("1.1.1.1:1000", "2.2.2.2:2000");
+        let see = |at: &str, rx: i64, now: i64| {
+            let d = dump(k, at, rx);
+            note("t1", &rows(&d), now);
+            stats("t1", &rows(&d), now).remove(k).unwrap()
+        };
+        // what is there when the node starts says nothing of when it came
+        assert_eq!(see(a, 100, 1000).idle, None);
+        see(a, 200, 1002);
+        see(b, 300, 1004);
+        see(a, 400, 1006);
+        let st = see(b, 500, 1008);
+        assert_eq!((st.eps.len(), st.flips, st.idle), (2, 3, Some(0)));
+        assert_eq!((st.eps[0].at.as_str(), st.eps[0].first), (a, 1002));
+        // both are gone: the kernel still names the last address, but nothing comes
+        let st = see(b, 500, 1040);
+        assert_eq!(st.idle, Some(32));
+        assert_eq!(st.eps.iter().map(|e| e.last).max(), Some(1008));
+        assert!(see(b, 500, 1070).eps.is_empty());
+        // a key that was taken off leaves nothing behind
+        note("t1", &[], 1072);
+        assert_eq!(see(b, 600, 1074).idle, None);
+    }
+
+    #[test]
+    fn a_key_with_another_address_or_secret_is_put_right() {
+        let k = |c: char| format!("{}=", c.to_string().repeat(43));
+        let d = format!(
+            "x\ty\t1\toff\n{}\t{}\t(none)\t10.66.0.9/32\t0\t0\t0\toff\nshort line\n",
+            k('A'),
+            k('B')
+        );
+        let r = rows(&d);
+        assert_eq!((r.len(), r[0].at), (1, ""));
+        let p = PeerSpec {
+            pubkey: k('A'),
+            psk: k('B'),
+            ip: "10.66.0.9".into(),
+        };
+        assert!(same_peer(&r[0], &p));
+        for other in [
+            PeerSpec {
+                ip: "10.66.0.90".into(),
+                ..p.clone()
+            },
+            PeerSpec {
+                psk: String::new(),
+                ..p.clone()
+            },
+        ] {
+            assert!(!same_peer(&r[0], &other));
         }
-        let tr = tracks().lock().unwrap();
-        let t = tr.get(&("wg".to_string(), k.to_string())).unwrap();
-        assert_eq!(t.eps.len(), 2);
-        assert_eq!(t.flips.len(), 3);
     }
 
     #[test]

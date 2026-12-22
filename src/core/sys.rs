@@ -44,6 +44,56 @@ pub fn last_line(out: &str) -> String {
         .collect()
 }
 
+/// The number of the process a service runs now. 4.3: read from the kernel (a running service has its control group, a
+/// stopped one has none), not asked of systemctl: that is a start of a program every few seconds.
+pub fn service_pid(unit: &str) -> Option<u32> {
+    for slice in [
+        "/sys/fs/cgroup/system.slice",
+        "/sys/fs/cgroup/systemd/system.slice",
+    ] {
+        if std::path::Path::new(slice).is_dir() {
+            return std::fs::read_to_string(format!("{}/{}/cgroup.procs", slice, unit))
+                .ok()
+                .and_then(|procs| first_pid(&procs));
+        }
+    }
+    let (ok, out) = run("systemctl", &["show", "-p", "MainPID", "--value", unit], 15);
+    first_pid(&out).filter(|_| ok)
+}
+
+/// … and that process by a name no other one has: this boot, its number and when it started ("" = none runs)
+pub fn service_run(unit: &str) -> String {
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    match service_pid(unit) {
+        Some(pid) => run_name(
+            &read("/proc/sys/kernel/random/boot_id"),
+            pid,
+            &read(&format!("/proc/{}/stat", pid)),
+        ),
+        None => String::new(),
+    }
+}
+
+fn first_pid(procs: &str) -> Option<u32> {
+    procs.lines().next()?.trim().parse().ok().filter(|p| *p > 0)
+}
+
+/// `stat` is /proc/<pid>/stat: the name in brackets may hold anything, the 20th value after it is the start time
+fn run_name(boot: &str, pid: u32, stat: &str) -> String {
+    let started = stat
+        .rsplit_once(')')
+        .and_then(|x| x.1.split_whitespace().nth(19));
+    match started {
+        Some(t) => format!(
+            "{}-{}-{}",
+            boot.trim().chars().take(8).collect::<String>(),
+            pid,
+            t
+        ),
+        None => String::new(),
+    }
+}
+
 /// Is `tool` an executable file in PATH (or under the usual system directories)?
 pub fn have(tool: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -118,5 +168,23 @@ mod tests {
         assert!(!ok && out.contains("did not finish"));
         assert!(have("sh") && !have("no-such-tool-here"));
         assert_eq!(last_line("a\nb\n\n"), "b");
+    }
+
+    #[test]
+    fn a_running_process_has_a_name_of_its_own() {
+        let stat =
+            "4711 (xray (x) 9) S 1 4711 4711 0 -1 4194560 9 0 0 0 1 2 0 0 20 0 8 0 88123 126 5";
+        assert_eq!(
+            run_name("abcdef01-2345\n", 4711, stat),
+            "abcdef01-4711-88123"
+        );
+        assert_eq!(run_name("abcdef01", 4711, ""), "");
+        assert_eq!(first_pid("4711\n4712\n"), Some(4711));
+        assert_eq!((first_pid("0\n"), first_pid("")), (None, None));
+        assert_eq!(service_run("no-such-service-here.service"), "");
+        // the kernel's own words about this very process
+        let me = std::process::id();
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        assert!(run_name("b", me, &stat).starts_with(&format!("b-{}-", me)));
     }
 }

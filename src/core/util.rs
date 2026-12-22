@@ -915,6 +915,14 @@ pub fn private_dir(path: &str) -> std::io::Result<()> {
     }
 }
 
+/// The parts of a list written with commas or one a line
+pub fn csv(s: &str) -> Vec<String> {
+    s.split([',', '\n'])
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
 pub fn load_env(path: &str) -> HashMap<String, String> {
     let mut m = HashMap::new();
     // read as bytes: one line that is not valid UTF-8 (a name typed in another encoding) must not

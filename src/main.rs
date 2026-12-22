@@ -12,6 +12,8 @@ mod access_tests;
 mod caddy;
 #[path = "core/certbot.rs"]
 mod certbot;
+#[path = "core/counted.rs"]
+mod counted;
 #[path = "core/creds.rs"]
 mod creds;
 #[path = "core/db.rs"]
@@ -20,6 +22,8 @@ mod db;
 mod events;
 #[path = "core/fw.rs"]
 mod fw;
+#[path = "core/journal.rs"]
+mod journal;
 #[path = "core/live.rs"]
 mod live;
 #[path = "core/netq.rs"]
@@ -71,6 +75,8 @@ mod limit;
 mod migrate;
 
 // servers: VPN servers (add, edit, remove), cores on/off per server, the second config through a tunnel, exit country (src/servers)
+#[path = "servers/awgset.rs"]
+mod awgset;
 #[path = "servers/cores.rs"]
 mod cores;
 #[path = "servers/direct.rs"]
@@ -95,6 +101,8 @@ mod apps;
 mod clientdl;
 #[path = "subscription/devices.rs"]
 mod devices;
+#[path = "subscription/formats/mod.rs"]
+mod formats;
 #[path = "subscription/subdomain.rs"]
 mod subdomain;
 #[path = "subscription/subiran.rs"]
@@ -105,16 +113,28 @@ mod sublink;
 // vpn: the VPN cores and syncing users to the servers (src/vpn)
 #[path = "vpn/amnezia.rs"]
 mod amnezia;
+#[path = "vpn/apply.rs"]
+mod apply;
+#[path = "vpn/awgconf.rs"]
+mod awgconf;
 #[path = "vpn/connlimit.rs"]
 mod connlimit;
 #[path = "vpn/corecfg.rs"]
 mod corecfg;
 #[path = "vpn/hy2.rs"]
 mod hy2;
+#[path = "vpn/hy2conf.rs"]
+mod hy2conf;
+#[path = "vpn/hy2meter.rs"]
+mod hy2meter;
 #[path = "vpn/isolate.rs"]
 mod isolate;
 #[path = "vpn/mtu.rs"]
 mod mtu;
+#[path = "vpn/nodecall.rs"]
+mod nodecall;
+#[path = "vpn/places.rs"]
+mod places;
 #[path = "vpn/sync.rs"]
 mod sync;
 #[path = "vpn/wg.rs"]
@@ -166,10 +186,6 @@ pub struct App {
     pub env: HashMap<String, String>,
     /// sub code -> username (Hysteria2 users allowed on this server)
     pub hy2_allowed: Mutex<HashMap<String, String>>,
-    /// username -> (max connections, online across all nodes at last sync)
-    pub limits: Mutex<HashMap<String, (i64, i64)>>,
-    /// username -> hy2 sessions this server reported at last sync
-    pub reported: Mutex<HashMap<String, i64>>,
     /// failed logins per IP: (count, first failure ts)
     pub login_fails: Mutex<HashMap<String, (u32, i64)>>,
     /// only one sync round at a time (prevents double-counted traffic)
@@ -211,8 +227,6 @@ pub(crate) fn test_app_env(extra: &[(&str, &str)]) -> std::sync::Arc<App> {
         db,
         env,
         hy2_allowed: Mutex::new(Default::default()),
-        limits: Mutex::new(Default::default()),
-        reported: Mutex::new(Default::default()),
         login_fails: Mutex::new(Default::default()),
         sync_lock: tokio::sync::Mutex::new(()),
         bot_alive: AtomicI64::new(0),
@@ -266,7 +280,7 @@ impl App {
         }
         drop(g);
         // 3.69: a reinstalled node starts its signing ratchet again (with its new token)
-        crate::sync::forget_node_sig(self, &[id, addr]);
+        crate::nodecall::forget_node_sig(self, &[id, addr]);
     }
     /// The pin a node's first contact made (keyed by address) also becomes the pin of its id,
     /// so the certificate the admin added is the one later syncs expect.
@@ -494,11 +508,6 @@ async fn main() {
     if one_shot.is_none() {
         backup::take_pending(&data);
     }
-    if one_shot.is_none() {
-        if let Err(e) = db::keep_before_400(&format!("{}/kanki.db", data)) {
-            eprintln!("db: {}", e);
-        }
-    }
     // 3.68: secrets at rest are sealed with the master key of the env file (made once when missing)
     let sealed = secrets::init(ENV_PATH);
     let db = match db::Db::try_open(&format!("{}/kanki.db", data)) {
@@ -586,8 +595,6 @@ async fn main() {
         db,
         env,
         hy2_allowed: Mutex::new(HashMap::new()),
-        limits: Mutex::new(HashMap::new()),
-        reported: Mutex::new(HashMap::new()),
         login_fails: Mutex::new(HashMap::new()),
         sync_lock: tokio::sync::Mutex::new(()),
         bot_alive: AtomicI64::new(0),
@@ -616,6 +623,11 @@ async fn main() {
             }
         });
     }
+
+    // the users of the last sync are served from the first moment, and Hysteria2's counters are read from now on
+    apply::restore(&app);
+    hy2meter::start(app.clone());
+    tokio::task::spawn_blocking(domain::mend_hook);
 
     if cmd == "node" {
         let port = app
@@ -687,6 +699,15 @@ async fn main() {
     tokio::spawn(xray::panel::local_loop(app.clone()));
     // a REALITY target that moved to a shared CDN (it would make the server a free relay)
     tokio::spawn(xray::panel::watch_targets(app.clone()));
+    tokio::spawn(xray::panel::keep_accounts(app.clone()));
+    // the pinned Xray as the panel's own checker (it serves nobody here)
+    if !xray::panel::settings(&app).servers.is_empty() {
+        tokio::task::spawn_blocking(|| {
+            if let Err(e) = xray::tool::fetch() {
+                eprintln!("xray: the panel has no copy to try configs with: {}", e);
+            }
+        });
+    }
     // the panel's own log: what is wrong now and why
     tokio::spawn(events::watch(app.clone()));
     // certificates of this server (Xray) that are close to their end

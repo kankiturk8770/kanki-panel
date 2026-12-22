@@ -1,3 +1,40 @@
+# v4.3.0 — nobody is cut off, every core whole, one link for every app
+
+**Nobody is cut off any more**
+- An account made, renewed or changed while Xray runs works in it within seconds. Until now Xray took such a change without
+  a word and did nothing, so a new account waited for the next restart of Xray, and a customer with one device who came from
+  another protocol stayed locked out.
+- The device limit closes nobody beforehand. Changing the protocol, the server or the network works at once (it took one to
+  two and a half minutes). Only when more devices than allowed are in use together for a minute or two is the newest closed,
+  and it comes back when a place is free.
+- Users, inbounds, outbounds and rules of Xray change while it runs. A renewed certificate restarts nothing. A server that
+  reboots while the panel is away starts with its last users.
+- Traffic is counted once, also across restarts of the panel, a server, Xray or Hysteria2. A new account never inherits
+  connections or traffic of a deleted one.
+
+**Cores**
+- Xray: every option of its inbounds, transports, TLS (with ECH) and REALITY (with ML-DSA-65); more addresses for one inbound;
+  a tunnel to one address, a SOCKS5 and HTTP proxy; traffic that starts again every day, week or month. Outbounds: WireGuard,
+  WARP (the panel makes the accounts), DNS, pieces, noise, mux, chains, and a button that really tries one. Balancers, DNS
+  servers with rules, fixed names, Iranian lists with malware and phishing. Xray itself tries every change before it is saved.
+- REALITY: Xray now turns away every app whose greeting has no post-quantum key. The links only name browsers that send one
+  (Chrome, Firefox, Safari), and Clash apps are told to send it.
+- AmneziaWG: every parameter up to 3.1, a new set per server by generation, signature packets.
+- Hysteria2: Gecko or no disguise with a site for strangers, port hopping, congestion, limits, sniffing; its service comes back
+  after a crash.
+
+**One link for every app**
+- The subscription link gives each app its own form: V2Ray apps, Clash (mihomo), sing-box (by its version), or what
+  `?format=` names: links, plain, clash, singbox, xray, wireguard, amneziawg. With volume, end date, title, support and page
+  in the headers.
+- The account page: a bar for the volume and one for the time, apps for Android, iPhone, Windows, Mac and Linux with one tap
+  to import, all files in one zip.
+
+**Panel and bots**
+- Logs can be cleared for real, on one server or on every one; the lines of Xray, the tunnel and the whole system are there.
+- The bots read and write English digits everywhere, whatever keyboard they are typed on. The three plan buttons line up.
+- Out: the copy of the database from before 4.0, texts and styles nothing shows, tests of tunnels that are gone.
+
 # v4.2.1 — certificates renew behind the firewall
 
 - The firewall keeps port 80 open on a server whose certificate is renewed over it. It was closed as unused, so the
@@ -1123,7 +1160,7 @@ either side starting again, fake TCP, the panel from the page to both servers). 
   GitHub and skipped its agent; where GitHub cannot be reached (often inside Iran) the whole machine stayed on the old version. Now the
   agent of that machine takes the panel's own program instead. A failed update is tried again after a minute, not on every report.
 - **Tested:** `cargo test` 338 passed (the panel confirms or gives up; a replaced machine comes back as the same server); live, with a
-  real ufw in a network namespace (`scripts/fw_guard_live.sh`): SSH and the tunnel port open, everything else closed, Kanki's NAT and
+  real ufw in a network namespace (`scripts/kernel_tests.sh`): SSH and the tunnel port open, everything else closed, Kanki's NAT and
   forwarding kept, a deleted tunnel's port closed and a new one opened, roll back without confirmation, off as before; KPING again
   end to end (100 of 100). Playwright: Servers page with the firewall card and the replace window, 6 widths × fa/en × dark/light.
   Not yet on real servers.

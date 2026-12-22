@@ -593,26 +593,10 @@ mod tests {
 
     #[tokio::test]
     async fn subscribers_download_the_file() {
-        use std::sync::atomic::AtomicI64;
-        use std::sync::Mutex;
         use tower::ServiceExt;
-        let dir =
-            std::env::temp_dir().join(format!("kanki-apps-test-{}", crate::util::rand_token(8)));
+        let app = crate::test_app();
+        let dir = std::path::PathBuf::from(app.data_dir());
         std::fs::create_dir_all(dir.join("apps")).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        let app = Arc::new(App {
-            db,
-            env: HashMap::from([("DATA_DIR".to_string(), dir.to_string_lossy().to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        });
         let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(dir.join("apps/arm64-v8a.apk"), &data).unwrap();
         save(

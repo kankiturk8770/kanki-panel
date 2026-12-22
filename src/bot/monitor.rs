@@ -376,7 +376,8 @@ impl Mon {
         }))
     }
 
-    async fn call(&self, m: &str, body: Value) -> Result<Value, String> {
+    async fn call(&self, m: &str, mut body: Value) -> Result<Value, String> {
+        crate::bot::en_body(&mut body);
         // tried again on Telegram's «too many requests» and its own errors, as the sales bot does; an error never
         // carries the request's address (it holds the token)
         let tries = if m == "getUpdates" { 1 } else { 3 };
@@ -670,7 +671,7 @@ impl Mon {
             let part = reqwest::multipart::Part::bytes(bytes.clone()).file_name(name.clone());
             let form = reqwest::multipart::Form::new()
                 .text("chat_id", c.to_string())
-                .text("caption", caption.to_string())
+                .text("caption", crate::bot::fa_digits(caption))
                 .part("document", part);
             let r = self
                 .http

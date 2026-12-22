@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# a newer push of a branch takes the place of the older one's run; main always finishes
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   # the standard format (the patch that would fix it is kept as an artifact), and no dependency with a known hole
   format:
@@ -57,9 +62,11 @@ jobs:
       - name: Every page of the panel
         run: SHOTS=/tmp/shots node scripts/panel-pages.js
       - name: Users, plans and the account page
-        run: node scripts/panel-audit.js
+        run: SHOTS=/tmp/shots node scripts/panel-audit.js
       - name: The mini app
-        run: node scripts/miniapp-audit.js
+        run: SHOTS=/tmp/shots node scripts/miniapp-audit.js
+      - name: The bot's three plan buttons line up
+        run: node scripts/bot-buttons.js
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,10 +75,9 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # the panel installed on this throwaway machine, every core switched on and used by a client
-  cores:
+  program:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,12 +85,53 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build
-      - name: Every core, for real
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program
+          path: target/debug/kanki-panel
+          retention-days: 3
+
+  # the panel installed on a throwaway machine, every core switched on and used by a client (cores), and the life of an
+  # account on each of them: made, used up, renewed, re-keyed, on two devices, deleted, while others stay connected
+  live:
+    needs: program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cores, wg, awg, hy2, xray, devices-kernel, devices-user, admin, xray-options, core-options, apps, update]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: program
+          path: bin
+      - name: ${{ matrix.part }}
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
+          chmod +x bin/kanki-panel
           sudo apt-get update -qq
           sudo apt-get install -y -qq dnsutils ufw >/dev/null
-          sudo KANKI_LIVE_TEST=1 python3 scripts/cores_live.py target/debug/kanki-panel
+          case "$PART" in
+            cores) sudo KANKI_LIVE_TEST=1 python3 scripts/cores_live.py bin/kanki-panel ;;
+            *-options) sudo KANKI_LIVE_TEST=1 python3 scripts/options_live.py bin/kanki-panel "$PART" ;;
+            apps)
+              d="$RUNNER_TEMP/apps"; mkdir -p "$d"
+              curl -fsSL https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-v1-v1.19.35.gz | gunzip > "$d/mihomo"
+              curl -fsSL https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-linux-amd64.tar.gz | tar xz -C "$d" --strip-components=1
+              chmod +x "$d/mihomo" "$d/sing-box"
+              sudo KANKI_LIVE_TEST=1 MIHOMO="$d/mihomo" SINGBOX="$d/sing-box" python3 scripts/options_live.py bin/kanki-panel apps ;;
+            update)
+              curl -fsSL -o "$RUNNER_TEMP/old" https://github.com/kankiturk8770/kanki-panel/releases/download/latest/kanki-panel
+              chmod +x "$RUNNER_TEMP/old"
+              sudo KANKI_LIVE_TEST=1 OLD="$RUNNER_TEMP/old" python3 scripts/life_live.py bin/kanki-panel update ;;
+            *) sudo KANKI_LIVE_TEST=1 python3 scripts/life_live.py bin/kanki-panel "$PART" ;;
+          esac
       - name: What the services said
         if: failure()
         run: |

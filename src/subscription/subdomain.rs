@@ -102,20 +102,11 @@ pub fn note_agent_host(app: &App, host: &str, path: &str) {
         app.db.set("sub_domain_agent_seen", &now.to_string());
     }
 }
-
-/// The client downloads the subscription page offers: public on this domain, not an agent's path
-pub const PUBLIC_DL: [&str; 4] = [
-    "/dl/v2rayn-win",
-    "/dl/v2rayng-apk",
-    "/dl/amnezia-win",
-    "/dl/amnezia-apk",
-];
-
 /// A path only an old server's agent asks for (3.85: a user downloading a client app kept the legacy agent paths
 /// open on this domain for ever)
 fn agent_path(path: &str) -> bool {
     (path.starts_with("/tunnel/") || path.starts_with("/join/") || path.starts_with("/dl/"))
-        && !PUBLIC_DL.contains(&path)
+        && !crate::clientdl::is_app(path)
 }
 
 /// The site of the subscription domain. Only the subscription, config, font and Telegram-shop paths and (3.77.1) the
@@ -127,7 +118,7 @@ fn block(domain: &str, port: &str) -> String {
         ""
     };
     format!(
-        "{b}\n{d} {{\n  @deny path /tg/api/admin/* /assets/panel/*\n  handle @deny {{\n    respond 404\n  }}\n  @pub path /sub/* /api/config/* /assets/* /tg/* /api/app/* /dl/v2rayn-win /dl/v2rayng-apk /dl/amnezia-win /dl/amnezia-apk{l}\n  handle @pub {{\n    reverse_proxy 127.0.0.1:{p}\n  }}\n  handle {{\n    respond 404\n  }}\n  header {{\n    Strict-Transport-Security \"max-age=31536000\"\n    X-Content-Type-Options nosniff\n    Referrer-Policy no-referrer\n    -Server\n  }}\n}}\n{e}\n",
+        "{b}\n{d} {{\n  @deny path /tg/api/admin/* /assets/panel/*\n  handle @deny {{\n    respond 404\n  }}\n  @pub path /sub/* /api/config/* /assets/* /tg/* /api/app/* /dl/app/* /dl/v2rayn-win /dl/v2rayng-apk /dl/amnezia-win /dl/amnezia-apk{l}\n  handle @pub {{\n    reverse_proxy 127.0.0.1:{p}\n  }}\n  handle {{\n    respond 404\n  }}\n  header {{\n    Strict-Transport-Security \"max-age=31536000\"\n    X-Content-Type-Options nosniff\n    Referrer-Policy no-referrer\n    -Server\n  }}\n}}\n{e}\n",
         b = BEGIN, d = domain, p = port, e = END, l = legacy
     )
 }

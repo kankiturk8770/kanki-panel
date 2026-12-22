@@ -24,7 +24,7 @@ var EV={
  bot_offline:['The sales bot is offline',''],
  bot_shared:['Another program uses the token of the sales bot','Stop the old copy, or make a new token in @BotFather'],
  updated:['{s} went from version {from} to {to}','']};
-var EV_ACT={update:'Update started on {s}',reboot:'Restart of {s} from the panel',cores:'The cores of {s} were changed',ports:'The ports of {s} were changed',domain:'The domain of {s} was changed',os_update:'Operating system update started on {s}',tunnel:'A tunnel of {s} was changed',replace:'{s} moves to a new machine',deps:'Update of Caddy and Hysteria2 on {s}'};
+var EV_ACT={update:'Update started on {s}',reboot:'Restart of {s} from the panel',cores:'The cores of {s} were changed',ports:'The ports of {s} were changed',domain:'The domain of {s} was changed',os_update:'Operating system update started on {s}',tunnel:'A tunnel of {s} was changed',replace:'{s} moves to a new machine',deps:'Update of Caddy and Hysteria2 on {s}',logs:'The logs of {s} were cleared',logs_all:'The logs of every server were cleared'};
 function evFill(k,e){var a=e.args||{};return t(k).replace(/\{(\w+)\}/g,function(_,x){var v=x=='s'?(e.server||t('the panel')):x=='core'?(EV_CORE[a.core]||a.core):a[x];return '⁨'+(typeof v=='number'?N(v):String(v==null?'?':v))+'⁩'})}
 function evText(e){var a=e.args||{};
  if(e.kind=='action')return {h:evFill(EV_ACT[a.what]||'{s}',e),w:[]};
@@ -65,7 +65,7 @@ function evLoad(){api('GET','/api/events?limit=200&level='+EVP.lv+(EVP.sid?'&sid
 
 // ---------------------------------------------------------------- the programs' own lines (All / Errors / Debug)
 var LG={src:lsGet('kk_lsrc')||'all',lv:'all',paused:false,lines:[],err:''};
-var LSRC=[['all','All services'],['panel','Kanki Panel'],['wireguard','WireGuard'],['amneziawg','AmneziaWG'],['hysteria2','Hysteria2'],['web','Web (Caddy)']];
+var LSRC=[['all','All services'],['panel','Kanki Panel'],['wireguard','WireGuard'],['amneziawg','AmneziaWG'],['hysteria2','Hysteria2'],['xray','Xray'],['tunnel','Tunnels'],['web','Web (Caddy)'],['system','The whole system']];
 // a line as a person reads it: of a JSON line (Caddy writes JSON) its message, the error and the host
 function lgText(x){var m=String(x.m||'').trim(),i=m.indexOf('{'),j=null;if(i>=0)try{j=JSON.parse(m.slice(i))}catch(e){j=null}
  if(j){var p=[j.msg||j.message||'',j.error||j.err||'',(j.request&&j.request.host)||j.host||j.server_name||''].filter(Boolean);if(p.length)m=p.join(' · ')}
@@ -81,7 +81,8 @@ function logCard(){return '<div class="klog" id="lgc">'+
  '<label><span class="vh">'+t('Source')+'</span><select id="lg_src">'+LSRC.map(function(s){return '<option value="'+s[0]+'"'+(s[0]==LG.src?' selected':'')+'>'+t(s[1])+'</option>'}).join('')+'</select></label>'+
  '<button type="button" class="kib" id="lg_pause" aria-pressed="'+LG.paused+'" aria-label="'+esc(t(LG.paused?'Resume':'Pause'))+'" title="'+esc(t(LG.paused?'Resume':'Pause'))+'">'+ic(LG.paused?'play':'pause',16)+'</button>'+
  '<button type="button" class="kib" id="lg_copy" aria-label="'+esc(t('Copy'))+'" title="'+esc(t('Copy'))+'">'+ic('copy',16)+'</button>'+
- '<button type="button" class="kib" id="lg_rf" aria-label="'+esc(t('Refresh'))+'" title="'+esc(t('Refresh'))+'">'+ic('refresh',16)+'</button></div>'+
+ '<button type="button" class="kib" id="lg_rf" aria-label="'+esc(t('Refresh'))+'" title="'+esc(t('Refresh'))+'">'+ic('refresh',16)+'</button>'+
+ '<button type="button" class="kib" id="lg_del" aria-label="'+esc(t('Clear the logs'))+'" title="'+esc(t('Clear the logs'))+'">'+ic('trash',16)+'</button></div>'+
  '<div class="lgt" id="lg_tabs" role="group" aria-label="'+esc(t('Level'))+'"></div><div class="klog-wrap"><div class="lgb" id="lg_box" role="log" aria-live="off" tabindex="0"><span class="muted">'+t('Loading…')+'</span></div>'+
  '<button type="button" class="b2 sm klog-latest" id="lg_latest" hidden>'+t('Return to latest')+' ↓</button></div></div>'}
 function logWire(){if(!$('#lgc'))return;
@@ -91,7 +92,7 @@ function logWire(){if(!$('#lgc'))return;
   (r.servers||[]).filter(function(x){return !x.local}).forEach(function(x){var o=document.createElement('option');o.value=x.key;o.textContent=x.name;if(x.key==LG.srv)o.selected=true;sel.appendChild(o)})}).catch(function(){});
  $('#lg_srv').onchange=function(){LG.srv=this.value;$('#lg_src').disabled=!!LG.srv;logLoad()};
  $('#lg_pause').onclick=function(){LG.paused=!LG.paused;var l=t(LG.paused?'Resume':'Pause');this.innerHTML=ic(LG.paused?'play':'pause',16);this.title=l;this.setAttribute('aria-label',l);this.setAttribute('aria-pressed',LG.paused)};
- $('#lg_rf').onclick=logLoad;
+ $('#lg_rf').onclick=logLoad;$('#lg_del').onclick=logClear;
  $('#lg_copy').onclick=function(){copy(logRows().map(function(x){return logTime(x.ts)+' '+x.u+' '+x.m}).join('\n'))};
  $('#lg_q').oninput=function(){LG.q=this.value;logDraw()};
  $('#lg_tabs').onclick=function(e){var b=e.target.closest('[data-lv]');if(!b)return;LG.lv=b.dataset.lv;logDraw()};
@@ -99,6 +100,10 @@ function logWire(){if(!$('#lgc'))return;
  $('#lg_latest').onclick=function(){LG.away=false;bx.scrollTop=bx.scrollHeight;this.hidden=true};
  LG.away=false;logLoad();clearInterval(S.timer3);S.timer3=setInterval(function(){if($('#lgc')&&!LG.paused&&document.visibilityState=='visible')logLoad()},5000)}
 function logLoad(){return api('GET','/api/logs?src='+encodeURIComponent(LG.src)+'&n=300'+(LG.srv?'&server='+encodeURIComponent(LG.srv):'')).then(function(r){LG.lines=r.lines||[];LG.err='';logDraw()}).catch(function(e){LG.err=e.message||'error';logDraw()})}
+// empties the logs themselves, not only the list: of the server that is shown, or of every one
+function logClear(){var sel=$('#lg_srv'),name=sel.options[sel.selectedIndex].textContent;
+ kuMenu(t('Clear the logs'),t('The files on the server are emptied too. New lines keep coming.'),[[t('Of this server')+': '+esc(name),"logClearGo('"+jsa(LG.srv||'local')+"')",'danger'],[t('Of every server'),"logClearGo('all')",'danger']])}
+function logClearGo(id){LG.lines=[];logDraw();api('POST','/api/logs/clear',{server:id}).then(function(r){toast(t(r&&r.later&&id!='local'?'Done. The other servers do it within a minute.':'Done'));logLoad()}).catch(fail)}
 function logRows(){var q=String(LG.q||'').trim().toLowerCase();return LG.lines.filter(function(x){return (LG.lv=='all'||lgLevel(x)==LG.lv)&&(!q||(String(x.m)+' '+String(x.u)).toLowerCase().indexOf(q)>=0)})}
 function logTime(ts){var d=new Date(ts*1000);return p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds())}
 function logDraw(){var tb=$('#lg_tabs'),bx=$('#lg_box');if(!tb||!bx)return;

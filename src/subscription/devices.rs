@@ -414,28 +414,6 @@ mod tests {
             .is_err());
     }
 
-    fn test_app() -> std::sync::Arc<App> {
-        use std::sync::{atomic::AtomicI64, Mutex};
-        let dir = std::env::temp_dir().join(format!("kanki-devices-test-{}", util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::sync::Arc::new(App {
-            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
-            env: std::collections::HashMap::from([(
-                "DOMAIN".to_string(),
-                "fi.example.com".to_string(),
-            )]),
-            hy2_allowed: Mutex::new(Default::default()),
-            limits: Mutex::new(Default::default()),
-            reported: Mutex::new(Default::default()),
-            login_fails: Mutex::new(Default::default()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(Default::default()),
-        })
-    }
-
     async fn get(
         app: &std::sync::Arc<App>,
         uri: &str,
@@ -485,7 +463,7 @@ mod tests {
 
     #[tokio::test]
     async fn seals_for_kanki_apps_and_lists_every_device() {
-        let app = test_app();
+        let app = crate::test_app();
         let u = app
             .db
             .create_user("ALI", 10.0, 30, 1, "wg,hy2", "", "", 0)
@@ -548,7 +526,7 @@ mod tests {
 
     #[test]
     fn the_device_list_has_a_cap() {
-        let app = test_app();
+        let app = crate::test_app();
         let u = app
             .db
             .create_user("CAP", 10.0, 30, 1, "wg", "", "", 0)
@@ -590,7 +568,7 @@ mod tests {
     #[tokio::test]
     async fn five_wrong_logins_lock_the_address() {
         use tower::ServiceExt;
-        let app = test_app();
+        let app = crate::test_app();
         let login = |pw: &str| {
             axum::http::Request::post("/api/login")
                 .header("content-type", "application/json")
@@ -670,7 +648,7 @@ mod tests {
     /// app (sealed) included, and its config is refused
     #[tokio::test]
     async fn wireguard_straight_to_a_server_reaches_nobody() {
-        let app = test_app();
+        let app = crate::test_app();
         let info =
             json!({ "wg_pub": "c2VydmVyLXB1YmxpYy1rZXktMDEyMzQ1Njc4OWFiY2Q=", "wg_port": "51820" });
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('de','Germany','de.example.com','de.example.com','t',?1,1)", &[&info.to_string()]).unwrap();

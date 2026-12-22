@@ -1,0 +1,401 @@
+//! What the servers report: Xray's state, the traffic, who is connected and from where.
+use super::*;
+
+pub(super) fn last_status() -> &'static Mutex<HashMap<String, (i64, Value)>> {
+    static S: OnceLock<Mutex<HashMap<String, (i64, Value)>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn ingest(app: &App, sid: &str, st: &Value) {
+    if st.is_null() {
+        last_status()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(sid);
+        return;
+    }
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(sid.to_string(), (now(), st.clone()));
+    note_traffic(sid, st, now());
+    note_ips(sid, st, now());
+    crate::xray::usage::count_report(app, &format!("xray_prev_{}", sid), st);
+    count_inbounds(app, sid, st);
+    periods(app, now());
+    // online now: the users whose traffic moved since the previous read
+    if let Some(on) = st["online"].as_array() {
+        for id in on.iter().filter_map(|x| x.as_i64()) {
+            if let Err(e) = app
+                .db
+                .exec("UPDATE users SET last_seen=?1 WHERE id=?2", &[&now(), &id])
+            {
+                eprintln!("xray: last seen of user {}: {}", id, e);
+            }
+        }
+    }
+}
+
+/// Per (server, user): Xray's traffic counter, when it first and last moved, and the counter's run
+pub(super) type Traffic = HashMap<(String, i64), (u64, i64, i64, String)>;
+
+pub(super) fn seen() -> &'static Mutex<Traffic> {
+    static S: OnceLock<Mutex<Traffic>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// A server's report: whose Xray traffic moved since the previous one
+pub(super) fn note_traffic(sid: &str, st: &Value, now: i64) {
+    let run = st["run"].as_str().unwrap_or("").to_string();
+    let mut s = seen().lock().unwrap_or_else(|e| e.into_inner());
+    for (id, v) in st["users"].as_object().into_iter().flatten() {
+        let Ok(id) = id.parse::<i64>() else { continue };
+        let total = v
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        let e = s
+            .entry((sid.to_string(), id))
+            .or_insert((total, 0, 0, run.clone()));
+        let moved = if e.3 != run || total < e.0 {
+            total
+        } else {
+            total - e.0
+        };
+        if moved > 0 {
+            // a new stretch of traffic after a quiet minute starts again
+            if now - e.2 >= 60 {
+                e.1 = now;
+            }
+            e.2 = now;
+        }
+        e.0 = total;
+        e.3 = run.clone();
+    }
+    // 3.85: users this server no longer reports (deleted, taken off) go once quiet for 10 minutes
+    let reported: std::collections::HashSet<i64> = st["users"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, _)| id.parse().ok())
+        .collect();
+    s.retain(|(s2, id), e| s2 != sid || reported.contains(id) || now - e.2 < 600);
+}
+
+/// How long a server's last report counts as current (3.85: reports come every 15 s plus the time a deploy takes;
+/// 30 s made a server that was a little late drop out of the count)
+pub(super) const STATUS_FRESH: i64 = 45;
+/// How long an address Xray last listed still counts as a device (3.85: was 15 s, shorter than the time between
+/// two reports, so devices kept falling out of the count between reports)
+pub(super) const IP_FRESH: i64 = 35;
+
+/// An address a user has open connections from
+#[derive(Clone, Copy)]
+pub(super) struct Addr {
+    /// when Xray first and last listed it
+    first: i64,
+    listed: i64,
+    /// when its last connection was opened or answered (0 = the server is from before 4.3 and does not say)
+    used: i64,
+}
+
+/// Per (server, user, address)
+pub(super) type IpSeen = HashMap<(String, i64, String), Addr>;
+
+pub(super) fn ip_seen() -> &'static Mutex<IpSeen> {
+    static S: OnceLock<Mutex<IpSeen>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// A server's report of the addresses each user has open connections from (newer Xray builds)
+pub(super) fn note_ips(sid: &str, st: &Value, now: i64) {
+    let Some(o) = st["online_ips"].as_object() else {
+        return;
+    };
+    let mut s = ip_seen().lock().unwrap_or_else(|e| e.into_inner());
+    for (key, ips) in o {
+        let Ok(id) = key.parse::<i64>() else { continue };
+        for ip in ips
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str())
+        {
+            let used = st["online_idle"][key][ip]
+                .as_i64()
+                .map_or(0, |idle| now - idle.max(0));
+            let e = s
+                .entry((sid.to_string(), id, ip.to_string()))
+                .or_insert(Addr {
+                    first: now,
+                    listed: now,
+                    used,
+                });
+            // gone for a minute: a new connection starts again
+            if now - e.listed >= 60 {
+                e.first = now;
+            }
+            e.listed = now;
+            e.used = e.used.max(used);
+        }
+    }
+    s.retain(|_, e| now - e.listed < 600);
+}
+
+/// The devices of the Xray users, for the places of their accounts, and the servers ("x:<server>") that reported lately.
+///
+/// 3.77.3: a device is a network, not an address: a phone behind a carrier's NAT (Iran and Turkey mobile) opens its
+/// connections from many addresses of one pool. An app's ping is one short connection: a device is listed in reports at
+/// least 10 s apart. 3.77.4: a connection through the Iran tunnel comes from this server itself, which Xray does not
+/// list: traffic that moves without a listed address is one device.
+/// 4.3: a listed address is no proof that somebody is there (a phone that changed its network is listed for minutes):
+/// what counts is when its connections were last used.
+pub fn devices(now: i64) -> (Vec<Seen>, std::collections::HashSet<String>) {
+    // server → (its list tells the addresses, … and when each was last used)
+    let fresh: HashMap<String, (bool, bool)> = last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, (t, _))| now - t < STATUS_FRESH)
+        .map(|(k, (_, v))| {
+            let tells = (v["online_ips"].is_object(), v["online_idle"].is_object());
+            (k.clone(), tells)
+        })
+        .collect();
+    // where an account has a device without a place, its tries move the account's bytes: these say nothing of the others
+    let held: std::collections::HashSet<(String, i64)> = {
+        let p = crate::places::all();
+        fresh
+            .keys()
+            .flat_map(|sid| {
+                let drops = p.drops_on(&format!("x:{}", sid), "xray");
+                drops.into_iter().map(|(id, _)| (sid.clone(), id))
+            })
+            .collect()
+    };
+    let mut nets: std::collections::BTreeMap<(i64, String, String), Seen> = Default::default();
+    let mut listed: std::collections::HashSet<(String, i64)> = Default::default();
+    for ((sid, id, ip), a) in ip_seen().lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let Some((true, idle_known)) = fresh.get(sid) else {
+            continue;
+        };
+        if now - a.listed >= IP_FRESH {
+            continue;
+        }
+        listed.insert((sid.clone(), *id));
+        if a.listed - a.first < 10 {
+            continue;
+        }
+        // a server from before 4.3 cannot tell a phone's old network from a second phone: one device
+        let dev = if *idle_known {
+            ip_net(ip)
+        } else {
+            String::new()
+        };
+        let used = if *idle_known { a.used } else { a.listed };
+        let d = nets
+            .entry((*id, sid.clone(), dev.clone()))
+            .or_insert_with(|| Seen {
+                user: *id,
+                node: format!("x:{}", sid),
+                proto: "xray".into(),
+                dev,
+                addrs: vec![],
+                since: a.first,
+                last: used,
+            });
+        d.addrs.push(ip.clone());
+        d.since = d.since.min(a.first);
+        d.last = d.last.max(used);
+    }
+    let mut s = seen().lock().unwrap_or_else(|e| e.into_inner());
+    s.retain(|(sid, _), e| now - e.2 < 600 || fresh.contains_key(sid));
+    let mut alone: HashMap<(String, i64), usize> = HashMap::new();
+    for (id, sid, _) in nets.keys() {
+        *alone.entry((sid.clone(), *id)).or_default() += 1;
+    }
+    let mut out: Vec<Seen> = nets
+        .into_iter()
+        .map(|((id, sid, _), mut d)| {
+            // the only network listed is the one its traffic belongs to (a long download over UDP or the CDN opens no
+            // new connection)
+            let at = (sid, id);
+            if alone.get(&at) == Some(&1) && !held.contains(&at) {
+                d.last = d.last.max(s.get(&at).map_or(0, |e| e.2));
+            }
+            d.addrs.sort();
+            d
+        })
+        .collect();
+    out.extend(
+        s.iter()
+            .filter(|(k, e)| {
+                fresh.contains_key(&k.0)
+                    && !listed.contains(*k)
+                    && e.2 > 0
+                    && now - e.2 < 60
+                    && e.2 - e.1 >= 10
+            })
+            .map(|((sid, id), e)| Seen {
+                user: *id,
+                node: format!("x:{}", sid),
+                proto: "xray".into(),
+                dev: crate::places::UNLISTED.into(),
+                since: e.1,
+                last: e.2,
+                ..Default::default()
+            }),
+    );
+    (out, fresh.into_keys().map(|k| format!("x:{}", k)).collect())
+}
+
+/// The network of an address that counts as one device: IPv4 /16, IPv6 /48 (a carrier's NAT pool or a home's
+/// prefix); private, loopback and carrier-grade NAT ranges (a tunnel arriving from inside) are one network.
+pub fn ip_net(ip: &str) -> String {
+    match ip
+        .trim()
+        .trim_start_matches('[')
+        .split(']')
+        .next()
+        .unwrap_or("")
+        .parse::<std::net::IpAddr>()
+    {
+        Ok(std::net::IpAddr::V4(a)) => {
+            let o = a.octets();
+            if a.is_private() || a.is_loopback() || (o[0] == 100 && (64..128).contains(&o[1])) {
+                "local".into()
+            } else {
+                format!("{}.{}", o[0], o[1])
+            }
+        }
+        Ok(std::net::IpAddr::V6(a)) => match a.to_ipv4_mapped() {
+            Some(v4) => ip_net(&v4.to_string()),
+            None => {
+                let g = a.segments();
+                format!("{:x}:{:x}:{:x}", g[0], g[1], g[2])
+            }
+        },
+        Err(_) => ip.to_string(),
+    }
+}
+
+/// The users whose Xray is closed on server `sid`: their devices are on other servers or protocols
+pub fn closed_on(sid: &str) -> Vec<i64> {
+    crate::places::all().closed_on(&format!("x:{}", sid), "xray")
+}
+
+/// The devices without a place on server `sid`: (user, address)
+pub fn drops_on(sid: &str) -> Vec<(i64, String)> {
+    crate::places::all().drops_on(&format!("x:{}", sid), "xray")
+}
+
+/// The panel server itself can run Xray too: deploy and count here every 15 seconds.
+pub async fn local_loop(app: Arc<App>) {
+    let mut last_err = String::new();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        // 3.85: a panel being moved leaves Xray as it is, like the sync loop (the new panel takes over from the backup)
+        if crate::migrate::frozen() {
+            continue;
+        }
+        let cfg = cfg_for(&app, "local");
+        if cfg.is_none() && !std::path::Path::new(crate::xray::UNIT).exists() {
+            continue;
+        }
+        let force = take_repair("local") && cfg.is_some();
+        let r = tokio::task::spawn_blocking(move || {
+            let applied = crate::xray::applied_ver();
+            let prep = if force {
+                crate::xray::repair_prep()
+            } else {
+                Ok(())
+            };
+            let res = prep.and_then(|_| match &cfg {
+                Some((c, v)) if force || *v != applied || !crate::xray::running() => {
+                    crate::xray::deploy(Some((c, v)), None)
+                }
+                Some(_) => Ok(()),
+                None => crate::xray::deploy(None, None),
+            });
+            (res, crate::xray::status())
+        })
+        .await;
+        let (block, ips) = (closed_on("local"), drops_on("local"));
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            crate::xray::set_blocked(&block);
+            crate::xray::set_ip_blocks(&ips);
+        })
+        .await
+        {
+            eprintln!("xray: the block task failed: {}", e);
+        }
+        if let Ok((res, mut st)) = r {
+            match res {
+                Err(e) => {
+                    // the same error is logged once, not on every round
+                    if e != last_err {
+                        eprintln!("xray: {}", e);
+                        last_err = e.clone();
+                    }
+                    // 3.85: a failed install has no status yet: the error is shown all the same
+                    if !st.is_object() {
+                        st = json!({});
+                    }
+                    st["deploy_error"] = json!(e);
+                }
+                Ok(()) => last_err.clear(),
+            }
+            ingest(&app, "local", &st);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ repair (asked in the panel)
+
+pub(super) fn repairs() -> &'static Mutex<std::collections::HashSet<String>> {
+    static S: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Was a repair asked for this server? (asked once: reading it clears it)
+pub fn take_repair(sid: &str) -> bool {
+    repairs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid)
+}
+
+/// Seconds since the server last reported (None = never since the panel started)
+pub(super) fn report_age(sid: &str) -> Option<i64> {
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .map(|(at, _)| now() - *at)
+}
+
+pub(super) async fn repair_server(
+    State(app): St,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    guard!(app, h, "nodes");
+    let s = settings(&app);
+    if !s.servers.iter().any(|x| x.server == id) {
+        return err(StatusCode::NOT_FOUND, "this server is not an Xray server");
+    }
+    if cfg_for(&app, &id).is_none() {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "nothing runs on this server: Xray is off, or the server has no inbound that is on",
+        );
+    }
+    repairs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.clone());
+    let age = report_age(&id);
+    Json(json!({ "ok": true, "waiting": age.map(|a| a > 60).unwrap_or(true), "age": age }))
+        .into_response()
+}

@@ -1073,6 +1073,7 @@ pub async fn send_to_channel(app: &App, text: &str) -> Result<(), String> {
     if let Some(kb) = buy_button(app) {
         body["reply_markup"] = kb;
     }
+    crate::bot::en_body(&mut body);
     let r = app
         .http
         .post(format!("https://api.telegram.org/bot{}/sendMessage", token))
@@ -1089,7 +1090,7 @@ pub async fn send_to_channel(app: &App, text: &str) -> Result<(), String> {
             .map(|d| d.contains("parse entities"))
             .unwrap_or(false)
     {
-        body["text"] = json!(super::ai::strip_tags(text));
+        body["text"] = json!(crate::bot::fa_digits(&super::ai::strip_tags(text)));
         if let Some(o) = body.as_object_mut() {
             o.remove("parse_mode");
         }

@@ -1115,7 +1115,7 @@ pub(crate) fn rtl_lines(html: &str) -> String {
 
 /// 3.74: English digits in everything a customer reads: a message's text or caption, an alert, and the text of
 /// every button (what a button copies or opens is left as it is)
-fn en_body(body: &mut Value) {
+pub(crate) fn en_body(body: &mut Value) {
     for k in ["text", "caption"] {
         if let Some(t) = body[k].as_str() {
             if t.chars()
@@ -1377,16 +1377,16 @@ fn plan_label(p: &Plan, active: bool) -> String {
     let dur = match p.days {
         0 => "بی‌پایان".to_string(),
         30 => "یک‌ماهه".to_string(),
-        d if d % 30 == 0 => format!("{}ماهه", fa_num(&(d / 30).to_string())),
-        d => format!("{} روزه", fa_num(&d.to_string())),
+        d if d % 30 == 0 => format!("{}ماهه", fa_digits(&(d / 30).to_string())),
+        d => format!("{} روزه", fa_digits(&d.to_string())),
     };
     let price = if p.toman > 0 {
-        format!("{} ت", fa_num(&toman(p.toman).replace(" تومان", "")))
+        format!("{} ت", fa_digits(&toman(p.toman).replace(" تومان", "")))
     } else {
         format!("{}$", p.usd)
     };
     let users = if p.conns > 1 {
-        format!(" | {}کاربره", fa_num(&p.conns.to_string()))
+        format!(" | {}کاربره", fa_digits(&p.conns.to_string()))
     } else {
         String::new()
     };
@@ -1402,21 +1402,10 @@ fn plan_label(p: &Plan, active: bool) -> String {
     )
 }
 
-fn fa_num(s: &str) -> String {
-    // every number in the bot is written with English digits (the owner's rule, 3.56): this only turns any
-    // Persian digit into an English one
-    s.chars()
-        .map(|c| match c {
-            '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
-            _ => c,
-        })
-        .collect()
-}
-
 /// The day an account ends
 fn expiry_text(u: &User) -> String {
     if u.expires_at > 0 {
-        fa_num(&crate::channel::fa_datetime(u.expires_at).0)
+        fa_digits(&crate::channel::fa_datetime(u.expires_at).0)
     } else {
         "بدون پایان".into()
     }
@@ -1754,10 +1743,10 @@ pub(crate) fn revenue(db: &crate::db::Db) -> Revenue {
 /// reverses it; the platforms sit on short lines of their own. The codes `v` / `g` / `p` of the buttons before 3.78
 /// still open the same tier.
 const SERVICES: &[(&str, &str, &str, &str)] = &[
-    ("basic", "v", "\u{200F}💠 اشتراک 🔸 \u{2066}V2Ray\u{2069} 🔸 اقتصادی",
-     "\u{200F}💠 <b>اشتراک 🔸 \u{2066}V2Ray\u{2069} 🔸 اقتصادی</b>\n\n\u{200F}🌐 لینک ساب اختصاصی و پرسرعت\n\u{200F}مناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}⚙️ پروتکل: \u{2066}Xray\u{2069}\n\n\u{200F}📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n\n\u{200F}📲 کلاینت‌ها: \u{2066}V2Box · v2rayNG · v2rayN\u{2069}"),
+    ("basic", "v", "\u{200F}💠 اشتراک 🔸 کانفیگ \u{2066}V2Ray\u{2069} 🔸 اقتصادی",
+     "\u{200F}💠 <b>اشتراک 🔸 کانفیگ \u{2066}V2Ray\u{2069} 🔸 اقتصادی</b>\n\n\u{200F}🌐 لینک اشتراک اختصاصی و پرسرعت\n\u{200F}مناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n\n\u{200F}📲 برنامه‌ها: \u{2066}V2Box · v2rayNG · v2rayN\u{2069}"),
     ("pro", "g", "\u{200F}💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای",
-     "\u{200F}💠 <b>اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای</b>\n\n\u{200F}🛡️ اتصال پایدار و ضدقطعی با یک فایل آماده\n\u{200F}مناسب وب‌گردی، گیم و عبور از اختلالات شدید اینترنت\n\n\u{200F}📱 دستگاه‌ها: اندروید · آیفون · ویندوز\n\n\u{200F}📲 کلاینت‌ها: \u{2066}AmneziaVPN · WireGuard\u{2069}"),
+     "\u{200F}💠 <b>اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای</b>\n\n\u{200F}🛡️ اتصال پایدار و ضدقطعی با یک فایل آماده\n\u{200F}مناسب وب‌گردی، گیم و عبور از اختلالات شدید اینترنت\n\n\u{200F}📱 دستگاه‌ها: اندروید · آیفون · ویندوز\n\n\u{200F}📲 برنامه‌ها: \u{2066}AmneziaVPN · WireGuard\u{2069}"),
     ("vip", "p", "\u{200F}👑 اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی",
      "\u{200F}👑 <b>اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی</b>\n\n\u{200F}⚡ اتصال با یک کلیک، بدون دردسر کپی کانفیگ\n\u{200F}پینگ پایین و ثابت برای گیم، دی‌ان‌اس گیمینگ و سرورهای خلوت اختصاصی\n\n\u{200F}✨ امکانات:\n\u{200F}▫️ حالت گیمینگ (پینگ پایین و بدون نوسان)\n\u{200F}▫️ ضد فیلترینگ هوشمند\n\u{200F}▫️ دی‌ان‌اس گیمینگ اختصاصی\n\u{200F}▫️ سرورهای خلوت و پرسرعت\n\n\u{200F}💻 قابل نصب روی: اندروید و ویندوز\n\u{200F}🔑 تحویل فوری کد فعال‌سازی بعد از خرید"),
 ];
@@ -1784,7 +1773,7 @@ fn tier_head(app: &crate::App, svc: &str) -> String {
 
 /// 3.80: the head of «🛒 خرید اشتراک» (the owner's copy, V2Ray first; no coloured balls, no core names; the Latin
 /// names isolated, every line opened right to left)
-const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\n\n\u{200F}💠 <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی</b>\n\u{200F}لینک ساب پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}💠 <b>اشتراک آمنزیا و وایرگارد · حرفه‌ای</b>\n\u{200F}اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب گیم\n\n\u{200F}👑 <b>اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی</b>\n\u{200F}اتصال با یک کلیک، پینگ پایین و سرورهای خلوت اختصاصی\n\n👇 سرویس خود را انتخاب کنید:";
+const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\n\n\u{200F}💠 <b>اشتراک \u{2066}V2Ray\u{2069} · اقتصادی</b>\n\u{200F}لینک اشتراک پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}💠 <b>اشتراک آمنزیا و وایرگارد · حرفه‌ای</b>\n\u{200F}اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب گیم\n\n\u{200F}👑 <b>اپلیکیشن \u{2066}Kanki VPN\u{2069} · اختصاصی</b>\n\u{200F}اتصال با یک کلیک، پینگ پایین و سرورهای خلوت اختصاصی\n\n👇 سرویس خود را انتخاب کنید:";
 
 /// The button of a mid-cycle upgrade under an account (3.78)
 const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر";
@@ -3062,7 +3051,7 @@ impl Bot {
         };
         let form = reqwest::multipart::Form::new()
             .text("chat_id", chat.to_string())
-            .text("caption", cap)
+            .text("caption", fa_digits(&cap))
             .text("parse_mode", "HTML")
             .part("document", part);
         let r = self
@@ -3096,7 +3085,7 @@ impl Bot {
             let part = reqwest::multipart::Part::bytes(bytes.clone()).file_name(name.to_string());
             let form = reqwest::multipart::Form::new()
                 .text("chat_id", chat.to_string())
-                .text("caption", caption.to_string())
+                .text("caption", fa_digits(caption))
                 .part("document", part);
             let wait = match self
                 .http
@@ -3800,8 +3789,7 @@ impl Bot {
         }
         list.truncate(8);
         if list.is_empty() {
-            self.answer(qid, "این پروتکل برای سرویس شما فعال نیست.", true)
-                .await;
+            self.answer(qid, "این مورد در سرویس شما نیست.", true).await;
             return false;
         }
         if help {
@@ -4068,7 +4056,7 @@ impl Bot {
         service: &str,
     ) -> Result<User, String> {
         // the customer's own name (mahtab87; mahtab872 … when taken); USER<n> only when there is no usable name.
-        // The number (id) is always the lowest free one, so a deleted trial's number goes to the next customer.
+        // The number (id) is the lowest free one: a deleted trial's number goes to another customer ten minutes later.
         let name = match self.cfg_name_for(tg) {
             Some(n) => format!("pick:{}", n),
             None if notes == "trial" => "auto-test".to_string(),
@@ -4191,7 +4179,7 @@ impl Bot {
         }
         for f in &files {
             let (title, _) = crate::apps::title(&f.abi);
-            let d = fa_num(&crate::channel::fa_datetime(f.at).0);
+            let d = fa_digits(&crate::channel::fa_datetime(f.at).0);
             t.push_str(&format!(
                 "\n• <b>{}</b>: {}{} · {} · {}{}",
                 title,
@@ -4459,7 +4447,8 @@ impl Bot {
             return;
         }
         let name = m["from"]["first_name"].as_str().unwrap_or("").to_string();
-        let text = m["text"].as_str().unwrap_or("").trim().to_string();
+        // 4.3: whatever keyboard a number is typed on, the bot reads the same one
+        let text = fa_digits(m["text"].as_str().unwrap_or("").trim());
         if text.starts_with("/start") {
             let ref_by = text
                 .split_whitespace()
@@ -7727,7 +7716,7 @@ impl Bot {
         )
         .await;
         let (date, time) = crate::channel::fa_datetime(now());
-        let (date, time) = (fa_num(&date), fa_num(&time));
+        let (date, time) = (fa_digits(&date), fa_digits(&time));
         if approve {
             self.mark_order(oid, q, "⏳ تأیید شد؛ در حال ساخت و ارسال کانفیگ…")
                 .await;
@@ -8194,7 +8183,7 @@ impl Bot {
                         "⭐️ استارز",
                         r.stars,
                         if r.star_count > 0 {
-                            format!(" ({} ⭐️)", fa_num(&r.star_count.to_string()))
+                            format!(" ({} ⭐️)", fa_digits(&r.star_count.to_string()))
                         } else {
                             String::new()
                         },
@@ -8801,7 +8790,7 @@ impl Bot {
         let txt = format!(
             "📦 <b>{}</b>  {}\n\n▫️ سرویس: <b>{}</b>\n▫️ مدت: <b>{} روز</b>\n▫️ حجم: <b>{}</b>\n▫️ قیمت: <b>{} · {}$</b>\n▫️ کاربر: <b>{}</b>\n▫️ کشورها: {}\n▫️ دسته: {}\n▫️ برچسب: {}\n▫️ قیمت خط‌خورده: {}",
             esc(&p.name), if active { "🟢 فعال" } else { "⚪️ غیرفعال" },
-            match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "💠 V2Ray: لینک ساب V2Ray", crate::access::Tier::Pro => "💠 آمنزیا و وایرگارد: بکاپ آمنزیا و کانفیگ وایرگارد", crate::access::Tier::Vip => "👑 Kanki VPN: اپلیکیشن و کد فعال‌سازی" }, p.days,
+            match crate::access::Tier::of_service(&p.service) { crate::access::Tier::Basic => "💠 V2Ray: لینک اشتراک V2Ray", crate::access::Tier::Pro => "💠 آمنزیا و وایرگارد: بکاپ آمنزیا و کانفیگ وایرگارد", crate::access::Tier::Vip => "👑 Kanki VPN: اپلیکیشن و کد فعال‌سازی" }, p.days,
             if p.gb > 0.0 { gb_fa(p.gb) } else { "نامحدود".into() }, toman(p.toman), p.usd, p.conns,
             if p.countries > 0 { p.countries.to_string() } else { "همه".into() },
             if p.category.is_empty() { "بدون دسته".to_string() } else { esc(&p.category) },
@@ -9686,13 +9675,7 @@ impl Bot {
                     return;
                 }
                 // numbers of the referral and offer settings: whole numbers in range (Persian digits too)
-                let digits: String = v
-                    .chars()
-                    .map(|c| match c {
-                        '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
-                        _ => c,
-                    })
-                    .collect();
+                let digits = fa_digits(v);
                 let num_max = match k.as_str() {
                     "ref_pct" | "renew_bonus_pct" => 100,
                     "ref_new_pct" | "trial_offer_pct" | "back_pct" => 90,
@@ -10666,15 +10649,7 @@ fn gift_prompt(who: &str) -> String {
 
 /// "days GB [reason]" (Persian digits too) -> (days, GB, reason)
 pub(crate) fn parse_gift(text: &str) -> Result<(i64, f64, String), String> {
-    let t: String = text
-        .chars()
-        .map(|c| match c {
-            '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
-            '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
-            '٫' => '.',
-            _ => c,
-        })
-        .collect();
+    let t = fa_digits(text);
     let mut it = t.split_whitespace();
     let bad = || "⚠️ فرمت درست: <code>روز گیگ [دلیل]</code> مثلاً <code>2 10</code>".to_string();
     let days: i64 = it.next().and_then(|x| x.parse().ok()).ok_or_else(bad)?;
@@ -10809,7 +10784,6 @@ mod flow_tests {
     //! The customer journey against a fake Telegram API: name prompt, trial, end of the trial, number reuse,
     //! purchase over a trial, rename.
     use super::*;
-    use std::sync::atomic::AtomicI64;
 
     /// What Telegram's HTML parser accepts (Bot API «HTML style»): only its tags, properly nested, no entity inside
     /// `<code>` / `<pre>`, no `<pre>` or second quote inside a `<blockquote>`, and every `&` one of its escapes.
@@ -10995,26 +10969,8 @@ mod flow_tests {
 
     /// `bot` with more settings of kanki.env (DOMAIN …)
     async fn bot_env(extra: &[(&str, &str)]) -> (Arc<Bot>, Log) {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-bot-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        db.set("trial_on", "1");
-        let mut env = HashMap::from([("DATA_DIR".to_string(), dir.to_string_lossy().to_string())]);
-        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        let app = Arc::new(App {
-            db,
-            env,
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        });
+        let app = crate::test_app_env(extra);
+        app.db.set("trial_on", "1");
         let (api, log) = fake_telegram().await;
         let bot = Arc::new(Bot {
             app,
@@ -11526,7 +11482,7 @@ mod flow_tests {
         );
         assert!(
             bs.iter()
-                .any(|b| b.0 == "\u{200F}💠 اشتراک 🔸 \u{2066}V2Ray\u{2069} 🔸 اقتصادی")
+                .any(|b| b.0 == "\u{200F}💠 اشتراک 🔸 کانفیگ \u{2066}V2Ray\u{2069} 🔸 اقتصادی")
                 && bs
                     .iter()
                     .any(|b| b.0 == "\u{200F}👑 اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی"),
@@ -12343,7 +12299,7 @@ mod flow_tests {
             "🛒 انتخاب نوع اشتراک
 
 💠 اشتراک V2Ray · اقتصادی
-لینک ساب پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام
+لینک اشتراک پرسرعت برای وب‌گردی، دانلود، یوتیوب و اینستاگرام
 
 💠 اشتراک آمنزیا و وایرگارد · حرفه‌ای
 اتصال پایدار و ضدقطعی با یک فایل آماده؛ مناسب گیم
@@ -12382,7 +12338,7 @@ mod flow_tests {
         assert_eq!(
             labels,
             vec![
-                "💠 اشتراک 🔸 V2Ray 🔸 اقتصادی",
+                "💠 اشتراک 🔸 کانفیگ V2Ray 🔸 اقتصادی",
                 "💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای",
                 "👑 اپلیکیشن 🔸 Kanki VPN 🔸 اختصاصی",
                 "🛍️ فروشگاه",
@@ -12472,8 +12428,8 @@ mod flow_tests {
             // 3.82: the owner's exact copy of each tier (no server here, so no «📍 لوکیشن‌ها» block)
             let want_head = match tier {
                 "vip" => "👑 اپلیکیشن 🔸 Kanki VPN 🔸 اختصاصی\n\n⚡ اتصال با یک کلیک، بدون دردسر کپی کانفیگ\nپینگ پایین و ثابت برای گیم، دی‌ان‌اس گیمینگ و سرورهای خلوت اختصاصی\n\n✨ امکانات:\n▫️ حالت گیمینگ (پینگ پایین و بدون نوسان)\n▫️ ضد فیلترینگ هوشمند\n▫️ دی‌ان‌اس گیمینگ اختصاصی\n▫️ سرورهای خلوت و پرسرعت\n\n💻 قابل نصب روی: اندروید و ویندوز\n🔑 تحویل فوری کد فعال‌سازی بعد از خرید\n\n",
-                "pro" => "💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای\n\n🛡️ اتصال پایدار و ضدقطعی با یک فایل آماده\nمناسب وب‌گردی، گیم و عبور از اختلالات شدید اینترنت\n\n📱 دستگاه‌ها: اندروید · آیفون · ویندوز\n\n📲 کلاینت‌ها: AmneziaVPN · WireGuard\n\n",
-                _ => "💠 اشتراک 🔸 V2Ray 🔸 اقتصادی\n\n🌐 لینک ساب اختصاصی و پرسرعت\nمناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n⚙️ پروتکل: Xray\n\n📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n\n📲 کلاینت‌ها: V2Box · v2rayNG · v2rayN\n\n",
+                "pro" => "💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای\n\n🛡️ اتصال پایدار و ضدقطعی با یک فایل آماده\nمناسب وب‌گردی، گیم و عبور از اختلالات شدید اینترنت\n\n📱 دستگاه‌ها: اندروید · آیفون · ویندوز\n\n📲 برنامه‌ها: AmneziaVPN · WireGuard\n\n",
+                _ => "💠 اشتراک 🔸 کانفیگ V2Ray 🔸 اقتصادی\n\n🌐 لینک اشتراک اختصاصی و پرسرعت\nمناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n\n📲 برنامه‌ها: V2Box · v2rayNG · v2rayN\n\n",
             };
             let head = last(&log, buyer);
             assert!(
@@ -15530,7 +15486,8 @@ mod flow_tests {
             "a finished trial cannot be taken again"
         );
 
-        // C buys: the account takes the freed number 1 and C's own name
+        // C buys: the account takes the freed number 1 (it has rested) and C's own name
+        bot.db().set("freed_numbers", "");
         let c = from(300, "Erfan", "erfan_x");
         tap(&bot, c.clone(), "home").await;
         let o = order(&bot, 300, plan, "new", 0, "approved");

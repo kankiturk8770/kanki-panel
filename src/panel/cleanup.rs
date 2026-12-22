@@ -33,13 +33,14 @@ pub fn sweep(app: &App) -> Vec<String> {
         Err(e) => eprintln!("cleanup: unused invoice plans: {}", e),
     }
     // the copies of the database made by an update, once they are of no use any more
-    for f in [crate::db::BEFORE_400, "before-update.db"] {
+    // (the one of 4.0 goes at once: nothing goes back that far any more)
+    for (f, days) in [("before-4.0.db", 0), ("before-update.db", UPDATE_COPY_DAYS)] {
         let p = std::path::Path::new(&app.data_dir()).join(f);
         let old = std::fs::metadata(&p)
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age.as_secs() > UPDATE_COPY_DAYS * 86400);
+            .is_some_and(|age| age.as_secs() > days * 86400);
         if old {
             crate::sys::remove(&p);
             gone.push(f.to_string());
@@ -190,27 +191,9 @@ pub async fn sweep_loop(app: Arc<App>) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::sync::{atomic::AtomicI64, Arc, Mutex};
-
     #[test]
     fn a_sweep_leaves_nothing_of_a_gone_server() {
-        let dir = std::env::temp_dir().join(format!("kanki-sweep-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        let app = Arc::new(crate::App {
-            db,
-            env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        });
+        let app = crate::test_app();
         app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode) VALUES('live','Live','a','','t',1,'panel')", &[]).unwrap();
         app.db.exec("INSERT INTO users(username,code,nodes) VALUES('u1','c1','node-dead,live'),('u2','c2','node-dead')", &[]).unwrap();
         crate::cores::all_off(&app, "node-dead");
@@ -261,6 +244,5 @@ mod tests {
             app.db.get("after_limit"),
             r#"{"1":{"last":5,"src":{"Dead2 · wg":3}}}"#
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

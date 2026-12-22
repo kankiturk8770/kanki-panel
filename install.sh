@@ -297,7 +297,9 @@ setup_amneziawg(){
   if ! command -v awg >/dev/null; then warn "AmneziaWG could not be installed; skipping it"; AWG_PORT=""; return; fi
   mkdir -p /etc/amnezia/amneziawg
   if [ ! -f /etc/amnezia/amneziawg/awg0.conf ]; then
-    local H1 H2 H3 H4
+    local H1 H2 H3 H4 S1 S2
+    # a handshake (148 + S1) and its answer (92 + S2) may not be the same length: AmneziaWG refuses that
+    S1=$(rnum 15 60); S2=$(rnum 61 110); if [ "$S2" = $((S1 + 56)) ]; then S2=$((S2 + 1)); fi
     H1=$(rnum 100000 400000000); H2=$(rnum 400000001 800000000); H3=$(rnum 800000001 1200000000); H4=$(rnum 1200000001 2000000000)
     cat > /etc/amnezia/amneziawg/awg0.conf <<EOF
 [Interface]
@@ -307,8 +309,8 @@ PrivateKey = $(awg genkey)
 Jc = $(rnum 3 6)
 Jmin = 40
 Jmax = 70
-S1 = $(rnum 15 60)
-S2 = $(rnum 61 120)
+S1 = $S1
+S2 = $S2
 H1 = $H1
 H2 = $H2
 H3 = $H3
@@ -338,13 +340,16 @@ get_cert(){ # $1=domain $2=email; CERT_SOFT=1: a failure warns and returns 1 ins
     || { [ -n "${CERT_SOFT:-}" ] && { warn "SSL failed: a self-signed certificate is used. The domain must point DIRECTLY (no Cloudflare proxy) to this server and port 80 must be open; then press «Try SSL again» in the panel."; return 1; }
          die "SSL failed. The domain must point DIRECTLY (no Cloudflare proxy) to this server and port 80 must be open."; }
   mkdir -p /etc/letsencrypt/renewal-hooks/deploy "$TLS"
+  # the same script as domain.rs: the new files take the place of the old ones whole; Hysteria2 sees them by itself
   cat > /etc/letsencrypt/renewal-hooks/deploy/kanki.sh <<EOF
 #!/bin/sh
-cp -L /etc/letsencrypt/live/$1/fullchain.pem $TLS/fullchain.pem
-cp -L /etc/letsencrypt/live/$1/privkey.pem $TLS/privkey.pem
-chgrp kankitls $TLS/*.pem; chmod 640 $TLS/*.pem
-systemctl reload caddy 2>/dev/null || true
-systemctl restart hysteria-server 2>/dev/null || true
+set -e
+for f in privkey fullchain; do
+  cp -L /etc/letsencrypt/live/$1/\$f.pem $TLS/\$f.pem.new
+  chgrp kankitls $TLS/\$f.pem.new; chmod 640 $TLS/\$f.pem.new
+done
+for f in privkey fullchain; do mv -f $TLS/\$f.pem.new $TLS/\$f.pem; done
+systemctl reload caddy || true
 EOF
   chmod +x /etc/letsencrypt/renewal-hooks/deploy/kanki.sh
   sh /etc/letsencrypt/renewal-hooks/deploy/kanki.sh

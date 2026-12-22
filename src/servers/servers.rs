@@ -430,7 +430,7 @@ pub async fn fix_ports_of(app: &Arc<App>, only: Option<&str>) -> Value {
                     .await
                     .ok()
             } else {
-                crate::sync::remote_post_json(app, &n, "/agent/ports", &body).await
+                crate::nodecall::remote_post_json(app, &n, "/agent/ports", &body).await
             }
         } else {
             None
@@ -1406,7 +1406,7 @@ async fn complete(
             vpn: n.enabled,
             ..Default::default()
         };
-        let r = crate::sync::remote_post_json(
+        let r = crate::nodecall::remote_post_json(
             &app,
             &n,
             "/agent/setup-tunnel",
@@ -1533,7 +1533,7 @@ fn install_wanted(app: &App, sid: &str) -> Option<Vec<String>> {
 
 /// The VPN node of a server key ("local", "node:<id>" or an agent server linked to a node)
 #[allow(clippy::result_large_err)] // the error is the ready axum answer (404/400)
-fn node_of_key(app: &App, id: &str) -> Result<String, Response> {
+pub(crate) fn node_of_key(app: &App, id: &str) -> Result<String, Response> {
     if id == "local" {
         return Ok("local".into());
     }
@@ -1653,7 +1653,7 @@ async fn set_ports(
                 .await
                 .ok()
         } else {
-            crate::sync::remote_post_json(&app, &n, "/agent/ports", &body).await
+            crate::nodecall::remote_post_json(&app, &n, "/agent/ports", &body).await
         };
         for (p, _) in want.iter() {
             let moved = match &r {
@@ -2349,33 +2349,12 @@ mod tests {
         }
     }
 
-    fn test_app() -> std::sync::Arc<App> {
-        use std::collections::HashMap;
-        use std::sync::{atomic::AtomicI64, Mutex};
-        let dir = std::env::temp_dir().join(format!("kanki-servers-test-{}", rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        std::sync::Arc::new(App {
-            db,
-            env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        })
-    }
-
     /// A dead server moved to a new machine: the same command identity, a fresh join, the same ports;
     /// joining again keeps the node, its cores and ports (no second node, nothing switched off)
     #[tokio::test]
     async fn a_replaced_machine_comes_back_as_the_same_server() {
         use tower::ServiceExt;
-        let app = test_app();
+        let app = crate::test_app();
         // a session is needed to replace a machine: an API token (even with every scope) is not a login
         let key = crate::util::rand_token(40);
         app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES('t',?1,'kk',?2,?3,?4)", &[&crate::util::sha256_hex(&key), &"admin", &now(), &(now() + 3600)]).unwrap();
@@ -2477,7 +2456,7 @@ mod tests {
     /// The cores ticked in «Add server» go in its command and are the ones switched on when it joins
     #[test]
     fn the_chosen_cores_are_switched_on_when_the_server_joins() {
-        let app = test_app();
+        let app = crate::test_app();
         let mut de = new_server(
             &app,
             "Germany".into(),
@@ -2523,7 +2502,7 @@ mod tests {
 
     #[test]
     fn a_server_abroad_gets_what_was_ticked_and_one_in_iran_only_the_agent() {
-        let app = test_app();
+        let app = crate::test_app();
         let add = |loc: &str, vpn: Option<bool>, with: bool| {
             new_server(&app, loc.into(), loc.into(), String::new(), vpn, with)
         };
@@ -2573,7 +2552,7 @@ mod tests {
 
     #[test]
     fn a_core_switched_on_that_is_not_there_gets_a_port_and_keeps_it() {
-        let app = test_app();
+        let app = crate::test_app();
         let node = |installed: Value| {
             let mut n = app.db.node("n1").unwrap();
             n.info = json!({ "installed": installed }).to_string();
@@ -2922,7 +2901,7 @@ mod tests {
     /// removing a server that is not there answers 404 and tracks nothing
     #[test]
     fn removing_a_missing_node_is_not_found() {
-        let app = test_app();
+        let app = crate::test_app();
         let before = tp::servers(&app).len();
         match purge_server(&app, "node:n-missing") {
             Err((code, _)) => assert_eq!(code, StatusCode::NOT_FOUND),
