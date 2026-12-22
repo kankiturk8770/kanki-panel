@@ -1,7 +1,7 @@
 //! Keeping the panel clean of servers that are gone: a sweep of what removed servers left behind (at
-//! start and once a day), and the removal of a server that stays offline for too long (Settings).
+//! start and once a day). A server is removed only by the admin, never by itself (4.0).
 use crate::App;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -16,6 +16,9 @@ fn live_ids(app: &App) -> (HashSet<String>, HashSet<String>) {
     (nodes, agents)
 }
 
+/// How long a copy of the database made by an update is kept
+const UPDATE_COPY_DAYS: u64 = 14;
+
 /// Removes every setting that names a server that no longer exists (left by deletes of older versions
 /// or by a delete that did not reach every part) and says what it removed. Cheap; run at start and daily.
 pub fn sweep(app: &App) -> Vec<String> {
@@ -28,6 +31,25 @@ pub fn sweep(app: &App) -> Vec<String> {
         Ok(0) => {}
         Ok(n) => gone.push(format!("{} unused invoice plans", n)),
         Err(e) => eprintln!("cleanup: unused invoice plans: {}", e),
+    }
+    // the copies of the database made by an update, once they are of no use any more
+    for f in [crate::db::BEFORE_400, "before-update.db"] {
+        let p = std::path::Path::new(&app.data_dir()).join(f);
+        let old = std::fs::metadata(&p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > UPDATE_COPY_DAYS * 86400);
+        if old {
+            crate::sys::remove(&p);
+            gone.push(f.to_string());
+        }
+    }
+    // deleted plans whose last open purchase is over
+    match app.db.immediate(crate::plans::purge) {
+        Ok(0) => {}
+        Ok(n) => gone.push(format!("{} deleted plans", n)),
+        Err(e) => eprintln!("cleanup: deleted plans: {}", e),
     }
     // per node settings
     for id in crate::cores::load(app)
@@ -105,26 +127,56 @@ pub fn sweep(app: &App) -> Vec<String> {
         crate::access::forget_agent(app, &sid);
         gone.push(format!("agent switches {}", sid));
     }
-    // the offline clocks of servers that are gone ("node:<id>" or an agent server id)
-    let dead: Vec<String> = edit_since(app, |m| {
-        let dead: Vec<String> = m
-            .keys()
-            .filter(|k| match k.strip_prefix("node:") {
-                Some(nid) => !nodes.contains(nid),
-                None => !agents.contains(*k),
-            })
-            .cloned()
-            .collect();
-        for k in &dead {
-            m.remove(k);
-        }
-        dead
-    });
-    gone.extend(dead.into_iter().map(|k| format!("offline clock {}", k)));
+    gone.extend(forget_keys(app, &nodes, &agents));
     for g in &gone {
         eprintln!("cleanup: removed {}", g);
     }
     gone
+}
+
+/// Settings kept for one agent server: this name, then its id
+const SERVER_KEYS: &[&str] = &["xray_prev_", "xray_ibprev_", "fw_guard_note_"];
+
+/// Drops every setting named after a server that is not in the panel, its traffic history and the totals of Xray
+/// inbounds that are gone; says what went
+fn forget_keys(app: &App, nodes: &HashSet<String>, agents: &HashSet<String>) -> Vec<String> {
+    let mut gone = vec![];
+    for prefix in SERVER_KEYS {
+        for k in app.db.keys_with(prefix) {
+            if !agents.contains(&k[prefix.len()..]) {
+                app.db.del(&k);
+                gone.push(format!("setting {}", k));
+            }
+        }
+    }
+    for k in app.db.keys_with("core_ports_") {
+        if !nodes.contains(&k["core_ports_".len()..]) {
+            app.db.del(&k);
+            gone.push(format!("setting {}", k));
+        }
+    }
+    let history = crate::srvtraffic::forget(app, |src| match src.split_once(':') {
+        Some(("a", id)) => !agents.contains(id),
+        Some(("n", id)) => !nodes.contains(id),
+        _ => false,
+    });
+    gone.extend(history.into_iter().map(|k| format!("traffic of {}", k)));
+    gone.extend(crate::xray::panel::forget_inbound_totals(app));
+    gone
+}
+
+/// What is left of server `id`, called `name`, in the settings and events
+/// once it was taken out of the lists: called by every way of removing a server, so nothing waits for the daily sweep
+pub fn forget_server(app: &App, id: &str, name: &str) {
+    crate::events::forget_server(app, id);
+    let (nodes, agents) = live_ids(app);
+    let mut gone = forget_keys(app, &nodes, &agents);
+    if crate::sync::forget_after_limit(app, name) {
+        gone.push(format!("traffic after the limit on {}", name));
+    }
+    for g in &gone {
+        eprintln!("cleanup: removed {}", g);
+    }
 }
 
 pub async fn sweep_loop(app: Arc<App>) {
@@ -136,343 +188,10 @@ pub async fn sweep_loop(app: Arc<App>) {
     }
 }
 
-// ------------------------------------------------------------------ servers offline for too long
-
-/// Settings: on (default), hours (default 24), Iran servers too (default off: when Iran's internet is
-/// cut its servers can be away for days, and removing them would take every tunnel with them)
-pub fn auto_settings(app: &App) -> (bool, i64, bool) {
-    let hours = app
-        .db
-        .get("autodel_hours")
-        .parse::<i64>()
-        .unwrap_or(24)
-        .clamp(1, 24 * 30);
-    // 3.68: off unless the admin switched it on («1»); a server that stays offline is only reported (the warning
-    // at half the time still comes through the report bot)
-    (
-        app.db.get("autodel_on") == "1",
-        hours,
-        app.db.get("autodel_iran") == "1",
-    )
-}
-
-/// Every server the panel could remove: (key, name, Iran, online now)
-fn candidates(app: &App) -> Vec<(String, String, bool, bool)> {
-    let now = crate::util::now();
-    let nodes = app.db.nodes();
-    let mut out = vec![];
-    let list = crate::agents::servers(app);
-    // where each server is: the location set, else the one guessed from what it does and its IP's country
-    // (an Iran relay with no location set must not count as abroad: an Iran internet cut would remove it)
-    let locs = crate::agents::server_locs(app);
-    for s in &list {
-        let agent_on = crate::agents::agent_state(&s.id)
-            .map(|(at, ..)| now - at < 300)
-            .unwrap_or(false);
-        let node_on = !s.node.is_empty() && nodes.iter().any(|n| n.id == s.node && n.online);
-        let ir = is_iran(app, s, locs.get(&s.id).map(|x| x.0.as_str()).unwrap_or(""));
-        out.push((s.id.clone(), s.name.clone(), ir, agent_on || node_on));
-    }
-    // VPN nodes with no agent server next to them
-    for n in nodes
-        .iter()
-        .filter(|n| n.id != "local" && !list.iter().any(|s| s.node == n.id))
-    {
-        out.push((
-            format!("node:{}", n.id),
-            n.name.clone(),
-            crate::exitgeo::cc(app, &n.id) == "IR",
-            n.online,
-        ));
-    }
-    out
-}
-
-/// An Iran server, by any sign: its location (set or guessed), the country of its agent's or its node's IP
-fn is_iran(app: &App, s: &crate::agents::TServer, loc: &str) -> bool {
-    s.loc == "iran"
-        || loc == "iran"
-        || crate::exitgeo::cc(app, &crate::exitgeo::srv_key(&s.id)) == "IR"
-        || (!s.node.is_empty() && crate::exitgeo::cc(app, &s.node) == "IR")
-}
-
-/// A span for the admin in Persian: whole hours (rounded), or minutes when under an hour
-fn span_fa(secs: i64) -> String {
-    let secs = secs.max(0);
-    if secs < 3600 {
-        format!("{} دقیقه", ((secs + 30) / 60).max(1))
-    } else {
-        format!("{} ساعت", (secs + 1800) / 3600)
-    }
-}
-
-/// The warning sent at half the time: how long the server has been away and how long until removal
-fn warn_text(panel: &str, name: &str, away: i64, left: i64) -> String {
-    format!(
-        "⚠️ {} · سرور «{}» {} است که آفلاین است و اگر برنگردد {} دیگر خودکار حذف می‌شود.",
-        panel,
-        name,
-        span_fa(away),
-        span_fa(left)
-    )
-}
-
-pub async fn offline_loop(app: Arc<App>) {
-    // after a start the agents need a few minutes to report again
-    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-    loop {
-        if !crate::migrate::frozen() {
-            offline_round(&app).await;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-    }
-}
-
-type Since = HashMap<String, (i64, bool)>;
-
-/// One read-change-write of the offline clocks at a time (the round and the sweep)
-fn edit_since<T>(app: &App, f: impl FnOnce(&mut Since) -> T) -> T {
-    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = L.lock().unwrap_or_else(|e| e.into_inner());
-    let raw = app.db.get("offline_since");
-    let mut m: Since = if raw.trim().is_empty() {
-        Since::new()
-    } else {
-        serde_json::from_str(&raw).unwrap_or_else(|e| {
-            eprintln!(
-                "auto-remove: the offline clocks were damaged ({}): counted again",
-                e
-            );
-            Since::new()
-        })
-    };
-    let out = f(&mut m);
-    app.db.set("offline_since", &json!(m).to_string());
-    out
-}
-
-/// What one round decides: the warnings to send now and the servers to remove now
-#[derive(Debug, Default, PartialEq)]
-struct Round {
-    warn: Vec<(String, i64)>,
-    remove: Vec<(String, String)>,
-}
-
-/// One round over the servers. Only a server the auto-remove counts has a clock: while it is off (or the
-/// server is in Iran and Iran is left out) no clock runs, so switching it on later never removes a
-/// server at once for an absence nobody was counting. A server is warned first and removed only on a
-/// later round, never both at once.
-fn decide(
-    since: &mut Since,
-    list: &[(String, String, bool, bool)],
-    now: i64,
-    on: bool,
-    hours: i64,
-    iran: bool,
-) -> Round {
-    let mut r = Round::default();
-    // every server away at once is the panel's own network, not the servers: nothing is counted
-    if !list.is_empty() && list.iter().all(|c| !c.3) {
-        return r;
-    }
-    let counted = |c: &(String, String, bool, bool)| on && !c.3 && !(c.2 && !iran);
-    since.retain(|k, _| list.iter().any(|c| &c.0 == k && counted(c)));
-    for c in list.iter().filter(|c| counted(c)) {
-        let e = since.entry(c.0.clone()).or_insert((now, false));
-        let away = now - e.0;
-        if !e.1 {
-            if away >= hours * 1800 {
-                e.1 = true;
-                r.warn.push((c.1.clone(), away));
-            }
-            continue;
-        }
-        if away >= hours * 3600 {
-            r.remove.push((c.0.clone(), c.1.clone()));
-        }
-    }
-    r
-}
-
-async fn offline_round(app: &Arc<App>) {
-    let (on, hours, iran) = auto_settings(app);
-    let now = crate::util::now();
-    let list = candidates(app);
-    let round = edit_since(app, |m| decide(m, &list, now, on, hours, iran));
-    for (name, away) in &round.warn {
-        // the warning says the time left to the removal (at least one more round)
-        let left = (hours * 3600 - away).max(600);
-        crate::backup::tell_admin(
-            app,
-            &warn_text(&app.db.get("panel_name"), name, *away, left),
-        )
-        .await;
-    }
-    if round.remove.is_empty() {
-        return;
-    }
-    // a backup right before, so a removal can be undone
-    if let Err(e) = crate::backup::send_backup(app).await {
-        // no Telegram backup: one kept on the panel server instead ({data}/before-autoremove.*)
-        let pass = crate::backup::backup_pass(app);
-        match tokio::task::block_in_place(|| crate::backup::make_archive(app, &pass)) {
-            Ok((bytes, name)) => {
-                let ext = if name.ends_with(".kbk") {
-                    "kbk"
-                } else {
-                    "tar.gz"
-                };
-                let path = format!("{}/before-autoremove.{}", app.data_dir(), ext);
-                if let Err(e3) = crate::util::write_private_bytes(&path, &bytes) {
-                    eprintln!(
-                        "auto-remove: the backup before it was not kept ({}; {}), removing anyway",
-                        e, e3
-                    );
-                }
-            }
-            Err(e2) => eprintln!(
-                "auto-remove: no backup before it ({}; {}), removing anyway",
-                e, e2
-            ),
-        }
-    }
-    // the backup took a while: a server that came back (or a setting switched off) in the meantime stays
-    let (on, hours, iran) = auto_settings(app);
-    let fresh = candidates(app);
-    for (key, name) in round.remove {
-        let still = on && fresh.iter().any(|c| c.0 == key && !c.3 && !(c.2 && !iran));
-        if !still || crate::migrate::frozen() {
-            eprintln!(
-                "auto-remove: {} is back (or auto-remove is off now): kept",
-                name
-            );
-            continue;
-        }
-        match crate::servers::purge_server(app, &key, true) {
-            Ok(_) => {
-                eprintln!(
-                    "auto-remove: {} was offline for {} hours: removed",
-                    name, hours
-                );
-                crate::backup::tell_admin(
-                    app,
-                    &format!(
-                        "🗑 {} · سرور «{}» بیش از {} ساعت آفلاین بود و از پنل حذف شد.",
-                        app.db.get("panel_name"),
-                        name,
-                        hours
-                    ),
-                )
-                .await;
-            }
-            Err((_, e)) => eprintln!("auto-remove: {}: {}", name, e),
-        }
-        edit_since(app, |m| m.remove(&key));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::{atomic::AtomicI64, Arc, Mutex};
-
-    #[test]
-    fn the_offline_warning_says_the_right_time() {
-        // 24 hours: the warning comes at 12 hours away, 12 left
-        assert_eq!(
-            super::warn_text("P", "X", 12 * 3600, 12 * 3600),
-            "⚠️ P · سرور «X» 12 ساعت است که آفلاین است و اگر برنگردد 12 ساعت دیگر خودکار حذف می‌شود."
-        );
-        // 1 hour: at 30 minutes (and 10 minutes late by the loop) it is minutes, not "0 hours"
-        assert_eq!(super::span_fa(1800), "30 دقیقه");
-        assert_eq!(super::span_fa(1200), "20 دقیقه");
-        assert_eq!(super::span_fa(0), "1 دقیقه");
-        assert_eq!(super::span_fa(3 * 3600 - 600), "3 ساعت");
-    }
-
-    fn test_app() -> (Arc<crate::App>, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-cleanup-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        let app = Arc::new(crate::App {
-            db,
-            env: HashMap::new(),
-            hy2_allowed: Mutex::new(HashMap::new()),
-            limits: Mutex::new(HashMap::new()),
-            reported: Mutex::new(HashMap::new()),
-            login_fails: Mutex::new(HashMap::new()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(HashMap::new()),
-        });
-        (app, dir)
-    }
-
-    fn c(id: &str, ir: bool, online: bool) -> (String, String, bool, bool) {
-        (id.to_string(), id.to_uppercase(), ir, online)
-    }
-
-    #[test]
-    fn an_offline_server_is_warned_then_removed_and_only_while_counted() {
-        let h = 24;
-        let list = vec![
-            c("a", false, false),
-            c("b", false, true),
-            c("ir", true, false),
-        ];
-        // auto-remove off: no clock runs, an old one is dropped
-        let mut m: super::Since = HashMap::from([("a".to_string(), (0, false))]);
-        assert_eq!(
-            super::decide(&mut m, &list, 100 * 3600, false, h, false),
-            super::Round::default()
-        );
-        assert!(m.is_empty());
-        // on: the clock starts now (not at some old time)
-        let t0 = 100 * 3600;
-        let r = super::decide(&mut m, &list, t0, true, h, false);
-        assert!(r.warn.is_empty() && r.remove.is_empty());
-        assert_eq!(m.get("a"), Some(&(t0, false)));
-        assert!(!m.contains_key("ir") && !m.contains_key("b"));
-        // long after with no warning yet: warned now, removed only on a later round
-        let r = super::decide(&mut m, &list, t0 + 30 * 3600, true, h, false);
-        assert_eq!(r.warn.len(), 1);
-        assert!(r.remove.is_empty());
-        let r = super::decide(&mut m, &list, t0 + 30 * 3600 + 600, true, h, false);
-        assert_eq!(r.remove, vec![("a".to_string(), "A".to_string())]);
-        // a server back online loses its clock
-        let back = vec![c("a", false, true), c("b", false, true)];
-        super::decide(&mut m, &back, t0 + 31 * 3600, true, h, false);
-        assert!(m.is_empty());
-        // all away at once: nothing counted
-        let all = vec![c("a", false, false), c("b", false, false)];
-        assert_eq!(
-            super::decide(&mut m, &all, t0, true, h, false),
-            super::Round::default()
-        );
-        assert!(m.is_empty());
-    }
-
-    #[test]
-    fn an_iran_relay_without_a_location_is_still_iran() {
-        let (app, dir) = test_app();
-        // no location set: one is a tunnel entry (so in Iran), one has an Iran IP, one is a plain exit abroad
-        app.db.set("tun_servers", r#"[{"id":"ir1","name":"Relay","token":"a"},{"id":"ir2","name":"IP","token":"b"},{"id":"de","name":"DE","token":"c"}]"#);
-        crate::tunnelapi::test_set(vec![crate::tunnelapi::Tunnel {
-            id: "t1".into(),
-            entry: "ir1".into(),
-            exit: "de".into(),
-            enabled: true,
-            ..Default::default()
-        }]);
-        app.db.set("exit_geo", r#"{"srv:ir2":{"cc":"IR"}}"#);
-        let c = super::candidates(&app);
-        let ir = |id: &str| c.iter().find(|x| x.0 == id).unwrap().2;
-        assert!(ir("ir1") && ir("ir2") && !ir("de"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn a_sweep_leaves_nothing_of_a_gone_server() {
@@ -520,16 +239,28 @@ mod tests {
         );
         // a second sweep finds nothing
         assert!(super::sweep(&app).is_empty());
-        // the offline clock and agent switches of gone servers go
-        app.db.set(
-            "offline_since",
-            r#"{"node:node-dead":[1,false],"node:live":[1,false],"gone-agent":[1,true]}"#,
-        );
+        // the agent switches, the counters and the notes named after a gone server go
         crate::access::set_agent_off(&app, "gone-agent", "xray", true).unwrap();
+        for k in [
+            "xray_prev_gone-agent",
+            "xray_ibprev_gone-agent",
+            "fw_guard_note_gone-agent",
+            "xray_prev_local",
+        ] {
+            app.db.set(k, "x");
+        }
+        app.db
+            .set("after_limit", r#"{"1":{"last":5,"src":{"Dead · hy2":7,"Dead2 · wg":3}},"2":{"last":5,"src":{"Dead · awg":1}}}"#);
         assert!(!super::sweep(&app).is_empty());
-        let s = app.db.get("offline_since");
-        assert!(s.contains("node:live") && !s.contains("node-dead") && !s.contains("gone-agent"));
         assert!(crate::access::agent_off(&app, "gone-agent").is_empty());
+        assert_eq!(app.db.keys_with("xray_prev_"), vec!["xray_prev_local"]);
+        assert!(app.db.keys_with("xray_ibprev_").is_empty());
+        assert!(app.db.keys_with("fw_guard_note_").is_empty());
+        super::forget_server(&app, "gone", "Dead");
+        assert_eq!(
+            app.db.get("after_limit"),
+            r#"{"1":{"last":5,"src":{"Dead2 · wg":3}}}"#
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

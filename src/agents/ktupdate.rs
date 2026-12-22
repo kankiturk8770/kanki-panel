@@ -192,18 +192,12 @@ pub fn install(i: &Install, bytes: &[u8], want: &str) -> Result<Done, String> {
 /// root 0755 (an agent before kanki-tunnel 4.0.1 made these 0700 and locked the controller out)
 fn shared_dir(d: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    if nix_root() {
+    if crate::util::is_root() {
         std::os::unix::fs::chown(d, Some(0), Some(0))
             .map_err(|e| format!("{}: {}", d.display(), e))?;
     }
     std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("{}: {}", d.display(), e))
-}
-
-/// Running as root (the agents do; a test does not, and cannot give files away)
-fn nix_root() -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail
-    unsafe { libc::geteuid() == 0 }
 }
 
 /// The panel server's own kanki-tunnel (its agent runs inside the panel): installed from the cache now

@@ -334,7 +334,11 @@ pub fn server_role(app: &App, sid: &str) -> Role {
 pub const IRAN_NO_XRAY: &str =
     "this server is in Iran: Xray runs only on servers abroad (users reach it through the tunnel)";
 
-fn in_iran(app: &App, sid: &str) -> bool {
+/// 4.0: and no VPN core either
+pub const IRAN_NO_CORES: &str =
+    "this server is in Iran: it only carries tunnels, the cores run on servers abroad";
+
+pub(crate) fn in_iran(app: &App, sid: &str) -> bool {
     sid != "local"
         && crate::agents::servers(app)
             .iter()
@@ -343,8 +347,15 @@ fn in_iran(app: &App, sid: &str) -> bool {
 
 /// Why agent server `sid` may not run `core` by its role or location (None = it may)
 pub fn server_refusal(app: &App, sid: &str, core: &str) -> Option<String> {
-    if core == "xray" && in_iran(app, sid) {
-        return Some(IRAN_NO_XRAY.to_string());
+    if in_iran(app, sid) {
+        return Some(
+            if core == "xray" {
+                IRAN_NO_XRAY
+            } else {
+                IRAN_NO_CORES
+            }
+            .to_string(),
+        );
     }
     let role = server_role(app, sid);
     (!role.allows(core)).then(|| role.refusal(core))
@@ -446,9 +457,9 @@ pub fn server_runs(app: &App, sid: &str, core: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// 4.0: a server located in Iran never runs Xray, even with no VPN node of its own (it was `hybrid` before)
+    /// 4.0: a server located in Iran runs no core at all, even with no VPN node of its own (it was `hybrid` before)
     #[test]
-    fn an_iran_server_never_runs_xray() {
+    fn an_iran_server_never_runs_a_core() {
         let app = crate::test_app();
         crate::agents::save_servers(
             &app,
@@ -470,9 +481,13 @@ mod tests {
             server_refusal(&app, "ir1", "xray").as_deref(),
             Some(IRAN_NO_XRAY)
         );
-        // only Xray: the VPN cores of an Iran server follow its role as before
-        assert!(server_allows(&app, "ir1", "wg"));
-        assert!(server_runs(&app, "de1", "xray"));
+        for c in ["wg", "awg", "hy2"] {
+            assert_eq!(
+                server_refusal(&app, "ir1", c).as_deref(),
+                Some(IRAN_NO_CORES)
+            );
+        }
+        assert!(server_runs(&app, "de1", "xray") && server_allows(&app, "de1", "wg"));
     }
 
     /// servers switched at the same time all keep their switch; damaged switches are never written over

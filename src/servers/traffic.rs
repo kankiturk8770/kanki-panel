@@ -29,12 +29,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const KEY: &str = "srv_traffic";
+/// after the card's name in the store: its counter is without the network's own noise (`nic`)
+const CLEAN: &str = "#ip";
 /// Tehran is UTC+3:30 all year
 const TEHRAN: i64 = 3 * 3600 + 1800;
 /// days kept for the table (today, 7 and 30 days)
 const KEEP_DAYS: i64 = 62;
 /// a server not heard from this long is dropped from the store
 const FORGET: i64 = 120 * 86400;
+/// a counter this little below the last one on the same boot is the same counter read a moment apart (`nic` puts it
+/// together from several kernel counters), not one that started again from 0
+const SLIP: u64 = 64 << 20;
 /// faster than this (bytes a second, 25 Gbit/s) no card moves: such a jump is a new starting point
 const MAX_RATE: f64 = 25e9 / 8.0;
 
@@ -84,6 +89,14 @@ impl Src {
         }
         let gap = (t - self.at).max(0);
         let same = nic == self.nic && boot == self.boot;
+        let steady = |now: u64, last: u64| {
+            if same && now < last && last - now < SLIP && last - now < last / 2 {
+                last
+            } else {
+                now
+            }
+        };
+        let (rx, tx) = (steady(rx, self.rx), steady(tx, self.tx));
         // what boot alone would not explain (a bad or foreign sample): a new starting point only
         let room = (gap.max(1) as f64 + 60.0) * MAX_RATE;
         // each counter on its own: one that went back started again from 0 (a 32-bit counter wrapped, the
@@ -154,10 +167,17 @@ pub fn note(app: &App, src: &str, net: &Value) {
     let (Some(rx), Some(tx)) = (net["rx"].as_u64(), net["tx"].as_u64()) else {
         return;
     };
-    let nic = net["if"].as_str().unwrap_or("");
-    if nic.is_empty() {
+    let card = net["if"].as_str().unwrap_or("");
+    if card.is_empty() {
         return;
     }
+    // a server that starts to leave the network's noise out counts from a new starting point (its counter is another
+    // one: far below the card's own)
+    let nic = &if net["clean"].as_bool() == Some(true) {
+        format!("{}{}", card, CLEAN)
+    } else {
+        card.to_string()
+    };
     let boot = net["boot"].as_str().unwrap_or("");
     let mut g = store(app).lock().unwrap_or_else(|e| e.into_inner());
     if g.m
@@ -208,6 +228,24 @@ fn save(app: &App) {
     app.db.set(KEY, &v);
 }
 
+/// Drops the history of the servers `gone` says are no longer in the panel ("a:<agent id>", "n:<node id>"); gives
+/// back what went
+pub fn forget(app: &App, gone: impl Fn(&str) -> bool) -> Vec<String> {
+    let out: Vec<String> = {
+        let mut g = store(app).lock().unwrap_or_else(|e| e.into_inner());
+        let l: Vec<String> = g.m.keys().filter(|k| gone(k)).cloned().collect();
+        for k in &l {
+            g.m.remove(k);
+        }
+        g.dirty = g.dirty || !l.is_empty();
+        l
+    };
+    if !out.is_empty() {
+        save(app);
+    }
+    out
+}
+
 pub fn router() -> Router<Arc<App>> {
     Router::new().route("/api/servers/traffic", get(table))
 }
@@ -255,7 +293,7 @@ fn row(s: &Src, t: i64) -> Value {
     // the speed of the last two samples, while they are fresh
     let fresh = t - s.at < FRESH;
     json!({
-        "nic": s.nic, "since": s.since, "at": s.at,
+        "nic": s.nic.trim_end_matches(CLEAN), "since": s.since, "at": s.at,
         "live": [if fresh { s.rrx } else { 0.0 }, if fresh { s.rtx } else { 0.0 }],
         "today": s.sum(today), "yesterday": s.days.get(&(today - 1)).copied().unwrap_or((0, 0)),
         "d7": s.sum(today - 6), "d30": s.sum(today - 29), "total": (s.trx, s.ttx), "days": days,
@@ -308,6 +346,21 @@ mod tests {
         // the same sample again changes nothing
         assert!(!s.note("eth0", "b1", 51 * G, 71 * G, t + 90));
         assert_eq!((s.trx, s.ttx), (G, G));
+    }
+
+    #[test]
+    fn a_counter_read_a_moment_apart_is_not_a_restart() {
+        let mut s = Src::default();
+        let t = 1_800_000_000;
+        s.note("eth0#ip", "b1", 50 * G, 70 * G, t);
+        // 1 MB back on the same boot: nothing happened, the total does not jump by 50 GB
+        s.note("eth0#ip", "b1", 50 * G - (1 << 20), 70 * G + 5, t + 30);
+        assert_eq!((s.trx, s.ttx, s.rx), (0, 5, 50 * G));
+        // the clean counter follows the card's own: a new starting point, not a restart from 0
+        let mut s = Src::default();
+        s.note("eth0", "b1", 200 * G, 9 * G, t);
+        s.note("eth0#ip", "b1", 14 * G, 9 * G, t + 30);
+        assert_eq!((s.trx, s.ttx), (0, 0));
     }
 
     #[test]

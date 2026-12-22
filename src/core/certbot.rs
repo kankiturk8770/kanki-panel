@@ -510,6 +510,51 @@ pub fn health(domain: &str) -> serde_json::Value {
     })
 }
 
+/// The certificates this machine itself has to keep alive: (domain, server id). The panel's own, and the Iran
+/// subscription domain's, which the panel holds since 3.72
+pub fn watched(app: &crate::App) -> Vec<(String, String)> {
+    let own = app.env.get("DOMAIN").cloned().unwrap_or_default();
+    let mut v = vec![(own.trim().to_ascii_lowercase(), "local".to_string())];
+    let sub = crate::subiran::settings(app);
+    if !sub.server.is_empty() {
+        v.push((sub.domain.trim().to_ascii_lowercase(), sub.server));
+    }
+    v.retain(|(d, _)| valid_domain(d) && have(d));
+    v
+}
+
+/// The services of Kanki's own that used a certificate and are gone from this server let go of it (`forget`): the
+/// panel kept renewing the domain of an Xray it no longer ran, and failed, twice a day. Blocking.
+pub fn forget_unused() {
+    let Ok(rd) = std::fs::read_dir(STATE_DIR) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(d) = name.strip_suffix(".units").filter(|d| valid_domain(d)) else {
+            continue;
+        };
+        for u in units(d) {
+            let ours = u.starts_with("kanki-") && u.ends_with(".service");
+            if ours && !Path::new(&format!("/etc/systemd/system/{}", u)).exists() {
+                mark_ours(d);
+                forget(d, &u);
+            }
+        }
+    }
+}
+
+/// A certificate certbot renews through Kanki's own webroot was taken by Kanki, by a version that did not mark it yet
+fn mark_ours(domain: &str) {
+    let conf = std::fs::read_to_string(format!("/etc/letsencrypt/renewal/{}.conf", domain))
+        .unwrap_or_default();
+    if conf.contains(WEBROOT) && !Path::new(&ours_file(domain)).exists() {
+        if let Err(e) = std::fs::write(ours_file(domain), "1") {
+            eprintln!("certbot: {}: {}", ours_file(domain), e);
+        }
+    }
+}
+
 /// Get the certificate of `domain` if it is not there yet; `restart` = services that use it (restarted when
 /// it is taken or renewed). Blocking.
 pub fn ensure(domain: &str, restart: &[&str]) -> Result<(), String> {
@@ -1017,6 +1062,7 @@ fn renew(domain: &str) -> Result<(), String> {
 pub fn renew_loop() {
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(1800));
+        forget_unused();
         renew_due();
         std::thread::sleep(std::time::Duration::from_secs(12 * 3600 - 1800));
     });

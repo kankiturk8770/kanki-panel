@@ -220,7 +220,7 @@ async function noKey(p, where) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu', '--autoplay-policy=no-user-gesture-required'] });
   for (const vp of [{ width: 360, height: 780 }, { width: 390, height: 844 }, { width: 412, height: 915 }, { width: 430, height: 932 }, { width: 1280, height: 800 }]) {
     const w = `${vp.width}x${vp.height}`;
     const { p, ctx, errors } = await page(browser, vp);

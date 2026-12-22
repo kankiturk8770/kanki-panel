@@ -953,7 +953,17 @@ pub fn exe_path() -> std::io::Result<std::path::PathBuf> {
 /// or a build for another machine leaves the server running as it was. Nothing else is touched: the
 /// settings (`/etc/kanki/*.env`, the saved tunnels) stay as they are.
 pub fn swap_program(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    swap_program_as(path, bytes, "kanki-panel")
+    // the program that runs now stays next to it: without a way back nothing is replaced
+    crate::selfup::keep_prev(path)?;
+    swap_program_as(path, bytes, "kanki-panel")?;
+    crate::selfup::swapped();
+    Ok(())
+}
+
+/// Is this process root?
+pub fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail
+    unsafe { libc::geteuid() == 0 }
 }
 
 /// `swap_program` for a program whose `version` answers "`name` <version>" (kanki-tunnel's too)
@@ -1334,8 +1344,12 @@ mod exe_tests {
         let new = b"#!/bin/sh\necho kanki-panel 9.9.9\n";
         super::swap_program(&f, new).unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), new);
-        // nothing else is left next to it
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        // the program before it stays next to it (the rollback), and nothing else
+        assert_eq!(
+            std::fs::read(d.join("kanki-panel.prev")).unwrap(),
+            b"old".to_vec()
+        );
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

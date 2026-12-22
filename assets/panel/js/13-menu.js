@@ -6,17 +6,16 @@
 
 // ---------------------------------------------------------------- sections and menu
 // [section key, label, icon, [[page, sub page, tab label], ...], menu group]
-// (3.41) the menu in six groups: what you look at, who uses it, how they connect, the machines,
-// selling, and running the panel. The cores are one section: its tabs are the core bar (the eight
-// cores side by side, DNS among them); the VPN overview opens it.
-// (3.71) five sections, the same on a desktop and in the phone's bottom bar; each one's pages are its tabs:
-// Home (dashboard, logs) · Users · Infrastructure (servers and their roles, the cores, tunnels, ports) ·
-// Reports (traffic, the bot) · Settings (settings, security, backup and move)
+// (4.0) one section for one thing, all of them in sight: the tunnels, the cores and the firewall each have their own
 var SECS=[
- ['home','Home','dash',[['dash','','Dashboard'],['logs','','Logs']],'Overview'],
- ['users','Users','users',[['users','','Users'],['trials','','Trials'],['plans','','Plans']],'Users'],
- ['infra','Infrastructure','nodes',[['nodes','','Servers'],['vpn','','Cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['xray','status','Xray'],['tunnels','','Tunnels'],['ports','','Ports & firewall']],'Infrastructure'],
- ['reports','Reports','traffic',[['traffic','','Traffic'],['bot','','Bot'],['audit','','Audit']],'Reports'],
+ ['home','Dashboard','dash',[['dash','','Dashboard']],'Overview'],
+ ['reports','Reports','logs',[['logs','','Logs'],['traffic','','Traffic']],'Overview'],
+ ['users','Users','users',[['users','','Users'],['trials','','Trials']],'Customers'],
+ ['sales','Sales','card',[['plans','','Plans'],['bot','','Bots']],'Customers'],
+ ['servers','Servers','nodes',[['nodes','','Servers']],'Network'],
+ ['tunnels','Tunnels','tunnel',[['tunnels','','Tunnels']],'Network'],
+ ['cores','Cores','cores',[['vpn','','All cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['xray','status','Xray']],'Network'],
+ ['firewall','Firewall','shield2',[['firewall','','Firewall']],'Network'],
  ['settings','Settings','settings',[['settings','','Settings'],['security','','Security'],['backup','','Backup & move']],'System']];
 // the cores: their tabs carry a live dot
 var CORES=['wg','awg','hy2','xray'];
@@ -24,7 +23,7 @@ function secOf(p){for(var i=0;i<SECS.length;i++)if(SECS[i][3].some(function(x){r
 window.V37={secOf:secOf,SECS:SECS,CORES:CORES,watchPg:watchPg,drawSecTabs:drawSecTabs};
 
 // ---------------------------------------------------------------- the core bar
-// One row: «Overview» on its own, then the eight cores in one rail that scrolls inside itself
+// One row: the section's first page on its own, then the others in one rail that scrolls inside itself
 // (never the page) with a fade at the edge that has more; the open core is scrolled into sight.
 function secTabsHtml(p){var s=secOf(p);if(s[3].length<2)return '';
  var ov=s[3][0],cur=function(x){return x[0]==p};
@@ -95,17 +94,13 @@ var V=V37;
 
 // ---------------------------------------------------------------- menu: groups of what belongs together
 // [section key, label, icon, [[page, sub page, tab label], ...], group]
-function secBy(k){for(var i=0;i<V.SECS.length;i++)if(V.SECS[i][0]==k)return V.SECS[i];return V.SECS[0]}
-window.grpOf=function(p){return V.secOf(p)[4]||''};
 
 
 // phones (3.48, as the owner liked it): every section in the bottom bar, one row that scrolls sideways inside itself;
 // no «More» sheet. The open section is kept in sight.
-var BARN={home:'Home',users:'Users',infra:'Infrastructure',reports:'Reports',settings:'Settings'};
 window.navBar=function(){
  return '<nav class="kmb kmb2" id="mbar" aria-label="'+esc(t('Main menu'))+'">'+V.SECS.map(function(s){var f=s[3][0];
-  return '<a href="#'+f[0]+'" data-p="'+f[0]+'" data-sec="'+s[0]+'">'+ic(s[2],20)+'<span>'+t(BARN[s[0]]||s[1])+'</span></a>'}).join('')+'</nav>'+
-  '<div class="ksh-scrim" id="k38scrim" onclick="k38More(0)"></div><div class="ksh" id="msheet" role="dialog" aria-modal="true" aria-label="'+esc(t('All sections'))+'" tabindex="-1"></div>'};
+  return '<a href="#'+f[0]+'" data-p="'+f[0]+'" data-sec="'+s[0]+'">'+ic(s[2],20)+'<span>'+t(s[1])+'</span></a>'}).join('')+'</nav>'};
 window.mbarShow=function(){var r=$('#mbar'),a=r&&r.querySelector('a.on');if(!a||r.scrollWidth<=r.clientWidth+1)return;
  var rr=r.getBoundingClientRect(),ar=a.getBoundingClientRect();if(ar.left<rr.left+24||ar.right>rr.right-24)r.scrollLeft+=(ar.left+ar.width/2)-(rr.left+rr.width/2)};
 

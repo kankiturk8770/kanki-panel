@@ -946,26 +946,28 @@ async fn one_switch_per_core_on_each_server() {
     );
 }
 
-/// 3.65: a server inside Iran without its VPN part has the same six switches as one abroad: a VPN core
-/// switched on asks its agent to install the VPN part, and starts when it joins
+/// A server without its VPN part: a VPN core switched on asks its agent to install it, and starts when it joins. One
+/// inside Iran runs no core at all (4.0): every switch is refused and nothing is asked of it
 #[tokio::test]
-async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
+async fn a_core_switched_on_installs_the_vpn_part_abroad_and_never_in_iran() {
     let app = crate::test_app();
     let mut list = crate::agents::servers(&app);
-    list.push(crate::agents::TServer {
-        id: "ir65".into(),
-        name: "Tehran".into(),
-        loc: "iran".into(),
-        token: "t".repeat(40),
-        ..Default::default()
-    });
+    for (id, name, loc) in [("ir65", "Tehran", "iran"), ("de65", "Berlin", "abroad")] {
+        list.push(crate::agents::TServer {
+            id: id.into(),
+            name: name.into(),
+            loc: loc.into(),
+            token: "t".repeat(40),
+            ..Default::default()
+        });
+    }
     crate::agents::save_servers(&app, &list);
     let admin = token(&app, "nodes");
     // strangers and a weak token change nothing
     let (st, _) = call(
         &app,
         Method::POST,
-        "/api/servers/ir65/cores",
+        "/api/servers/de65/cores",
         None,
         Some(json!({"wg": true})),
     )
@@ -975,7 +977,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     let (st, _) = call(
         &app,
         Method::POST,
-        "/api/servers/ir65/cores",
+        "/api/servers/de65/cores",
         Some(&weak),
         Some(json!({"wg": true})),
     )
@@ -985,7 +987,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     let (st, _) = call(
         &app,
         Method::POST,
-        "/api/servers/ir65/cores",
+        "/api/servers/de65/cores",
         Some(&admin),
         Some(json!({"wg": true})),
     )
@@ -993,38 +995,50 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     assert_eq!(st, StatusCode::CONFLICT);
     assert!(crate::agents::servers(&app)
         .iter()
-        .any(|s| s.id == "ir65" && s.join.is_empty() && s.cores.is_empty()));
-    // every VPN switch can be flipped; Xray never runs in Iran (4.0)
-    let st0 = crate::servers::cores_state(&app, "ir65");
-    for c in ["wg", "awg", "hy2"] {
+        .any(|s| s.id == "de65" && s.join.is_empty() && s.cores.is_empty()));
+    let st0 = crate::servers::cores_state(&app, "de65");
+    for c in ["wg", "awg", "hy2", "xray"] {
         assert_eq!(st0["cores"][c]["can"], true, "{}: {}", c, st0);
     }
-    assert_eq!(st0["cores"]["xray"]["can"], false, "{}", st0);
-    assert_eq!(st0["cores"]["xray"]["why"], crate::access::IRAN_NO_XRAY);
-    let (st, _) = call(
-        &app,
-        Method::POST,
-        "/api/servers/ir65/cores",
-        Some(&admin),
-        Some(json!({"xray": true})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert!(!crate::xray::panel::has_server(&app, "ir65"));
+    // in Iran: no switch, connected or not
     crate::agents::test_seen("ir65", crate::VERSION);
+    let st0 = crate::servers::cores_state(&app, "ir65");
+    for (c, why) in [
+        ("wg", crate::access::IRAN_NO_CORES),
+        ("awg", crate::access::IRAN_NO_CORES),
+        ("hy2", crate::access::IRAN_NO_CORES),
+        ("xray", crate::access::IRAN_NO_XRAY),
+    ] {
+        assert_eq!(st0["cores"][c]["can"], false, "{}: {}", c, st0);
+        assert_eq!(st0["cores"][c]["why"], why);
+        let (st, _) = call(
+            &app,
+            Method::POST,
+            "/api/servers/ir65/cores",
+            Some(&admin),
+            Some(json!({ c: true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{}", c);
+    }
+    assert!(!crate::xray::panel::has_server(&app, "ir65"));
+    assert!(crate::agents::servers(&app)
+        .iter()
+        .any(|s| s.id == "ir65" && s.join.is_empty() && s.cores.is_empty() && s.setup_at == 0));
+    crate::agents::test_seen("de65", crate::VERSION);
     // two switches flipped at the same time: both are asked for, one install
     let (a, b) = tokio::join!(
         call(
             &app,
             Method::POST,
-            "/api/servers/ir65/cores",
+            "/api/servers/de65/cores",
             Some(&admin),
             Some(json!({"wg": true}))
         ),
         call(
             &app,
             Method::POST,
-            "/api/servers/ir65/cores",
+            "/api/servers/de65/cores",
             Some(&admin),
             Some(json!({"hy2": true}))
         ),
@@ -1038,7 +1052,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     );
     let s = crate::agents::servers(&app)
         .into_iter()
-        .find(|s| s.id == "ir65")
+        .find(|s| s.id == "de65")
         .unwrap();
     assert_eq!(s.cores, vec!["wg".to_string(), "hy2".to_string()]);
     assert!(
@@ -1047,7 +1061,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
             && s.join.len() == 40
             && s.ports.len() == crate::servers::PROTOS.len()
     );
-    let st1 = crate::servers::cores_state(&app, "ir65");
+    let st1 = crate::servers::cores_state(&app, "de65");
     assert_eq!(
         (
             st1["installing"].as_bool(),
@@ -1060,7 +1074,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     let (st, _) = call(
         &app,
         Method::POST,
-        "/api/servers/ir65/cores",
+        "/api/servers/de65/cores",
         Some(&admin),
         Some(json!({"wg": false})),
     )
@@ -1068,7 +1082,7 @@ async fn an_iran_server_switches_on_vpn_cores_like_one_abroad() {
     assert_eq!(st, StatusCode::OK);
     let s = crate::agents::servers(&app)
         .into_iter()
-        .find(|s| s.id == "ir65")
+        .find(|s| s.id == "de65")
         .unwrap();
     assert_eq!(s.cores, vec!["hy2".to_string()]);
     // the same join token: the running install was not asked twice

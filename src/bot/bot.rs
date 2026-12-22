@@ -859,7 +859,7 @@ fn bot_key(k: &str) -> bool {
     if let Some(b) = k.strip_prefix("btn_") {
         return !b.is_empty() && b.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     }
-    crate::miniapp::BOT_KEYS.contains(&k) || k == "backup_on" || is_text_key(k)
+    crate::miniapp::BOT_KEYS.contains(&k) || is_text_key(k)
 }
 
 fn is_text_key(k: &str) -> bool {
@@ -1302,6 +1302,8 @@ struct Plan {
     style: String,
     /// made for one custom purchase (any volume and days, from the mini app): never listed, still payable
     custom: bool,
+    /// deleted by the admin, kept only for a purchase that is still open (`plans::GONE`)
+    gone: bool,
     /// the tier it sells (3.78): "vip" (every protocol and the Kanki app), "pro" (+ AmneziaVPN / WireGuard) or
     /// "basic" (only the V2Ray subscription)
     service: String,
@@ -1771,7 +1773,7 @@ fn all_plans_now(db: &crate::db::Db) -> Vec<(Plan, bool)> {
         let active: i64 = r.get(7)?;
         Ok((Plan {
             id: r.get(0)?, name: r.get(1)?, days: r.get(2)?, gb: r.get(3)?, toman: r.get(4)?, usd: r.get(5)?, conns: r.get(6)?,
-            countries: r.get(8)?, category: r.get(9)?, style: r.get(10)?, custom: active == 2,
+            countries: r.get(8)?, category: r.get(9)?, style: r.get(10)?, custom: active == 2, gone: active == crate::plans::GONE,
             service: crate::api::plan_service(&r.get::<_, String>(11)?),
             badge: r.get(12)?, old_toman: r.get(13)?,
         }, active == 1))
@@ -4836,11 +4838,6 @@ impl Bot {
         }
     }
 
-    /// The encrypted full backup (`backup::sealed_archive`: off the async threads, one at a time)
-    async fn archive(&self) -> Result<(Vec<u8>, String), String> {
-        crate::backup::sealed_archive(self.app.clone()).await
-    }
-
     /// The gateway reference of a waiting order (an authority, a payment id, a memo); Err when it is not stored (the
     /// payment could never be matched, so it must not start)
     fn order_ref(&self, oid: i64, reference: &str) -> Result<(), String> {
@@ -7310,19 +7307,8 @@ impl Bot {
             vec![b("👥 کاربران و اتصالات", "ag:u")],
             vec![b("⚙️ تنظیمات و تعرفه پلن‌ها", "ag:s")],
             vec![b("📢 پیام همگانی و ابزارها", "ag:t")],
-            vec![b(
-                "📡 وضعیت مسیرها",
-                &format!(
-                    "webapp:miniapp:{}?admin=paths",
-                    crate::miniapp::url(&self.app)
-                ),
-            )],
             vec![b("⬅️ بازگشت", "home")],
         ];
-        // with the report bot the panel's own state lives there; the sales bot is for sales
-        if crate::monitor::on() {
-            rows.remove(4);
-        }
         // the whole management in one place (3.48): the admin mini app
         if mini.starts_with("https://") {
             rows.insert(
@@ -7359,12 +7345,7 @@ impl Bot {
                         b("➕ ساخت کانفیگ", "a:mk"),
                     ],
                     vec![b("🎁 هدیه حجم و زمان (جبران قطعی)", "a:gift")],
-                    // the servers' state lives in the report bot when there is one
-                    if crate::monitor::on() {
-                        vec![b("🎁 تست رایگان", "a:trial")]
-                    } else {
-                        vec![b("🎁 تست رایگان", "a:trial"), b("🖥 نودها", "a:nodes")]
-                    },
+                    vec![b("🎁 تست رایگان", "a:trial")],
                     back,
                 ],
             ),
@@ -7382,7 +7363,7 @@ impl Bot {
                 "📢 <b>پیام همگانی و ابزارها</b>",
                 vec![
                     vec![b("📣 پیام همگانی", "a:bc"), b("📌 سنجاق برای همه", "a:bcp")],
-                    vec![b("📢 کانال هوشمند", "a:ch"), b("💾 بکاپ الان", "a:backup")],
+                    vec![b("📢 کانال هوشمند", "a:ch")],
                     back,
                 ],
             ),
@@ -7549,16 +7530,6 @@ impl Bot {
                     true
                 }
             }
-            // read-only: how well each server pair carries a game now (tunnel/quality.rs)
-            "a:paths" => {
-                let txt = crate::tunnelapi::report(&self.app);
-                let kb = ik(vec![
-                    vec![b("🔄 تازه کردن", "a:paths")],
-                    vec![b("⬅️ پنل مدیریت", "adm")],
-                ]);
-                self.edit(chat, mid, &txt, Some(kb)).await;
-                true
-            }
             "a:search" => {
                 set_wait(Wait::Search);
                 {
@@ -7597,7 +7568,7 @@ impl Bot {
                 let mut kb: Kb = self
                     .plans(false)
                     .into_iter()
-                    .filter(|(p, _)| !p.custom)
+                    .filter(|(p, _)| !p.custom && !p.gone)
                     .map(|(p, a)| vec![b(&plan_label(&p, a), &format!("pv:{}", p.id))])
                     .collect();
                 kb.push(vec![b("➕ افزودن پلن", "pa"), b("📂 دسته‌بندی‌ها", "a:cats")]);
@@ -7824,33 +7795,6 @@ impl Bot {
                     vec![b("⬅️ پنل مدیریت", "adm")]]))).await;
                 true
             }
-            "a:nodes" => {
-                let txt: Vec<String> = db
-                    .nodes()
-                    .iter()
-                    .map(|n| {
-                        format!(
-                            "{} <b>{}</b> · {}",
-                            if n.online { "🟢" } else { "🔴" },
-                            esc(&n.name),
-                            if n.enabled { "فعال" } else { "خاموش" }
-                        )
-                    })
-                    .collect();
-                {
-                    self.edit(
-                        chat,
-                        mid,
-                        &format!(
-                            "🖥 <b>نودها</b>\n\n{}\n\nافزودن نود از پنل وب انجام می‌شود.",
-                            txt.join("\n")
-                        ),
-                        back,
-                    )
-                    .await;
-                    true
-                }
-            }
             "a:disc" => {
                 let rows: Vec<(String, i64, i64)> =
                     match db.rows("SELECT code,percent,uses_left FROM discounts", [], |r| {
@@ -7937,28 +7881,6 @@ impl Bot {
                 }
                 set_wait(Wait::BroadcastPin);
                 self.edit(chat, mid, "📌 پیامی که می‌خواید برای همه سنجاق بشه رو بفرستید.\n(یا اول همون پیام رو همین‌جا تو چت ربات سنجاق کنید و دوباره این دکمه رو بزنید.)", back).await;
-                true
-            }
-            "a:backup" => {
-                match self.archive().await {
-                    Ok((bytes, name)) => {
-                        self.send_doc(
-                            chat,
-                            bytes,
-                            &name,
-                            "💾 بکاپ کامل پنل (رمزدار — رمز در پنل > بکاپ)",
-                        )
-                        .await;
-                    }
-                    Err(e) => {
-                        self.send(
-                            chat,
-                            &format!("⚠️ بکاپ ساخته نشد: <code>{}</code>", esc(&e)),
-                            None,
-                        )
-                        .await;
-                    }
-                }
                 true
             }
             "a:ch" | "a:cht" => {
@@ -8064,15 +7986,6 @@ impl Bot {
                                 "tg:warn_on",
                             ),
                         ],
-                        // with the report bot the daily backup is its job (and its switch is there)
-                        if crate::monitor::on() {
-                            vec![]
-                        } else {
-                            vec![b(
-                                &format!("{} بکاپ روزانه", self.onoff("backup_on")),
-                                "tg:backup_on",
-                            )]
-                        },
                         vec![
                             b("✏️ پشتیبانی", "set:support"),
                             b("✏️ کانال اجباری", "set:channel"),
@@ -8096,7 +8009,7 @@ impl Bot {
     fn categories(&self) -> Vec<(String, usize)> {
         let mut out: Vec<(String, usize)> = vec![];
         for (p, _) in self.plans(false) {
-            if p.category.is_empty() || p.custom {
+            if p.category.is_empty() || p.custom || p.gone {
                 continue;
             }
             if let Some(i) = out.iter().position(|c| c.0 == p.category) {
@@ -8110,7 +8023,11 @@ impl Bot {
     }
 
     async fn plan_view(&self, chat: i64, mid: i64, id: i64) {
-        let Some((p, active)) = self.plans(false).into_iter().find(|x| x.0.id == id) else {
+        let Some((p, active)) = self
+            .plans(false)
+            .into_iter()
+            .find(|x| x.0.id == id && !x.0.gone)
+        else {
             return self
                 .edit(
                     chat,
@@ -8181,7 +8098,7 @@ impl Bot {
         let plans: Vec<String> = self
             .plans(false)
             .into_iter()
-            .filter(|x| x.0.category == name && !x.0.custom)
+            .filter(|x| x.0.category == name && !x.0.custom && !x.0.gone)
             .map(|x| format!("• {}", esc(&x.0.name)))
             .collect();
         let kb = ik(vec![
@@ -8449,7 +8366,7 @@ impl Bot {
                 db.set(rest, if db.on(rest) { "0" } else { "1" });
                 let to = match rest {
                     "trial_on" => "a:trial",
-                    "sales_on" | "warn_on" | "backup_on" => "a:gen",
+                    "sales_on" | "warn_on" => "a:gen",
                     _ => "a:pay",
                 };
                 self.admin_view(uid, chat, mid, to).await;
@@ -8629,9 +8546,7 @@ impl Bot {
             }
             "pdy" => {
                 let id: i64 = rest.parse().unwrap_or(0);
-                // a plan a purchase points at is only retired (a payment approved later still finds it); a custom
-                // purchase or an upgrade invoice is never removed here
-                match db.immediate(|c| crate::api::remove_plans(c, Some(id))) {
+                match db.immediate(|c| crate::plans::remove(c, Some(id))) {
                     Ok(_) => {
                         self.admin_view(uid, chat, mid, "a:plans").await;
                     }
@@ -9202,7 +9117,7 @@ impl Bot {
                 let r = plan_field(&f, v).and_then(|(col, val)| {
                     db.exec(
                         &format!(
-                            "UPDATE plans SET {}=?1 WHERE id=?2 AND COALESCE(active,1)<>2",
+                            "UPDATE plans SET {}=?1 WHERE id=?2 AND COALESCE(active,1) IN (0,1)",
                             col
                         ),
                         &[&val, &id],
@@ -9870,7 +9785,7 @@ impl Bot {
             let told: i64 = self.db().get("bot_conflict_told").parse().unwrap_or(0);
             if now() - conflict < 300 && now() - told > 6 * 3600 {
                 self.db().set("bot_conflict_told", &now().to_string());
-                crate::monitor::notify("⚠️ <b>یک برنامه‌ی دیگر هم از همین ربات فروش استفاده می‌کند</b> (مثلاً پنل روی سرور قبلی هنوز روشن است).\nهر دو به مشتری‌ها جواب می‌دهند و هر دو در کانال پست می‌گذارند. پنل قدیمی را خاموش کن: <code>systemctl disable --now kanki-panel</code>", None).await;
+                self.notify_admins_pub("⚠️ <b>یک برنامه‌ی دیگر هم از همین ربات فروش استفاده می‌کند</b> (مثلاً پنل روی سرور قبلی هنوز روشن است).\nهر دو به مشتری‌ها جواب می‌دهند و هر دو در کانال پست می‌گذارند. پنل قدیمی را خاموش کن: <code>systemctl disable --now kanki-panel</code>", None).await;
             }
             // پرداخت‌های ارزی خودکار
             let waiting: Vec<i64> = self
@@ -9897,36 +9812,9 @@ impl Bot {
             if tick.is_multiple_of(5) && self.db().on("warn_on") {
                 self.retention(now()).await;
             }
-            // بکاپ روزانه برای ادمین‌ها: once a Tehran day (the day is kept in the database, so a restart neither skips
-            // nor repeats it), marked only when it was made and sent
-            let day = ((now() + TEHRAN_OFFSET) / 86400).to_string();
-            if self.db().on("backup_on")
-                && !crate::monitor::on()
-                && self.db().get(BACKUP_DAY_KEY) != day
-            {
-                match self.archive().await {
-                    Ok((bytes, name)) => {
-                        let mut sent = false;
-                        for a in self.admins.clone() {
-                            sent |= self
-                                .send_doc(a, bytes.clone(), &name, "💾 بکاپ خودکار روزانه")
-                                .await;
-                        }
-                        if sent {
-                            self.db().set(BACKUP_DAY_KEY, &day);
-                        }
-                    }
-                    Err(e) => eprintln!("bot: the daily backup was not made: {}", e),
-                }
-            }
         }
     }
 }
-
-/// Tehran's offset from UTC in seconds (+03:30)
-const TEHRAN_OFFSET: i64 = 12_600;
-/// The Tehran day (days since 1970) of the last daily backup the bot sent
-const BACKUP_DAY_KEY: &str = "bot_backup_day";
 
 /// One step of sending the app's files: what to send now
 fn app_step_text(step: usize) -> String {
@@ -10107,43 +9995,6 @@ async fn ton_usd(app: &crate::App) -> Option<f64> {
         .await
         .map(|r| r.ton_usd)
         .filter(|x| x.is_finite() && *x > 0.0)
-}
-
-/// The admin alert of one watched thing: a server (node / tunnel server) down or back, a tunnel cut or
-/// back while both its servers are up, a tunnel's round trip too high or normal again
-pub(crate) fn alert_text(key: &str, name: &str, ok: bool, detail: &str) -> String {
-    let n = esc(name);
-    match (key.split(':').next().unwrap_or(""), ok) {
-        ("tu", false) => format!("🔴 <b>{}</b> قطع است (هر دو سرورش آنلاین‌اند)", n),
-        ("tu", true) => format!("🟢 <b>{}</b> دوباره وصل شد", n),
-        ("tp", false) => format!("🟠 پینگ <b>{}</b> بالاست: <b>{} ms</b>", n, detail),
-        ("tp", true) => format!("🟢 پینگ <b>{}</b> عادی شد: {} ms", n, detail),
-        ("pq", false) => format!("🟠 مسیر <b>{}</b> پر افت شده\n{}\n\nبازی و تماس روی این مسیر لگ می‌زند. جزئیات هر تانل در «📡 وضعیت مسیرها».", n, esc(detail)),
-        ("pq", true) => format!("🟢 مسیر <b>{}</b> دوباره خوب شد\n{}", n, esc(detail)),
-        (_, false) => format!("🔴 <b>{}</b> آفلاین است", n),
-        (_, true) => format!("🟢 <b>{}</b> دوباره آنلاین شد", n),
-    }
-}
-
-#[cfg(test)]
-mod path_alert_tests {
-    use super::*;
-
-    #[test]
-    fn a_path_alert_names_the_path_and_its_numbers() {
-        let bad = alert_text(
-            "pq:a|b",
-            "IRAN1 ↔ GERMANY",
-            false,
-            "پینگ 75ms · افت 6% · لرزش 40ms",
-        );
-        assert!(
-            bad.starts_with("🟠 مسیر <b>IRAN1 ↔ GERMANY</b> پر افت شده") && bad.contains("افت 6%"),
-            "{}",
-            bad
-        );
-        assert!(alert_text("pq:a|b", "IRAN1 ↔ GERMANY", true, "x").starts_with("🟢 مسیر"));
-    }
 }
 
 #[cfg(test)]
@@ -11127,19 +10978,38 @@ mod flow_tests {
         tap(&bot, from(ADMIN, "Admin", "admin"), "adm").await;
         let g: Vec<String> = buttons(&log, ADMIN).into_iter().map(|b| b.1).collect();
         // first the whole management in the admin mini app (3.48), then the four groups
-        assert_eq!(g.len(), 7);
+        assert_eq!(g.len(), 6);
         assert!(g[0].ends_with("/tg/?admin=bot"), "{}", g[0]);
         assert_eq!(&g[1..5], &["ag:o", "ag:u", "ag:s", "ag:t"]);
-        assert_eq!(g[6], "home");
-        // «📡 وضعیت مسیرها» opens the paths page of the mini app
-        assert!(g[5].ends_with("/tg/?admin=paths"), "{}", g[5]);
-        // an old report message's button still works: read-only, it only refreshes or goes back
-        tap(&bot, from(ADMIN, "Admin", "admin"), "a:paths").await;
-        let pb: Vec<String> = buttons(&log, ADMIN).into_iter().map(|b| b.1).collect();
-        assert_eq!(pb, vec!["a:paths", "adm"]);
-        // and a customer cannot open it
-        tap(&bot, from(buyer, "Nima", "nima"), "a:paths").await;
-        assert!(!buttons(&log, buyer).iter().any(|b| b.1 == "a:paths"));
+        assert_eq!(g[5], "home");
+        // 4.0: the sales bot only sells: no backup, no server or tunnel state, on any of its admin pages, and an old
+        // message's button for one does nothing
+        for page in ["adm", "ag:o", "ag:u", "ag:s", "ag:t", "a:gen"] {
+            tap(&bot, from(ADMIN, "Admin", "admin"), page).await;
+            for (text, data, _) in buttons(&log, ADMIN) {
+                assert!(
+                    !["a:backup", "a:paths", "a:nodes", "tg:backup_on"].contains(&data.as_str())
+                        && !text.contains("بکاپ")
+                        && !data.contains("admin=paths"),
+                    "{}: {} {}",
+                    page,
+                    text,
+                    data
+                );
+            }
+        }
+        let docs = |log: &Log| {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, _)| m == "sendDocument")
+                .count()
+        };
+        let before = docs(&log);
+        for old in ["a:backup", "a:paths", "a:nodes"] {
+            tap(&bot, from(ADMIN, "Admin", "admin"), old).await;
+        }
+        assert_eq!(docs(&log), before);
         tap(&bot, from(ADMIN, "Admin", "admin"), "ag:s").await;
         assert!(buttons(&log, ADMIN).iter().any(|b| b.1 == "a:plans"));
         tap(&bot, from(ADMIN, "Admin", "admin"), "a:plans").await;
@@ -13362,7 +13232,7 @@ mod flow_tests {
         assert!(on
             .iter()
             .any(|p| p.1 == 90000 && p.2.is_empty() && p.4 == "basic"));
-        // the plan nobody bought is gone; the sold one stays (retired) for its order
+        // the replaced plans are gone, sold or not (the order keeps what it needs of its plan)
         let left = |n: &str| {
             db.with(|c| {
                 c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| {
@@ -13371,12 +13241,7 @@ mod flow_tests {
                 .unwrap()
             })
         };
-        assert_eq!(left("Old"), 0);
-        let st: i64 = db.with(|c| {
-            c.query_row("SELECT active FROM plans WHERE id=?1", [sold], |r| r.get(0))
-                .unwrap()
-        });
-        assert_eq!(st, 0, "a plan an order points at is retired, not deleted");
+        assert_eq!((left("Old"), left("Sold")), (0, 0));
     }
 
     #[tokio::test]
@@ -15185,29 +15050,6 @@ mod flow_tests {
             np_state(&np("finished", json!({"order_id": 9})), 9, "55"),
             GwState::Paid("55".into())
         );
-    }
-}
-
-#[cfg(test)]
-mod alert_tests {
-    use super::alert_text;
-
-    #[test]
-    fn each_alert_says_what_happened() {
-        assert_eq!(
-            alert_text("node:tr", "نود TURKEY", false, ""),
-            "🔴 <b>نود TURKEY</b> آفلاین است"
-        );
-        assert_eq!(
-            alert_text("ts:abc", "سرور تانل IRAN1", true, ""),
-            "🟢 <b>سرور تانل IRAN1</b> دوباره آنلاین شد"
-        );
-        assert!(alert_text("tu:t1", "تانل IR1-TURKEY", false, "").contains("قطع است"));
-        assert_eq!(
-            alert_text("tp:t1", "تانل IR1-TURKEY", false, "950"),
-            "🟠 پینگ <b>تانل IR1-TURKEY</b> بالاست: <b>950 ms</b>"
-        );
-        assert!(alert_text("tp:t1", "تانل IR1-TURKEY", true, "120").contains("عادی شد"));
     }
 }
 

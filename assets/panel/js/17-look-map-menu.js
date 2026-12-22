@@ -5,12 +5,6 @@
 'use strict';
 
 
-// ---------------------------------------------------------------- dashboard numbers: an icon per number
-var KICO={all:'users',online:'k310online',active:'k310ok',finished:'k310warn',disabled:'k310off'};
-function kpiIcons(){$$('#kpis .kpi').forEach(function(k){if(k.querySelector('.k310ki'))return;
- k.insertAdjacentHTML('afterbegin','<span class="k310ki">'+ic(KICO[k.dataset.go]||'k310traffic',18)+'</span>')})}
-V37.kpiIcons=kpiIcons;
-
 // the sign-in screen may already be drawn before this file ran
 if($('.login')&&!$('.k310login'))loginView(!($('#otpw')||{classList:{contains:function(){return true}}}).classList.contains('hide'));
 })();
@@ -26,21 +20,9 @@ var V=V37;
 
 // ---------------------------------------------------------------- the menu
 // [section key, label, icon, [[page, sub page, tab label], ...], group]
-function secBy(k){for(var i=0;i<V.SECS.length;i++)if(V.SECS[i][0]==k)return V.SECS[i];return V.SECS[0]}
 function href(f){return '#'+f[0]+(f[1]?'/'+f[1]:'')}
-function sheetHtml(){var g='',h='<div class="ksh-h"><i class="ksh-grab" aria-hidden="true"></i><b>'+t('All sections')+'</b><button type="button" class="kib" onclick="k38More(0)" aria-label="'+esc(t('Close'))+'">✕</button></div>',open=false,cur=V.secOf(S.page)[0];
- V.SECS.forEach(function(s){if(s[4]!=g){if(open)h+='</div>';g=s[4];h+='<div class="ksh-g">'+t(g)+'</div><div class="ksh-tiles">';open=true}
-  h+='<a class="ksh-t'+(cur==s[0]?' on':'')+'" href="'+href(s[3][0])+'"'+(cur==s[0]?' aria-current="page"':'')+'>'+ic(s[2],20)+'<span>'+t(s[1])+'</span></a>'});
- return h+(open?'</div>':'')}
-window.k38More=function(on){var sh=$('#msheet'),sc=$('#k38scrim'),mb=$('#mbmore');if(!sh)return;var was=sh.classList.contains('on');if(on===undefined)on=!was;
- if(on&&!was)sh.innerHTML=sheetHtml();sh.classList.toggle('on',!!on);if(sc)sc.classList.toggle('on',!!on);if(mb)mb.setAttribute('aria-expanded',!!on);
- document.body.classList.toggle('ksh-open',!!on);
- if(on&&!was)setTimeout(function(){sh.focus()},30);else if(!on&&was&&mb&&sh.contains(document.activeElement))mb.focus()};
-// the sheet keeps the keyboard inside it, and Esc closes it (and the account menu)
-document.addEventListener('keydown',function(e){var sh=$('#msheet');
- if(e.key=='Escape'){if(sh&&sh.classList.contains('on'))k38More(0);if(window.kAcct)kAcct(0);return}
- if(e.key=='Tab'&&sh&&sh.classList.contains('on')){var f=$$('a,button',sh);if(!f.length)return;var a=f[0],z=f[f.length-1];
-  if(e.shiftKey&&(document.activeElement==a||document.activeElement==sh)){e.preventDefault();z.focus()}else if(!e.shiftKey&&document.activeElement==z){e.preventDefault();a.focus()}}});
+// Esc closes the account menu
+document.addEventListener('keydown',function(e){if(e.key=='Escape'&&window.kAcct)kAcct(0)});
 // a section whose tabs are sub pages of one page (Xray): mark the tab of the sub page, not all of them
 function markTabs(){var el=$('#sectabs');if(!el)return;var as=$$('a.kcb-t,a.kcb-ov',el),h=location.hash||'',hit=as.filter(function(a){return a.getAttribute('href')==h});
  if(!hit.length){var p='#'+S.page;hit=as.filter(function(a){return a.getAttribute('href').split('/')[0]==p}).slice(0,1)}
@@ -49,95 +31,6 @@ V.markTabs=markTabs;
 
 
 
-
-// ---------------------------------------------------------------- dashboard
-// (3.48) the panel at a glance and only what needs you. The panel server (version, uptime, resources, live
-// traffic), the users and the sales, then one list of problems: the panel's own services, the bot, a new version,
-// and one line each for servers and tunnels that are down (their details live in Servers and Tunnels). VPN cores
-// that are off on the panel's own server are not a problem: the panel's job there is the panel.
-window.pDash=function(){dbReset();DB.bot=null;
- $('#pg').innerHTML='<div class="ph"><div><h2>'+t('Dashboard')+'</h2><p class="ltr kd2-sub" id="d_sub">…</p></div>'+
-  '<div class="row kd2-acts"><span class="kpill" id="d_health"><i class="dot"></i><span>…</span></span>'+
-  '<span class="live" id="d_live"><i></i><span id="d_lt">'+t('Live')+'</span></span>'+
-  '<button type="button" class="kib" id="d_pause" aria-label="'+esc(t('Pause'))+'" title="'+esc(t('Pause'))+'">'+ic('pause',16)+'</button>'+
-  '<button type="button" class="btn" onclick="newUser()">'+ic('plus',16)+'<span>'+t('New user')+'</span></button></div></div>'+
- '<section class="card kd3-att" aria-labelledby="att_h"><div class="kc-h"><div><h3 id="att_h">'+t('Needs attention')+'</h3><small class="muted" id="att_sub">&nbsp;</small></div></div><div id="att" class="kd2-attl"><div class="kskel"></div></div></section>'+
- '<section class="kd2-kpis" id="kpis" aria-label="'+esc(t('Overview'))+'">'+kpiSkel()+'</section>'+
- '<div class="kgrid">'+
-  '<section class="card kd2-net c8"><div class="kc-h"><div><h3>'+t('Network speed')+'</h3><small class="muted ltr" id="n_if">&nbsp;</small></div>'+
-   '<div class="kd2-big"><div class="dn"><small>↓ '+t('Download')+'</small><b id="n_rx" class="ltr">—</b></div><div class="upl"><small>↑ '+t('Upload')+'</small><b id="n_tx" class="ltr">—</b></div></div></div>'+
-   '<div class="ch kd2-ch" id="ch_net"></div>'+
-   '<dl class="kd2-foot ltr"><div><dt>'+t('Peak')+' ↓</dt><dd id="n_prx">—</dd></div><div><dt>'+t('Peak')+' ↑</dt><dd id="n_ptx">—</dd></div><div><dt>'+t('Total since boot')+' ↓</dt><dd id="n_trx">—</dd></div><div><dt>'+t('Total since boot')+' ↑</dt><dd id="n_ttx">—</dd></div></dl></section>'+
-  '<section class="card kd2-res c4"><div class="kc-h"><h3>'+t('Panel server')+'</h3></div><div class="kd2-gg">'+gcard('cpu','CPU',ic('cpu',14))+gcard('ram','RAM',ic('ram',14))+gcard('disk','Storage',ic('disk',14))+gcard('swap','Swap',ic('swap',14))+'</div></section>'+
-  '<section class="card c12"><div class="kc-h"><h3>'+t('Panel')+'</h3></div><dl class="kd3-dl" id="d_panel"><div class="kskel"></div></dl></section>'+
- '</div>';
- $('#d_pause').onclick=function(){DB.paused=!DB.paused;if(!DB.paused)DB.last=null;var l=t(DB.paused?'Resume':'Pause');this.innerHTML=ic(DB.paused?'play':'pause',16);this.title=l;this.setAttribute('aria-label',l);this.setAttribute('aria-pressed',DB.paused);dashLive(DB.paused?'off':'')};
- $('#kpis').onclick=function(e){var b=e.target.closest('[data-go]');if(!b)return;if(b.dataset.go=='online')goUsers('online');else location.hash='#'+b.dataset.go};
- // the bot and a new version: read once when the page opens (the version check asks GitHub)
- api('GET','/api/bot').then(function(b){DB.bot=b;attention();dashSide()}).catch(function(){DB.bot={};attention()});
- api('GET','/api/update/check').then(function(u){DB.upd=u;attention();dashSide()}).catch(function(){});
- dashTick();dashSys();dashTimers();dashErrs()};
-// (3.50) the strip is the infrastructure at a glance: who is online now, servers and tunnels up, all traffic.
-// The users' own numbers live on the Users page (its filter chips), not here.
-var KPIS=[['g','Online now','k310online','online'],['a','VPN exits online','nodes','nodes'],['a','Tunnels up','tunnel','tunnels'],['a','Total traffic','k310traffic','traffic']];
-function kpiOne(x,v,u,tone){return '<button type="button" class="kstat tone-'+(tone||x[0])+'" data-go="'+x[3]+'"><span class="kstat-l">'+t(x[1])+'</span><span class="kstat-v"><b class="ltr">'+v+'</b>'+(u?'<em>'+u+'</em>':'')+'</span><span class="kstat-i" aria-hidden="true">'+ic(x[2],18)+'</span></button>'}
-function kpiSkel(){return KPIS.map(function(x){return kpiOne(x,'—','')}).join('')}
-// every server the panel knows (agents and older VPN-only nodes), and its tunnels
-function infra(){var f=fleet(),tl=((TN.d&&TN.d.tunnels)||[]).filter(function(x){return x.enabled!==false});
- var rem=f.all.filter(function(x){return !x.local});
- return {srv:rem,up:rem.filter(function(x){return x.on}).length,f:f,tl:tl,tup:tl.filter(function(x){return x.state=='up'}).length}}
-window.drawKpis=function(o){var el=$('#kpis');if(el&&o){var f=infra();
- var h=kpiOne(KPIS[0],N(o.online||0),'')+kpiOne(KPIS[1],N(f.f.vpnUp)+' / '+N(f.f.vpn.length),'',f.f.vpnUp<f.f.vpn.length?'y':'g')+
-  kpiOne(KPIS[2],f.tl.length?N(f.tup)+' / '+N(f.tl.length):'—','',f.tup<f.tl.length?'y':'g')+kpiOne(KPIS[3],N(o.traffic_gb||0),'GB');
- if(el._h!==h){el._h=h;el.innerHTML=h}}
- dashSide();attention()};
-// the panel card
-function dashSide(){var p=$('#d_panel');if(!p)return;var sy=DB.sys||{},b=DB.bot,u=DB.upd,o=DB.ov||{};
- var row=function(k,v,c){return '<div><dt>'+t(k)+'</dt><dd>'+(c?'<i class="dot '+c+'"></i>':'')+v+'</dd></div>'};
- var h=row('Version','<bdi class="ltr">v'+esc(sy.version||'')+'</bdi>'+(u&&u.available?' <a class="kd3-up" href="#settings" onclick="S.stsec=\'upd\'">'+t('Update available')+' · v'+esc(u.latest||'')+'</a>':''));
- h+=row('Uptime',DB.last?upt(DB.last.uptime):'—');
- var svs=(sy.services||[]).filter(function(x){return x.key=='panel'||x.key=='web'});
- var web=svs.filter(function(x){return x.key=='web'})[0];if(web)h+=row('Web server',t(web.active?'Running':'Stopped'),web.active?'g':'r');
- h+=row('Sales bot',!b?'…':!b.token_set?t('Not set'):b.paused?t('Paused'):b.online?'<bdi class="ltr">@'+esc(b.username||'')+'</bdi>':t('Offline'),!b||!b.token_set?'':b.paused?'y':b.online?'g':'r');
- if(b&&b.mon_set)h+=row('Report bot',b.mon_online?'<bdi class="ltr">@'+esc(b.mon_username||'')+'</bdi>':t('Offline'),b.mon_online?'g':'r');
- var f=infra();h+=row('Servers','<bdi class="ltr">'+N(f.f.up)+' / '+N(f.f.all.length)+'</bdi> '+t('online')+' · '+t('VPN exits')+' <bdi class="ltr">'+N(f.f.vpnUp)+' / '+N(f.f.vpn.length)+'</bdi>',f.f.up<f.f.all.length?'y':'g');
- if(f.tl.length)h+=row('Tunnels','<bdi class="ltr">'+N(f.tup)+' / '+N(f.tl.length)+'</bdi> '+t('up'),f.tup<f.tl.length?'y':'g');
- if(p._h!==h){p._h=h;p.innerHTML=h}
-}
-// what needs you now: one line per problem, with where to fix it; the last errors of the log under them
-function attention(){var el=$('#att');if(!el)return;var it=[],b=DB.bot,u=DB.upd,sy=DB.sys||{};
- (sy.services||[]).forEach(function(x){if((x.key=='panel'||x.key=='web')&&!x.active)it.push(['r','settings',esc(SVN[x.key]||x.key),t('Stopped'),'#vpn/services'])});
- if(b&&b.token_set&&!b.paused&&!b.online)it.push(['r','bot',t('Sales bot'),b.error?esc(b.error):t('Offline'),'#bot']);
- if(b&&b.conflict)it.push(['r','bot',t('Sales bot'),t('Another program uses this bot token (an old panel still running?). Stop it, or make a new token in @BotFather.'),'#bot']);
- if(b&&b.mon_set&&!b.mon_online)it.push(['y','bot',t('Report bot'),b.mon_error?esc(b.mon_error):t('Offline'),'#bot']);
- if(b&&b.token_set===false)it.push(['y','bot',t('Sales bot'),t('Not set'),'#bot']);
- var o=DB.ov||{};if(o.pending_orders)it.push(['y','card',t('Pending orders'),N(o.pending_orders)+' '+t('waiting for approval'),'#bot']);
- // (3.71) errors of the last 30 minutes (Caddy, the panel, a VPN service): never «everything is working» while they come
- var rec=(DB.errs||[]).filter(function(x){return x.ts>Date.now()/1000-1800}),byU={};rec.forEach(function(x){var u=errUnit(x);byU[u]=(byU[u]||0)+1});
- Object.keys(byU).slice(0,3).forEach(function(u){var last=rec.filter(function(x){return errUnit(x)==u}).pop();it.push(['y','logs',esc(u),N(byU[u])+' '+t('errors in 30 minutes')+' · '+esc(errText(last)),'#logs'])});
- var ns=infra().srv.filter(function(n){return !n.on});
- if(ns.length)it.push(['r','nodes',t('Servers'),N(ns.length)+' '+t('offline')+': '+ns.slice(0,3).map(function(n){return esc(n.name)}).join('، ')+(ns.length>3?' …':''),'#nodes']);
- var td=((TN.d&&TN.d.tunnels)||[]).filter(function(x){return x.enabled!==false&&x.state&&x.state!='up'&&x.state!='off'});
- if(td.length)it.push(['y','tunnel',t('Tunnels'),N(td.length)+' '+t('down')+': '+td.slice(0,3).map(function(x){return esc(x.name||x.id)}).join('، ')+(td.length>3?' …':''),'#tunnels']);
- var dk=pc(sy.disk_used,sy.disk_total);if(dk>=85)it.push([dk>=95?'r':'y','disk',t('Disk'),t('Disk is getting full')+' ('+N(Math.round(dk))+'%)','#dash']);
- if(u&&u.available)it.push(['b','refresh',t('New version'),'v'+esc(u.latest||'')+' — '+t('press to update'),'#settings',1]);
- var er=(DB.errs||[]).slice(-3).reverse(),h='';
- h+=it.length?'<ul class="kd2-list">'+it.map(function(x){return '<li><a href="'+x[4]+'"'+(x[5]?' onclick="S.stsec=\'upd\'"':'')+'><i class="dot '+x[0]+'"></i><span class="ki">'+ic(x[1],16)+'</span><b>'+x[2]+'</b><small>'+x[3]+'</small></a></li>'}).join('')+'</ul>':
-  '<div class="kd2-ok"><span>'+ic('check',18)+'</span><div><b>'+t('Everything is working')+'</b><small>'+t('The panel, the bot, the servers and the tunnels are fine.')+'</small></div></div>';
- if(er.length)h+='<div class="kd2-ev"><div class="kd2-evh"><b>'+t('Latest errors')+'</b><a href="#logs">'+t('All logs')+'</a></div>'+
-  er.map(function(x){return '<div class="kd2-evr"><time class="ltr">'+logTime(x.ts)+'</time><span class="ltr">'+esc(errUnit(x))+'</span><span class="kd2-evm" dir="auto">'+esc(errText(x))+'</span></div>'}).join('')+'</div>';
- var sub=$('#att_sub');if(sub)sub.textContent=it.length?N(it.length)+' '+t('item(s)'):t('All clear');
- var hp=$('#d_health');if(hp){var c=it.some(function(x){return x[0]=='r'})?'r':it.some(function(x){return x[0]=='y'})?'y':'g';hp.className='kpill '+c;hp.innerHTML='<i class="dot '+c+'"></i><span>'+(c=='g'?t('Healthy'):N(it.filter(function(x){return x[0]!='b'}).length)+' '+t('issue(s)'))+'</span>'}
- if(el._h!==h){el._h=h;el.innerHTML=h}}
-window.dashSide=dashSide;window.attention=attention;
-// (3.71) a log line as a person reads it: the service's short name, and of a JSON line (Caddy writes JSON) its message,
-// the failing host and the error, never the raw object
-function errUnit(x){var u=String(x.u||'').replace(/\.service$/,'');return ({caddy:'Caddy (Web)','kanki-panel':'Kanki Panel','hysteria-server':'Hysteria2'})[u]||u||'system'}
-function errText(x){var m=String((x&&x.m)||'').trim(),j=null,i=m.indexOf('{');if(i>=0)try{j=JSON.parse(m.slice(i))}catch(e){j=null}
- if(j){var parts=[j.msg||j.message||'',j.error||j.err||'',(j.request&&j.request.host)||j.host||j.server_name||''].filter(Boolean);if(parts.length)m=parts.join(' · ')}
- m=m.replace(/^\S+\s+\S+\s+(ERROR|WARN|error|warn)\s+/,'');return m.length>140?m.slice(0,137)+'…':m}
-window.errText=errText;window.errUnit=errUnit;
-window.dashErrs=dashErrs;function dashErrs(){api('GET','/api/logs?src=all&n=200').then(function(r){DB.errs=(r.lines||[]).filter(function(x){return lgLevel(x)=='e'});attention()}).catch(function(){DB.errs=[];attention()})}
 
 // ---------------------------------------------------------------- tunnel map
 // The neon map (glowing fibres, packets that turn into the tunnel colour at the lock, cyan packets
@@ -150,7 +43,7 @@ var TMS={'HQ-QUIC':'HQ-Q','Game-FEC':'GFEC','Game-FEC Pro':'GFEC+','TCP-Mux':'TM
 function tmShort(x){var n=tunShort(x);return TMS[n]||n.replace('AWG+','A+')}
 // on the map: a server's short name, its country's short code (Germany GR, England UK …) and its number,
 // numbered when two share a code (GR1, GR2); a name with no known country gives its first two letters
-var TMC=[[/german|آلمان|^de$/i,'GR'],[/england|brit|^uk$|united king|انگلیس|بریتانیا|^gb$/i,'UK'],[/nether|holland|هلند|^nl$/i,'NL'],[/swed|سوئد|^se$/i,'SE'],
+var TMC=[[/german|آلمان|^de$/i,'DE'],[/england|brit|^uk$|united king|انگلیس|بریتانیا|^gb$/i,'UK'],[/nether|holland|هلند|^nl$/i,'NL'],[/swed|سوئد|^se$/i,'SE'],
  [/turk|ترکیه|^tr$/i,'TR'],[/iran|tehran|tabriz|mashhad|shiraz|isfahan|ایران|تهران|تبریز|مشهد|شیراز|اصفهان|^ir$/i,'IR'],[/finl|فنلاند|^fi$/i,'FI'],[/fran|فرانسه|^fr$/i,'FR'],
  [/usa|america|united states|آمریکا|^us$/i,'US'],[/canad|کانادا|^ca$/i,'CA'],[/poland|لهستان|^pl$/i,'PL'],[/russia|روسیه|^ru$/i,'RU'],[/emirat|dubai|uae|امارات|دبی|^ae$/i,'AE'],
  [/armen|ارمنستان|^am$/i,'AM'],[/austria|اتریش|^at$/i,'AT'],[/switz|سوئیس|^ch$/i,'CH'],[/ital|ایتالیا|^it$/i,'IT'],[/spain|اسپانیا|^es$/i,'ES'],[/japan|ژاپن|^jp$/i,'JP'],[/singap|سنگاپور|^sg$/i,'SG']];
@@ -273,7 +166,7 @@ window.tmDraw=function(cv,T){var st=TM.reg[cv.dataset.tm];if(!st||!st.m)return;v
   // label: short name • ping in the middle of the line; tunnels between the same two servers share one
   // stacked label (drawn once, by the first of them) so their texts never cover each other
   if(m.L[x.id]){var bp=m.L[x.id];
-   labs.push(function(){var zr=es.rtt_ms||0,zc=tmRgb(x._col||tunCol(x.state)),l1=x._lab||tmShort(x),l2=x.state=='down'||x.state=='off'?t('down'):zr?zr+'ms':'…';
+   labs.push(function(){var zr=es.rtt_ms||0,zc=tmRgb(x.state=='down'?tunCol('down'):x._col||tunCol(x.state)),l1=x._lab||tmShort(x),l2=x.state=='down'||x.state=='off'?t('down'):zr?zr+'ms':'…';
     c.direction='ltr';c.textAlign='center';c.font='800 10.5px Vazirmatn,sans-serif';var lw=Math.max(c.measureText(l1).width,c.measureText(l2).width)+16,lh=31;
     c.fillStyle=th.disc;tmRound(c,bp.x-lw/2,bp.y-lh/2,lw,lh,9);c.fill();c.strokeStyle=tmA(zc,.7);c.lineWidth=1;c.stroke();
     c.fillStyle=th.t;c.fillText(l1,bp.x,bp.y-2);c.font='700 10px Vazirmatn,sans-serif';c.fillStyle=tmA(zc,1);c.fillText(l2,bp.x,bp.y+11)})}});
@@ -302,7 +195,6 @@ window.tmDraw=function(cv,T){var st=TM.reg[cv.dataset.tm];if(!st||!st.m)return;v
 (function(){
 'use strict';
 var V=V37;
-var CHEV='<svg class="kd-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
 function store(k,v){if(v===undefined)return lsGet(k);lsSet(k,v);return null}
 
 // ---------------------------------------------------------------- the shell (3.41)
@@ -347,32 +239,33 @@ window.shell=function(){var me=S.me||{},nm=me.panel_name||'Kanki Panel',L=nm.cha
   '<button type="button" class="kss-fold" id="kfold" onclick="kdMini()">'+ic('chev',16)+'<span>'+t('Fold the menu')+'</span></button></aside>'+
  '<header class="ksh-top top" id="khead"><div class="ksh-brand"><div class="'+logoCls()+'" id="mlogo">'+logoInner(L)+'</div><b>'+esc(nm)+'</b></div>'+
   '<nav class="ksh-id" aria-label="'+esc(t('You are here'))+'"><ol><li id="tbsec"></li><li id="tbt" aria-current="page"></li></ol></nav>'+
-  '<div class="ksh-glob" id="kglob"><button type="button" class="kupd" id="upd" hidden><span class="dot y"></span><span>'+t('Update available')+'</span></button></div>'+
+
   '<div class="ksh-ctl"><div class="segl ksh-lang" role="group" aria-label="'+esc(t('Language'))+'"><button type="button" data-l="fa" class="'+(S.lang=='fa'?'on':'')+'">FA</button><button type="button" data-l="en" class="'+(S.lang=='en'?'on':'')+'">EN</button></div>'+
   '<button type="button" class="kib" id="thm" aria-label="theme">'+ic('moon',18)+'</button>'+
   '<div class="kacc"><button type="button" class="kacct" id="kacct" aria-haspopup="menu" aria-expanded="false" aria-controls="kmenu" onclick="kAcct()"><i>'+esc((me.user||'A').charAt(0).toUpperCase())+'</i><span class="ltr">'+esc(me.user||'')+'</span><span class="dot" id="updot"></span></button>'+acctMenu(me)+'</div></div></header>'+
- topNav()+navBar()+'<main id="pg" tabindex="-1"></main>';
- $('#msheet').onclick=function(e){if(e.target.closest('a'))k38More(0)};
+ topNav()+navBar()+'<div class="updb" id="updb" role="status" hidden></div><main id="pg" tabindex="-1"></main>';
  $$('[data-l]').forEach(function(b){b.onclick=function(){S.lang=b.dataset.l;lsSet('kk_lang',S.lang);applyLook();shell();route()}});
  $('#thm').onclick=function(){S.theme=S.theme=='light'?'dark':'light';lsSet('kk_theme',S.theme);applyLook()};
  $('#lo').onclick=function(){logout()};
- $('#upd').onclick=updateModal;$('#upd2').onclick=function(){kAcct(0);updateModal()};
+ $('#upd2').onclick=function(){kAcct(0);toast(t('Checking…'));updCheck(1).then(function(r){toast(r.error?r.error:updMsg(r)||t('Everything is up to date'),!!r.error)}).catch(fail)};
  // page headers get the page icon, whenever a page draws (or redraws) its header
  // page headers get the page icon, numbers their icons, tabs their marks: whenever the page (only #pg) draws
  new MutationObserver(function(){decoratePh();dress()}).observe($('#pg'),{childList:true,subtree:true});
- api('GET','/api/update/check').then(function(r){var c='dot '+(r.available?'y':(r.error?'':'g'));
-  ['#updot2'].forEach(function(x){var d=$(x);if(d)d.className=c});var d1=$('#updot');if(d1)d1.className=r.available?'dot y':'dot hide';
-  var ub=$('#upd');if(ub)ub.hidden=!r.available;
-  var u=$('#updt');if(u)u.textContent=r.available?t('A new version is available.'):(r.error?t('Update source not set'):t('You are on the latest version.'))}).catch(function(){});
+ updCheck();clearInterval(window._updT);window._updT=setInterval(function(){if(document.visibilityState=='visible'&&S.me)updCheck()},1800000);
  document.body.classList.add('ks');V.watchPg();V.drawLooks();dragRow($('#kdtop'));look()};
+// (4.0) nothing updates by itself: the band under the header says what is new, and its button updates everything
+window.updMsg=function(r){return r.available?t('Version {v} is ready').replace('{v}',r.latest):(r.servers||[]).length?t('{n} servers are on an older version').replace('{n}',N(r.servers.length)):''};
+window.updCheck=function(now){return api('GET','/api/update/check'+(now?'':'?cached=1')).then(function(r){var b=$('#updb'),m=updMsg(r),u=$('#updt'),d=$('#updot2'),d1=$('#updot');
+ if(d)d.className='dot '+(m?'y':r.error?'':'g');if(d1)d1.className=m?'dot y':'dot hide';if(u)u.textContent=m||(r.error?t('Could not ask GitHub'):t('You are on the latest version.'));
+ if(b){b.hidden=!m;b.innerHTML=m?'<span><b>'+esc(m)+'</b>'+((r.servers||[]).length?'<small dir="auto">'+esc(r.servers.join('، '))+'</small>':'')+'</span><button type="button" class="btn sm" onclick="updateAll()">'+t('Update all')+'</button>':''}
+ return r})};
 function markAll(){var sk=V.secOf(S.page)[0];
  $$('#kdtop a[data-sec]').forEach(function(a){var on=a.dataset.sec==sk;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
  var on=$('#kdtop a.on');if(on&&document.body.classList.contains('ks-topm')){var r=$('#kdtop'),rr=r.getBoundingClientRect(),ar=on.getBoundingClientRect();if(ar.left<rr.left||ar.right>rr.right)r.scrollLeft+=(ar.left+ar.width/2)-(rr.left+rr.width/2)}}
 // the open section lit in every menu, the core bar on top of a core's page
 window.navMark=function(p){var sk=V.secOf(p)[0];
  $$('#side a[data-sec],#mbar a[data-sec]').forEach(function(a){var on=a.dataset.sec==sk;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
- // a section that is not in the bottom bar is open: «More» is lit
- V.drawSecTabs(p);k38More(0);V.markTabs();markAll();if(window.mbarShow)setTimeout(mbarShow,30)};
+ V.drawSecTabs(p);V.markTabs();markAll();if(window.mbarShow)setTimeout(mbarShow,30)};
 
 // ---------------------------------------------------------------- pages
 window.route=function(){var hs=location.hash||'';S.navAt=Date.now();
@@ -382,14 +275,15 @@ window.route=function(){var hs=location.hash||'';S.navAt=Date.now();
  if(hs.slice(1).split('/')[0]=='antidpi'){location.replace('#xray/inbounds');return}
  if(hs.slice(1).split('/')[0]=='servers'){location.replace('#nodes');return}
  // the emergency chat is gone (3.65): its old logs link opens the Logs page
- if(hs.slice(1).split('/')[0]=='emergency'){location.replace('#logs');return}
+ if({emergency:1,audit:1}[hs.slice(1).split('/')[0]]){location.replace('#logs');return}
+ if(hs.slice(1).split('/')[0]=='ports'){location.replace('#firewall');return}
  Object.keys(KAcc.open).forEach(function(k){KAcc.open[k]=''});
  var h=(hs||'#dash').slice(1).split('/'),p=h[0];S.sub=h[1]||'';if(!PAGES.some(function(x){return x[0]==p})){p='dash';S.sub=''}S.page=p;
  var sec=V.secOf(p),tb=$('#tbt');if(tb){var lbl=(sec[3].filter(function(x){return x[0]==p})[0]||[])[2]||pgOf(p)[1];
-  $('#tbsec').textContent=t(sec[4]);tb.textContent=sec[3].length>1?t(sec[1])+' › '+t(lbl):t(sec[1]);
+  $('#tbsec').textContent=sec[3].length>1?t(sec[1]):'';tb.textContent=sec[3].length>1?t(lbl):t(sec[1]);
   document.title=t(sec[3].length>1?lbl:sec[1])+' · '+((S.me&&S.me.panel_name)||'Kanki Panel')}
  navMark(p,S.sub);clearPageTimers();window.scrollTo(0,0);
- (({dash:pDash,users:pUsers,nodes:pNodes,tunnels:pTunnels,traffic:pTraffic,ports:pPorts,bot:pBot,logs:pLogs,backup:pBackup,security:pSecurity,settings:pSettings})[p]||window['p_'+p])();
+ (({dash:pDash,users:pUsers,nodes:pNodes,tunnels:pTunnels,traffic:pTraffic,bot:pBot,backup:pBackup,security:pSecurity,settings:pSettings})[p]||window['p_'+p])();
  V.watchPg();V.drawSecTabs(S.page);
 };
 
@@ -398,10 +292,10 @@ function reality(){var sel=$('#xi_dp');if(!sel||$('#kd_rt'))return;
  sel.insertAdjacentHTML('afterend','<button type="button" class="b2 sm" id="kd_rt">'+t('Test the sites')+'</button>');
  $('.inl',$('#xi_rl')).insertAdjacentHTML('afterend','<div id="kd_rtl" class="kd-rtl"></div>');
  $('#kd_rt').onclick=function(){var b=this,box=$('#kd_rtl');b.disabled=true;b.textContent=t('Testing…');box.innerHTML='';
-  api('POST','/api/xray/reality/test',{targets:REALITY_TARGETS}).then(function(r){b.disabled=false;b.textContent=t('Test again');
+  api('POST','/api/xray/reality/test',{targets:(XR.d&&XR.d.targets)||[]}).then(function(r){b.disabled=false;b.textContent=t('Test again');
    var res=(r.results||[]).sort(function(a,c){return (c.ok-a.ok)||((a.ms||9e9)-(c.ms||9e9))});
    box.innerHTML='<small class="muted">'+t('Tested from the panel server: TLS 1.3, a valid certificate and HTTP/2. Tap one to use it.')+'</small><div class="kd-rtg">'+res.map(function(x){var h=x.target.split(':')[0];
-    return '<button type="button" class="kd-rt '+(x.ok?'ok':x.tls13?'mid':'bad')+'" data-t="'+esc(x.target)+'" title="'+esc(x.error||'')+'"><i>'+(x.ok?'✓':'✕')+'</i><span class="ltr">'+esc(h)+'</span>'+(x.ms?'<small class="ltr">'+N(x.ms)+'ms</small>':'')+(/\.ir$/.test(h)?'<em>IR</em>':'')+'</button>'}).join('')+'</div>';
+    return '<button type="button" class="kd-rt '+(x.ok?'ok':x.tls13?'mid':'bad')+'" data-t="'+esc(x.target)+'" title="'+esc(x.cdn?t('Behind a shared CDN: strangers could use your server through it'):x.error||'')+'"><i>'+(x.ok?'✓':'✕')+'</i><span class="ltr">'+esc(h)+'</span>'+(x.ms?'<small class="ltr">'+N(x.ms)+'ms</small>':'')+(x.cdn?'<em>CDN</em>':'')+'</button>'}).join('')+'</div>';
    $$('.kd-rt',box).forEach(function(c){c.onclick=function(){$('#xi_de').value=c.dataset.t;$('#xi_na').value=c.dataset.t.split(':')[0];$$('.kd-rt',box).forEach(function(z){z.classList.toggle('pick',z==c)})}})}).catch(function(e){b.disabled=false;b.textContent=t('Test the sites');fail(e)})}}
 // whatever a page draws is dressed right away: number icons, tab marks, drawers, rails and chips
 // a page's own tabs on a phone are one row that scrolls inside itself: the open one is kept in sight
@@ -409,14 +303,13 @@ function tabsShow(){$$('#pg .ku-tabs,#st .stn').forEach(function(r){var a=r.quer
  var rr=r.getBoundingClientRect(),ar=a.getBoundingClientRect();if(ar.left<rr.left+16||ar.right>rr.right-16)r.scrollLeft+=(ar.left+ar.width/2)-(rr.left+rr.width/2)})}
 window.tabsShow=tabsShow;
 // (3.85) watched where it is drawn (the page and the dialog), not every change of the whole document
-function dress(){if($('#kpis'))V.kpiIcons();if($('#sectabs'))V.markTabs();tabsShow()}
+function dress(){if($('#sectabs'))V.markTabs();tabsShow()}
 new MutationObserver(reality).observe($('#mbox'),{childList:true,subtree:true});
 
 // ---------------------------------------------------------------- users: one card each (3.50)
  // Two cards a row on a phone, more on wider screens; everything an admin checks is on the card itself:
  // status dot, name and status; data used / allowed with its bar (gold, amber from 80%, red when used up);
  // days left, connections now / allowed and the protocols; three equal buttons: copy link, QR and edit.
- var PSHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR'};
  var gbs=function(g){g=+g||0;return N(g>=100?Math.round(g):g>=10?g.toFixed(1):g.toFixed(2))};
  window.uchip=function(u){var st=ustate(u),lv=liveOf(u),conn=+u.online_connections||0,on=conn>0||lv.length>0,
    dot=on?'g':'',raw=usageVal(u),now=Date.now()/1000,

@@ -524,8 +524,7 @@ pub fn standard_plans(
 }
 
 /// Puts the curated plans on sale in place of every plan on sale now, in one transaction (all or nothing).
-/// A listed or retired plan (active 0 / 1) no order points at is deleted; one an order points at is only retired
-/// (active 0), so every order keeps its plan's name and service. Custom purchases and upgrades (active 2) stay.
+/// The plans they replace are deleted (`plans::remove`); custom purchases and upgrades stay.
 /// Returns how many plans were added (0 when the transaction failed and nothing changed).
 pub fn load_standard(db: &Db) -> usize {
     load(db, None)
@@ -537,8 +536,7 @@ fn load(db: &Db, flag: Option<&str>) -> usize {
     let list = standard_plans(&p);
     let res = db.immediate(|c| {
         let e = |x: rusqlite::Error| x.to_string();
-        c.execute(&format!("DELETE FROM plans WHERE COALESCE(active,1) IN (0,1) AND id NOT IN ({})", crate::db::PLANS_IN_USE), []).map_err(e)?;
-        c.execute("UPDATE plans SET active=0 WHERE active=1", []).map_err(e)?;
+        crate::plans::remove(c, None)?;
         let mut n = 0;
         for (svc, name, days, gb, users, t, badge, cat) in &list {
             c.execute("INSERT INTO plans(name,days,gb,toman,usd,conns,countries,active,category,style,service,badge,old_toman) VALUES(?1,?2,?3,?4,0,?5,0,1,?6,'',?7,?8,0)",
@@ -974,7 +972,7 @@ mod tests {
             v
         });
         assert_eq!(days, vec![30, 30, 60, 90]);
-        // the plan an order points at is retired, not deleted; the others are gone; the custom purchase stays
+        // the replaced plans are gone, the sold one too; the custom purchase stays
         let left = |n: &str| {
             d.with(|c| {
                 c.query_row("SELECT COUNT(*) FROM plans WHERE name=?1", [n], |r| {
@@ -983,12 +981,7 @@ mod tests {
                 .unwrap()
             })
         };
-        assert_eq!((left("old"), left("retired"), left("sold")), (0, 0, 1));
-        let st: i64 = d.with(|c| {
-            c.query_row("SELECT active FROM plans WHERE id=?1", [sold], |r| r.get(0))
-                .unwrap()
-        });
-        assert_eq!(st, 0);
+        assert_eq!((left("old"), left("retired"), left("sold")), (0, 0, 0));
         let cs: i64 = d.with(|c| {
             c.query_row("SELECT active FROM plans WHERE id=?1", [custom], |r| {
                 r.get(0)
@@ -998,7 +991,10 @@ mod tests {
         assert_eq!(cs, 2);
         let name: String = d.with(|c| {
             c.query_row(
-                "SELECT COALESCE(p.name,'') FROM orders o LEFT JOIN plans p ON p.id=o.plan_id",
+                &format!(
+                    "SELECT {} FROM orders o LEFT JOIN plans p ON p.id=o.plan_id",
+                    crate::plans::was("o", "name")
+                ),
                 [],
                 |r| r.get(0),
             )

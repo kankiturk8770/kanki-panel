@@ -1,3 +1,42 @@
+# v4.0.0 — one place for each thing, nothing by itself
+
+**Install, servers and cores**
+- The panel's installer installs no VPN core. A server gets exactly the cores ticked for it; a core switched on later is
+  installed alone, and one that fails (Hysteria2, AmneziaWG …) never stops the others: the panel shows why.
+- Servers inside Iran only carry tunnels. The rule that removed a server after some hours offline is gone.
+- Deleting a server deletes its tunnels, settings, logs and numbers, here and on the server; the other end of each tunnel
+  closes its port. A server whose VPN part no longer belongs to any panel cleans itself after an hour.
+- Each server has one main address and one CDN address (Servers). Users, tunnels and Xray links take them from there; a
+  tunnel chooses main, CDN (WSS only) or another address, and follows when the address changes.
+
+**Cores**
+- Cores › one table of servers and cores with switches; each core has its own settings: keepalive and junk packets
+  (WireGuard, AmneziaWG), timeouts, speed limits, BBR and UDP (Hysteria2), policy and socket options (Xray).
+- Xray: a REALITY target behind a shared CDN is refused (strangers used the server as a free relay) and an existing one is
+  reported; connections passed on to a target are slowed down after 1 MB; oldest client version, TCP Fast Open, MPTCP and
+  the dead-connection timeout can be set; the user lists of a server are respected.
+- One kernel settings file: BBR + fq, UDP buffers and backlog, values merged with kanki-tunnel's.
+
+**Firewall**
+- Its own section: a switch per server (on for new ones), every open port with one plain reason, unused ports, rules made
+  by hand. Ports of users' own UDP flows are no longer opened; ports nothing uses close after 10 minutes. An Xray inbound
+  opens only the protocol it speaks.
+
+**Updates**
+- No automatic update. A band at the top shows a new version; «Update all» updates the panel, the servers, the cores, Caddy,
+  Hysteria2 and kanki-tunnel, and the operating systems when ticked. A server says when it needs a restart, with a button.
+- The previous program is kept: one that does not start takes it back by itself; `kanki` › 12 does it by hand.
+
+**Bots, plans, logs, numbers**
+- The sales bot only sells. Faults and one encrypted backup a day (at the hour you choose) come from the report bot.
+- A deleted or replaced plan is really deleted; a finished purchase keeps the name, price and days it needs.
+- The log says what happened, since when, and what was done just before (for example: stopped answering 40 s after an update).
+- Traffic of a server is what it really received (packets of neighbours on the provider's network no longer count).
+
+**Pages**
+- New look, one set of colours for night and day; Dashboard, Users, Sales, Servers, Tunnels, Cores, Firewall, Reports and
+  Settings each on their own. 800 unused texts and a third of the stylesheet are gone.
+
 # v3.88.0 — a server's domain changes from the panel
 
 - Servers › the server › «Server domain» › Change domain: the panel checks that the new name points to the server,

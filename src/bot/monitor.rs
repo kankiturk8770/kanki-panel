@@ -1,6 +1,6 @@
 //! The report bot: a second Telegram bot (its own token) only for the panel's owners. Servers going offline or back,
-//! tunnels cut or slow, lossy paths between servers and the daily backup go there, so the sales bot stays only for
-//! customers. Without its token everything goes to the sales bot's admins, as before.
+//! tunnels cut or slow, lossy paths between servers and the daily backup go there and nowhere else (4.0): the sales bot
+//! only sells. Without its token no alert and no backup leaves the panel; the panel's own pages still show them.
 use crate::util::{esc, now};
 use crate::App;
 use serde_json::{json, Value};
@@ -16,7 +16,7 @@ pub struct Mon {
     api: String,
 }
 
-/// The report bot's token ("" = none: alerts go to the sales bot)
+/// The report bot's token ("" = none)
 pub fn mon_token(app: &App) -> String {
     app.db.get("mon_token").trim().to_string()
 }
@@ -58,19 +58,40 @@ pub fn on() -> bool {
     running().is_some()
 }
 
-/// An alert for the panel's owners: through the report bot when it is set, else through the sales bot
+/// A message for the panel's owners, through the report bot (none set: nobody is written to)
 pub async fn notify(text: &str, kb: Option<Value>) {
     if let Some(m) = running() {
-        m.to_admins(text, kb).await;
-    } else if let Some(b) = crate::bot::running() {
-        b.notify_admins_pub(text, kb).await;
+        if !m.to_admins(text, kb).await {
+            eprintln!("report bot: a message reached no owner");
+        }
     }
+}
+
+/// The panel's encrypted backup to the owners, now, through the report bot. The database is tidied first, so what is
+/// sent is a clean one. What came of it is kept for the Backup page
+pub async fn send_backup(app: &Arc<App>) -> Result<(), String> {
+    let Some(m) = running() else {
+        return Err("no report bot is set (Reports › Bots): the backup is sent only by it".into());
+    };
+    let admins = m.admins.clone();
+    let r = m.backup_to(&admins, &backup_caption(app)).await;
+    crate::backup::record(app, &r);
+    r
+}
+
+fn backup_caption(app: &App) -> String {
+    let (d, h) = crate::channel::fa_datetime(now());
+    format!(
+        "💾 {} · بکاپ پنل\n🕒 {} · {}\n👤 {} کاربر\n🔐 رمزنگاری‌شده (رمز آن در پنل، صفحه‌ی بکاپ)",
+        app.db.get("panel_name"),
+        d,
+        h,
+        app.db.count("SELECT COUNT(*) FROM users")
+    )
 }
 
 /// Starts the watcher (always) and the report bot (when it has a token)
 pub fn start(app: Arc<App>) {
-    // the watcher below always runs (through the sales bot when there is no report bot), so the old script is never needed
-    Mon::old_script_off();
     if let Some(m) = Mon::new(app.clone()) {
         *slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(m.clone());
         tokio::spawn(m.clone().run());
@@ -131,14 +152,9 @@ async fn watch(app: Arc<App>) {
                 "🖥 جزئیات سرورها"
             };
             let kb = page_btn(&app, label, tab).map(|b| json!({"inline_keyboard": [[b]]}));
-            let Some(m) = running() else {
-                // no report bot: the sales bot's admins get the change (it cannot edit what it did not send)
-                if ev.state != Ev::STILL {
-                    notify(&ev.text, kb).await;
-                }
-                continue;
-            };
-            m.incident(&mut live, &ev, kb, t).await;
+            if let Some(m) = running() {
+                m.incident(&mut live, &ev, kb, t).await;
+            }
         }
         // a problem that is over and quiet for a day is forgotten
         live.retain(|_, x| x.over == 0 || t - x.over < 86400);
@@ -168,10 +184,47 @@ pub(crate) struct Incident {
     shown: String,
 }
 
-/// The Tehran day (days since 1970) whose daily report is due at `t`: None before 09:00 Tehran (UTC+03:30)
-fn daily_day(t: i64) -> Option<i64> {
+/// The hour of the daily report and backup when none was chosen (Tehran time)
+pub const DAILY_AT: &str = "09:00";
+
+/// "HH:MM" as minutes of the day
+pub fn minutes_of(at: &str) -> Option<i64> {
+    let (h, m) = at.trim().split_once(':')?;
+    let (h, m): (i64, i64) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+    ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
+}
+
+/// The time of the daily report and backup, "HH:MM" Tehran
+pub fn daily_at(app: &App) -> String {
+    let at = app.db.get("backup_at");
+    if minutes_of(&at).is_some() {
+        at
+    } else {
+        DAILY_AT.into()
+    }
+}
+
+/// The Tehran day (days since 1970) whose daily report is due at `t`: None before `at` (minutes of the Tehran day,
+/// UTC+03:30)
+fn daily_day(t: i64, at: i64) -> Option<i64> {
     let local = t + 12_600;
-    (local.rem_euclid(86_400) >= 9 * 3600).then_some(local.div_euclid(86_400))
+    (local.rem_euclid(86_400) >= at * 60).then_some(local.div_euclid(86_400))
+}
+
+/// The admin alert of one watched thing: a server (node / tunnel server) down or back, a tunnel cut or
+/// back while both its servers are up, a tunnel's round trip too high or normal again
+fn alert_text(key: &str, name: &str, ok: bool, detail: &str) -> String {
+    let n = esc(name);
+    match (key.split(':').next().unwrap_or(""), ok) {
+        ("tu", false) => format!("🔴 <b>{}</b> قطع است (هر دو سرورش آنلاین‌اند)", n),
+        ("tu", true) => format!("🟢 <b>{}</b> دوباره وصل شد", n),
+        ("tp", false) => format!("🟠 پینگ <b>{}</b> بالاست: <b>{} ms</b>", n, detail),
+        ("tp", true) => format!("🟢 پینگ <b>{}</b> عادی شد: {} ms", n, detail),
+        ("pq", false) => format!("🟠 مسیر <b>{}</b> پر افت شده\n{}\n\nبازی و تماس روی این مسیر لگ می‌زند. جزئیات هر تانل در «📡 وضعیت مسیرها».", n, esc(detail)),
+        ("pq", true) => format!("🟢 مسیر <b>{}</b> دوباره خوب شد\n{}", n, esc(detail)),
+        (_, false) => format!("🔴 <b>{}</b> آفلاین است", n),
+        (_, true) => format!("🟢 <b>{}</b> دوباره آنلاین شد", n),
+    }
 }
 
 /// "17:20"
@@ -271,22 +324,14 @@ fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
             if e.1 {
                 out.push(Ev {
                     key: key.clone(),
-                    text: format!(
-                        "{}{}",
-                        crate::bot::alert_text(&key, &name, true, &detail),
-                        more(&key)
-                    ),
+                    text: format!("{}{}", alert_text(&key, &name, true, &detail), more(&key)),
                     state: Ev::UP,
                 });
             }
             *e = (0, false);
         } else {
             e.0 += 1;
-            let text = format!(
-                "{}{}",
-                crate::bot::alert_text(&key, &name, false, &detail),
-                more(&key)
-            );
+            let text = format!("{}{}", alert_text(&key, &name, false, &detail), more(&key));
             if e.0 >= need && !e.1 {
                 e.1 = true;
                 out.push(Ev {
@@ -599,7 +644,11 @@ impl Mon {
         let daily = app.db.on("backup_on");
         t.push_str(&format!(
             "\n💾 بکاپ روزانه: <b>{}</b>",
-            if daily { "روشن" } else { "خاموش" }
+            if daily {
+                format!("روشن، ساعت {}", daily_at(app))
+            } else {
+                "خاموش".into()
+            }
         ));
         rows.push(vec![
             json!({"text": if alerts { "🔕 خاموش کردن هشدارها" } else { "🔔 روشن کردن هشدارها" }, "callback_data": "m:al"}),
@@ -611,6 +660,10 @@ impl Mon {
 
     /// The sealed backup to `chats`: Ok when at least one got it (why it failed otherwise)
     async fn backup_to(&self, chats: &[i64], caption: &str) -> Result<(), String> {
+        let a = self.app.clone();
+        tokio::task::spawn_blocking(move || crate::backup::clean_db(&a))
+            .await
+            .map_err(|e| format!("the database was not tidied: {}", e))?;
         let (bytes, name) = crate::backup::sealed_archive(self.app.clone()).await?;
         let (mut any, mut last) = (false, String::from("no chat"));
         for c in chats {
@@ -647,15 +700,16 @@ impl Mon {
         }
     }
 
-    /// Every morning (from 09:00 Tehran): the panel's report and the backup to the owners (the sales bot leaves both
-    /// to this one). Each is marked done for the day only once it reached an owner; a failed one is tried again
-    /// (the backup at most every 15 minutes).
+    /// Once a day, at the chosen time of the morning (`backup_at`, Tehran): the panel's report and the one backup to the
+    /// owners. Each is marked done for the day only once it reached an owner; a failed one is tried again (the backup
+    /// at most every 15 minutes).
     async fn backups(self: Arc<Self>) {
         let mut tried = 0i64;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let t = now();
-            let day = daily_day(t);
+            let at = minutes_of(&daily_at(&self.app)).unwrap_or(9 * 60);
+            let day = daily_day(t, at);
             if day.is_none() || crate::migrate::frozen() {
                 continue;
             }
@@ -674,25 +728,13 @@ impl Mon {
                 && t - tried >= 900;
             if backup_due {
                 tried = t;
-                match self
-                    .backup_to(&self.admins.clone(), "💾 بکاپ خودکار روزانه")
-                    .await
-                {
+                let caption = backup_caption(&self.app);
+                let r = self.backup_to(&self.admins.clone(), &caption).await;
+                crate::backup::record(&self.app, &r);
+                match r {
                     Ok(()) => self.app.db.set("mon_daily_bk", &day),
                     Err(e) => eprintln!("report bot: the daily backup: {}", e),
                 }
-            }
-        }
-    }
-
-    /// The old report script (`kanki-watch`, a cron job on the panel server) sent through the sales bot: the watcher of
-    /// this file does its work (since 3.48.1), so it is not needed. Its cron file is set aside (a file with a dot in its name is not run by cron), not deleted.
-    fn old_script_off() {
-        let f = "/etc/cron.d/kanki-watch";
-        if std::path::Path::new(f).exists() {
-            match std::fs::rename(f, format!("{}.off", f)) {
-                Ok(()) => eprintln!("report bot: the old report script (kanki-watch) is off; its cron file is {}.off", f),
-                Err(e) => eprintln!("report bot: cannot set aside {}: {}", f, e),
             }
         }
     }
@@ -735,7 +777,8 @@ impl Mon {
                     )
                     .await;
                     // to the owner who asked, in their own chat (never where the button happens to be)
-                    if let Err(e) = self.backup_to(&[uid], "💾 بکاپ پنل").await {
+                    let caption = backup_caption(&self.app);
+                    if let Err(e) = self.backup_to(&[uid], &caption).await {
                         self.send(
                             uid,
                             &format!("⚠️ ساخت یا ارسال بکاپ نشد: {}", esc(&e)),
@@ -909,19 +952,20 @@ mod tests {
         assert_eq!(ids("20, -100123, 0, x, 21"), vec![20, 21]);
         // 05:29 UTC is 08:59 in Tehran; 05:30 is 09:00; 20:31 UTC is 00:01 of the next Tehran day (not yet due), whose
         // report is due at its own 09:00
+        const NINE: i64 = 9 * 60;
         let midnight = 1_800_000_000 - 1_800_000_000 % 86_400;
-        assert_eq!(daily_day(midnight + 5 * 3600 + 29 * 60), None);
+        assert_eq!(daily_day(midnight + 5 * 3600 + 29 * 60, NINE), None);
         assert_eq!(
-            daily_day(midnight + 5 * 3600 + 30 * 60),
+            daily_day(midnight + 5 * 3600 + 30 * 60, NINE),
             Some(midnight / 86_400)
         );
         assert_eq!(
-            daily_day(midnight + 20 * 3600 + 29 * 60),
+            daily_day(midnight + 20 * 3600 + 29 * 60, NINE),
             Some(midnight / 86_400)
         );
-        assert_eq!(daily_day(midnight + 20 * 3600 + 31 * 60), None);
+        assert_eq!(daily_day(midnight + 20 * 3600 + 31 * 60, NINE), None);
         assert_eq!(
-            daily_day(midnight + 86_400 + 5 * 3600 + 30 * 60),
+            daily_day(midnight + 86_400 + 5 * 3600 + 30 * 60, NINE),
             Some(midnight / 86_400 + 1)
         );
         let app = crate::test_app();
@@ -1056,5 +1100,49 @@ mod tests {
             b[0].text
         );
         assert!(check(&app, &mut st).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod path_alert_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_alert_names_the_path_and_its_numbers() {
+        let bad = alert_text(
+            "pq:a|b",
+            "IRAN1 ↔ GERMANY",
+            false,
+            "پینگ 75ms · افت 6% · لرزش 40ms",
+        );
+        assert!(
+            bad.starts_with("🟠 مسیر <b>IRAN1 ↔ GERMANY</b> پر افت شده") && bad.contains("افت 6%"),
+            "{}",
+            bad
+        );
+        assert!(alert_text("pq:a|b", "IRAN1 ↔ GERMANY", true, "x").starts_with("🟢 مسیر"));
+    }
+}
+
+#[cfg(test)]
+mod alert_tests {
+    use super::alert_text;
+
+    #[test]
+    fn each_alert_says_what_happened() {
+        assert_eq!(
+            alert_text("node:tr", "نود TURKEY", false, ""),
+            "🔴 <b>نود TURKEY</b> آفلاین است"
+        );
+        assert_eq!(
+            alert_text("ts:abc", "سرور تانل IRAN1", true, ""),
+            "🟢 <b>سرور تانل IRAN1</b> دوباره آنلاین شد"
+        );
+        assert!(alert_text("tu:t1", "تانل IR1-TURKEY", false, "").contains("قطع است"));
+        assert_eq!(
+            alert_text("tp:t1", "تانل IR1-TURKEY", false, "950"),
+            "🟠 پینگ <b>تانل IR1-TURKEY</b> بالاست: <b>950 ms</b>"
+        );
+        assert!(alert_text("tp:t1", "تانل IR1-TURKEY", true, "120").contains("عادی شد"));
     }
 }

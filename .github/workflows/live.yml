@@ -1,0 +1,92 @@
+name: pages, cores, format
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # the standard format (the patch that would fix it is kept as an artifact), and no dependency with a known hole
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+      - name: cargo fmt
+        run: |
+          set -euo pipefail
+          cargo fmt
+          git diff > /tmp/fmt.patch
+          test ! -s /tmp/fmt.patch
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fmt
+          path: /tmp/fmt.patch
+          if-no-files-found: ignore
+
+  # every page and form of the panel, the account page and the mini app, in a real browser with sample data
+  pages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The browser
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/pw" && cd "$HOME/pw"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1.56.1
+          npx playwright install --with-deps chromium
+          echo "NODE_PATH=$HOME/pw/node_modules" >> "$GITHUB_ENV"
+      - name: Every page of the panel
+        run: SHOTS=/tmp/shots node scripts/panel-pages.js
+      - name: Users, plans and the account page
+        run: node scripts/panel-audit.js
+      - name: The mini app
+        run: node scripts/miniapp-audit.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages
+          path: /tmp/shots
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # the panel installed on this throwaway machine, every core switched on and used by a client
+  cores:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build
+      - name: Every core, for real
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dnsutils ufw >/dev/null
+          sudo KANKI_LIVE_TEST=1 python3 scripts/cores_live.py target/debug/kanki-panel
+      - name: What the services said
+        if: failure()
+        run: |
+          sudo journalctl -u kanki-panel -u hysteria-server -u kanki-xray -u 'awg-quick@awg0' -u 'wg-quick@wg0' -u caddy --no-pager -n 250
+          sudo tail -n 40 /var/lib/kanki/*.log || true

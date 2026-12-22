@@ -174,7 +174,19 @@ async fn change(
         }
     };
     eprintln!("server {}: domain {} -> {}", n.name, old, domain);
+    crate::events::acted(&app, agent.as_deref().unwrap_or(&id), "domain");
     crate::api::spawn_sync(&app);
+    if let Some(a) = &agent {
+        if let Err(e) = crate::tunnelapi::follow_address(&app, a, &old, &domain).await {
+            return err(
+                StatusCode::BAD_GATEWAY,
+                &format!(
+                    "the domain is changed, but a tunnel still uses the old one: {}",
+                    e
+                ),
+            );
+        }
+    }
     Json(json!({ "ok": true, "address": addr })).into_response()
 }
 

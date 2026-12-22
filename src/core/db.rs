@@ -6,8 +6,7 @@ use std::sync::Mutex;
 
 pub struct Db(pub Mutex<Connection>, pub Memo, pub Kept);
 
-/// Every plan an order, an app order or an app handover points at: such a plan is only retired (active 0), never
-/// deleted, so the purchase still finds its plan when it is paid or read
+/// The plans purchases point at: a hidden plan row (a custom purchase, an upgrade invoice) in here stays
 pub const PLANS_IN_USE: &str = "SELECT plan_id FROM orders WHERE plan_id IS NOT NULL UNION SELECT plan_id FROM app_orders UNION SELECT plan_id FROM app_intents";
 
 /// Values that never change once made (a key made on first use): read from the database once, then kept
@@ -235,6 +234,18 @@ impl User {
 
     pub fn explicit_nodes(&self) -> bool {
         !self.nodes.trim().is_empty()
+    }
+
+    /// Is server `n` one of this user's, for a core that runs beside its VPN part (Xray): their own list names it, or
+    /// they have none and it takes their tier. (`accept_all` is about new peers of the VPN part, not about Xray)
+    pub fn takes_server(&self, n: &Node) -> bool {
+        if self.explicit_nodes() {
+            self.nodes.split(',').any(|x| x.trim() == n.id)
+        } else if self.combo_trial() {
+            n.takes(crate::access::Tier::Basic) || n.takes(crate::access::Tier::Pro)
+        } else {
+            n.takes(self.tier())
+        }
     }
 
     /// Users without an explicit node list land on every node that accepts them and is tagged for their tier
@@ -525,7 +536,12 @@ fn migrate_phase3(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-fn add_column(c: &Connection, table: &str, col: &str, decl: &str) -> rusqlite::Result<()> {
+pub(crate) fn add_column(
+    c: &Connection,
+    table: &str,
+    col: &str,
+    decl: &str,
+) -> rusqlite::Result<()> {
     let mut st = c.prepare(&format!("PRAGMA table_info({})", table))?;
     let have = st
         .query_map([], |r| r.get::<_, String>(1))?
@@ -674,6 +690,17 @@ fn migrate_indexes(c: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS users_tg ON users(tg_id);
          CREATE INDEX IF NOT EXISTS orders_tg_target_status ON orders(tg_id, target, status);
          CREATE INDEX IF NOT EXISTS orders_target_status ON orders(target, status);",
+    )
+}
+
+/// 4.0: what went wrong and what was done (events.rs)
+fn migrate_events(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, last INTEGER NOT NULL,
+             n INTEGER NOT NULL DEFAULT 1, level INTEGER NOT NULL, sid TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+             key TEXT NOT NULL, args TEXT NOT NULL DEFAULT '{}', open INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS events_key ON events(key, open);
+         CREATE INDEX IF NOT EXISTS events_open ON events(open, last);",
     )
 }
 
@@ -826,6 +853,46 @@ fn migrate_tiers(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// The copy kept of a database from before 4.0, whose one-time changes (plans, settings, addresses) cannot be undone
+pub const BEFORE_400: &str = "before-4.0.db";
+
+/// Before the first start of 4.0 opens the database: a copy of it next to it (`BEFORE_400`), for going back by hand;
+/// it goes after two weeks (`cleanup`). Nothing to do for a new or an already changed database.
+pub fn keep_before_400(path: &str) -> Result<(), String> {
+    let p = std::path::Path::new(path);
+    let copy = p.with_file_name(BEFORE_400);
+    if !p.exists() || copy.exists() {
+        return Ok(());
+    }
+    let e = |x: rusqlite::Error| format!("the copy before 4.0: {}", x);
+    let c = Connection::open(path).map_err(e)?;
+    let done: Option<String> = c
+        .query_row(
+            "SELECT v FROM settings WHERE k='mig_400_settings'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        // a file with no settings table yet is a new database
+        .unwrap_or(Some("1".into()));
+    if done.as_deref() == Some("1") {
+        return Ok(());
+    }
+    vacuum_into(&c, &copy.to_string_lossy())
+}
+
+/// A whole, tidy copy of the database at `path` (an older copy there is replaced); only root reads it
+fn vacuum_into(c: &Connection, path: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = format!("{}.new", path);
+    crate::sys::remove(std::path::Path::new(&tmp));
+    c.execute("VACUUM INTO ?1", [&tmp])
+        .map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {}", path, e))
+}
+
 impl Db {
     /// Opens (or makes) the database and brings its schema up to date. An error (a file that cannot be opened, a
     /// migration that failed) is given back: the program must not run on half a schema.
@@ -887,11 +954,17 @@ impl Db {
             migrate_strict(&c),
         )?;
         step("indexes (3.85)", migrate_indexes(&c))?;
+        step("the panel's events (4.0)", migrate_events(&c))?;
+        step(
+            "what purchases keep of their plan (4.0)",
+            crate::plans::migrate(&c),
+        )?;
         // keep logs bounded
         trim_logs(&c);
         let db = Db(Mutex::new(c), Memo::default(), Kept::default());
         db.fix_services_once();
         db.retire_cores_once();
+        db.retire_settings_once();
         Ok(db)
     }
 
@@ -912,6 +985,35 @@ impl Db {
             Ok(()) => self.set("mig_400_cores", "1"),
             Err(e) => eprintln!(
                 "db: retiring old cores failed (retried on the next start): {}",
+                e
+            ),
+        }
+    }
+
+    /// Once (4.0): the settings of what the panel no longer has go from the table: the nightly update, the removal of
+    /// servers that stay offline, the shared secrets of the retired gaming cores, one-time flags nothing reads. An
+    /// error leaves the flag unset: it runs again on the next start.
+    fn retire_settings_once(&self) {
+        if self.get("mig_400_settings") == "1" {
+            return;
+        }
+        // one backup a day, sent by the report bot in the morning (monitor.rs): the panel's own Telegram backup and the
+        // sales bot's go. A time chosen for the morning is kept, one in the night was only that bot's
+        if self.get("tgb_on") == "1" {
+            self.set("backup_on", "1");
+        }
+        let at = self.get("tgb_at");
+        if crate::monitor::minutes_of(&at).is_some_and(|m| (5 * 60..12 * 60).contains(&m)) {
+            self.set("backup_at", &at);
+        }
+        let r = self.exec(
+            "DELETE FROM settings WHERE k IN ('tgb_on','tgb_token','tgb_chat','tgb_mode','tgb_hours','tgb_day','tgb_at','bot_backup_day','auto_update','auto_update_day','auto_update_last','autodel_on','autodel_hours','autodel_iran','offline_since','kp_obfs','kp_secret','mt_obfs','mt_secret','trial_days','trial_gb','kanki_plans_v2','plans_curated_v1','plans_curated_v2','mig_370_awg_keep','mig_371_refresh','mig_trial_notes','plan_names_v382') OR k LIKE 'tun\\_peer\\_ip:%' ESCAPE '\\'",
+            &[],
+        );
+        match r {
+            Ok(_) => self.set("mig_400_settings", "1"),
+            Err(e) => eprintln!(
+                "db: retiring old settings failed (retried on the next start): {}",
                 e
             ),
         }
@@ -1247,6 +1349,31 @@ impl Db {
                 }
             })
             .unwrap_or_else(|| default_setting(k).to_string())
+        })
+    }
+
+    /// See `vacuum_into`
+    pub fn copy_to(&self, path: &str) -> Result<(), String> {
+        self.with(|c| vacuum_into(c, path))
+    }
+
+    /// Removes a setting (gone from the table, not left empty)
+    pub fn del(&self, k: &str) {
+        if let Err(e) = self.exec("DELETE FROM settings WHERE k=?1", &[&k]) {
+            eprintln!("db: setting {} not removed: {}", k, e);
+        }
+    }
+
+    /// The names of the settings that start with `prefix`
+    pub fn keys_with(&self, prefix: &str) -> Vec<String> {
+        let r = self.with(|c| -> rusqlite::Result<Vec<String>> {
+            let mut st = c.prepare("SELECT k FROM settings WHERE substr(k,1,length(?1))=?1")?;
+            let v = st.query_map([prefix], |r| r.get(0))?.collect();
+            v
+        });
+        r.unwrap_or_else(|e| {
+            eprintln!("db: settings {}*: {}", prefix, e);
+            vec![]
         })
     }
 
@@ -1687,8 +1814,8 @@ impl Db {
         if let Some(p) = self.peer(user_id, node, proto) {
             return Some(p);
         }
-        let (privk, pubk) = crate::wg::genkey()?;
-        let psk = crate::wg::genpsk()?;
+        let (privk, pubk) = crate::wg::genkey();
+        let psk = crate::wg::genpsk();
         let base = if proto == "awg" { "10.67" } else { "10.66" };
         let Some(ip) = peer_ip(base, user_id) else {
             eprintln!(
@@ -2109,7 +2236,6 @@ pub fn default_setting(k: &str) -> &'static str {
         "refresh" => "15",
         "session_hours" => "24",
         "awg_compat" => "0",
-        "tgb_hours" => "24",
         "sales_on" => "1",
         "cp_on" => "1",
         "mini_menu" => "1",
@@ -2230,6 +2356,38 @@ mod tests {
         }
         assert_eq!(peer_ip("10.66", 62500).unwrap(), "10.66.250.1");
         assert!(peer_ip("10.66", 64024).is_none());
+    }
+
+    /// 4.0: the database as it was is kept once, before the first start changes it; a new one needs no copy
+    #[test]
+    fn the_database_before_4_0_is_kept_once() {
+        let d = std::env::temp_dir().join(format!("kanki-before-{}", crate::util::rand_token(8)));
+        std::fs::create_dir_all(&d).unwrap();
+        let (f, copy) = (d.join("kanki.db"), d.join(BEFORE_400));
+        let path = f.to_str().unwrap();
+        keep_before_400(path).unwrap();
+        assert!(!copy.exists() && !f.exists(), "nothing to copy yet");
+        let old = Connection::open(path).unwrap();
+        old.execute_batch("CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT); INSERT INTO settings VALUES('autodel_on','1');")
+            .unwrap();
+        drop(old);
+        keep_before_400(path).unwrap();
+        assert!(copy.exists());
+        let db = Db::open(path);
+        assert_eq!(db.get("mig_400_settings"), "1");
+        drop(db);
+        let was = Connection::open(&copy).unwrap();
+        let v: String = was
+            .query_row("SELECT v FROM settings WHERE k='autodel_on'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(v, "1");
+        // changed already: no second copy
+        std::fs::remove_file(&copy).unwrap();
+        keep_before_400(path).unwrap();
+        assert!(!copy.exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// 3.78: a database from before the three tiers: plans and the default tier renamed in place (the orders keep

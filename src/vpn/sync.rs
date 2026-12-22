@@ -41,6 +41,13 @@ pub struct SyncReq {
     /// leave them; an older agent ignores it
     #[serde(default)]
     pub mtu: HashMap<String, u16>,
+    /// 4.0: cores switched on here that this server does not have yet (core -> port): it installs them itself, and
+    /// only them; an older agent ignores it
+    #[serde(default)]
+    pub install: HashMap<String, u16>,
+    /// 4.0: Hysteria2's settings (`corecfg::Hy2`); None = a panel that sends none: the config stays as it is
+    #[serde(default)]
+    pub hy2_conf: Option<crate::corecfg::Hy2>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -82,6 +89,9 @@ pub fn local_info(app: &App) -> Value {
         "seal": true,
         // 3.85.2: Hysteria2 runs without Kanki's ACL here (it did not start with it): shown as a problem in the panel
         "hy2_acl_off": crate::hy2::acl_off(),
+        "hy2_conf_error": crate::hy2::settings_refused(),
+        // 4.0: the cores installed here, and the installs of single ones that run or failed
+        "installed": crate::cores::installed(), "core_setup": crate::cores::setup_states(),
         "services": crate::admin::service_states(), "version": crate::VERSION, "load": loadavg(),
         "stats": crate::admin::node_stats(),
     })
@@ -120,6 +130,13 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
             eprintln!("hysteria2: the ACL / auth key task failed: {}", e);
         }
     }
+    if let Some(c) = req.hy2_conf.clone() {
+        match tokio::task::spawn_blocking(move || crate::hy2::settle(&c)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("hysteria2: {}", e),
+            Err(e) => eprintln!("hysteria2: the settings task failed: {}", e),
+        }
+    }
     // 3.68: users no longer allowed (deleted, disabled, frozen, expired, over their data) are cut off at once
     let gone = {
         let mut cur = app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner());
@@ -141,9 +158,13 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
         Ok(Err(e)) => eprintln!("isolate: {} (tried again on the next round)", e),
         Err(e) => eprintln!("isolate: the task failed: {}", e),
     }
-    let off = req.off.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || crate::cores::apply(&off)).await {
-        eprintln!("cores: the switch-off task failed: {}", e);
+    let (off, install) = (req.off.clone(), req.install.clone());
+    let switched = tokio::task::spawn_blocking(move || {
+        crate::cores::apply(&off);
+        crate::cores::install_missing(&install);
+    });
+    if let Err(e) = switched.await {
+        eprintln!("cores: the switch task failed: {}", e);
     }
     let (wgv, awgv, mtu) = (req.wg, req.awg, req.mtu);
     let (w, a) = tokio::task::spawn_blocking(move || {
@@ -225,6 +246,17 @@ pub fn forget_retired() {
                 Err(e) => eprintln!("retire Kanki DNS: cannot reload systemd: {}", e),
             }
         }
+        // the old report script, a cron job of the panel's server (the report bot does its work since 3.48)
+        for f in [
+            "/etc/cron.d/kanki-watch",
+            "/etc/cron.d/kanki-watch.off",
+            "/usr/local/bin/kanki-watch.py",
+            "/etc/kanki/watch.tok",
+            "/var/log/kanki-watch.log",
+        ] {
+            remove_logged(f, false);
+        }
+        remove_logged("/var/lib/kanki-watch", true);
         crate::fw::close("dns");
         remove_logged("/etc/kanki/dns.json", false);
         remove_logged("/var/lib/kanki/dns", true);
@@ -683,7 +715,9 @@ fn desired_for(app: &App, users: &[User], n: &Node) -> (SyncReq, Vec<(i64, Strin
     req.kcore = Some(serde_json::json!({}));
     req.block = lim.blocks_on(&n.id);
     req.off = off.clone();
+    req.install = crate::servers::missing_cores(app, n, &info);
     req.mtu = crate::mtu::ifaces(app, n);
+    req.hy2_conf = Some(crate::corecfg::hy2(app));
     for u in here.iter().copied() {
         for (proto, on) in [("wg", wg_on), ("awg", awg_on)] {
             if !on || !u.has_proto(proto) || shut(u, proto) {
@@ -770,8 +804,14 @@ pub async fn sync_all(app: &Arc<App>) {
             g.insert(n.id.clone(), now());
         }
         off_jobs.push(async move {
+            // its cores stop too and their ports close: an empty list alone left them running, and even started the
+            // ones that were switched off
             let empty = SyncReq {
                 kcore: Some(serde_json::json!({})),
+                off: crate::servers::ALL_CORES
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect(),
                 ..Default::default()
             };
             let local = n.id == "local";
@@ -860,6 +900,7 @@ pub async fn sync_all(app: &Arc<App>) {
     for (n, map, want, resp) in results {
         let local = n.id == "local";
         let ok = resp.is_ok();
+        crate::events::node_answer(&n.id, resp.as_ref().err().map(|e| e.as_str()));
         let state = match &resp {
             // a pin mismatch is not just "offline": it is logged and kept apart
             Err(e) if e.contains(crate::pin::MISMATCH) => "pin mismatch",
@@ -1316,6 +1357,34 @@ pub fn note_after_limit(app: &App, u: &User, src: &str, bytes: i64) {
         "traffic after the limit: user {} ({}) moved {} bytes on {}",
         u.id, u.username, bytes, src
     );
+}
+
+/// Server `name` left the panel: what users moved on it after their limit is forgotten. True when something went
+pub fn forget_after_limit(app: &App, name: &str) -> bool {
+    if name.trim().is_empty() {
+        return false;
+    }
+    let _one = after_limit_lock();
+    let raw = app.db.get("after_limit");
+    let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str(&raw) else {
+        return false;
+    };
+    let on_it = format!("{} · ", name);
+    let mut any = false;
+    all.retain(|_, e| {
+        let Some(src) = e["src"].as_object_mut() else {
+            return true;
+        };
+        let had = src.len();
+        src.retain(|k, _| !k.starts_with(&on_it));
+        any |= src.len() != had;
+        !(had > 0 && src.is_empty())
+    });
+    if any {
+        app.db
+            .set("after_limit", &serde_json::Value::Object(all).to_string());
+    }
+    any
 }
 
 /// What a user moved after the limit, by source: { "src": { "<server · protocol>": bytes }, "last": time }

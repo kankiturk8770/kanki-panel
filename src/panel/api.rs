@@ -385,6 +385,10 @@ pub const PANEL_JS: &str = concat!(
     include_str!("../../assets/panel/js/01-vpn-and-user-form.js"),
     include_str!("../../assets/panel/js/02-components.js"),
     include_str!("../../assets/panel/js/03-xray.js"),
+    include_str!("../../assets/panel/js/04-dashboard.js"),
+    include_str!("../../assets/panel/js/05-firewall.js"),
+    include_str!("../../assets/panel/js/06-logs.js"),
+    include_str!("../../assets/panel/js/07-cores.js"),
     include_str!("../../assets/panel/js/08-translations.js"),
     include_str!("../../assets/panel/js/09-base-login-shell.js"),
     include_str!("../../assets/panel/js/10-dashboard-users-servers-settings.js"),
@@ -875,6 +879,7 @@ pub fn master_router(app: Arc<App>) -> Router {
         .merge(crate::subiran::router())
         .merge(crate::migrate::router())
         .merge(crate::srvtraffic::router())
+        .merge(crate::events::router())
         .merge(crate::servers::router())
         .merge(crate::domain::router())
         .merge(crate::channel::router())
@@ -2215,56 +2220,6 @@ async fn proto_all(
 
 #[cfg(test)]
 mod plan_tests {
-    #[test]
-    fn a_plan_with_an_order_is_hidden_not_deleted() {
-        let dir =
-            std::env::temp_dir().join(format!("kanki-plans-test-{}", crate::util::rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::Db::open(dir.join("kanki.db").to_str().unwrap());
-        for (n, a) in [("sold", 1), ("free", 1), ("custom", 2)] {
-            db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES(?1,30,10,100000,0,1,?2)", &[&n, &a]).unwrap();
-        }
-        db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(1,1,'new',0,'card','1','wait','','',0)", &[]).unwrap();
-        let state = || -> Vec<(String, i64)> {
-            db.with(|c| {
-                let mut s = c
-                    .prepare("SELECT name,active FROM plans ORDER BY id")
-                    .unwrap();
-                let v = s
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .unwrap()
-                    .filter_map(|x| x.ok())
-                    .collect();
-                v
-            })
-        };
-        // an order with no plan (NULL) must not make `NOT IN` match nothing
-        db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(1,NULL,'new',0,'card','1','wait','','',0)", &[]).unwrap();
-        // «replace all plans»: the sold one is hidden (its order still finds it), the free one goes, the custom one stays
-        db.immediate(|c| super::remove_plans(c, None)).unwrap();
-        assert_eq!(
-            state(),
-            vec![("sold".to_string(), 0), ("custom".to_string(), 2)]
-        );
-        db.immediate(|c| super::remove_plans(c, Some(1))).unwrap();
-        assert_eq!(state().len(), 2);
-        // a custom purchase is never removed here; a plan an app order or handover points at is only retired
-        assert_eq!(
-            db.immediate(|c| super::remove_plans(c, Some(3))).unwrap(),
-            0
-        );
-        db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active) VALUES('app',30,10,1,0,1,1),('intent',30,10,1,0,1,1)", &[]).unwrap();
-        db.exec("INSERT INTO app_orders(public_id,plan_id,toman,ton_nano,memo,wallet,created) SELECT 'x',id,1,'1','m','w',0 FROM plans WHERE name='app'", &[]).unwrap();
-        db.exec("INSERT INTO app_intents(token,plan_id,created,exp) SELECT 't',id,0,0 FROM plans WHERE name='intent'", &[]).unwrap();
-        db.immediate(|c| super::remove_plans(c, None)).unwrap();
-        let s = state();
-        assert!(
-            s.contains(&("app".to_string(), 0)) && s.contains(&("intent".to_string(), 0)),
-            "{:?}",
-            s
-        );
-    }
-
     /// a plan list with one wrong plan adds nothing and keeps the old plans; days may not be negative
     #[tokio::test]
     async fn a_bulk_plan_load_is_all_or_nothing() {
@@ -2627,14 +2582,13 @@ mod node_route_tests {
             json!({ "panel_name": "X", "def_days": "abc" }),
             json!({ "panel_name": "X", "def_gb": "-1" }),
             json!({ "panel_name": "X", "def_conns": "1.5" }),
-            json!({ "panel_name": "X", "autodel_hours": "0" }),
             json!({ "panel_name": "X", "mtu_budget": "9000" }),
         ] {
             let (st, _) = call(&app, &t, "PUT", "/api/settings", bad.clone()).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "{}", bad);
             assert_ne!(app.db.get("panel_name"), "X", "{}", bad);
         }
-        let (st, v) = call(&app, &t, "PUT", "/api/settings", json!({ "panel_name": "X", "dns": "1.1.1.1,2606:4700::1111", "sub_base": "https://sub.example.com/", "def_days": "45", "def_gb": "", "autodel_hours": "48" })).await;
+        let (st, v) = call(&app, &t, "PUT", "/api/settings", json!({ "panel_name": "X", "dns": "1.1.1.1,2606:4700::1111", "sub_base": "https://sub.example.com/", "def_days": "45", "def_gb": "" })).await;
         assert_eq!(st, StatusCode::OK, "{}", v);
         assert_eq!(
             (
@@ -2648,10 +2602,7 @@ mod node_route_tests {
                 "https://sub.example.com".into()
             )
         );
-        assert_eq!(
-            (app.db.get("def_days"), app.db.get("autodel_hours")),
-            ("45".into(), "48".into())
-        );
+        assert_eq!(app.db.get("def_days"), "45");
         assert!(
             !super::valid_repo("a/..")
                 && !super::valid_repo("./b")
@@ -3136,6 +3087,18 @@ pub const SETTING_KEYS: &[&str] = &[
     "endpoint",
     "sub_base",
     "awg_compat",
+    // 4.0: the settings of each core (`corecfg::KEYS`)
+    "wg_keepalive",
+    "awg_keepalive",
+    "awg_jc",
+    "awg_jmin",
+    "awg_jmax",
+    "hy2_idle",
+    "hy2_udp_idle",
+    "hy2_up",
+    "hy2_down",
+    "hy2_ignore_bw",
+    "hy2_udp",
     "conn_limit_on",
     "tg_alerts",
     "logo",
@@ -3144,10 +3107,6 @@ pub const SETTING_KEYS: &[&str] = &[
     "def_gb",
     "def_days",
     "def_conns",
-    // 3.21: servers offline for too long are removed (cleanup.rs)
-    "autodel_on",
-    "autodel_hours",
-    "autodel_iran",
     // 3.23: custom purchase in the mini app (shop.rs), the chat menu button, button colours of the bot
     "cp_on",
     "cp_min_gb",
@@ -3228,10 +3187,6 @@ async fn settings_get(State(app): St, h: HeaderMap) -> Response {
             }),
         );
     }
-    // removing servers that stay offline: off unless switched on (3.68), after 24 hours
-    let (on, hours, _) = crate::cleanup::auto_settings(&app);
-    m.insert("autodel_on".into(), json!(if on { "1" } else { "0" }));
-    m.insert("autodel_hours".into(), json!(hours.to_string()));
     m.insert("sub_domain".into(), json!(app.db.get("sub_domain")));
     m.insert(
         "web_bind".into(),
@@ -3452,6 +3407,9 @@ pub(crate) fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, Str
     }) {
         return Err("no line breaks or control characters".into());
     }
+    if let Some(r) = crate::corecfg::check(k, t) {
+        return r;
+    }
     let url = |t: &str| -> Result<String, String> {
         if t.is_empty() {
             return Ok(String::new());
@@ -3536,12 +3494,11 @@ pub(crate) fn setting_value(k: &str, raw: &Value, s: &str) -> Result<String, Str
             t.to_string()
         }
         // 3.85: the numbers of the settings page: empty (the default) or a number in range, never text read as 0
-        "mtu_budget" | "def_days" | "def_conns" | "autodel_hours" => {
+        "mtu_budget" | "def_days" | "def_conns" => {
             let (lo, hi) = match k {
                 "mtu_budget" => (1300, 1500),
                 "def_days" => (1, 36_500),
-                "def_conns" => (0, 1000),
-                _ => (1, 720),
+                _ => (0, 1000),
             };
             if !t.is_empty() && !t.parse::<i64>().is_ok_and(|n| (lo..=hi).contains(&n)) {
                 return Err(format!("{} to {}", lo, hi));
@@ -3699,7 +3656,7 @@ async fn plans_list(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "settings");
     let v: Vec<Value> = app.db.with(|c| {
         // custom purchases (active = 2) are not plans the admin manages
-        let mut s = c.prepare("SELECT id,name,COALESCE(days,0),COALESCE(gb,0),COALESCE(toman,0),COALESCE(usd,0),COALESCE(conns,1),COALESCE(active,1),COALESCE(countries,0),COALESCE(category,''),COALESCE(style,''),COALESCE(service,'vip'),COALESCE(badge,''),COALESCE(old_toman,0) FROM plans WHERE COALESCE(active,1)<>2 ORDER BY toman").unwrap();
+        let mut s = c.prepare("SELECT id,name,COALESCE(days,0),COALESCE(gb,0),COALESCE(toman,0),COALESCE(usd,0),COALESCE(conns,1),COALESCE(active,1),COALESCE(countries,0),COALESCE(category,''),COALESCE(style,''),COALESCE(service,'vip'),COALESCE(badge,''),COALESCE(old_toman,0) FROM plans WHERE COALESCE(active,1) IN (0,1) ORDER BY toman").unwrap();
         let rows: Vec<Value> = s.query_map([], |r| {
             Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "days": r.get::<_, i64>(2)?,
                 "gb": r.get::<_, f64>(3)?, "toman": r.get::<_, i64>(4)?, "usd": r.get::<_, f64>(5)?,
@@ -3719,33 +3676,6 @@ fn plan_style(s: &str) -> String {
     } else {
         String::new()
     }
-}
-
-/// Removes plans (one, or every one the admin lists: never a custom purchase or an upgrade, active 2); one a
-/// purchase points at (`PLANS_IN_USE`) is only retired, so a payment approved later still finds its plan. Returns how
-/// many plans it touched.
-pub(crate) fn remove_plans(c: &rusqlite::Connection, only: Option<i64>) -> Result<usize, String> {
-    let (cond, id) = match only {
-        Some(id) => ("id=?1 AND COALESCE(active,1)<>2", id),
-        None => ("COALESCE(active,1)<>2 AND ?1=?1", 0),
-    };
-    let used = crate::db::PLANS_IN_USE;
-    let e = |x: rusqlite::Error| x.to_string();
-    let n = c
-        .execute(
-            &format!(
-                "UPDATE plans SET active=0 WHERE {} AND id IN ({})",
-                cond, used
-            ),
-            [id],
-        )
-        .map_err(e)?;
-    Ok(n + c
-        .execute(
-            &format!("DELETE FROM plans WHERE {} AND id NOT IN ({})", cond, used),
-            [id],
-        )
-        .map_err(e)?)
 }
 
 /// A new plan from the admin's body, every field checked: (name, days, gb, toman, usd, conns, countries, category,
@@ -3857,7 +3787,7 @@ async fn plans_bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     let replace = b["replace"].as_bool() == Some(true);
     let res = app.db.immediate(|c| {
         if replace {
-            remove_plans(c, None)?;
+            crate::plans::remove(c, None)?;
         }
         for p in &plans {
             insert_plan(c, p)?;
@@ -3959,7 +3889,7 @@ async fn plans_update(
         // custom purchases and upgrades (active 2) are not plans the admin edits
         let ok: i64 = c
             .query_row(
-                "SELECT COUNT(*) FROM plans WHERE id=?1 AND COALESCE(active,1)<>2",
+                "SELECT COUNT(*) FROM plans WHERE id=?1 AND COALESCE(active,1) IN (0,1)",
                 [id],
                 |r| r.get(0),
             )
@@ -3997,7 +3927,7 @@ async fn plans_cat_rename(State(app): St, h: HeaderMap, Json(b): Json<Value>) ->
     let to = b["to"].as_str().unwrap_or("").trim().to_string();
     let to: String = to.chars().take(40).collect();
     match app.db.exec(
-        "UPDATE plans SET category=?1 WHERE COALESCE(category,'')=?2 AND COALESCE(active,1)<>2",
+        "UPDATE plans SET category=?1 WHERE COALESCE(category,'')=?2 AND COALESCE(active,1) IN (0,1)",
         &[&to, &from],
     ) {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
@@ -4007,7 +3937,7 @@ async fn plans_cat_rename(State(app): St, h: HeaderMap, Json(b): Json<Value>) ->
 
 async fn plans_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Response {
     guard!(app, h, "settings");
-    match app.db.immediate(|c| remove_plans(c, Some(id))) {
+    match app.db.immediate(|c| crate::plans::remove(c, Some(id))) {
         Ok(0) => err(StatusCode::NOT_FOUND, "unknown plan"),
         Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -5658,7 +5588,11 @@ async fn build_config(
                     if compat && !classic.contains(&k) {
                         continue;
                     }
-                    s.push_str(&format!("{} = {}\n", k, v));
+                    s.push_str(&format!(
+                        "{} = {}\n",
+                        k,
+                        crate::corecfg::awg_value(&app, k, v)
+                    ));
                 }
             }
         }
@@ -5668,8 +5602,11 @@ async fn build_config(
         None => host_port(&endpoint(&app, &n), &port),
     };
     s.push_str(&format!(
-        "\n[Peer]\nPublicKey = {}\nPresharedKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = 25\n",
-        spub, peer.psk, ep
+        "\n[Peer]\nPublicKey = {}\nPresharedKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = {}\n",
+        spub,
+        peer.psk,
+        ep,
+        crate::corecfg::keepalive(&app, p)
     ));
     if extra == "qr" {
         return qr(&s);
@@ -6279,7 +6216,7 @@ mod users_page_tests {
                 && !js.contains("['users','Xray users']")
                 && !js.contains("function xrUsersTab")
         );
-        assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials'],['plans','','Plans']],'Users']") && js.contains("window.p_trials=p_trials") && js.contains("window.p_plans=p_plans"));
+        assert!(js.contains("['users','Users','users',[['users','','Users'],['trials','','Trials']],'Customers']") && js.contains("window.p_trials=p_trials") && js.contains("window.p_plans=p_plans"));
         // the router knows both pages (a page it does not know opens the dashboard)
         assert!(js.contains("['trials','Trials','users'],['plans','Plans','bot']"));
         assert!(

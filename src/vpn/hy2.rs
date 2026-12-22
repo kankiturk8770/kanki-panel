@@ -289,6 +289,53 @@ pub fn ensure_acl() -> Result<(), String> {
     Ok(())
 }
 
+/// The settings this Hysteria did not start with (its config went back): not tried again until they are changed
+fn refused() -> &'static std::sync::Mutex<Option<crate::corecfg::Hy2>> {
+    static R: std::sync::Mutex<Option<crate::corecfg::Hy2>> = std::sync::Mutex::new(None);
+    &R
+}
+
+/// Hysteria runs without the panel's settings because it did not start with them (shown in the panel)
+pub fn settings_refused() -> bool {
+    refused()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+}
+
+/// Puts the panel's settings of Hysteria2 (its page › Settings) into this server's config. Hysteria is restarted only
+/// when they changed, and gets its previous config back when it does not start with them. Blocking.
+pub fn settle(c: &crate::corecfg::Hy2) -> Result<(), String> {
+    // one at a time: the panel's own round and a request of the panel may meet
+    let mut no = refused().lock().unwrap_or_else(|e| e.into_inner());
+    if no.as_ref() == Some(c) {
+        return Ok(());
+    }
+    let old = match std::fs::read_to_string(HY2_CONF) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {}", HY2_CONF, e)),
+    };
+    let Some(new) = c.put_in(&old) else {
+        *no = None;
+        return Ok(());
+    };
+    let was_active = hy2_active();
+    write_conf(HY2_CONF, &new).map_err(|e| format!("its settings could not be written: {}", e))?;
+    restart_hy2("try-restart")?;
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    if was_active && !hy2_active() {
+        write_conf(HY2_CONF, &old)
+            .map_err(|e| format!("its previous config could not be put back: {}", e))?;
+        restart_hy2("restart")?;
+        *no = Some(c.clone());
+        return Err("it did not start with its new settings; the previous config is back".into());
+    }
+    *no = None;
+    eprintln!("hysteria2: settings changed");
+    Ok(())
+}
+
 /// Hysteria's config file
 const HY2_CONF: &str = "/etc/hysteria/config.yaml";
 

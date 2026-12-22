@@ -45,3 +45,22 @@ function coreTunRows(core,g,list){
   var lost=x&&x.carried===false,use=x&&!lost?x.host:'';
   return {cc:s.cc,name:s.name,direct:srvDirect(s),tun:use?use+':'+x.via:'',note:lost?t('No tunnel carries this port: users get only the direct config')+' ('+(x.tcp?'TCP':'UDP')+' '+x.port+')':(use?t('from the tunnel that carries this port'):t('Make a tunnel that carries this port: the second config comes by itself')),
    st:lost?['r',t('Port not in a tunnel')]:use?['g',t('Through a tunnel')]:['',t('No tunnel')],edit:''}}))}
+
+// ---------------------------------------------------------------- a settings form of its own (a core's page, the cores' common part)
+// spec: [key, kind, label, hint, placeholder] with kind num | text | sw (on by default: 'sw1'); only what changed is sent.
+var SETF={};
+function setForm(id,title,sub,spec,after){SETF[id]={spec:spec,after:after};
+ return '<section class="pnl"><div class="pnl-h"><h3>'+t(title)+'</h3></div>'+(sub?'<p class="pnl-s">'+t(sub)+'</p>':'')+'<form class="setf" id="'+id+'" onsubmit="setSave(event,\''+id+'\')">'+
+  spec.map(function(x){var n=id+'_'+x[0];
+   if(x[1]=='sw'||x[1]=='sw1')return '<label class="ku-sw wide" for="'+n+'"><span class="ku-swt"><b>'+t(x[2])+'</b>'+(x[3]?'<small>'+t(x[3])+'</small>':'')+'</span><span class="sw"><input type="checkbox" id="'+n+'" data-k="'+x[0]+'" disabled><span></span></span></label>';
+   return '<div><label class="f" for="'+n+'">'+t(x[2])+'</label><input id="'+n+'" data-k="'+x[0]+'" class="ltr" disabled'+(x[1]=='num'?' inputmode="numeric"':'')+' placeholder="'+esc(x[4]||'')+'" autocomplete="off">'+(x[3]?'<small class="hint">'+t(x[3])+'</small>':'')+'</div>'}).join('')+
+  '<div class="setf-a wide"><button type="submit" class="btn" disabled>'+t('Save')+'</button></div></form></section>'}
+// fills every form on the page from one read of the settings
+function setFill(ids){return api('GET','/api/settings').then(function(s){ids.forEach(function(id){var f=$('#'+id);if(!f)return;
+  SETF[id].spec.forEach(function(x){var e=$('#'+id+'_'+x[0]),v=s[x[0]]==null?'':String(s[x[0]]);e.disabled=false;
+   if(e.type=='checkbox')e.checked=x[1]=='sw1'?v!='0':v=='1';else e.value=v;e._was=e.type=='checkbox'?e.checked:e.value});
+  $('[type=submit]',f).disabled=false})}).catch(fail)}
+window.setSave=function(ev,id){ev.preventDefault();var b={},n=0,f=$('#'+id),go=$('[type=submit]',f);
+ $$('[data-k]',f).forEach(function(e){var v=e.type=='checkbox'?e.checked:unN(e.value).trim();if(v!==e._was){b[e.dataset.k]=e.type=='checkbox'?(v?'1':'0'):v;n++}});
+ if(!n)return toast(t('Nothing was changed'));go.disabled=true;
+ api('PUT','/api/settings',b).then(function(){toast(t('Saved'));return setFill([id])}).then(function(){if(SETF[id].after)SETF[id].after()}).catch(function(e){go.disabled=false;fail(e)})};

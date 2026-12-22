@@ -3,7 +3,9 @@
 //! they live on the kanki-tunnel controller (`crate::tunnelapi`).
 
 pub mod agent;
+pub mod firewall;
 pub mod ktupdate;
+pub mod upkeep;
 
 use crate::api::err;
 use crate::guard;
@@ -30,6 +32,9 @@ pub struct TServer {
     pub token: String,
     /// address other servers dial (domain or IP); empty = the IP the agent was seen from
     pub addr: String,
+    /// 4.0: the domain behind a CDN (Cloudflare's orange cloud) that leads to this server ("" = none). The one place it
+    /// is kept: Xray's CDN links and a tunnel that goes through the CDN both take it from here
+    pub cdn: String,
     pub created: i64,
     /// "iran" | "abroad" ("" = not set yet: guessed from what the server does)
     pub loc: String,
@@ -108,12 +113,110 @@ pub(crate) fn servers_edit() -> std::sync::MutexGuard<'static, ()> {
     L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The panel server's name: the one the admin gave it in Servers (its node), else the installer's
 fn local_name(app: &App) -> String {
-    app.env
-        .get("LOCAL_NAME")
-        .cloned()
-        .filter(|s| !s.is_empty())
+    app.db
+        .node("local")
+        .map(|n| n.name)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| app.env.get("LOCAL_NAME").cloned())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Main".into())
+}
+
+/// The setting that keeps the panel server's own CDN domain (the others keep theirs in the server list)
+const LOCAL_CDN: &str = "local_cdn";
+
+/// The CDN domain of server `sid` ("" = none)
+pub(crate) fn cdn_of(app: &App, sid: &str) -> String {
+    if sid == "local" {
+        return app.db.get(LOCAL_CDN);
+    }
+    servers(app)
+        .into_iter()
+        .find(|s| s.id == sid)
+        .map(|s| s.cdn)
+        .unwrap_or_default()
+}
+
+/// Sets the CDN domain of server `sid` (checked by the caller: `clean_cdn`)
+pub(crate) fn set_cdn(app: &App, sid: &str, cdn: &str) {
+    if sid == "local" {
+        app.db.set(LOCAL_CDN, cdn);
+        return;
+    }
+    let _edit = servers_edit();
+    let mut list = servers(app);
+    if let Some(s) = list.iter_mut().find(|s| s.id == sid && s.cdn != cdn) {
+        s.cdn = cdn.to_string();
+        save_servers(app, &list);
+    }
+}
+
+/// A CDN domain as typed: a domain name, never an IP, and not one of the server's own addresses (a name behind the CDN
+/// carries neither REALITY nor plain TCP nor UDP)
+pub(crate) fn clean_cdn(v: &str, own: &[&str]) -> Result<String, String> {
+    let d = v.trim().trim_matches('.').to_ascii_lowercase();
+    if d.is_empty() {
+        return Ok(d);
+    }
+    if d.parse::<std::net::IpAddr>().is_ok() || !d.contains('.') || !crate::twin::valid_host(&d) {
+        return Err(
+            "the CDN address must be a domain (like cdn.example.com), not an IP".to_string(),
+        );
+    }
+    if own
+        .iter()
+        .any(|o| d.eq_ignore_ascii_case(o.trim().trim_matches('.')))
+    {
+        return Err("the CDN domain must be another domain than the server's own (else REALITY and TCP break)".to_string());
+    }
+    Ok(d)
+}
+
+/// The main address of server `sid`: the one written for it, its VPN part's, its domain, or the IP it reports from
+pub(crate) fn main_of(app: &App, sid: &str) -> String {
+    let h = host_of(app, sid);
+    if sid == "local" {
+        return h;
+    }
+    let Some(s) = servers(app).into_iter().find(|s| s.id == sid) else {
+        return h;
+    };
+    if !s.addr.trim().is_empty() {
+        return s.addr.trim().to_string();
+    }
+    let node = app
+        .db
+        .node(&s.node)
+        .filter(|n| n.endpoint_mode != "panel")
+        .map(|n| n.endpoint.trim().to_string())
+        .unwrap_or_default();
+    [node, s.domain.trim().to_string(), h]
+        .into_iter()
+        .find(|x| !x.is_empty())
+        .unwrap_or_default()
+}
+
+/// (name, version) of every other server that said what it runs
+pub(crate) fn versions(app: &App) -> Vec<(String, String)> {
+    let sv = servers(app);
+    let mut out: Vec<(String, String)> = sv
+        .iter()
+        .filter_map(|s| agent_state(&s.id).map(|x| (s.name.clone(), x.1)))
+        .collect();
+    for n in app.db.nodes() {
+        if n.id == "local" || sv.iter().any(|s| s.node == n.id) {
+            continue;
+        }
+        let v = crate::api::node_info(&n)["version"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        out.push((n.name, v));
+    }
+    out.retain(|(_, v)| !v.is_empty());
+    out
 }
 
 /// The address other servers use to reach server `sid`.
@@ -139,8 +242,6 @@ pub(crate) fn host_of(app: &App, sid: &str) -> String {
         .unwrap_or_default()
 }
 
-/// What the panel last heard from agent `sid`: (when, version, address, VPN install state).
-/// The machine stats a tunnel server last sent (Null = none yet, or an older agent)
 /// The last warnings and errors each agent reported (server id -> [{ts, p, u, m}])
 fn agent_logs() -> &'static Mutex<HashMap<String, Value>> {
     static L: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
@@ -156,6 +257,7 @@ pub(crate) fn agent_log_lines(sid: &str) -> Value {
         .unwrap_or_else(|| json!([]))
 }
 
+/// The machine stats a server last sent (Null = none yet, or an older agent)
 pub(crate) fn agent_stats(sid: &str) -> Value {
     seen()
         .lock()
@@ -290,13 +392,13 @@ pub(crate) fn servers_json(app: &App) -> Vec<Value> {
     let sn = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut v = vec![json!({
         "id": "local", "name": local_name(app), "local": true, "addr": app.db.get("tun_local_addr"),
-        "host": host_of(app, "local"), "online": true, "last_seen": t, "version": crate::VERSION,
+        "host": host_of(app, "local"), "main": main_of(app, "local"), "cdn": cdn_of(app, "local"), "online": true, "last_seen": t, "version": crate::VERSION,
         "loc": loc("local").0, "loc_guess": loc("local").1, "cc": cc_of("local"),
     })];
     for s in servers(app) {
         let x = sn.get(&s.id).cloned().unwrap_or_default();
         v.push(json!({
-            "id": s.id, "name": s.name, "local": false, "addr": s.addr, "host": host_of(app, &s.id),
+            "id": s.id, "name": s.name, "local": false, "addr": s.addr, "host": host_of(app, &s.id), "main": main_of(app, &s.id), "cdn": s.cdn,
             "node": s.node, "ip": x.ip, "online": x.at > 0 && t - x.at < 20, "last_seen": x.at,
             "version": x.version, "loc": loc(&s.id).0, "loc_guess": loc(&s.id).1, "cc": cc_of(&s.id),
         }));
@@ -416,24 +518,12 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/tunnels/servers/:id/ssl-retry", post(server_ssl_retry))
         .route("/api/tunnels/servers/:id/health", get(server_health))
         .route("/api/tunnels/servers/:id/ports", get(server_ports))
-        .route(
-            "/api/tunnels/servers/:id/firewall",
-            get(server_fw).post(server_fw_close),
-        )
-        .route(
-            "/api/tunnels/servers/:id/firewall-guard",
-            post(server_guard),
-        )
-        .route("/api/firewall/guard", get(guard_list).post(guard_all))
         .route("/api/removals/:id", get(removal_get))
         .route("/tunnel/agent", post(agent_report))
         .route("/tunnel/binary", post(agent_binary))
         .route(ktupdate::KT_PATH, post(agent_kt_binary))
         .route("/api/update-all", post(update_all))
-        .route(
-            "/api/auto-update",
-            get(auto_update_get).put(auto_update_put),
-        )
+        .merge(firewall::router())
 }
 
 /// (server id, its public address) of every tunnel server and the panel server, for their flags
@@ -570,236 +660,6 @@ async fn server_ports(State(app): St, h: HeaderMap, Path(id): Path<String>) -> R
     }
 }
 
-/// What the panel saw just before it asked a server for the guard: the tunnels up then (they must stay
-/// up) and when; the server's node must sync after that too
-#[derive(Clone)]
-struct GuardWatch {
-    /// when the panel first saw the guard on and not confirmed yet (the panel's clock; 0 = not yet)
-    seen_on: i64,
-    tunnels_up: Vec<String>,
-}
-
-fn guard_watch() -> &'static Mutex<HashMap<String, GuardWatch>> {
-    static G: OnceLock<Mutex<HashMap<String, GuardWatch>>> = OnceLock::new();
-    G.get_or_init(Default::default)
-}
-
-/// servers that get `fw_fresh` once (a press of the switch: an earlier failure note is forgotten)
-fn guard_fresh() -> &'static Mutex<HashSet<String>> {
-    static G: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    G.get_or_init(Default::default)
-}
-
-/// the panel waits this long after the guard went on before it judges (the node syncs every few seconds)
-const GUARD_SETTLE: i64 = 25;
-/// … and gives up this long after it (well before the server's own `fw::GUARD_CONFIRM_SECS`)
-const GUARD_GIVE_UP: i64 = 120;
-
-/// The ids of the controller's tunnels through server `sid` that are up now
-fn tunnels_up_of(sid: &str) -> Vec<String> {
-    crate::tunnelapi::snapshot()
-        .routes
-        .iter()
-        .filter(|r| r.up && (r.entry == sid || r.exit == sid))
-        .map(|r| r.id.clone())
-        .collect()
-}
-
-/// whether the guard is asked for server `sid`
-pub fn guard_wanted(app: &App, sid: &str) -> bool {
-    if sid == "local" {
-        return app.db.get("fw_guard_local") == "1";
-    }
-    servers(app).iter().any(|s| s.id == sid && s.fw_guard)
-}
-
-fn set_guard(app: &App, sid: &str, on: bool) {
-    if sid == "local" {
-        app.db.set("fw_guard_local", if on { "1" } else { "0" });
-        return;
-    }
-    let _edit = servers_edit();
-    let mut list = servers(app);
-    if let Some(s) = list.iter_mut().find(|s| s.id == sid) {
-        s.fw_guard = on;
-    }
-    save_servers(app, &list);
-}
-
-/// The panel's answer about the guard to server `sid` that reported `g` (`fw::Guard`): (asked for it,
-/// confirm it works). It confirms once the server's node synced after the guard went on and every tunnel
-/// that was up before is up again; it gives up (and turns the switch off) when that does not happen.
-fn guard_answer(app: &App, sid: &str, g: &Value) -> (bool, bool) {
-    let want = guard_wanted(app, sid);
-    if !want {
-        guard_watch()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sid);
-        return (false, false);
-    }
-    let (on, confirmed) = (
-        g["on"].as_bool() == Some(true),
-        g["confirmed"].as_bool() == Some(true),
-    );
-    let note = g["note"].as_str().unwrap_or("");
-    // the server could not, or rolled it back: the switch goes off and says why
-    if !on && !note.is_empty() {
-        set_guard(app, sid, false);
-        app.db.set(&format!("fw_guard_note_{}", sid), note);
-        guard_watch()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sid);
-        return (false, false);
-    }
-    if !on || confirmed {
-        return (true, false);
-    }
-    let t = now();
-    // times on the panel's own clock (the server's may differ)
-    let watch = {
-        let mut gw = guard_watch().lock().unwrap_or_else(|e| e.into_inner());
-        // a panel restarted meanwhile knows no tunnels from before: only the VPN part is checked
-        let w = gw.entry(sid.to_string()).or_insert(GuardWatch {
-            seen_on: 0,
-            tunnels_up: vec![],
-        });
-        if w.seen_on == 0 {
-            w.seen_on = t;
-        }
-        w.clone()
-    };
-    let since = watch.seen_on;
-    if t - since < GUARD_SETTLE {
-        return (true, false);
-    }
-    // the VPN part of the machine: the panel reached it after the firewall went on
-    let node_id = if sid == "local" {
-        String::new()
-    } else {
-        servers(app)
-            .into_iter()
-            .find(|s| s.id == sid)
-            .map(|s| s.node)
-            .unwrap_or_default()
-    };
-    let node_ok = node_id.is_empty()
-        || app
-            .db
-            .node(&node_id)
-            .map(|n| !n.enabled || (n.online && n.last_sync >= since))
-            .unwrap_or(true);
-    let up = tunnels_up_of(sid);
-    let tunnels_ok = watch.tunnels_up.iter().all(|id| up.contains(id));
-    if node_ok && tunnels_ok {
-        guard_watch()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sid);
-        return (true, true);
-    }
-    if t - since > GUARD_GIVE_UP {
-        let why = if !node_ok {
-            "the panel could not reach this server's VPN part with the firewall on"
-        } else {
-            "a tunnel of this server did not come back with the firewall on"
-        };
-        set_guard(app, sid, false);
-        app.db.set(&format!("fw_guard_note_{}", sid), why);
-        guard_watch()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sid);
-        // the switch is off: the server turns ufw off on this very answer
-        return (false, false);
-    }
-    (true, false)
-}
-
-/// { on }: the guard of one server ("local" = the panel's own)
-async fn server_guard(
-    State(app): St,
-    h: HeaderMap,
-    Path(id): Path<String>,
-    Json(b): Json<Value>,
-) -> Response {
-    if let Err(r) = crate::auth::check_session(&app, &h) {
-        return r;
-    }
-    let on = b["on"].as_bool().unwrap_or(false);
-    if id != "local" && !servers(&app).iter().any(|s| s.id == id) {
-        return err(StatusCode::NOT_FOUND, "unknown server");
-    }
-    guard_switch(&app, &id, on);
-    Json(json!({ "ok": true })).into_response()
-}
-
-fn guard_switch(app: &App, id: &str, on: bool) {
-    set_guard(app, id, on);
-    app.db.set(&format!("fw_guard_note_{}", id), "");
-    if on {
-        guard_watch()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                id.to_string(),
-                GuardWatch {
-                    seen_on: 0,
-                    tunnels_up: tunnels_up_of(id),
-                },
-            );
-        guard_fresh()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.to_string());
-    }
-}
-
-/// { on }: the guard of every server at once (the panel's own included)
-async fn guard_all(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = crate::auth::check_session(&app, &h) {
-        return r;
-    }
-    let on = b["on"].as_bool().unwrap_or(false);
-    let ids: Vec<String> = std::iter::once("local".to_string())
-        .chain(servers(&app).into_iter().map(|s| s.id))
-        .collect();
-    for id in &ids {
-        guard_switch(&app, id, on);
-    }
-    Json(json!({ "ok": true, "servers": ids.len() })).into_response()
-}
-
-/// the guard of every server, for the panel page: {id: {want, note, guard, active, ufw}}
-async fn guard_list(State(app): St, h: HeaderMap) -> Response {
-    guard!(app, h, "nodes");
-    let sn = seen().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let local_fw = tokio::task::spawn_blocking(crate::fw::report)
-        .await
-        .unwrap_or_default();
-    let mut out = serde_json::Map::new();
-    let mut add = |id: &str, name: &str, fw: &Value, version: &str| {
-        out.insert(id.to_string(), json!({
-            "name": name, "want": guard_wanted(&app, id), "note": app.db.get(&format!("fw_guard_note_{}", id)),
-            "guard": fw["guard"], "active": fw["active"], "ufw": fw["ufw"], "version": version, "ports": fw["ports"],
-            // an agent older than 3.38.0 reports no guard: it cannot do it yet
-            "knows": fw.get("guard").is_some(),
-        }));
-    };
-    add("local", &local_name(&app), &local_fw, crate::VERSION);
-    for s in servers(&app) {
-        let x = sn.get(&s.id);
-        add(
-            &s.id,
-            &s.name,
-            x.map(|x| &x.fw).unwrap_or(&Value::Null),
-            x.map(|x| x.version.as_str()).unwrap_or(""),
-        );
-    }
-    Json(Value::Object(out)).into_response()
-}
-
 async fn server_add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "nodes");
     let edit = servers_edit();
@@ -892,12 +752,6 @@ fn ssl_retries() -> &'static Mutex<std::collections::HashSet<String>> {
     S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
-/// Firewall rules the admin asked to close on a server (open in ufw, nothing uses them)
-fn fw_closes() -> &'static Mutex<HashMap<String, Vec<String>>> {
-    static S: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// GET /api/tunnels/servers/:id/health: what the server's agent said last: when, its version, each tunnel
 /// (links, error), the firewall and the machine, and what needs a look
 async fn server_health(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -970,57 +824,6 @@ async fn server_ssl_retry(State(app): St, h: HeaderMap, Path(id): Path<String>) 
     Json(json!({ "ok": true })).into_response()
 }
 
-/// The firewall of a server: { owners: { tunnels: [...], dns: [...] }, unused: ["8443/tcp"] }
-async fn server_fw(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
-    guard!(app, h, "nodes");
-    let v = if id == "local" {
-        tokio::task::spawn_blocking(crate::fw::report)
-            .await
-            .unwrap_or_default()
-    } else {
-        seen()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&id)
-            .map(|x| x.fw.clone())
-            .unwrap_or(Value::Null)
-    };
-    Json(v).into_response()
-}
-
-/// { rules: ["8443/tcp"] }: close firewall ports nothing uses (the server checks each one again)
-async fn server_fw_close(
-    State(app): St,
-    h: HeaderMap,
-    Path(id): Path<String>,
-    Json(b): Json<Value>,
-) -> Response {
-    guard!(app, h, "nodes");
-    let rules: Vec<String> = b["rules"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r.as_str())
-        .filter(|r| crate::fw::valid_rule(r))
-        .map(|r| r.to_string())
-        .collect();
-    if rules.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "no port to close");
-    }
-    if id == "local" {
-        blocking("firewall close", move || crate::fw::close_unused(&rules)).await;
-        return Json(json!({ "ok": true })).into_response();
-    }
-    if !servers(&app).iter().any(|s| s.id == id) {
-        return err(StatusCode::NOT_FOUND, "unknown server");
-    }
-    fw_closes()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, rules);
-    Json(json!({ "ok": true })).into_response()
-}
-
 /// { units: ["caddy.service"] } (Health › Free the ports)
 async fn server_free_ports(
     State(app): St,
@@ -1066,7 +869,7 @@ async fn server_free_ports(
 async fn server_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     guard!(app, h, "nodes");
     let st = step(&app, &id, "server", "");
-    match delete_server(&app, &id, false) {
+    match delete_server(&app, &id) {
         Ok(()) => {
             Json(json!({ "ok": true, "removal": track("server", &st.name.clone(), vec![st]) }))
                 .into_response()
@@ -1077,13 +880,8 @@ async fn server_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
 
 /// Removes an agent server from the panel. Its agent sees it is gone, removes what Kanki installed
 /// (Xray, subscription listener), closes the firewall ports it opened and uninstalls itself. Refused while
-/// tunnels of the controller still use it, unless `with_tunnels` (a dead server purged: its tunnels stay on the
-/// controller, the admin deletes them there).
-pub(crate) fn delete_server(
-    app: &App,
-    id: &str,
-    with_tunnels: bool,
-) -> Result<(), (StatusCode, String)> {
+/// tunnels of the controller still use it (`servers::remove` deletes them first).
+pub(crate) fn delete_server(app: &App, id: &str) -> Result<(), (StatusCode, String)> {
     if id == "local" {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1095,7 +893,7 @@ pub(crate) fn delete_server(
         .filter(|t| t.entry == id || t.exit == id)
         .map(|t| t.name)
         .collect();
-    if !used.is_empty() && !with_tunnels {
+    if !used.is_empty() {
         return Err((
             StatusCode::CONFLICT,
             format!("delete its tunnels first: {}", used.join(", ")),
@@ -1115,7 +913,7 @@ pub(crate) fn delete_server(
         m.lock().unwrap_or_else(|e| e.into_inner()).remove(id)
     };
     gone(frees());
-    gone(fw_closes());
+    gone(firewall::fw_closes());
     agent_logs()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1124,11 +922,11 @@ pub(crate) fn delete_server(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(id);
-    guard_watch()
+    firewall::guard_watch()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(id);
-    guard_fresh()
+    firewall::guard_fresh()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(id);
@@ -1155,6 +953,23 @@ fn mark_signed(app: &App, id: &str) {
             id
         );
     }
+}
+
+/// How a server agent names the VPN node on its machine without sending the node's key
+pub(crate) fn node_key_digest(token: &str) -> String {
+    util::sha256_hex(&format!("kanki-node-key|{}", token))
+}
+
+/// The VPN part server `s` reports (`digest` of its node's key) is of no node of this panel, and none is being
+/// installed there: it is a leftover
+fn node_unknown(app: &App, s: &TServer, digest: &str) -> bool {
+    if digest.is_empty() || (!s.join.is_empty() && s.join_exp > now()) {
+        return false;
+    }
+    !app.db
+        .nodes()
+        .iter()
+        .any(|n| !n.token.is_empty() && util::ct_eq(&node_key_digest(&n.token), digest))
 }
 
 /// The path a server agent signs its report for (the same behind any proxy or CDN)
@@ -1291,13 +1106,13 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&id);
-    let fw_close = fw_closes()
+    let fw_close = firewall::fw_closes()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&id)
         .unwrap_or_default();
-    let (fw_guard, fw_confirm) = guard_answer(&app, &id, &b["fw"]["guard"]);
-    let fw_fresh = guard_fresh()
+    let (fw_guard, fw_confirm) = firewall::guard_answer(&app, &id, &b["fw"]["guard"]);
+    let fw_fresh = firewall::guard_fresh()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&id);
@@ -1312,7 +1127,7 @@ async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> R
         &s.token,
         &h,
         StatusCode::OK,
-        &json!({ "tunnels": [], "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "kt": ktupdate::wanted(&app), "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
+        &json!({ "tunnels": [], "node_unknown": node_unknown(&app, &s, b["node"].as_str().unwrap_or("")), "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "kt": ktupdate::wanted(&app), "upkeep": upkeep::orders_for(&app, &id, upkeep::now_ms()), "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
     )
 }
 
@@ -1398,7 +1213,7 @@ async fn update_all(State(app): St, h: HeaderMap) -> Response {
     if let Err(r) = crate::auth::check_session(&app, &h) {
         return r;
     }
-    Json(run_update_all(&app, |_| {}).await).into_response()
+    Json(run_update_all(&app).await).into_response()
 }
 
 /// 3.85: the host of a node's address: its name, an IPv4, or an IPv6 without its brackets (`[::1]:8443` was cut
@@ -1439,10 +1254,9 @@ async fn host_ips(host: &str) -> Vec<String> {
     }
 }
 
-/// "Update all": the nodes, the tunnel servers (they take the panel's binary), then the panel itself.
-/// Used by the button and by the nightly automatic update. `before_panel` gets the result so far right before the
-/// panel updates itself (the update restarts it: what is not kept by then is never kept).
-pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Value)) -> Value {
+/// "Update all": the nodes, the tunnel servers (they take the panel's binary), then the panel itself. Only the
+/// admin's button runs it: nothing updates by itself (4.0).
+pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
     let app = app.clone();
     // kanki-tunnel: the latest release for the agents (each machine that runs it takes it when its program differs)
     // and for this server's own controller and agent, before the panel restarts itself below
@@ -1456,6 +1270,16 @@ pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Va
             json!({ "ok": false, "error": e })
         }
     };
+    // Caddy and Hysteria2 of every server, each when it comes for its next report (the panel's own: `local_loop`)
+    let everyone: Vec<String> = servers(&app)
+        .into_iter()
+        .map(|s| s.id)
+        .chain(std::iter::once("local".to_string()))
+        .collect();
+    upkeep::order(&app, &everyone, "deps", upkeep::now_ms());
+    for s in &everyone {
+        crate::events::acted(&app, s, "update");
+    }
     let latest = crate::admin::latest_version(&app).await.unwrap_or_default();
     let target = if latest.is_empty() {
         crate::VERSION.to_string()
@@ -1559,178 +1383,12 @@ pub(crate) async fn run_update_all(app: &Arc<App>, before_panel: impl FnOnce(&Va
         .map(|s| s.name.clone())
         .collect();
     if panel_old {
-        before_panel(
-            &json!({ "ok": true, "latest": latest, "panel": "updating", "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names, "tunnel": tunnel }),
-        );
         panel_msg = match crate::admin::self_update(&app).await {
             Ok(v) => json!(format!("updating to {}", v)),
             Err(e) => json!(format!("failed: {}", e)),
         };
     }
     json!({ "ok": true, "latest": latest, "panel": panel_msg, "nodes": nodes_out, "agents": flagged, "manual": manual, "also_nodes": covered_names, "tunnel": tunnel })
-}
-
-// ------------------------------------------------------------------ automatic update every night at 03:30 (Tehran)
-
-/// Tehran is UTC+3:30 all year (no summer time since 2022): 03:30 there is 00:00 UTC.
-const TEHRAN_OFFSET: i64 = 3 * 3600 + 1800;
-
-/// (day number, minute of the day) in Tehran time
-fn tehran_now() -> (i64, i64) {
-    let t = now() + TEHRAN_OFFSET;
-    (t / 86400, (t % 86400) / 60)
-}
-
-/// the next 03:30 Tehran time, as a unix timestamp
-fn next_run_ts() -> i64 {
-    let t = now() + TEHRAN_OFFSET;
-    let mut run = (t / 86400) * 86400 + 210 * 60;
-    if run <= t {
-        run += 86400;
-    }
-    run - TEHRAN_OFFSET
-}
-
-/// Checks once a minute; between 03:30 and 04:00 Tehran time, once a day, runs "Update all" when the
-/// switch is on. Components already on the newest version are left alone.
-pub async fn auto_update_loop(app: Arc<App>) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        // 3.69: nothing updates by itself in a build without the release signing key
-        if crate::migrate::frozen()
-            || app.db.get("auto_update") != "1"
-            || !crate::release::signing_active()
-        {
-            continue;
-        }
-        let (day, minute) = tehran_now();
-        if !(210..240).contains(&minute) || app.db.get("auto_update_day") == day.to_string() {
-            continue;
-        }
-        // marked first: the panel restarts itself during the update and must not run it twice
-        app.db.set("auto_update_day", &day.to_string());
-        let latest = crate::admin::latest_version(&app).await.unwrap_or_default();
-        let msg = if latest.is_empty() {
-            "GitHub could not be reached; nothing was updated".to_string()
-        } else {
-            // 3.85: kept before the panel updates itself too (it restarts then, and the night's result was lost)
-            let a2 = app.clone();
-            let r =
-                run_update_all(&app, |r| note_auto_update(&a2, &update_summary(&latest, r))).await;
-            update_summary(&latest, &r)
-        };
-        note_auto_update(&app, &msg);
-    }
-}
-
-/// one line of what the nightly update did
-fn update_summary(latest: &str, r: &Value) -> String {
-    let nodes = r["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
-    let agents = r["agents"].as_array().map(|a| a.len()).unwrap_or(0);
-    let kt = if r["tunnel"]["ok"].as_bool() == Some(true) {
-        format!(
-            "kanki-tunnel here {}",
-            r["tunnel"]["done"].as_str().unwrap_or("")
-        )
-    } else {
-        format!(
-            "kanki-tunnel: {}",
-            r["tunnel"]["error"].as_str().unwrap_or("not checked")
-        )
-    };
-    format!(
-        "v{}: panel {}, {} node(s), {} tunnel server(s), {}",
-        latest,
-        r["panel"].as_str().unwrap_or(""),
-        nodes,
-        agents,
-        kt
-    )
-}
-
-fn note_auto_update(app: &App, msg: &str) {
-    eprintln!("automatic update: {}", msg);
-    app.db.set(
-        "auto_update_last",
-        &json!({ "ts": now(), "msg": msg }).to_string(),
-    );
-}
-
-async fn auto_update_get(State(app): St, h: HeaderMap) -> Response {
-    guard!(app, h, "admin");
-    let last: Value = serde_json::from_str(&app.db.get("auto_update_last")).unwrap_or(Value::Null);
-    let signed = crate::release::signing_active();
-    Json(json!({ "on": signed && app.db.get("auto_update") == "1", "signed": signed, "next": next_run_ts(), "last": last })).into_response()
-}
-
-async fn auto_update_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    guard!(app, h, "admin");
-    let on = b["on"].as_bool().unwrap_or(false);
-    // 3.69: off until signed updates are active in this build (an unsigned file would run as root every night)
-    if on && !crate::release::signing_active() {
-        return err(StatusCode::CONFLICT, "automatic update needs a build with the release signing key (signed updates): update by hand for now");
-    }
-    app.db.set("auto_update", if on { "1" } else { "" });
-    Json(json!({ "ok": true, "on": on, "next": next_run_ts() })).into_response()
-}
-
-#[cfg(test)]
-mod auto_update_tests {
-    /// A build without the release key (every test build) keeps the automatic update off, even when asked
-    #[tokio::test]
-    async fn automatic_update_stays_off_without_signed_updates() {
-        use tower::ServiceExt;
-        assert!(!crate::release::signing_active());
-        let app = crate::test_app();
-        app.db.set("auto_update", "1");
-        let t = crate::auth::test_session(&app);
-        let call = |m: &str, body: &str| {
-            let (app, t) = (app.clone(), t.clone());
-            let r = axum::http::Request::builder()
-                .method(m)
-                .uri("/api/auto-update")
-                .header("authorization", format!("Bearer {}", t))
-                .header("content-type", "application/json")
-                .header("x-forwarded-for", "203.0.113.70")
-                .body(axum::body::Body::from(body.to_string()))
-                .unwrap();
-            async move {
-                let res = crate::api::master_router(app).oneshot(r).await.unwrap();
-                let st = res.status();
-                let b = axum::body::to_bytes(res.into_body(), 1 << 16)
-                    .await
-                    .unwrap();
-                (
-                    st,
-                    serde_json::from_slice::<serde_json::Value>(&b).unwrap_or_default(),
-                )
-            }
-        };
-        let (st, v) = call("GET", "").await;
-        assert_eq!(
-            (st.as_u16(), v["on"].as_bool(), v["signed"].as_bool()),
-            (200, Some(false), Some(false))
-        );
-        let (st, _) = call("PUT", r#"{"on":true}"#).await;
-        assert_eq!(st.as_u16(), 409);
-        // a self update refuses before it downloads anything
-        app.db.set("auto_update", "");
-        assert!(crate::admin::self_update(&app)
-            .await
-            .unwrap_err()
-            .contains("signing key"));
-    }
-
-    #[test]
-    fn next_run_is_0330_tehran_within_a_day() {
-        let n = super::next_run_ts();
-        let now = crate::util::now();
-        // 03:30 Tehran (UTC+3:30) is midnight UTC
-        assert_eq!(n % 86400, 0);
-        assert!(n > now && n <= now + 86400);
-        let (_, minute) = super::tehran_now();
-        assert!((0..1440).contains(&minute));
-    }
 }
 
 /// One server's part of a removal: "tunnel" (it stops the tunnel and closes its ports), "server"
@@ -1941,6 +1599,95 @@ async fn removal_get(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Re
     }
 }
 
+/// 4.0: the tunnels of the panel's old engine (with their tokens and keys) are not kept: tunnels live on the
+/// kanki-tunnel controller now
+pub fn forget_old_tunnels(app: &App) {
+    if app.db.get("tun_list").is_empty() {
+        return;
+    }
+    match app.db.exec("DELETE FROM settings WHERE k='tun_list'", &[]) {
+        Ok(_) => eprintln!(
+            "tunnels: the old engine's tunnel list is removed (tunnels live on kanki-tunnel now)"
+        ),
+        Err(e) => eprintln!("tunnels: the old tunnel list could not be removed: {}", e),
+    }
+}
+
+/// The panel server's own part of the agent loop: its firewall guard and its "last heard" (every 5 seconds)
+pub async fn local_loop(app: Arc<App>) {
+    loop {
+        seen().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            "local".into(),
+            Seen {
+                at: now(),
+                version: crate::VERSION.into(),
+                ip: host_of(&app, "local"),
+                ..Default::default()
+            },
+        );
+        let g = tokio::task::spawn_blocking(|| crate::fw::report()["guard"].clone())
+            .await
+            .unwrap_or(Value::Null);
+        let (fw_want, fw_confirm) = firewall::guard_answer(&app, "local", &g);
+        let fw_fresh = firewall::guard_fresh()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove("local");
+        blocking("firewall guard", move || {
+            if fw_fresh {
+                crate::fw::guard_reset_note();
+            }
+            // its state goes out with `fw::report` on the next round
+            crate::fw::guard_tick(Some(fw_want), fw_confirm);
+        })
+        .await;
+        // what the admin ordered for the panel's own server
+        let orders = upkeep::orders_for(&app, "local", upkeep::now_ms());
+        if orders.as_object().is_some_and(|o| !o.is_empty()) {
+            blocking("upkeep", move || upkeep::obey(&orders)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// `tunnelapi::port_entry_at` for an address users were given (`host`: a server's address, its last seen IP or its
+/// domain; "" = any route)
+pub fn port_entry_at(
+    app: &App,
+    sid: &str,
+    port: u16,
+    tcp: bool,
+    host: &str,
+) -> Option<(String, u16)> {
+    let srv = servers(app);
+    let is_host = |e: &str| {
+        !host.is_empty()
+            && (host_of(app, e) == host
+                || seen_ip(e).as_deref() == Some(host)
+                || srv
+                    .iter()
+                    .any(|s| s.id == e && s.domain.eq_ignore_ascii_case(host)))
+    };
+    // 3.58.1: an address that was asked for and carries nothing here gives None, not another Iran server's route
+    let asked = !host.is_empty()
+        && (crate::tunnelapi::tunnels()
+            .iter()
+            .any(|t| is_host(&t.entry))
+            || srv.iter().any(|s| is_host(&s.id)));
+    crate::tunnelapi::port_entry_at(sid, port, tcp, asked, &is_host)
+}
+
+/// The address of the first server of the tunnels that end at server `sid`: the Iran entry users connect to
+/// ("" = no tunnel ends there)
+pub fn entry_host(app: &App, sid: &str) -> String {
+    let first = crate::tunnelapi::first_entry(sid);
+    if first.is_empty() {
+        String::new()
+    } else {
+        host_of(app, &first)
+    }
+}
+
 #[cfg(test)]
 mod removal_tests {
     use super::*;
@@ -1981,175 +1728,5 @@ mod removal_tests {
         s.ping = now() - 120;
         let rid = track("tunnel", "t", vec![s]);
         assert_eq!(removal(&rid).unwrap().steps[0].state, "off");
-    }
-}
-
-#[cfg(test)]
-mod guard_tests {
-    use super::*;
-
-    fn test_app() -> Arc<App> {
-        use std::sync::atomic::AtomicI64;
-        let dir = std::env::temp_dir().join(format!("kanki-guard-test-{}", rand_token(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        Arc::new(App {
-            db: crate::db::Db::open(dir.join("kanki.db").to_str().unwrap()),
-            env: HashMap::from([("DOMAIN".to_string(), "fi.example.com".to_string())]),
-            hy2_allowed: Mutex::new(Default::default()),
-            limits: Mutex::new(Default::default()),
-            reported: Mutex::new(Default::default()),
-            login_fails: Mutex::new(Default::default()),
-            sync_lock: tokio::sync::Mutex::new(()),
-            bot_alive: AtomicI64::new(0),
-            http: reqwest::Client::new(),
-            http_insecure: reqwest::Client::new(),
-            pin_clients: Mutex::new(Default::default()),
-        })
-    }
-
-    /// The panel confirms only once the server's VPN part synced after the firewall went on; a server
-    /// that stays unreachable gets the switch turned off (and the reason kept)
-    #[test]
-    fn the_panel_confirms_or_rolls_back() {
-        let app = test_app();
-        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online,last_sync) VALUES('n1','DE','https://de:1','de','t','{}',1,0)", &[]).unwrap();
-        save_servers(
-            &app,
-            &[TServer {
-                id: "g1".into(),
-                name: "DE".into(),
-                node: "n1".into(),
-                ..Default::default()
-            }],
-        );
-        // not asked: nothing
-        assert_eq!(guard_answer(&app, "g1", &json!({})), (false, false));
-        guard_switch(&app, "g1", true);
-        assert!(guard_wanted(&app, "g1"));
-        // the server has not turned it on yet, then has: asked, not confirmed (too soon)
-        assert_eq!(
-            guard_answer(&app, "g1", &json!({ "on": false })),
-            (true, false)
-        );
-        let on = json!({ "on": true, "confirmed": false, "since": 1 });
-        assert_eq!(guard_answer(&app, "g1", &on), (true, false));
-        // settled, but the node did not sync since: still waiting
-        guard_watch().lock().unwrap().get_mut("g1").unwrap().seen_on = now() - GUARD_SETTLE - 1;
-        assert_eq!(guard_answer(&app, "g1", &on), (true, false));
-        // the panel reached the node afterwards: confirmed
-        app.db
-            .exec("UPDATE nodes SET last_sync=?1 WHERE id='n1'", &[&now()])
-            .unwrap();
-        assert_eq!(guard_answer(&app, "g1", &on), (true, true));
-        // a second run: the node never answers again → given up, the switch off, the reason kept
-        guard_switch(&app, "g1", true);
-        app.db
-            .exec("UPDATE nodes SET online=0 WHERE id='n1'", &[])
-            .unwrap();
-        assert_eq!(guard_answer(&app, "g1", &on), (true, false));
-        guard_watch().lock().unwrap().get_mut("g1").unwrap().seen_on = now() - GUARD_GIVE_UP - 1;
-        assert_eq!(guard_answer(&app, "g1", &on), (false, false));
-        assert!(!guard_wanted(&app, "g1"));
-        assert!(app.db.get("fw_guard_note_g1").contains("could not reach"));
-        // the server rolled back by itself: the switch goes off with its reason
-        guard_switch(&app, "g1", true);
-        assert_eq!(
-            guard_answer(
-                &app,
-                "g1",
-                &json!({ "on": false, "note": "rolled back: the panel did not see this server working with the firewall on" })
-            ),
-            (false, false)
-        );
-        assert!(
-            !guard_wanted(&app, "g1") && app.db.get("fw_guard_note_g1").starts_with("rolled back")
-        );
-        // the panel's own server has its own switch
-        guard_switch(&app, "local", true);
-        assert!(guard_wanted(&app, "local"));
-    }
-}
-
-/// 4.0: the tunnels of the panel's old engine (with their tokens and keys) are not kept: tunnels live on the
-/// kanki-tunnel controller now
-pub fn forget_old_tunnels(app: &App) {
-    if app.db.get("tun_list").is_empty() {
-        return;
-    }
-    match app.db.exec("DELETE FROM settings WHERE k='tun_list'", &[]) {
-        Ok(_) => eprintln!(
-            "tunnels: the old engine's tunnel list is removed (tunnels live on kanki-tunnel now)"
-        ),
-        Err(e) => eprintln!("tunnels: the old tunnel list could not be removed: {}", e),
-    }
-}
-
-/// The panel server's own part of the agent loop: its firewall guard and its "last heard" (every 5 seconds)
-pub async fn local_loop(app: Arc<App>) {
-    loop {
-        seen().lock().unwrap_or_else(|e| e.into_inner()).insert(
-            "local".into(),
-            Seen {
-                at: now(),
-                version: crate::VERSION.into(),
-                ip: host_of(&app, "local"),
-                ..Default::default()
-            },
-        );
-        let g = tokio::task::spawn_blocking(|| crate::fw::report()["guard"].clone())
-            .await
-            .unwrap_or(Value::Null);
-        let (fw_want, fw_confirm) = guard_answer(&app, "local", &g);
-        let fw_fresh = guard_fresh()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove("local");
-        blocking("firewall guard", move || {
-            if fw_fresh {
-                crate::fw::guard_reset_note();
-            }
-            // its state goes out with `fw::report` on the next round
-            crate::fw::guard_tick(Some(fw_want), fw_confirm);
-        })
-        .await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
-}
-
-/// `tunnelapi::port_entry_at` for an address users were given (`host`: a server's address, its last seen IP or its
-/// domain; "" = any route)
-pub fn port_entry_at(
-    app: &App,
-    sid: &str,
-    port: u16,
-    tcp: bool,
-    host: &str,
-) -> Option<(String, u16)> {
-    let srv = servers(app);
-    let is_host = |e: &str| {
-        !host.is_empty()
-            && (host_of(app, e) == host
-                || seen_ip(e).as_deref() == Some(host)
-                || srv
-                    .iter()
-                    .any(|s| s.id == e && s.domain.eq_ignore_ascii_case(host)))
-    };
-    // 3.58.1: an address that was asked for and carries nothing here gives None, not another Iran server's route
-    let asked = !host.is_empty()
-        && (crate::tunnelapi::tunnels()
-            .iter()
-            .any(|t| is_host(&t.entry))
-            || srv.iter().any(|s| is_host(&s.id)));
-    crate::tunnelapi::port_entry_at(sid, port, tcp, asked, &is_host)
-}
-
-/// The address of the first server of the tunnels that end at server `sid`: the Iran entry users connect to
-/// ("" = no tunnel ends there)
-pub fn entry_host(app: &App, sid: &str) -> String {
-    let first = crate::tunnelapi::first_entry(sid);
-    if first.is_empty() {
-        String::new()
-    } else {
-        host_of(app, &first)
     }
 }

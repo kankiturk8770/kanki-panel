@@ -5,7 +5,6 @@ function tunLoad(){return api('GET','/api/tunnels').then(function(d){TN.d=d;retu
 var SRV_GROUPS=[['iran','Iran servers'],['abroad','Abroad servers']];
 function srvLoc(s){return s.loc=='iran'?'iran':'abroad'}
 function srvOptGroups(list,fn){return SRV_GROUPS.map(function(g){var l=list.filter(function(s){return srvLoc(s)==g[0]});return l.length?'<optgroup label="'+esc(t(g[1]))+'">'+l.map(fn).join('')+'</optgroup>':''}).join('')}
-function srvLocSel(id,v){return '<label class="f">'+t('Location')+'</label><select id="'+id+'">'+(v?'':'<option value="">—</option>')+[['iran','Inside Iran'],['abroad','Abroad']].map(function(o){return '<option value="'+o[0]+'"'+(o[0]==v?' selected':'')+'>'+t(o[1])+'</option>'}).join('')+'</select>'}
 function tunSrv(id){var l=(TN.d&&TN.d.servers)||[];for(var i=0;i<l.length;i++)if(l[i].id==id)return l[i];return {id:id,name:id}}
 function tunStateTxt(s){return {up:t('Connected'),partial:t('Connecting…'),down:t('Disconnected'),off:t('Off')}[s]||s}
 function tunCol(s){return s=='up'?'#3ddc97':s=='partial'?'#f5b942':s=='off'?'#8a8f98':'#ff6b6b'}
@@ -177,10 +176,11 @@ function tunEdit(id){if(!TN.d)return tunLoad().then(function(){tunEdit(id)}).cat
   '<div data-k="link"><label class="f">'+t('Transport')+'</label>'+tunSel('tf_tr',x.transport||'tcp',TN_TR.map(function(k){return [k,tunTr(k)]}))+'<div id="tf_suit"></div>'+
    '<div class="g2"><div>'+tunIn('tf_pt',t('Tunnel port'),x.port||'',String(tunFree(x.mode=='direct'?x.exit:x.entry,id)))+'</div><div>'+tunIn('tf_cn',t('Parallel links'),x.conns==null?4:x.conns)+'</div></div>'+
    '<label class="f">'+t('Mode')+'</label>'+tunSel('tf_md',x.mode||'reverse',[['reverse',t('reverse')+' · '+t('the exit dials the entry')],['direct',t('direct')+' · '+t('the entry dials the exit')]])+'</div>'+
+  '<fieldset class="via"><legend>'+t('Address the other server dials')+'</legend><div id="tf_via"></div>'+tunIn('tf_dl','',x.dial||'',t('empty = the address the server reports from'))+'<small class="hint" id="tf_vh"></small></fieldset>'+
   '<div data-k="ports">'+tunIn('tf_tcp',t('TCP ports it carries'),(x.tcp||[]).join(', '),'443, 8443:443')+tunIn('tf_udp',t('UDP ports it carries'),(x.udp||[]).join(', '),'51820')+
    tunIn('tf_tg',t('Target on the exit (empty = the exit itself)'),x.target||'')+'</div>'+
   '<details style="margin-top:12px"><summary>'+t('Advanced')+'</summary>'+
-   tunIn('tf_dl',t('Address to dial (empty = automatic)'),x.dial||'')+tunIn('tf_bd',t('Listen address on the entry (empty = every address)'),x.bind||'','127.0.0.1')+
+   tunIn('tf_bd',t('Listen address on the entry (empty = every address)'),x.bind||'','127.0.0.1')+
    '<div data-k="link">'+tunIn('tf_sn','SNI',x.sni||'','www.example.com')+tunIn('tf_hs','Host',x.host||'')+tunIn('tf_ph',t('Path'),x.path||'','/')+
    tunIn('tf_fc','FEC',x.fec||'','auto · off · 8:3')+tunChk('tf_fr',t('Split the first packet (fragment)'),x.frag)+tunChk('tf_dp',t('Send every packet twice'),x.dup)+'</div></details>'+
   tunChk('tf_on',t('Tunnel on'),x.enabled!==false)+
@@ -188,11 +188,19 @@ function tunEdit(id){if(!TN.d)return tunLoad().then(function(){tunEdit(id)}).cat
  var show=function(){var k=$('#tf_kd').value,wr=$('#tf_awr').checked;
   $$('#mbox [data-k]').forEach(function(el){var d=el.dataset.k;el.style.display=(d==k||(d=='link'&&k=='awg'&&wr)||(d=='ports'&&k!='awg'))?'':'none'});
   $('#tf_awx').style.display=wr?'':'none';$('#tf_suit').innerHTML=tunSuit(k=='link'?$('#tf_tr').value:'k:'+k)};
- ['tf_kd','tf_awr','tf_tr'].forEach(function(i){$('#'+i).onchange=show});show();
+ // the listening server's main address, its CDN address (a CDN passes only WSS), or one typed by hand
+ var via=id?(x.via||'own'):'main',viaDraw=function(){var k=$('#tf_kd').value,ls=tunSrv(k!='fwd'&&$('#tf_md').value=='direct'?$('#tf_ex').value:$('#tf_en').value),cdnOk=k=='link'&&$('#tf_tr').value=='wss'&&!!ls.cdn;
+  if(via=='cdn'&&!cdnOk)via='main';
+  $('#tf_via').innerHTML=[['main',t('Main address'),ls.main||ls.host||'',true],['cdn',t('CDN address'),ls.cdn||'',cdnOk],['own',t('Another address'),'',true]].map(function(o){return '<label class="chk'+(o[3]?'':' dis')+'"><input type="radio" name="tf_v" value="'+o[0]+'"'+(via==o[0]?' checked':'')+(o[3]?'':' disabled')+'><span>'+o[1]+(o[2]?' <bdi class="ltr muted">'+esc(o[2])+'</bdi>':'')+'</span></label>'}).join('');
+  $('#tf_dl').style.display=via=='own'?'':'none';
+  $('#tf_vh').textContent=cdnOk?t('A CDN passes only the ports 443, 2053, 2083, 2087, 2096 and 8443.'):!ls.cdn?t('This server has no CDN address: write one in Servers to use it here.'):t('Only the WSS transport goes through a CDN.')};
+ $('#tf_via').onchange=function(e){via=e.target.value;viaDraw()};
+ ['tf_kd','tf_awr','tf_tr'].forEach(function(i){$('#'+i).onchange=function(){show();viaDraw()}});['tf_en','tf_ex','tf_md'].forEach(function(i){$('#'+i).addEventListener('change',viaDraw)});show();viaDraw();
  $('#tf_go').onclick=function(){var v=function(i){return $('#'+i).value.trim()},n=function(i){return parseInt(v(i),10)||0},k=v('tf_kd');
   var b={name:v('tf_nm'),entry:v('tf_en'),exit:v('tf_ex'),kind:k,mode:v('tf_md'),transport:v('tf_tr'),port:n('tf_pt'),conns:n('tf_cn'),
    tcp:k=='awg'?[]:tunPorts(v('tf_tcp')),udp:k=='awg'?[]:tunPorts(v('tf_udp')),target:k=='awg'?'':v('tf_tg'),
    sni:v('tf_sn'),host:v('tf_hs'),path:v('tf_ph'),dial:v('tf_dl'),bind:v('tf_bd'),fec:v('tf_fc'),frag:$('#tf_fr').checked,dup:$('#tf_dp').checked,enabled:$('#tf_on').checked};
+  if(via!='own')b.via=via;
   if(!b.name){toast(t('Type a name'),1);return}
   if(b.entry==b.exit){toast(t('Entry and exit must be two different servers'),1);return}
   if(k=='fwd'){b.fwd={mode:v('tf_fm')};b.mode='reverse';b.transport='';b.port=0;b.conns=0}
@@ -232,12 +240,3 @@ function tunApi(){api('GET','/api/tunnel-api').then(function(c){
   api('PUT','/api/tunnel-api',{url:$('#ta_url').value.trim(),key:$('#ta_key').value.trim(),pin:$('#ta_pin').value.trim()}).then(function(){closeModal();toast(t('Saved'));tunRefresh()}).catch(function(e){b.disabled=false;fail(e)})}}).catch(fail)}
 
 // ---- servers
-// the install command of a server made in Servers (it installs everything the server runs)
-function tunCmdBox(s){if(!s||!s.command)return '';
- return '<label class="f">'+t('Run this on the new server, as root (Ubuntu / Debian)')+'</label><pre class="cmd" id="tn_cmd">'+esc(s.command)+'</pre><button class="btn" style="width:100%" id="tn_cp">'+ic('link',16)+' '+t('Copy command')+'</button>'}
-function tunSrvEdit(id){var s=tunSrv(id);
- modal(mhead(t('Edit server'))+(s.local?'':'<label class="f">'+t('Server name')+'</label><input id="ts_nm" value="'+esc(s.name)+'">')+
-  '<label class="f">'+t('Address other servers use to reach it')+'</label><input id="ts_ad" class="ltr" value="'+esc(s.addr||'')+'" placeholder="'+esc(s.host||'')+'"><small class="muted">'+t('Empty = automatic')+'</small>'+srvLocSel('ts_lc',s.loc||'')+
-  '<div class="g2" style="margin-top:12px"><button class="b2" onclick="closeModal()">'+t('Cancel')+'</button><button class="btn" id="ts_go">'+t('Save')+'</button></div>');
- $('#ts_go').onclick=function(){var b={addr:$('#ts_ad').value};if($('#ts_lc').value)b.loc=$('#ts_lc').value;if($('#ts_nm'))b.name=$('#ts_nm').value;
-  api('PUT','/api/tunnels/servers/'+encodeURIComponent(id),b).then(function(){tunRefresh();closeModal();toast(t('Done'))}).catch(fail)}}

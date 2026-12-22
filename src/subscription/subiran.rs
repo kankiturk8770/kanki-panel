@@ -425,8 +425,7 @@ pub fn ingest(app: &Arc<App>, sid: &str, st: &Value) {
         {
             app.db
                 .set("subiran_cert_warned", &crate::util::now().to_string());
-            let a = app.clone();
-            tokio::spawn(async move { crate::backup::tell_admin(&a, &text).await });
+            tokio::spawn(async move { crate::monitor::notify(&text, None).await });
         }
     }
     let served = |s: &SubIran| {
@@ -885,8 +884,11 @@ async fn serve(c: SubCfg, status: Arc<Mutex<Value>>) {
                     let Ok(permit) = busy.clone().try_acquire_owned() else { continue };
                     let (acc, up, key) = (acc.clone(), c.upstream.clone(), c.relay_key.clone());
                     tokio::spawn(async move {
-                        if let Err(e) = handle(tcp, peer.ip().to_string(), acc, &up, &key).await {
-                            eprintln!("subscription: {}: {}", peer.ip(), e);
+                        match handle(tcp, peer.ip().to_string(), acc, &up, &key).await {
+                            Err(e) if e != HUNG_UP => {
+                                eprintln!("subscription: {}: {}", peer.ip(), e)
+                            }
+                            _ => {}
                         }
                         drop(permit);
                     });
@@ -1079,6 +1081,9 @@ async fn refuse<S: tokio::io::AsyncWrite + Unpin>(c: &mut S, code: &str) -> Resu
     }
 }
 
+/// A connection that ends before it asked for anything (a scanner, a browser's spare connection): not a fault, never logged
+pub(crate) const HUNG_UP: &str = "closed before a request";
+
 /// One request of an app or browser, already past TLS: its head (paths and headers checked by `proxy_head`,
 /// every app header kept: X-Kanki-Sub, X-Kanki-Device, X-Kanki-Seal, Authorization) goes to the panel, the
 /// answer comes back byte for byte (no redirect, no rewrite)
@@ -1101,7 +1106,7 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
             }
             let n = tls.read(&mut tmp).await.map_err(|e| e.to_string())?;
             if n == 0 {
-                return Err("closed".to_string());
+                return Err(if buf.is_empty() { HUNG_UP } else { "closed" }.to_string());
             }
             buf.extend_from_slice(&tmp[..n]);
         }
@@ -1673,8 +1678,9 @@ pub async fn panel_loop(app: Arc<App>) {
                     };
                     let app = a2.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = panel_tls_one(app, tcp, a).await {
-                            eprintln!("subscription relay: {}", e);
+                        match panel_tls_one(app, tcp, a).await {
+                            Err(e) if e != HUNG_UP => eprintln!("subscription relay: {}", e),
+                            _ => {}
                         }
                         drop(permit);
                     });

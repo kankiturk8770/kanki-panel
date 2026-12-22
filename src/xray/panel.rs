@@ -105,6 +105,13 @@ pub struct Inbound {
     /// REALITY: PROXY protocol version to the target, largest clock difference (ms)
     pub xver: u8,
     pub max_time_diff: u64,
+    /// REALITY (4.0): the oldest Xray a client may run ("1.8.0"; "" = any)
+    pub min_client: String,
+    /// 4.0: the listening socket: TCP Fast Open, Multipath TCP, and how long sent data may stay unanswered before the
+    /// connection is given up (ms, 0 = the system's own)
+    pub tfo: bool,
+    pub mptcp: bool,
+    pub user_timeout: u32,
     /// WebSocket heartbeat (seconds)
     pub heartbeat: u32,
     /// gRPC: multi mode and authority (in the link)
@@ -127,6 +134,14 @@ pub struct Inbound {
     /// send the proxy through a freedom outbound that fragments.
     pub fragment: bool,
 }
+
+/// REALITY hands every connection that is not one of our users' on to the target site: that is its disguise, and
+/// nothing of it is counted for any user. A visitor (or a filter that looks) gets the site's page at full speed; what
+/// keeps pulling data after `after` bytes is slowed down to `rate` bytes a second, so the server is worth nothing as
+/// somebody's free relay (4.0; before, a target on a shared CDN carried strangers' whole traffic).
+pub const FALLBACK_AFTER: u64 = 1 << 20;
+pub const FALLBACK_RATE: u64 = 32 << 10;
+pub const FALLBACK_BURST: u64 = 128 << 10;
 
 /// The client-side fragment the links of a `fragment` inbound carry: packets, length, interval (ms)
 pub const FRAGMENT: (&str, &str, &str) = ("tlshello", "100-200", "10-20");
@@ -281,8 +296,11 @@ pub fn server_domain(s: &XraySettings, sid: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 3.72: the connection policy when the admin set none: handshake, connIdle, uplinkOnly, downlinkOnly (seconds)
-pub const POLICY_DEFAULT: (u32, u32, u32, u32) = (4, 120, 1, 1);
+/// The connection policy when the admin set none: handshake, connIdle, uplinkOnly, downlinkOnly (seconds). 4.0: Xray's
+/// own values again. The tighter ones of 3.72 (120 / 1 / 1) ended a phone's quiet connections (messages, calls waiting)
+/// every two minutes and cut a slow download one second after the app had finished asking; a revoked user needs none of
+/// it, `krevoked` blocks them at once.
+pub const POLICY_DEFAULT: (u32, u32, u32, u32) = (4, 300, 2, 5);
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -332,11 +350,19 @@ pub fn settings(app: &App) -> XraySettings {
 }
 
 fn load(app: &App) -> XraySettings {
-    serde_json::from_str(&app.db.get("xray_cfg")).unwrap_or_else(|_| XraySettings {
-        block_private: true,
-        block_bt: false,
-        ..Default::default()
-    })
+    let mut s: XraySettings =
+        serde_json::from_str(&app.db.get("xray_cfg")).unwrap_or_else(|_| XraySettings {
+            block_private: true,
+            block_bt: false,
+            ..Default::default()
+        });
+    // the CDN domain is the server's (4.0): kept with the server, read here; what stands in this setting is a copy
+    if app.db.get(CDN_MOVED) == "1" {
+        for x in s.servers.iter_mut() {
+            x.cdn = crate::agents::cdn_of(app, &x.server);
+        }
+    }
+    s
 }
 
 /// The Xray settings are read, changed and written back by many requests: one at a time
@@ -355,6 +381,26 @@ fn edit(app: &App) -> (std::sync::MutexGuard<'static, ()>, XraySettings) {
         save(app, &s);
     }
     (g, s)
+}
+
+/// Set once the CDN domains of the Xray servers were moved to the servers themselves
+const CDN_MOVED: &str = "mig_400_cdn";
+
+/// Once (4.0): the CDN domain typed for an Xray server becomes the server's own
+pub fn cdn_moves_once(app: &App) {
+    if app.db.get(CDN_MOVED) == "1" {
+        return;
+    }
+    for x in load(app)
+        .servers
+        .iter()
+        .filter(|x| !x.cdn.trim().is_empty())
+    {
+        if crate::agents::cdn_of(app, &x.server).is_empty() {
+            crate::agents::set_cdn(app, &x.server, x.cdn.trim());
+        }
+    }
+    app.db.set(CDN_MOVED, "1");
 }
 
 fn save(app: &App, s: &XraySettings) {
@@ -465,6 +511,78 @@ fn xray_users(app: &App) -> Vec<User> {
         .collect()
 }
 
+/// Does user `u` get Xray server `sid`: their own list of servers names it, or they have none and it takes their tier.
+/// 4.0: before, the list was read for WireGuard, AmneziaWG and Hysteria2 only, and Xray went to everyone
+fn on_server(node: Option<&crate::db::Node>, u: &User) -> bool {
+    node.is_none_or(|n| u.takes_server(n))
+}
+
+/// The VPN node next to Xray server `sid` (its row carries who the server is for)
+fn node_beside(app: &App, sid: &str) -> Option<crate::db::Node> {
+    if sid == "local" {
+        return app.db.node("local");
+    }
+    let node = crate::agents::servers(app)
+        .into_iter()
+        .find(|s| s.id == sid)?
+        .node;
+    app.db.node(&node)
+}
+
+/// Xray's users on server `sid`
+fn users_on(app: &App, sid: &str) -> Vec<User> {
+    let node = node_beside(app, sid);
+    xray_users(app)
+        .into_iter()
+        .filter(|u| on_server(node.as_ref(), u))
+        .collect()
+}
+
+/// Once (4.0): an account with its own list of servers had Xray everywhere, whatever the list said. The servers that
+/// run Xray now are added to those lists, so nobody loses a config they use
+pub fn lists_follow_once(app: &App) {
+    const DONE: &str = "mig_400_xray_lists";
+    if app.db.get(DONE) == "1" {
+        return;
+    }
+    let nodes: Vec<String> = settings(app)
+        .servers
+        .iter()
+        .filter_map(|x| node_beside(app, &x.server))
+        .map(|n| n.id)
+        .collect();
+    for u in app
+        .db
+        .users()
+        .into_iter()
+        .filter(|u| u.explicit_nodes() && u.has_proto("xray"))
+    {
+        let mut l: Vec<&str> = u
+            .nodes
+            .split(',')
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+            .collect();
+        let had = l.len();
+        for n in &nodes {
+            if !l.contains(&n.as_str()) {
+                l.push(n);
+            }
+        }
+        if l.len() == had {
+            continue;
+        }
+        if let Err(e) = app.db.exec(
+            "UPDATE users SET nodes=?1 WHERE id=?2",
+            &[&l.join(","), &u.id],
+        ) {
+            eprintln!("xray: the server list of user {}: {}", u.id, e);
+            return;
+        }
+    }
+    app.db.set(DONE, "1");
+}
+
 fn clients(ib: &Inbound, users: &[User]) -> Vec<Value> {
     users
         .iter()
@@ -561,7 +679,7 @@ fn stream(ib: &Inbound) -> Value {
             };
             st["tlsSettings"] = json!({
                 "serverName": ib.sni,
-                "alpn": if ib.alpn.is_empty() { vec!["h2".to_string(), "http/1.1".to_string()] } else { list(&ib.alpn) },
+                "alpn": server_alpn(ib),
                 "certificates": [cert],
             });
             if !ib.tls_min.is_empty() {
@@ -577,14 +695,35 @@ fn stream(ib: &Inbound) -> Value {
                 "show": false, "dest": ib.dest, "xver": ib.xver, "serverNames": list(&ib.names),
                 "privateKey": ib.private, "shortIds": list(&ib.short_ids),
             });
+            for k in ["limitFallbackUpload", "limitFallbackDownload"] {
+                st["realitySettings"][k] = json!({ "afterBytes": FALLBACK_AFTER, "bytesPerSec": FALLBACK_RATE, "burstBytesPerSec": FALLBACK_BURST });
+            }
             if ib.max_time_diff > 0 {
                 st["realitySettings"]["maxTimeDiff"] = json!(ib.max_time_diff);
+            }
+            if !ib.min_client.is_empty() {
+                st["realitySettings"]["minClientVer"] = json!(ib.min_client);
             }
         }
         _ => {}
     }
-    if ib.proxy_protocol && ib.network != "kcp" {
-        st["sockopt"] = json!({ "acceptProxyProtocol": true });
+    let mut sock = serde_json::Map::new();
+    if ib.network != "kcp" {
+        for (k, on) in [
+            ("acceptProxyProtocol", ib.proxy_protocol),
+            ("tcpFastOpen", ib.tfo),
+            ("tcpMptcp", ib.mptcp),
+        ] {
+            if on {
+                sock.insert(k.into(), json!(true));
+            }
+        }
+        if ib.user_timeout > 0 {
+            sock.insert("tcpUserTimeout".into(), json!(ib.user_timeout));
+        }
+    }
+    if !sock.is_empty() {
+        st["sockopt"] = Value::Object(sock);
     }
     // through a CDN the address Xray sees is the CDN's, shared by many users: the connection limit (which
     // counts devices by address) would count edges, not phones. Behind Cloudflare its header carries the
@@ -597,6 +736,18 @@ fn stream(ib: &Inbound) -> Value {
         st["sockopt"]["trustedXForwardedFor"] = json!(["CF-Connecting-IP"]);
     }
     st
+}
+
+/// The ALPN a TLS inbound answers with. WebSocket and HTTPUpgrade start as an HTTP/1.1 request: a server that also
+/// offers h2 gets it picked by every browser-like client, and the upgrade then fails
+fn server_alpn(ib: &Inbound) -> Vec<String> {
+    if matches!(ib.network.as_str(), "ws" | "httpupgrade") {
+        vec!["http/1.1".into()]
+    } else if ib.alpn.is_empty() {
+        vec!["h2".into(), "http/1.1".into()]
+    } else {
+        list(&ib.alpn)
+    }
 }
 
 fn fallbacks_json(ib: &Inbound) -> Vec<Value> {
@@ -851,8 +1002,6 @@ pub fn build_config(s: &XraySettings, sid: &str, users: &[User]) -> Value {
         "outbounds": outbounds,
         "routing": { "domainStrategy": strategy, "rules": rules },
     });
-    // 3.72: tighter than Xray's own (4 / 300 / 2 / 5 s) unless the admin set them: a revoked user's idle connection
-    // ends within 2 minutes, a half-closed one within a second (an active stream ends when its client closes it)
     for (k, v, d) in [
         ("handshake", s.handshake, POLICY_DEFAULT.0),
         ("connIdle", s.conn_idle, POLICY_DEFAULT.1),
@@ -1219,6 +1368,30 @@ fn count_inbounds(app: &App, sid: &str, st: &Value) {
     }
 }
 
+/// The totals of inbounds that no longer exist go; says which
+pub fn forget_inbound_totals(app: &App) -> Vec<String> {
+    let live: std::collections::HashSet<String> =
+        settings(app).inbounds.into_iter().map(|i| i.id).collect();
+    let _one = ibt_lock();
+    let mut totals = ib_traffic(app);
+    let gone: Vec<String> = totals
+        .keys()
+        .filter(|k| !live.contains(*k))
+        .cloned()
+        .collect();
+    if gone.is_empty() {
+        return gone;
+    }
+    totals.retain(|k, _| live.contains(k));
+    app.db.set(
+        "xray_ibt",
+        &serde_json::to_string(&totals).unwrap_or_default(),
+    );
+    gone.into_iter()
+        .map(|k| format!("the traffic of the deleted inbound {}", k))
+        .collect()
+}
+
 /// The inbound totals are added to by every server's report and reset by the admin: one at a time
 fn ibt_lock() -> std::sync::MutexGuard<'static, ()> {
     static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1259,7 +1432,7 @@ pub fn cfg_for(app: &App, sid: &str) -> Option<(XrayCfg, String)> {
     let s = runnable(app);
     let domain = server_domain(&s, sid);
     let c = XrayCfg {
-        config: build_config(&s, sid, &xray_users(app)),
+        config: build_config(&s, sid, &users_on(app, sid)),
         version: s.version.clone(),
         certs: if domain.is_empty() {
             vec![]
@@ -1663,11 +1836,19 @@ fn links_meta(app: &App, u: &User) -> Vec<LinkMeta> {
         return vec![];
     }
     let mut out = vec![];
+    let nodes: HashMap<&str, Option<crate::db::Node>> = s
+        .servers
+        .iter()
+        .map(|x| (x.server.as_str(), node_beside(app, &x.server)))
+        .collect();
     let mine: Vec<&Inbound> = s
         .inbounds
         .iter()
         .filter(|ib| {
             ib.enabled
+                && nodes
+                    .get(ib.server.as_str())
+                    .is_some_and(|n| on_server(n.as_ref(), u))
                 && (ib.only.is_empty() || ib.only.contains(&u.id))
                 && s.servers.iter().any(|x| x.server == ib.server)
         })
@@ -2365,31 +2546,151 @@ async fn repair_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> 
 // ------------------------------------------------------------------ REALITY targets
 
 /// Sites the inbound editor suggests as a REALITY target: big sites abroad, then Iranian ones. Any of them
-/// may stop fitting (no TLS 1.3, no HTTP/2, blocked), so the editor tests them before one is picked.
+/// may stop fitting (no TLS 1.3, no HTTP/2, blocked, moved to a shared CDN), so the editor tests them before one is
+/// picked. The page reads this list from the panel (`targets`).
 pub const REALITY_TARGETS: &[&str] = &[
-    "www.microsoft.com:443",
-    "www.apple.com:443",
-    "dl.google.com:443",
-    "www.speedtest.net:443",
-    "www.cloudflare.com:443",
-    "www.yahoo.com:443",
-    "www.amazon.com:443",
-    "addons.mozilla.org:443",
     "www.samsung.com:443",
-    "www.nvidia.com:443",
+    "www.amd.com:443",
+    "www.dell.com:443",
+    "www.lenovo.com:443",
+    "www.microsoft.com:443",
+    "dl.google.com:443",
+    "www.apple.com:443",
+    "www.yahoo.com:443",
     "www.cisco.com:443",
-    "www.mozilla.org:443",
     "www.intel.com:443",
-    "www.ebay.com:443",
-    "www.bing.com:443",
-    "www.asus.com:443",
+    "www.oracle.com:443",
     "www.digikala.com:443",
     "www.aparat.com:443",
     "divar.ir:443",
-    "snapp.ir:443",
     "www.filimo.com:443",
     "www.namava.ir:443",
 ];
+
+/// The big CDNs that serve any of their sites from any of their addresses, each with a site of its own: a target
+/// whose address also answers, with a valid certificate, for that site is on that CDN
+const RELAY_PROBES: &[(&str, &str)] = &[
+    ("Cloudflare", "www.cloudflare.com"),
+    ("CloudFront", "docs.aws.amazon.com"),
+    ("Akamai", "www.akamai.com"),
+    ("Fastly", "www.fastly.com"),
+];
+
+/// Why a target on a shared CDN is refused
+fn relay_error(cdn: &str) -> String {
+    format!("this site is on {}: strangers could reach every other site of that CDN through your server and use up its traffic; pick a site with servers of its own", cdn)
+}
+
+type Relays = HashMap<String, (String, String)>;
+
+/// Inbound id -> (its target when it was looked at, the CDN it is on)
+fn relays() -> &'static Mutex<Relays> {
+    static R: OnceLock<Mutex<Relays>> = OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// The shared CDN the REALITY target of inbound `id` is on ("" = none, or not looked at yet)
+fn relay_of(id: &str) -> String {
+    relays()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .map(|x| x.1.clone())
+        .unwrap_or_default()
+}
+
+/// Every running REALITY inbound whose target is on a shared CDN: (id, name, server, target)
+pub fn relayed_targets(app: &App) -> Vec<(String, String, String, String)> {
+    let r = relays().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    runnable(app)
+        .inbounds
+        .into_iter()
+        .filter(|ib| ib.enabled && ib.security == "reality")
+        .filter(|ib| r.get(&ib.id).is_some_and(|x| x.0 == ib.dest.trim()))
+        .map(|ib| (ib.id, ib.remark, ib.server, ib.dest))
+        .collect()
+}
+
+/// Looks at the targets of the running REALITY inbounds every hour (a site can move to a CDN any day)
+pub async fn watch_targets(app: Arc<App>) {
+    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+    loop {
+        let mut found: Relays = HashMap::new();
+        for ib in runnable(&app)
+            .inbounds
+            .into_iter()
+            .filter(|ib| ib.enabled && ib.security == "reality")
+        {
+            let target = ib.dest.trim().to_string();
+            match shared_cdn(&target).await {
+                Ok(Some(cdn)) => {
+                    found.insert(ib.id, (target, cdn.to_string()));
+                }
+                Ok(None) => {}
+                // the site cannot be looked at now: what was found before stays
+                Err(_) => {
+                    let was = relays()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&ib.id)
+                        .cloned();
+                    if let Some(w) = was.filter(|w| w.0 == target) {
+                        found.insert(ib.id, w);
+                    }
+                }
+            }
+        }
+        *relays().lock().unwrap_or_else(|e| e.into_inner()) = found;
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
+}
+
+/// The addresses of "host[:port]" (public ones only: a target is never this server or a private network)
+async fn target_addrs(target: &str) -> Result<Vec<std::net::SocketAddr>, String> {
+    let (host, port) = split_target(target)?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::util::public_host(&host, port, false),
+    )
+    .await
+    .map_err(|_| "timeout".to_string())?
+}
+
+/// The shared CDN `target` is on, if any: by its address (Cloudflare names its own), else by asking the address for a
+/// site of each CDN
+async fn shared_cdn(target: &str) -> Result<Option<&'static str>, String> {
+    let addrs = target_addrs(target).await?;
+    if addrs
+        .iter()
+        .any(|a| super::cdn_edge(&a.ip().to_canonical().to_string()))
+    {
+        return Ok(Some(RELAY_PROBES[0].0));
+    }
+    let Some(addr) = addrs.first().copied() else {
+        return Ok(None);
+    };
+    let (host, _) = split_target(target)?;
+    let tries = RELAY_PROBES
+        .iter()
+        // the site itself is no proof
+        .filter(|(_, site)| !site.eq_ignore_ascii_case(&host))
+        .map(|(cdn, site)| async move {
+            tls_to(addr, site, std::time::Duration::from_secs(5))
+                .await
+                .is_ok()
+                .then_some(*cdn)
+        });
+    let own = RELAY_PROBES
+        .iter()
+        .find(|(_, site)| site.eq_ignore_ascii_case(&host))
+        .map(|(cdn, _)| *cdn);
+    Ok(futures_util::future::join_all(tries)
+        .await
+        .into_iter()
+        .flatten()
+        .next()
+        .or(own))
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -2398,7 +2699,8 @@ struct RealityTest {
 }
 
 /// POST /api/xray/reality/test {targets: [] = the suggested ones}: can each one be a REALITY target?
-/// Tested from the panel server: TLS 1.3 with a valid certificate for the name, and HTTP/2 offered.
+/// Tested from the panel server: TLS 1.3 with a valid certificate for the name, HTTP/2 offered, and not on a CDN that
+/// serves other people's sites too.
 async fn reality_test(State(app): St, h: HeaderMap, Json(b): Json<RealityTest>) -> Response {
     guard!(app, h, "nodes");
     let list: Vec<String> = if b.targets.is_empty() {
@@ -2415,16 +2717,16 @@ async fn reality_test(State(app): St, h: HeaderMap, Json(b): Json<RealityTest>) 
         .into_iter()
         .map(|t| {
             tokio::spawn(async move {
-                let r = probe_reality(&t).await;
-                (t, r)
+                let (r, cdn) = tokio::join!(probe_reality(&t), shared_cdn(&t));
+                (t, r, cdn.ok().flatten())
             })
         })
         .collect();
     let mut out = Vec::new();
     for task in tasks {
-        if let Ok((t, r)) = task.await {
+        if let Ok((t, r, cdn)) = task.await {
             out.push(match r {
-                Ok((ms, h2)) => json!({ "target": t, "ok": h2, "tls13": true, "h2": h2, "ms": ms }),
+                Ok((ms, h2)) => json!({ "target": t, "ok": h2 && cdn.is_none(), "tls13": true, "h2": h2, "ms": ms, "cdn": cdn }),
                 Err(e) => json!({ "target": t, "ok": false, "error": e }),
             });
         }
@@ -2434,19 +2736,25 @@ async fn reality_test(State(app): St, h: HeaderMap, Json(b): Json<RealityTest>) 
 
 /// "host[:port]" → the TLS 1.3 handshake time in ms and whether HTTP/2 was picked
 async fn probe_reality(target: &str) -> Result<(u64, bool), String> {
-    let (host, port) = split_target(target)?;
+    let (host, _) = split_target(target)?;
     let t0 = std::time::Instant::now();
-    // 3.68 SSRF guard: a REALITY target is a public site, never this server or a private network. 3.85: the lookup
-    // counts in the 5 s too (a name server that never answered held the request)
-    let addr = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        crate::util::public_host(&host, port, false),
-    )
-    .await
-    .map_err(|_| "timeout".to_string())??
-    .into_iter()
-    .next()
-    .ok_or_else(|| "the name does not resolve".to_string())?;
+    let addr = target_addrs(target)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "the name does not resolve".to_string())?;
+    let left = std::time::Duration::from_secs(5).saturating_sub(t0.elapsed());
+    let t0 = std::time::Instant::now();
+    let h2 = tls_to(addr, &host, left).await?;
+    Ok((t0.elapsed().as_millis() as u64, h2))
+}
+
+/// A TLS 1.3 handshake with `addr` for the site `host`, its certificate checked, within `limit`: was HTTP/2 picked
+async fn tls_to(
+    addr: std::net::SocketAddr,
+    host: &str,
+    limit: std::time::Duration,
+) -> Result<bool, String> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
@@ -2458,10 +2766,8 @@ async fn probe_reality(target: &str) -> Result<(u64, bool), String> {
     .with_root_certificates(roots)
     .with_no_client_auth();
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let name = rustls::pki_types::ServerName::try_from(host.clone())
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| "bad name".to_string())?;
-    let left = std::time::Duration::from_secs(5).saturating_sub(t0.elapsed());
-    let t0 = std::time::Instant::now();
     let go = async {
         let tcp = tokio::net::TcpStream::connect(addr)
             .await
@@ -2472,10 +2778,9 @@ async fn probe_reality(target: &str) -> Result<(u64, bool), String> {
             .map_err(|e| format!("tls: {}", e))?;
         Ok::<bool, String>(tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice()))
     };
-    let h2 = tokio::time::timeout(left, go)
+    tokio::time::timeout(limit, go)
         .await
-        .map_err(|_| "timeout".to_string())??;
-    Ok((t0.elapsed().as_millis() as u64, h2))
+        .map_err(|_| "timeout".to_string())?
 }
 
 fn split_target(t: &str) -> Result<(String, u16), String> {
@@ -2543,16 +2848,24 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
         })
         .collect();
     let users = xray_users(&app);
+    let nodes: HashMap<&str, Option<crate::db::Node>> = s
+        .servers
+        .iter()
+        .map(|x| (x.server.as_str(), node_beside(&app, &x.server)))
+        .collect();
     let totals = ib_traffic(&app);
     let inbounds: Vec<Value> = s
         .inbounds
         .iter()
         .map(|ib| {
             let mut v = serde_json::to_value(ib).unwrap_or(json!({}));
+            let node = nodes.get(ib.server.as_str()).and_then(|n| n.as_ref());
             v["clients"] = json!(users
                 .iter()
-                .filter(|u| ib.only.is_empty() || ib.only.contains(&u.id))
+                .filter(|u| (ib.only.is_empty() || ib.only.contains(&u.id)) && on_server(node, u))
                 .count());
+            // its REALITY target sits on a CDN that serves other sites too (which one)
+            v["relay"] = json!(relay_of(&ib.id));
             let used = totals.get(&ib.id).copied().unwrap_or(0);
             v["traffic"] = json!(used);
             v["state"] = json!(ib_state(ib, used));
@@ -2601,6 +2914,9 @@ async fn get_all(State(app): St, h: HeaderMap) -> Response {
         "log_level": s.log_level, "domain_strategy": s.domain_strategy, "dns": s.dns, "ipv4": s.ipv4, "block_ads": s.block_ads, "block_ir": s.block_ir,
         "rule_list": s.rule_list, "outs": s.outs.iter().map(|o| { let mut v = serde_json::to_value(masked_out(o)).unwrap_or(json!({})); v["error"] = json!(out_json(o, s.ipv4).err()); v }).collect::<Vec<_>>(),
         "default_out": s.default_out, "online": online,
+        // the values that count while a field is empty, and the one Xray release the servers install
+        "defaults": { "handshake": POLICY_DEFAULT.0, "conn_idle": POLICY_DEFAULT.1, "uplink_only": POLICY_DEFAULT.2, "downlink_only": POLICY_DEFAULT.3 },
+        "pinned": crate::release::XRAY_VERSION, "targets": REALITY_TARGETS,
         "access_log": s.access_log, "handshake": s.handshake, "conn_idle": s.conn_idle, "uplink_only": s.uplink_only, "downlink_only": s.downlink_only,
         "servers": servers, "inbounds": inbounds, "users": users.len(),
         "agents": names.iter().map(|(k, v)| json!({ "id": k, "name": v, "loc": locs.get(k).map(|x| x.0.clone()).unwrap_or_default() })).collect::<Vec<_>>(),
@@ -2763,13 +3079,12 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     if !role.allows("xray") {
         return err(StatusCode::CONFLICT, &role.refusal("xray"));
     }
-    let (_cfg, mut s) = edit(&app);
+    // 4.0: the address is the server's own main address (Servers); one sent along is still taken
     let address = b["address"]
         .as_str()
-        .unwrap_or("")
-        .trim()
-        .trim_matches('.')
-        .to_string();
+        .map(|a| a.trim().trim_matches('.').to_string())
+        .unwrap_or_else(|| crate::agents::main_of(&app, &sid));
+    let (_cfg, mut s) = edit(&app);
     let ssl = b["ssl"].as_bool().unwrap_or(false) && is_domain(&address);
     if b["ssl"].as_bool() == Some(true) && !address.is_empty() && !is_domain(&address) {
         return err(
@@ -2782,31 +3097,17 @@ async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     } else {
         address
     };
-    // the CDN domain: kept when the form does not send it
-    let old_cdn = s
-        .servers
-        .iter()
-        .find(|x| x.server == sid)
-        .map(|x| x.cdn.clone())
-        .unwrap_or_default();
+    // the CDN domain is the server's own (`agents::cdn_of`): changed here too when the form sends it
     let cdn = match b.get("cdn") {
-        Some(v) => v
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .trim_matches('.')
-            .to_ascii_lowercase(),
-        None => old_cdn,
+        Some(v) => match crate::agents::clean_cdn(v.as_str().unwrap_or(""), &[&address]) {
+            Ok(d) => {
+                crate::agents::set_cdn(&app, &sid, &d);
+                d
+            }
+            Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+        },
+        None => crate::agents::cdn_of(&app, &sid),
     };
-    if !cdn.is_empty() && !is_domain(&cdn) {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "the CDN address must be a domain (like cdn.example.com), not an IP",
-        );
-    }
-    if !cdn.is_empty() && cdn.eq_ignore_ascii_case(address.trim_matches('.')) {
-        return err(StatusCode::BAD_REQUEST, "the CDN domain must be another domain than the server's own (else REALITY and TCP break)");
-    }
     match s.servers.iter_mut().find(|x| x.server == sid) {
         Some(x) => {
             x.address = address.clone();
@@ -2868,6 +3169,17 @@ pub(crate) fn runs_on(app: &App, sid: &str) -> bool {
         && crate::access::server_runs(app, sid, "xray")
 }
 
+/// The main address of server `sid` changed: Xray's links use it too. A server that took its certificate for the old
+/// name (`ssl`) takes one for the new name when it is a domain
+pub(crate) fn set_address(app: &App, sid: &str, address: &str) {
+    let (_cfg, mut s) = edit(app);
+    if let Some(x) = s.servers.iter_mut().find(|x| x.server == sid) {
+        x.address = address.to_string();
+        x.ssl = x.ssl && is_domain(address);
+        save(app, &s);
+    }
+}
+
 /// Server `sid` moved from domain `old` to `new`: its Xray address follows when it was the old name (its links
 /// and its certificate then use the new one)
 pub(crate) fn rename_address(app: &App, sid: &str, old: &str, new: &str) {
@@ -2886,6 +3198,17 @@ pub(crate) fn rename_address(app: &App, sid: &str, old: &str, new: &str) {
     if changed {
         save(app, &s);
     }
+}
+
+/// The servers Xray should run on now, each with its last report (Null = none yet)
+pub fn watched(app: &App) -> Vec<(String, Value)> {
+    let st = last_status().lock().unwrap_or_else(|e| e.into_inner());
+    settings(app)
+        .servers
+        .iter()
+        .filter(|x| runs_on(app, &x.server))
+        .filter_map(|x| st.get(&x.server).map(|s| (x.server.clone(), s.1.clone())))
+        .collect()
 }
 
 /// Is `sid` one of the Xray servers?
@@ -2946,6 +3269,21 @@ fn unique_remark(list: &[Inbound], id: &str, base: &str) -> String {
 
 async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "nodes");
+    // a new REALITY target on a shared CDN makes the server everybody's free relay: refused. One that cannot be looked
+    // at from here (no DNS answer) is left to `watch_targets`; an inbound saved with the target it had is not stopped
+    // here (it is shown as a problem until the target is changed)
+    if b["security"] == "reality" {
+        let target = b["dest"].as_str().unwrap_or("").trim().to_string();
+        let same = settings(&app)
+            .inbounds
+            .iter()
+            .any(|x| Some(x.id.as_str()) == b["id"].as_str() && x.dest.trim() == target);
+        if !target.is_empty() && !same {
+            if let Ok(Some(cdn)) = shared_cdn(&target).await {
+                return err(StatusCode::BAD_REQUEST, &relay_error(cdn));
+            }
+        }
+    }
     let (_cfg, mut s) = edit(&app);
     let id = b["id"].as_str().unwrap_or("").trim().to_string();
     let old = s
@@ -3123,6 +3461,23 @@ async fn put_inbound(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Resp
             "lowest TLS version: 1.0, 1.1, 1.2 or 1.3",
         );
     }
+    ib.min_client = ib.min_client.trim().to_string();
+    let ver_ok = |v: &str| {
+        let p: Vec<&str> = v.split('.').collect();
+        p.len() <= 3 && p.iter().all(|x| x.parse::<u8>().is_ok())
+    };
+    if !ib.min_client.is_empty() && !ver_ok(&ib.min_client) {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "the oldest client version looks like 1.8.0 (empty = any)",
+        );
+    }
+    if ib.user_timeout > 0 && !(1_000..=600_000).contains(&ib.user_timeout) {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "the unanswered-data limit is 1000 to 600000 ms (0 = the system's own)",
+        );
+    }
     ib.sniff_dest
         .retain(|d| ["http", "tls", "quic", "fakedns"].contains(&d.as_str()));
     if ib.total_gb < 0.0 || !ib.total_gb.is_finite() {
@@ -3261,11 +3616,16 @@ async fn inbound_clients(State(app): St, h: HeaderMap, Path(id): Path<String>) -
         .flat_map(|(_, v)| v["online"].as_array().cloned().unwrap_or_default())
         .filter_map(|x| x.as_i64())
         .collect();
+    let node = node_beside(&app, &ib.server);
     let list: Vec<Value> = app
         .db
         .users()
         .iter()
-        .filter(|u| u.has_proto("xray") && (ib.only.is_empty() || ib.only.contains(&u.id)))
+        .filter(|u| {
+            u.has_proto("xray")
+                && (ib.only.is_empty() || ib.only.contains(&u.id))
+                && on_server(node.as_ref(), u)
+        })
         .map(|u| {
             json!({
                 "id": u.id, "name": u.username, "active": u.active(), "online": online.contains(&u.id), "used": u.used_bytes, "limit_gb": u.limit_gb,
@@ -3283,7 +3643,7 @@ async fn inbound_preview(State(app): St, h: HeaderMap, Path(id): Path<String>) -
     let Some(ib) = s.inbounds.iter().find(|x| x.id == id) else {
         return err(StatusCode::NOT_FOUND, "no such inbound");
     };
-    let mut v = inbound_json(ib, &xray_users(&app));
+    let mut v = inbound_json(ib, &users_on(&app, &ib.server));
     mask_private(&mut v);
     Json(v).into_response()
 }
@@ -3446,7 +3806,7 @@ async fn preview(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respon
     guard!(app, h, "nodes");
     // what the server really gets (no stopped inbounds, certificates filled in)
     let s = runnable(&app);
-    let mut v = build_config(&s, &id, &xray_users(&app));
+    let mut v = build_config(&s, &id, &users_on(&app, &id));
     mask_private(&mut v);
     Json(v).into_response()
 }

@@ -10,7 +10,7 @@
 //! allowed (VPN users and tunnels pass as before). The panel must confirm the server still works within
 //! `GUARD_CONFIRM_SECS`; without that confirmation the server turns ufw off again by itself.
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -32,7 +32,16 @@ struct State {
     gave_up: BTreeMap<String, i64>,
     /// ufw's default policies before the guard changed them: what a roll back or turning it off restores
     prior: Option<Policies>,
+    /// 4.0: rules nothing uses, and since when (unix seconds): one of them is closed by itself after `IDLE_SECS`
+    idle: BTreeMap<String, i64>,
 }
+
+/// how long nothing may use an open port before it is closed by itself: a service that restarts, or a server that is
+/// being updated, must find its port still open
+const IDLE_SECS: i64 = 600;
+/// the ports the system gives to outgoing UDP sockets: a socket there is not a service (Xray and Hysteria2 hold one for
+/// every UDP flow of a user), so a port of this range counts only when a config or an owner names it
+const OUTGOING: std::ops::RangeInclusive<u16> = 32768..=60999;
 
 /// ufw's default policies ("allow", "deny" or "reject") as `ufw default` takes them
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
@@ -178,8 +187,9 @@ fn ufw_delete(r: &str) -> bool {
     !status_rules(&ufw_status()).contains(r)
 }
 
-/// The port ranges the panel gives Kanki's cores (WireGuard/AmneziaWG, Hysteria2):
-/// an unused open rule in them was left by Kanki (an older version, a moved port), not opened by hand
+/// The port ranges the panel gives Kanki's cores (WireGuard/AmneziaWG, Hysteria2) and the system's outgoing range (an
+/// older version took users' own UDP flows for services and opened their ports): an unused open rule in them was left
+/// by Kanki, not opened by hand
 fn kanki_range(r: &str) -> bool {
     // the cores' and the tunnels' ports here are all UDP: a TCP rule in the same numbers was opened by someone else
     if !r.ends_with("/udp") {
@@ -188,18 +198,10 @@ fn kanki_range(r: &str) -> bool {
     let Some(p) = r.split('/').next().and_then(|p| p.parse::<u16>().ok()) else {
         return false;
     };
-    [
-        (51820, 52999),
-        (8444, 8499),
-        (30000, 30999),
-        (4000, 4299),
-        (40000, 40999),
-        (42000, 42999),
-        (24300, 24399),
-        (43000, 43999),
-    ]
-    .iter()
-    .any(|(a, b)| (*a..=*b).contains(&p))
+    OUTGOING.contains(&p)
+        || [(8444, 8499), (30000, 30999), (4000, 4299), (24300, 24399)]
+            .iter()
+            .any(|(a, b)| (*a..=*b).contains(&p))
 }
 
 /// The firewall guard of this server
@@ -654,24 +656,6 @@ pub fn close_all() {
     }
 }
 
-/// "443/tcp" rules allowed for anywhere in `ufw status` text (single ports with a protocol only)
-fn allowed_rules(status: &str) -> BTreeSet<String> {
-    status
-        .lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            // "443/tcp ALLOW Anywhere" or "443/tcp (v6) ALLOW Anywhere (v6)"
-            let (r, rest) = (f.first()?, &f[1..]);
-            let rest: Vec<&&str> = rest.iter().filter(|x| **x != "(v6)").collect();
-            (rest.first().map(|a| **a == "ALLOW") == Some(true)
-                && rest.get(1).map(|a| **a == "Anywhere") == Some(true)
-                && valid_rule(r)
-                && !r.contains(':'))
-            .then(|| r.to_string())
-        })
-        .collect()
-}
-
 /// every "port/proto" or "a:b/proto" rule of `ufw status` that allows anywhere (ranges too)
 fn status_rules(status: &str) -> BTreeSet<String> {
     status
@@ -681,6 +665,83 @@ fn status_rules(status: &str) -> BTreeSet<String> {
             (f.len() >= 3 && f[1] == "ALLOW" && f[2] == "Anywhere" && valid_rule(f[0]))
                 .then(|| f[0].to_string())
         })
+        .collect()
+}
+
+/// The rules of `ufw status` the panel never touches: limited to a source, a named application, a deny, a rule without a
+/// protocol. Shown as they are, so nothing open is hidden from the admin
+fn manual_rules(status: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for l in status
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| !l.starts_with("--"))
+        .skip(1)
+    {
+        let f: Vec<&str> = l.split_whitespace().filter(|x| *x != "(v6)").collect();
+        if f.len() < 3 || (f[1] == "ALLOW" && f[2] == "Anywhere" && valid_rule(f[0])) {
+            continue;
+        }
+        let r: String = f.join(" ").chars().take(120).collect();
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out.truncate(MAX_MANUAL);
+    out
+}
+
+/// how many hand-made rules are reported
+const MAX_MANUAL: usize = 40;
+
+/// The first and last port of a rule and whether it is UDP ("4000:4010/udp" -> 4000, 4010, true)
+fn span(r: &str) -> Option<(u16, u16, bool)> {
+    let (ports, proto) = r.split_once('/')?;
+    let (a, b) = ports.split_once(':').unwrap_or((ports, ports));
+    Some((a.parse().ok()?, b.parse().ok()?, proto == "udp"))
+}
+
+/// Does anything use the open rule `r`: a rule of `need` inside it, or a program that listens there (`live`)
+fn used(r: &str, need: &[(u16, u16, bool)], live: &HashSet<(u16, bool)>) -> bool {
+    let Some((a, b, udp)) = span(r) else {
+        return true;
+    };
+    need.iter().any(|n| n.2 == udp && n.0 <= b && a <= n.1)
+        || live.iter().any(|(p, u)| *u == udp && (a..=b).contains(p))
+}
+
+/// The open rules nothing uses, from `ufw status`: no owner, no core, no program and not SSH
+fn unused_of(status: &str, st: &State) -> Vec<String> {
+    let ssh = ssh_ports();
+    let mut need: Vec<(u16, u16, bool)> = needed(st).iter().filter_map(|r| span(r)).collect();
+    need.extend(ssh.iter().map(|p| (*p, *p, false)));
+    // a user's UDP flow through Xray or Hysteria2 must not keep a left-over rule open
+    let live = crate::certbot::public_listeners()
+        .into_iter()
+        .filter(|(p, udp, prog, unit)| {
+            !(*udp && OUTGOING.contains(p) && (prog == "kernel" || ours(prog, unit)))
+        })
+        .map(|(p, udp, _, _)| (p, udp))
+        .collect();
+    status_rules(status)
+        .into_iter()
+        .filter(|r| !used(r, &need, &live))
+        .collect()
+}
+
+/// Which of the unused rules are closed by themselves now: the ones Kanki opened or left behind, and every one while the
+/// guard is on ("only what is needed stays open"), after they were unused for `IDLE_SECS`. `idle` is brought up to date
+fn due(st: &mut State, unused: &[String], t: i64) -> Vec<String> {
+    st.idle.retain(|r, _| unused.contains(r));
+    for r in unused {
+        st.idle.entry(r.clone()).or_insert(t);
+    }
+    unused
+        .iter()
+        .filter(|r| st.guard.on || st.opened.contains(*r) || kanki_range(r))
+        .filter(|r| st.idle.get(*r).is_some_and(|at| t - at >= IDLE_SECS))
+        .filter(|r| st.gave_up.get(*r).is_none_or(|at| t - at >= GIVE_UP_SECS))
+        .cloned()
         .collect()
 }
 
@@ -765,6 +826,24 @@ fn ours(prog: &str, unit: &str) -> bool {
         || unit.starts_with("xray")
 }
 
+/// What a listening program or unit is for, in the words the owners use: one port has one reason, not three names
+fn reason(prog: &str, unit: &str) -> String {
+    let u = unit
+        .trim_end_matches(".service")
+        .trim_end_matches(".socket");
+    match if u.is_empty() { prog } else { u } {
+        "hysteria" | "hysteria-server" => "hy2",
+        "kanki-xray" | "xray" => "xray",
+        "kanki-tunnel" | "kanki-tunnel-agent" => "tunnel",
+        "kanki-tunnel-controller" => "controller",
+        "caddy" => "web",
+        "ssh" | "sshd" => "ssh",
+        x if x.starts_with("xray") => "xray",
+        x => x,
+    }
+    .to_string()
+}
+
 /// the `ListenPort` of a WireGuard / AmneziaWG config
 fn conf_port(path: &str) -> Option<u16> {
     conf_listen_port(&std::fs::read_to_string(path).ok()?)
@@ -829,36 +908,20 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
         }
     }
     for (port, udp, prog, unit) in crate::certbot::public_listeners() {
-        // UDP: the kernel's (WireGuard / AmneziaWG) and Kanki's services outside the range the system
-        // gives to outgoing sockets (an unconnected client socket looks like a listener there); ports
-        // in that range come from the owners' lists
-        let take = if udp {
-            prog == "kernel" || (ours(&prog, &unit) && !(32768..=60999).contains(&port))
-        } else {
-            ours(&prog, &unit)
-        };
-        if take {
-            let name = if prog == "kernel" {
-                "kernel".to_string()
-            } else {
-                unit.trim_end_matches(".service").to_string()
-            };
-            add(
-                rule(port, udp),
-                if name.is_empty() {
-                    prog.as_str()
-                } else {
-                    name.as_str()
-                },
-            );
+        // UDP in the range of outgoing sockets is a user's flow, not a service, also when its socket was closed before its
+        // program could be read (it looks like the kernel's then): real services there are named by a config, the
+        // kernel's own list (`hidden_users`) or an owner
+        if (udp && OUTGOING.contains(&port)) || !(ours(&prog, &unit) || (udp && prog == "kernel")) {
+            continue;
         }
+        add(rule(port, udp), &reason(&prog, &unit));
     }
     for r in hidden_users() {
         add(r, "nat");
     }
     // 4.0: the ports kanki-tunnel's agent on this machine needs (its own `want` list)
     for r in tunnel_wants() {
-        add(r, "kanki-tunnel");
+        add(r, "tunnel");
     }
     for (o, rs) in &st.owners {
         for r in rs {
@@ -866,6 +929,26 @@ fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
         }
     }
     v.retain(|r, _| valid_rule(r));
+    // "a NAT rule" and "the kernel" say nothing next to the real reason; the web server is the panel's or the node's
+    for w in v.values_mut() {
+        for (vague, clear) in [
+            ("nat", &[][..]),
+            ("kernel", &[][..]),
+            (
+                "web",
+                &["panel", "node", "cdn", "subdomain", "subsrv", "acme"][..],
+            ),
+        ] {
+            let better = if clear.is_empty() {
+                w.len() > 1
+            } else {
+                clear.iter().any(|c| w.contains(*c))
+            };
+            if better {
+                w.remove(vague);
+            }
+        }
+    }
     v
 }
 
@@ -924,8 +1007,8 @@ fn install_ufw() -> bool {
 }
 
 /// Turn ufw on with only `want` (and SSH) open. SSH must be in ufw before it is turned on. Returns whether
-/// Kanki turned ufw on and the default policies from before; a failure half way is undone. Blocking.
-fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies), String> {
+/// Kanki turned ufw on, the default policies from before, and the rules it added; a failure half way is undone. Blocking.
+fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies, Vec<String>), String> {
     if !install_ufw() {
         return Err("ufw is not installed and could not be installed".into());
     }
@@ -933,8 +1016,11 @@ fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies), String> {
     let prior = read_policies()?;
     let was = ufw_active();
     let have = added_rules();
+    let mut added = vec![];
     for r in want.iter().filter(|r| !have.contains(*r)) {
-        ufw_allow(r);
+        if ufw_allow(r) {
+            added.push(r.clone());
+        }
     }
     let have = added_rules();
     let ssh: Vec<String> = ssh_ports().into_iter().map(|p| rule(p, false)).collect();
@@ -984,7 +1070,7 @@ fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies), String> {
             Err(u) => format!("{}; undoing it failed too: {}", e, u),
         });
     }
-    Ok((!was, prior))
+    Ok((!was, prior, added))
 }
 
 /// One round of the guard (every report of the agent, and the panel's own loop): `want` is what the
@@ -1014,6 +1100,7 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
     let now = crate::util::now();
     let before = st.guard.clone();
     let prior_before = st.prior.clone();
+    let mut opened = false;
     match want {
         Some(true) if !st.guard.on => {
             // asked again after it was rolled back or turned off by hand: only when the panel asks anew
@@ -1021,7 +1108,8 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
                 forget_ssh_ports();
                 let need = needed(&st);
                 match enable(&need) {
-                    Ok((by, prior)) => {
+                    Ok((by, prior, added)) => {
+                        st.opened.extend(added);
                         st.guard = Guard {
                             on: true,
                             by_kanki: by,
@@ -1077,8 +1165,12 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
             } else if want == Some(true) {
                 // something new listens or was added since: open it too
                 let have = added_rules();
-                for r in needed(&st).iter().filter(|r| !have.contains(*r)) {
-                    ufw_allow(r);
+                for r in needed(&st).into_iter().filter(|r| !have.contains(r)) {
+                    if ufw_allow(&r) {
+                        // Kanki's own from now on: closed by itself when what needed it is gone
+                        st.opened.insert(r);
+                        opened = true;
+                    }
                 }
             }
         }
@@ -1099,7 +1191,7 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
             }
         }
     }
-    if st.guard != before || st.prior != prior_before {
+    if opened || st.guard != before || st.prior != prior_before {
         save(&st);
         *report_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -1132,59 +1224,44 @@ pub fn report() -> serde_json::Value {
             return v.clone();
         }
     }
-    let mut st = load();
-    let mut unused: Vec<String> = vec![];
     let status = if ufw_here() {
         ufw_status()
     } else {
         String::new()
     };
-    if is_active(&status) {
-        // what an owner or the guard itself needs is never "unused" (the two must not fight over one rule)
-        let need = needed(&st);
-        let owned: BTreeSet<&String> = st.owners.values().flatten().chain(need.iter()).collect();
-        let ssh = ssh_ports();
-        let hidden = hidden_users();
-        for r in allowed_rules(&status) {
-            if owned.contains(&r) || protected(&r, &ssh) || hidden.contains(&r) {
-                continue;
-            }
-            let (p, udp) = (
-                r.split('/')
-                    .next()
-                    .and_then(|p| p.parse::<u16>().ok())
-                    .unwrap_or(0),
-                r.ends_with("/udp"),
-            );
-            if p == 0 || crate::certbot::listening(p, udp) {
-                continue;
-            }
-            unused.push(r);
-        }
-    }
-    // 3.58.1: what Kanki opened and nothing uses any more is closed by itself (a removed tunnel, a moved port,
-    // an older version); a rule opened by hand outside Kanki's port ranges is only reported
-    let t = unix_now();
-    let left_by_kanki: Vec<String> = unused
-        .iter()
-        .filter(|r| st.opened.contains(*r) || kanki_range(r))
-        .filter(|r| st.gave_up.get(*r).is_none_or(|at| t - at >= GIVE_UP_SECS))
-        .cloned()
-        .collect();
-    if !left_by_kanki.is_empty() {
-        close_unused(&left_by_kanki);
-        unused.retain(|r| !left_by_kanki.contains(r));
-        // 3.85: what close_unused saved (opened, gave_up) and what another Kanki program changed meanwhile
+    let active = is_active(&status);
+    let (mut unused, manual) = if active {
+        (unused_of(&status, &load()), manual_rules(&status))
+    } else {
+        (vec![], vec![])
+    };
+    // 3.58.1: what Kanki opened and nothing uses any more is closed by itself (a removed tunnel, a moved port, an older
+    // version); with the guard on, every unused rule is. The rest is only reported
+    let old = {
         let _file = file_lock();
-        st = load();
+        match load_checked() {
+            Some(mut st) => {
+                let idle = st.idle.clone();
+                let old = due(&mut st, &unused, unix_now());
+                if st.idle != idle {
+                    save(&st);
+                }
+                old
+            }
+            None => vec![],
+        }
+    };
+    if !old.is_empty() {
+        close_unused(&old);
+        unused.retain(|r| !old.contains(r));
     }
-    let active = ufw_here() && ufw_active();
+    let st = load();
     // what is open (or would be with the guard on) and what for: the panel's port table of each server
     let ports: Vec<(String, Vec<String>)> = labeled(&st)
         .into_iter()
         .map(|(r, w)| (r, w.into_iter().collect()))
         .collect();
-    let v = serde_json::json!({ "owners": st.owners, "unused": unused, "guard": st.guard, "active": active, "ufw": ufw_here(), "ports": ports });
+    let v = serde_json::json!({ "owners": st.owners, "unused": unused, "guard": st.guard, "active": active, "ufw": ufw_here(), "ports": ports, "manual": manual });
     *c.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone()));
     v
 }
@@ -1194,22 +1271,11 @@ pub fn report() -> serde_json::Value {
 pub fn close_unused(rules: &[String]) {
     let _file = file_lock();
     let Some(mut st) = load_checked() else { return };
-    let ssh = ssh_ports();
-    let hidden = hidden_users();
+    // checked again now: something may have started to use one since the list was made
+    let still = unused_of(&ufw_status(), &st);
     let mut closed = vec![];
     let mut stuck = vec![];
-    for r in rules.iter().filter(|r| valid_rule(r) && !r.contains(':')) {
-        if st.owners.values().any(|v| v.contains(r)) || protected(r, &ssh) || hidden.contains(r) {
-            continue;
-        }
-        let p = r
-            .split('/')
-            .next()
-            .and_then(|p| p.parse::<u16>().ok())
-            .unwrap_or(0);
-        if p == 0 || crate::certbot::listening(p, r.ends_with("/udp")) {
-            continue;
-        }
+    for r in rules.iter().filter(|r| valid_rule(r) && still.contains(r)) {
         if ufw_delete(r) {
             eprintln!("firewall: closed unused {}", r);
             closed.push(r.clone());
@@ -1227,6 +1293,7 @@ pub fn close_unused(rules: &[String]) {
             .retain(|r| !closed.contains(r) && !stuck.contains(r));
         for r in &closed {
             st.gave_up.remove(r);
+            st.idle.remove(r);
         }
         let t = unix_now();
         for r in stuck {
@@ -1362,6 +1429,9 @@ mod tests {
             "24314/udp",
             "8447/udp",
             "30001/udp",
+            // users' own UDP flows an older version opened as services
+            "33427/udp",
+            "38478/udp",
         ] {
             assert!(kanki_range(r), "{}", r);
         }
@@ -1369,6 +1439,54 @@ mod tests {
             "80/tcp", "8770/tcp", "8443/tcp", "22/tcp", "443/tcp", "5000/udp", "x/udp",
         ] {
             assert!(!kanki_range(r), "{}", r);
+        }
+    }
+
+    /// Nothing stays open for ever: a port Kanki opened closes once nothing used it for a while; with the guard on every
+    /// unused one does, and a port that is used again starts over
+    #[test]
+    fn unused_ports_are_closed_after_a_while() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let mut st = State::default();
+        st.opened.insert("8443/tcp".into());
+        let unused = v(&["8443/tcp", "33427/udp", "8080/tcp"]);
+        assert!(due(&mut st, &unused, 1000).is_empty(), "closed at once");
+        assert!(due(&mut st, &unused, 1000 + IDLE_SECS - 1).is_empty());
+        // the admin's own rule (8080) is only reported while the guard is off
+        assert_eq!(
+            due(&mut st, &unused, 1000 + IDLE_SECS),
+            v(&["8443/tcp", "33427/udp"])
+        );
+        st.guard.on = true;
+        assert_eq!(due(&mut st, &unused, 1000 + IDLE_SECS), unused);
+        // used in between: the wait starts again
+        assert!(due(&mut st, &v(&["8080/tcp"]), 2000).len() == 1);
+        assert_eq!(due(&mut st, &unused, 2100), v(&["8080/tcp"]));
+        // one ufw would not close is left alone for a day
+        st.gave_up.insert("8080/tcp".into(), 2100);
+        assert!(!due(&mut st, &unused, 2200).contains(&"8080/tcp".to_string()));
+    }
+
+    #[test]
+    fn a_rule_is_used_by_an_owner_or_a_program_inside_it() {
+        let live: HashSet<(u16, bool)> = [(4005, true), (443, false)].into();
+        let need = [(20000, 20010, false)];
+        assert!(used("4000:4010/udp", &need, &live) && !used("4000:4010/tcp", &need, &live));
+        assert!(used("443/tcp", &need, &live) && !used("443/udp", &need, &live));
+        assert!(used("20005/tcp", &need, &live) && !used("20011/tcp", &need, &live));
+    }
+
+    #[test]
+    fn a_port_has_one_reason() {
+        for (prog, unit, want) in [
+            ("hysteria", "hysteria-server.service", "hy2"),
+            ("xray", "kanki-xray.service", "xray"),
+            ("kanki-tunnel", "kanki-tunnel-agent.service", "tunnel"),
+            ("sshd", "ssh.socket", "ssh"),
+            ("caddy", "", "web"),
+            ("nginx", "nginx.service", "nginx"),
+        ] {
+            assert_eq!(reason(prog, unit), want);
         }
     }
 
@@ -1460,10 +1578,17 @@ mod tests {
     #[test]
     fn rules_read_from_ufw_status() {
         let st = "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\n443/tcp                    ALLOW       Anywhere\n8443/tcp                   ALLOW       1.2.3.4\n4000:4010/udp              ALLOW       Anywhere\n53                         ALLOW       Anywhere\n2053/tcp                   DENY        Anywhere\n443/tcp (v6)               ALLOW       Anywhere (v6)\n9000/udp (v6)              ALLOW       Anywhere (v6)\n";
-        let got: Vec<String> = allowed_rules(st).into_iter().collect();
-        assert_eq!(got, vec!["22/tcp", "443/tcp", "9000/udp"]);
         let all: Vec<String> = status_rules(st).into_iter().collect();
         assert_eq!(all, vec!["22/tcp", "4000:4010/udp", "443/tcp", "9000/udp"]);
+        // what the panel does not manage is shown, not hidden
+        assert_eq!(
+            manual_rules(st),
+            [
+                "8443/tcp ALLOW 1.2.3.4",
+                "53 ALLOW Anywhere",
+                "2053/tcp DENY Anywhere"
+            ]
+        );
     }
 }
 

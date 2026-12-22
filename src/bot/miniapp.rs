@@ -110,10 +110,10 @@ fn pick(v: &Value, keys: &[&str]) -> Value {
 }
 
 /// The report bot's page: the panel server, both bots, every server (health, resources, cores) and every tunnel
-/// (state, both ends, ping, loss, transport), the last errors, and the paths. Only for the report bot's (or the sales
-/// bot's) admins; no token, key or password of anything is in it.
+/// (state, both ends, ping, loss, transport), the last errors, and the paths. Only for the report bot's admins (4.0: the
+/// sales bot has no page about servers or tunnels); no token, key or password of anything is in it.
 async fn admin_monitor(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = admin_of(&app, &h) {
+    if let Err(r) = report_admin(&app, &h) {
         return r;
     }
     let (sys, nodes, tun, logs, ov) = tokio::join!(
@@ -641,6 +641,16 @@ fn admin_of(app: &App, h: &HeaderMap) -> Result<i64, Response> {
     }
 }
 
+/// An admin of the report bot, on a page the report bot itself opened
+fn report_admin(app: &App, h: &HeaderMap) -> Result<i64, Response> {
+    let (tg, by) = signed_by(app, h)?;
+    if by == Signer::Report && tg > 0 && crate::monitor::is_admin(app, tg) {
+        Ok(tg)
+    } else {
+        Err(fail(StatusCode::FORBIDDEN, "report bot admins only"))
+    }
+}
+
 /// GET /tg/api/admin/whoami: whether the page's signer is an admin (the admin pages open with this; the report
 /// bot's page cannot call the customer routes)
 async fn admin_whoami(State(app): St, h: HeaderMap) -> Response {
@@ -687,7 +697,7 @@ async fn admin_buttons_save(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
 
 /// The paths page: every server abroad with its tunnels and their loss, ping and jitter (read-only)
 async fn admin_paths(State(app): St, h: HeaderMap) -> Response {
-    if let Err(r) = admin_of(&app, &h) {
+    if let Err(r) = report_admin(&app, &h) {
         return r;
     }
     (
@@ -700,7 +710,7 @@ async fn admin_paths(State(app): St, h: HeaderMap) -> Response {
 /// The only thing the paths page changes: whether the bot sends path alerts (`{"alerts": bool}`).
 /// Server offline / online alerts are always sent.
 async fn admin_paths_set(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let tg = match admin_of(&app, &h) {
+    let tg = match report_admin(&app, &h) {
         Ok(t) => t,
         Err(r) => return r,
     };
@@ -1155,8 +1165,8 @@ fn bot_of(app: &Arc<App>) -> Option<Arc<crate::bot::Bot>> {
 /// The customer's last orders: (id, plan, toman, status, method, created)
 fn orders(app: &App, tg: i64) -> Vec<Value> {
     app.db.with(|c| {
-        let Ok(mut s) = c.prepare("SELECT o.id, COALESCE(p.name,''), COALESCE(o.amount,''), COALESCE(o.status,''), COALESCE(o.method,''), COALESCE(o.created,0), COALESCE(o.kind,'') \
-            FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.tg_id=?1 ORDER BY o.id DESC LIMIT 10") else { return vec![] };
+        let Ok(mut s) = c.prepare(&format!("SELECT o.id, COALESCE({},''), COALESCE(o.amount,''), COALESCE(o.status,''), COALESCE(o.method,''), COALESCE(o.created,0), COALESCE(o.kind,'') \
+            FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.tg_id=?1 ORDER BY o.id DESC LIMIT 10", crate::plans::was("o", "name"))) else { return vec![] };
         let rows = s.query_map([tg], |r| Ok(json!({
             "id": r.get::<_, i64>(0)?, "plan": r.get::<_, String>(1)?, "amount": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?,
             "method": r.get::<_, String>(4)?, "created": r.get::<_, i64>(5)?, "kind": r.get::<_, String>(6)?,

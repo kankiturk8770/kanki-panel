@@ -53,6 +53,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/servers/:id/complete", post(complete))
         .route("/api/servers/:id/vpn", post(vpn_switch))
         .route("/api/servers/:id/drop-vpn", post(drop_vpn))
+        .route("/api/servers/:id/upkeep", post(upkeep))
         .route("/api/servers/:id/core", post(core_switch))
         .route("/api/servers/:id/ports", post(set_ports))
         .route("/api/servers/:id/role", post(role_set))
@@ -322,6 +323,52 @@ pub fn allocate(app: &App) -> Vec<u16> {
     PROTOS.iter().map(|p| pick(&mut t, p)).collect()
 }
 
+/// The cores that should run on node `n` and are not installed there (`info` is its last report), each with the port it
+/// gets: the one planned for the server, else a free one, kept so the next round asks for the same. A server from
+/// before 4.0 does not say what it has: it has them all.
+pub fn missing_cores(app: &App, n: &Node, info: &Value) -> HashMap<String, u16> {
+    let Some(here) = info["installed"].as_array() else {
+        return HashMap::new();
+    };
+    let off = crate::cores::off_list(app, &n.id);
+    let need: Vec<usize> = PROTOS
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            !off.iter().any(|o| o == *c) && !here.iter().any(|h| h.as_str() == Some(**c))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if need.is_empty() {
+        return HashMap::new();
+    }
+    let key = format!("core_ports_{}", n.id);
+    let mut ports: Vec<u16> = serde_json::from_str(&app.db.get(&key)).unwrap_or_default();
+    if ports.is_empty() {
+        ports = tp::servers(app)
+            .into_iter()
+            .find(|s| s.node == n.id)
+            .map(|s| s.ports)
+            .unwrap_or_default();
+    }
+    ports.resize(PROTOS.len(), 0);
+    if need.iter().any(|i| ports[*i] == 0) {
+        let free = allocate(app);
+        for i in &need {
+            if ports[*i] == 0 {
+                ports[*i] = free[*i];
+            }
+        }
+    }
+    let text = json!(ports).to_string();
+    if app.db.get(&key) != text {
+        app.db.set(&key, &text);
+    }
+    need.into_iter()
+        .map(|i| (PROTOS[i].to_string(), ports[i]))
+        .collect()
+}
+
 /// 3.85: whether a server's answer to a port change moved `proto`: its own entry of `status` (`{"ok": true}` or
 /// `{"ok": false, "error": ...}`). An answer without one (refused as a whole, or an agent from before) moved it
 /// only when the whole answer is ok.
@@ -558,8 +605,7 @@ pub fn joined(app: &App, sid: &str, nid: &str) {
     s.node = nid.to_string();
     s.join.clear();
     s.setup_at = 0;
-    // installed, off until switched on (Servers > the core's page); the cores chosen when it was added
-    // are switched on now
+    // off until switched on (Servers > the server's cores); the cores chosen when it was added are switched on now
     crate::cores::all_off(app, nid);
     let chosen = s.cores.clone();
     for c in chosen
@@ -748,6 +794,8 @@ pub fn setup_for(app: &App, s: &TServer, reported: &Value) -> Value {
         "ports": s.ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","),
         "domain": s.domain,
         "repo": repo(),
+        // only these are installed; one switched on later is installed then
+        "cores": s.cores.join(","),
     })
 }
 
@@ -819,6 +867,7 @@ pub fn list_json(app: &App) -> Value {
         "key": "local", "name": nodes.iter().find(|n| n.id == "local").map(|n| n.name.clone()).unwrap_or_else(|| "Main".into()),
         "local": true, "loc": locs.get("local").map(|x| x.0.clone()).unwrap_or_default(), "cc": crate::exitgeo::cc(app, "local"),
         "agent": { "id": "local", "online": true, "last_seen": t, "version": crate::VERSION, "addr": app.db.get("tun_local_addr") },
+        "main": tp::main_of(app, "local"), "cdn": tp::cdn_of(app, "local"),
         "node": node_v("local"), "ports": ports_json(&uses, "local"), "jobs": jobs("local"), "command": Value::Null, "switches": cores_state(app, "local"),
         "tunnel": crate::twin::info(app, "local", Some("local")),
     }));
@@ -847,7 +896,7 @@ pub fn list_json(app: &App) -> Value {
             });
         let pending = !s.join.is_empty() && s.join_exp > t;
         out.push(json!({
-            "key": s.id, "name": s.name, "local": false,
+            "key": s.id, "name": s.name, "local": false, "main": tp::main_of(app, &s.id), "cdn": s.cdn,
             "loc": locs.get(&s.id).map(|x| x.0.clone()).unwrap_or_default(), "cc": cc,
             "agent": { "id": s.id, "online": at > 0 && t - at < 20, "last_seen": at, "version": ver.clone(), "ip": ip, "addr": s.addr,
                        "can_setup": !ver.is_empty() && !ver_lt(&ver, SETUP_FROM),
@@ -911,9 +960,9 @@ fn clean_domain(d: &str) -> String {
     }
 }
 
-/// A new server. Inside Iran or abroad, the same rules (3.65): the VPN part is installed when it serves
-/// users or a VPN core is ticked (`with_vpn`); otherwise only the server agent, and switching a VPN core
-/// on later installs the VPN part by itself (`ask_vpn_install`).
+/// A new server. Abroad the VPN part is installed when it serves users or a VPN core is ticked (`with_vpn`), with only
+/// the ticked cores; otherwise only the server agent, and switching a VPN core on later installs it by itself
+/// (`ask_vpn_install`). In Iran only the server agent (4.0): those servers carry tunnels, they run no core.
 fn new_server(
     app: &App,
     name: String,
@@ -922,7 +971,9 @@ fn new_server(
     vpn: Option<bool>,
     with_vpn: bool,
 ) -> TServer {
-    let with_vpn = with_vpn || vpn == Some(true);
+    let abroad = loc != "iran";
+    let with_vpn = abroad && (with_vpn || vpn == Some(true));
+    let vpn = vpn.filter(|_| abroad);
     TServer {
         id: format!("t{}", rand_token(7).to_lowercase()),
         name,
@@ -972,8 +1023,6 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
             "the domain is not valid (like node1.example.com, not an IP)",
         );
     }
-    // its tunnel domain (the Iran server's): every config gets its copy through it once the server joins
-    let tun = b["tunnel_host"].as_str().unwrap_or("").trim().to_string();
     let name = if name.is_empty() {
         format!("server-{}", list.len() + 1)
     } else {
@@ -1001,8 +1050,8 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     }
     // «SSL»: on by default abroad, off in Iran (port 80 is often closed there)
     s.no_ssl = !b["ssl"].as_bool().unwrap_or(s.loc != "iran");
-    // (an Iran address typed here before 3.61 is not needed: the tunnels give it)
-    let _ = tun;
+    // 4.0: only SSH and what the panel opens there stays reachable (unticked in the form: the firewall is left alone)
+    s.fw_guard = b["firewall"].as_bool().unwrap_or(true);
     list.push(s.clone());
     tp::save_servers(&app, &list);
     drop(edit);
@@ -1019,6 +1068,41 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     Json(json!({ "ok": true, "id": s.id, "command": command(&app, &s), "expires": s.join_exp, "ports": s.ports })).into_response()
 }
 
+/// { what: deps | os | reboot }: brings the programs beside Kanki's (Caddy, Hysteria2) or the system's packages of one
+/// server up to date, or reboots it. A login session only: it can end users' connections.
+async fn upkeep(
+    State(app): St,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Value>,
+) -> Response {
+    if let Err(r) = crate::auth::check_session(&app, &h) {
+        return r;
+    }
+    let Some(what) = tp::upkeep::WHAT
+        .iter()
+        .find(|w| b["what"].as_str() == Some(**w))
+    else {
+        return err(StatusCode::BAD_REQUEST, "what: deps, os or reboot");
+    };
+    if id != "local" {
+        let known = tp::servers(&app).iter().any(|s| s.id == id);
+        if !known {
+            return err(StatusCode::NOT_FOUND, "unknown server");
+        }
+        let heard = tp::agent_state(&id).map(|x| x.0).unwrap_or(0);
+        if now() - heard > 60 {
+            return err(
+                StatusCode::CONFLICT,
+                "this server is not connected to the panel right now",
+            );
+        }
+    }
+    tp::upkeep::order(&app, std::slice::from_ref(&id), what, tp::upkeep::now_ms());
+    crate::events::acted(&app, &id, if *what == "os" { "os_update" } else { what });
+    Json(json!({ "ok": true })).into_response()
+}
+
 /// One server takes the panel's program (an Iran server too: it never needs GitHub). Its VPN part, if
 /// any, runs the same file and restarts with it.
 async fn update_one(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
@@ -1027,6 +1111,7 @@ async fn update_one(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Res
         return err(StatusCode::NOT_FOUND, "unknown server");
     }
     tp::ask_update_one(&app, &id);
+    crate::events::acted(&app, &id, "update");
     Json(json!({ "ok": true, "version": crate::VERSION })).into_response()
 }
 
@@ -1073,6 +1158,13 @@ async fn replace_machine(
     // protocol on its own: one the node reports replaces the planned one, one it does not report keeps it
     if node_alive {
         s.ports = merge_ports(&s.ports, &node_ports(&app, &s.node));
+        // only the cores it runs are installed on the new machine
+        let off = crate::cores::off_list(&app, &s.node);
+        s.cores = ALL_CORES
+            .iter()
+            .filter(|c| !off.iter().any(|o| o == *c))
+            .map(|c| c.to_string())
+            .collect();
     }
     let mut c = s.clone();
     tp::save_servers(&app, &list);
@@ -1080,6 +1172,7 @@ async fn replace_machine(
     if !node_alive {
         c.join.clear();
     }
+    crate::events::acted(&app, &c.id, "replace");
     Json(json!({ "ok": true, "command": command(&app, &c), "expires": c.join_exp, "node": node_alive })).into_response()
 }
 
@@ -1206,6 +1299,29 @@ async fn edit(
         .as_str()
         .map(|s| s.trim().chars().take(40).collect::<String>())
         .filter(|s| !s.is_empty());
+    // { cdn }: its domain behind a CDN
+    let main = addr.clone().unwrap_or_else(|| tp::main_of(&app, &id));
+    let cdn = match b["cdn"]
+        .as_str()
+        .map(|c| tp::clean_cdn(c, &[&main]))
+        .transpose()
+    {
+        Ok(c) => c,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    // the addresses before the change: tunnels dialed at them follow at the end
+    let was = (tp::main_of(&app, &id), tp::cdn_of(&app, &id));
+    if cdn.as_deref() == Some("") {
+        if let Some(t) = crate::tunnelapi::dialed_at(&id, &was.1).first() {
+            return err(
+                StatusCode::CONFLICT,
+                &format!(
+                    "tunnel {} goes through this CDN address: switch it to the main address first",
+                    t.name
+                ),
+            );
+        }
+    }
     if let Some(o) = twin {
         crate::twin::put_opt(&app, &id, o);
     }
@@ -1229,7 +1345,10 @@ async fn edit(
         if let Some(a) = &addr {
             app.db.set("tun_local_addr", a);
         }
-        return Json(json!({ "ok": true })).into_response();
+        if let Some(c) = &cdn {
+            tp::set_cdn(&app, "local", c);
+        }
+        return addresses_moved(&app, &id, was).await;
     }
     if let Some(nid) = id.strip_prefix("node:") {
         if let Some(r) = name.as_deref().and_then(|n| rename(nid, n)) {
@@ -1237,7 +1356,7 @@ async fn edit(
         }
         return Json(json!({ "ok": true })).into_response();
     }
-    let _edit = tp::servers_edit();
+    let guard = tp::servers_edit();
     let mut list = tp::servers(&app);
     let Some(s) = list.iter_mut().find(|s| s.id == id) else {
         return err(StatusCode::NOT_FOUND, "unknown server");
@@ -1253,14 +1372,56 @@ async fn edit(
     if let Some(l) = b["loc"].as_str() {
         s.loc = clean_loc(l);
     }
-    if let Some(a) = addr {
-        s.addr = a;
-    }
     if let Some(v) = b["ssl"].as_bool() {
         s.no_ssl = !v;
     }
+    if let Some(c) = cdn {
+        s.cdn = c;
+    }
+    // the main address is one for everything: what other servers dial, what users connect to, what Xray's links say
+    let moved = addr.filter(|a| *a != s.addr);
+    let node = s.node.clone();
+    if let Some(a) = &moved {
+        s.addr = a.clone();
+    }
     tp::save_servers(&app, &list);
-    Json(json!({ "ok": true })).into_response()
+    drop(guard);
+    if let Some(a) = moved.filter(|a| !a.is_empty()) {
+        if !node.is_empty() {
+            if let Err(e) = app.db.exec(
+                "UPDATE nodes SET endpoint=?1, endpoint_mode='custom' WHERE id=?2",
+                &[&a, &node],
+            ) {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("the address was not saved: {}", e),
+                );
+            }
+        }
+        crate::xray::panel::set_address(&app, &id, &a);
+    }
+    addresses_moved(&app, &id, was).await
+}
+
+/// The end of a server's change: the tunnels dialed at its old main or CDN address get the new one (`was` = both
+/// before)
+async fn addresses_moved(app: &App, id: &str, was: (String, String)) -> Response {
+    let mut moved = 0;
+    for (old, new) in [(was.0, tp::main_of(app, id)), (was.1, tp::cdn_of(app, id))] {
+        match crate::tunnelapi::follow_address(app, id, &old, &new).await {
+            Ok(n) => moved += n,
+            Err(e) => {
+                return err(
+                    StatusCode::BAD_GATEWAY,
+                    &format!(
+                        "the address is saved, but a tunnel still uses the old one: {}",
+                        e
+                    ),
+                )
+            }
+        }
+    }
+    Json(json!({ "ok": true, "tunnels": moved })).into_response()
 }
 
 /// Installs the part a server is missing, from the panel: a VPN node gets the agent next to it; an
@@ -1331,8 +1492,8 @@ async fn complete(
 }
 
 /// Asks the agent of server `id` to install the VPN part (it runs the installer itself and joins as a
-/// node); `cores` are switched on when it joins, on top of the ones already asked for. The same for a
-/// server inside Iran and abroad. A request still running only takes the new cores.
+/// node); `cores` are switched on when it joins, on top of the ones already asked for. Never on a server in Iran.
+/// A request still running only takes the new cores.
 pub(crate) fn ask_vpn_install(
     app: &App,
     id: &str,
@@ -1350,6 +1511,12 @@ pub(crate) fn ask_vpn_install(
         return Err((
             StatusCode::BAD_REQUEST,
             "this server already has everything installed".into(),
+        ));
+    }
+    if s.loc == "iran" {
+        return Err((
+            StatusCode::CONFLICT,
+            crate::access::IRAN_NO_CORES.to_string(),
         ));
     }
     let add = |s: &mut TServer| {
@@ -1561,6 +1728,7 @@ async fn set_ports(
     }
     crate::api::spawn_sync(&app);
     if errors.is_empty() {
+        crate::events::acted(&app, &id, "ports");
         Json(json!({ "ok": true })).into_response()
     } else {
         err(StatusCode::BAD_GATEWAY, &errors.join("; "))
@@ -1597,11 +1765,19 @@ pub fn cores_state(app: &App, key: &str) -> Value {
         .map(|n| crate::access::node_role(app, n))
         .or_else(|| agent.as_deref().map(|a| crate::access::server_role(app, a)))
         .unwrap_or(crate::access::Role::Hybrid);
+    let info = node
+        .as_deref()
+        .and_then(|n| app.db.node(n))
+        .map(|n| crate::api::node_info(&n))
+        .unwrap_or(Value::Null);
     let mut m = serde_json::Map::new();
     for c in SWITCH_CORES {
         let vpn = c != "xray";
         // Xray runs in the server agent: its role and location decide (an Iran server never runs Xray)
         let refused = match (&node, &agent) {
+            (_, Some(a)) if crate::access::in_iran(app, a) => {
+                crate::access::server_refusal(app, a, c)
+            }
             (Some(n), _) if vpn => {
                 (!crate::access::node_allows(app, n, c)).then(|| role.refusal(c))
             }
@@ -1612,7 +1788,7 @@ pub fn cores_state(app: &App, key: &str) -> Value {
             (false, false, why)
         } else if vpn {
             match &node {
-                // an agent server without its VPN part (inside Iran or abroad): switching a VPN core on
+                // an agent server without its VPN part: switching a VPN core on
                 // installs it (`ask_vpn_install`); the cores asked for show on until it joins
                 None if agent.is_some() => (
                     true,
@@ -1639,7 +1815,20 @@ pub fn cores_state(app: &App, key: &str) -> Value {
                 Some(a) => (true, crate::xray::panel::runs_on(app, a), String::new()),
             }
         };
-        m.insert(c.to_string(), json!({ "can": can, "on": on, "why": why }));
+        let mut st = json!({ "can": can, "on": on, "why": why });
+        if vpn {
+            // a server from before 4.0 does not say what it has: it has them all
+            st["installed"] = json!(
+                node.is_some()
+                    && info["installed"]
+                        .as_array()
+                        .is_none_or(|l| l.iter().any(|x| x.as_str() == Some(c)))
+            );
+            if info["core_setup"][c].is_object() {
+                st["setup"] = info["core_setup"][c].clone();
+            }
+        }
+        m.insert(c.to_string(), st);
     }
     // the VPN part is not there yet: a VPN core switched on installs it; `installing` while it runs
     let installing = node.is_none()
@@ -1691,7 +1880,7 @@ async fn cores_set(
             return err(StatusCode::CONFLICT, &why);
         }
     }
-    // no VPN part yet (inside Iran or abroad): the VPN cores switched on install it, and start when it
+    // no VPN part yet: the VPN cores switched on install it, and start when it
     // joins; the ones switched off are taken out of that list
     if node.is_none() {
         if let Some(a) = agent.as_deref() {
@@ -1747,6 +1936,7 @@ async fn cores_set(
             return err(StatusCode::CONFLICT, &e);
         }
     }
+    crate::events::acted(&app, &id, "cores");
     crate::api::spawn_sync(&app);
     Json(json!({ "ok": true, "state": cores_state(&app, &id) })).into_response()
 }
@@ -1929,9 +2119,9 @@ async fn drop_vpn(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Respo
     }
 }
 
-/// Removes the whole server: its agent (tunnels must be deleted first) and its VPN node.
-/// Removes the whole server, from the panel and from the server itself. ?tunnels=1: the controller's tunnels that
-/// use it are deleted first (without it, a server with tunnels answers 409 with their names, to ask first).
+/// Removes the whole server, from the panel and from the server itself, online or not. The tunnels that use it go
+/// first, on both of their ends: the other server (the Iran one) stops them and closes their ports. Without
+/// ?tunnels=1 a server with tunnels answers 409 with their names, so the admin sees what goes along.
 async fn remove(
     State(app): St,
     h: HeaderMap,
@@ -1940,11 +2130,7 @@ async fn remove(
 ) -> Response {
     guard!(app, h, "nodes");
     let with_tunnels = q.get("tunnels").map(|v| v == "1").unwrap_or(false);
-    let used: Vec<Value> = crate::tunnelapi::tunnels()
-        .into_iter()
-        .filter(|t| t.entry == id || t.exit == id)
-        .map(|t| json!({ "id": t.id, "name": t.name, "other": if t.entry == id { t.exit } else { t.entry } }))
-        .collect();
+    let used = tunnels_of(&id);
     if !used.is_empty() && !with_tunnels {
         return (
             StatusCode::CONFLICT,
@@ -1957,10 +2143,26 @@ async fn remove(
             return err(StatusCode::BAD_GATEWAY, &e);
         }
     }
-    match purge_server(&app, &id, with_tunnels) {
-        Ok(rid) => Json(json!({ "ok": true, "removal": rid })).into_response(),
+    match purge_server(&app, &id) {
+        Ok(rid) => {
+            // the tunnel program's own registration of this server goes too; the server itself is out of the panel
+            // already, so a controller that does not answer is only said
+            if let Err(e) = crate::tunnelapi::forget_agent(&app, &id).await {
+                eprintln!("server {}: its tunnel agent is still registered: {}", id, e);
+            }
+            Json(json!({ "ok": true, "removal": rid })).into_response()
+        }
         Err((code, e)) => err(code, &e),
     }
+}
+
+/// The controller's tunnels that start or end at server `id`: [{id, name, other end}]
+fn tunnels_of(id: &str) -> Vec<Value> {
+    crate::tunnelapi::tunnels()
+        .into_iter()
+        .filter(|t| t.entry == id || t.exit == id)
+        .map(|t| json!({ "id": t.id, "name": t.name, "other": if t.entry == id { t.exit } else { t.entry } }))
+        .collect()
 }
 
 /// Removes a server from the root: its agent part (tunnels through it, Xray, Kanki DNS, the
@@ -1968,11 +2170,7 @@ async fn remove(
 /// core switches, the second config, direct name, exit country, live sessions, pins) and its reserved
 /// ports; the server itself is told to remove everything. Every way of deleting a server ends here.
 /// Gives the id of the removal to follow.
-pub fn purge_server(
-    app: &Arc<App>,
-    id: &str,
-    with_tunnels: bool,
-) -> Result<String, (StatusCode, String)> {
+pub fn purge_server(app: &Arc<App>, id: &str) -> Result<String, (StatusCode, String)> {
     if id == "local" {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1995,6 +2193,7 @@ pub fn purge_server(
         if let Some(n) = n {
             crate::api::spawn_node_removal(app, n);
         }
+        crate::cleanup::forget_server(app, id, &name);
         return Ok(rid);
     }
     let node = tp::servers(app)
@@ -2005,7 +2204,7 @@ pub fn purge_server(
     // what the server has to do: remove everything Kanki installed and itself (its tunnels are the controller's)
     let mut steps = vec![tp::step(app, id, "server", "")];
     let name = steps[0].name.clone();
-    tp::delete_server(app, id, with_tunnels)?;
+    tp::delete_server(app, id)?;
     let n = if node.is_empty() {
         None
     } else {
@@ -2019,6 +2218,7 @@ pub fn purge_server(
         crate::api::spawn_node_removal(app, n);
     }
     crate::twin::forget(app, id);
+    crate::cleanup::forget_server(app, id, &name);
     Ok(rid)
 }
 
@@ -2386,47 +2586,78 @@ mod tests {
     }
 
     #[test]
-    fn iran_and_abroad_follow_the_same_rules() {
+    fn a_server_abroad_gets_what_was_ticked_and_one_in_iran_only_the_agent() {
         let app = test_app();
-        for loc in ["iran", "abroad"] {
-            // nothing to serve and no VPN core ticked: only the server agent
-            let relay = new_server(
-                &app,
-                format!("{loc}-relay"),
-                loc.into(),
-                String::new(),
-                Some(false),
-                false,
-            );
+        let add = |loc: &str, vpn: Option<bool>, with: bool| {
+            new_server(&app, loc.into(), loc.into(), String::new(), vpn, with)
+        };
+        // nothing to serve and no VPN core ticked, or in Iran whatever is asked: only the server agent
+        for s in [
+            add("abroad", Some(false), false),
+            add("iran", Some(false), false),
+            add("iran", Some(true), true),
+        ] {
             assert!(
-                relay.ports.is_empty() && relay.join.is_empty() && !relay.vpn && agent_only(&relay),
-                "{loc}"
+                s.ports.is_empty() && s.join.is_empty() && !s.vpn && agent_only(&s),
+                "{}",
+                s.loc
             );
-            let cmd = command(&app, &relay);
+            let cmd = command(&app, &s);
             assert!(
                 cmd.contains("KANKI_TUNNEL=")
                     && !cmd.contains("KANKI_JOIN")
                     && !cmd.contains("KANKI_PORTS"),
-                "{loc}"
+                "{}",
+                s.loc
             );
-            // a VPN core ticked: the VPN part comes too, inside Iran exactly as abroad
-            let full = new_server(
-                &app,
-                format!("{loc}-full"),
-                loc.into(),
-                String::new(),
-                None,
-                true,
-            );
-            assert!(
-                full.ports.len() == PROTOS.len()
-                    && !full.join.is_empty()
-                    && full.vpn
-                    && !agent_only(&full),
-                "{loc}"
-            );
-            assert!(command(&app, &full).contains("KANKI_JOIN="), "{loc}");
         }
+        // a VPN core ticked abroad: the VPN part comes too
+        let full = add("abroad", None, true);
+        assert!(
+            full.ports.len() == PROTOS.len()
+                && !full.join.is_empty()
+                && full.vpn
+                && !agent_only(&full)
+        );
+        assert!(command(&app, &full).contains("KANKI_JOIN="));
+        // no core can be switched on in Iran later either, by the switch or by «Install VPN»
+        let ir = add("iran", None, false);
+        tp::save_servers(&app, std::slice::from_ref(&ir));
+        let st = cores_state(&app, &ir.id);
+        for c in SWITCH_CORES {
+            assert_eq!(st["cores"][c]["can"].as_bool(), Some(false), "{}", c);
+        }
+        assert_eq!(
+            ask_vpn_install(&app, &ir.id, true, None, &["wg"])
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+    }
+
+    #[test]
+    fn a_core_switched_on_that_is_not_there_gets_a_port_and_keeps_it() {
+        let app = test_app();
+        let node = |installed: Value| {
+            let mut n = app.db.node("n1").unwrap();
+            n.info = json!({ "installed": installed }).to_string();
+            n
+        };
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,info,online) VALUES('n1','DE','https://de.example.com:2096','de.example.com','t','{}',1)", &[]).unwrap();
+        crate::cores::all_off(&app, "n1");
+        crate::cores::set(&app, "n1", "wg", false).unwrap();
+        let n = node(json!(["wg"]));
+        assert!(missing_cores(&app, &n, &crate::api::node_info(&n)).is_empty());
+        // Hysteria2 switched on: asked for, alone, with a port of its range that stays the same on the next round
+        crate::cores::set(&app, "n1", "hy2", false).unwrap();
+        let a = missing_cores(&app, &n, &crate::api::node_info(&n));
+        assert_eq!(a.keys().collect::<Vec<_>>(), vec!["hy2"]);
+        assert!(a["hy2"] >= 8443);
+        assert_eq!(missing_cores(&app, &n, &crate::api::node_info(&n)), a);
+        let n = node(json!(["wg", "hy2"]));
+        assert!(missing_cores(&app, &n, &crate::api::node_info(&n)).is_empty());
+        // a server from before 4.0 names none: it is not asked to install anything
+        assert!(missing_cores(&app, &n, &json!({})).is_empty());
     }
 
     #[test]
@@ -2762,7 +2993,7 @@ mod tests {
     fn removing_a_missing_node_is_not_found() {
         let app = test_app();
         let before = tp::servers(&app).len();
-        match purge_server(&app, "node:n-missing", false) {
+        match purge_server(&app, "node:n-missing") {
             Err((code, _)) => assert_eq!(code, StatusCode::NOT_FOUND),
             Ok(r) => panic!("a missing node was removed: {}", r),
         }

@@ -543,22 +543,10 @@ pub fn deploy(
         remove_file(FORCE_FILE)?;
     }
     // the inbound ports (a deleted inbound's port is closed again)
-    let mut rules = vec![];
-    for ib in c.config["inbounds"].as_array().into_iter().flatten() {
-        if let Some(p) = ib["port"]
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())
-            .filter(|p| *p > 0)
-        {
-            if !matches!(
-                ib["listen"].as_str(),
-                Some("127.0.0.1") | Some("::1") | Some("localhost")
-            ) {
-                rules.push(crate::fw::rule(p, false));
-                rules.push(crate::fw::rule(p, true));
-            }
-        }
-    }
+    // with the protocol each one really speaks (TCP inbounds had their UDP port opened too)
+    let rules = inbound_ports(&c.config)
+        .into_iter()
+        .map(|(p, udp)| crate::fw::rule(p, udp));
     crate::fw::sync("xray", rules);
     loopback_guard(Some(&c.config))?;
     cdn_guard(&c.config)?;
@@ -1369,7 +1357,7 @@ const CDN_V6: &[&str] = &[
     "2c0f:f248::/32",
 ];
 
-fn cdn_edge(ip: &str) -> bool {
+pub(crate) fn cdn_edge(ip: &str) -> bool {
     CDN_V4
         .iter()
         .chain(CDN_V6)
@@ -1578,9 +1566,11 @@ pub fn restart_if_installed() {
     }
 }
 
-/// Does this inbound listen on UDP (mKCP; QUIC of older configs)?
+/// Does this inbound listen on UDP (mKCP; XHTTP over HTTP/3 alone; QUIC of older configs)?
 fn udp_inbound(ib: &Value) -> bool {
-    matches!(
+    let st = &ib["streamSettings"];
+    let h3 = st["network"] == "xhttp" && st["tlsSettings"]["alpn"] == serde_json::json!(["h3"]);
+    h3 || matches!(
         ib["streamSettings"]["network"].as_str(),
         Some("kcp") | Some("mkcp") | Some("quic")
     )
@@ -1795,12 +1785,19 @@ mod loopback_tests {
             { "port": 8443, "streamSettings": { "network": "kcp" } },
             { "port": 9000, "listen": "127.0.0.1", "streamSettings": { "network": "kcp" } },
             { "port": 70000 },
+            { "port": 2096, "streamSettings": { "network": "xhttp", "tlsSettings": { "alpn": ["h3"] } } },
             { "port": 9443, "protocol": "shadowsocks", "settings": { "network": "tcp,udp" } }
         ] });
         // Shadowsocks needs its UDP too
         assert_eq!(
             super::inbound_ports(&c),
-            vec![(443, false), (8443, true), (9443, false), (9443, true)]
+            vec![
+                (443, false),
+                (2096, true),
+                (8443, true),
+                (9443, false),
+                (9443, true)
+            ]
         );
     }
 

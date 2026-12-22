@@ -313,61 +313,29 @@ fn classify(
 
 // ------------------------------------------------------------------ installing the VPN part (asked in the panel)
 
-const SETUP_DIR: &str = "/var/lib/kanki";
-
-fn setup_file(name: &str) -> String {
-    format!("{}/setup.{}", SETUP_DIR, name)
+/// The VPN part's install on this server
+fn setup_job() -> crate::setup::Job {
+    crate::setup::Job::new("setup")
 }
 
 /// The VPN install the panel asked for: {req, state: running|done|failed, code, tail} (Null = none)
 pub fn setup_status() -> Value {
-    let Ok(t) = std::fs::read_to_string(setup_file("json")) else {
-        return Value::Null;
-    };
-    let mut v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
-    if !v.is_object() {
-        return Value::Null;
-    }
-    let log = std::fs::read_to_string(setup_file("log")).unwrap_or_default();
-    // colours of the installer out, the last lines in
-    let clean: String = log
-        .replace("\u{1b}[1;33m", "")
-        .replace("\u{1b}[1;31m", "")
-        .replace("\u{1b}[1;32m", "")
-        .replace("\u{1b}[1;36m", "")
-        .replace("\u{1b}[0m", "");
-    let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
-    v["tail"] = json!(lines[lines.len().saturating_sub(12)..].join("\n"));
-    match std::fs::read_to_string(setup_file("exit"))
-        .ok()
-        .and_then(|c| c.trim().parse::<i32>().ok())
-    {
-        Some(0) => v["state"] = json!("done"),
-        Some(c) => {
-            v["state"] = json!("failed");
-            v["code"] = json!(c);
-        }
-        None => {
-            // still running, unless it was cut off (a reboot) long ago
-            let started = v["started"].as_i64().unwrap_or(0);
-            v["state"] = json!(if crate::util::now() - started > 3600 {
-                "failed"
-            } else {
-                "running"
-            });
-        }
-    }
-    v
+    setup_job().status()
 }
 
-/// Runs the installer of this very program for the VPN part of this server (WireGuard, AmneziaWG,
-/// Hysteria2 and the node agent), the way the panel asked. It runs as its own systemd
-/// unit, so a restart of this agent does not cut it off. Blocking, returns at once.
+/// Runs the installer of this very program for the VPN part of this server (the node agent and only the cores the
+/// admin chose), the way the panel asked. Blocking, returns at once.
 fn start_setup(cfg: &Value) -> Result<(), String> {
     let req = cfg["req"].as_i64().unwrap_or(0);
     let s = |k: &str| cfg[k].as_str().unwrap_or("").trim().to_string();
-    let (panel, join, ports, domain, repo) =
-        (s("panel"), s("join"), s("ports"), s("domain"), s("repo"));
+    let (panel, join, ports, domain, repo, cores) = (
+        s("panel"),
+        s("join"),
+        s("ports"),
+        s("domain"),
+        s("repo"),
+        s("cores"),
+    );
     let safe = |v: &str, extra: &[u8]| {
         v.bytes()
             .all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
@@ -378,76 +346,17 @@ fn start_setup(cfg: &Value) -> Result<(), String> {
     if !panel.starts_with("https://") || !safe(&panel, b":/.-_[]") {
         return Err("bad panel address".into());
     }
-    if !safe(&ports, b",") || !safe(&domain, b".-") || !safe(&repo, b"/.-_") {
+    if !safe(&ports, b",") || !safe(&domain, b".-") || !safe(&repo, b"/.-_") || !safe(&cores, b",")
+    {
         return Err("bad request".into());
     }
-    // the same request is started once
-    if let Ok(t) = std::fs::read_to_string(setup_file("json")) {
-        if serde_json::from_str::<Value>(&t)
-            .ok()
-            .and_then(|v| v["req"].as_i64())
-            == Some(req)
-        {
-            return Ok(());
-        }
-    }
-    let io = |what: &str, e: std::io::Error| format!("{}: {}", what, e);
-    std::fs::create_dir_all(SETUP_DIR).map_err(|e| io(SETUP_DIR, e))?;
-    let script = setup_file("sh");
-    crate::util::write_private(&script, crate::servers::INSTALL_SH).map_err(|e| io(&script, e))?;
-    crate::hy2::remove_if_present(&setup_file("exit")).map_err(|e| io("setup.exit", e))?;
-    crate::util::write_private(&setup_file("log"), "").map_err(|e| io("setup.log", e))?;
-    // 3.85: the install's settings (the join secret among them) go in a file only root reads, never on a command
-    // line any user of the machine can list
-    let env = setup_env(&panel, &join, &ports, &domain, &repo);
-    let env_file = setup_file("env");
-    let text: String = env.iter().map(|(k, v)| format!("{}={}\n", k, v)).collect();
-    crate::util::write_private(&env_file, &text).map_err(|e| io(&env_file, e))?;
-    // only fixed paths of this program in the command
-    let inner = format!(
-        "bash {} > {} 2>&1 < /dev/null; echo $? > {}",
-        script,
-        setup_file("log"),
-        setup_file("exit")
-    );
-    let unit = format!("kanki-setup-{}", req);
-    let by_systemd = std::process::Command::new("systemd-run")
-        .args([
-            "--unit",
-            &unit,
-            "--collect",
-            "--quiet",
-            "-p",
-            &format!("EnvironmentFile={}", env_file),
-            "/bin/sh",
-            "-c",
-            &inner,
-        ])
-        .stdin(std::process::Stdio::null())
-        .status();
-    match by_systemd {
-        Ok(st) if st.success() => {}
-        _ => {
-            // no systemd-run: a detached shell, the settings in its environment
-            std::process::Command::new("setsid")
-                .args(["-f", "/bin/sh", "-c", &inner])
-                .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-        }
-    }
-    // 3.85: marked as started only once it really started (a failed start was never tried again)
-    crate::util::write_private(
-        &setup_file("json"),
-        &json!({ "req": req, "started": crate::util::now() }).to_string(),
-    )
-    .map_err(|e| io("setup.json", e))?;
+    setup_job().start(
+        req,
+        &setup_env(&panel, &join, &ports, &domain, &repo, &cores),
+    )?;
     eprintln!(
         "installing the VPN part of this server, as the panel asked ({})",
-        setup_file("log")
+        setup_job().file("log")
     );
     Ok(())
 }
@@ -459,11 +368,13 @@ fn setup_env(
     ports: &str,
     domain: &str,
     repo: &str,
+    cores: &str,
 ) -> Vec<(&'static str, String)> {
     let mut env = vec![
         ("KANKI_PANEL", panel.to_string()),
         ("KANKI_JOIN", join.to_string()),
         ("KANKI_PORTS", ports.to_string()),
+        ("KANKI_CORES", cores.to_string()),
         ("KANKI_LOCAL_BIN", "1".to_string()),
     ];
     if !domain.is_empty() {
@@ -498,11 +409,7 @@ fn uninstall_self() {
         "/etc/sysctl.d/90-kanki-tunnel.conf".into(),
         OLD_TUNNELS.into(),
     ];
-    files.extend(
-        ["json", "log", "exit", "sh", "env"]
-            .iter()
-            .map(|x| setup_file(x)),
-    );
+    files.extend(setup_job().files());
     for f in &files {
         remove_logged(f);
     }
@@ -647,6 +554,21 @@ async fn kt_from_panel(
         .map_err(|e| e.to_string())?
 }
 
+/// How long the panel must say it does not know the VPN part of this server before the part is removed
+const ORPHAN_AFTER: Duration = Duration::from_secs(3600);
+
+/// A digest of the key of the VPN node installed on this machine ("" = none, or the panel itself runs here)
+fn node_digest() -> String {
+    let env = crate::util::load_env(crate::ENV_PATH);
+    if env.get("MODE").map(|m| m.trim()) != Some("node") {
+        return String::new();
+    }
+    env.get("NODE_TOKEN")
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| crate::agents::node_key_digest(t.trim()))
+        .unwrap_or_default()
+}
+
 pub async fn run(version: &str) {
     let env = crate::util::load_env(ENV_FILE);
     let panel = env
@@ -722,6 +644,8 @@ pub async fn run(version: &str) {
     // kanki-tunnel's program, while the panel announces one (`ktupdate`): tried at most once a minute
     let kt_job = OneAtATime::default();
     let mut kt_tried: Option<std::time::Instant> = None;
+    // since when the panel says the VPN part here belongs to no server of it
+    let mut orphan: Option<std::time::Instant> = None;
     // the subscription's HTTPS listener (when this Iran server serves it)
     let mut subsrv = crate::subiran::Runner::from_disk().await;
     // the panel took a signed report (it never gets the bare token again) / it is older (since when). 3.69: kept
@@ -767,7 +691,11 @@ pub async fn run(version: &str) {
         if panel_old.is_some_and(|t| t.elapsed() >= Duration::from_secs(600)) {
             panel_old = None;
         }
-        let mut body = json!({ "id": id, "version": version, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
+        // which VPN node runs here, as a digest of its key: the panel says when it knows no such node any more
+        let node = off_thread("node key", node_digest)
+            .await
+            .unwrap_or_default();
+        let mut body = json!({ "node": node, "id": id, "version": version, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
         // the last warnings and errors of Kanki's services here, once a minute, for the panel's Logs page (3.58.1)
         if logs_at.elapsed() >= std::time::Duration::from_secs(60) {
             logs_at = std::time::Instant::now();
@@ -990,6 +918,24 @@ pub async fn run(version: &str) {
                 })
                 .await;
             }
+            // the programs beside Kanki's, the system's packages, a reboot: what the admin ordered in the panel
+            if v["upkeep"].as_object().is_some_and(|o| !o.is_empty()) {
+                let o = v["upkeep"].clone();
+                off_thread("upkeep", move || crate::agents::upkeep::obey(&o)).await;
+            }
+            // a VPN part the panel no longer knows (its removal never reached it, or its join was never finished) must
+            // not keep running and holding ports: it goes after an hour of the same answer (time for a join by hand)
+            if v["node_unknown"].as_bool() == Some(true) {
+                if orphan.get_or_insert_with(std::time::Instant::now).elapsed() >= ORPHAN_AFTER {
+                    eprintln!(
+                        "the VPN part of this server is not in the panel any more: it is removed"
+                    );
+                    off_thread("removing the VPN part", crate::admin::strip_vpn).await;
+                    orphan = None;
+                }
+            } else {
+                orphan = None;
+            }
             // the VPN part of this server, when the admin pressed "Install VPN" in the panel
             if v["setup"].is_object() {
                 let c = v["setup"].clone();
@@ -1128,19 +1074,14 @@ mod reply_tests {
             "51820,51821,8443",
             "",
             "",
+            "awg",
         );
         assert!(env.contains(&("KANKI_JOIN", "JOINSECRET0123456789".to_string())));
         assert!(!env
             .iter()
             .any(|(k, _)| *k == "KANKI_DOMAIN" || *k == "KANKI_REPO"));
-        // the command holds fixed paths only
-        let inner = format!(
-            "bash {} > {} 2>&1 < /dev/null; echo $? > {}",
-            setup_file("sh"),
-            setup_file("log"),
-            setup_file("exit")
-        );
-        assert!(!inner.contains("JOINSECRET"));
+        assert!(env.contains(&("KANKI_CORES", "awg".to_string())));
+        assert!(!setup_job().command().contains("JOINSECRET"));
         let bad = start_setup(
             &json!({ "req": 1, "panel": "https://p.example", "join": "short", "ports": "" }),
         );

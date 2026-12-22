@@ -319,21 +319,28 @@ pub fn set_ports(b: &Value) -> Value {
     json!({"ok": errs.is_empty(), "changed": done, "errors": errs, "status": status})
 }
 
-/// Restart VPN services that are installed; returns their new state
-/// This node was deleted in the panel: its VPN services (WireGuard, AmneziaWG, Hysteria2)
-/// are stopped and turned off, their firewall ports closed, the web server in front of the node agent
-/// goes when it serves nothing else, and the node agent removes itself. Runs a moment after the answer
-/// was sent (the answer goes through that web server). Blocking.
+/// This node was deleted in the panel: its VPN part goes (`strip_vpn`) and the node agent, this process, stops itself
+/// last. Runs a moment after the answer was sent (the answer goes through the web server in front). Blocking.
 pub fn remove_node() {
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    if !strip_vpn() {
+        return;
+    }
+    crate::sys::logged("remove", "systemctl", &["stop", "kanki-node"], 60);
+    std::process::exit(0);
+}
+
+/// Takes the VPN part off this server: WireGuard, AmneziaWG and Hysteria2 are stopped and turned off, their firewall
+/// ports closed, the web server in front of the node agent goes when it serves nothing else, and so do the node agent
+/// and its files. False: the main panel runs on this machine, its VPN is the panel's own and nothing is removed.
+/// Blocking.
+pub fn strip_vpn() -> bool {
     const WGC: &str = "/etc/wireguard/wg0.conf";
     const AWGC: &str = "/etc/amnezia/amneziawg/awg0.conf";
     const ENVF: &str = "/etc/kanki/kanki.env";
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    // the main panel runs on this machine too: its VPN is the panel's own, nothing is removed (the
-    // users of this node were already taken off by the empty sync)
     if std::path::Path::new("/etc/systemd/system/kanki-panel.service").exists() {
         eprintln!("deleted in the panel, but the main panel runs here: VPN services are kept");
-        return;
+        return false;
     }
     let env = crate::util::load_env(ENVF);
     let mut close: Vec<String> = vec![];
@@ -371,35 +378,45 @@ pub fn remove_node() {
     eprintln!("deleted in the panel: VPN services stopped, the node agent removes itself");
     crate::sys::remove(std::path::Path::new(ENVF));
     wipe_vpn_files();
-    // not --now: this process is the node; it stops itself last
-    crate::sys::logged("remove", "systemctl", &["disable", "-q", "kanki-node"], 60);
+    // stopped by the caller when it is the node itself (`stop` would end this very process here)
+    let own = std::env::args().nth(1).as_deref() == Some("node");
+    let off: &[&str] = if own {
+        &["disable", "-q", "kanki-node"]
+    } else {
+        &["disable", "--now", "-q", "kanki-node"]
+    };
+    crate::sys::logged("remove", "systemctl", off, 60);
     crate::sys::remove(std::path::Path::new(
         "/etc/systemd/system/kanki-node.service",
     ));
     crate::sys::logged("remove", "systemctl", &["daemon-reload"], 60);
     // the server agent of this machine (when it is still here) takes the rest when it goes
     wipe_all_if_last();
-    crate::sys::logged("remove", "systemctl", &["stop", "kanki-node"], 60);
-    std::process::exit(0);
+    true
 }
 
 /// The files of the VPN part a removed node leaves (its services are already off): WireGuard and
-/// AmneziaWG configs, Hysteria2's config and units, the node's certificate, settings and
-/// kernel settings. Blocking.
+/// AmneziaWG configs, Hysteria2 whole (config, units, program), the node's certificate and settings. Blocking.
 pub fn wipe_vpn_files() {
     for f in [
         "/etc/wireguard/wg0.conf",
         "/etc/amnezia/amneziawg/awg0.conf",
         "/etc/hysteria/config.yaml",
         "/etc/letsencrypt/renewal-hooks/deploy/kanki.sh",
-        "/etc/sysctl.d/99-kanki.conf",
         "/etc/kanki/kanki.env",
+        "/etc/systemd/system/hysteria-server.service",
+        "/etc/systemd/system/hysteria-server@.service",
+        "/usr/local/bin/hysteria",
     ] {
         if let Err(e) = std::fs::remove_file(f) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("wipe: {}: {}", f, e);
             }
         }
+    }
+    // the runs that added single cores
+    for (c, _, _) in crate::cores::CORES {
+        crate::cores::setup_job(c).clear();
     }
     if let Err(e) = std::fs::remove_dir_all("/etc/kanki/tls") {
         if e.kind() != std::io::ErrorKind::NotFound {
@@ -422,6 +439,7 @@ pub fn wipe_all_if_last() {
     for u in ["kanki-xray", "kanki-gre"] {
         unit_gone(u);
     }
+    wipe_tunnel_agent();
     crate::sys::logged("wipe", "systemctl", &["daemon-reload"], 60);
     match crate::util::exe_path() {
         Ok(exe) => crate::sys::remove(&exe),
@@ -448,6 +466,33 @@ pub fn wipe_all_if_last() {
         }
     }
     eprintln!("nothing of Kanki is left on this server: its files are removed");
+}
+
+/// This server's kanki-tunnel agent: its tunnels are taken down (interfaces, forwards, the ports it opened) and its
+/// service, settings and program go. Kept whole where the tunnel controller runs (the panel's own server).
+fn wipe_tunnel_agent() {
+    const BIN: &str = "/usr/local/bin/kanki-tunnel";
+    if std::path::Path::new("/etc/systemd/system/kanki-tunnel-controller.service").exists() {
+        return;
+    }
+    unit_gone("kanki-tunnel-agent");
+    if std::path::Path::new(BIN).exists() {
+        crate::sys::logged("wipe", BIN, &["down"], 60);
+    }
+    for f in [
+        BIN.to_string(),
+        format!("{}.prev", BIN),
+        format!("{}.rolled-back", BIN),
+    ] {
+        crate::sys::remove(std::path::Path::new(&f));
+    }
+    for d in ["/etc/kanki-tunnel", "/var/lib/kanki-tunnel"] {
+        if let Err(e) = std::fs::remove_dir_all(d) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("wipe: {}: {}", d, e);
+            }
+        }
+    }
 }
 
 /// Runs the server agent (tunnels, Xray) next to this node, as the panel asked: the same
@@ -619,6 +664,7 @@ pub fn node_stats() -> Value {
         "udp": count_socks("/proc/net/udp", "") + count_socks("/proc/net/udp6", ""),
         // the byte counters of the network card, for the traffic table of the servers (3.45.0)
         "net": nic_sample(),
+        "os": crate::agents::upkeep::report(),
     })
 }
 
@@ -627,29 +673,8 @@ pub fn node_stats() -> Value {
 /// panel turns two of these into what the server really used (`srvtraffic`). `boot` tells a reboot
 /// (the counters start again from 0) from a counter that only went back by mistake.
 pub fn nic_sample() -> Value {
-    let (iface, rx, tx) = nic_bytes();
-    json!({ "if": iface, "rx": rx, "tx": tx, "boot": read("/proc/sys/kernel/random/boot_id").trim() })
-}
-
-/// (name, received bytes, sent bytes) of the card that carries the real traffic (`pick_iface`)
-pub fn nic_bytes() -> (String, u64, u64) {
-    let mut ifs: Vec<(String, f64, f64)> = vec![];
-    let mut exact: HashMap<String, (u64, u64)> = HashMap::new();
-    for l in read("/proc/net/dev").lines() {
-        if let Some((name, rest)) = l.split_once(':') {
-            let f: Vec<u64> = rest
-                .split_whitespace()
-                .filter_map(|x| x.parse().ok())
-                .collect();
-            if f.len() > 8 {
-                ifs.push((name.trim().to_string(), f[0] as f64, f[8] as f64));
-                exact.insert(name.trim().to_string(), (f[0], f[8]));
-            }
-        }
-    }
-    let (name, _, _) = pick_iface(&ifs);
-    let (rx, tx) = exact.get(&name).copied().unwrap_or((0, 0));
-    (name, rx, tx)
+    let n = crate::nic::read();
+    json!({ "if": n.name, "rx": n.rx, "tx": n.tx, "clean": n.clean, "boot": read("/proc/sys/kernel/random/boot_id").trim() })
 }
 
 async fn system(State(app): St, h: HeaderMap) -> Response {
@@ -699,26 +724,13 @@ fn system_info() -> Value {
         .next()
         .and_then(|x| x.parse().ok())
         .unwrap_or(0.0);
-    let iface = default_iface();
-    let (mut rx, mut tx) = (0f64, 0f64);
-    for l in read("/proc/net/dev").lines() {
-        if let Some((name, rest)) = l.split_once(':') {
-            if name.trim() == iface {
-                let f: Vec<f64> = rest
-                    .split_whitespace()
-                    .filter_map(|x| x.parse().ok())
-                    .collect();
-                rx = *f.first().unwrap_or(&0.0);
-                tx = *f.get(8).unwrap_or(&0.0);
-            }
-        }
-    }
+    let nic = crate::nic::read();
     json!({
         "cpu": ((load.first().copied().unwrap_or(0.0) / cpus as f64) * 100.0).min(100.0).round(),
         "load": load, "cores": cpus,
         "mem_total": mt * 1024.0, "mem_used": (mt - ma) * 1024.0,
         "disk_total": dt, "disk_used": du, "uptime": up,
-        "net_rx": rx, "net_tx": tx, "iface": iface,
+        "net_rx": nic.rx, "net_tx": nic.tx, "iface": nic.name,
         "services": service_states(), "version": crate::VERSION,
     })
 }
@@ -773,42 +785,6 @@ pub fn restart_self() {
 pub static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 // ---------------------------------------------------------------- live metrics (the dashboard polls this every few seconds)
-fn default_iface() -> String {
-    for l in read("/proc/net/route").lines().skip(1) {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        if f.len() > 1 && f[1] == "00000000" {
-            return f[0].to_string();
-        }
-    }
-    String::new()
-}
-
-fn is_virtual_iface(n: &str) -> bool {
-    [
-        "lo", "wg", "awg", "tun", "tap", "docker", "veth", "br-", "virbr",
-    ]
-    .iter()
-    .any(|p| n.starts_with(*p))
-}
-
-/// (name, rx bytes, tx bytes) of the interface that carries the real traffic
-fn pick_iface(ifs: &[(String, f64, f64)]) -> (String, f64, f64) {
-    let def = default_iface();
-    if let Some(x) = ifs.iter().find(|x| x.0 == def) {
-        return x.clone();
-    }
-    let mut best: (String, f64, f64) = (String::new(), 0.0, 0.0);
-    for x in ifs {
-        if is_virtual_iface(&x.0) {
-            continue;
-        }
-        if x.1 + x.2 >= best.1 + best.2 {
-            best = x.clone();
-        }
-    }
-    best
-}
-
 /// Sockets listed in /proc/net/{tcp,udp}[6]. `state` is the hex TCP state ("01" established, "0A" listening); empty = all
 fn count_socks(path: &str, state: &str) -> i64 {
     read(path)
@@ -858,19 +834,7 @@ async fn live(State(app): St, h: HeaderMap) -> Response {
             swf = v;
         }
     }
-    let mut ifs: Vec<(String, f64, f64)> = vec![];
-    for l in read("/proc/net/dev").lines() {
-        if let Some((name, rest)) = l.split_once(':') {
-            let f: Vec<f64> = rest
-                .split_whitespace()
-                .filter_map(|x| x.parse().ok())
-                .collect();
-            if f.len() > 8 {
-                ifs.push((name.trim().to_string(), f[0], f[8]));
-            }
-        }
-    }
-    let (iface, rx, tx) = pick_iface(&ifs);
+    let nic = crate::nic::read();
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -890,7 +854,7 @@ async fn live(State(app): St, h: HeaderMap) -> Response {
         "cpu_total": cpu_total, "cpu_idle": cpu_idle,
         "mem_total": mt * 1024.0, "mem_used": (mt - ma) * 1024.0,
         "swap_total": swt * 1024.0, "swap_used": (swt - swf) * 1024.0,
-        "iface": iface, "net_rx": rx, "net_tx": tx,
+        "iface": nic.name, "net_rx": nic.rx, "net_tx": nic.tx,
         "tcp_est": tcp_est, "tcp_listen": tcp_listen, "udp": udp,
     }))
     .into_response()
@@ -1012,7 +976,6 @@ pub const SECRET_SETTINGS: &[&str] = &[
     "sub_link_key",
     "bot_token",
     "mon_token",
-    "tgb_token",
     "tgb_pass",
     "ai_key",
     "np_key",
@@ -1524,18 +1487,46 @@ pub fn newer(latest: &str, cur: &str) -> bool {
     p(latest) > p(cur)
 }
 
-async fn update_check(State(app): St, h: HeaderMap) -> Response {
+/// GET /api/update/check?cached=1 → { current, latest, available, servers: [names of the ones on an older
+/// version] }. `cached`: the page asks often, GitHub is asked every half hour
+async fn update_check(
+    State(app): St,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     guard!(app, h, "admin");
-    match latest_version(&app).await {
-        Ok(l) => Json(
-            json!({"current": crate::VERSION, "latest": l, "available": newer(&l, crate::VERSION)}),
-        )
-        .into_response(),
-        Err(e) => {
-            Json(json!({"current": crate::VERSION, "latest": "", "available": false, "error": e}))
-                .into_response()
-        }
-    }
+    static LAST: std::sync::Mutex<Option<(i64, String)>> = std::sync::Mutex::new(None);
+    let t = crate::util::now();
+    let held = LAST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|(at, _)| q.contains_key("cached") && t - at < 1800);
+    let (latest, error) = match held {
+        Some((_, v)) => (v, String::new()),
+        None => match latest_version(&app).await {
+            Ok(v) => {
+                *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((t, v.clone()));
+                (v, String::new())
+            }
+            Err(e) => (String::new(), e),
+        },
+    };
+    let top = if newer(&latest, crate::VERSION) {
+        latest.as_str()
+    } else {
+        crate::VERSION
+    };
+    let old: Vec<String> = crate::agents::versions(&app)
+        .into_iter()
+        .filter(|(_, v)| newer(top, v))
+        .map(|(name, _)| name)
+        .collect();
+    Json(json!({
+        "current": crate::VERSION, "latest": latest, "error": error, "signed": crate::release::signing_active(),
+        "available": !latest.is_empty() && newer(&latest, crate::VERSION), "servers": old,
+    }))
+    .into_response()
 }
 
 /// The largest program an update downloads
@@ -1607,6 +1598,12 @@ pub async fn self_update(app: &App) -> Result<String, String> {
         return Err("checksum mismatch, update aborted".into());
     }
     let path = crate::util::exe_path().map_err(|e| e.to_string())?;
+    // the panel: its database as it is now stays beside it (a later version may change it on its first start)
+    if std::env::args().nth(1).as_deref() != Some("node") {
+        app.db
+            .copy_to(&format!("{}/before-update.db", app.data_dir()))
+            .map_err(|e| format!("the database could not be copied, update aborted: {}", e))?;
+    }
     // writing the file and test-running it (up to 20 s) must not hold an async worker; only a signed file gets here
     tokio::task::spawn_blocking(move || crate::util::swap_program(&path, &bytes))
         .await

@@ -17,25 +17,22 @@ Choose **1**. The installer asks for:
 | GitHub repo | `user/repo` (saved for updates) |
 | Panel domain + email | Must point straight to the server (no Cloudflare proxy). Port 80 free for SSL. |
 | Panel HTTPS port | default 2053 (pick another free port if 2053 is taken; 443 only if nothing else uses it) |
-| Admin username / password | password min 8 chars |
+| Admin username / password | password min 12 chars |
 | Public host for users | empty = panel domain |
 | Server name | shown to users on the subscription page |
 | Internal panel port | local only, random by default |
-| WireGuard / AmneziaWG / Hysteria2 ports | Hysteria2 can be skipped |
 | Telegram bot token + admin IDs | optional, can be set later |
 
-A summary is shown before anything is installed.
+A summary is shown before anything is installed. No VPN core is installed on the panel server.
 
 ## 3. Extra servers
 The panel runs on one server; every other server is a node of it.
-1. In the panel: **Servers > Add server**. Give it a name, pick Abroad or Inside Iran, optionally a domain (for a
-   real SSL certificate), and whether it serves VPN users (an Iran relay: off).
-2. Run the one command it shows on the new server, as root (Ubuntu / Debian). It installs everything: the server
-   agent (Xray, firewall guard) and the VPN part (WireGuard, AmneziaWG, Hysteria2), on ports no
-   other server of the panel uses. The installer and the program come from the panel itself (GitHub second).
-3. The card shows «agent connected» and «VPN part installed». From then on everything is switched on in the panel.
-
-Servers added before 3.9 have only one of the two parts: press **Install** / **Install VPN** on their card.
+1. In the panel: **Servers > Add server**: a name, Abroad or Inside Iran, the cores to install, optionally a domain (for a
+   real SSL certificate), and the firewall (on by default). A server inside Iran only carries tunnels.
+2. Run the one command it shows on the new server, as root (Ubuntu / Debian). It installs the server agent and only the
+   cores you ticked, on ports no other server of the panel uses. The installer and the program come from the panel itself.
+3. From then on everything is done in the panel: **Cores** adds or stops a core, **Servers** holds its addresses, updates
+   and removal.
 
 ## 4. Day-to-day: `kanki`
 | # | Action |
@@ -45,8 +42,11 @@ Servers added before 3.9 have only one of the two parts: press **Install** / **I
 | 5 | Reset admin login (also disables 2FA) |
 | 6 | Service status |
 | 7 | Uninstall |
+| 8 | Change the ports of the cores |
+| 9 | Restore the panel from a backup file |
 | 10 | Install the tunnel controller (kanki-tunnel) |
 | 11 | Install a tunnel agent (join token from the panel) |
+| 12 | Go back to the previous version |
 
 ## Files on the server
 | Path | What |

@@ -139,16 +139,6 @@ function jdate(ts,time){if(!ts)return '∞';var d=new Date((ts+TZ_TEHRAN)*1000),
  if(S.lang=='fa'){var j=g2j(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate());s=j[0]+'/'+p2(j[1])+'/'+p2(j[2])}else s=d.getUTCFullYear()+'-'+p2(d.getUTCMonth()+1)+'-'+p2(d.getUTCDate());
  if(time)s+=' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());return N(s)}
 function fmtDate(ts,withTime){return jdate(ts,withTime)}
-// (3.71) one count of the servers for every page: each machine once (an agent and its VPN node are one server),
-// `vpn` = the VPN exits (a VPN part that carries users: not the panel-only or Iran-only roles, not switched off),
-// `all` = every machine, the panel and the Iran entries included
-function fleet(){var sv=(window.TN&&TN.d&&TN.d.servers)||[],nodes=S.nodes||[],seen={},all=[];
- var role=function(n){return (n&&n.role)||'hybrid'},isVpn=function(n){return !!n&&n.enabled!==false&&role(n)!='panel'&&role(n)!='iran'};
- sv.forEach(function(x){var n=x.node?nodes.filter(function(z){return z.id==x.node})[0]:x.local?nodes.filter(function(z){return z.id=='local'})[0]:null;if(n)seen[n.id]=1;
-  all.push({name:x.name,local:!!x.local,on:!!(x.local||x.online),vpn:isVpn(n),iran:x.loc=='iran'})});
- nodes.forEach(function(n){if(seen[n.id])return;if(n.id=='local'&&sv.some(function(x){return x.local}))return;all.push({name:n.name,local:n.id=='local',on:n.id=='local'||!!n.online,vpn:isVpn(n),iran:false})});
- var vpn=all.filter(function(x){return x.vpn});
- return {all:all,up:all.filter(function(x){return x.on}).length,vpn:vpn,vpnUp:vpn.filter(function(x){return x.on}).length}}
 // how long ago, to the minute ("1 hour and 45 minutes ago"); a week or more: the date and time
 // (3.71) the number first and the whole phrase isolated, so it never turns around inside a left-to-right box
 // («۲ ثانیه پیش», never «ثانیه پیش ۲»); under 5 seconds «just now»
@@ -298,7 +288,7 @@ function loginView(otp){endSession();$('#app').innerHTML='';document.body.classN
 function logout(silent){if(!silent&&S.token)api('POST','/api/logout').catch(function(){});S.token='';endSession();loginView()}
 
 // ---------------------------------------------------------------- shell
-var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['plans','Plans','bot'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['servers','Tunnel servers','srv'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['ports','Port management','ports'],['bot','Sales bot','bot'],['logs','Logs','logs'],['audit','Audit','shield2'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
+var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['plans','Plans','bot'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['firewall','Firewall','shield2'],['bot','Sales bot','bot'],['logs','Logs','logs'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
 function pgOf(k){for(var i=0;i<PAGES.length;i++)if(PAGES[i][0]==k)return PAGES[i];return PAGES[0]}
 function decoratePh(){var ph=$('#pg .ph');if(!ph||ph.querySelector('.phi'))return;var d=ph.firstElementChild;if(!d||d.tagName!='DIV')return;
  var inner=document.createElement('div');while(d.firstChild)inner.appendChild(d.firstChild);

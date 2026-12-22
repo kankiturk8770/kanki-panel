@@ -314,6 +314,142 @@ pub async fn delete_tunnels(app: &crate::App, list: &[Value]) -> Result<(), Stri
     refresh(app).await
 }
 
+/// What an admin may set in a tunnel (the controller refuses any other field)
+pub(crate) const TUNNEL_FIELDS: &[&str] = &[
+    "name",
+    "entry",
+    "exit",
+    "kind",
+    "mode",
+    "transport",
+    "port",
+    "conns",
+    "tcp",
+    "udp",
+    "target",
+    "sni",
+    "host",
+    "path",
+    "dial",
+    "bind",
+    "frag",
+    "fec",
+    "dup",
+    "enabled",
+    "awg",
+    "fwd",
+];
+/// The same for the AmneziaWG part of a tunnel (keys and numbers are the controller's)
+const AWG_FIELDS: &[&str] = &[
+    "port",
+    "profile",
+    "mtu",
+    "keepalive",
+    "wrap",
+    "wrap_port",
+    "lockdown",
+    "nat_exit",
+    "routes",
+    "src_routes",
+    "fwd_tcp",
+    "fwd_udp",
+    "fwd_target",
+];
+
+fn only(v: &Value, fields: &[&str]) -> Value {
+    let kept = fields
+        .iter()
+        .filter_map(|k| {
+            v.get(*k)
+                .filter(|x| !x.is_null())
+                .map(|x| (k.to_string(), x.clone()))
+        })
+        .collect();
+    Value::Object(kept)
+}
+
+/// A tunnel as the controller shows it, turned into the input that saves it again with address `new` instead of `old`
+fn readdressed(shown: &Value, old: &str, new: &str) -> Value {
+    let mut v = only(shown, TUNNEL_FIELDS);
+    if shown["awg"].is_object() {
+        v["awg"] = only(&shown["awg"], AWG_FIELDS);
+    }
+    for k in ["dial", "sni", "host"] {
+        if v[k].as_str().is_some_and(|x| x.eq_ignore_ascii_case(old)) {
+            v[k] = Value::from(new);
+        }
+    }
+    v
+}
+
+/// The tunnels that listen on server `sid` and are dialed at `addr`
+pub fn dialed_at(sid: &str, addr: &str) -> Vec<Tunnel> {
+    let mut v = tunnels();
+    v.retain(|t| {
+        let side = if t.mode == "direct" {
+            &t.exit
+        } else {
+            &t.entry
+        };
+        side == sid && !addr.is_empty() && t.dial.eq_ignore_ascii_case(addr)
+    });
+    v
+}
+
+/// The main or CDN address of server `sid` changed: the tunnels dialed at the old one dial the new one. Gives how many
+pub async fn follow_address(
+    app: &crate::App,
+    sid: &str,
+    old: &str,
+    new: &str,
+) -> Result<usize, String> {
+    if new.is_empty() || old.eq_ignore_ascii_case(new) {
+        return Ok(0);
+    }
+    let list = dialed_at(sid, old);
+    if list.is_empty() {
+        return Ok(0);
+    }
+    let c = client::Client::of(app)?.ok_or("no tunnel controller is set")?;
+    for t in &list {
+        let path = format!("/v1/tunnels/{}", t.id);
+        let (code, shown) = c.call(reqwest::Method::GET, &path, None).await?;
+        if code != 200 {
+            return Err(format!("{}: {}", t.name, client::error_of(code, &shown)));
+        }
+        let body = readdressed(&shown, old, new);
+        let (code, v) = c.call(reqwest::Method::PUT, &path, Some(&body)).await?;
+        if code != 200 {
+            return Err(format!("{}: {}", t.name, client::error_of(code, &v)));
+        }
+    }
+    refresh(app).await?;
+    Ok(list.len())
+}
+
+/// Takes server `sid`'s agent off the controller (one it does not know counts as gone); nothing to do without a
+/// controller
+pub async fn forget_agent(app: &crate::App, sid: &str) -> Result<(), String> {
+    let Some(c) = client::Client::of(app)? else {
+        return Ok(());
+    };
+    let known = snapshot().agents.iter().any(|a| a.id == agent_id(sid));
+    if sid == "local" || !known {
+        return Ok(());
+    }
+    let (code, v) = c
+        .call(
+            reqwest::Method::DELETE,
+            &format!("/v1/agents/{}", agent_id(sid)),
+            None,
+        )
+        .await?;
+    if code != 200 && code != 204 && code != 404 {
+        return Err(client::error_of(code, &v));
+    }
+    refresh(app).await
+}
+
 // ------------------------------------------------------------------ what the rest of the panel reads
 
 /// Every tunnel (ends as panel server ids)
@@ -622,55 +758,6 @@ pub fn view(app: &crate::App) -> Value {
         "servers": out, "at": s.at, "last": s.at, "alerts": alerts_on(app), "error": s.error,
         "limits": { "window_min": QUALITY_WINDOW_MIN },
     })
-}
-
-/// Telegram's limit is 4096 characters; the report stops a little before it
-const MAX_TEXT: usize = 3800;
-
-/// The «📡 وضعیت مسیرها» page (HTML for Telegram)
-pub fn report(app: &crate::App) -> String {
-    let s = snapshot();
-    let names = crate::agents::server_names(app);
-    let name = |sid: &str| names.get(sid).cloned().unwrap_or_else(|| sid.to_string());
-    let mut out = String::from(
-        "📡 <b>وضعیت مسیرها</b>\n<i>عددها میانگین ۱۰ دقیقهٔ اخیرند (کنترلر تانل).</i>\n",
-    );
-    if s.at == 0 {
-        out.push_str("\nکنترلر تانل وصل نیست.");
-        return out;
-    }
-    if s.tunnels.is_empty() {
-        out.push_str("\nهنوز تانلی نیست.");
-        return out;
-    }
-    for t in s.tunnels.iter().filter(|t| t.enabled) {
-        let r = route_of(&s, &t.id).cloned().unwrap_or_default();
-        let icon = match (r.up, r.judged.bad) {
-            (false, _) => "🔴",
-            (true, Some(true)) => "🟠",
-            (true, Some(false)) => "🟢",
-            (true, None) => "⚪️",
-        };
-        let nums = match r.judged.window {
-            Some(w) if r.up => format!(" — {} ms · افت {}% · جیتر {} ms", w.ping, w.loss, w.jit),
-            _ => String::new(),
-        };
-        let line = format!(
-            "\n{} {} ({} → {}, {}){}",
-            icon,
-            crate::util::esc(&t.name),
-            crate::util::esc(&name(&t.entry)),
-            crate::util::esc(&name(&t.exit)),
-            crate::util::esc(&t.transport),
-            nums
-        );
-        if out.len() + line.len() > MAX_TEXT {
-            out.push_str("\n…");
-            break;
-        }
-        out.push_str(&line);
-    }
-    out
 }
 
 #[cfg(test)]

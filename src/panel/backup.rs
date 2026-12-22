@@ -904,7 +904,6 @@ pub fn router() -> Router<Arc<App>> {
         )
         .route("/api/restore/check", get(restore_check))
         .route("/api/tgbackup", get(tgb_get).put(tgb_put))
-        .route("/api/tgbackup/test", post(tgb_test))
         .route("/api/tgbackup/reveal", post(tgb_reveal))
         .route("/api/tgbackup/send", post(tgb_send))
         .route("/api/db/clean", post(db_clean))
@@ -1196,52 +1195,28 @@ async fn restore_check(State(app): St, h: HeaderMap) -> Response {
     .into_response()
 }
 
-// ---------------------------------------------------------------- Telegram auto backup
-fn tgb_token(app: &App) -> String {
-    let t = app.db.get("tgb_token");
-    if t.is_empty() {
-        crate::bot::bot_token(app)
-    } else {
-        t
-    }
-}
+// ---------------------------------------------------------------- the daily backup (sent by the report bot, monitor.rs)
 
 async fn tgb_get(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "backup");
-    let t = app.db.get("tgb_token");
     let pass = backup_pass(&app);
     Json(json!({
-        "on": app.db.on("tgb_on"), "token_set": !t.is_empty(), "uses_bot_token": t.is_empty() && !crate::bot::bot_token(&app).is_empty(),
+        "on": app.db.on("backup_on"), "at": crate::monitor::daily_at(&app),
+        // the one bot that sends it: without it nothing leaves the panel
+        "bot": app.db.get("mon_username"), "bot_set": !crate::monitor::mon_token(&app).is_empty(), "bot_on": crate::monitor::on(),
         // 3.69: the passphrase itself never comes with a GET (`POST /api/tgbackup/reveal` with the password)
-        "chat": app.db.get("tgb_chat"), "hours": app.db.get("tgb_hours"), "pass_set": !pass.is_empty(),
+        "pass_set": !pass.is_empty(),
         "pass_weak": pass.chars().count() < crate::bkcrypt::PASS_MIN, "pass_min": crate::bkcrypt::PASS_MIN,
-        "mode": if app.db.get("tgb_mode") == "hours" { "hours" } else { "nightly" }, "at": tgb_at(&app),
         "cleaned": app.db.get("db_cleaned").parse::<i64>().unwrap_or(0),
         "db_size": std::fs::metadata(db_path(&app)).map(|m| m.len()).unwrap_or(0),
         "last": app.db.get("tgb_last").parse::<i64>().unwrap_or(0), "status": app.db.get("tgb_status"),
     })).into_response()
 }
 
+/// { on?, at? "HH:MM" Tehran time, pass? + current (the admin's password) }
 async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     guard!(app, h, "backup");
     // everything is checked before anything is written
-    let token = b["token"]
-        .as_str()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty());
-    if token.is_some_and(|t| !crate::admin::valid_bot_token(t)) {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "This is not a bot token (BotFather gives 123456:ABC...)",
-        );
-    }
-    let chat = b["chat"].as_str().map(|s| s.trim());
-    if chat.is_some_and(|c| !c.is_empty() && !valid_chat(c)) {
-        return err(StatusCode::BAD_REQUEST, "Chat ID: a number (or @channel)");
-    }
-    let hours = b["hours"]
-        .as_i64()
-        .or_else(|| b["hours"].as_str().and_then(|s| s.parse().ok()));
     let pass = b["pass"].as_str().filter(|s| !s.is_empty());
     if pass.is_some_and(|p| p.chars().count() < crate::bkcrypt::PASS_MIN) {
         return err(
@@ -1253,61 +1228,31 @@ async fn tgb_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
         );
     }
     let at = match b["at"].as_str() {
-        Some(at) => match at
-            .split_once(':')
-            .and_then(|(h, m)| Some((h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?)))
-            .filter(|(h, m)| *h < 24 && *m < 60)
-        {
-            Some((h, m)) => Some(format!("{:02}:{:02}", h, m)),
-            None => return err(StatusCode::BAD_REQUEST, "time must look like 03:00"),
+        Some(at) => match crate::monitor::minutes_of(at) {
+            Some(m) => Some(format!("{:02}:{:02}", m / 60, m % 60)),
+            None => return err(StatusCode::BAD_REQUEST, "time must look like 09:00"),
         },
         None => None,
     };
-    // where every backup goes (another bot, another chat) and the key of every later backup: a login session
-    // and the password again
-    let redirects = token.is_some_and(|t| t != app.db.get("tgb_token"))
-        || chat.is_some_and(|c| c != app.db.get("tgb_chat"));
-    if redirects || pass.is_some() {
+    // the key of every later backup: a login session and the password again
+    if let Some(p) = pass {
         if let Err(r) = crate::auth::check_session(&app, &h) {
             return r;
         }
         if let Err(r) = crate::auth::step_up(&app, &h, &b).await {
             return r;
         }
-    }
-    if let Some(p) = pass {
         if let Err(e) = set_backup_pass(&app, p) {
             return err(StatusCode::BAD_REQUEST, &e);
         }
     }
-    if let Some(t) = token {
-        app.db.set("tgb_token", t);
-    }
-    if let Some(c) = chat {
-        app.db.set("tgb_chat", c);
-    }
-    if let Some(hh) = hours {
-        app.db.set("tgb_hours", &hh.clamp(1, 24 * 30).to_string());
-    }
     if let Some(on) = b["on"].as_bool() {
-        app.db.set("tgb_on", if on { "1" } else { "0" });
-    }
-    if let Some(m) = b["mode"].as_str() {
-        app.db
-            .set("tgb_mode", if m == "hours" { "hours" } else { "nightly" });
+        app.db.set("backup_on", if on { "1" } else { "0" });
     }
     if let Some(at) = at {
-        app.db.set("tgb_at", &at);
+        app.db.set("backup_at", &at);
     }
     Json(json!({"ok": true})).into_response()
-}
-
-/// A Telegram chat id (a number, negative for groups) or a public @channel name
-fn valid_chat(c: &str) -> bool {
-    c.parse::<i64>().is_ok_and(|x| x != 0)
-        || c.strip_prefix('@').is_some_and(|n| {
-            (5..=32).contains(&n.len()) && n.bytes().all(|x| x.is_ascii_alphanumeric() || x == b'_')
-        })
 }
 
 /// The backup passphrase, shown once on purpose: a login session and the admin's password again (step-up)
@@ -1328,177 +1273,16 @@ async fn tgb_reveal(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Respo
     }
 }
 
-async fn tg_call(app: &App, token: &str, method: &str, body: Value) -> Option<Value> {
-    let r = app
-        .http
-        .post(format!("https://api.telegram.org/bot{}/{}", token, method))
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .ok()?;
-    let b = crate::util::body_capped(r, 4 << 20).await.ok()?;
-    let v: Value = serde_json::from_slice(&b).ok()?;
-    if v["ok"].as_bool() == Some(true) {
-        Some(v["result"].clone())
-    } else {
-        None
-    }
-}
-
-/// The newest private chat with one of the bot admins among the bot's updates. Anyone can write to
-/// the bot, so a group or a stranger's chat is never taken (backups and alerts would go there).
-fn admin_chat(ups: &[Value], admins: &str) -> Option<String> {
-    let admins: Vec<&str> = admins
-        .split(',')
-        .map(|x| x.trim())
-        .filter(|x| !x.is_empty())
-        .collect();
-    ups.iter().rev().find_map(|u| {
-        let c = &u["message"]["chat"];
-        let id = c["id"].as_i64()?.to_string();
-        let from = u["message"]["from"]["id"].as_i64()?.to_string();
-        (c["type"].as_str() == Some("private") && from == id && admins.contains(&id.as_str()))
-            .then_some(id)
-    })
-}
-
-async fn tgb_test(State(app): St, h: HeaderMap) -> Response {
-    guard!(app, h, "backup");
-    let token = tgb_token(&app);
-    if token.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "set a bot token first");
-    }
-    let Some(me) = tg_call(&app, &token, "getMe", json!({})).await else {
-        return err(
-            StatusCode::BAD_GATEWAY,
-            "token invalid or Telegram unreachable",
-        );
-    };
-    let mut chat = app.db.get("tgb_chat");
-    if chat.is_empty() {
-        // the sales bot long-polls its own token, so only probe updates on a dedicated token
-        if !app.db.get("tgb_token").is_empty()
-            && app.db.get("tgb_token") != crate::bot::bot_token(&app)
-        {
-            if let Some(Value::Array(ups)) =
-                tg_call(&app, &token, "getUpdates", json!({"limit": 50})).await
-            {
-                if let Some(id) = admin_chat(&ups, &crate::bot::bot_admins_raw(&app)) {
-                    chat = id;
-                }
-            }
-        }
-        if chat.is_empty() {
-            chat = crate::bot::bot_admins_raw(&app)
-                .split(',')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-        }
-        if chat.is_empty() {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "send /start to the bot from a bot admin's account first, or fill Chat ID",
-            );
-        }
-        app.db.set("tgb_chat", &chat);
-    }
-    let sent = tg_call(
-        &app,
-        &token,
-        "sendMessage",
-        json!({"chat_id": chat, "text": "✅ Kanki Panel backup channel connected"}),
-    )
-    .await;
-    Json(json!({"ok": sent.is_some(), "bot": me["username"], "chat": chat})).into_response()
-}
-
-/// A text to the admin on the backup bot's chat (nothing when no bot or chat is set)
-pub async fn tell_admin(app: &App, text: &str) {
-    // the report bot, when there is one, gets every report of the panel (never the sales bot)
-    if crate::monitor::on() {
-        return crate::monitor::notify(text, None).await;
-    }
-    let token = tgb_token(app);
-    let chat = app.db.get("tgb_chat");
-    if !token.is_empty()
-        && !chat.is_empty()
-        && tg_call(
-            app,
-            &token,
-            "sendMessage",
-            json!({"chat_id": chat, "text": text}),
-        )
-        .await
-        .is_none()
-    {
-        eprintln!("backup: the admin was not told (Telegram did not take the message)");
-    }
-}
-
-pub async fn send_backup(app: &Arc<App>) -> Result<(), String> {
-    let token = tgb_token(app);
-    let chat = app.db.get("tgb_chat");
-    if token.is_empty() || chat.is_empty() {
-        return Err("token / chat id missing".into());
-    }
-    // tidy first so every nightly backup is a clean database
-    let pass = backup_pass(app);
-    // VACUUM, tar and the sealing take seconds: on a blocking thread, never an async worker
-    let a = app.clone();
-    let (c, archive) = tokio::task::spawn_blocking(move || (clean_db(&a), make_archive(&a, &pass)))
-        .await
-        .map_err(|e| format!("the backup stopped: {}", e))?;
-    let (bytes, name) = archive?;
-    let users = app.db.count("SELECT COUNT(*) FROM users");
-    let caption = format!(
-        "💾 {} · بکاپ پنل\n🕒 {}\n👤 {} کاربر · 🗄 {} KB\n🔐 رمزنگاری‌شده (رمز بکاپ در پنل > بکاپ)",
-        app.db.get("panel_name"),
-        crate::util::iso(now()),
-        users,
-        c["after"].as_u64().unwrap_or(0) / 1024
-    );
-    let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
-    let form = reqwest::multipart::Form::new()
-        .text("chat_id", chat)
-        .text("caption", caption)
-        .part("document", part);
-    let r = app
-        .http
-        .post(format!(
-            "https://api.telegram.org/bot{}/sendDocument",
-            token
-        ))
-        .multipart(form)
-        .timeout(std::time::Duration::from_secs(180))
-        .send()
-        .await
-        .map_err(|e| e.without_url().to_string())?;
-    // without the address: it holds the bot token
-    let v: Value = r.json().await.map_err(|e| e.without_url().to_string())?;
-    if v["ok"].as_bool() == Some(true) {
-        Ok(())
-    } else {
-        Err(v["description"]
-            .as_str()
-            .unwrap_or("telegram error")
-            .to_string())
-    }
-}
-
 async fn tgb_send(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "backup");
-    let r = send_backup(&app).await;
-    record(&app, &r);
-    match r {
+    match crate::monitor::send_backup(&app).await {
         Ok(_) => Json(json!({"ok": true})).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, &e),
     }
 }
 
-fn record(app: &App, r: &Result<(), String>) {
+/// What came of the last backup, for the Backup page and the panel's events
+pub fn record(app: &App, r: &Result<(), String>) {
     app.db.set("tgb_last", &now().to_string());
     app.db.set(
         "tgb_status",
@@ -1507,72 +1291,6 @@ fn record(app: &App, r: &Result<(), String>) {
             Err(e) => format!("error: {}", e),
         },
     );
-}
-
-fn tgb_at(app: &App) -> String {
-    let a = app.db.get("tgb_at");
-    if a.is_empty() {
-        "03:00".into()
-    } else {
-        a
-    }
-}
-
-/// Iran time (UTC+3:30, no daylight saving) — "nightly" means the admin's night.
-const TZ_OFFSET: i64 = 12600;
-
-pub async fn telegram_loop(app: Arc<App>) {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        if crate::migrate::frozen() || !app.db.on("tgb_on") {
-            continue;
-        }
-        let t = now();
-        if app.db.get("tgb_mode") == "hours" {
-            let hours: i64 = app.db.get("tgb_hours").parse::<i64>().unwrap_or(24).max(1);
-            let last: i64 = app.db.get("tgb_last").parse().unwrap_or(0);
-            if t - last < hours * 3600 {
-                continue;
-            }
-        } else {
-            // once a day, at the chosen time
-            let local = t + TZ_OFFSET;
-            let day = local / 86400;
-            let minute = (local % 86400) / 60;
-            let (h, m) = tgb_at(&app)
-                .split_once(':')
-                .map(|(h, m)| (h.parse::<i64>().unwrap_or(3), m.parse::<i64>().unwrap_or(0)))
-                .unwrap_or((3, 0));
-            let done: i64 = app.db.get("tgb_day").parse().unwrap_or(-1);
-            if done == day || minute < h * 60 + m {
-                continue;
-            }
-            // a failed try waits an hour before the next one (no message to the admin every minute)
-            let last: i64 = app.db.get("tgb_last").parse().unwrap_or(0);
-            if app.db.get("tgb_status").starts_with("error") && t - last < 3600 {
-                continue;
-            }
-        }
-        let r = send_backup(&app).await;
-        record(&app, &r);
-        // the day counts as done once its backup went out (a failed one is tried again an hour later)
-        if r.is_ok() && app.db.get("tgb_mode") != "hours" {
-            app.db
-                .set("tgb_day", &((now() + TZ_OFFSET) / 86400).to_string());
-        }
-        if let Err(e) = &r {
-            // a failed nightly backup was only written on the Backup page; tell the admin too
-            tell_admin(
-                &app,
-                &format!(
-                    "⚠️ {} · بکاپ پنل ساخته نشد\n{}",
-                    app.db.get("panel_name"),
-                    e
-                ),
-            )
-            .await;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1647,21 +1365,6 @@ mod restore_tests {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
-    #[test]
-    fn test_takes_only_an_admin_private_chat() {
-        let ups = vec![
-            json!({"message": {"chat": {"id": 111, "type": "private"}, "from": {"id": 111}}}),
-            json!({"message": {"chat": {"id": -500, "type": "group"}, "from": {"id": 111}}}),
-            json!({"message": {"chat": {"id": 999, "type": "private"}, "from": {"id": 999}}}),
-        ];
-        // the newest chat is a stranger's, before it a group: the admin's own private chat is taken
-        assert_eq!(super::admin_chat(&ups, "111, 222").as_deref(), Some("111"));
-        assert_eq!(super::admin_chat(&ups, "222"), None);
-        assert_eq!(super::admin_chat(&ups, ""), None);
-    }
-
     fn tmpdir(tag: &str) -> String {
         let d = std::env::temp_dir().join(format!(
             "kanki-bk-test-{}-{}",
@@ -2061,15 +1764,11 @@ mod restore_safety_tests {
         );
     }
 
-    /// where the backups go is checked first and needs the password again; a bad field changes nothing
+    /// a bad field changes nothing; where the backup goes cannot be set here at all (it is the report bot's owners)
     #[tokio::test]
-    async fn the_backup_target_is_checked_and_needs_the_password() {
+    async fn the_daily_backup_has_a_time_and_no_other_target() {
         use tower::ServiceExt;
         let app = crate::test_app();
-        app.db.set(
-            "admin_pass",
-            &crate::util::hash_password("the-right-password"),
-        );
         let t = crate::auth::test_session(&app);
         let put = |b: Value| {
             let r = axum::http::Request::builder()
@@ -2082,50 +1781,32 @@ mod restore_safety_tests {
                 .unwrap();
             crate::api::master_router(app.clone()).oneshot(r)
         };
-        let hours = app.db.get("tgb_hours");
+        assert_eq!(crate::monitor::daily_at(&app), crate::monitor::DAILY_AT);
         assert_eq!(
-            put(json!({ "chat": "12; rm", "hours": 5 }))
+            put(json!({ "at": "25:00", "on": false }))
                 .await
                 .unwrap()
                 .status(),
             StatusCode::BAD_REQUEST
         );
+        assert!(app.db.on("backup_on"));
         assert_eq!(
-            put(json!({ "token": "nope", "hours": 5 }))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
-        assert_eq!(
-            put(json!({ "at": "25:00", "hours": 5 }))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
-        assert_eq!(app.db.get("tgb_hours"), hours);
-        assert_eq!(
-            put(json!({ "chat": "123456" })).await.unwrap().status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(app.db.get("tgb_chat"), "");
-        assert_eq!(
-            put(json!({ "chat": "123456", "current": "the-right-password" }))
+            put(json!({ "at": "7:5", "on": false, "chat": "123456", "token": "123456:ABCdefGHIjklMNOpqrSTUvwxYZ_-0123" }))
                 .await
                 .unwrap()
                 .status(),
             StatusCode::OK
         );
-        assert_eq!(app.db.get("tgb_chat"), "123456");
-        // the same chat again (the page sends every field): no password needed
+        assert_eq!(crate::monitor::daily_at(&app), "07:05");
+        assert!(!app.db.on("backup_on"));
         assert_eq!(
-            put(json!({ "chat": "123456", "hours": 6 }))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
+            (app.db.get("tgb_chat"), app.db.get("tgb_token")),
+            (String::new(), String::new())
         );
-        assert_eq!(app.db.get("tgb_hours"), "6");
+        // no report bot: a backup asked for now goes nowhere, and says so
+        assert!(crate::monitor::send_backup(&app)
+            .await
+            .unwrap_err()
+            .contains("report bot"));
     }
 }

@@ -1066,7 +1066,7 @@ a.k-qa{text-decoration:none}
 <script>
 (function(){
 var Q=new URLSearchParams(location.search);
-var A={adm:['bot','btns','paths'].indexOf(Q.get('admin'))>=0,open:{},ctry:'',list:[],cur:0,plat:'i',view:Q.get('admin')=='btns'?'btns':Q.get('admin')=='paths'?'paths':Q.get('admin')=='bot'?'adm':Q.get('buy')?'buy':'acc',tab:['sub','srv','app'].indexOf(Q.get('tab'))>=0?Q.get('tab'):'sub',cat:Q.get('tab')=='custom'?'*custom*':'',svc:['v2ray','game','vip','basic','pro'].indexOf(Q.get('shop'))>=0?({v2ray:'basic',game:'pro'}[Q.get('shop')]||Q.get('shop')):'',upg:0,shop:null,renew:+(Q.get('renew')||0),cb:null};
+var A={adm:['bot','btns'].indexOf(Q.get('admin'))>=0,open:{},ctry:'',list:[],cur:0,plat:'i',view:Q.get('admin')=='btns'?'btns':Q.get('admin')=='bot'?'adm':Q.get('buy')?'buy':'acc',tab:['sub','srv','app'].indexOf(Q.get('tab'))>=0?Q.get('tab'):'sub',cat:Q.get('tab')=='custom'?'*custom*':'',svc:['v2ray','game','vip','basic','pro'].indexOf(Q.get('shop'))>=0?({v2ray:'basic',game:'pro'}[Q.get('shop')]||Q.get('shop')):'',upg:0,shop:null,renew:+(Q.get('renew')||0),cb:null};
 A.brand='کانکی';A.fold={};
 function tg(){return window.Telegram&&Telegram.WebApp}
 // the signed init data: from Telegram's script, else from the page address (the script may not load in Iran)
@@ -1460,16 +1460,16 @@ function wire(u){var $=function(s){return document.querySelector(s)},all=functio
  all('[data-cfg]').forEach(function(b){b.onclick=function(){send(u.id,'cfg:'+b.dataset.cfg,b)}})}
 
 function empty(icon,title,text,btn){document.getElementById('app').innerHTML='<div class="empty"><div class="mk">'+icon+'</div><b>'+title+'</b><p class="muted">'+text+'</p>'+(btn||'')+'</div>'}
-// 3.52 — the admins' page (?admin=…) is its own app: its own bar (bot settings, buttons, paths), never the admin's
+// 3.52 — the admins' page (?admin=…) is its own app: its own bar (bot settings, buttons), never the admin's
 // own subscription or the shop; the customer's page has no admin buttons
 function admNav(){if(!A.adm)return '';var cur=A.view=='btn'?'btns':A.view;
- return '<nav class="tabs adnav" role="tablist">'+[['adm','⚙️ تنظیمات ربات'],['btns','🎨 دکمه‌ها'],['paths','📡 مسیرها']].map(function(t){return '<button role="tab" aria-selected="'+(cur==t[0])+'" data-av="'+t[0]+'" class="'+(cur==t[0]?'on':'')+'">'+t[1]+'</button>'}).join('')+'</nav>'}
-function wireAdmNav(){Array.prototype.slice.call(document.querySelectorAll('[data-av]')).forEach(function(b){b.onclick=function(){if(A.view=='paths')pqStop();if(A.view=='btn')bStop();A.view=b.dataset.av;render();window.scrollTo(0,0)}})}
+ return '<nav class="tabs adnav" role="tablist">'+[['adm','⚙️ تنظیمات ربات'],['btns','🎨 دکمه‌ها']].map(function(t){return '<button role="tab" aria-selected="'+(cur==t[0])+'" data-av="'+t[0]+'" class="'+(cur==t[0]?'on':'')+'">'+t[1]+'</button>'}).join('')+'</nav>'}
+function wireAdmNav(){Array.prototype.slice.call(document.querySelectorAll('[data-av]')).forEach(function(b){b.onclick=function(){if(A.view=='btn')bStop();A.view=b.dataset.av;render();window.scrollTo(0,0)}})}
 // in the admins' page «back» goes to its first part, then closes
-function admBack(){return A.view=='adm'?null:function(){if(A.view=='paths')pqStop();if(A.view=='btn')bStop();A.view='adm';render()}}
+function admBack(){return A.view=='adm'?null:function(){if(A.view=='btn')bStop();A.view='adm';render()}}
 function render(){navSync();if(A.mon)return A.view=='paths'?drawPaths():(A.view='mon',drawMon());
  if(A.adm){document.body.classList.remove('has-bar');if(!A.admin)return empty('!','فقط برای ادمین‌ها','این بخش مدیریت ربات است و فقط ادمین‌های ربات به آن دسترسی دارند.');
-  if(A.view=='paths')return drawPaths();if(A.view=='btn')return drawBtn();if(A.view=='btns')return drawBtns();A.view='adm';return drawAdm()}
+  if(A.view=='btn')return drawBtn();if(A.view=='btns')return drawBtns();A.view='adm';return drawAdm()}
  backBtn(null);
  if(A.view=='buy'&&sales())return drawBuy();
  if(!A.list.length){if(A.tab=='ord'&&A.orders&&A.orders.length)return draw();if(sales()){A.view='buy';navSync();return drawBuy()}return noAccount()}

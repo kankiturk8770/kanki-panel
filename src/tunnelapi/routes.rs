@@ -1,7 +1,7 @@
 //! The panel's tunnel pages: what the controller holds (from the panel's copy) and the admin's changes passed on
 //! to it. Entry and exit are panel server ids here and agent ids at the controller.
 use super::client::{self, ApiCfg, Client};
-use super::{agent_id, snapshot, Agent};
+use super::{agent_id, snapshot, Agent, TUNNEL_FIELDS};
 use crate::api::err;
 use crate::guard;
 use crate::App;
@@ -14,32 +14,6 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 type St = State<Arc<App>>;
-
-/// The fields of a tunnel the panel passes on (the controller checks each one and refuses any other)
-const TUNNEL_FIELDS: &[&str] = &[
-    "name",
-    "entry",
-    "exit",
-    "kind",
-    "mode",
-    "transport",
-    "port",
-    "conns",
-    "tcp",
-    "udp",
-    "target",
-    "sni",
-    "host",
-    "path",
-    "dial",
-    "bind",
-    "frag",
-    "fec",
-    "dup",
-    "enabled",
-    "awg",
-    "fwd",
-];
 /// A tunnel or agent id as the controller makes them
 const MAX_ID: usize = 32;
 
@@ -115,14 +89,14 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
     Json(json!({
         "configured": client::settings(&app).is_set(),
         "at": s.at, "error": s.error,
-        "tunnels": rows(&s), "routes": s.routes, "servers": servers,
+        "tunnels": rows(&app, &s), "routes": s.routes, "servers": servers,
     }))
     .into_response()
 }
 
 /// The tunnels for the pages (the map, the list): each with its state ("off", "up", "partial" while not every link
 /// is up, "down") and what its two ends report
-fn rows(s: &super::Snapshot) -> Vec<Value> {
+fn rows(app: &App, s: &super::Snapshot) -> Vec<Value> {
     s.tunnels
         .iter()
         .map(|t| {
@@ -141,14 +115,87 @@ fn rows(s: &super::Snapshot) -> Vec<Value> {
             v["entry_status"] = es;
             v["exit_status"] = r.map(|r| r.exit_status.clone()).unwrap_or(Value::Null);
             v["judged"] = json!(r.map(|r| r.judged.clone()).unwrap_or_default());
+            // which address of the listening side it dials ("own" = one typed by hand, or none: automatic)
+            let side = if t.mode == "direct" {
+                &t.exit
+            } else {
+                &t.entry
+            };
+            let is = |a: String| !a.is_empty() && t.dial.eq_ignore_ascii_case(&a);
+            v["via"] = json!(if is(crate::agents::cdn_of(app, side)) {
+                "cdn"
+            } else if is(crate::agents::main_of(app, side)) {
+                "main"
+            } else {
+                "own"
+            });
             v
         })
         .collect()
 }
 
+/// The HTTPS ports Cloudflare passes on: a tunnel through the CDN listens on one of them
+const CDN_PORTS: &[u16] = &[443, 2053, 2083, 2087, 2096, 8443];
+
+/// `via` of the tunnel form, which address of the listening server the other side dials: "main" its main address, "cdn"
+/// its CDN domain (kept with the server, `agents::cdn_of`). Turned into the fields the controller knows. A tunnel sent
+/// without it keeps the address it says itself.
+fn set_via(app: &App, o: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    let Some(via) = o.remove("via") else {
+        return Ok(());
+    };
+    let text = |o: &serde_json::Map<String, Value>, k: &str| {
+        o.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    // the exit dials the entry unless the tunnel is direct
+    let side = if text(o, "mode") == "direct" {
+        "exit"
+    } else {
+        "entry"
+    };
+    let sid = text(o, side);
+    match via.as_str() {
+        Some("main") => {
+            // a CDN name from before must not stay in the request or the TLS hello
+            let cdn = crate::agents::cdn_of(app, &sid);
+            for k in ["sni", "host"] {
+                if !cdn.is_empty() && text(o, k).eq_ignore_ascii_case(&cdn) {
+                    o.insert(k.into(), json!(""));
+                }
+            }
+            o.insert("dial".into(), json!(crate::agents::main_of(app, &sid)));
+        }
+        Some("cdn") => {
+            let cdn = crate::agents::cdn_of(app, &sid);
+            if cdn.is_empty() {
+                return Err("this server has no CDN address: write one in Servers first".into());
+            }
+            if text(o, "transport") != "wss" {
+                return Err("only the WSS transport goes through a CDN".into());
+            }
+            let port = o.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
+            if !CDN_PORTS.iter().any(|p| u64::from(*p) == port) {
+                return Err(
+                    "a CDN passes only the ports 443, 2053, 2083, 2087, 2096 and 8443".into(),
+                );
+            }
+            for k in ["dial", "host", "sni"] {
+                o.insert(k.into(), json!(cdn));
+            }
+        }
+        _ => return Err("via: main or cdn".into()),
+    }
+    Ok(())
+}
+
 /// The admin's tunnel as the controller takes it: known fields only, ends translated to agent ids
 fn to_controller(app: &App, b: &Value) -> Result<Value, String> {
-    let o = b.as_object().ok_or("a tunnel is a JSON object")?;
+    let mut o = b.as_object().ok_or("a tunnel is a JSON object")?.clone();
+    set_via(app, &mut o)?;
     if let Some(k) = o.keys().find(|k| !TUNNEL_FIELDS.contains(&k.as_str())) {
         return Err(format!(
             "unknown field: {}",
@@ -166,10 +213,23 @@ fn to_controller(app: &App, b: &Value) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
-async fn after_change(app: &App) {
+/// Reads the controller's state again after a change of the tunnel with these ends, and notes the change on both servers
+/// (a server that stops answering right after it shows it as the cause)
+async fn after_change(app: &App, ends: &[String]) {
+    for sid in ends {
+        crate::events::acted(app, sid, "tunnel");
+    }
     if let Err(e) = super::refresh(app).await {
         eprintln!("tunnel controller: refresh after a change: {}", e);
     }
+}
+
+/// The panel server ids a tunnel's body names
+fn ends_of(b: &Value) -> Vec<String> {
+    ["entry", "exit"]
+        .iter()
+        .filter_map(|k| b[*k].as_str().map(String::from))
+        .collect()
 }
 
 async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
@@ -185,7 +245,7 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     let r = c
         .call(reqwest::Method::POST, "/v1/tunnels", Some(&body))
         .await;
-    after_change(&app).await;
+    after_change(&app, &ends_of(&b)).await;
     pass(r)
 }
 
@@ -214,7 +274,7 @@ async fn edit(
             Some(&body),
         )
         .await;
-    after_change(&app).await;
+    after_change(&app, &ends_of(&b)).await;
     pass(r)
 }
 
@@ -223,6 +283,12 @@ async fn del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     if !id_ok(&id) {
         return err(StatusCode::BAD_REQUEST, "bad tunnel id");
     }
+    let ends: Vec<String> = snapshot()
+        .tunnels
+        .iter()
+        .filter(|t| t.id == id)
+        .flat_map(|t| [t.entry.clone(), t.exit.clone()])
+        .collect();
     let c = match client_or_409(&app) {
         Ok(c) => c,
         Err(r) => return r,
@@ -234,7 +300,7 @@ async fn del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
             None,
         )
         .await;
-    after_change(&app).await;
+    after_change(&app, &ends).await;
     pass(r)
 }
 
@@ -282,7 +348,7 @@ async fn join(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Response
         )
         .await
     };
-    after_change(&app).await;
+    after_change(&app, &[]).await;
     match r {
         Ok((st, v)) if (200..300).contains(&st) => {
             let cfg = client::settings(&app);
@@ -314,7 +380,7 @@ async fn agent_del(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Res
             None,
         )
         .await;
-    after_change(&app).await;
+    after_change(&app, &[]).await;
     pass(r)
 }
 
@@ -365,7 +431,7 @@ async fn cfg_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     if let Err(e) = client::save(&app, &c) {
         return err(StatusCode::BAD_REQUEST, &e);
     }
-    after_change(&app).await;
+    after_change(&app, &[]).await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -395,5 +461,92 @@ mod tests {
         }
         assert!(id_ok("t1abc") && id_ok("x-1"));
         assert!(!id_ok("") && !id_ok("../v1") && !id_ok("A") && !id_ok(&"a".repeat(MAX_ID + 1)));
+    }
+}
+
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+
+    fn app() -> Arc<App> {
+        let app = crate::test_app();
+        let s = |id: &str, addr: &str, cdn: &str| crate::agents::TServer {
+            id: id.into(),
+            name: id.to_uppercase(),
+            addr: addr.into(),
+            cdn: cdn.into(),
+            ..Default::default()
+        };
+        crate::agents::save_servers(
+            &app,
+            &[
+                s("ir1", "ir.example.com", "cdn.example.com"),
+                s("de1", "5.6.7.8", ""),
+            ],
+        );
+        app
+    }
+
+    fn tunnel(via: &str, more: Value) -> Value {
+        let mut v = json!({ "name": "t", "entry": "ir1", "exit": "de1", "transport": "wss", "port": 2053, "via": via });
+        for (k, x) in more.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    }
+
+    /// The address chosen in the form is the one that is dialed, for the side that listens
+    #[test]
+    fn a_tunnel_dials_the_address_that_was_chosen() {
+        let app = app();
+        let v = to_controller(&app, &tunnel("cdn", json!({}))).unwrap();
+        for k in ["dial", "host", "sni"] {
+            assert_eq!(v[k], "cdn.example.com", "{}", k);
+        }
+        assert!(v.get("via").is_none());
+        // back to the main address: nothing of the CDN stays
+        let was = json!({ "sni": "cdn.example.com", "host": "cdn.example.com" });
+        let v = to_controller(&app, &tunnel("main", was)).unwrap();
+        assert_eq!(
+            (&v["dial"], &v["sni"], &v["host"]),
+            (&json!("ir.example.com"), &json!(""), &json!(""))
+        );
+        // direct: the exit listens
+        let v = to_controller(&app, &tunnel("main", json!({ "mode": "direct" }))).unwrap();
+        assert_eq!(v["dial"], "5.6.7.8");
+        // a name of the admin's own in the hello is left alone
+        let v = to_controller(&app, &tunnel("main", json!({ "sni": "www.example.org" }))).unwrap();
+        assert_eq!(v["sni"], "www.example.org");
+        // an older page sends no `via`: its fields go through as they are
+        let mut old = tunnel("main", json!({ "dial": "9.9.9.9" }));
+        old.as_object_mut().unwrap().remove("via");
+        assert_eq!(to_controller(&app, &old).unwrap()["dial"], "9.9.9.9");
+    }
+
+    #[test]
+    fn what_a_cdn_cannot_carry_is_refused() {
+        let app = app();
+        for (bad, why) in [
+            (tunnel("cdn", json!({ "transport": "hq" })), "WSS"),
+            (tunnel("cdn", json!({ "port": 20001 })), "ports"),
+            (tunnel("cdn", json!({ "mode": "direct" })), "no CDN address"),
+            (tunnel("x", json!({})), "main or cdn"),
+        ] {
+            let e = to_controller(&app, &bad).unwrap_err();
+            assert!(e.contains(why), "{}", e);
+        }
+    }
+
+    #[test]
+    fn a_cdn_address_is_a_domain_of_its_own() {
+        use crate::agents::clean_cdn;
+        assert_eq!(
+            clean_cdn(" CDN.Example.com. ", &["a.example.com"]).unwrap(),
+            "cdn.example.com"
+        );
+        assert_eq!(clean_cdn("", &[]).unwrap(), "");
+        for bad in ["1.2.3.4", "localhost", "a b.com", "a.example.com"] {
+            assert!(clean_cdn(bad, &["a.example.com"]).is_err(), "{}", bad);
+        }
     }
 }

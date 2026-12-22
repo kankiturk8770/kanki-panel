@@ -16,18 +16,28 @@ mod certbot;
 mod creds;
 #[path = "core/db.rs"]
 mod db;
+#[path = "core/events.rs"]
+mod events;
 #[path = "core/fw.rs"]
 mod fw;
 #[path = "core/live.rs"]
 mod live;
 #[path = "core/netq.rs"]
 mod netq;
+#[path = "core/nic.rs"]
+mod nic;
 #[path = "core/pin.rs"]
 mod pin;
+#[path = "core/plans.rs"]
+mod plans;
 #[path = "core/release.rs"]
 mod release;
 #[path = "core/secrets.rs"]
 mod secrets;
+#[path = "core/selfup.rs"]
+mod selfup;
+#[path = "core/setup.rs"]
+mod setup;
 #[path = "core/sign.rs"]
 mod sign;
 #[cfg(test)]
@@ -95,6 +105,8 @@ mod sublink;
 mod amnezia;
 #[path = "vpn/connlimit.rs"]
 mod connlimit;
+#[path = "vpn/corecfg.rs"]
+mod corecfg;
 #[path = "vpn/hy2.rs"]
 mod hy2;
 #[path = "vpn/isolate.rs"]
@@ -389,6 +401,10 @@ fn harden_units() {
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("serve");
+    // the three services: a new program that does not stay up is taken back
+    if matches!(cmd, "serve" | "node" | "tunnel-agent") {
+        selfup::boot_guard();
+    }
     match cmd {
         "hash-password" => {
             // 3.68: the password comes on stdin ("-" or no argument), never as an argument other users could read
@@ -411,6 +427,8 @@ async fn main() {
         }
         "tunnel-agent" => {
             netq::spawn();
+            tokio::task::spawn_blocking(selfup::refresh_menu);
+            tokio::spawn(selfup::settle());
             // what the retired cores (microtun, KPING, the old gaming core) left on this server
             let _ = tokio::task::spawn_blocking(sync::forget_retired).await;
             agents::agent::run(VERSION).await;
@@ -473,6 +491,11 @@ async fn main() {
     // a command run beside it must not swap the database under it)
     if one_shot.is_none() {
         backup::take_pending(&data);
+    }
+    if one_shot.is_none() {
+        if let Err(e) = db::keep_before_400(&format!("{}/kanki.db", data)) {
+            eprintln!("db: {}", e);
+        }
     }
     // 3.68: secrets at rest are sealed with the master key of the env file (made once when missing)
     let sealed = secrets::init(ENV_PATH);
@@ -581,6 +604,24 @@ async fn main() {
     }
     // short, fair network queues (games): panel and VPN node alike
     netq::spawn();
+    tokio::task::spawn_blocking(selfup::refresh_menu);
+    {
+        let a = app.clone();
+        tokio::spawn(async move {
+            if let Some(from) = selfup::settle().await {
+                eprintln!("update: version {} is settled (it was {})", VERSION, from);
+                if a.db.node("local").is_some() {
+                    events::note(
+                        &a,
+                        events::INFO,
+                        "local",
+                        "updated",
+                        serde_json::json!({ "from": from, "to": VERSION }),
+                    );
+                }
+            }
+        });
+    }
 
     if cmd == "node" {
         let port = app
@@ -647,16 +688,20 @@ async fn main() {
     tokio::spawn(direct::run(app.clone()));
     // this server's public IP, written into every backup
     tokio::spawn(migrate::ip_loop(app.clone()));
-    tokio::spawn(agents::auto_update_loop(app.clone()));
+    plans::purge_hidden_once(&app.db);
+    xray::panel::cdn_moves_once(&app);
+    xray::panel::lists_follow_once(&app);
     tokio::spawn(xray::panel::local_loop(app.clone()));
+    // a REALITY target that moved to a shared CDN (it would make the server a free relay)
+    tokio::spawn(xray::panel::watch_targets(app.clone()));
+    // the panel's own log: what is wrong now and why
+    tokio::spawn(events::watch(app.clone()));
     // certificates of this server (Xray) that are close to their end
     certbot::renew_loop();
-    tokio::spawn(backup::telegram_loop(app.clone()));
     // 3.72: the Iran subscription relay's TLS passthrough (the panel holds the certificate and opens TLS)
     tokio::spawn(subiran::panel_loop(app.clone()));
     servers::install_cores(&app);
     tokio::spawn(cleanup::sweep_loop(app.clone()));
-    tokio::spawn(cleanup::offline_loop(app.clone()));
     tokio::spawn(channel::channel_loop(app.clone()));
     // 3.77: the Kanki app's TON orders (settled only from the chain) and the end of finished trials
     tokio::spawn(appapi::run(app.clone()));

@@ -41,70 +41,17 @@ document.addEventListener('keydown',function(e){if(e.key!='Escape'||($('#modal')
 function load(quiet){
  return Promise.all([api('GET','/api/servers'),api('GET','/api/nodes').catch(function(){return null}),api('GET','/api/tunnels').catch(function(){return null})]).then(function(r){
   SV.d=r[0];if(r[1])S.nodes=r[1];if(r[2])TN.d=r[2];
-  if(S.page=='nodes')draw(!quiet);waitTick();if(S.page=='nodes')fwLoad();return SV.d}).catch(function(e){if(!quiet)fail(e)})}
+  if(S.page=='nodes')draw(!quiet);waitTick();return SV.d}).catch(function(e){if(!quiet)fail(e)})}
 
-// ---------------------------------------------------------------- firewall guard (3.38.0)
-// One row per server: ufw on with only SSH and Kanki's ports open. The server turns it on, the panel checks
-// that the server still works (its VPN part answers, its tunnels come back) and confirms; without that the
-// server turns ufw off again by itself within 3 minutes.
-var FWD=null;
-var FW_NOTE={'rolled back: the panel did not see this server working with the firewall on':'Turned off again: the panel did not see this server working with the firewall on',
- 'the panel could not reach this server\'s VPN part with the firewall on':'Turned off again: the panel could not reach this server\'s VPN part with the firewall on',
- 'a tunnel of this server did not come back with the firewall on':'Turned off again: a tunnel of this server did not come back with the firewall on',
- 'ufw was turned off on the server':'Turned off on the server itself (ufw disable)','ufw is not installed and could not be installed':'ufw could not be installed on this server'};
-function fwState(x){var g=x.guard||{};
- if(!x.knows)return ['',t('Update the agent of this server first'),'y'];
- if(x.want&&g.on&&g.confirmed)return ['g',t('On: only SSH and Kanki\'s ports are open'),'g'];
- if(x.want&&g.on)return ['y',t('Checking that everything still works…'),'y'];
- if(x.want)return ['y',t('Turning on…'),'y'];
- if(x.note)return ['r',t(FW_NOTE[x.note]||x.note),'r'];
- if(x.active)return ['',t('ufw is on, set by hand (not by Kanki)'),''];
- return ['',t('Off: every port is reachable'),'']}
-function fwLoad(){api('GET','/api/firewall/guard').then(function(d){FWD=d;fwDraw()}).catch(function(){})}
-// (3.62) what each open port is for, in plain words
-var FW_FOR={ssh:'SSH',wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2',panel:'Panel (web)',node:'VPN part (panel link)',nat:'Forwarded port (NAT)',kernel:'WireGuard / AmneziaWG',
- tunnels:'Tunnels',xray:'Xray',subsrv:'Subscription link',acme:'SSL (Let\'s Encrypt)',caddy:'Web (Caddy)','kanki-panel':'Kanki panel',
- 'hysteria-server':'Hysteria2',sshd:'SSH','kanki-tunnel':'Tunnels','kanki-node':'VPN part (panel link)'};
-function fwFor(w){w=String(w||'');if(FW_FOR[w])return t(FW_FOR[w]);if(/^xray/.test(w))return 'Xray';if(/^kanki-tunnel/.test(w))return t('Tunnels');return w}
-// the server of a firewall row (for its flag): the panel's own is "local"
-function fwSrv(k){var l=(SV.d&&SV.d.servers)||[];for(var i=0;i<l.length;i++){var s=l[i];if(k=='local'?s.local:(s.agent&&s.agent.id==k))return s}return null}
-function fwIds(){return Object.keys(FWD||{}).sort(function(a,b){return (a=='local'?-1:b=='local'?1:0)||String(FWD[a].name).localeCompare(String(FWD[b].name))})}
-function fwDraw(){var el=$('#svp_fw');if(!el||!FWD)return;var ids=fwIds();
- var on=ids.filter(function(k){return FWD[k].want}).length;
- var tiles=ids.map(function(k){var x=FWD[k],st=fwState(x),s=fwSrv(k)||{},np=(x.ports||[]).length;
-  return '<button type="button" class="svt" onclick="fwOpen(\''+jsa(k)+'\')"><span class="dot svt-d '+st[0]+'"></span><span class="svt-f">'+fl(s.cc||(k=='local'?'':''))+'</span><b class="svt-n" dir="auto">'+esc(x.name||k)+'</b>'+
-   '<span class="svt-s '+st[2]+'">'+(x.want&&x.guard&&x.guard.on&&x.guard.confirmed?'🛡 '+t('On'):x.want?t('Checking…'):x.knows?t('Off'):t('Update the agent'))+'</span>'+
-   (np?'<small class="svt-m">'+N(np)+' '+t('open ports')+'</small>':'')+'</button>'}).join('');
- el.innerHTML=kuGroup('🛡 '+t('Firewall'),on+' / '+ids.length,'<button class="b2 sm" onclick="fwAll('+(on<ids.length)+')">'+t(on<ids.length?'On for every server':'Off for every server')+'</button>',
-  '<p class="muted ku-note">'+t('On: every port is closed except SSH and what Kanki uses on that server. Tap a server to see its open ports and what each one is for.')+'</p><div class="svgrid">'+tiles+'</div>')}
-// the table of one server's ports: port, protocol and what it is for
-function fwTable(k){var x=FWD&&FWD[k];if(!x)return '<p class="muted">'+t('Loading…')+'</p>';
- if(!x.ports)return '<p class="muted">'+t('Update the agent of this server first')+'</p>';
- var rows=x.ports.map(function(p){var r=String(p[0]).split('/');
-  return '<tr><td class="ltr"><b>'+esc(r[0].replace(':','–'))+'</b></td><td><span class="fwp '+esc(r[1])+'">'+esc(String(r[1]||'').toUpperCase())+'</span></td><td>'+(p[1]||[]).map(function(w){return '<span class="fww">'+esc(fwFor(w))+'</span>'}).join('')+'</td></tr>'}).join('');
- return '<div class="fwt-w"><table class="fwt"><thead><tr><th>'+t('Port')+'</th><th>'+t('Protocol')+'</th><th>'+t('For')+'</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-  '<p class="muted ku-note">'+t(x.want?'These ports are open; every other one is closed.':'The firewall is off: every port is reachable. With it on, only these stay open.')+'</p>'}
-function fwHead(k){var x=FWD[k],st=fwState(x);
- return kuSwitch(t('Firewall'),x.want,"fwSet('"+jsa(k)+"',this.checked,this,1)",'<span class="c-'+(st[2]||'')+'">'+esc(st[1])+'</span>')}
-window.fwOpen=function(k){var go=function(){var x=FWD&&FWD[k];if(!x)return;var s=fwSrv(k)||{};
-  modal(srvHead(s,x.name||k,'🛡 '+t('Firewall'))+(x.knows?fwHead(k):'<div class="warnbox">'+t('Update the agent of this server first')+'</div>')+fwTable(k),'wide')};
- if(FWD)go();else api('GET','/api/firewall/guard').then(function(d){FWD=d;go()}).catch(fail)};
-window.fwSet=function(id,on,box,again){var msg=on?t('Turn the firewall on for this server? Only SSH and Kanki\'s ports stay open; anything else (a website you run there by hand) is closed.'):t('Turn the firewall off for this server?');
- kAsk(msg,t('Firewall')).then(function(ok){var back=function(){if(again)api('GET','/api/firewall/guard').then(function(d){FWD=d;fwDraw();fwOpen(id)}).catch(function(){})};
- if(!ok){if(box)box.checked=!on;back();return}
- api('POST','/api/tunnels/servers/'+q(id)+'/firewall-guard',{on:on}).then(function(){toast(t('Sent: the server does it on its next report (a few seconds)'));if(again)back();else fwLoad()}).catch(function(e){if(box)box.checked=!on;fail(e)})})};
-window.fwAll=function(on){kAsk(on?t('Turn the firewall on for EVERY server? On each one only SSH and Kanki\'s ports stay open.'):t('Turn the firewall off for every server?'),t('Firewall')).then(function(ok){if(!ok)return;
- api('POST','/api/firewall/guard',{on:on}).then(function(r){toast(t('Sent')+' · '+N(r.servers)+' '+t('servers'));fwLoad()}).catch(fail)})};
 window.srvLoad=load;
 
 // ---------------------------------------------------------------- page
 window.pNodes=function(){ACC.open.srv='';
- $('#pg').innerHTML='<div class="ku">'+kuHead('nodes',t('Servers'),t('The panel runs on one server. Every other server is a node: add it with one command, then switch on here what it runs.'),
-  '<button class="btn" onclick="updateAll()">⇪ '+t('Update all')+'</button><button class="b2" onclick="srvAdd()">'+ic('plus',15)+' '+t('Server')+'</button>')+
+ $('#pg').innerHTML='<div class="ku">'+kuHead('nodes',t('Servers'),t('Each server is added with one command and gets only the cores you choose.'),
+  '<button class="btn" onclick="srvAdd()">'+ic('plus',15)+' '+t('Add server')+'</button>')+
   '<div id="svp_sum">'+kuStats([[t('Online'),'—'],[t('Needs a look'),'—'],[t('Not connected'),'—'],[t('Update ready'),'—']])+'</div>'+
-  '<div id="svp_clash"></div><div id="svp_g">'+skel()+'</div><div id="svp_fw"></div></div>';
- load();autoRefresh(function(){load(true)});
- if(S.openAdd){S.openAdd=false;setTimeout(srvAdd,150)}};
+  '<div id="svp_clash"></div><div id="svp_g">'+skel()+'</div></div>';
+ load().then(function(){var k=S.openSrv;S.openSrv='';if(k&&find(k))srvOpen(k)});autoRefresh(function(){load(true)})};
 ACC.draw.srv=function(){draw(true)};
 
 function draw(force){var g=$('#svp_g');if(!g||!SV.d)return;
@@ -133,34 +80,29 @@ window.agHealth=function(id){toast(t('Checking…'));api('GET','/api/tunnels/ser
  h+=(r.issues||[]).length?'<div class="warnbox">'+r.issues.map(esc).join('<br>')+'</div>':'<p>'+t('Everything looks fine')+'</p>';
  modal(mhead(t('Health'),s.name||id)+h)}).catch(fail)};
 function srvBox(kind,title,icon,rows){
- return kuGroup(icon+' '+t(title),rows.length,'<button class="b2 sm" onclick="srvAdd(\''+jsa(kind)+'\')">'+ic('plus',14)+' '+t('Add')+'</button>',
-  rows.length?'<div class="svgrid">'+rows.map(tile).join('')+'</div>':'<p class="muted ku-empty">'+t('No server yet')+'</p>')}
+ return '<section class="pnl"><div class="pnl-h"><h3>'+icon+' '+t(title)+'</h3><small>'+N(rows.length)+'</small></div>'+(rows.length?'<div class="srvl">'+rows.map(srvRow).join('')+'</div>':'<p class="muted pnl-e">'+t('No server yet')+'</p>')+'</section>'}
 
 function protoName(p){return ({wg:'WireGuard',awg:'AmneziaWG',hy2:'Hysteria2'})[p]||p}
 function online(s){var a=s.agent,n=s.node;return !!(s.local||(a&&a.online)||(n&&n.online))}
 function srvIp(s){var a=s.agent||{},n=s.node||{};return a.addr||a.ip||(n.effective_endpoint&&n.effective_endpoint!=n.endpoint?'':n.endpoint)||''}
 
 // (3.62) a server is a tile: its flag, its name, a dot for its state and its cores in short; a tap opens everything
-var CORE_SHORT={wg:'WG',awg:'AWG',hy2:'HY2',xray:'XR'};
 function stOf(s){var n=s.node,on=online(s),h=n?nHealthOf(n):null,col=!on?'r':h&&h.c=='r'?'y':h?h.c:'g';
  return {col:col,txt:!on?t('Not connected'):col=='y'?t('Needs a look'):t('Online')}}
 function verOf(s){var n=s.node,a=s.agent;return (a&&a.version)||(n&&n.info&&n.info.version)||''}
-function tile(s){var st=stOf(s),cores=coresOf(s),a=s.agent,n=s.node,stt=(n&&n.info&&n.info.stats)||(a&&a.stats)||null;
- var tag=s.local?'<span class="svt-t main">'+t('Panel')+'</span>':a&&a.can_update?'<span class="svt-t upd">'+t('Update')+'</span>':n&&!n.enabled?'<span class="svt-t">'+t('relay')+'</span>':'';
- // the busiest of CPU, RAM and disk, with its name
- var hot=0,hn='';if(stt&&online(s))[['CPU',+stt.cpu||0],['RAM',pc(stt.mem_used,stt.mem_total)],[t('Disk'),pc(stt.disk_used,stt.disk_total)]].forEach(function(z){if(z[1]>=hot){hot=z[1];hn=z[0]}});
- return '<button type="button" class="svt'+(online(s)?'':' off')+'" onclick="srvOpen(\''+jsa(s.key)+'\')" title="'+esc(s.name)+' · '+esc(st.txt)+'">'+
-  '<span class="dot svt-d '+st.col+'"></span>'+tag+'<span class="svt-f">'+(s.cc?fl(s.cc):isIr(s)?fl('IR'):'🌐')+'</span><b class="svt-n" dir="auto">'+esc(s.name)+'</b>'+
-  '<span class="svt-c">'+(cores.length?cores.map(function(c){return '<i class="'+c[2]+'" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'">'+CORE_SHORT[c[0]]+'</i>'}).join(''):'<i>'+t(isIr(s)?'Tunnels':'Agent')+'</i>')+'</span>'+
-  '<small class="svt-m">'+(online(s)?(n&&n.enabled&&n.users!=null?ic('users',12)+N(n.users)+' · ':'')+(hn?'<span class="'+(hot>=90?'c-r':hot>=75?'c-y':'')+'">'+hn+' '+N(Math.round(hot))+'%</span>':esc(st.txt)):esc(st.txt))+'</small></button>'}
+function srvRow(s){var st=stOf(s),n=s.node,x=statsOf(s),on=online(s),os=(x&&x.os)||{},bar=function(l,p){return '<span class="mini '+lvOf(p)+'"><small>'+t(l)+'</small><i><s style="width:'+Math.round(p)+'%"></s></i><b class="ltr">'+N(Math.round(p))+'%</b></span>'};
+ var tags=coresOf(s).filter(function(c){return c[2]}).map(function(c){return '<i class="'+c[2]+'">'+c[1]+'</i>'}).join('');
+ var todo=!on?t('Not connected'):s.agent&&s.agent.can_update?t('Update ready'):os.reboot?t('Needs a restart'):os.security?N(os.security)+' '+t('security updates'):'';
+ return '<button type="button" class="srvl-r'+(on?'':' off')+'" onclick="srvOpen(\''+jsa(s.key)+'\')"><span class="dot '+st.col+'" title="'+esc(st.txt)+'"></span><span class="srvl-n">'+(s.cc?fl(s.cc):'')+'<b dir="auto">'+esc(s.name)+'</b>'+(s.local?'<em>'+t('Panel')+'</em>':'')+'</span>'+
+  (on&&x?bar('CPU',+x.cpu||0)+bar('RAM',pc(x.mem_used,x.mem_total))+bar('Disk',pc(x.disk_used,x.disk_total)):'<span class="srvl-w">'+t(on?'No numbers yet':'Not connected')+'</span>')+
+  '<span class="srvl-u">'+(todo&&on?'<em class="y">'+esc(todo)+'</em>':n&&n.enabled&&!s.local?N(n.users||0)+' '+t('users'):t(isIr(s)?'Tunnels':s.local?'Panel':'Agent only'))+'</span>'+(tags?'<span class="srvl-c">'+tags+'</span>':'')+'</button>'}
 // the head of a server's window: flag, name, its state and a second line
 function srvHead(s,name,sub){var st=s&&s.key?stOf(s):null;
  return '<div class="mh svh"><div><b style="font-size:17px">'+(s&&s.cc?fl(s.cc)+' ':'')+esc(name||(s&&s.name)||'')+'</b><small>'+(st?'<span class="dot '+st.col+'"></span>'+esc(st.txt):'')+(sub?(st?' · ':'')+sub:'')+'</small></div><button class="ib" onclick="closeModal()" aria-label="'+esc(t('Close'))+'">✕</button></div>'}
 window.srvOpen=function(key,quiet){var s=find(key);if(!s)return;var m=$('#srvm'),top=quiet&&m?$('#mbox').scrollTop:0;
  var ip=srvIp(s),ver=verOf(s);
  modal(srvHead(s,s.name,(ver?'v'+esc(ver):'')+(ip?' · <span class="ltr">'+esc(ip)+'</span>':''))+'<div id="srvm" data-key="'+esc(s.key)+'">'+srvBody(s)+'</div>','wide');
- if(quiet)$('#mbox').scrollTop=top;
- if(!FWD)fwLoad()};
+ if(quiet)$('#mbox').scrollTop=top;};
 window.srvClose=function(){closeModal()};
 // the first entries (and their addresses) of the tunnels that bring this server's ports: where its
 // users can connect instead of its own address (Iran → Turkey → here: Iran)
@@ -188,7 +130,7 @@ function coresOf(s){var n=s.node,i=(n&&n.info)||{},j=s.jobs||{},pt=s.ports||{},o
 // (3.64) one switch per core: tick exactly what this server runs. A core that cannot run here (no VPN part, no
 // agent, or not allowed by the server's role) is shown off with the reason; a core switched off keeps its settings.
 var SW_CORES=[['wg','WireGuard'],['awg','AmneziaWG'],['xray','Xray'],['hy2','Hysteria2']];
-function srvCores(s){var sw=(s.switches&&s.switches.cores)||{},live={};coresOf(s).forEach(function(c){live[c[0]]=c});
+function srvCores(s){if(isIr(s))return '<p class="muted">'+t('Tunnels only: no core runs on a server inside Iran')+'</p>';var sw=(s.switches&&s.switches.cores)||{},live={};coresOf(s).forEach(function(c){live[c[0]]=c});
  var role=(s.switches&&s.switches.role)||'hybrid',roles=s.node?(s.node.id=='local'?['hybrid','panel','gaming','antifilter']:['hybrid','gaming','antifilter','iran']):[];
  return '<div class="kxr-sec">'+t('Cores on this server')+(role!='hybrid'?'<small>'+t('Role')+': '+esc(t(role))+'</small>':'')+'</div>'+
   // (3.70) the server's role: panel and iran run no VPN core and carry no user; gaming = AmneziaWG / WireGuard; antifilter = Xray / Hysteria2
@@ -197,10 +139,11 @@ function srvCores(s){var sw=(s.switches&&s.switches.cores)||{},live={};coresOf(s
   (s.node&&role!='panel'&&role!='iran'?'<label class="f">'+t('Tiers on this server')+'</label><div class="srv-tiers" role="group" data-stiers="'+esc(s.key)+'">'+TIER_KEYS.map(function(k){var on=nodeTiers(s.node).indexOf(k)>=0;
    return '<label class="stc tb-'+k+(on?' on':'')+'"><input type="checkbox" value="'+k+'"'+(on?' checked':'')+'><b dir="auto">'+TIER_NAMES[k]+'</b></label>'}).join('')+'</div>':'')+
   '<div class="core-sw" role="group" aria-label="'+esc(t('Cores on this server'))+'">'+SW_CORES.map(function(c){var x=sw[c[0]]||{can:false,on:false,why:''},l=live[c[0]];
+   var cs=cxState(s,c[0]);
    return '<label class="csw'+(x.on?' on':'')+(x.can?'':' dis')+'" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'"'+(x.why?' title="'+esc(t(x.why))+'"':'')+'>'+
-    '<span class="nm"><b>'+c[1]+'</b><small>'+(x.can?(l&&l[3]?'<span class="ltr">'+esc(String(l[3]))+'</span>':t(x.on?'On':'Off')):esc(t(x.why||'Not available')))+'</small></span>'+
+    '<span class="nm"><b>'+c[1]+'</b><small>'+(x.can?'<span class="c-'+cs.c+'">'+cs.t+'</span>':esc(t(x.why||'Not available')))+'</small></span>'+
     '<span class="sw"><input type="checkbox" data-csw="'+c[0]+'" data-key="'+esc(s.key)+'"'+(x.on?' checked':'')+(x.can||x.on?'':' disabled')+' aria-label="'+esc(c[1])+'"><span></span></span></label>'}).join('')+'</div>'+
-  '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('Switched off, a core stops and closes its port; its settings stay for when it is switched on again.')+(s.switches&&s.switches.vpn_part===false&&s.agent?' '+t('WireGuard, AmneziaWG and Hysteria2 are not installed here yet: switching one on installs them (a few minutes), inside Iran as abroad.'):'')+'</p>'}
+  '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('A switch installs a core that is not here yet, only that one. Off: it stops, its port closes and its settings stay.')+'</p>'}
 // (3.78) a tier tag was flipped: at least one stays; users without their own server list follow on the next sync
 document.addEventListener('change',function(e){var x=e.target,g=x&&x.closest&&x.closest('[data-stiers]');if(!g)return;
  var on=$$('input',g).filter(function(c){return c.checked}).map(function(c){return c.value});
@@ -210,9 +153,8 @@ document.addEventListener('change',function(e){var x=e.target,g=x&&x.closest&&x.
 // (3.70) a role was picked: the panel saves it, the server follows on its next sync
 document.addEventListener('change',function(e){var x=e.target;if(!x||!x.dataset||!x.dataset.srole)return;x.disabled=true;
  api('POST','/api/servers/'+encodeURIComponent(x.dataset.srole)+'/role',{role:x.value}).then(function(){toast(t('Saved'));load(true)}).catch(function(err){x.disabled=false;fail(err)})});
-// a core switch was flipped: the panel switches it, the server follows on its next sync
-document.addEventListener('change',function(e){var x=e.target;if(!x||!x.dataset||!x.dataset.csw)return;var b={};b[x.dataset.csw]=x.checked;x.disabled=true;
- api('POST','/api/servers/'+encodeURIComponent(x.dataset.key)+'/cores',b).then(function(){toast(t('Saved'));load(true)}).catch(function(err){x.checked=!x.checked;x.disabled=false;fail(err)})});
+// a core switch was flipped
+document.addEventListener('change',function(e){var x=e.target;if(x&&x.dataset&&x.dataset.csw)coreSwitch(x.dataset.key,x.dataset.csw,x.checked,x)});
 function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
  var st=[];
  if(!s.local)st.push(t('agent')+': <b>'+(a?(a.online?t('Connected'):t('Not connected')):'—')+'</b>');
@@ -221,32 +163,28 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
  var mst=a&&a.stats;if(!n&&mst&&mst.uptime)st.push(t('Up')+' '+N(Math.floor(mst.uptime/86400))+' '+t('days'));
  if(!n&&mst&&mst.tcp!=null)st.push('TCP '+N(mst.tcp)+' · UDP '+N(mst.udp||0));
  if(!s.local&&a&&a.last_seen&&!a.online)st.push(t('Last contact')+' '+ago(a.last_seen));
- var miss='';
- if(!n&&a){var su=s.setup||null;
-  if(s.pending&&!a.last_seen)miss='<div class="kxc-miss"><span>'+t('Waiting for this server: run its command')+'</span><button class="b2 sm" onclick="srvCmd(\''+jsa(k)+'\')">'+t('Show command')+'</button></div>';
-  // inside Iran or abroad, the same (3.65): no VPN part yet = a relay; switching a VPN core on (Cores) installs it
-  else if(su&&su.state=='running'||(s.switches&&s.switches.installing&&!(su&&su.state=='failed')))miss='<div class="kxc-miss"><span class="spin"></span><span>'+t('Installing the VPN part…')+'</span>'+(su&&su.tail?'<pre>'+esc(su.tail)+'</pre>':'')+'</div>';
-  else miss='<div class="kxc-miss"><span>'+(su&&su.state=='failed'?'<b class="bad2">'+t('VPN install failed')+'</b>':t('VPN is not installed on this server'))+'</span><button class="b2 sm" onclick="srvComplete(\''+jsa(k)+'\',1)">'+t(su&&su.state=='failed'?'Try again':'Install VPN')+'</button>'+(su&&su.state=='failed'&&su.tail?'<pre>'+esc(su.tail)+'</pre>':'')+'</div>'}
- if(n&&!a&&!s.local)miss='<div class="kxc-miss"><span>'+t('Tunnels, Xray and DNS are not installed on this server')+'</span><button class="b2 sm" onclick="srvComplete(\''+jsa(k)+'\',1)">'+t('Install')+'</button></div>';
+ var miss='',su=s.setup||null;
+ if(a&&s.pending&&!a.last_seen)miss='<div class="kxc-miss"><span>'+t('Waiting for this server: run its command')+'</span><button class="b2 sm" onclick="srvCmd(\''+jsa(k)+'\')">'+t('Show command')+'</button></div>';
+ else if(su&&su.state=='running')miss='<div class="kxc-miss"><span class="spin"></span><span>'+t('Installing…')+'</span></div>';
+ else if(su&&su.state=='failed')miss='<div class="kxc-miss"><span><b class="bad2">'+t('The install failed')+'</b></span><button class="b2 sm" onclick="srvComplete(\''+jsa(k)+'\',1)">'+t('Try again')+'</button>'+(su.tail?'<pre>'+esc(su.tail)+'</pre>':'')+'</div>';
+ if(n&&!a&&!s.local)miss='<div class="kxc-miss"><span>'+t('The server agent is not installed here: no tunnel and no Xray')+'</span><button class="b2 sm" onclick="srvComplete(\''+jsa(k)+'\',1)">'+t('Install')+'</button></div>';
  // the server in three parts (one shown at a time): settings, cores and network, control and agent
  var tab=SV.tab[s.key]||'base',part=function(k){return '<div class="sxp" data-p="'+k+'"'+(k==tab?'':' hidden')+'>'};
  var h='<div class="kxr-line">'+st.join('<span>·</span>')+'</div>'+miss+
-  '<div class="seg sxt" role="tablist">'+[['base','Settings'],['net','Cores'],['ctl','Control']].concat(s.local||a?[['fw','Firewall']]:[]).map(function(z){return '<button type="button" role="tab" data-t="'+z[0]+'" aria-selected="'+(z[0]==tab)+'" class="'+(z[0]==tab?'on':'')+'" onclick="srvTab(\''+jsa(k)+'\',\''+jsa(z[0])+'\')">'+t(z[1])+'</button>'}).join('')+'</div>'+
+  '<div class="seg sxt" role="tablist">'+[['base','Settings'],['net','Cores'],['ctl','Control']].map(function(z){return '<button type="button" role="tab" data-t="'+z[0]+'" aria-selected="'+(z[0]==tab)+'" class="'+(z[0]==tab?'on':'')+'" onclick="srvTab(\''+jsa(k)+'\',\''+jsa(z[0])+'\')">'+t(z[1])+'</button>'}).join('')+'</div>'+
   part('base')+'<div class="kxr-sec">'+t('Server settings')+'</div><div class="kxf">'+
   '<div><label class="f">'+t('Name')+'</label><input id="sx_nm" value="'+esc(s.name)+'" maxlength="40"></div>'+
   '<div><label class="f">'+t('Location')+'</label><div class="seg kxseg" id="sx_loc"><button type="button" data-l="abroad" class="'+(isIr(s)?'':'on')+'">'+t('Abroad')+'</button><button type="button" data-l="iran" class="'+(isIr(s)?'on':'')+'">'+t('Iran')+'</button></div></div>'+
-  (a?'<div class="wide"><label class="f">'+t('Address other servers use to reach it (optional)')+'</label><input id="sx_ad" class="ltr" value="'+esc(a.addr||'')+'" placeholder="'+esc(a.ip||'')+'"></div>':'')+
+  (a?'<div class="wide"><label class="f" for="sx_ad">'+t('Main address (domain or IP)')+'</label><input id="sx_ad" class="ltr" value="'+esc(s.main||'')+'" placeholder="'+esc(a.ip||'')+'"><small class="hint">'+t('Users, tunnels and the other servers reach it here. Tunnels that use the old address follow the new one.')+'</small></div>'+
+   '<div class="wide"><label class="f" for="sx_cdn">'+t('CDN address (optional)')+'</label><input id="sx_cdn" class="ltr" value="'+esc(s.cdn||'')+'" placeholder="cdn.example.com"><small class="hint">'+t('Another domain of this server behind Cloudflare (orange cloud, SSL mode Full). An inbound or a WSS tunnel uses it only where you choose it.')+'</small></div>':'')+
   (s.domain&&!s.local?'<div class="wide"><label class="chk" style="margin:0"><input type="checkbox" id="sx_ssl"'+(s.ssl!==false?' checked':'')+'>'+t('Get SSL by itself (Let\'s Encrypt)')+'</label><small class="muted">'+t('Used by its install command (Show command).')+'</small></div>':'')+
   (n?'<div class="wide"><label class="f">'+t('Note')+'</label><input id="sx_no" value="'+esc(n.note||'')+'"></div>':'')+'</div>';
  var netH='';
  // its VPN: who is sent there and where they connect
- if(n){var own=!n.endpoint||n.endpoint_mode=='panel',ents=entriesOf(s);
+ if(n){
   netH+='<div class="kxr-sec">VPN</div>'+
    '<div class="kxsw"><span>'+t('VPN for users')+'<small>'+t(n.enabled?'VPN serves users':'VPN is installed but serves nobody (a relay)')+'</small></span>'+sw('',n.enabled,"srvVpn('"+jsa(k)+"',this.checked)")+'</div>'+
    '<label class="kxsw" style="cursor:pointer"><span>'+t('Users without their own server list get this server')+'</span><input type="checkbox" id="sx_acc" style="width:auto"'+(n.accept_all?' checked':'')+'></label>'+
-   '<div class="kxf" style="margin-top:4px"><div class="wide"><label class="f">'+t('Users connect to')+'</label><input id="sx_ep" class="ltr" value="'+esc(s.local&&own?'':n.endpoint||'')+'" placeholder="'+esc(n.effective_endpoint||'')+'">'+
-   (ents.length?'<div class="kxchips">'+ents.map(function(e){return '<button type="button" class="'+(n.endpoint==e.host?'on':'')+'" onclick="$(\'#sx_ep\').value=\''+jsa(e.host)+'\';$(\'#sx_ep\').dispatchEvent(new Event(\'input\',{bubbles:true}))">'+t('Through')+' '+esc(e.name)+' · <span class="ltr">'+esc(e.host)+'</span></button>'}).join('')+
-    '<button type="button" onclick="$(\'#sx_ep\').value=\''+jsa(srvIp(s))+'\';$(\'#sx_ep\').dispatchEvent(new Event(\'input\',{bubbles:true}))">'+t("This server's own address")+'</button></div>':'')+'</div></div>'+
    (s.local?'':'<div class="kxf" style="margin-top:4px"><div class="wide"><label class="f">'+t('Server domain')+'</label><div style="display:flex;gap:6px"><input id="sx_dom" class="ltr" value="'+esc(urlHost(n.address))+'" placeholder="node1.example.com"><button type="button" class="btn sm" onclick="srvDomain(\''+jsa(k)+'\',this)">'+t('Change domain')+'</button></div><small class="muted">'+t('Point the new domain to this server first (an A record, no Cloudflare proxy). The server gets SSL for it, then the panel and the configs move to it; if anything fails, nothing changes.')+'</small></div></div>')+
    (s.local?'':'<details class="box"><summary>'+t('Advanced')+'</summary><div class="kxf"><div class="wide"><label class="f">'+t('API address')+'</label><input id="sx_api" class="ltr" value="'+esc(n.address||'')+'"></div>'+
     '<div><label class="f">'+t('Node token')+'</label><input id="sx_tok" class="ltr" placeholder="'+t('empty = keep it')+'"></div>'+
@@ -274,17 +212,21 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
  // every server with an agent (Iran and abroad alike): the same controls on its agent
  if(a&&!s.local){var ai=a.id;
   agB.push(bt('',"agHealth('"+jsa(ai)+"')",'♡','Health'),
-   bt(a.can_update?'okb':'',"srvUpdate('"+jsa(k)+"')",'⇪',a.can_update?'Update this server':'Update agent'),bt('',"tunSrvEdit('"+jsa(ai)+"')",ic('tunnel',13),'Tunnel agent settings'))}
+   bt(a.can_update?'okb':'',"srvUpdate('"+jsa(k)+"')",'⇪',a.can_update?'Update this server':'Update agent'))}
  if(!s.local)srvB.push(bt('',"srvCmd('"+jsa(k)+"')",ic('link',13),'Show command'));
  if(a&&!s.local)srvB.push(bt('',"srvReplace('"+jsa(a.id)+"')",ic('move',13),'Replace the machine'));
  // the panel server itself moves with everything it holds (Backup › Move)
  if(s.local)srvB.push(bt('',"srvMovePanel()",ic('move',13),'Move the panel to a new server or IP'));
- h+=grp(t('VPN part'),n?(n.online||s.local?t('Connected'):t('Not connected')):'',vpnB)+grp(t('Agent'),a&&!s.local?(a.online?t('Connected'):t('Not connected'))+(a.version?' · v'+esc(a.version):''):'',agB)+grp(t('Server'),'',srvB);
+ // the operating system: what waits there, and the two things that settle it
+ var os=(stt&&stt.os)||null,osB=[],osT='';
+ if(os){var jb=(os.jobs||{}).os||{};osT=jb.state=='running'?t('Updating…'):os.updates?N(os.updates)+' '+t('updates')+(os.security?' · '+N(os.security)+' '+t('for security'):''):t('Up to date');
+  if(jb.state=='failed')osT=t('The last update failed');if(os.reboot)osT+=' · '+t('needs a restart');
+  osB.push(bt(os.updates?'okb':'',"srvUpkeep('"+jsa(k)+"','os')",'⇪','Update the system'),bt(os.reboot?'okb':'',"srvUpkeep('"+jsa(k)+"','reboot')",'↻','Restart the server'))}
+ h+=grp(t('Operating system'),osT,osB)+grp(t('VPN part'),n?(n.online||s.local?t('Connected'):t('Not connected')):'',vpnB)+grp(t('Agent'),a&&!s.local?(a.online?t('Connected'):t('Not connected'))+(a.version?' · v'+esc(a.version):''):'',agB)+grp(t('Server'),'',srvB);
+ if(s.local)h+='<div class="svc-g"><div class="kxr-sec">'+t('Services on this server')+'</div><div id="svcs" class="svcs"></div></div>';
  if(!s.local)h+='<div class="ku-danger">'+(n&&a?'<button class="b2 sm bd" onclick="srvDropVpn(\''+jsa(k)+'\')">'+t('Remove the VPN from this server')+'</button> ':'')+'<button class="b2 sm bd" onclick="srvDel(\''+jsa(k)+'\')">'+ic('trash',13)+' '+t('Delete server')+'</button></div>';
  h+='</div>';
- // its firewall: the switch and every open port with what it is for
- if(s.local||a){var fk=s.local?'local':a.id;h+=part('fw')+(FWD&&FWD[fk]?(FWD[fk].knows?fwHead(fk):'')+fwTable(fk):'<p class="muted">'+t('Loading…')+'</p>')+'</div>'}
- setTimeout(function(){$$('#sx_loc button').forEach(function(b){b.onclick=function(){$$('#sx_loc button').forEach(function(z){z.classList.toggle('on',z==b)});var bb=b.closest('.kxr-b,#srvm');if(bb)bb.dataset.dirty='1'}})},0);
+ setTimeout(function(){var sv=$('#svcs');if(sv){sv.onclick=function(e){var b=e.target.closest('[data-svc]');if(b&&!b.disabled)svc(b.dataset.svc,b.dataset.act)};sysSvcLoad()}$$('#sx_loc button').forEach(function(b){b.onclick=function(){$$('#sx_loc button').forEach(function(z){z.classList.toggle('on',z==b)});var bb=b.closest('.kxr-b,#srvm');if(bb)bb.dataset.dirty='1'}})},0);
  return h}
 
 // The tunnel of a server: on/off, the Iran address (chips: the first server of each tunnel that ends here)
@@ -300,19 +242,21 @@ function tunBox(s){var tn=s.tunnel||{},n=s.node,ents=entriesOf(s);
   (rows?'<div class="kxtun"><div class="muted" style="font-size:12px;margin-bottom:4px">'+t('Ports through the tunnel')+'</div>'+rows+'</div>':'')}
 
 // Save of the open server: its name, place and address (the server), who gets it and where users connect (its VPN)
-// the VPN part off an Iran server (or all of them): tunnels and Xray stay
-window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG and Hysteria2 from this server? Its tunnels and Xray stay. Install VPN brings them back.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
+// what the operating system of a server waits for: its updates, or a restart
+window.srvUpkeep=function(key,what){var s=find(key)||{};
+ kAsk(t(what=='os'?'Update the operating system of {s}? It runs in the background; its services may restart for a moment.':'Restart {s} now? Its users and tunnels are cut off for about a minute.').replace('{s}',s.name||''),t('Operating system')).then(function(ok){if(ok)api('POST','/api/servers/'+q(key)+'/upkeep',{what:what}).then(function(){toast(t('Sent: the server does it within a few seconds'))}).catch(fail)})};
+window.srvDropVpn=function(key){kAsk(t('Remove WireGuard, AmneziaWG and Hysteria2 from this server? Its tunnels and Xray stay. A core comes back with its switch.'),'',t('Remove'),1).then(function(ok){if(!ok)return;
  api('POST','/api/servers/'+q(key)+'/drop-vpn').then(function(r){if(window.kdFollowRemoval)kdFollowRemoval(r.removal);srvClose();load(true)}).catch(fail)})};
 window.srvSave=function(key){var s=find(key);if(!s)return;var n=s.node,a=s.agent,jobs=[];
  var loc=(($$('#sx_loc button.on')[0]||{}).dataset||{}).l||(isIr(s)?'iran':'abroad');
- var b={name:$('#sx_nm').value.trim(),loc:loc};if($('#sx_ad'))b.addr=$('#sx_ad').value.trim();if($('#sx_ssl'))b.ssl=$('#sx_ssl').checked;
+ var b={name:$('#sx_nm').value.trim(),loc:loc};if($('#sx_ad')&&$('#sx_ad').value.trim()!=(s.main||''))b.addr=$('#sx_ad').value.trim();if($('#sx_cdn'))b.cdn=$('#sx_cdn').value.trim();if($('#sx_ssl'))b.ssl=$('#sx_ssl').checked;
  if($('#sx_tn'))b.tunnel={name:$('#sx_tn').value.trim()};
- jobs.push(api('PUT','/api/servers/'+q(key),b));
- if(n){var ep=$('#sx_ep').value.trim(),nb={note:$('#sx_no')?$('#sx_no').value:n.note,accept_all:$('#sx_acc').checked,endpoint_mode:ep?'custom':'panel',endpoint:ep};
-  if(!s.local&&!ep){nb.endpoint_mode='custom';nb.endpoint=srvIp(s)||n.endpoint}
+ jobs.push(function(){return api('PUT','/api/servers/'+q(key),b)});
+ if(n){var nb={note:$('#sx_no')?$('#sx_no').value:n.note,accept_all:$('#sx_acc').checked};
   if($('#sx_api')){var ad=$('#sx_api').value.trim();if(ad)nb.address=ad;if($('#sx_tok').value.trim())nb.token=$('#sx_tok').value.trim();nb.insecure=$('#sx_ins').checked}
-  jobs.push(api('PUT','/api/nodes/'+q(n.id),nb))}
- Promise.all(jobs).then(function(){toast(t('Saved'));srvClose();load(true)}).catch(fail)};
+  jobs.push(function(){return api('PUT','/api/nodes/'+q(n.id),nb)})}
+ // one after the other: both write the server's address
+ jobs.reduce(function(p,f){return p.then(f)},Promise.resolve()).then(function(){toast(t('Saved'));srvClose();load(true)}).catch(fail)};
 
 // the host of an https://host:port address ("" when it is not one)
 function urlHost(a){try{return new URL(a).hostname.replace(/^\[|\]$/g,'')}catch(e){return ''}}
@@ -328,31 +272,20 @@ window.srvFind=find;
 window.srvUpdate=function(k){api('POST','/api/servers/'+encodeURIComponent(k)+'/update').then(function(r){toast(t('The server takes the new version in a minute')+' (v'+r.version+')');setTimeout(function(){load(true)},60000)}).catch(fail)};
 
 // ---------------------------------------------------------------- add a server (one command)
-var SA_CORES=[['wg','WireGuard',1],['awg','AmneziaWG',1],['xray','Xray',0],['hy2','Hysteria2',1]];
 window.srvAdd=function(loc){loc=loc=='iran'?'iran':'abroad';
- modal(mhead(t('Add server'))+
-  '<p class="muted" style="margin:0 0 8px">'+t('Everything is installed on the server (VPN, tunnels, Xray) with one command. Off = installed, but no user is sent there (an Iran relay).')+'</p>'+
-  '<div id="sa_in"><label class="f">'+t('Server name')+'</label><input id="sa_nm" placeholder="Germany-1" maxlength="40">'+
+ modal(mhead(t('Add server'))+'<div id="sa_in"><label class="f" for="sa_nm">'+t('Name')+'</label><input id="sa_nm" placeholder="Germany-1" maxlength="40">'+
   '<label class="f">'+t('Location')+'</label><div class="seg kxseg" id="sa_loc"><button type="button" data-l="abroad">'+t('Abroad')+'</button><button type="button" data-l="iran">'+t('Inside Iran')+'</button></div>'+
-  '<label class="f">'+t('Domain (optional, for a real SSL certificate)')+'</label><input id="sa_dm" class="ltr" placeholder="de1.example.com" autocomplete="off" autocapitalize="off">'+
-  '<label class="chk" style="margin-top:10px"><input type="checkbox" id="sa_ssl">'+t('Get SSL by itself (Let\'s Encrypt)')+'</label><p class="muted" style="font-size:12px;margin:2px 2px 0">'+t('The domain must point straight at this server (no Cloudflare proxy) and port 80 must be open. Off, or when it fails: a self-signed certificate, the install goes on.')+'</p>'+
-  '<label class="chk" style="margin-top:10px"><input type="checkbox" id="sa_vpn">'+t('Serve VPN users on this server')+'</label>'+
-  // the six cores: every one is installed, the ticked ones are switched on when the server joins
-  '<div id="sa_cw"><label class="f">'+t('Cores switched on')+'</label><div class="core-sw sa-cores">'+SA_CORES.map(function(c){return '<label class="csw" style="--pc:'+(PCOL[c[0]]||'var(--a)')+'" data-vpn="'+c[2]+'"><span class="nm"><b>'+c[1]+'</b><small>'+t(c[2]?'VPN part':'Server agent')+'</small></span><span class="sw"><input type="checkbox" data-core="'+c[0]+'" aria-label="'+esc(c[1])+'"><span></span></span></label>'}).join('')+'</div>'+
-  '<p class="muted" style="font-size:12px;margin:4px 2px 0">'+t('All are installed; the ticked ones start as soon as the server joins, the rest stay off until you switch them on (Servers › the server › Cores).')+'</p></div>'+
-  '<button class="btn" style="width:100%;margin-top:12px" id="sa_go">'+t('Create command')+'</button></div><div id="sa_out"></div>','wide');
- // without the VPN part only the agent's core (Xray) can be ticked
- var showCores=function(){var v=$('#sa_vpn').checked;$$('#sa_cw .csw').forEach(function(l){var off=l.dataset.vpn=='1'&&!v,x=$('input',l);l.classList.toggle('dis',off);x.disabled=off;if(off)x.checked=false;l.classList.toggle('on',x.checked)})};
- $$('#sa_cw input').forEach(function(x){x.addEventListener('change',showCores)});
- // inside Iran and abroad the same cores and defaults (3.65); only SSL starts off in Iran (port 80 is often closed there)
- var setLoc=function(l){loc=l;$$('#sa_loc button').forEach(function(b){b.classList.toggle('on',b.dataset.l==l)});$('#sa_ssl').checked=l!='iran'};
- $('#sa_vpn').checked=true;$$('#sa_cw input').forEach(function(x){x.checked=x.dataset.core=='wg'||x.dataset.core=='awg'});showCores();
- $('#sa_vpn').onchange=showCores;
+  '<p class="hint" id="sa_ir">'+t('A server inside Iran only carries tunnels: no core is installed on it.')+'</p>'+
+  '<div id="sa_ab"><label class="f">'+t('Cores to install')+'</label><div class="core-sw sa-cores">'+CORE4.map(function(c){return '<label class="csw"><span class="nm"><b>'+c[1]+'</b></span><span class="sw"><input type="checkbox" data-core="'+c[0]+'" aria-label="'+esc(c[1])+'"><span></span></span></label>'}).join('')+'</div><p class="hint">'+t('Only what you tick is installed. Others can be added later with their switch.')+'</p>'+
+  '<label class="f" for="sa_dm">'+t('Domain (optional, for a real SSL certificate)')+'</label><input id="sa_dm" class="ltr" placeholder="de1.example.com" autocomplete="off" autocapitalize="off"><p class="hint">'+t('It must point straight at the server, not through a CDN, with port 80 open. Without it the server makes its own certificate.')+'</p></div>'+
+  '<label class="ku-sw" for="sa_fw"><span class="ku-swt"><b>'+t('Firewall')+'</b><small>'+t('Only SSH and the ports of the panel stay open there')+'</small></span><span class="sw"><input type="checkbox" id="sa_fw" checked><span></span></span></label>'+
+  '<button class="btn u-wfull u-mt3" id="sa_go">'+t('Create command')+'</button></div><div id="sa_out"></div>','wide');
+ var setLoc=function(l){loc=l;$$('#sa_loc button').forEach(function(b){b.classList.toggle('on',b.dataset.l==l)});$('#sa_ab').hidden=l=='iran';$('#sa_ir').hidden=l!='iran'};
  $$('#sa_loc button').forEach(function(b){b.onclick=function(){setLoc(b.dataset.l)}});setLoc(loc);
- $('#sa_go').onclick=function(){var me=this;me.disabled=true;
-  api('POST','/api/servers',{name:$('#sa_nm').value,loc:loc,domain:$('#sa_dm').value,vpn:$('#sa_vpn').checked,ssl:$('#sa_ssl').checked,
-   cores:$$('#sa_cw input').filter(function(x){return x.checked}).map(function(x){return x.dataset.core})}).then(function(r){
-   $('#sa_in').classList.add('hide');showCmd(r.command,r.ports,r.id);load(true)}).catch(function(e){me.disabled=false;fail(e)})}};
+ $('#sa_go').onclick=function(){var me=this,ir=loc=='iran',cores=ir?[]:$$('#sa_ab [data-core]').filter(function(x){return x.checked}).map(function(x){return x.dataset.core}),dom=ir?'':$('#sa_dm').value.trim();
+  if(!ir&&!cores.length)return toast(t('Tick at least one core'),1);me.disabled=true;
+  api('POST','/api/servers',{name:$('#sa_nm').value,loc:loc,domain:dom,ssl:!!dom,vpn:cores.some(function(c){return c!='xray'}),agent_only:ir,cores:cores,firewall:$('#sa_fw').checked}).then(function(r){
+   $('#sa_in').classList.add('hide');showCmd(r.command,cores.length?r.ports:null,r.id);load(true)}).catch(function(e){me.disabled=false;fail(e)})}};
 
 function showCmd(cmd,ports,id){var o=$('#sa_out')||$('#mbox');if(!o)return;
  o.innerHTML='<label class="f">'+t('Run this on the new server, as root (Ubuntu / Debian)')+'</label><pre class="cmd" id="sa_cmd">'+esc(cmd)+'</pre>'+
@@ -399,16 +332,10 @@ window.srvComplete=function(key,vpn){var s=find(key)||{};
   '<div class="g2" style="margin-top:12px"><button class="b2" onclick="closeModal()">'+t('Cancel')+'</button><button class="btn" id="sc_go">'+t('Install VPN')+'</button></div>');
  $('#sc_go').onclick=function(){var me=this;me.disabled=true;api('POST','/api/servers/'+q(key)+'/complete',{vpn:$('#sc_vpn').checked,domain:$('#sc_dm').value}).then(function(){closeModal();toast(t('Installing the VPN part…'));setTimeout(function(){load(true)},6000)}).catch(function(e){me.disabled=false;fail(e)})}};
 
-// Delete the whole server. When tunnels use it, they are named and can go with it (the Iran entry drops
-// them too and closes their ports).
-window.srvDel=function(key,withTun){var s=find(key)||{};
- if(!withTun&&!confirm(t('Delete this whole server? Everything Kanki installed on it (VPN, tunnels, Xray) is removed from the server and from the panel, and the server uninstalls itself.')+' ('+(s.name||'')+')'))return;
- toast(t('Removing…'));
- api('DELETE','/api/servers/'+q(key)+(withTun?'?tunnels=1':'')).then(function(){toast(t('Removed'));srvClose();load(true)}).catch(function(e){
-  var tl=e&&e.data&&e.data.tunnels;
-  if(tl&&tl.length){var names=tl.map(function(x){var o=find(x.other)||{};return '• '+x.name+(o.name?' ↔ '+o.name:'')}).join('\n');
-   if(confirm(t('These tunnels use this server:')+'\n'+names+'\n\n'+t('Delete them too? The other server drops them and closes their ports.')))srvDel(key,1);return}
-  fail(e)})};
+// Delete the whole server, and every tunnel that starts or ends on it (the other side stops them and closes their ports)
+window.srvDel=function(key){var s=find(key)||{},sid=s.agent?s.agent.id:'',tl=((TN.d&&TN.d.tunnels)||[]).filter(function(x){return sid&&(x.entry==sid||x.exit==sid)});
+ kAsk(t('Delete {s}? Everything Kanki put on it is removed there and here: its cores, settings, logs and numbers.').replace('{s}',s.name||'')+(tl.length?' '+t('These tunnels go with it: {l}. The other server stops them and closes their ports.').replace('{l}',tl.map(function(x){return x.name}).join('، ')):''),t('Delete server'),t('Delete'),1).then(function(ok){if(!ok)return;
+  toast(t('Removing…'));api('DELETE','/api/servers/'+q(key)+'?tunnels=1').then(function(){toast(t('Removed'));srvClose();load(true)}).catch(fail)})};
 
 window.srvFixPorts=function(){if(!confirm(t("Users' WireGuard / AmneziaWG files of the moved server must be downloaded again (subscription links and the app update by themselves). Continue?")))return;
  toast(t('Checking…'));api('POST','/api/servers/fix-ports').then(function(r){var m=r.moved||[];
@@ -427,9 +354,6 @@ window.srvProtoAll=function(pa,add){if(!confirm(t(add?'Turn this on for every us
 
 
 // ---------------------------------------------------------------- adding a server
-// Add node (dashboard) and + Server (tunnels) open the one Add server
-window.nodeAdd=function(){srvAdd('abroad')};
-window.tunServerAdd=function(){srvAdd('iran')};
 // the servers again (after an action): this page redraws; elsewhere only the data is fetched
 window.loadNodes=function(){if(S.page=='nodes'&&$('#svp_g'))return load(true);
  api('GET','/api/nodes').then(function(n){S.nodes=n}).catch(fail);
@@ -438,7 +362,3 @@ window.loadNodes=function(){if(S.page=='nodes'&&$('#svp_g'))return load(true);
 
 
 })();
-
-
-// a server just made inside an add form becomes the form's choice (an option of its own, chosen)
-function srvPickMade(sel,r,name){var el=$(sel);if(!el)return;var o=document.createElement('option');o.value=r.id;o.textContent=name;el.insertBefore(o,el.firstChild.nextSibling);el.value=r.id}

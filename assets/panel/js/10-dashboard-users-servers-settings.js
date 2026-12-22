@@ -1,62 +1,9 @@
-// ---------------------------------------------------------------- dashboard (live)
-var DB={h:{},last:null,iv:+lsGet('kk_div')||2,paused:false,cpu:0,max:60,peak:{rx:0,tx:0},sys:null,ov:null};
 var SVN={wireguard:'WireGuard',amneziawg:'AmneziaWG',hysteria2:'Hysteria2',web:'Web (Caddy)',panel:'Kanki Panel',node:'Node agent'};
-function dbReset(){DB.h={cpu:[],ram:[],swap:[],disk:[],rx:[],tx:[],tcp:[],udp:[]};DB.last=null;DB.cpu=0;DB.peak={rx:0,tx:0};DB.sys=null;DB.paused=false;DB.dp=null}
-function pushH(k,v){var a=DB.h[k];a.push(v);if(a.length>DB.max)a.shift()}
-function pc(u,tt){return tt>0?Math.max(0,Math.min(100,100*u/tt)):0}
-function rate(b){b=+b||0;var u=['B/s','KB/s','MB/s','GB/s'],i=0;while(b>=1024&&i<3){b/=1024;i++}return (i==0||b>=100?Math.round(b):b.toFixed(b>=10?1:2))+' '+u[i]}
-function upt(s){s=Math.floor(+s||0);var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?N(d)+' '+t('days')+' ':'')+N(p2(h))+':'+N(p2(m))}
-function gcard(id,title,icon){return '<div class="kg-gauge" id="gc_'+id+'">'+
- '<svg class="kg-ring" viewBox="0 0 80 80" aria-hidden="true"><circle class="kg-rb" cx="40" cy="40" r="34"/><circle class="kg-rf" id="rf_'+id+'" cx="40" cy="40" r="34" transform="rotate(-90 40 40)" stroke-dasharray="0 213.6"/><text class="kg-rt" id="rt_'+id+'" x="40" y="46" text-anchor="middle">—</text></svg>'+
- '<div class="kg-gi"><span class="kg-gl">'+icon+'<span>'+t(title)+'</span></span><b id="gv_'+id+'">—</b><small id="gs_'+id+'">&nbsp;</small></div><div class="ch kg-gch" id="ch_'+id+'"></div></div>'}
-function setRing(id,p,val,sub){var f=$('#rf_'+id);if(!f)return;f.setAttribute('stroke-dasharray',(p*2.136).toFixed(1)+' 213.6');
- $('#gc_'+id).className='kg-gauge'+(p>=90?' hot':p>=70?' warm':'');$('#rt_'+id).textContent=N(Math.round(p))+'%';
- $('#gv_'+id).innerHTML=/^[\d۰-۹]/.test(val)?'<bdi class="ltr">'+esc(val)+'</bdi>':esc(val);$('#gs_'+id).textContent=sub||' '}
-function dashTimers(){clearInterval(S.timer);clearInterval(S.timer2);clearInterval(S.timer3);S.timer=setInterval(dashTick,DB.iv*1000);S.timer2=setInterval(dashSys,refreshMs());S.timer3=setInterval(function(){if(S.page=='dash'&&document.visibilityState=='visible')dashErrs()},30000)}
-function dashLive(state){var l=$('#d_live');if(!l)return;l.className='live'+(state?' '+state:'');$('#d_lt').textContent=state=='bad'?t('Reconnecting…'):state=='off'?t('Paused'):t('Live')}
-function goUsers(f){S.goF=f;S.q='';S.pg=1;S.pf='all';location.hash='#users'}
-function dashTick(){if(S.page!='dash'||DB.paused||document.visibilityState!='visible')return;
- api('GET','/api/live').then(function(l){if(S.page!='dash')return;var p=DB.last,cpu=DB.cpu,rxs=0,txs=0;
-  if(p&&l.cpu_total>p.cpu_total){var dT=l.cpu_total-p.cpu_total,dI=l.cpu_idle-p.cpu_idle,inst=Math.max(0,Math.min(100,100*(1-dI/dT)));
-   // (3.71) an average that follows the CPU over ~10 s, held near what the load average says: one busy moment is not a busy server
-   cpu=p?(DB.cpu*0.7+inst*0.3):inst;var ld=100*((l.load&&l.load[0])||0)/(l.cores||1);if(cpu>ld+35)cpu=(cpu+ld+35)/2}
-  else if(!p)cpu=Math.min(100,100*((l.load&&l.load[0])||0)/(l.cores||1));
-  if(p&&l.ts>p.ts){var sec=(l.ts-p.ts)/1000;rxs=Math.max(0,(l.net_rx-p.net_rx)/sec);txs=Math.max(0,(l.net_tx-p.net_tx)/sec)}
-  DB.last=l;DB.cpu=cpu;
-  pushH('cpu',cpu);pushH('ram',pc(l.mem_used,l.mem_total));pushH('swap',pc(l.swap_used,l.swap_total));
-  if(p){pushH('rx',rxs);pushH('tx',txs);if(rxs>DB.peak.rx)DB.peak.rx=rxs;if(txs>DB.peak.tx)DB.peak.tx=txs}
-  pushH('tcp',l.tcp_est);pushH('udp',l.udp);if(DB.dp!=null)pushH('disk',DB.dp);
-  dashLive('');dashDraw(rxs,txs)}).catch(function(){dashLive('bad')})}
-function dashDraw(rxs,txs){var l=DB.last;if(!l||!$('#d_sub'))return;
- $('#d_sub').textContent=(l.host||'server')+' · '+(l.kernel||'')+' · '+t('Uptime')+' '+upt(l.uptime);
- var cpu=DB.cpu,rp=pc(l.mem_used,l.mem_total),sp=pc(l.swap_used,l.swap_total);
- setRing('cpu',cpu,N(((l.load||[0])[0]||0).toFixed(2)),t('Load')+' · '+N(l.cores>0?l.cores:(navigator.hardwareConcurrency?'?':'—'))+' '+t('CPU cores'));
- setRing('ram',rp,N(bytes(l.mem_used))+' / '+N(bytes(l.mem_total)),'');
- setRing('swap',sp,l.swap_total>0?N(bytes(l.swap_used))+' / '+N(bytes(l.swap_total)):t('No swap'),'');
- $('#ch_cpu').innerHTML=areaChart([{v:DB.h.cpu,c:'a'}],{h:54,max:100,cap:DB.max});
- $('#ch_ram').innerHTML=areaChart([{v:DB.h.ram,c:'a'}],{h:54,max:100,cap:DB.max});
- $('#ch_swap').innerHTML=areaChart([{v:DB.h.swap,c:'a'}],{h:54,max:100,cap:DB.max});
- $('#ch_disk').innerHTML=areaChart([{v:DB.h.disk,c:'a'}],{h:54,max:100,cap:DB.max});
- $('#n_if').textContent=l.iface||'';$('#n_rx').textContent=N(rate(rxs));$('#n_tx').textContent=N(rate(txs));
- $('#n_prx').textContent=N(rate(DB.peak.rx));$('#n_ptx').textContent=N(rate(DB.peak.tx));$('#n_trx').textContent=N(bytes(l.net_rx));$('#n_ttx').textContent=N(bytes(l.net_tx));
- $('#ch_net').innerHTML=areaChart([{v:DB.h.rx,c:'a'},{v:DB.h.tx,c:'b'}],{h:132,cap:DB.max});
- if(window.dashSide)dashSide()}
-function dashSys(){if(S.page!='dash'||document.visibilityState!='visible')return;
- Promise.all([api('GET','/api/system'),api('GET','/api/overview'),api('GET','/api/nodes').catch(function(){return null}),api('GET','/api/tunnels').catch(function(){return null})]).then(function(r){if(S.page!='dash')return;DB.sys=r[0];DB.ov=r[1];if(r[2])S.nodes=r[2];if(r[3])TN.d=r[3];
-  var s=r[0],dp=pc(s.disk_used,s.disk_total);DB.dp=dp;if(!DB.h.disk.length)for(var i=0;i<DB.max;i++)DB.h.disk.push(dp);
-  setRing('disk',dp,N(bytes(s.disk_used))+' / '+N(bytes(s.disk_total)),'');$('#ch_disk').innerHTML=areaChart([{v:DB.h.disk,c:'a'}],{h:54,max:100,cap:DB.max});
-  drawKpis(r[1])}).catch(function(){})}
-
-function goNodes(add){S.openAdd=!!add;if(location.hash=='#nodes')route();else location.hash='#nodes'}
-
 function drawSvcs(list){var el=$('#svcs');if(!el)return;list=(list||[]).filter(function(x){return x.active||['web','panel','node'].indexOf(x.key)>=0});
  if(!list.length){el.innerHTML='<span class="muted">—</span>';return}
- el.innerHTML=list.map(function(x){var fixed=['web','panel','node'].indexOf(x.key)>=0,k=esc(x.key);
-  return '<div class="svrow"><div class="sn"><span class="dot '+(x.active?'g':'r')+'"></span><div><b>'+esc(SVN[x.key]||x.key)+'</b><small class="ltr">'+esc(x.unit)+'</small></div></div>'+
-  '<span class="badge '+(x.active?'g':'r')+'">'+(x.active?t('Running'):t('Stopped'))+'</span>'+
-  '<div class="sbtn"><button class="sb on" data-svc="'+k+'" data-act="start" '+(x.active||fixed?'disabled':'')+'>▶ '+t('Start')+'</button>'+
-  '<button class="sb off" data-svc="'+k+'" data-act="stop" '+(!x.active||fixed?'disabled':'')+' title="'+(fixed?t('Only restart is allowed for this service'):'')+'">■ '+t('Stop')+'</button>'+
-  '<button class="sb" data-svc="'+k+'" data-act="restart">↻ '+t('Restart')+'</button></div></div>'}).join('')}
+ el.innerHTML=list.map(function(x){var fixed=['web','panel','node'].indexOf(x.key)>=0,k=esc(x.key),b=function(act,label){return '<button type="button" class="b2 sm" data-svc="'+k+'" data-act="'+act+'">'+t(label)+'</button>'};
+  return '<div class="svrow"><span class="dot '+(x.active?'g':'r')+'"></span><span class="sn"><b>'+esc(SVN[x.key]||x.key)+'</b><small>'+(x.active?t('Running'):t('Stopped'))+'</small></span>'+
+  (fixed?'':x.active?b('stop','Stop'):b('start','Start'))+b('restart','Restart')+'</div>'}).join('')}
 function sysSvcLoad(){if(!$("#svcs"))return;api('GET','/api/system').then(function(s){drawSvcs(s.services||[])}).catch(function(){})}
 function svc(k,a){var go=function(){toast(t('Checking…'));api('POST','/api/services/'+encodeURIComponent(k)+'/'+a).then(function(r){toast(r.ok===false?t('Failed'):t('Done'),r.ok===false);setTimeout(sysSvcLoad,1500)}).catch(fail)};
  if(a=='start')go();else confirmDo(go)}
@@ -269,7 +216,10 @@ function nHealth(id){toast(t('Checking…'));api('POST','/api/nodes/'+encodeURIC
  '<div class="list">'+((r.services||[]).map(function(s){return '<div class="li"><span>'+esc(s.key)+' <small class="ltr">'+esc(s.unit)+'</small></span><span class="badge '+(s.active?'g':'r')+'">'+esc(s.state)+'</span></div>'}).join(''))+'</div>')}).catch(fail)}
 function nAssign(id,add){var n=findN(id);if(!confirm(t(add?'Add this node to ALL users?':'Remove this node from ALL users?')+(n?' ('+n.name+')':'')))return;
  toast(t('Checking…'));api('POST','/api/nodes/'+encodeURIComponent(id)+'/'+(add?'assign-all':'unassign-all')).then(function(){toast(t('Done'));loadNodes()}).catch(fail)}
-function updateAll(){kAsk(t('Update every node, every tunnel server and the panel itself to the latest version?'),t('Update all'),t('Update all')).then(function(ok){if(ok)updateGo()})}
+function updateAll(){modal(mhead(t('Update all'))+'<p class="kask">'+t('The panel, every server and its cores take their latest version, one restart each. Users reconnect by themselves within seconds.')+'</p>'+
+  '<label class="ku-sw" for="ua_os"><span class="ku-swt"><b>'+t('The operating systems too')+'</b><small>'+t('Installs the waiting Ubuntu updates on every server. A server that then needs a restart says so.')+'</small></span><span class="sw"><input type="checkbox" id="ua_os"><span></span></span></label>'+
+  '<div class="kxsave"><button class="b2" onclick="closeModal()">'+t('Cancel')+'</button><button class="btn" id="ua_go">'+t('Update all')+'</button></div>');
+ $('#ua_go').onclick=function(){var os=$('#ua_os').checked;(os?api('GET','/api/servers').then(function(d){return Promise.all((d.servers||[]).map(function(s){return api('POST','/api/servers/'+encodeURIComponent(s.key)+'/upkeep',{what:'os'}).catch(function(e){toast(s.name+': '+t(e.message||''),1)})}))}):Promise.resolve()).then(updateGo).catch(fail)}}
 // (3.62) every server at once, live: one line per server (its flag, its version now) that turns into a green
 // tick when the server runs the new version; the panel asks all of them at the same moment
 var UPD={t:0,until:0,target:'',res:null};
@@ -292,7 +242,7 @@ function updDraw(d){var box=$('#upd_l');if(!box)return;var r=UPD.res||{},tg=UPD.
  if(bar)bar.innerHTML='<div class="upd-bar"><i style="width:'+pct+'%"></i></div><small>'+(tg?N(done)+' / '+N(all)+' '+t('up to date')+' · v'+esc(tg):t('Asking every server for the new version'))+'</small>';
  return done==all}
 function updTick(){clearTimeout(UPD.t);if(!$('#upd_l')||!$('#modal').classList.contains('on'))return;
- api('GET','/api/servers').then(function(d){if(window.SV)SV.d=d;var fin=updDraw(d);if(S.page=='nodes'&&window.srvDraw)srvDraw();
+ api('GET','/api/servers').then(function(d){if(window.SV)SV.d=d;var fin=updDraw(d);if(S.page=='nodes'&&window.srvDraw)srvDraw();if(fin&&window.updCheck)updCheck(1);
   if(!fin&&Date.now()<UPD.until)UPD.t=setTimeout(updTick,4000);else if(fin)toast(t('Every server is up to date'))})
   // the panel restarts onto its new version: a few seconds without answers
   .catch(function(){if(Date.now()<UPD.until)UPD.t=setTimeout(updTick,5000)})}
@@ -312,12 +262,11 @@ function pBackup(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Backup')+'<
  '<section class="card c6 kdanger"><h3>'+t('Restore')+'</h3><p class="sub">'+t('Pick a backup file; if encrypted, enter its passphrase.')+'</p><div class="kfr"><label class="b2">'+ic('dl',16)+'<span>'+t('Choose file')+'</span><input type="file" id="rs_f" class="hide"></label><input id="rs_p" type="password" aria-label="'+esc(t('Passphrase'))+'" placeholder="'+t('Empty = panel backup passphrase')+'"></div><small class="muted ltr" id="rs_n">'+t('No file chosen')+'</small>'+
  '<label class="chk"><input type="checkbox" id="rs_full">'+t('Also restore server keys & configs (same/new server migration)')+'</label><div class="kfoot"><span class="muted" id="rs_st" aria-live="polite"></span><button class="b2 bd" id="rs_go">'+t('Restore backup')+'</button></div></section></div>'+
  moveCard()+
- '<div class="card" style="margin-top:12px"><div class="row" style="justify-content:space-between"><div><h3>🌙 '+t('Nightly backup to the bot')+'</h3><p class="sub">'+t('Every night the database is cleaned and an encrypted backup is sent to Telegram')+'</p></div><label class="ku-sw ku-sw-in"><span class="ku-swt"><b>'+t('On')+'</b></span><span class="sw"><input type="checkbox" id="tg_on"><span></span></span></label></div>'+
- '<div class="g2"><div><label class="f">'+t('When')+'</label><div class="row" style="flex-wrap:nowrap;gap:6px"><select id="tg_m" style="width:auto"><option value="nightly">'+t('Every night at')+'</option><option value="hours">'+t('Every … hours')+'</option></select><input id="tg_at" class="ltr" style="max-width:90px" placeholder="03:00"><input id="tg_h" type="number" min="1" style="max-width:90px"></div><small class="muted">'+t('Iran time')+'</small></div>'+
- '<div><label class="f">'+t('Chat ID')+'</label><input id="tg_chat" class="ltr" placeholder="'+t('Auto after /start (or first bot admin)')+'"></div></div>'+
- '<div class="bkpass"><div><small class="muted">'+t('Panel backup passphrase (needed to restore)')+'</small><b class="ltr" id="tg_pw">••••••••</b></div><div class="row" style="gap:6px;flex-wrap:nowrap"><button class="ib" id="tg_eye" title="'+t('Show')+'">👁</button><button class="ib" id="tg_cp">'+ic('link',14)+'</button><button class="b2" id="tg_pch">'+t('Change')+'</button></div></div>'+
- '<details class="box" style="margin-top:8px"><summary><b>'+t('Separate backup bot (optional)')+'</b></summary><label class="f">'+t('Bot token')+'</label><input id="tg_tok" class="ltr" placeholder="123456789:AA…"><small class="muted" id="tg_tn"></small></details>'+
- '<div class="g2" style="margin-top:10px"><button class="b2" id="tg_test">✈ '+t('Test connection')+'</button><button class="b2" id="tg_send">⇪ '+t('Send backup now')+'</button></div><button class="btn" style="width:100%;margin-top:8px" id="tg_save">'+t('Save settings')+'</button><div class="li" style="margin-top:10px" id="tg_st"></div></div>'+
+ '<section class="pnl" id="tgb"><div class="pnl-h"><h3>'+t('Daily backup to Telegram')+'</h3><label class="sw"><input type="checkbox" id="tg_on" aria-label="'+esc(t('Daily backup to Telegram'))+'"><span></span></label></div>'+
+ '<p class="pnl-s">'+t('Once a day the database is cleaned and one encrypted copy is sent by the report bot.')+'</p><div id="tg_nobot" class="warnbox" hidden>'+t('The report bot is not set, so nothing can be sent.')+' <a href="#bot">'+t('Set the report bot')+'</a></div>'+
+ '<div class="setf"><div><label class="f" for="tg_at">'+t('Hour (Iran time)')+'</label><input id="tg_at" type="time" class="ltr" value="09:00"></div>'+
+ '<div><label class="f">'+t('Passphrase (needed to restore)')+'</label><div class="row u-g2 u-nowrap"><b class="ltr" id="tg_pw">••••••••</b><button type="button" class="b2 sm" id="tg_eye">'+t('Show')+'</button><button type="button" class="b2 sm" id="tg_cp">'+t('Copy')+'</button><button type="button" class="b2 sm" id="tg_pch">'+t('Change')+'</button></div></div></div>'+
+ '<div class="setf-a"><small class="muted" id="tg_st"></small><button type="button" class="b2" id="tg_send">'+t('Send one now')+'</button></div></section>'+
  '<div class="card"><div class="row" style="justify-content:space-between"><div><h3>🧹 '+t('Clean database')+'</h3><p class="sub">'+t('Removes old logs, expired sessions and abandoned unpaid orders, then compacts the file. Users and plans are not touched.')+'</p></div><button class="b2" id="db_cl">'+t('Clean now')+'</button></div><small class="muted" id="db_inf"></small></div>';
  $('#bk_go').onclick=function(){var p=$('#bk_p').value,me=this;me.disabled=true;api('POST','/api/backup',{passphrase:p},{blob:1}).then(function(r){dl(r);me.disabled=false}).catch(function(e){me.disabled=false;fail(e)})};
  $('#rs_f').onchange=function(){$('#rs_n').textContent=this.files[0]?this.files[0].name:t('No file chosen')};
@@ -326,23 +275,17 @@ function pBackup(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Backup')+'<
   askPass(function(pw){closeModal();me.disabled=true;st.textContent=t('Restoring…');
   api('POST','/api/restore',f,{headers:{'X-Passphrase':$('#rs_p').value,'X-Full':$('#rs_full').checked?'1':'0','X-Current-Password':btoa(unescape(encodeURIComponent(pw))),'Content-Type':'application/octet-stream'}}).then(function(){st.textContent=t('Restore done, panel is restarting…');toast(t('Restore done, panel is restarting…'));setTimeout(function(){location.reload()},4000)}).catch(function(e){me.disabled=false;st.textContent=t('Failed')+': '+(e.message||'');fail(e)})})};
  var tg={},showPw=false,tgPw='',kb=function(n){return n>1048576?N((n/1048576).toFixed(1))+' MB':N(Math.round(n/1024))+' KB'};
- function tgDraw(){if(!$('#tg_on'))return;$('#tg_on').checked=!!tg.on;$('#tg_chat').value=tg.chat||'';$('#tg_h').value=tg.hours||24;$('#tg_at').value=tg.at||'03:00';$('#tg_m').value=tg.mode||'nightly';
-  var hrs=tg.mode=='hours';$('#tg_at').style.display=hrs?'none':'';$('#tg_h').style.display=hrs?'':'none';
+ function tgDraw(){if(!$('#tg_on'))return;$('#tg_on').checked=!!tg.on;if(document.activeElement!=$('#tg_at'))$('#tg_at').value=tg.at||'09:00';$('#tg_nobot').hidden=!!tg.bot_set;$('#tg_send').disabled=!tg.bot_set;
   $('#tg_pw').textContent=showPw&&tgPw?tgPw:'••••••••••'+(tg.pass_weak?' ⚠ '+t('shorter than 12 characters: choose a new one'):'');
-  $('#tg_tn').textContent=tg.token_set?'✓':(tg.uses_bot_token?t('Empty = use the sales bot token'):'');
-  $('#tg_st').innerHTML='<span><span class="dot '+(tg.status=='ok'?'g':tg.status?'r':'')+'"></span> '+(tg.on?t('On'):t('Off'))+'</span><small class="ltr">'+(tg.last?t('Last')+': '+fmtDate(tg.last,1)+' · '+esc(tg.status):'')+'</small>';
+  $('#tg_st').innerHTML=tg.last?'<span class="dot '+(tg.status=='ok'?'g':'r')+'"></span> '+t('Last')+': '+fmtDate(tg.last,1)+(tg.status=='ok'?'':' · '+esc(tg.status)):t('None sent yet');
   $('#db_inf').textContent=t('Database size')+': '+kb(tg.db_size||0)+(tg.cleaned?' · '+t('Last cleaned')+': '+ago(tg.cleaned):'')}
  function tgLoad(){api('GET','/api/tgbackup').then(function(r){tg=r;tgDraw()}).catch(fail)}
- function tgPut(cb){api('PUT','/api/tgbackup',tgBody()).then(cb).catch(function(e){if(!(e.data&&e.data.need_password))return fail(e);askPass(function(pw){var b=tgBody();b.current=pw;api('PUT','/api/tgbackup',b).then(function(r){closeModal();cb(r)}).catch(fail)})})}
- function tgBody(){return{token:$('#tg_tok').value,chat:$('#tg_chat').value,hours:+$('#tg_h').value||24,at:$('#tg_at').value||'03:00',mode:$('#tg_m').value,on:$('#tg_on').checked}}
- $('#tg_m').onchange=function(){tg.mode=this.value;tgDraw()};
- $('#tg_on').onchange=function(){tgPut(function(){toast(t('Saved'));tgLoad()})};
+ function tgPut(b){api('PUT','/api/tgbackup',b).then(function(){toast(t('Saved'));tgLoad()}).catch(function(e){fail(e);tgLoad()})}
+ $('#tg_on').onchange=function(){tgPut({on:this.checked})};$('#tg_at').onchange=function(){if(this.value)tgPut({at:this.value})};
  // 3.69: the passphrase never comes with the page: shown only after the password again (step-up)
  function tgReveal(cb){if(tgPw)return cb(tgPw);askPass(function(pw){api('POST','/api/tgbackup/reveal',{current:pw}).then(function(r){closeModal();tgPw=r.pass||'';cb(tgPw)}).catch(fail)})}
  $('#tg_eye').onclick=function(){if(showPw){showPw=false;tgDraw();return}tgReveal(function(){showPw=true;tgDraw()})};$('#tg_cp').onclick=function(){tgReveal(function(p){copy(p)})};
  $('#tg_pch').onclick=function(){var p=prompt(t('New backup passphrase (min 12). Old backups still need the old one.'));if(!p)return;if(p.length<12)return toast(t('New backup passphrase (min 12). Old backups still need the old one.'),1);askPass(function(pw){api('PUT','/api/tgbackup',{pass:p,current:pw}).then(function(){closeModal();tgPw='';showPw=false;toast(t('Saved'));tgLoad()}).catch(fail)})};
- $('#tg_save').onclick=function(){tgPut(function(){toast(t('Saved'));tgLoad()})};
- $('#tg_test').onclick=function(){new Promise(function(ok){tgPut(ok)}).then(function(){return api('POST','/api/tgbackup/test')}).then(function(r){toast(r.ok?'✓ @'+r.bot+' → '+r.chat:'failed',!r.ok);tgLoad()}).catch(fail)};
  $('#tg_send').onclick=function(){toast(t('Checking…'));api('POST','/api/tgbackup/send').then(function(){toast(t('Done'));tgLoad()}).catch(function(e){fail(e);tgLoad()})};
  $('#db_cl').onclick=function(){var me=this;me.disabled=true;api('POST','/api/db/clean').then(function(r){me.disabled=false;var x=r.result||{};toast(t('Done')+' · '+kb(x.before||0)+' → '+kb(x.after||0));tgLoad()}).catch(function(e){me.disabled=false;fail(e)})};
  tgLoad();restoreBox();
@@ -444,27 +387,20 @@ function wireLogo(){var f=$('#lg_file');if(!f)return;
 var STSEC=[
  ['look','Appearance','brush','Name, logo, language and theme of the panel',['panel_name','lang','theme','color','refresh']],
  ['net','Addresses','globe','Panel address, the public VPN address and subscription links',['endpoint','sub_base']],
- ['vpn','VPN & protocols','shield2','DNS, MTU and protocol behaviour on every server',['dns','mtu','mtu_auto','mtu_budget','awg_compat','conn_limit_on','wg_tunnel_on']],
  ['newu','New users','users','Ready values for the “New user” form',['default_tier','def_gb','def_days','def_conns']],
  ['shop','Shop & upgrades','bot','Upgrade credit and the price multiplier of each tier\'s custom plans',['upgrade_credit_pct','mult_basic','mult_pro','mult_vip']],
- ['srv','Servers','nodes','What happens to a server that stays offline',['autodel_on','autodel_hours','autodel_iran']],
  ['upd','Update & version','refresh','Version, update source and installing updates',['update_repo']]];
-function stSw(k,title,desc){return '<div class="srow"><div class="tx"><b>'+t(title)+'</b><small>'+t(desc)+'</small></div><label class="sw"><input type="checkbox" data-k="'+k+'"><span></span></label></div>'}
 function stIn(k,label,ph,hint,cls,type){return '<div class="'+(cls||'')+'"><label class="f">'+t(label)+'</label><input data-k="'+k+'"'+(type?' type="'+type+'" min="0"':'')+' class="'+(type?'':'ltr')+'" placeholder="'+esc(ph||'')+'">'+(hint?'<div class="hint">'+t(hint)+'</div>':'')+'</div>'}
 function stPick(k,items,cls){return '<input type="hidden" data-k="'+k+'"><div class="'+cls+'" data-pick="'+k+'">'+items.join('')+'</div>'}
 function stBody(id,s){var addr='https://'+(s.domain||'')+(s.https_port&&s.https_port!='443'?':'+s.https_port:'')+'/admin';
  switch(id){
-  case 'srv':return stSw('autodel_on','Remove a server that stays offline','The server leaves the panel completely (its tunnels, settings and ports too). A Telegram message comes at half the time, and a backup is made just before.')+
-   stIn('autodel_hours','After how many hours','24','',' ','number')+
-   stSw('autodel_iran','Iran servers too','Off by default: when Iran\'s internet is cut, its servers can be away for days, and removing them takes every tunnel with them.')+
-   '<p class="muted" style="font-size:12px">'+t('Only when other servers are online: if every server is away at once, it is the panel\'s own network and nothing is removed. The panel server is never removed.')+'</p>';
- case 'look':return '<div class="sgrid">'+stIn('panel_name','Panel name','Kanki Panel','Shown in the menu, the browser tab and the login page.')+
+  case 'look':return '<div class="sgrid">'+stIn('panel_name','Panel name','Kanki Panel','Shown in the menu, the browser tab and the login page.')+
   '<div><label class="f">'+t('Auto refresh')+'</label><select data-k="refresh">'+[5,10,15,30,60].map(function(n){return '<option value="'+n+'">'+N(n)+' '+t('seconds')+'</option>'}).join('')+'</select><div class="hint">'+t('How often lists and the dashboard refresh themselves.')+'</div></div>'+
   '<div class="full"><label class="f">'+t('Logo')+'</label><div class="row" style="gap:10px"><div class="'+logoCls()+'" id="lg_prev" style="width:52px;height:52px;border-radius:15px">'+logoInner(((S.me&&S.me.panel_name)||'K').charAt(0))+'</div>'+
   '<label class="b2" for="lg_file" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">'+ic('image',16)+' '+t('Choose image')+'</label><input type="file" id="lg_file" accept="image/*" class="hide">'+
   '<button class="b2 bd'+(curLogo()?'':' hide')+'" id="lg_rm">'+t('Remove')+'</button></div><div class="hint">'+t('Saved at once. Shown in the header, the menu, the login page and the subscription page.')+'</div></div>'+
   '<div class="full"><label class="f">'+t('Language')+'</label>'+stPick('lang',['<button type="button" data-v="fa">فارسی<small class="muted" style="display:block;font-weight:500">راست به چپ</small></button>','<button type="button" data-v="en">English<small class="muted" style="display:block;font-weight:500">Left to right</small></button>'],'thc')+'</div>'+
-  '<div class="full"><label class="f">'+t('Theme')+'</label>'+stPick('theme',['<button type="button" data-v="dark"><i style="background:linear-gradient(135deg,#1c160d,#070604)"></i>'+t('Dark')+'</button>','<button type="button" data-v="light"><i style="background:linear-gradient(135deg,#fffaf0,#e6dcc6)"></i>'+t('Soft light')+'</button>'],'thc')+'</div>'+
+  '<div class="full"><label class="f">'+t('Theme')+'</label>'+stPick('theme',['<button type="button" data-v="dark"><i class="th-d"></i>'+t('Dark')+'</button>','<button type="button" data-v="light"><i class="th-l"></i>'+t('Soft light')+'</button>'],'thc')+'</div>'+
   '<input type="hidden" data-k="color" value="gold"></div>';
  case 'net':return '<div class="sgrid"><div class="full"><label class="f">'+t('Panel address')+'</label><div class="cpy"><input class="ltr" readonly value="'+esc(addr)+'"><button class="b2" type="button" onclick="copy(\''+jsa(addr)+'\')">'+ic('copy',15)+'</button></div></div>'+
   stIn('endpoint','Public VPN host or IP',s.domain||'vpn.example.com','Written inside every user config. Empty = the panel domain.','full')+
@@ -475,13 +411,6 @@ function stBody(id,s){var addr='https://'+(s.domain||'')+(s.https_port&&s.https_
   '<div class="full box" id="si_box"><b>'+t('Serve the subscription from an Iran server')+'</b><div class="hint">'+t('For ISPs that block the panel domain: a tunnel server inside Iran serves the subscription pages with its own SSL and carries them to the panel through a hidden tunnel. Subscription links use it once it works.')+'</div><div id="si_in">'+skel()+'</div></div>'+
   '<div class="full">'+'<div class="srow"><div class="tx"><b>'+t('Use this address on every node too')+'</b><small>'+t('Nodes that have their own address switch back to this one when you save.')+'</small></div><label class="sw"><input type="checkbox" id="st_all"><span></span></label></div></div>'+
   '<div class="full box"><b>'+t('Web panel')+'</b><div class="g2"><div><label class="f">'+t('Web bind')+'</label><input class="ltr" readonly value="'+esc(s.web_bind)+'"></div><div><label class="f">'+t('Web port')+'</label><input class="ltr" readonly value="'+esc(s.web_port)+'"></div></div><div class="hint">'+t('Bind and port are where the panel itself listens; changing them needs a panel restart. File:')+' <span class="ltr">/etc/kanki/kanki.env</span></div></div></div>';
- case 'vpn':return '<div class="sgrid"><div><label class="f">DNS</label><input data-k="dns" class="ltr" placeholder="1.1.1.1, 8.8.8.8"><div class="chipset" data-fill="dns">'+
-  [['Cloudflare','1.1.1.1, 1.0.0.1'],['Google','8.8.8.8, 8.8.4.4'],['Quad9','9.9.9.9, 149.112.112.112'],['AdGuard','94.140.14.14, 94.140.15.15']].map(function(d){return '<button type="button" data-v="'+d[1]+'">'+d[0]+'</button>'}).join('')+'</div><div class="hint">'+t('DNS servers given to every user config, comma separated.')+'</div></div>'+
-  '<div><label class="f">MTU</label><input data-k="mtu" class="ltr" inputmode="numeric" placeholder="1380"><div class="chipset" data-fill="mtu">'+['1280','1380','1420'].map(function(m){return '<button type="button" data-v="'+m+'">'+m+'</button>'}).join('')+'</div><div class="hint">'+t('Lower it (1280) if some sites do not open on mobile data.')+'</div></div>'+
-  '<div class="full" style="margin-top:6px">'+stSw('mtu_auto','Automatic MTU','Each config gets the largest MTU whose whole packet stays under the limit below, counting the core and the tunnels on its way. Off = the MTU above for every config.')+'</div>'+
-  '<div><label class="f">'+t('Largest packet on mobile data')+'</label><input data-k="mtu_budget" class="ltr" inputmode="numeric" placeholder="1380"><div class="chipset" data-fill="mtu_budget">'+['1340','1380','1420'].map(function(m){return '<button type="button" data-v="'+m+'">'+m+'</button>'}).join('')+'</div><div class="hint">'+t('Bytes of the whole packet (IPv4 + UDP + core). Iran mobile networks pass about 1420-1440; 1380 leaves a safe margin.')+'</div></div>'+
-  '<div class="full box"><b>'+t('MTU of every config')+'</b><div class="hint">'+t('Worked out again with every subscription refresh and server sync, so a tunnel that changes type changes the MTU by itself.')+'</div><div id="mtu_rep">'+skel()+'</div></div>'+
-  '<div class="full" style="margin-top:6px">'+stSw('awg_compat','AmneziaWG compatibility mode','Only Jc/Jmin/Jmax/S1/S2/H1-H4, for old AmneziaWG apps.')+stSw('conn_limit_on','Enforce the connection limit','A user cannot connect from more devices than their limit, on every protocol.')+stSw('wg_tunnel_on','Plain WireGuard through the Iran tunnels','Off: no plain WireGuard config goes through the tunnels; AmneziaWG through them stays. Iran can drop plain WireGuard handshakes.')+'</div></div>';
  case 'newu':return '<label class="f" style="margin-top:0" for="st_dtier">'+t('Default tier for new users')+'</label><select id="st_dtier" data-k="default_tier">'+
   TIER_KEYS.map(function(k){return '<option value="'+k+'">'+TIER_NAMES[k]+' · '+TIER_CORES[k].join(', ')+'</option>'}).join('')+'</select>'+
   '<div class="hint">'+t('A new user gets exactly the cores of its tier; the tier is never widened by a default.')+'</div>'+
@@ -489,11 +418,11 @@ function stBody(id,s){var addr='https://'+(s.domain||'')+(s.https_port&&s.https_
  case 'shop':return '<div class="sgrid">'+stIn('upgrade_credit_pct','Upgrade credit (%)','85','Share of what is left of the paid price that a mid-cycle upgrade deducts (never more than 50% of the new plan). 0 = no credit.','full','number')+
   TIER_KEYS.map(function(k){return '<div><label class="f">'+TIER_NAMES[k]+' · '+t('Custom plan multiplier')+'</label><input data-k="mult_'+k+'" type="number" min="0.5" max="5" step="0.05" class="ltr" placeholder="1"></div>'}).join('')+
   '<div class="full hint">'+t('1 = the price formula as it is; 1.1 = custom plans of that tier cost 10% more. Listed plans keep their own prices (Plans page).')+'</div></div>';
- case 'upd':return '<div class="vcard"><div><small>'+t('Current version')+'</small><b>v'+esc(S.me.version)+'</b></div><div><small>'+t('Latest version')+'</small><b id="st_lv">…</b></div></div><div class="vmsg" id="st_um">'+t('Checking…')+'</div>'+autoUpdBox()+
-  '<div class="row" style="margin-top:10px"><button class="b2" type="button" id="st_chk">'+ic('refresh',15)+' '+t('Check for update')+'</button><button class="btn hide" type="button" id="st_go">'+t('Install update')+'</button></div>'+
+ case 'upd':return '<div class="vcard"><div><small>'+t('Current version')+'</small><b>v'+esc(S.me.version)+'</b></div><div><small>'+t('Latest version')+'</small><b id="st_lv">…</b></div></div><div class="vmsg" id="st_um">'+t('Checking…')+'</div>'+
+  '<div class="row" style="margin-top:10px"><button class="b2" type="button" id="st_chk">'+ic('refresh',15)+' '+t('Check for update')+'</button><button class="btn" type="button" onclick="updateAll()">'+t('Update all')+'</button></div>'+
   '<div class="sgrid" style="margin-top:8px">'+stIn('update_repo','Update source (GitHub repo)','owner/kanki-panel','Releases of this repository are used for updates, for “Update all” and for new tunnel servers.','full')+'</div>'+
   (s.repo_env?'<div class="warnbox">'+t('KANKI_REPO in /etc/kanki/kanki.env is set; it wins over this field.')+'</div>':'')+
-  '<div class="hint">'+t('Nodes and tunnel servers are updated together with')+' <a href="#nodes">'+t('Nodes')+' › '+t('Update all')+'</a>.</div>';
+  '<div class="hint">'+t('Nothing updates by itself: a new version shows at the top of the panel.')+'</div>';
  }return ''}
 function pSettings(){var cur=S.stsec||'look';
  $('#pg').innerHTML='<div class="ph"><div><h2>'+t('Settings')+'</h2><p>'+t('Everything about how the panel looks and works, in one place')+'</p></div></div><div id="st">'+skel()+'</div>';
@@ -501,12 +430,11 @@ function pSettings(){var cur=S.stsec||'look';
   $('#st').innerHTML='<div class="stw"><div class="stn" role="tablist">'+STSEC.map(function(x){return '<button type="button" data-sec="'+x[0]+'" class="'+(x[0]==cur?'on':'')+'"><span class="si">'+ic(x[2],17)+'</span>'+t(x[1])+'<em></em></button>'}).join('')+'</div><div>'+
   STSEC.map(function(x){return '<section class="sts card'+(x[0]==cur?' on':'')+'" data-sec="'+x[0]+'"><div class="sth"><span class="phi">'+ic(x[2],20)+'</span><div><b>'+t(x[1])+'</b><small>'+t(x[3])+'</small></div></div>'+stBody(x[0],s)+
    (x[4].length?'<div class="sbar" data-st="clean"><span class="sbar-st" data-msg aria-live="polite">'+t('No changes')+'</span><button class="b2" type="button" data-undo disabled>'+t('Undo')+'</button><button class="btn" type="button" data-save disabled>'+t('Save')+'</button></div>':'')+'</section>'}).join('')+'</div></div>';
-  stFill(s);stWire();wireLogo();stUpdate(false);stIran();stCdn();stMtu()}).catch(fail)}
+  stFill(s);stWire();wireLogo();stUpdate(false);stIran();stCdn()}).catch(fail)}
 function stVal(el){return el.type=='checkbox'?(el.checked?'1':'0'):el.value}
 function stFill(s){$$('#st [data-k]').forEach(function(el){var k=el.dataset.k,v=s[k]==null?'':String(s[k]);
   if(k=='refresh'&&!v)v='10';if(k=='lang'&&!v)v='fa';if(k=='theme'&&!v)v='dark';if(k=='color'&&!v)v='gold';
-  if(k=='conn_limit_on'||k=='mtu_auto'||k=='wg_tunnel_on')v=v=='0'?'0':'1';
-  if(k.indexOf('mult_')==0){var pr={};try{pr=JSON.parse(s.pricing||'{}')||{}}catch(e){pr={}}var sv=(pr.services||{})[k.slice(5)]||{};v=String(sv.mult!=null?sv.mult:1)}
+    if(k.indexOf('mult_')==0){var pr={};try{pr=JSON.parse(s.pricing||'{}')||{}}catch(e){pr={}}var sv=(pr.services||{})[k.slice(5)]||{};v=String(sv.mult!=null?sv.mult:1)}
   if(k=='upgrade_credit_pct'&&!v)v='85';
   if(el.type=='checkbox')el.checked=v=='1';else el.value=v;el._orig=stVal(el)});
  stSync($('#st'))}
@@ -534,7 +462,6 @@ function stWire(){
   $$('[data-k]',sec).forEach(function(el){if(el.type=='checkbox')el.checked=el._orig=='1';else el.value=el._orig});stSync(sec);stDirty(sec)}});
  $$('.sts [data-save]').forEach(function(b){b.onclick=function(){stSave(b.closest('.sts'),b)}});
  var ck=$('#st_chk');if(ck)ck.onclick=function(){stUpdate(true)};
- var go=$('#st_go');if(go)go.onclick=function(){go.disabled=true;api('POST','/api/update/apply').then(function(r){toast('v'+r.version+' ✓');setTimeout(function(){location.reload()},5000)}).catch(function(e){go.disabled=false;fail(e)})};
  var sg=$('#sd_go');if(sg)sg.onclick=function(){stSub($('#sd_in').value.trim())};var sr=$('#sd_rm');if(sr)sr.onclick=function(){confirmDo(function(){stSub('')})};
 }
 function stSave(sec,btn){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEach(function(el){body[el.dataset.k]=stVal(el)});
@@ -549,18 +476,15 @@ function stSave(sec,btn){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEa
  if(id=='upd'&&body.update_repo&&!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.update_repo))return toast(t('Write it as owner/repo'),1);
  // (3.85) a number field is empty (the default) or a whole number in its range: text never turns into 0
  var bad=function(k,lo,hi,whole){var v=String(body[k]==null?'':body[k]).trim();body[k]=v;if(v==='')return false;var n=+v;return !Number.isFinite(n)||(whole&&n!==Math.floor(n))||n<lo||n>hi};
- if(id=='vpn'&&bad('mtu',1200,1500,1))return toast(t('MTU must be between 1200 and 1500'),1);
- if(id=='vpn'&&bad('mtu_budget',1300,1500,1))return toast(t('The largest packet must be between 1300 and 1500'),1);
  if(id=='newu'&&bad('def_gb',0,100000))return toast(t('Volume (GB)')+': 0-100000',1);
  if(id=='newu'&&bad('def_days',1,36500,1))return toast(t('Days')+': 1-36500',1);
  if(id=='newu'&&bad('def_conns',0,1000,1))return toast(t('Connections')+': 0-1000',1);
- if(id=='srv'&&bad('autodel_hours',1,720,1))return toast(t('After how many hours')+': 1-720',1);
  var all=id=='net'&&$('#st_all')&&$('#st_all').checked;btn.disabled=true;stState(sec,'saving');
  api('PUT','/api/settings',body).then(function(){return all?api('POST','/api/settings/apply-endpoint'):null}).then(function(){
   Object.assign(S.st,body);$$('[data-k]',sec).forEach(function(el){el._orig=stVal(el)});stDirty(sec);stState(sec,'saved');toast(t('Saved'));
   if(id=='newu'&&S.me){S.me.default_tier=body.default_tier;S.me.def_gb=body.def_gb;S.me.def_days=body.def_days;S.me.def_conns=body.def_conns}
   if(id=='look'){S.lang=body.lang;S.theme=body.theme;S.color=body.color;lsSet('kk_lang',S.lang);lsSet('kk_theme',S.theme);lsSet('kk_color',S.color);S.stsec='look';boot()}
-  if(id=='upd')stUpdate(true);if(id=='vpn')stMtu()}).catch(function(e){stState(sec,'fail');btn.disabled=false;fail(e)})}
+  if(id=='upd')stUpdate(true);}).catch(function(e){stState(sec,'fail');btn.disabled=false;fail(e)})}
 // a page change or a closed tab with unsaved settings: the browser asks first
 window.addEventListener('beforeunload',function(e){if(S.page=='settings'&&$$('#st .sts').some(stIsDirty)){e.preventDefault();e.returnValue=''}});
 // automatic MTU: what every config gets (mtu.rs)
@@ -572,7 +496,7 @@ function stMtu(){var box=$('#mtu_rep');if(!box)return;api('GET','/api/mtu').then
    tags:kuTag(x.via=='tunnel'?t('Through Iran tunnel'):t('Direct'),x.via=='tunnel'?'b':'')+(path?kuTag(esc(path)):'')+fec+(x.fits?'':kuTag(t('Tunnel too small'),'r')),
    addr:N(x.mtu)+' + '+N(x.overhead)+' = '+N(x.wire)+' / '+N(x.cap)})});
  var xr=(r.xray_kcp||[]).map(function(x){return kuItem({dot:x.fits?'g':'y',name:'Xray mKCP · '+esc(x.id),act:'<b class="ltr">'+N(x.mtu)+'</b>',tags:x.fits?'':kuTag(t('Bigger than the limit'),'y'),addr:N(x.wire)+' / '+N(r.budget)})});
- box.innerHTML=(r.auto?'':'<div class="warnbox">'+t('Automatic MTU is off: every config gets the MTU set above.')+'</div>')+
+ box.innerHTML=(r.auto?'':'<div class="warnbox">'+t('Automatic MTU is off: every config gets the MTU written above.')+'</div>')+
   (rows.length||xr.length?rows.concat(xr).join(''):'<p class="muted">'+t('No server runs WireGuard or AmneziaWG yet.')+'</p>')+
   '<div class="hint">'+t('Hysteria2 sizes its own packets (QUIC, never fragmented).')+'</div>'}).catch(function(){var b=$('#mtu_rep');if(b)b.textContent=t('Could not load')})}
 // subscription served from a tunnel server inside Iran
@@ -623,27 +547,12 @@ function stCdn(){var box=$('#pc_in');if(!box)return;api('GET','/api/panel-cdn').
  var cp=$('#pc_cp');if(cp)cp.onclick=function(){copy(cmd)}}).catch(function(e){box.textContent=e.message||''})}
 function stSub(d){var g=$('#sd_go'),m=$('#sd_msg');g.disabled=true;m.textContent=d?t('Getting the SSL certificate… this can take up to one minute'):'…';
  api('POST','/api/sub-domain',{domain:d}).then(function(r){S.st.sub_domain=r.domain||'';toast(t('Done'));pSettings()}).catch(function(e){g.disabled=false;m.textContent=e.message||'';fail(e)})}
-function stUpdate(force){autoUpdWire();var m=$('#st_um');if(!m||(!force&&m._done))return;m._done=1;m.className='vmsg';m.textContent=t('Checking…');
+function stUpdate(force){var m=$('#st_um');if(!m||(!force&&m._done))return;m._done=1;m.className='vmsg';m.textContent=t('Checking…');
  api('GET','/api/update/check').then(function(r){$('#st_lv').textContent=r.latest?'v'+r.latest:'—';
   m.className='vmsg '+(r.error?'er':(r.available?'up':'ok'));m.textContent=r.error?t(r.error):(r.available?t('A new version is available.'):t('You are on the latest version.'));
-  $('#st_go').classList.toggle('hide',!r.available)}).catch(function(e){m.className='vmsg er';m.textContent=t(e.message||'')})}
+  }).catch(function(e){m.className='vmsg er';m.textContent=t(e.message||'')})}
 
 // ---------------------------------------------------------------- update
-// automatic update every night at 03:30 Tehran time (the same as “Update all”)
-function autoUpdBox(){return '<label class="chk" style="margin:10px 0"><input type="checkbox" id="au_on"><span><b>🌙 '+t('Automatic update')+'</b><small id="au_txt" style="display:block;margin-top:2px">'+t('Every night at 03:30 Tehran time, if GitHub has a new version: the panel, the nodes and the tunnel servers are updated by themselves.')+'</small></span></label>'}
-function auTxt(r){var el=$('#au_txt');if(!el||!r)return;var f=function(ts,o){return new Date(ts*1000).toLocaleString(S.lang=='fa'?'fa-IR':'en-GB',Object.assign({timeZone:'Asia/Tehran',hour:'2-digit',minute:'2-digit'},o))};
- var x=t('Every night at 03:30 Tehran time, if GitHub has a new version: the panel, the nodes and the tunnel servers are updated by themselves.');
- if(r.on)x+=' · '+t('Next run')+': '+f(r.next,{weekday:'short'});
- if(r.last&&r.last.ts)x+=' · '+t('Last run')+': '+f(r.last.ts,{month:'short',day:'numeric'})+' — '+r.last.msg;el.textContent=x}
-function autoUpdWire(){var c=$('#au_on');if(!c||c._w)return;c._w=1;
- api('GET','/api/auto-update').then(function(r){c.checked=r.on;if(r.signed===false){c.disabled=true;c.closest('label').title=t('Needs a build with signed updates (minisign)')}auTxt(r)}).catch(function(){c.closest('label').style.display='none'});
- c.onchange=function(){var on=c.checked;api('PUT','/api/auto-update',{on:on}).then(function(){toast(on?t('Automatic update is on'):t('Automatic update is off'));return api('GET','/api/auto-update').then(auTxt)}).catch(function(e){c.checked=!on;fail(e)})}}
-function updateModal(){modal(mhead(t('Update')+' '+((S.me&&S.me.panel_name)||''))+'<div class="g2"><div class="pc" style="flex-direction:column"><small class="muted">'+t('Current version')+'</small><b class="ltr" id="u_c">v'+esc(S.me.version)+'</b></div><div class="pc" style="flex-direction:column"><small class="muted">'+t('Latest version')+'</small><b class="ltr" id="u_l">…</b></div></div><p id="u_m" class="muted"></p>'+autoUpdBox()+
- '<div class="row" style="justify-content:center"><button class="btn" id="u_chk">'+t('Check for update')+'</button><button class="btn hide" id="u_go">'+t('Install update')+'</button></div><p class="muted">'+t('Updates come from the GitHub releases of your repo.')+'</p>');
- function chk(){$('#u_m').textContent=t('Checking…');api('GET','/api/update/check').then(function(r){$('#u_l').textContent=r.latest?'v'+r.latest:'—';$('#u_m').textContent=r.error?r.error:(r.available?t('A new version is available.'):t('You are on the latest version.'));$('#u_go').classList.toggle('hide',!r.available)}).catch(fail)}
- autoUpdWire();$('#u_chk').onclick=chk;$('#u_go').onclick=function(){this.disabled=true;api('POST','/api/update/apply').then(function(r){toast('v'+r.version+' ✓');setTimeout(function(){location.reload()},5000)}).catch(fail)};chk()}
-
-
 // ---------------------------------------------------------------- (3.77) free trials, apart from the customers
 // From the bot and the Kanki app: never in «Users» or its counters; the device's hash (app), the time left, and
 // removal (finished ones go by themselves within minutes).
@@ -674,12 +583,12 @@ function p_plans(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Plans')+'</
  $('#pl_tabs').onclick=function(e){var b=e.target.closest('[data-pt]');if(!b)return;PLN.tab=b.dataset.pt;plDraw()};
  $('#pl_add').onclick=function(){var me=this;me.disabled=true;
   api('POST','/api/plans',{name:TIER_NAMES[PLN.tab].replace(/^\S+\s/,'')+' · '+t('New plan'),service:PLN.tab,gb:50,days:30,conns:1,toman:0}).then(function(){me.disabled=false;toast(t('Saved'));plLoad()}).catch(function(e){me.disabled=false;fail(e)})};
- $('#pl_std').onclick=function(){if(!confirm(t('Put the 12 curated plans (4 a tier) on sale in place of the plans on sale now? Plans with orders are only hidden.')))return;var me=this;me.disabled=true;
+ $('#pl_std').onclick=function(){if(!confirm(t('Put the 12 curated plans (4 a tier) on sale in place of the plans on sale now? The old ones are deleted.')))return;var me=this;me.disabled=true;
   api('POST','/api/plans/standard').then(function(r){me.disabled=false;toast(N(r.added||0)+' '+t('plans'));plLoad()}).catch(function(e){me.disabled=false;fail(e)})};
  $('#pl_l').onsubmit=function(e){e.preventDefault();var f=e.target.closest('[data-pl]');if(!f)return;var v=function(n){return f.elements[n]},b={name:v('name').value.trim(),gb:+v('gb').value,days:+v('days').value,conns:+v('conns').value,toman:+v('toman').value,service:v('service').value,active:v('active').checked};
   if(!b.name)return toast(t('Title'),1);if(!(b.days>=1)||!(b.conns>=1)||b.gb<0||b.toman<0)return toast(t('Check the numbers'),1);
   var sb=f.querySelector('[type=submit]');sb.disabled=true;api('PUT','/api/plans/'+f.dataset.pl,b).then(function(){sb.disabled=false;toast(t('Saved'));plLoad()}).catch(function(err){sb.disabled=false;fail(err)})};
- $('#pl_l').onclick=function(e){var d=e.target.closest('[data-pdel]');if(!d)return;if(!confirm(t('Delete this plan? A plan with orders is only hidden.')))return;
+ $('#pl_l').onclick=function(e){var d=e.target.closest('[data-pdel]');if(!d)return;if(!confirm(t('Delete this plan? Accounts already sold with it stay as they are.')))return;
   api('DELETE','/api/plans/'+d.dataset.pdel).then(function(){toast(t('Done'));plLoad()}).catch(fail)};
  plLoad()}
 function plLoad(){return api('GET','/api/plans').then(function(r){PLN.d=r||[];plDraw()}).catch(fail)}

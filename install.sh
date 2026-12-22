@@ -14,10 +14,11 @@ ok(){ echo -e "${G}[ok] $*${N}"; }
 warn(){ echo -e "${R}[!] $*${N}"; }
 die(){ echo -e "${R}[x] $*${N}"; exit 1; }
 
-# Kernel network settings for the cores (one file, written whole on every install/update):
+# Kernel network settings for the cores (one file; the program keeps its own lines of it, netq.rs, the same values):
 #   UDP (WireGuard, AmneziaWG, Hysteria2): a deeper receive queue and bigger socket buffers, so a burst of
 #   packets waits instead of being dropped; conntrack sized for many users (the isolation rules track every
-#   VPN connection); TCP (Xray, tunnels): fq + BBR when the kernel has it.
+#   VPN connection); TCP (Xray, tunnels): fq + BBR when the kernel has it, a short backlog of unsent data, full
+#   speed again after a pause, and a packet size that fits the path.
 tune_net(){
   local f=/etc/sysctl.d/99-kanki.conf tmp
   tmp="$(mktemp)"
@@ -36,6 +37,9 @@ tune_net(){
     net.core.wmem_max=16777216 \
     net.ipv4.udp_rmem_min=16384 \
     net.ipv4.udp_wmem_min=16384 \
+    net.ipv4.tcp_notsent_lowat=131072 \
+    net.ipv4.tcp_slow_start_after_idle=0 \
+    net.ipv4.tcp_mtu_probing=1 \
     net.netfilter.nf_conntrack_max=1048576 > "$tmp"
   # only what this kernel takes (no IPv6, no fq or no BBR is not an error): each one is tried first
   for k in net.ipv6.conf.all.forwarding=1 net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr; do
@@ -46,7 +50,8 @@ tune_net(){
     fi
   done
   install -m 644 "$tmp" "$f"
-  rm -f "$tmp"
+  # up to 3.89 a second file held some of the same settings with other values
+  rm -f "$tmp" /etc/sysctl.d/91-kanki-game.conf
   sysctl -q -p "$f" || die "the network settings in $f were not applied"
 }
 # not root (e.g. the "ubuntu" user of a cloud server): run again with sudo, keeping the KANKI_* settings
@@ -83,6 +88,7 @@ rand(){ tr -dc 'A-Za-z0-9' </dev/urandom | head -c "${1:-24}"; }
 # install script runs at all
 HY2_VER=v2.14.0
 CADDY_VER=2.11.9
+CADDY_BIN=/usr/local/bin/caddy
 pin_sha(){ # $1=name-arch: the SHA-256 of that release file
   case "$1" in
     hy2-amd64) echo fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2;;
@@ -227,18 +233,22 @@ download_bin(){
     || die "Could not download kanki-panel.sha256, aborting (the binary was not verified)"
   (cd "$d" && sha256sum -c kanki-panel.sha256 >/dev/null) || die "Checksum mismatch, aborting"
   keep_sig "$d" "$base/kanki-panel.minisig" || die "Signature mismatch, aborting"
+  keep_prev
   install -m 755 "$d/kanki-panel" "$BIN"
   rm -rf "$d"
   install_menu
   ok "$($BIN version)"
 }
 
+# the program that ran until now stays next to the new one (`kanki` › Go back to the previous version)
+keep_prev(){ if [ -x "$BIN" ] && "$BIN" version >/dev/null 2>&1; then cp -pf "$BIN" "$BIN.prev"; fi; }
+
+# only what the program itself needs; each core brings its own packages when it is installed
 base_packages(){
   say "Installing base packages ..."
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq curl wget iptables ipset wireguard-tools openssl ca-certificates gnupg software-properties-common tar \
-    "linux-headers-$(uname -r)" >/dev/null 2>&1 || apt-get install -y -qq curl wget iptables ipset wireguard-tools openssl ca-certificates gnupg software-properties-common tar >/dev/null
+  apt-get install -y -qq curl wget iptables ipset openssl ca-certificates tar >/dev/null
   tune_net
   getent group kankitls >/dev/null || groupadd kankitls
 }
@@ -251,6 +261,10 @@ PostDown = iptables -t nat -D POSTROUTING -s $1 -o $ETH -j MASQUERADE; iptables 
 
 setup_wireguard(){
   say "Setting up WireGuard on UDP $WG_PORT ..."
+  if ! command -v wg-quick >/dev/null; then
+    apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true
+    if ! command -v wg-quick >/dev/null; then warn "WireGuard could not be installed; skipping it"; WG_PORT=""; return; fi
+  fi
   mkdir -p /etc/wireguard
   if [ ! -f /etc/wireguard/wg0.conf ]; then
     cat > /etc/wireguard/wg0.conf <<EOF
@@ -273,6 +287,9 @@ EOF
 setup_amneziawg(){
   say "Installing AmneziaWG (kernel module from the official Amnezia PPA) ..."
   if ! command -v awg >/dev/null; then
+    # the module is built for this kernel: its headers first (some clouds name them otherwise: dkms says so)
+    apt-get install -y -qq gnupg software-properties-common "linux-headers-$(uname -r)" >/dev/null 2>&1 \
+      || apt-get install -y -qq gnupg software-properties-common >/dev/null 2>&1 || true
     add-apt-repository -y ppa:amnezia/ppa >/dev/null 2>&1 || true
     apt-get update -qq
     apt-get install -y -qq amneziawg amneziawg-tools >/dev/null 2>&1 || apt-get install -y -qq amneziawg-dkms amneziawg-tools >/dev/null 2>&1 || true
@@ -286,7 +303,7 @@ setup_amneziawg(){
 [Interface]
 Address = 10.67.0.1/16
 ListenPort = $AWG_PORT
-PrivateKey = $(wg genkey)
+PrivateKey = $(awg genkey)
 Jc = $(rnum 3 6)
 Jmin = 40
 Jmax = 70
@@ -343,8 +360,13 @@ self_signed(){
 
 # 3.69: the pinned Hysteria2 release, its SHA-256 checked before it is installed (no get.hy2.sh: a remote script
 # run as root); the service is the one the official installer makes (hy2_unit)
+hy2_have(){ /usr/local/bin/hysteria version 2>/dev/null | awk '/^Version:/{print $2; exit}'; }
 hy2_install(){
-  command -v hysteria >/dev/null && return 0
+  if [ "$(hy2_have)" = "$HY2_VER" ]; then return 0; fi
+  # another version already runs here: a release that cannot be fetched now is no reason to stop
+  hy2_fetch || command -v hysteria >/dev/null
+}
+hy2_fetch(){
   local a f want u
   case "$(uname -m)" in x86_64|amd64) a=amd64;; aarch64|arm64) a=arm64;; armv7*|armv6*) a=arm;; i?86) a=386;; *) return 1;; esac
   want=$(pin_sha "hy2-$a") || return 1
@@ -352,7 +374,7 @@ hy2_install(){
   for u in "https://github.com/apernet/hysteria/releases/download/app%2F$HY2_VER/hysteria-linux-$a" "https://download.hysteria.network/app/$HY2_VER/hysteria-linux-$a"; do
     if fetch_pinned "$u" "$f" "$want"; then
       install -Dm755 "$f" /usr/local/bin/hysteria && hy2_unit
-      rm -f "$f"; command -v hysteria >/dev/null && return 0
+      rm -f "$f"; return 0
     fi
   done
   rm -f "$f"; return 1
@@ -410,6 +432,7 @@ acl:
   inline:
     - reject(127.0.0.0/8)
     - reject(::1)
+    - reject(::/128)
     - reject(localhost)
     - reject(0.0.0.0/8)
     - reject(10.0.0.0/8)
@@ -419,6 +442,7 @@ acl:
     - reject(192.168.0.0/16)
     - reject(fc00::/7)
     - reject(fe80::/10)
+    - reject(ff00::/8)
 EOF
   # its own user reads it, no one else (it holds the obfs password and the stats secret)
   if getent group hysteria >/dev/null; then chown root:hysteria /etc/hysteria/config.yaml && chmod 640 /etc/hysteria/config.yaml; fi
@@ -426,31 +450,61 @@ EOF
   if systemctl restart hysteria-server.service; then ok "Hysteria2 is running"; else warn "Hysteria2 failed to start"; fi
 }
 
+# The pinned Caddy release from GitHub, its SHA-256 checked before anything of it runs. The distribution's package is
+# years older (Ubuntu 24.04: 2.6.2) and is only the last resort where GitHub cannot be reached. The program goes to
+# /usr/local/bin, so a package of the same name never writes over it, and its service is Kanki's own unit.
+caddy_pinned(){ # true when /usr/local/bin/caddy is the pinned release afterwards
+  local ca d want
+  if [ -x "$CADDY_BIN" ] && [ "$("$CADDY_BIN" version 2>/dev/null | cut -d' ' -f1)" = "v$CADDY_VER" ]; then return 0; fi
+  case "$(uname -m)" in x86_64|amd64) ca=amd64;; aarch64|arm64) ca=arm64;; armv7*) ca=armv7;; *) return 1;; esac
+  want=$(pin_sha "caddy-$ca") || return 1
+  d=$(mktemp -d) || return 1
+  if fetch_pinned "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VER/caddy_${CADDY_VER}_linux_$ca.tar.gz" "$d/c.tgz" "$want" \
+     && tar -xzf "$d/c.tgz" -C "$d" caddy && [ -f "$d/caddy" ] && [ ! -L "$d/caddy" ] && chmod 755 "$d/caddy" && "$d/caddy" version >/dev/null 2>&1; then
+    install -m 755 "$d/caddy" "$CADDY_BIN"; rm -rf "$d"; return 0
+  fi
+  rm -rf "$d"; return 1
+}
+
 install_caddy(){
-  if ! command -v caddy >/dev/null; then
-    apt-get update -qq; apt-get install -y -qq caddy >/dev/null 2>&1 || true
+  local bin="$CADDY_BIN"
+  if ! caddy_pinned; then
+    command -v caddy >/dev/null || { apt-get update -qq; apt-get install -y -qq caddy >/dev/null 2>&1 || true; }
+    bin=$(command -v caddy) || die "Caddy could not be installed (GitHub cannot be reached and there is no package)"
+    warn "The pinned Caddy v$CADDY_VER could not be downloaded; using $("$bin" version | cut -d' ' -f1) for now"
   fi
-  if ! command -v caddy >/dev/null; then
-    local ca cd want
-    case "$(uname -m)" in x86_64|amd64) ca=amd64;; aarch64|arm64) ca=arm64;; armv7*) ca=armv7;; *) die "Caddy could not be installed (no package and no download for $(uname -m))";; esac
-    want=$(pin_sha "caddy-$ca") || die "Caddy could not be installed (no pinned release for $ca)"
-    cd=$(mktemp -d) || die "mktemp failed"
-    # 3.69: the pinned release from GitHub, its SHA-256 checked before anything of it runs (the build server's
-    # download was made on request and could not be checked)
-    if fetch_pinned "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VER/caddy_${CADDY_VER}_linux_$ca.tar.gz" "$cd/c.tgz" "$want" \
-       && tar -xzf "$cd/c.tgz" -C "$cd" caddy && [ -f "$cd/caddy" ] && [ ! -L "$cd/caddy" ] && chmod 755 "$cd/caddy" && "$cd/caddy" version >/dev/null 2>&1; then
-      mv -f "$cd/caddy" /usr/bin/caddy; rm -rf "$cd"
-    else
-      rm -rf "$cd"; die "Caddy could not be downloaded"
-    fi
-    id caddy >/dev/null 2>&1 || useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
-    mkdir -p /etc/caddy
-    printf '[Unit]\nDescription=Caddy\nAfter=network-online.target\n[Service]\nUser=caddy\nGroup=caddy\nExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile\nExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force\nAmbientCapabilities=CAP_NET_BIND_SERVICE\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/caddy.service
-    systemctl daemon-reload
-  fi
-  command -v caddy >/dev/null || die "Caddy could not be installed"
-  id caddy >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin caddy
+  id caddy >/dev/null 2>&1 || useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
   usermod -aG kankitls caddy
+  mkdir -p /etc/caddy
+  caddy_unit "$bin"
+}
+
+caddy_unit(){ # $1=the program
+  cat > /etc/systemd/system/caddy.service <<EOF
+# written by Kanki
+[Unit]
+Description=Caddy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+ExecStart=$1 run --environ --config /etc/caddy/Caddyfile
+ExecReload=$1 reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+PrivateTmp=true
+ProtectSystem=full
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
 }
 
 setup_caddy(){ # $1=site address $2=upstream port
@@ -588,21 +642,20 @@ install_panel(){
   ask ENDPOINT "Public host/IP users connect to (empty = same as panel domain)" "$DOMAIN"
   ask LOCAL_NAME "Name of this server shown to users (e.g. Germany)" Main
   ask_port PANEL_PORT "Internal panel port (local only, behind HTTPS)" "$(rnum 20000 29999)"
-  ask_protocols ""
+  # no VPN core here, ever by itself: the panel's own server only runs the panel. One can be switched on later in the
+  # panel (Servers), which installs just that one
+  CORES=""; WG_PORT=""; AWG_PORT=""; HY2_PORT=""
   read -rsp "Telegram sales bot token (empty = no bot): " BOT_TOKEN; echo
   BOT_ADMINS=""; [ -n "$BOT_TOKEN" ] && ask BOT_ADMINS "Bot admin numeric ID(s), comma separated"
 
   HY2_STATS_PORT=$(rnum 30000 39999); HY2_OBFS=$(rand 20); HY2_SECRET=$(rand 24); keep_secrets
   echo; say "Summary"
   echo "  Domain: $DOMAIN  HTTPS: $HTTPS_PORT  Endpoint: $ENDPOINT  Server: $LOCAL_NAME"
-  echo "  Cores: ${CORES:-none}  WireGuard: ${WG_PORT:-off}  AmneziaWG: ${AWG_PORT:-off}  Hysteria2: ${HY2_PORT:-off}"
+  echo "  Only the panel is installed here; VPN servers are added in the panel (Servers)."
   echo "  Bot: $([ -n "$BOT_TOKEN" ] && echo yes || echo no)"
   yes_no "Start installation?" Y || exit 0
   base_packages; download_bin
   get_cert "$DOMAIN" "$EMAIL"
-  if [ -n "$WG_PORT" ]; then setup_wireguard; fi
-  if [ -n "$AWG_PORT" ]; then setup_amneziawg; fi
-  [ -n "$HY2_PORT" ] && setup_hysteria "http://127.0.0.1:$PANEL_PORT/hy2/auth"
   umask 077
   cat > $ENV <<EOF
 MODE=panel
@@ -626,7 +679,7 @@ EOF
   umask 022
   setup_caddy "https://$DOMAIN:$HTTPS_PORT" "$PANEL_PORT"
   service kanki-panel serve
-  open_ports 80/tcp "$HTTPS_PORT/tcp" "${WG_PORT:+$WG_PORT/udp}" "${AWG_PORT:+$AWG_PORT/udp}" "${HY2_PORT:+$HY2_PORT/udp}"
+  open_ports 80/tcp "$HTTPS_PORT/tcp"
   echo; ok "Installation complete!"
   echo -e "   Panel:  ${C}https://$DOMAIN:$HTTPS_PORT/admin${N}"
   echo -e "   Login:  ${C}$ADMIN_USER${N} / (the password you entered)"
@@ -638,7 +691,8 @@ install_node(){
   echo; say "Node installation (extra server)"
   need_repo
   if [ -n "$KANKI_JOIN" ]; then
-    # join mode: nothing is asked, every protocol is installed on its default port (a random free one if busy)
+    # join mode: nothing is asked; only the cores chosen in the panel are installed, each on the port the panel picked
+    # (a random free one if it is busy here)
     DOMAIN="${KANKI_DOMAIN:-}"; EMAIL="${KANKI_EMAIL:-}"
     if [ -n "$DOMAIN" ] && [ -z "$EMAIL" ]; then EMAIL="admin@$DOMAIN"; fi
     # the panel picks ports no other server of it uses (a tunnel entry can then carry them all)
@@ -646,17 +700,17 @@ install_node(){
     # (an invite made before 3.85 still carries a fourth port: it is ignored)
     if [[ "${KANKI_PORTS:-}" =~ ^[0-9]+,[0-9]+,[0-9]+(,[0-9]+)?$ ]]; then IFS=, read -r pw pa ph _ <<< "$KANKI_PORTS"; fi
     free_port NODE_PUBLIC_PORT 2096; free_port NODE_PORT "$(rnum 20000 29999)"
-    free_port WG_PORT "$pw"; free_port AWG_PORT "$pa"; free_port HY2_PORT "$ph"
-    # every core is installed (any can be switched on later with one tap); the panel switches on the
-    # ones chosen in its «Add server» window (--cores) and keeps the rest off
-    CORES="${KANKI_CORES:-}"
-    if [ -n "$CORES" ]; then say "Cores the panel switches on: $CORES (the others are installed and off)"; fi
+    CORES="${KANKI_CORES:-}"; WG_PORT=""; AWG_PORT=""; HY2_PORT=""
+    if has_core wg; then free_port WG_PORT "$pw"; fi
+    if has_core awg; then free_port AWG_PORT "$pa"; fi
+    if has_core hy2; then free_port HY2_PORT "$ph"; fi
+    say "Cores of this server: ${CORES:-none yet} (one switched on later in the panel is installed then)"
   else
     ask DOMAIN "Node domain (recommended for TLS; empty = self-signed certificate)"
     EMAIL=""; [ -n "$DOMAIN" ] && ask EMAIL "Email for SSL"
     ask_port NODE_PUBLIC_PORT "Node API port (HTTPS)" 2096
     ask_port NODE_PORT "Internal agent port (local only)" "$(rnum 20000 29999)"
-    ask_protocols "1,2"
+    ask_protocols ""
   fi
   HY2_STATS_PORT=$(rnum 30000 39999); HY2_OBFS=$(rand 20); HY2_SECRET=$(rand 24); NODE_TOKEN=$(rand 48); INSECURE=""; keep_secrets
   base_packages; download_bin
@@ -664,9 +718,11 @@ install_node(){
   if [ -n "$DOMAIN" ] && [ "${KANKI_SSL:-1}" != 0 ]; then
     if [ -n "$KANKI_JOIN" ]; then CERT_SOFT=1 get_cert "$DOMAIN" "$EMAIL" || { self_signed; INSECURE=1; }; else get_cert "$DOMAIN" "$EMAIL"; fi
   else self_signed; INSECURE=1; fi
+  # each core on its own: one that cannot be installed is said and left out, it never stops the others; the panel
+  # sees which are here and asks for a missing one again
   if [ -n "$WG_PORT" ]; then setup_wireguard; fi
   if [ -n "$AWG_PORT" ]; then setup_amneziawg; fi
-  [ -n "$HY2_PORT" ] && setup_hysteria "http://127.0.0.1:$NODE_PORT/hy2/auth"
+  if [ -n "$HY2_PORT" ]; then setup_hysteria "http://127.0.0.1:$NODE_PORT/hy2/auth"; fi
   umask 077
   cat > $ENV <<EOF
 MODE=node
@@ -695,6 +751,44 @@ EOF
   echo -e "   Node token:   ${C}saved in $ENV${N} (show it once with: grep '^NODE_TOKEN=' $ENV)"
   [ -n "$INSECURE" ] && echo -e "   ${Y}No domain: tick 'Self-signed certificate' when adding the node.${N}"
   echo "   Tip: allow port $NODE_PUBLIC_PORT only from the main panel IP for extra safety."
+}
+
+set_env(){ # $1=name $2=value: one line of the settings file, replaced or added (the file is swapped whole)
+  local tmp; tmp=$(mktemp "$ENV_DIR/.env.XXXXXX") || return 1
+  grep -v "^$1=" "$ENV" > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  chmod 600 "$tmp" && mv -f "$tmp" "$ENV"
+}
+
+# One more core on a server that already runs Kanki, asked by the panel (a core switched on that is not here yet):
+# KANKI_ADD_CORE=wg|awg|hy2 KANKI_ADD_PORT=<port>. Only that core is touched. Ends with an error when it does not run,
+# so the panel can say why.
+add_core(){
+  local core="$KANKI_ADD_CORE" port="${KANKI_ADD_PORT:-}" unit local_port
+  [ -f "$ENV" ] || die "Kanki is not installed on this server"
+  case "$core" in wg|awg|hy2) ;; *) die "unknown core: $core";; esac
+  valid_port "$port" || die "$port is not a port"
+  WG_PORT=""; AWG_PORT=""; HY2_PORT=""
+  base_packages
+  case "$core" in
+    wg) free_port WG_PORT "$port"; setup_wireguard; port="$WG_PORT"; unit=wg-quick@wg0 ;;
+    awg) free_port AWG_PORT "$port"; setup_amneziawg; port="$AWG_PORT"; unit=awg-quick@awg0 ;;
+    hy2)
+      free_port HY2_PORT "$port"
+      HY2_STATS_PORT=$(rnum 30000 39999); HY2_OBFS=$(rand 20); HY2_SECRET=$(rand 24); keep_secrets
+      if [ "$(envget MODE)" = node ]; then local_port=$(envget NODE_PORT); else local_port=$(envget PANEL_PORT); fi
+      setup_hysteria "http://127.0.0.1:$local_port/hy2/auth"; port="$HY2_PORT"; unit=hysteria-server
+      set_env HY2_OBFS "$HY2_OBFS"; set_env HY2_SECRET "$HY2_SECRET"; set_env HY2_STATS_PORT "$HY2_STATS_PORT"
+      set_env HY2_PORT "$HY2_PORT" ;;
+  esac
+  [ -n "$port" ] || die "$core could not be installed (see above)"
+  systemctl is-active --quiet "$unit" || { journalctl -u "$unit" -n 15 --no-pager || true; die "$core was installed but does not start (see above)"; }
+  open_ports "$port/udp"
+  ok "$core runs on UDP $port"
+  # the program reads Hysteria2's settings when it starts
+  if [ "$core" = hy2 ]; then
+    if [ "$(envget MODE)" = node ]; then systemctl restart kanki-node; else systemctl restart kanki-panel; fi
+  fi
 }
 
 # `systemctl restart` returns before the agent listens: the panel's first call then met Caddy's 502 and the
@@ -796,13 +890,12 @@ install_tunnel_agent(){
 }
 
 # One command for a whole server (Servers > Add server in the panel): the server agent (Xray, firewall
-# guard) and the VPN part (WireGuard, AmneziaWG, Hysteria2). What it runs is switched on
-# in the panel; nothing else is typed here. The agent goes first: when the VPN part cannot be finished
+# guard) and the VPN part with the cores ticked there, nothing else. Nothing is typed here. The agent goes first: when the VPN part cannot be finished
 # (a package mirror filtered, a firewall), the server still shows in the panel and the VPN part can be
 # installed again from there with one button.
 install_server(){
   install_tunnel_agent
-  echo; say "Installing the VPN part (WireGuard, AmneziaWG, Hysteria2) ..."
+  echo; say "Installing the VPN part (${KANKI_CORES:-no core yet}) ..."
   local rc
   set +e
   ( set -e; KANKI_LOCAL_BIN=1; join_node )
@@ -810,7 +903,7 @@ install_server(){
   set -e
   echo
   if [ "$rc" = 0 ]; then
-    ok "Server ready. Everything is installed; switch on what it should run in the panel (Servers)."
+    ok "Server ready. The cores chosen in the panel are installed; others can be switched on there any time."
   else
     warn "The VPN part was not finished (see above). Xray works on this server."
     echo "   Fix the cause, then press Install VPN on this server in the panel (Servers), or run the same command again."
@@ -855,16 +948,89 @@ install_tunnel_agent_kt(){
   tunnel_installer agent --url "$url" --pin "$pin" --join "$join"
 }
 
+# The programs beside Kanki's own, brought to the releases pinned here (asked by the panel's «Update all»): Caddy in
+# front of the panel or the node, and Hysteria2 where it is installed. Each is replaced only when its version differs,
+# and only then restarted; the old Hysteria2 comes back when the new one does not run with this server's config.
+update_deps(){
+  [ -f "$ENV" ] || [ -f "$ENV_DIR/tunnel.env" ] || die "Kanki is not installed on this server"
+  tune_net
+  getent group kankitls >/dev/null || groupadd kankitls
+  if [ -f /etc/caddy/Caddyfile ] && [ -f "$ENV" ]; then
+    if [ "$("$CADDY_BIN" version 2>/dev/null | cut -d' ' -f1)" = "v$CADDY_VER" ]; then ok "Caddy v$CADDY_VER is current"
+    else
+      say "Updating Caddy to v$CADDY_VER ..."
+      install_caddy
+      systemctl restart caddy || { journalctl -u caddy -n 15 --no-pager; die "Caddy does not start"; }
+      ok "Caddy: $("$CADDY_BIN" version 2>/dev/null | cut -d' ' -f1)"
+    fi
+  fi
+  if [ -x /usr/local/bin/hysteria ] && [ -f /etc/hysteria/config.yaml ]; then
+    if [ "$(hy2_have)" = "$HY2_VER" ]; then ok "Hysteria2 $HY2_VER is current"
+    else
+      say "Updating Hysteria2 from $(hy2_have) to $HY2_VER ..."
+      cp -pf /usr/local/bin/hysteria /usr/local/bin/hysteria.prev
+      hy2_fetch || die "Hysteria2 $HY2_VER could not be downloaded; the old one keeps running"
+      if systemctl is-active --quiet hysteria-server; then
+        systemctl restart hysteria-server || true
+        sleep 3
+        if ! systemctl is-active --quiet hysteria-server; then
+          journalctl -u hysteria-server -n 15 --no-pager
+          mv -f /usr/local/bin/hysteria.prev /usr/local/bin/hysteria; systemctl restart hysteria-server
+          die "Hysteria2 $HY2_VER does not run with this server's config; the old one is back"
+        fi
+      fi
+      rm -f /usr/local/bin/hysteria.prev
+      ok "Hysteria2: $(hy2_have)"
+    fi
+  fi
+  ok "Done"
+}
+
+# The system's own packages (asked in the panel, one server at a time). No service is restarted by it: what needs a
+# restart (the kernel, libc) waits for the reboot the admin asks for when it suits the users.
+os_upgrade(){
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+  say "Updating the system's packages ..."
+  apt-get update -qq
+  apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+  apt-get -y -qq autoremove
+  if [ -f /var/run/reboot-required ]; then warn "The system asks for a reboot to finish"; fi
+  ok "The system's packages are current"
+}
+
+restart_kanki(){
+  local s
+  for s in kanki-panel kanki-node kanki-tunnel; do
+    if [ -f "/etc/systemd/system/$s.service" ]; then systemctl restart "$s"; fi
+  done
+}
+
 update(){
   need_repo
   download_bin
-  systemctl restart kanki-panel 2>/dev/null || true
-  systemctl restart kanki-node 2>/dev/null || true
-  systemctl restart kanki-tunnel 2>/dev/null || true
+  if [ -f /etc/caddy/Caddyfile ] && [ -f "$ENV" ]; then
+    install_caddy
+    if ! systemctl restart caddy; then journalctl -u caddy -n 15 --no-pager; warn "Caddy did not start"; fi
+  fi
+  restart_kanki
   ok "Updated to $($BIN version)"
   if grep -q '^MODE=node' $ENV 2>/dev/null && ! grep -q '^NODE_BIND=' $ENV; then
     warn "This node uses the old plain-HTTP API. Reinstall it (option 2) to get TLS."
   fi
+}
+
+# Back to the program that ran before the last update. The database stays as it is; the copy the panel made right
+# before that update is in DATA_DIR/before-update.db
+rollback(){
+  local now
+  [ -x "$BIN.prev" ] || die "There is no previous version on this server"
+  "$BIN.prev" version >/dev/null 2>&1 || die "The previous version does not start on this server"
+  now="$($BIN version 2>/dev/null || echo "a program that does not start")"
+  yes_no "Go back from $now to $("$BIN.prev" version)?" Y || exit 0
+  cp -pf "$BIN" "$BIN.next"; mv -f "$BIN.prev" "$BIN"; mv -f "$BIN.next" "$BIN.prev"
+  rm -f /var/lib/kanki/update-pending.json
+  restart_kanki
+  ok "Now running $($BIN version)"
 }
 
 set_bot(){
@@ -919,13 +1085,16 @@ change_ports(){
 }
 
 status(){
-  for s in kanki-panel kanki-node kanki-tunnel kanki-xray kanki-dns caddy wg-quick@wg0 awg-quick@awg0 hysteria-server; do
-    systemctl list-unit-files "$s.service" >/dev/null 2>&1 || continue
+  local s st
+  for s in kanki-panel kanki-node kanki-tunnel kanki-tunnel-controller kanki-tunnel-agent kanki-xray caddy wg-quick@wg0 awg-quick@awg0 hysteria-server; do
     st=$(systemctl is-active "$s" 2>/dev/null || true)
-    [ "$st" = "inactive" ] && ! systemctl is-enabled "$s" >/dev/null 2>&1 && continue
-    printf "  %-22s %s\n" "$s" "$st"
+    # not installed, or installed and switched off on purpose: not shown
+    if [ "$st" != active ] && ! systemctl is-enabled --quiet "$s" 2>/dev/null; then continue; fi
+    printf "  %-26s %s\n" "$s" "$st"
   done
-  [ -x "$BIN" ] && echo "  version: $($BIN version)"
+  if [ -x "$BIN" ]; then echo "  version: $($BIN version)"; fi
+  if [ -x "$BIN.prev" ]; then echo "  previous version kept: $("$BIN.prev" version 2>/dev/null || echo "does not start")"; fi
+  if [ -f /var/run/reboot-required ]; then echo "  the system asks for a reboot (kernel or library updates)"; fi
 }
 
 uninstall(){
@@ -940,7 +1109,7 @@ uninstall(){
   for u in /etc/systemd/system/kanki-hy2-*.service; do [ -e "$u" ] || continue; n=$(basename "$u" .service)
     systemctl disable --now "$n" 2>/dev/null || true; [ -f "/etc/kanki/hy2tun/$n-down.sh" ] && sh "/etc/kanki/hy2tun/$n-down.sh" 2>/dev/null; rm -f "$u"; done
   rm -rf /etc/kanki/hy2tun; systemctl daemon-reload 2>/dev/null || true
-  rm -f /etc/systemd/system/kanki-panel.service /etc/systemd/system/kanki-node.service /etc/systemd/system/kanki-tunnel.service /etc/sysctl.d/90-kanki-tunnel.conf "$ENV_DIR/tunnel.env" "$BIN" /usr/local/bin/kanki
+  rm -f /etc/systemd/system/kanki-panel.service /etc/systemd/system/kanki-node.service /etc/systemd/system/kanki-tunnel.service /etc/sysctl.d/90-kanki-tunnel.conf "$ENV_DIR/tunnel.env" "$BIN" "$BIN.prev" /usr/local/bin/kanki
   rm -rf /var/lib/kanki
   # the certificate stays: Caddy and Hysteria2 (left untouched) still read it, and certbot renews it there
   find "$ENV_DIR" -mindepth 1 -maxdepth 1 ! -name tls -exec rm -rf {} + 2>/dev/null || true
@@ -1112,6 +1281,9 @@ restore_file(){
   echo "   The domain $DOMAIN must point to this server: ${ME:-the IP of this server}"
 }
 
+if [ -n "${KANKI_ADD_CORE:-}" ]; then add_core; exit $?; fi
+if [ -n "${KANKI_DEPS:-}" ]; then update_deps; exit $?; fi
+if [ -n "${KANKI_OS_UPGRADE:-}" ]; then os_upgrade; exit $?; fi
 if [ -n "${KANKI_MOVE:-}" ]; then move_panel; exit $?; fi
 if [ -n "$KANKI_TUNNEL" ] && [ -n "$KANKI_JOIN" ]; then install_server; exit $?; fi
 if [ -n "$KANKI_TUNNEL" ]; then install_tunnel_agent; exit $?; fi
@@ -1133,6 +1305,7 @@ echo "  8) Change WireGuard / AmneziaWG / Hysteria2 ports"
 echo "  9) Restore the panel from a backup file"
 echo " 10) Install the tunnel controller (kanki-tunnel)"
 echo " 11) Install a tunnel agent (kanki-tunnel, join token from the panel)"
+echo " 12) Go back to the previous version"
 read -rp "  Choose: " CH
 case "$CH" in
   1) install_panel ;;
@@ -1146,5 +1319,6 @@ case "$CH" in
   9) restore_file ;;
   10) install_tunnel_controller ;;
   11) install_tunnel_agent_kt ;;
+  12) rollback ;;
   *) die "Invalid choice" ;;
 esac

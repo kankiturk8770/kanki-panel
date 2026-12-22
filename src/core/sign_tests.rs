@@ -291,7 +291,7 @@ async fn the_panel_signs_its_answers_to_the_agents() {
     let (_, other) = signed_req(crate::agents::REPORT_PATH, &json!({"id": "sr1"}), tok);
     assert!(crate::sign::verify_reply(tok, &other, &h, 200, &body, crate::util::now()).is_err());
     // removed: the «gone» is signed with the token it had
-    crate::agents::delete_server(&app, "sr1", true).unwrap();
+    crate::agents::delete_server(&app, "sr1").unwrap();
     let (r, nonce) = signed_req(
         crate::agents::REPORT_PATH,
         &json!({"id": "sr1", "version": "3.69.0"}),

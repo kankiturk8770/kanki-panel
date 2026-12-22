@@ -1,7 +1,10 @@
 //! WireGuard, AmneziaWG and Hysteria2 each on or off per server. The panel keeps which ones are off
 //! (`core_off`: node id -> cores) and sends the list with every sync; the server stops and disables an
-//! off core and closes its port, and starts it again when it is switched back on. A server that joins
-//! gets all three off (installed, waiting to be switched on); servers from before stay as they were.
+//! off core and closes its port, and starts it again when it is switched back on.
+//!
+//! 4.0: only the cores the admin chose are installed. A server says which ones it has (`installed`); one switched on
+//! that is not there yet is installed by the server itself (`install_missing`), alone, on the port the panel picked,
+//! and its state (running, failed and why) is shown in the panel until it is there.
 use crate::App;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -87,7 +90,7 @@ pub fn set(app: &App, nid: &str, core: &str, off: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A server that just joined: every core installed but off until it is switched on
+/// A server that just joined: every core off until it is switched on
 pub fn all_off(app: &App, nid: &str) {
     let _edit = edit();
     let mut m = load(app);
@@ -110,6 +113,81 @@ pub fn forget(app: &App, nid: &str) {
 // ------------------------------------------------------------------ on the server
 
 const LAST: &str = "/var/lib/kanki/cores_off.json";
+/// An install that failed is tried again by itself after this long (at once when the core is switched off and on)
+const RETRY: i64 = 1800;
+
+/// The cores installed on this server (their config is here)
+pub fn installed() -> Vec<&'static str> {
+    CORES
+        .iter()
+        .filter(|(_, _, conf)| std::path::Path::new(conf).exists())
+        .map(|(c, _, _)| *c)
+        .collect()
+}
+
+/// The install run of one core on this server
+pub fn setup_job(core: &str) -> crate::setup::Job {
+    crate::setup::Job::new(&format!("core-{}", core))
+}
+
+/// The installs of single cores on this server that are running or failed: {core: {state, code, tail}}
+pub fn setup_states() -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    let here = installed();
+    for (c, _, _) in CORES {
+        let st = setup_job(c).status();
+        if !here.contains(&c) && matches!(st["state"].as_str(), Some("running" | "failed")) {
+            m.insert(c.to_string(), st);
+        }
+    }
+    serde_json::Value::Object(m)
+}
+
+/// Which of the wanted cores to install now: one at a time (they share the package manager), none while one runs, a
+/// failed one only after `RETRY`
+fn next_install(
+    want: &HashMap<String, u16>,
+    here: &[&str],
+    status: impl Fn(&str) -> serde_json::Value,
+    now: i64,
+) -> Option<(&'static str, u16)> {
+    let st: Vec<(&'static str, serde_json::Value)> =
+        CORES.iter().map(|(c, _, _)| (*c, status(c))).collect();
+    if st.iter().any(|(_, s)| s["state"] == "running") {
+        return None;
+    }
+    st.into_iter()
+        .filter(|(c, _)| !here.contains(c))
+        .filter(|(_, s)| {
+            s["state"] != "failed" || now - s["started"].as_i64().unwrap_or(0) >= RETRY
+        })
+        .find_map(|(c, _)| want.get(c).filter(|p| **p > 0).map(|p| (c, *p)))
+}
+
+/// Installs the wanted cores this server does not have (core -> its port), in the background. Blocking, returns at once.
+pub fn install_missing(want: &HashMap<String, u16>) {
+    if want.is_empty() {
+        return;
+    }
+    let now = crate::util::now();
+    let Some((core, port)) = next_install(want, &installed(), |c| setup_job(c).status(), now)
+    else {
+        return;
+    };
+    let env = [
+        ("KANKI_ADD_CORE", core.to_string()),
+        ("KANKI_ADD_PORT", port.to_string()),
+        ("KANKI_LOCAL_BIN", "1".to_string()),
+    ];
+    match setup_job(core).start(now, &env) {
+        Ok(()) => eprintln!(
+            "{}: switched on in the panel and not installed here: installing it ({})",
+            core,
+            setup_job(core).file("log")
+        ),
+        Err(e) => eprintln!("{}: the install could not be started: {}", core, e),
+    }
+}
 
 fn port_of(core: &str, conf: &str) -> Option<u16> {
     if core == "hy2" {
@@ -182,6 +260,10 @@ pub fn apply(off: &[String]) {
         // 3.85: a core not installed here is in the state the panel asks (nothing runs): recorded, so the list is
         // not "changed" on every sync for ever
         if !std::path::Path::new(conf).exists() {
+            if now_off {
+                // switched off: a failed install of it is forgotten, switching it on again starts anew
+                setup_job(core).clear();
+            }
             record(&mut applied, core, now_off);
             continue;
         }
@@ -243,6 +325,55 @@ fn record(applied: &mut Vec<String>, core: &str, off: bool) {
 mod tests {
     use std::collections::HashMap;
     use std::sync::{atomic::AtomicI64, Arc, Mutex};
+
+    #[test]
+    fn only_a_wanted_core_that_is_not_there_is_installed_and_one_at_a_time() {
+        use serde_json::{json, Value};
+        let want: HashMap<String, u16> = [("wg", 51820u16), ("hy2", 8443)]
+            .into_iter()
+            .map(|(c, p)| (c.to_string(), p))
+            .collect();
+        let none = |_: &str| Value::Null;
+        // AmneziaWG was not asked for: never installed
+        assert_eq!(
+            super::next_install(&want, &[], none, 100),
+            Some(("wg", 51820))
+        );
+        assert_eq!(
+            super::next_install(&want, &["wg"], none, 100),
+            Some(("hy2", 8443))
+        );
+        assert_eq!(super::next_install(&want, &["wg", "hy2"], none, 100), None);
+        // one is being installed: the next one waits
+        let running = |c: &str| {
+            if c == "wg" {
+                json!({ "state": "running", "started": 90 })
+            } else {
+                Value::Null
+            }
+        };
+        assert_eq!(super::next_install(&want, &[], running, 100), None);
+        // a failed one does not block the others, and is tried again later
+        let failed = |c: &str| {
+            if c == "wg" {
+                json!({ "state": "failed", "started": 90 })
+            } else {
+                Value::Null
+            }
+        };
+        assert_eq!(
+            super::next_install(&want, &[], failed, 100),
+            Some(("hy2", 8443))
+        );
+        assert_eq!(super::next_install(&want, &["hy2"], failed, 100), None);
+        assert_eq!(
+            super::next_install(&want, &["hy2"], failed, 90 + super::RETRY),
+            Some(("wg", 51820))
+        );
+        // no port was given: nothing to install
+        let zero: HashMap<String, u16> = [("wg".to_string(), 0u16)].into_iter().collect();
+        assert_eq!(super::next_install(&zero, &[], none, 100), None);
+    }
 
     fn app() -> Arc<crate::App> {
         let dir =

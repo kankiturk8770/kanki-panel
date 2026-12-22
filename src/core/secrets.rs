@@ -27,7 +27,6 @@ pub const SEALED_SETTINGS: &[&str] = &[
     "sub_link_key",
     "bot_token",
     "mon_token",
-    "tgb_token",
     "tgb_pass",
     "ai_key",
     "np_key",

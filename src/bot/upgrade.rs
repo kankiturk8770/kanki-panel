@@ -153,21 +153,53 @@ fn factor(db: &Db) -> f64 {
 /// account
 fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
     let note = u.notes.clone();
+    // the plan may have been deleted since: what the purchase kept of it counts then
+    let (o, a) = (
+        |f: &str| crate::plans::was("o", f),
+        |f: &str| crate::plans::was("a", f),
+    );
+    let bot_sql = format!(
+        "SELECT COALESCE({},0), COALESCE({},0), COALESCE({},0), COALESCE({},''), COALESCE(o.method,''),
+                COALESCE(o.amount,''), COALESCE(o.created,0), COALESCE({},0)
+         FROM orders o LEFT JOIN plans p ON p.id=o.plan_id
+         WHERE o.status='done' AND (p.id IS NOT NULL OR o.plan_was<>'') AND (o.target=?1 OR ('order #'||o.id)=?2)
+         ORDER BY o.id DESC LIMIT 1",
+        o("toman"), o("old_toman"), o("days"), o("category"), o("gb")
+    );
+    let app_sql = format!(
+        "SELECT COALESCE({},0), COALESCE(a.toman,0), COALESCE({},0), COALESCE(a.paid_at,0), COALESCE({},0)
+         FROM app_orders a LEFT JOIN plans p ON p.id=a.plan_id
+         WHERE a.status='paid' AND (p.id IS NOT NULL OR a.plan_was<>'') AND a.user_id=?1 ORDER BY a.paid_at DESC LIMIT 1",
+        a("toman"), a("days"), a("gb")
+    );
     db.with(|c| -> rusqlite::Result<Option<(i64, i64, f64)>> {
         // a bot order: a renewal names its account, a new account carries «order #<id>» in its note
-        let bot: Option<(i64, i64, i64, String, String, String, i64, f64)> = c.query_row(
-            "SELECT COALESCE(p.toman,0), COALESCE(p.old_toman,0), COALESCE(p.days,0), COALESCE(p.category,''), COALESCE(o.method,''),
-                    COALESCE(o.amount,''), COALESCE(o.created,0), COALESCE(p.gb,0)
-             FROM orders o JOIN plans p ON p.id=o.plan_id
-             WHERE o.status='done' AND (o.target=?1 OR ('order #'||o.id)=?2) ORDER BY o.id DESC LIMIT 1",
-            rusqlite::params![u.id, note], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))).optional()?;
+        let bot: Option<(i64, i64, i64, String, String, String, i64, f64)> = c
+            .query_row(&bot_sql, rusqlite::params![u.id, note], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            })
+            .optional()?;
         // an order from the Kanki app (TON), paid in toman at the plan's price
-        let app: Option<(i64, i64, i64, i64, f64)> = c.query_row(
-            "SELECT COALESCE(p.toman,0), COALESCE(a.toman,0), COALESCE(p.days,0), COALESCE(a.paid_at,0), COALESCE(p.gb,0)
-             FROM app_orders a JOIN plans p ON p.id=a.plan_id WHERE a.status='paid' AND a.user_id=?1 ORDER BY a.paid_at DESC LIMIT 1",
-            [u.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
-        let from_bot = bot.map(|(toman, old, days, cat, method, amount, at, gb)| (bot_price(toman, old, &cat, &method, &amount), days, at, gb));
-        let from_app = app.map(|(list, paid, days, at, gb)| (if paid > 0 { list.min(paid) } else { list }, days, at, gb));
+        let app: Option<(i64, i64, i64, i64, f64)> = c
+            .query_row(&app_sql, [u.id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()?;
+        let from_bot = bot.map(|(toman, old, days, cat, method, amount, at, gb)| {
+            (bot_price(toman, old, &cat, &method, &amount), days, at, gb)
+        });
+        let from_app = app.map(|(list, paid, days, at, gb)| {
+            (if paid > 0 { list.min(paid) } else { list }, days, at, gb)
+        });
         let pick = |x: (i64, i64, i64, f64)| (x.0, x.1, x.3);
         Ok(match (from_bot, from_app) {
             (Some(b), Some(a)) => Some(pick(if a.2 > b.2 { a } else { b })),
@@ -175,7 +207,9 @@ fn last_paid(db: &Db, u: &User) -> Option<(i64, i64, f64)> {
             (None, Some(a)) => Some(pick(a)),
             (None, None) => None,
         })
-    }).ok().flatten()
+    })
+    .ok()
+    .flatten()
 }
 
 /// What a delivered bot order is worth: its plan's list price, or less when less was paid (card, bank gateway, TON and

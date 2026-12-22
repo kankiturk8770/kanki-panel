@@ -47,12 +47,28 @@ var PV={wg:{name:'WireGuard',svc:'wireguard',desc:'Plain WireGuard on every VPN 
  awg:{name:'AmneziaWG',svc:'amneziawg',desc:'WireGuard with obfuscated packets (Jc, S1, S2, H1-H4): passes most filters directly.'},
  hy2:{name:'Hysteria2',svc:'hysteria2',desc:'QUIC-based, fast on lossy internet, with Salamander obfuscation.'}};
 var PD={dir:null,ov:null};
+// (4.0) the settings of each core of its own; what all of them share (DNS, MTU, the connection limit) is on the Cores page
+var CSUB={wg:'Part of every WireGuard config: the app takes a change with its next update, a file must be downloaded again.',
+ awg:'Part of every AmneziaWG config. The junk packets belong to the user\'s side, so older configs keep working.',
+ hy2:'Sent to every server that runs Hysteria2. It restarts there for a moment when one of these changes.'};
+var CSET={wg:[['wg_keepalive','num','Keepalive (seconds)','Keeps the connection open behind mobile networks; 0 = never sent.','25'],
+  ['wg_tunnel_on','sw1','Plain WireGuard through the Iran tunnels','Off: no plain WireGuard config goes through the tunnels; AmneziaWG through them stays.']],
+ awg:[['awg_keepalive','num','Keepalive (seconds)','Keeps the connection open behind mobile networks; 0 = never sent.','25'],
+  ['awg_jc','num','Junk packets before the handshake (Jc)','Empty = as the server gives it. More of them hide the start better and slow it a little.','4'],
+  ['awg_jmin','num','Smallest junk packet (Jmin)','Counts only together with Jmax, and must be smaller.','40'],
+  ['awg_jmax','num','Largest junk packet (Jmax)','','70'],
+  ['awg_compat','sw','Compatibility mode','Only Jc, Jmin, Jmax, S1, S2 and H1 to H4, for old AmneziaWG apps.']],
+ hy2:[['hy2_idle','num','Close a silent connection after (seconds)','4 to 120','30'],
+  ['hy2_udp_idle','num','Close a silent UDP flow after (seconds)','2 to 600. Longer helps games and calls, shorter saves memory.','60'],
+  ['hy2_down','num','Download limit of one user (Mbit/s)','Empty or 0 = no limit',''],
+  ['hy2_up','num','Upload limit of one user (Mbit/s)','Empty or 0 = no limit',''],
+  ['hy2_ignore_bw','sw','Ignore the speed a client asks for','Every connection gets BBR, so one user cannot push the others aside.'],
+  ['hy2_udp','sw1','Relay UDP','Games, calls and QUIC need it.']]};
 // a core switched off on one server (Servers tab): stopped there, its port closed, no links
 function pvOff(p,s){var n=s&&s.node,o=(SV.d&&SV.d.core_off)||{};return !!(n&&(o[n.id]||[]).indexOf(p)>=0)}
-window.pvCore=function(p,key,on){api('POST','/api/servers/'+encodeURIComponent(key)+'/core',{core:p,on:on}).then(function(){toast(t('Saved'));return srvLoad(true)}).then(function(){drawPv(p,true)}).catch(fail)};
 function pvState(p,s){var n=s.node,i=(n&&n.info)||{},sv=(i.services||[]).filter(function(x){return x.key==PV[p].svc})[0],port=(s.ports||{})[p]||i[p+'_port'];
  if(pvOff(p,s))return ['n',t('Off on this server'),port];if(!port&&!sv)return ['n',t('not installed'),port];if(!n.enabled)return ['n',t(s.local?'off':'relay'),port];
- if(sv&&!sv.active)return ['r',t('stopped'),port];return ['g',t('running'),port]}
+ if(!srvUp(s))return ['r',t('No contact'),port];if(sv&&!sv.active)return ['r',t('stopped'),port];return ['g',t('running'),port]}
 var PVT={};
 function protoPage(p){var g='pv_'+p;ACC.open[g]='';ACC.open['tn_'+p]='';
  var k=corePage(p,'pv','shield2',PV[p].name,t(PV[p].desc));if(!k)return;PVT[p]=k;
@@ -68,12 +84,12 @@ function drawPv(p,force){var g='pv_'+p,el=$('#pv'),tab=PVT[p]||'status';if(!el||
  var stats=kuStats([[t('Running servers'),N(run)+' / '+N(list.length),run<list.length?'y':''],[t('Users with it'),users==null?'—':N(users)],[t('Through a tunnel'),N(viaT)],[t('Servers'),N(list.length)]]);
  if(tab=='status'){if(!force&&$('#pv_st')){$('#pv_st').innerHTML=stats;return}
   el.innerHTML='<div id="pv_st">'+stats+'</div>'+kuGroup(PV[p].name,null,'',kuLine(t('Every user'),'<button class="b2 sm" onclick="srvProtoAll(\''+jsa(p)+'\',0)">'+t('Off for all users')+'</button><button class="b2 sm" onclick="srvProtoAll(\''+jsa(p)+'\',1)">'+t('On for all users')+'</button>'))+
-   '<details class="ku-help"><summary>'+t('How it works')+'</summary><p>'+t(PV[p].desc)+' '+t('This protocol has no settings of its own: the port of each server is in the Servers tab, the second config in the Tunnel tab.')+'</p></details>';return}
+   '';return}
  if(tab=='tunnel'){if(!force&&accBusy('tn_'+p))return;
   el.innerHTML=(p=='wg'?'<div class="warnbox">'+t('WireGuard reaches users only through a tunnel: choose its Iran server below.')+'</div>':'')+
    kuGroup(t('Second config through the tunnel'),list.length,'','<p class="muted ku-note">'+t('Only for this core. Empty = the tunnel domain of the server (Servers page).')+'</p><div id="pv_tun">'+pvTunRows(p)+'</div>');return}
  if(tab=='settings'){if(!force)return;
-  el.innerHTML=(p=='awg'?'<div id="pv_dir">'+skel()+'</div>':kuGroup(t('Settings'),null,'','<p class="muted ku-note">'+t('This protocol has no settings of its own: the port of each server is in the Servers tab, the second config in the Tunnel tab.')+'</p>'));
+  el.innerHTML=setForm('cs_'+p,PV[p].name,CSUB[p],CSET[p])+(p=='awg'?'<div id="pv_dir">'+skel()+'</div>':'');setFill(['cs_'+p]);
   if(p=='awg')dirDraw();return}
  if(!force&&accBusy(g))return;
  el.innerHTML=kuGroup(t('Servers'),list.length,'',list.length?boxes(g,list,function(s){return pvRow(p,s)}):'<p class="muted ku-empty">'+t('No VPN server yet')+' · <a href="#nodes">'+t('Add server')+'</a></p>')}
@@ -87,7 +103,7 @@ function pvRow(p,s){var st=pvState(p,s),port=st[2];
 function tunTag(p,s){var tn=s.tunnel||{},has=(tn.ports||[]).some(function(z){return z.core==p});
  return tn.main_via=='tunnel'?'<span class="kxr-st g">'+t('tunnel')+'</span>':has?'<span class="kxr-st g">+ '+t('tunnel')+'</span>':''}
 function pvBody(p,s){var n=s.node,i=n.info||{},st=pvState(p,s),port=st[2],k=s.key,ni=n.id,r=routeVia(agentOf(s),port);
- var h=kuSwitch(PV[p].name+' '+t('on this server'),!pvOff(p,s),"pvCore('"+jsa(p)+"','"+jsa(k)+"',this.checked)",t('Off: stopped on this server, its port closed, no links for it'))+
+ var h=kuSwitch(PV[p].name+' '+t('on this server'),!pvOff(p,s),"coreSwitch('"+jsa(k)+"','"+jsa(p)+"',this.checked,this)",t('Off: stopped on this server, its port closed, no links for it'))+
   '<div class="kxr-line"><span><b>'+esc(st[1])+'</b></span>'+(n.enabled?'<span>·</span><span>'+N(n.users||0)+' '+t('users')+'</span>':'')+
   '<span>·</span><span>'+t('Users connect to')+': <b class="ltr">'+esc(n.effective_endpoint||'—')+'</b> <a href="#nodes" style="font-size:12px">'+t('change in Servers')+'</a></span></div>'+
   '<div class="kxr-line">'+(r?viaLine(r,s.name):'<span>'+t('No tunnel carries this port: users connect to the server directly')+'</span>')+'</div>';
@@ -126,7 +142,7 @@ window.p_wg=function(){protoPage('wg')};window.p_awg=function(){protoPage('awg')
    (errs.length?'<div class="warnbox ltr" style="margin:6px 0 0">'+errs.map(esc).join('<br>')+'</div>':'')+
    (xrCertErr(x)?'<div class="warnbox ltr" style="margin:6px 0 0">'+esc(xrCertErr(x))+'</div>':'')+
    '<div class="kxr-sec">'+t('Inbounds')+'</div>'+(ibs.length?ibs.map(function(ib){return '<div style="cursor:pointer" onclick="xrInbound(\''+jsa(ib.id)+'\')">'+xrMiniRow(ib)+'</div>'}).join(''):'<p class="muted" style="margin:4px">'+t('No inbound on this server yet')+'</p>')+
-   '<div class="kxacts"><button class="b2 sm" onclick="xrSrvEdit(\''+jsa(sid)+'\')">'+ic('edit',13)+' '+t('Domain, SSL and CDN')+'</button>'+
+   '<div class="kxacts"><button class="b2 sm" onclick="xrSrvEdit(\''+jsa(sid)+'\')">'+ic('edit',13)+' '+t('Address and SSL')+'</button>'+
    '<button class="b2 sm" onclick="xrPreview(\''+jsa(sid)+'\')">{ } '+t('Config')+'</button><button class="b2 sm" onclick="srvRepair(\'xray\',\''+jsa(sid)+'\')">↻ '+t('Repair')+'</button><button class="b2 sm" onclick="srvHealth(\'xray\',\''+jsa(sid)+'\')">♡ '+t('Health')+'</button>'+
    '</div><div class="ku-danger"><button class="b2 sm bd" onclick="xrSrvDel(\''+jsa(sid)+'\')">'+ic('trash',13)+' '+t('Remove Xray from this server')+'</button></div>'}
  ACC.draw.xr=function(){var c=$('#xr_srv');if(c&&XR.d)c.innerHTML=xrServers(XR.d)};

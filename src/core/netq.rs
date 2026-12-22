@@ -11,12 +11,18 @@
 //!   (`tcp_notsent_lowat`), so the TCP tunnels do not build their own queue.
 //! * bigger default UDP socket buffers: a burst is not dropped before the tunnel reads it.
 //!
-//! Applied once at start (every server restarts with the nightly update), written to
-//! `/etc/sysctl.d/91-kanki-game.conf` so a reboot keeps them. Nothing here opens a port or changes a
-//! firewall rule. Each step that fails is skipped and logged; it never stops the program.
+//! BBR works on TCP alone (Xray, the TCP tunnels, the web); WireGuard, AmneziaWG and Hysteria2 are UDP: for them it is
+//! `fq`, the deeper receive queue and the bigger buffers that count, and none of these holds a UDP packet back.
+//!
+//! Applied at every start and written to `/etc/sysctl.d/99-kanki.conf` so a reboot keeps them: the one file of Kanki's
+//! kernel settings (4.0). The installer writes it too, with the same values and the ones only it sets (forwarding,
+//! conntrack), which stay as they are here. Nothing here opens a port or changes a firewall rule. Each step that fails is skipped and logged; it never stops the program.
 //! `KANKI_NETQ=off` in the environment turns all of it off.
 
-pub const CONF: &str = "/etc/sysctl.d/91-kanki-game.conf";
+pub const CONF: &str = "/etc/sysctl.d/99-kanki.conf";
+/// Up to 3.89 these settings had a file of their own beside the installer's, with another queue length in it: which
+/// of the two counted depended on whether the server had just booted or the program had just started
+const OLD_CONF: &str = "/etc/sysctl.d/91-kanki-game.conf";
 
 /// The kernel settings (key, value). BBR is added only when the kernel has it.
 const SETTINGS: &[(&str, &str)] = &[
@@ -29,7 +35,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("net.ipv4.udp_rmem_min", "16384"),
     ("net.ipv4.udp_wmem_min", "16384"),
     // packets that arrive faster than the CPU takes them wait here instead of being dropped
-    ("net.core.netdev_max_backlog", "8192"),
+    ("net.core.netdev_max_backlog", "16384"),
     // TCP keeps at most 128 KB unsent in the kernel: less queueing inside the TCP tunnels
     ("net.ipv4.tcp_notsent_lowat", "131072"),
     // a link that was quiet for a moment starts again at full speed
@@ -71,16 +77,29 @@ fn bbr_available() -> bool {
     has()
 }
 
-/// What the settings file says (the order of `SETTINGS`, then BBR)
-pub fn conf_text(bbr: bool) -> String {
-    let mut s = String::from(
-        "# Kanki: short, fair network queues for games (written by kanki-panel; do not edit)\n",
-    );
-    for (k, v) in SETTINGS {
-        s.push_str(&format!("{} = {}\n", k, v));
+/// The settings file with these settings in it: the lines `now` holds for other keys stay (the installer's), one line
+/// for each of ours
+pub fn conf_text(now: &str, bbr: bool) -> String {
+    let ours: Vec<(&str, &str)> = SETTINGS
+        .iter()
+        .copied()
+        .chain(bbr.then_some(("net.ipv4.tcp_congestion_control", "bbr")))
+        .collect();
+    let mut s = String::from("# written by Kanki (the program and its installer); do not edit\n");
+    for l in now.lines() {
+        let Some((k, v)) = l.split_once('=') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        // without BBR in the kernel its line would only fail at every boot
+        let bbr_line = k == "net.ipv4.tcp_congestion_control";
+        if k.starts_with('#') || bbr_line || ours.iter().any(|(o, _)| *o == k) {
+            continue;
+        }
+        s.push_str(&format!("{}={}\n", k, v));
     }
-    if bbr {
-        s.push_str("net.ipv4.tcp_congestion_control = bbr\n");
+    for (k, v) in ours {
+        s.push_str(&format!("{}={}\n", k, v));
     }
     s
 }
@@ -140,7 +159,7 @@ pub fn apply() {
     {
         return;
     }
-    if !cfg!(target_os = "linux") || unsafe { libc::geteuid() } != 0 {
+    if !cfg!(target_os = "linux") || !crate::util::is_root() {
         return;
     }
     let bbr = bbr_available();
@@ -164,8 +183,9 @@ pub fn apply() {
             Err(e) => eprintln!("netq: could not set {}: {}", k, e),
         }
     }
-    let text = conf_text(bbr);
-    if std::fs::read_to_string(CONF).ok().as_deref() != Some(text.as_str()) {
+    let have = std::fs::read_to_string(CONF).unwrap_or_default();
+    let text = conf_text(&have, bbr);
+    if have != text {
         // a minimal system may have no /etc/sysctl.d yet: the settings would be lost at the next reboot
         let written = std::path::Path::new(CONF)
             .parent()
@@ -175,6 +195,7 @@ pub fn apply() {
             eprintln!("netq: could not write {}: {}", CONF, e);
         }
     }
+    crate::sys::remove(std::path::Path::new(OLD_CONF));
     // default_qdisc only reaches cards created after it: the card that is already up gets fq here
     let mut fixed = 0;
     if let Some(dev) = quiet("ip", &["-o", "route", "show", "default"])
@@ -269,13 +290,23 @@ mod tests {
             Some("ens3")
         );
         assert_eq!(default_dev(""), None);
-        let c = conf_text(true);
+        // a new file: ours alone, never forwarding or the firewall
+        let c = conf_text("", true);
         assert!(
-            c.contains("net.core.default_qdisc = fq\n")
-                && c.ends_with("net.ipv4.tcp_congestion_control = bbr\n")
+            c.contains("net.core.default_qdisc=fq\n")
+                && c.ends_with("net.ipv4.tcp_congestion_control=bbr\n")
         );
-        assert!(!conf_text(false).contains("bbr"));
-        // never touches forwarding or the firewall
+        assert!(!conf_text("", false).contains("bbr"));
         assert!(!c.contains("forward") && !c.contains("rp_filter"));
+        // the installer's file: its own lines stay, every key is there once, and a second round changes nothing
+        let inst = "net.ipv4.ip_forward=1\nnet.core.netdev_max_backlog = 8192\nnet.netfilter.nf_conntrack_max=1048576\nnet.ipv4.tcp_congestion_control=bbr\n";
+        let m = conf_text(inst, true);
+        assert!(m.contains("net.ipv4.ip_forward=1\n") && m.contains("nf_conntrack_max=1048576\n"));
+        assert!(m.contains("netdev_max_backlog=16384\n"));
+        for k in ["netdev_max_backlog", "tcp_congestion_control", "ip_forward"] {
+            assert_eq!(m.matches(k).count(), 1, "{}", k);
+        }
+        assert_eq!(conf_text(&m, true), m);
+        assert!(!conf_text(&m, false).contains("tcp_congestion_control"));
     }
 }

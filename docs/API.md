@@ -1,4 +1,4 @@
-# REST API (3.85.0)
+# REST API (4.0.0)
 
 Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API tokens** and pick scopes:
 `users:read`, `users:write`, `nodes`, `settings`, `backup`, `admin` (everything).
@@ -14,7 +14,7 @@ Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API 
 | POST | `/api/users/:id/:action` | users:write | `extend {days,gb}`, `reset`, `toggle`, `enable`, `disable`, `regen` |
 | POST | `/api/bulk/users` | users:write | `{ids:[..], action, days?, gb?, tier?}`: at most 1000 positive ids (a repeated id is changed once); the action (`extend`, `reset`, `toggle`, `enable`, `disable`, `regen`, `delete`, `upgrade`) and `tier` are checked first, `400` changes nobody |
 
-Protocols: `wg`, `awg`, `hy2`, `xray`, `dns`. Empty `nodes` = every node that accepts unassigned users.
+Protocols: `wg`, `awg`, `hy2`, `xray`. Empty `nodes` = every node that accepts unassigned users.
 
 ## Nodes
 | Method | Path | Scope |
@@ -34,7 +34,7 @@ Public (no auth): `POST /join/register` with `{token, node_token, address, endpo
 | GET / PUT | `/api/settings` | settings |
 | POST | `/api/backup` `{passphrase}` | backup |
 | POST | `/api/restore` (file body, headers `X-Passphrase`, `X-Full: 1`) | login session |
-| GET / PUT | `/api/tgbackup`, POST `/api/tgbackup/{test,send}` | backup |
+| GET / PUT | `/api/tgbackup` `{on, at "HH:MM" (Iran time), pass + current}`, POST `/api/tgbackup/send` | backup |
 | GET / PUT / DELETE | `/api/app-msg` — PUT `{text (max 500), minutes (0 = until removed), users ("" = everyone, or usernames separated by commas)}` | settings |
 
 ## System
@@ -53,19 +53,35 @@ Public (no auth): `POST /join/register` with `{token, node_token, address, endpo
 | `/sub/kanki-<id>-<code>/json` | JSON for apps; `app_msg` is `{id, text, until}` (unix seconds, 0 = no end) while an app message is active for this user, else `null`. The same JSON is inside the subscription page (`<script id="data">`) |
 | `/api/config/:id/{wireguard,amneziawg,hysteria2}?sub=..&node=..` | config file; add `/qr` or `/uri` |
 
-## Tunnels (Kanki Tunnel)
-Scope `nodes` unless noted. Tunnel servers, tunnels and the panel's own tunnel endpoint.
+## Servers and cores (scope `nodes`)
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/servers` | every server: `main` and `cdn` address, agent, VPN part, `switches.cores.<core>` = `{can, on, why, installed, setup}`, ports |
+| POST | `/api/servers` `{name, loc: iran\|abroad, domain?, cores[], firewall?}` | a new server and its one command (login session) |
+| PUT | `/api/servers/:key` `{name?, loc?, addr?, cdn?, ssl?}` | `addr` = the main address, `cdn` = its domain behind a CDN; tunnels dialed at the old one follow |
+| DELETE | `/api/servers/:key?tunnels=1` | the whole server; without `tunnels=1` a `409` lists the tunnels that would go with it |
+| POST | `/api/servers/:key/cores` `{wg?, awg?, hy2?, xray?: bool}` | switches cores; one that is not there is installed alone |
+| POST | `/api/servers/:key/ports` `{wg?, awg?, hy2?}` | moves a port; the old one closes |
+| POST | `/api/servers/:key/upkeep` `{what: os\|reboot\|deps}` | operating system updates, a restart, Caddy and Hysteria2 (login session) |
+| GET | `/api/firewall` | every server's firewall: `want, on, confirmed, active, note, ports [[rule, [reason]]], unused, manual` |
+| POST | `/api/firewall/guard` `{on}`, `/api/firewall/:id/guard` `{on}` | all servers, one server (login session) |
+| POST | `/api/firewall/:id/close` `{rules: ["8443/tcp"]}` | closes ports nothing uses (the server checks each one again) |
+| POST | `/api/update-all` | the panel, every server, their cores and kanki-tunnel |
+| GET | `/api/update/check?cached=1` | `{current, latest, available, servers: [names on an older version], error}` |
+
+## The log (scope `admin`)
+`GET /api/events?limit&level=1|2|3&sid&open=1&before` → `{open, events: [{id, ts, last, n, level, server, sid, kind, args, open, closed}]}`;
+`args.after = {what, secs}` is what was done to that server just before. `DELETE /api/events` removes the ones that are over.
+
+## Tunnels (scope `nodes`)
+Tunnels live on the kanki-tunnel controller; the panel passes changes on.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/tunnels` | `{servers, tunnels, panel, repo}`. Each tunnel carries `state` (`up`/`partial`/`down`/`off`), `entry_status`, `exit_status`, `dial_host`. Each server carries `online`, `host`, `version`, `last_seen` |
-| POST | `/api/tunnels` | create (no `id`) or edit (with `id`). Fields: `name`, `entry`, `exit` (server ids; `local` = panel server), `mode` (`reverse`/`direct`), `transport` (`tcp`/`tcpmux`/`ws`/`wss`/`quic`/`kcp`/`cdn`), `port`, `conns`, `tcp[]`, `udp[]` (`443`, `8443:443`, `1000-1010`), `target`, `sni`, `host`, `path`, `dial`, `frag`, `enabled` (`cdn`: `dial` = CDN edge addresses, `host` = CDN domain, `sni` = TLS names, `frag` = split the TLS hello; always `direct`) |
-| DELETE | `/api/tunnels/:id` | remove a tunnel |
-| POST | `/api/tunnels/:id/:action` | `enable`, `disable`, `restart` (restart = new token, both sides reconnect) |
-| POST | `/api/tunnels/servers` `{name, addr?}` | add a tunnel server; returns `{id, token, panel, repo}` for the join command |
-| PUT | `/api/tunnels/servers/:id` `{name?, addr?, new_token?}` | edit; `id=local` sets the panel's own reachable address (`tun_local_addr`) |
-| DELETE | `/api/tunnels/servers/:id` | remove (fails while tunnels still use it) |
-| POST | `/tunnel/agent` | **public**: a tunnel agent reports `{id, token, version, status[]}` every 5 s and gets back `{tunnels:[Spec]}`. Unknown/removed server → `410` (agent stops its tunnels); wrong token → `403` |
+| GET | `/api/tunnels` | `{configured, error, servers, tunnels, routes}` |
+| POST / PUT / DELETE | `/api/tunnels`, `/api/tunnels/:id` | the controller's fields; `via`: `main` or `cdn` = which address of the listening server is dialed (`cdn`: WSS on 443, 2053, 2083, 2087, 2096 or 8443) |
+| POST / DELETE | `/api/tunnels/agents/:sid/join`, `/api/tunnels/agents/:sid` | a server's install command, its removal |
+| GET / PUT | `/api/tunnel-api` `{url, key, pin}` | the controller |
 
 ## v2.5 additions
 | Method | Path | Notes |
@@ -79,12 +95,10 @@ Scope `nodes` unless noted. Tunnel servers, tunnels and the panel's own tunnel e
 | POST | `/api/channel/post` `{text, kind?}` | publish to the channel |
 | POST | `/api/channel/campaign` `{percent, hours, uses, post?}` | new expiring code + offer post |
 | POST | `/api/db/clean` | clean and compact the database |
-| GET / PUT | `/api/tgbackup` | also `mode` (`nightly`/`hours`), `at` (`03:00`, Iran time), `pass` |
-| POST / GET / DELETE | `/api/tunnels/probe` | smart tunnel: start `{entry, exit, mode, port}`, read progress + ranking, stop |
 
 
 ## Server roles, user tiers, Xray CDN address (Phase 1)
-- Server role: `POST /api/servers/:key/role` (scope `nodes`) `{"role": "gaming" | "antifilter" | "hybrid"}`. `gaming` runs only WireGuard and Kanki DNS; `antifilter` only Xray, Hysteria2 and AmneziaWG; `hybrid` (every server from before) runs everything. A core the role does not run counts as off (no service, no link); switching it on answers `409`. Servers (`GET /api/servers`) show `node.role`; `core_off` is the effective list.
+- Server role: `POST /api/servers/:key/role` (scope `nodes`) `{"role": "gaming" | "antifilter" | "hybrid"}`. `gaming` runs only WireGuard; `antifilter` only Xray, Hysteria2 and AmneziaWG; `hybrid` (every server from before) runs everything. A core the role does not run counts as off (no service, no link); switching it on answers `409`. Servers (`GET /api/servers`) show `node.role`; `core_off` is the effective list.
 - User tier: `tier` on `POST /api/users` and `PUT /api/users/:id`: `v2ray` (Xray + Hysteria2), `gaming` (WireGuard + AmneziaWG) or `combo` (everything). A new user with a tier and no `protocols` gets that tier's protocols. Users show `tier`. Existing accounts got the tier their protocols already made.
 - «Give everyone» `POST /api/protocols/:proto/assign-all` (scope `users:write`) only adds the protocol to users whose tier has it. One user's own protocols can still be changed by hand.
 - Bot purchases: a plan enables only its tier's cores. A renewal stays in the account's own tier (a trial takes any plan): the bot lists only that tier's plans and refuses another tier's; moving to another tier is the upgrade.
@@ -93,8 +107,8 @@ Scope `nodes` unless noted. Tunnel servers, tunnels and the panel's own tunnel e
 - Subscriptions `/sub/<code>/v2`, `/xray`, `/raw`: for accounts with Xray or Hysteria2 the first line is a status entry whose name shows the remaining volume and days (refreshed on every update); headers `subscription-userinfo` and `profile-title` (`base64:` of «panel name · user»). `/sub/<code>/xjson`: every Xray link as a full client config (JSON array).
 
 ## Phase 2 additions
-- `POST /api/servers/:key/cores` (scope `nodes`) `{"wg"?, "awg"?, "dns"?, "xray"?, "hy2"?: bool}`: switches the given cores of one server at once (all checked first, `409` with the reason when one cannot run there). A core switched off keeps its settings (Xray inbounds, the DNS entry); Xray and DNS switched on for the first time get a server entry with nothing to type. `GET /api/servers` gives each server `switches: {role, cores: {core: {can, on, why}}}`. `POST /api/servers` takes `xray` and `dns` in `cores` too.
-- Server roles: `gaming` now runs AmneziaWG as well (WireGuard, AmneziaWG, Kanki DNS). New servers stay `hybrid`; the per-core switches are the normal way to choose what a server runs.
+- `POST /api/servers/:key/cores` (scope `nodes`) `{"wg"?, "awg"?, "xray"?, "hy2"?: bool}`: switches the given cores of one server at once (all checked first, `409` with the reason when one cannot run there). A core switched off keeps its settings (Xray inbounds, the DNS entry); Xray and DNS switched on for the first time get a server entry with nothing to type. `GET /api/servers` gives each server `switches: {role, cores: {core: {can, on, why}}}`. `POST /api/servers` takes `xray` and `dns` in `cores` too.
+- Server roles: `gaming` now runs AmneziaWG as well (WireGuard, AmneziaWG). New servers stay `hybrid`; the per-core switches are the normal way to choose what a server runs.
 - `GET /sub/<code>/v2qr`: QR code (SVG) of the combined V2Ray subscription link (accounts with Xray or Hysteria2).
 
 ## 3.89.0 changes

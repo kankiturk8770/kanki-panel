@@ -1,5 +1,14 @@
 # STATE
 
+## 4.0.0 — one place for each thing, nothing by itself
+- Installs: panel = no core; `core/setup.rs` `Job` runs the embedded installer in the background (`KANKI_ADD_CORE`, `KANKI_DEPS`, `KANKI_OS_UPGRADE`); `servers::missing_cores` → `SyncReq.install` → `cores::install_missing` (one core at a time, failures shown in `switches.cores.*.setup`). Iran = no cores (`access::IRAN_NO_CORES`).
+- Addresses: `agents::main_of` / `cdn_of` / `set_cdn` are the only source (Xray's `XServer.cdn` is a copy filled on load); `tunnelapi::follow_address` re-dials tunnels; `routes::set_via` turns `via` into dial/host/sni.
+- Firewall: `core/fw.rs` (rules, `reason`, `due`: idle 10 min → closed) on the server, `agents/firewall.rs` (switch, confirm, `/api/firewall`) in the panel, page `05-firewall.js`. UDP 32768–60999 counts only when a config or an owner names it.
+- Core settings: `vpn/corecfg.rs` (keys in `api::SETTING_KEYS`), Hysteria2's go out as `SyncReq.hy2_conf` → `hy2::settle` (restart only on change, rolled back when refused).
+- `core/events.rs` = the log (looks every 20 s, 3 bad looks open a fault, `after` = what was done before); texts in `06-logs.js` `EV`. `core/selfup.rs` = previous program kept and taken back. `agents/upkeep.rs` = OS updates, restart, deps.
+- Plans: `core/plans.rs` (`GONE` = 3 until the last open purchase is over; `plan_was` on orders keeps what upgrades and lists need). Report bot owns faults and the daily backup (`bot/monitor.rs`).
+- Pages: `assets/panel/js` in name order (list in `api.rs`), tokens at the top of `panel.css`. Tests: `live.yml` = `panel-pages.js`, `panel-audit.js`, `miniapp-audit.js`, `cores_live.py` (real cores on a throwaway machine).
+
 ## 3.89.0 — the app buys and renews only in the bot (with Android 1.53.0)
 - `appapi`: TON orders, quote, order status, toman handover + status and the app-order TON watcher removed (404); catalog `ton_enabled`/`toman_enabled` = false (old apps hide them). `app_orders` rows kept (history, upgrade credit), still swept.
 - `POST /api/app/renew {activation_code, device_id?}` → `t.me/<bot>?start=rn_<token>` (22 chars, 30 min, single use, `app_intents` with plan_id 0 + target + trial offer). `take_renew` (UPDATE … RETURNING, one winner under races).
@@ -30,7 +39,7 @@
 - `access::server_refusal`/`server_allows`: Xray never runs on a server with `loc = "iran"` (`IRAN_NO_XRAY`), with or without a VPN node; its VPN cores keep following the role. `xray::panel::cfg_for` returns None there, so the agent removes Xray on its next round.
 - `servers::cores_state` takes Xray's `can`/`why` from the same rule (no dead switch); `/api/servers/:key/cores` refuses `xray: true` with 409.
 
-## 4.0 P1 — Kanki DNS removed (done; plan in `docs/REFACTOR-PLAN.md`)
+## 4.0 P1 — Kanki DNS removed (done)
 - `src/dns/`, `assets/dns/`, `05-dns.js` deleted; SNI parser kept as `core/sni.rs` (subiran); `xray::usage::count_usage` holds the per-user traffic checkpoint.
 - Cores: `access::VIP_PROTOS` = PRO_PROTOS = xray, hy2, awg, wg; `api::USER_PROTOS` = wg, awg, hy2, xray; stored `users.tier` is authoritative (`User::service`).
 - `db::RETIRED_CORES` += dns (`mig_400_cores` drops `dns_*`, `allow_plain_http_kdns`, `vip_tunnels`); nodes retire `kanki-dns.service` (`sync::forget_retired`); unknown CLI commands (e.g. `dns`) are refused.

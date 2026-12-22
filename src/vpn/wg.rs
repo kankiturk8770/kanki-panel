@@ -142,14 +142,20 @@ fn run(cmd: &str, args: &[&str], stdin: Option<&str>) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-pub fn genkey() -> Option<(String, String)> {
-    let p = run("wg", &["genkey"], None)?;
-    let pubk = run("wg", &["pubkey"], Some(&p))?;
-    Some((p, pubk))
+/// A WireGuard key pair (private, public) as `wg genkey` / `wg pubkey` make it. Made here: the panel's own server runs
+/// no core and has no `wg` tool
+pub fn genkey() -> (String, String) {
+    let mut k: [u8; 32] = rand::random();
+    k[0] &= 248;
+    k[31] = (k[31] & 127) | 64;
+    let p = x25519_dalek::x25519(k, x25519_dalek::X25519_BASEPOINT_BYTES);
+    (crate::util::b64(&k), crate::util::b64(&p))
 }
 
-pub fn genpsk() -> Option<String> {
-    run("wg", &["genpsk"], None)
+/// A preshared key as `wg genpsk` makes it
+pub fn genpsk() -> String {
+    let k: [u8; 32] = rand::random();
+    crate::util::b64(&k)
 }
 
 fn tool(proto: &str) -> (&'static str, &'static str) {
@@ -478,6 +484,26 @@ mod ep_tests {
             remove_args("wg0", &["K1", "K2"]),
             vec!["set", "wg0", "peer", "K1", "remove", "peer", "K2", "remove"]
         );
+    }
+
+    #[test]
+    fn keys_are_the_ones_the_wg_tool_would_make() {
+        // the pair of WireGuard's own quick start
+        let k = crate::util::b64decode("yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=").unwrap();
+        let k: [u8; 32] = k.try_into().unwrap();
+        let p = x25519_dalek::x25519(k, x25519_dalek::X25519_BASEPOINT_BYTES);
+        assert_eq!(
+            crate::util::b64(&p),
+            "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
+        );
+        let (a, b) = (genkey(), genkey());
+        assert_ne!(a, b);
+        for x in [&a.0, &a.1, &genpsk()] {
+            assert_eq!(crate::util::b64decode(x).map(|v| v.len()), Some(32));
+        }
+        // clamped like the tool does
+        let raw = crate::util::b64decode(&a.0).unwrap();
+        assert!(raw[0] & 7 == 0 && raw[31] & 0xc0 == 0x40);
     }
 
     #[test]
