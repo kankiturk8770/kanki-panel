@@ -153,6 +153,23 @@ impl Link {
     }
 }
 
+/// The link with `name` as the one the apps show: after its `#`, in a vmess link inside it
+pub fn with_name(link: &str, name: &str) -> String {
+    let inside = link
+        .strip_prefix("vmess://")
+        .and_then(b64_any)
+        .and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok());
+    if let Some(mut v) = inside {
+        v.insert("ps".into(), json!(name));
+        return format!(
+            "vmess://{}",
+            b64_std(Value::Object(v).to_string().as_bytes())
+        );
+    }
+    let bare = link.split_once('#').map_or(link, |x| x.0);
+    format!("{}#{}", bare, pct(name))
+}
+
 /// Takes a vless:// vmess:// trojan:// ss:// hysteria2:// link apart
 pub fn read_link(link: &str) -> Result<Link, String> {
     let link = link.trim();
@@ -415,12 +432,4 @@ pub fn client_config(app: &App, name: &str, link: &str) -> Result<Value, String>
         o.push(f);
     }
     Ok(c)
-}
-
-/// Every Xray link of a user as a full client config, in the order of the subscription
-pub fn user_client_configs(app: &App, u: &User) -> Result<Vec<Value>, String> {
-    links_meta(app, u)
-        .into_iter()
-        .map(|m| client_config(app, &m.name, &m.link))
-        .collect()
 }

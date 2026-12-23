@@ -316,9 +316,9 @@ fn account_json(app: &App, u: &User) -> Value {
     let amz = wg
         && (has("wireguard")
             || has("amneziawg")
-            || crate::xray::panel::user_links(app, u)
+            || crate::xray::panel::links_meta(app, u)
                 .iter()
-                .any(|(_, l)| crate::amnezia::server(l, "").is_some()));
+                .any(|m| crate::amnezia::server(&m.link, "").is_some()));
     // the hashed form: a link never shows the account's code
     let page = crate::api::account_link(app, u);
     json!({

@@ -28,6 +28,7 @@ mod subpage;
 #[cfg(test)]
 mod tests;
 mod users;
+mod v2;
 
 pub use agent::*;
 pub use config::*;
@@ -40,6 +41,7 @@ pub(crate) use settings::*;
 pub(crate) use sub::*;
 pub(crate) use subpage::*;
 pub use users::*;
+pub(crate) use v2::*;
 
 type St = State<Arc<App>>;
 

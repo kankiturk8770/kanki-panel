@@ -259,12 +259,6 @@ impl ExtAddr {
         if !self.alpn.is_empty() {
             x.alpn = self.alpn.clone();
         }
-        let more = if self.name.is_empty() {
-            self.host.as_str()
-        } else {
-            self.name.as_str()
-        };
-        x.remark = format!("{} · {}", ib.remark, more);
         x
     }
 }

@@ -18,6 +18,7 @@ use crate::App;
 use axum::http::{header, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// What an app opens to see which server is the quickest
@@ -181,7 +182,15 @@ fn entries(app: &App, u: &User) -> Vec<Entry> {
     out
 }
 
-/// The links of every V2Ray app: Hysteria2, Xray, then WireGuard beside them for an account that has it
+/// Every Xray link of an account as a full client config, in the order of the subscription
+fn xray_configs(app: &App, u: &User) -> Result<Vec<Value>, String> {
+    crate::api::xray_confs(app, u)
+        .iter()
+        .map(|c| crate::xray::panel::client_config(app, &c.name, &c.link))
+        .collect()
+}
+
+/// The links of every V2Ray app: Xray, Hysteria2, then WireGuard beside them for an account that has it
 pub fn links(app: &App, u: &User) -> Vec<String> {
     let mut l = crate::api::v2_links(app, u);
     l.extend(tunnels(app, u).into_iter().filter_map(|e| match e.kind {
@@ -299,7 +308,7 @@ pub fn reply(app: &App, u: &User, f: Format, ua: &str) -> Response {
             "application/json; charset=utf-8",
             singbox::config(&entries(app, u), v).to_string(),
         ),
-        Format::Xray => match crate::xray::panel::user_client_configs(app, u) {
+        Format::Xray => match xray_configs(app, u) {
             Ok(v) => answer(
                 about(app, u, ""),
                 "application/json; charset=utf-8",

@@ -3,11 +3,12 @@ use super::*;
 
 pub(super) fn sub_data(app: &App, u: &User) -> Value {
     let mut nodes: Vec<Value> = vec![];
+    let v2 = v2_confs(app, u);
     for n in user_nodes(app, u).iter() {
         let main = node_protos(app, u, n);
         let mut v = json!({
             "id": n.id, "name": n.name, "main": n.id == "local", "protocols": main,
-            "hy2": hy2_uri(app, u, n),
+            "hy2": hy2_of(&v2, &n.id),
             // MIX+ is gone: always empty, kept for apps that still read the list
             "kcore": [],
         });
@@ -37,17 +38,13 @@ pub(super) fn sub_data(app: &App, u: &User) -> Value {
         // tunnel configs of that server
         let tp = twin_protos(app, u, n);
         if !tp.is_empty() {
-            let tw = crate::twin::of_node_core(app, n, "hy2");
+            let id = format!("{}{}", n.id, TUNNEL_SUFFIX);
             let mut e = v.clone();
-            e["id"] = json!(format!("{}{}", n.id, TUNNEL_SUFFIX));
+            e["id"] = json!(id);
             e["name"] = json!(twin_name(app, n));
             e["main"] = json!(false);
             e["protocols"] = json!(tp);
-            e["hy2"] = if tp.contains(&"hysteria2") {
-                json!(hy2_link(app, u, n, tw.as_ref()))
-            } else {
-                Value::Null
-            };
+            e["hy2"] = json!(hy2_of(&v2, &id));
             e["via"] = json!("tunnel");
             e["via_proto"] = via_proto(app, n, &tp, true);
             e["parent"] = json!(n.id);
@@ -82,7 +79,7 @@ pub(super) fn sub_data(app: &App, u: &User) -> Value {
         // the subscription link's base when an Iran server serves it (empty = the page's own address)
         "sub_base": crate::subiran::origin(app).unwrap_or_default(),
         // Xray share links of this user (Null = no Xray)
-        "xray": crate::xray::panel::sub_info(app, u),
+        "xray": xray_info(app, &v2),
     })
 }
 
@@ -225,14 +222,14 @@ pub(super) fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         }
     }
     // Xray links (copy / QR)
-    let xl = crate::xray::panel::user_links(app, u);
+    let xl = xray_confs(app, u);
     if !xl.is_empty() {
         let mut rows = String::new();
-        for (i, (name, l)) in xl.iter().enumerate() {
-            let proto = l.split("://").next().unwrap_or("xray").to_uppercase();
+        for (i, c) in xl.iter().enumerate() {
+            let proto = c.link.split("://").next().unwrap_or("xray").to_uppercase();
             rows.push_str(&format!(
                 "<div class=\"row proto\" data-proto=\"xray\"><div class=\"ph\"><i class=\"pl pl-xray\">X</i><div><b>{}</b><small>{}</small></div></div><div class=\"acts\"><code class=\"uri\">{}</code><button class=\"b2\" data-act=\"copy\" data-fetch=\"/sub/{}/xl/{}\" data-i18n=\"copy_uri\">Copy URI</button><button class=\"b2\" data-act=\"qr\" data-url=\"/sub/{}/xqr/{}\" data-i18n=\"qr\">QR Code</button></div></div>",
-                esc(if name.is_empty() { &proto } else { name }), esc(&proto), esc(&mask_uri(l)), sub, i, sub, i
+                esc(&c.name), esc(&proto), esc(&mask_uri(&c.link)), sub, i, sub, i
             ));
         }
         nodes_html.push_str(&format!(
@@ -305,38 +302,14 @@ pub(super) fn link_tags(link: &str) -> Vec<String> {
     v
 }
 
-/// A link's own name (after its `#`; a vmess one keeps it inside), else the country's
-pub(super) fn link_name(link: &str, cc: &str) -> String {
-    let own = match link.strip_prefix("vmess://") {
-        Some(b) => util::b64decode(b.trim())
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["ps"].as_str().map(|s| s.to_string()))
-            .unwrap_or_default(),
-        None => util::pct_decode(link.split_once('#').map(|x| x.1).unwrap_or("")),
-    };
-    if own.trim().is_empty() {
-        format!("{} {}", crate::amnezia::flag(cc), country_label(cc))
-    } else {
-        own
-    }
-}
-
-/// Every V2Ray link of the account in the page's order, with its exit country
-pub(super) fn v2_list(app: &App, u: &User) -> Vec<(String, String)> {
-    v2_groups(app, u)
-        .into_iter()
-        .flat_map(|(cc, l)| l.into_iter().map(move |x| (cc.clone(), x)))
-        .collect()
-}
-
 /// What the browser's page shows, and nothing more: the account's summary, each V2Ray config (its name and what it is,
 /// never the link), each WireGuard / AmneziaWG file (its readable name, route and fetch address) and whether a backup
 /// exists
 pub(crate) fn web_data(app: &App, u: &User) -> Value {
     let sub = u.sub_code();
-    let v2: Vec<Value> = v2_list(app, u)
-        .into_iter()
-        .map(|(cc, l)| json!({ "cc": cc, "name": link_name(&l, &cc), "tags": link_tags(&l) }))
+    let v2: Vec<Value> = v2_confs(app, u)
+        .iter()
+        .map(|c| json!({ "cc": c.cc, "name": c.name, "tags": link_tags(&c.link) }))
         .collect();
     let mut wg: Vec<Value> = vec![];
     for n in user_nodes(app, u) {

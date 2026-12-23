@@ -305,7 +305,7 @@ async fn a_delivery_has_only_what_its_tier_gives() {
     }
     // a button typed for another tier is refused; a stopped account gets nothing, its owner may still fetch it
     let [basic, pro, vip] = [0, 1, 2].map(|i| accounts(&bot, c)[i].0);
-    let links = |id: i64| crate::api::v2_groups(&bot.app, &db.user(id).unwrap()).len();
+    let links = |id: i64| crate::api::v2_links(&bot.app, &db.user(id).unwrap()).len();
     assert_eq!(
         (links(basic), links(pro)),
         (1, 0),

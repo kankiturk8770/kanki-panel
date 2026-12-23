@@ -485,7 +485,7 @@ pub(super) async fn inbound_clients(
             json!({
                 "id": u.id, "name": u.username, "active": u.active(), "online": online.contains(&u.id), "used": u.used_bytes, "limit_gb": u.limit_gb,
                 "expires": u.expires_at, "link": link(&app, &s, ib, u).unwrap_or_default(),
-                "cdn_link": link_cdn(&s, ib, u).map(|x| x.1).unwrap_or_default(),
+                "cdn_link": link_cdn(&s, ib, u).unwrap_or_default(),
             })
         })
         .collect();

@@ -9,7 +9,7 @@ pub(super) async fn sub_v2_all(State(app): St, Path(code): Path<String>) -> Resp
         Ok(u) => u,
         Err(r) => return r,
     };
-    let all: Vec<String> = v2_list(&app, &u).into_iter().map(|x| x.1).collect();
+    let all = v2_links(&app, &u);
     if all.is_empty() {
         return (StatusCode::NOT_FOUND, "no V2Ray config").into_response();
     }
@@ -26,10 +26,9 @@ pub(super) async fn sub_v2_all(State(app): St, Path(code): Path<String>) -> Resp
 /// The `i`-th V2Ray link of the account, as the page lists them
 pub(super) fn v2_nth(app: &App, code: &str, i: usize) -> Result<String, Response> {
     let u = sub_user(app, code)?;
-    v2_list(app, &u)
+    v2_links(app, &u)
         .into_iter()
         .nth(i)
-        .map(|x| x.1)
         .ok_or_else(|| (StatusCode::NOT_FOUND, "not found").into_response())
 }
 
@@ -149,13 +148,13 @@ pub(super) async fn sub_xray_link(
         Ok(u) => u,
         Err(r) => return r,
     };
-    match crate::xray::panel::user_links(&app, &u).into_iter().nth(i) {
-        Some((_, l)) => (
+    match xray_confs(&app, &u).into_iter().nth(i) {
+        Some(c) => (
             [
                 (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
                 (header::CACHE_CONTROL, "no-store"),
             ],
-            l,
+            c.link,
         )
             .into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
@@ -171,10 +170,10 @@ pub(super) async fn sub_xray_qr(
         Ok(u) => u,
         Err(r) => return r,
     };
-    let Some((_, l)) = crate::xray::panel::user_links(&app, &u).into_iter().nth(i) else {
+    let Some(c) = xray_confs(&app, &u).into_iter().nth(i) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    match util::qr_svg(&l) {
+    match util::qr_svg(&c.link) {
         Some(svg) => (
             [
                 (header::CONTENT_TYPE, "image/svg+xml".to_string()),
@@ -209,8 +208,8 @@ pub(super) fn other_app(app: &App, code: &str, h: &HeaderMap) -> Result<User, Re
     Ok(u)
 }
 
-/// The combined subscription the page offers for v2rayNG / V2Box: one Hysteria2 link per server (through
-/// its tunnel when it has one, like the page shows) and every Xray link (base64)
+/// The combined subscription the page offers for v2rayNG / V2Box: every Xray and Hysteria2 link, as the page lists them
+/// (base64)
 pub(super) async fn sub_v2(State(app): St, Path(code): Path<String>, h: HeaderMap) -> Response {
     let u = match other_app(&app, &code, &h) {
         Ok(u) => u,
@@ -415,10 +414,7 @@ pub(super) async fn sub_xray(State(app): St, Path(code): Path<String>, h: Header
         Ok(u) => u,
         Err(r) => return r,
     };
-    let lines: Vec<String> = crate::xray::panel::user_links(&app, &u)
-        .into_iter()
-        .map(|x| x.1)
-        .collect();
+    let lines: Vec<String> = xray_confs(&app, &u).into_iter().map(|c| c.link).collect();
     sub_lines_reply(&app, &u, lines, &h)
 }
 

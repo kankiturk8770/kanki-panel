@@ -245,9 +245,9 @@ impl Bot {
             && !(u.strict || u.combo_trial())
             && (have.contains(&"wireguard")
                 || have.contains(&"amneziawg")
-                || crate::xray::panel::user_links(&self.app, u)
+                || crate::xray::panel::links_meta(&self.app, u)
                     .iter()
-                    .any(|(_, l)| crate::amnezia::server(l, "").is_some()));
+                    .any(|m| crate::amnezia::server(&m.link, "").is_some()));
         if amz {
             rows.push(vec![b(&self.bt("amz"), &format!("amz:{}", u.id))]);
         }

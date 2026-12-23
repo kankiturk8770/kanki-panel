@@ -112,13 +112,13 @@ pub async fn amnezia_configs(app: &Arc<App>, u: &User) -> Vec<(String, String)> 
         }
     }
     // then every Xray link the app can read (VLESS with Reality or TLS, VMess, Trojan, Shadowsocks); Hysteria2 it cannot
-    for (link, cc, via) in crate::xray::panel::user_links_geo(app, u) {
+    for c in xray_confs(app, u) {
         // (an encrypted VLESS needs a newer Xray than the app has)
-        let sealed = link.starts_with("vless://") && !link.contains("encryption=none");
-        if sealed || crate::amnezia::server(&link, "Xray").is_none() {
+        let sealed = c.link.starts_with("vless://") && !c.link.contains("encryption=none");
+        if sealed || crate::amnezia::server(&c.link, "Xray").is_none() {
             continue;
         }
-        out.push((amnezia_name(via == "tunnel", &cc, "Xray"), link));
+        out.push((amnezia_name(c.via == Via::Tunnel, &c.cc, "Xray"), c.link));
     }
     unique_names(out)
 }
@@ -216,10 +216,16 @@ pub(super) async fn build_config(
         if !u.has_proto("hy2") {
             return (StatusCode::FORBIDDEN, "protocol not allowed").into_response();
         }
-        let Some(s) = hy2_link(&app, &u, &n, tw.as_ref()) else {
+        let entry = format!("{}{}", n.id, if tw.is_some() { TUNNEL_SUFFIX } else { "" });
+        let confs = v2_confs(&app, &u);
+        let Some(s) = hy2_of(&confs, &entry) else {
             return (StatusCode::NOT_FOUND, "Hysteria2 is not on this server").into_response();
         };
-        return if extra == "qr" { qr(&s) } else { text_conf(s) };
+        return if extra == "qr" {
+            qr(s)
+        } else {
+            text_conf(s.to_string())
+        };
     }
     let p = core;
     if !u.has_proto(p) {

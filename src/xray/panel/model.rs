@@ -7,9 +7,6 @@ use super::*;
 pub struct Inbound {
     pub id: String,
     pub remark: String,
-    /// the link's name is `remark` as it is (the short name of the apps), not remark-username
-    #[serde(skip)]
-    pub plain_name: bool,
     pub enabled: bool,
     /// agent server id, or "local" (the panel server)
     pub server: String,

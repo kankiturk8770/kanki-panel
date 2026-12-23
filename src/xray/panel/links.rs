@@ -1,5 +1,6 @@
 //! The share links of a user: straight to the server, through its tunnel, through its CDN.
 use super::*;
+use crate::api::Via;
 
 pub(super) fn server_address(app: &App, s: &XraySettings, sid: &str) -> String {
     if let Some(x) = s.servers.iter().find(|x| x.server == sid) {
@@ -193,9 +194,7 @@ pub(super) fn link_with(
     } else {
         ib.port
     };
-    let name = if ib.plain_name {
-        ib.remark.clone()
-    } else if ib.remark.is_empty() {
+    let name = if ib.remark.is_empty() {
         format!("{}-{}", ib.protocol, u.username)
     } else {
         format!("{}-{}", ib.remark, u.username)
@@ -367,50 +366,30 @@ pub(super) fn link_with(
     ))
 }
 
-/// Every Xray link of a user (empty when the user has no Xray).
-pub fn user_links(app: &App, u: &User) -> Vec<(String, String)> {
-    user_links_at(app, u)
-        .into_iter()
-        .map(|(n, l, _)| (n, l))
-        .collect()
-}
-
-/// (name, link, server id) of each Xray share link of a user; each link of a server that has a tunnel
-/// (Servers page) is followed by its copy through the tunnel's Iran address
-pub(super) fn user_links_at(app: &App, u: &User) -> Vec<(String, String, String)> {
-    links_meta(app, u)
-        .into_iter()
-        .map(|x| (x.name, x.link, x.server))
-        .collect()
-}
-
-/// (link, exit country code, via) of each Xray share link of a user: via "direct", "cdn" or "tunnel" (the copy
-/// through the Iran address), for names that show the route («🇮🇷→🇩🇪 Xray»)
-pub fn user_links_geo(app: &App, u: &User) -> Vec<(String, String, &'static str)> {
-    links_meta(app, u)
-        .into_iter()
-        .map(|x| {
-            let cc = crate::exitgeo::fields(app, &crate::exitgeo::xray_key(&x.server))["exit_cc"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            (x.link, cc, x.via)
-        })
-        .collect()
-}
-
-/// One link of a user with what the app needs to place it: `via` ("direct" = the server's own
-/// address, "tunnel" = the copy through the Iran address) and `group` (the same for an inbound's
-/// direct link and its tunnel copy, so the app shows them side by side on one row).
+/// One link of a user before it has its name (`api::v2_confs` gives it)
 pub struct LinkMeta {
-    pub name: String,
     pub link: String,
     pub server: String,
-    pub via: &'static str,
+    pub via: Via,
+    /// the same for an inbound's direct link and its copies
     pub group: String,
+    /// the admin's own name for the address the link goes through ("" = none)
+    pub note: String,
 }
 
-pub(super) fn links_meta(app: &App, u: &User) -> Vec<LinkMeta> {
+/// The addresses of the servers that tunnels to server `sid` start at
+fn entry_hosts(app: &App, sid: &str) -> Vec<String> {
+    crate::tunnelapi::tunnels()
+        .into_iter()
+        .filter(|t| t.enabled && t.entry != sid)
+        .map(|t| crate::api::host_of_endpoint(&crate::agents::host_of(app, &t.entry)))
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// Every Xray link of a user: each inbound's own, its copies through its server's tunnel and CDN, and the ones through
+/// the other addresses the admin gave it (none when the user has no Xray)
+pub(crate) fn links_meta(app: &App, u: &User) -> Vec<LinkMeta> {
     let s = runnable(app);
     if !s.on || !u.has_proto("xray") || !u.active() {
         return vec![];
@@ -434,206 +413,56 @@ pub(super) fn links_meta(app: &App, u: &User) -> Vec<LinkMeta> {
                 && s.servers.iter().any(|x| x.server == ib.server)
         })
         .collect();
-    let names = pretty_names(app, &s, &mine);
     for ib in mine {
-        let name = names
-            .get(&ib.id)
-            .cloned()
-            .unwrap_or_else(|| ib.remark.clone());
-        let named = Inbound {
-            remark: name.clone(),
-            plain_name: true,
-            ..ib.clone()
-        };
-        let Some(l) = link(app, &s, &named, u) else {
+        let Some(l) = link(app, &s, ib, u) else {
             continue;
         };
         let group = format!("{}:{}", ib.server, ib.id);
-        let via = if ib.cdn_address.trim().is_empty() {
-            "direct"
-        } else {
-            "cdn"
+        let mut add = |link: String, via: Via, note: String| {
+            out.push(LinkMeta {
+                link,
+                server: ib.server.clone(),
+                via,
+                group: group.clone(),
+                note,
+            })
         };
-        out.push(LinkMeta {
-            name: name.clone(),
-            link: l,
-            server: ib.server.clone(),
-            via,
-            group: group.clone(),
-        });
-        if let Some(t) = link_tunnel(app, &s, &named, u) {
-            out.push(LinkMeta {
-                name: t.0,
-                link: t.1,
-                server: ib.server.clone(),
-                via: "tunnel",
-                group: group.clone(),
-            });
+        // an address the admin typed may be an Iran server's: that link goes through its tunnel
+        let entries = entry_hosts(app, &ib.server);
+        let own = |host: &str| {
+            if entries.contains(&crate::api::host_of_endpoint(host)) {
+                Via::Tunnel
+            } else if ib.cdn_address.trim().is_empty() {
+                Via::Direct
+            } else {
+                Via::Cdn
+            }
+        };
+        let host = match (ib.cdn_address.trim(), ib.link_host.trim()) {
+            ("", "") => server_address(app, &s, &ib.server),
+            ("", h) | (h, _) => h.to_string(),
+        };
+        add(l, own(&host), String::new());
+        if let Some(l) = link_tunnel(app, &s, ib, u) {
+            add(l, Via::Tunnel, String::new());
         }
-        if let Some(c) = link_cdn(&s, &named, u) {
-            out.push(LinkMeta {
-                name: c.0,
-                link: c.1,
-                server: ib.server.clone(),
-                via: "cdn",
-                group: group.clone(),
-            });
+        if let Some(l) = link_cdn(&s, ib, u) {
+            add(l, Via::Cdn, String::new());
         }
         // the other addresses the admin gave this inbound
-        for x in ib.more.ext.iter().map(|e| e.view(&named)) {
-            if let Some(l) = link_with(&s, &x, u, "") {
-                out.push(LinkMeta {
-                    name: x.remark,
-                    link: l,
-                    server: ib.server.clone(),
-                    via,
-                    group: group.clone(),
-                });
+        for e in &ib.more.ext {
+            if let Some(l) = link_with(&s, &e.view(ib), u, "") {
+                add(l, own(&e.host), e.name.clone());
             }
         }
     }
     out
 }
 
-/// English name of a country code ("" when it is not in the list)
-pub(super) fn country(cc: &str) -> &'static str {
-    const C: &[(&str, &str)] = &[
-        ("DE", "Germany"),
-        ("SE", "Sweden"),
-        ("GB", "England"),
-        ("NL", "Netherlands"),
-        ("FI", "Finland"),
-        ("FR", "France"),
-        ("TR", "Turkey"),
-        ("US", "USA"),
-        ("CA", "Canada"),
-        ("AE", "UAE"),
-        ("AM", "Armenia"),
-        ("GE", "Georgia"),
-        ("AZ", "Azerbaijan"),
-        ("RU", "Russia"),
-        ("PL", "Poland"),
-        ("AT", "Austria"),
-        ("CH", "Switzerland"),
-        ("IT", "Italy"),
-        ("ES", "Spain"),
-        ("PT", "Portugal"),
-        ("NO", "Norway"),
-        ("DK", "Denmark"),
-        ("BE", "Belgium"),
-        ("IE", "Ireland"),
-        ("CZ", "Czechia"),
-        ("RO", "Romania"),
-        ("BG", "Bulgaria"),
-        ("HU", "Hungary"),
-        ("GR", "Greece"),
-        ("CY", "Cyprus"),
-        ("LT", "Lithuania"),
-        ("LV", "Latvia"),
-        ("EE", "Estonia"),
-        ("UA", "Ukraine"),
-        ("MD", "Moldova"),
-        ("RS", "Serbia"),
-        ("KZ", "Kazakhstan"),
-        ("QA", "Qatar"),
-        ("SA", "Saudi Arabia"),
-        ("BH", "Bahrain"),
-        ("OM", "Oman"),
-        ("IQ", "Iraq"),
-        ("IN", "India"),
-        ("SG", "Singapore"),
-        ("JP", "Japan"),
-        ("HK", "Hong Kong"),
-        ("KR", "Korea"),
-        ("AU", "Australia"),
-        ("IR", "Iran"),
-        ("LU", "Luxembourg"),
-        ("IS", "Iceland"),
-        ("SK", "Slovakia"),
-        ("SI", "Slovenia"),
-        ("HR", "Croatia"),
-        ("AL", "Albania"),
-        ("MK", "North Macedonia"),
-    ];
-    let c = cc.trim().to_ascii_uppercase();
-    C.iter().find(|x| x.0 == c).map(|x| x.1).unwrap_or("")
-}
-
-/// The name of each link in the apps, short: the flag and the country of where it leaves to the internet
-/// and the protocol («🇩🇪 Germany · Trojan»); two of one kind on one server get the transport («VLESS XHTTP»),
-/// and the port when that is not enough. Its tunnel copy is the same with the Iran flag first (`link_tunnel`).
-pub(super) fn pretty_names(
-    app: &App,
-    _s: &XraySettings,
-    list: &[&Inbound],
-) -> HashMap<String, String> {
-    let proto = |ib: &Inbound| -> String {
-        match ib.protocol.as_str() {
-            "vless" => "VLESS",
-            "vmess" => "VMess",
-            "trojan" => "Trojan",
-            "shadowsocks" => "SS",
-            p => return p.to_uppercase(),
-        }
-        .to_string()
-    };
-    let net = |ib: &Inbound| match ib.network.as_str() {
-        "grpc" => "gRPC",
-        "xhttp" => "XHTTP",
-        "ws" => "WS",
-        "httpupgrade" => "HTTPUpgrade",
-        "kcp" => "mKCP",
-        _ => "TCP",
-    };
-    let mut out = HashMap::new();
-    for ib in list {
-        let geo = crate::exitgeo::fields(app, &crate::exitgeo::xray_key(&ib.server));
-        let cc = geo["exit_cc"].as_str().unwrap_or("").to_string();
-        let place = match country(&cc) {
-            "" => crate::agents::server_names(app)
-                .get(&ib.server)
-                .cloned()
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if ib.server == "local" {
-                        "Main".into()
-                    } else {
-                        ib.server.clone()
-                    }
-                }),
-            c => c.to_string(),
-        };
-        let flag = crate::amnezia::flag(&cc);
-        let same: Vec<&&Inbound> = list
-            .iter()
-            .filter(|x| x.server == ib.server && proto(x) == proto(ib))
-            .collect();
-        let kind = if same.len() < 2 {
-            proto(ib)
-        } else if same.iter().filter(|x| net(x) == net(ib)).count() < 2 {
-            format!("{} {}", proto(ib), net(ib))
-        } else {
-            format!("{} {} {}", proto(ib), net(ib), ib.port)
-        };
-        let name = if flag.is_empty() {
-            format!("{} · {}", place, kind)
-        } else {
-            format!("{} {} · {}", flag, place, kind)
-        };
-        out.insert(ib.id.clone(), name);
-    }
-    out
-}
-
-/// (name, link) of an inbound's copy through its server's tunnel: the Iran address and the port it carries
+/// An inbound's link through its server's tunnel: the Iran address and the port it carries
 /// to this inbound; TLS keeps the server's own name. None = the server has no tunnel, or the link already
 /// goes through another address (a CDN or a typed link address).
-pub(super) fn link_tunnel(
-    app: &App,
-    s: &XraySettings,
-    ib: &Inbound,
-    u: &User,
-) -> Option<(String, String)> {
+pub(super) fn link_tunnel(app: &App, s: &XraySettings, ib: &Inbound, u: &User) -> Option<String> {
     if !ib.link_host.trim().is_empty() || ib.link_port > 0 || !ib.cdn_address.trim().is_empty() {
         return None;
     }
@@ -657,21 +486,12 @@ pub(super) fn link_tunnel(
     {
         x.link_sni = own_name;
     }
-    let base = if ib.remark.is_empty() {
-        ib.protocol.clone()
-    } else {
-        ib.remark.clone()
-    };
-    // the tunnel copy: the Iran flag first, then the arrow to where it leaves
-    let name = format!("🇮🇷→{}", base);
-    x.remark = name.clone();
-    let l = link_with(s, &x, u, "")?;
-    Some((name, l))
+    link_with(s, &x, u, "")
 }
 
-/// (name, link) of an inbound's copy through its server's CDN domain: None when the inbound's CDN switch
+/// An inbound's link through its server's CDN domain: None when the inbound's CDN switch
 /// is off, its server has no CDN domain, or the inbound cannot go through a CDN (`cdn_unfit`).
-pub(super) fn link_cdn(s: &XraySettings, ib: &Inbound, u: &User) -> Option<(String, String)> {
+pub(super) fn link_cdn(s: &XraySettings, ib: &Inbound, u: &User) -> Option<String> {
     // with its own CDN address the main link already goes through the CDN
     if !ib.cdn || !ib.cdn_address.trim().is_empty() {
         return None;
@@ -696,39 +516,7 @@ pub(super) fn link_cdn(s: &XraySettings, ib: &Inbound, u: &User) -> Option<(Stri
             String::new()
         };
     }
-    let base = if ib.remark.is_empty() {
-        ib.protocol.clone()
-    } else {
-        ib.remark.clone()
-    };
-    let name = format!("{} · CDN", base);
-    x.remark = name.clone();
-    let l = link_with(s, &x, u, "")?;
-    Some((name, l))
-}
-
-/// Each link carries where its traffic leaves to the internet (exit_cc, exit_city, exit_lat,
-/// exit_lon), so the app can name it by its place and put it on the map before the first connect.
-pub fn sub_info(app: &App, u: &User) -> Value {
-    let v: Vec<Value> = links_meta(app, u)
-        .into_iter()
-        .map(|m| {
-            // via and group: the app puts each link in its tunnel or direct cell, the two of one inbound on one row
-            let mut x = json!({ "name": m.name, "link": m.link, "via": m.via, "group": m.group });
-            if let (Some(o), Some(e)) = (
-                x.as_object_mut(),
-                crate::exitgeo::fields(app, &crate::exitgeo::xray_key(&m.server)).as_object(),
-            ) {
-                o.extend(e.clone());
-            }
-            x
-        })
-        .collect();
-    if v.is_empty() {
-        Value::Null
-    } else {
-        json!(v)
-    }
+    link_with(s, &x, u, "")
 }
 
 /// (server id, host) of where the traffic of each Xray server that has a link leaves to the

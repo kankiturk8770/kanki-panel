@@ -17,11 +17,7 @@ pub(crate) fn parse_code(code: &str) -> Option<(i64, String)> {
     Some((id.parse().ok()?, c.to_string()))
 }
 
-pub(super) fn hy2_uri(app: &App, u: &User, n: &Node) -> Option<String> {
-    hy2_link(app, u, n, None)
-}
-
-/// The Hysteria2 link, straight to the server or through its tunnel (`tw`)
+/// The Hysteria2 link, straight to the server or through its tunnel (`tw`), without a name (`v2_confs` gives it)
 pub(super) fn hy2_link(
     app: &App,
     u: &User,
@@ -75,12 +71,9 @@ pub(super) fn hy2_link(
             q.push(format!("mport={}", hop));
         }
     }
-    let (addr, name) = match tw {
-        Some(t) => (
-            t.addr(t.port(app, port.parse().unwrap_or(0), false)),
-            format!("{} (Tunnel)", n.name),
-        ),
-        None => (host_port(&ep, port), n.name.clone()),
+    let addr = match tw {
+        Some(t) => t.addr(t.port(app, port.parse().unwrap_or(0), false)),
+        None => host_port(&ep, port),
     };
     // no empty "?": some iPhone apps (V2Box, Streisand) refuse a link that ends its address with "/?#"
     let query = if q.is_empty() {
@@ -89,11 +82,10 @@ pub(super) fn hy2_link(
         format!("?{}", q.join("&"))
     };
     Some(format!(
-        "hysteria2://{}@{}/{}#{}",
+        "hysteria2://{}@{}/{}",
         pct(&crate::creds::hy2_pass(u)),
         addr,
-        query,
-        pct(&name)
+        query
     ))
 }
 
@@ -213,31 +205,6 @@ pub(super) fn country_label(cc: &str) -> String {
     }
 }
 
-/// The V2Ray links of an account by exit country, in the order they first come: one Hysteria2 link a server
-/// (through its tunnel when it has one, as `v2_links`) and every Xray link
-pub(crate) fn v2_groups(app: &App, u: &User) -> Vec<(String, Vec<String>)> {
-    let mut g: Vec<(String, Vec<String>)> = vec![];
-    let mut push = |cc: String, l: String| match g.iter_mut().find(|x| x.0 == cc) {
-        Some(x) => x.1.push(l),
-        None => g.push((cc, vec![l])),
-    };
-    for n in user_nodes(app, u) {
-        let tw = crate::twin::of_node_core(app, &n, "hy2");
-        let hy = if twin_protos(app, u, &n).contains(&"hysteria2") {
-            hy2_link(app, u, &n, tw.as_ref())
-        } else {
-            None
-        };
-        if let Some(l) = hy.or_else(|| hy2_uri(app, u, &n)) {
-            push(crate::exitgeo::cc(app, &n.id).to_ascii_uppercase(), l);
-        }
-    }
-    for (l, cc, _) in crate::xray::panel::user_links_geo(app, u) {
-        push(cc.to_ascii_uppercase(), l);
-    }
-    g
-}
-
 /// 3.82: the exit countries of the servers that serve a tier (enabled, taking users, tagged for the tier in
 /// `allowed_tiers` and running at least one of its cores), each once, in the panel's order: (code, flag, Persian name)
 pub(crate) fn tier_locations(app: &App, t: crate::access::Tier) -> Vec<(String, String, String)> {
@@ -328,31 +295,6 @@ pub(crate) fn country_fa(cc: &str) -> String {
     }
 }
 
-/// The links of the combined subscription: one Hysteria2 link per server (through its tunnel when it has one)
-/// and every Xray link
-pub(crate) fn v2_links(app: &App, u: &User) -> Vec<String> {
-    let mut lines: Vec<String> = vec![];
-    // an account that is not active (off, run out, over its data) gets no link
-    if !u.active() {
-        return lines;
-    }
-    for n in user_nodes(app, u) {
-        let tw = crate::twin::of_node_core(app, &n, "hy2");
-        let hy = if twin_protos(app, u, &n).contains(&"hysteria2") {
-            hy2_link(app, u, &n, tw.as_ref())
-        } else {
-            None
-        };
-        lines.extend(hy.or_else(|| hy2_uri(app, u, &n)));
-    }
-    lines.extend(
-        crate::xray::panel::user_links(app, u)
-            .into_iter()
-            .map(|x| x.1),
-    );
-    lines
-}
-
 /// The account's one link (4.2: one for everything): a V2Ray app gets the subscription from it and keeps it up to date,
 /// a browser the account's page. Hashed (3.65): the code itself never goes into a URL a proxy or CDN may log.
 pub fn account_link(app: &App, u: &User) -> String {
@@ -363,46 +305,23 @@ pub fn account_link(app: &App, u: &User) -> String {
     )
 }
 
-/// Every standard link of a user for other apps (Hysteria2 and WireGuard URIs, then Xray)
+/// Every standard link of a user for other apps (Xray and Hysteria2, then the WireGuard URIs)
 pub(crate) fn other_app_links(app: &App, u: &User) -> Vec<String> {
-    let mut lines: Vec<String> = vec![];
+    let mut lines = v2_links(app, u);
     if !u.active() {
         return lines;
     }
     for n in user_nodes(app, u) {
-        if let Some(h) = hy2_uri(app, u, &n) {
-            lines.push(h);
-        }
         // WireGuard only through a tunnel (see node_protos)
         if node_protos(app, u, &n).contains(&"wireguard") {
-            if let Some(w) = wg_uri(app, u, &n, None) {
-                lines.push(w);
-            }
+            lines.extend(wg_uri(app, u, &n, None));
         }
-        // the copies through the server's tunnel
-        let tp = twin_protos(app, u, &n);
-        if tp.contains(&"hysteria2") {
-            lines.extend(hy2_link(
-                app,
-                u,
-                &n,
-                crate::twin::of_node_core(app, &n, "hy2").as_ref(),
-            ));
-        }
-        if tp.contains(&"wireguard") {
-            lines.extend(wg_uri(
-                app,
-                u,
-                &n,
-                crate::twin::of_node_core(app, &n, "wg").as_ref(),
-            ));
+        // the copy through the server's tunnel
+        if twin_protos(app, u, &n).contains(&"wireguard") {
+            let tw = crate::twin::of_node_core(app, &n, "wg");
+            lines.extend(wg_uri(app, u, &n, tw.as_ref()));
         }
     }
-    lines.extend(
-        crate::xray::panel::user_links(app, u)
-            .into_iter()
-            .map(|x| x.1),
-    );
     lines
 }
 

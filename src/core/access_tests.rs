@@ -233,14 +233,14 @@ async fn xray_follows_the_role_of_its_machine() {
         .user(user(&app, "xr", "xray,hy2", Tier::Basic))
         .unwrap();
     assert!(crate::xray::panel::cfg_for(&app, "local").is_some());
-    assert_eq!(crate::xray::panel::user_links(&app, &u).len(), 1);
+    assert_eq!(crate::api::xray_confs(&app, &u).len(), 1);
 
     app.db
         .exec("UPDATE nodes SET role='gaming' WHERE id='local'", &[])
         .unwrap();
     // a gaming machine runs no Xray: no config, no links, no new Xray server or inbound on it
     assert!(crate::xray::panel::cfg_for(&app, "local").is_none());
-    assert!(crate::xray::panel::user_links(&app, &u).is_empty());
+    assert!(crate::api::xray_confs(&app, &u).is_empty());
     let (st, _) = call(
         &app,
         Method::POST,
@@ -1269,11 +1269,11 @@ async fn the_four_xray_presets_save_and_the_fragment_reaches_the_clients() {
     // the links and the client configs of a user
     let id = user(&app, "presetuser", "xray", Tier::Basic);
     let u = app.db.user(id).unwrap();
-    let links = crate::xray::panel::user_links(&app, &u);
+    let links = crate::api::xray_confs(&app, &u);
     let tl = links
         .iter()
-        .find(|l| l.1.starts_with("trojan://"))
-        .map(|l| l.1.clone())
+        .find(|l| l.link.starts_with("trojan://"))
+        .map(|l| l.link.clone())
         .unwrap_or_else(|| panic!("{:?}", links));
     assert!(
         tl.contains("fragment=tlshello,100-200,10-20")
@@ -1285,15 +1285,15 @@ async fn the_four_xray_presets_save_and_the_fragment_reaches_the_clients() {
     assert!(
         links
             .iter()
-            .filter(|l| !l.1.starts_with("trojan://"))
-            .all(|l| !l.1.contains("fragment=")),
+            .filter(|l| !l.link.starts_with("trojan://"))
+            .all(|l| !l.link.contains("fragment=")),
         "{:?}",
         links
     );
     let rl = links
         .iter()
-        .find(|l| l.1.contains("security=reality"))
-        .map(|l| l.1.clone())
+        .find(|l| l.link.contains("security=reality"))
+        .map(|l| l.link.clone())
         .unwrap();
     assert!(
         rl.contains("flow=xtls-rprx-vision") && rl.contains("fp=chrome"),

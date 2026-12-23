@@ -41,8 +41,9 @@ async fn the_account_page_leaks_no_secret_and_cannot_be_broken_out_of() {
         .db
         .create_user("hyuser", 10.0, 30, 1, "xray,hy2", "", "", 0)
         .unwrap();
-    let n = app.db.node("local").unwrap();
-    let link = super::hy2_link(&app, &u, &n, None).expect("a Hysteria2 link");
+    let [link] = &super::v2_links(&app, &u)[..] else {
+        panic!("one link, Hysteria2's");
+    };
     let pass = link
         .split("://")
         .nth(1)
@@ -107,7 +108,7 @@ async fn the_account_page_leaks_no_secret_and_cannot_be_broken_out_of() {
         .await
         .unwrap();
     assert_eq!(r.status(), axum::http::StatusCode::OK);
-    assert_eq!(body(r).await, link);
+    assert_eq!(body(r).await, *link);
     let r = crate::api::master_router(app.clone())
         .oneshot(
             axum::http::Request::get(format!("/sub/kanki-{}-0000000000/v2l/0", u.id))
@@ -262,14 +263,6 @@ fn a_config_says_what_it_is() {
     );
     assert_eq!(t("vless://u@h:2087?type=ws&security=tls#x"), "VLESS TLS WS");
     assert_eq!(t("hysteria2://p@h:8443/?obfs=salamander#x"), "HY2");
-    let n = |l: &str| super::link_name(l, "DE");
-    assert_eq!(
-        n("vless://u@h:443?type=tcp#%F0%9F%87%B8%F0%9F%87%AA%20Sweden"),
-        "🇸🇪 Sweden"
-    );
-    assert_eq!(n("vless://u@h:443?type=tcp"), "🇩🇪 Germany");
-    let vm = crate::util::b64(br#"{"ps":"NL 2","add":"h"}"#);
-    assert_eq!(n(&format!("vmess://{}", vm)), "NL 2");
 }
 
 #[test]

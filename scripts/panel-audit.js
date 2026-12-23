@@ -193,8 +193,8 @@ async function form(p, where, isNew) {
 // one has the link, the apps and every config by itself; the PRO one the backup, its Amnezia files (straight and through
 // Iran), its WireGuard files (always through Iran) and the apps; an account from before the strict tiers has all of
 // them. Persian and English, night and day, no digit but English ones, nothing that plays.
-const LINKS = ['vless://a@192.0.2.1:443?type=xhttp&security=reality#SE', 'hysteria2://b@192.0.2.2:8443#NL', 'vless://c@192.0.2.3:2087?type=ws&security=tls#CDN'];
-const V2 = [{ cc: 'SE', name: '🇸🇪 Sweden · XHTTP', tags: ['VLESS', 'REALITY', 'XHTTP'] }, { cc: 'NL', name: '🇳🇱 Netherlands', tags: ['HY2'] }, { cc: 'SE', name: '🇸🇪 Sweden · CDN with a rather long name for a phone', tags: ['VLESS', 'TLS', 'WS'] }];
+const LINKS = ['vless://a@192.0.2.1:443?type=xhttp&security=reality#SE1', 'vless://c@192.0.2.3:2087?type=ws&security=tls#SE2', 'vless://a@192.0.2.9:443?type=xhttp&security=reality#SE3', 'hysteria2://b@192.0.2.2:8443#NL1'];
+const V2 = [{ cc: 'SE', name: '🇸🇪 Sweden · 1', tags: ['VLESS', 'REALITY', 'XHTTP'] }, { cc: 'SE', name: '🇸🇪 Sweden · 2 (CDN)', tags: ['VLESS', 'TLS', 'WS'] }, { cc: 'SE', name: '🇸🇪 Sweden · 3 (🇮🇷 Tunnel)', tags: ['VLESS', 'REALITY', 'XHTTP'] }, { cc: 'NL', name: '🇳🇱 Netherlands · 1 (a rather long note for a phone)', tags: ['HY2'] }];
 const wgFile = (file, proto, cc, flag, country, fa, iran, n) => ({ file, proto, cc, flag, country, fa, iran, path: `/api/config/1/${proto === 'WG' ? 'wireguard' : 'amneziawg'}`, q: 'sub=x&node=' + n });
 const WG = [wgFile('Amz.DE.conf', 'AWG', 'DE', '🇩🇪', 'Germany', 'آلمان', false, 'n1'), wgFile('Iran.Germany.conf', 'WG', 'DE', '🇩🇪', 'Germany', 'آلمان', true, 'n1~t'), wgFile('Amz.Iran.DE.conf', 'AWG', 'DE', '🇩🇪', 'Germany', 'آلمان', true, 'n1~t'), wgFile('Iran.Sweden.conf', 'WG', 'SE', '🇸🇪', 'Sweden', 'سوئد', true, 'n4~t')];
 const ACCOUNTS = [

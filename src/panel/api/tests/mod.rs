@@ -13,4 +13,5 @@ mod proto_all;
 mod size;
 mod token_rights;
 mod users_page;
+mod v2_names;
 mod versioned;

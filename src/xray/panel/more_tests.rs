@@ -206,7 +206,7 @@ fn another_address_changes_only_the_way_there() {
         (v.link_host.as_str(), v.link_port, v.link_sni.as_str()),
         ("ir.example.com", 8443, "front.example.com")
     );
-    assert_eq!((v.remark.as_str(), v.path == x.path), ("DE · Relay", true));
+    assert_eq!(v.path, x.path);
     assert!(v.cdn_address.is_empty());
     let plain = ExtAddr {
         host: "1.2.3.4".into(),

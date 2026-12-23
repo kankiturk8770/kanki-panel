@@ -205,8 +205,9 @@ fn a_link_is_one_the_apps_read() {
     };
     let u = mk("mahtab87", "hy2");
     let want = format!(
-        "hysteria2://{}@panel.example.com:8443/#GERMANY",
-        crate::creds::hy2_pass(&u)
+        "hysteria2://{}@panel.example.com:8443/#{}",
+        crate::creds::hy2_pass(&u),
+        crate::util::pct("GERMANY · 1")
     );
     assert_eq!(crate::api::v2_links(&app, &u), [want]);
     let page = crate::api::account_link(&app, &u);

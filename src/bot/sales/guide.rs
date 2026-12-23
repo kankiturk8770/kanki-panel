@@ -71,9 +71,9 @@ impl Bot {
         // AmneziaVPN holds WireGuard, AmneziaWG and the Xray links (not Hysteria2): one backup file
         let amz = u.shows_wg()
             && (wg
-                || crate::xray::panel::user_links(&self.app, u)
+                || crate::xray::panel::links_meta(&self.app, u)
                     .iter()
-                    .any(|(_, l)| crate::amnezia::server(l, "").is_some()));
+                    .any(|m| crate::amnezia::server(&m.link, "").is_some()));
         // in the order most customers use: a V2Ray app first, then AmneziaVPN, the Kanki app, WireGuard
         let mut v: Vec<&'static str> = vec![];
         if links {

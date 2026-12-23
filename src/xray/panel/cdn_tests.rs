@@ -213,17 +213,20 @@ fn with_a_cdn_address_every_link_and_config_goes_through_it() {
     // the CDN inbound: one link, through the CDN (no direct or server-CDN copy); the other: direct + its server-CDN copy is off
     let c1: Vec<&LinkMeta> = m.iter().filter(|x| x.group.ends_with(":c1")).collect();
     assert_eq!(c1.len(), 1);
-    assert_eq!(c1[0].via, "cdn");
+    assert_eq!(c1[0].via, crate::api::Via::Cdn);
     assert!(
         c1[0].link.contains("@edge.example.com:443"),
         "{}",
         c1[0].link
     );
     let d1: Vec<&LinkMeta> = m.iter().filter(|x| x.group.ends_with(":d1")).collect();
-    assert_eq!((d1.len(), d1[0].via), (1, "direct"));
+    assert_eq!((d1.len(), d1[0].via), (1, crate::api::Via::Direct));
     assert!(d1[0].link.contains("@203.0.113.9:2096"), "{}", d1[0].link);
-    // the full client configs follow the links
-    let cfgs = user_client_configs(&app, &u).unwrap();
+    // the full client configs follow the subscription
+    let cfgs: Vec<Value> = crate::api::xray_confs(&app, &u)
+        .iter()
+        .map(|c| client_config(&app, &c.name, &c.link).unwrap())
+        .collect();
     assert_eq!(cfgs.len(), 2);
     let addr = |c: &Value| {
         c["outbounds"][0]["settings"]["address"]
@@ -231,8 +234,9 @@ fn with_a_cdn_address_every_link_and_config_goes_through_it() {
             .unwrap_or("")
             .to_string()
     };
-    assert_eq!(addr(&cfgs[0]), "edge.example.com");
-    assert_eq!(addr(&cfgs[1]), "203.0.113.9");
+    // the straight one is listed before the one through the CDN
+    assert_eq!(addr(&cfgs[0]), "203.0.113.9");
+    assert_eq!(addr(&cfgs[1]), "edge.example.com");
     for c in &cfgs {
         assert_eq!(c["outbounds"][0]["tag"], "proxy");
         assert_eq!(c["inbounds"][0]["listen"], "127.0.0.1");

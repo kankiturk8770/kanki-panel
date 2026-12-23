@@ -690,7 +690,7 @@ fn a_deleted_user_leaves_the_inbounds_limited_to_it() {
 fn a_server_with_a_tunnel_gets_a_copy_of_each_link_through_iran() {
     let app = crate::test_app();
     let (p, q) = reality_keys();
-    let x = XraySettings {
+    let mut x = XraySettings {
         on: true,
         servers: vec![XServer {
             server: "de".into(),
@@ -777,48 +777,50 @@ fn a_server_with_a_tunnel_gets_a_copy_of_each_link_through_iran() {
         protocols: "xray".into(),
         ..test_user()
     };
-    let l = user_links_at(&app, &u);
-    let names: Vec<&str> = l.iter().map(|x| x.0.as_str()).collect();
-    // short names: where it leaves and the protocol (the server's name when its country is not known yet)
+    let confs = || crate::api::v2_confs(&app, &u);
+    let l = confs();
+    let names: Vec<&str> = l.iter().map(|x| x.name.as_str()).collect();
+    // the straight ones first, then the tunnel's, numbered on (the server's name while its country is not known yet)
     assert_eq!(
         names,
         vec![
-            "de · Trojan",
-            "🇮🇷→de · Trojan",
-            "de · VLESS TCP",
-            "🇮🇷→de · VLESS TCP",
-            "de · VLESS WS"
+            "de · 1",
+            "de · 2",
+            "de · 3",
+            "de · 4 (🇮🇷 Tunnel)",
+            "de · 5 (🇮🇷 Tunnel)"
         ],
         "{:?}",
         l
     );
-    // with its country known: its flag and the country; the tunnel copy has the Iran flag and an arrow first
+    // with its country known: its flag and the country
     app.db.set("exit_geo", &json!({ "xray:de": { "ip": "1.2.3.4", "cc": "DE", "city": "Frankfurt", "ts": crate::util::now() } }).to_string());
-    let l2 = user_links_at(&app, &u);
-    assert_eq!(l2[0].0, "🇩🇪 Germany · Trojan");
-    assert_eq!(l2[1].0, "🇮🇷→🇩🇪 Germany · Trojan");
-    assert!(
-        l2[0]
-            .1
-            .ends_with(&format!("#{}", pct("🇩🇪 Germany · Trojan"))),
-        "{}",
-        l2[0].1
-    );
-    assert!(l[0].1.contains("@de.example.com:2083?"), "{}", l[0].1);
+    let l2 = confs();
+    assert_eq!(l2[0].name, "🇩🇪 Germany · 1");
+    assert_eq!(l2[3].name, "🇩🇪 Germany · 4 (🇮🇷 Tunnel)");
+    for c in &l2 {
+        assert_eq!(read_link(&c.link).unwrap().name, c.name);
+    }
+    let link = |i: usize| l[i].link.as_str();
+    assert!(link(0).contains("@de.example.com:2083?"), "{}", link(0));
+    assert!(link(2).contains("@cdn.example.com:"), "{}", link(2));
     // through Iran on the port the tunnel carries; TLS keeps the server's own name
-    assert!(l[1].1.contains("@ir.example.com:443?"), "{}", l[1].1);
-    assert!(l[1].1.contains("sni=de.example.com"), "{}", l[1].1);
+    assert!(link(3).contains("@ir.example.com:443?"), "{}", link(3));
+    assert!(link(3).contains("sni=de.example.com"), "{}", link(3));
     assert!(
-        l[3].1.contains("@ir.example.com:8443?") && l[3].1.contains("sni=www.microsoft.com"),
+        link(4).contains("@ir.example.com:8443?") && link(4).contains("sni=www.microsoft.com"),
         "{}",
-        l[3].1
+        link(4)
     );
-    assert!(l[4].1.contains("@cdn.example.com:"), "{}", l[4].1);
-    // the tunnel off: only the server's own links
+    // the tunnel off: only the server's own links, by the same names
     let mut off = t.clone();
     off.enabled = false;
     crate::tunnelapi::test_set(vec![off]);
-    assert_eq!(user_links_at(&app, &u).len(), 3);
+    let straight = |l: &[crate::api::V2Conf]| -> Vec<String> {
+        l[..3].iter().map(|c| c.link.clone()).collect()
+    };
+    assert_eq!(confs().len(), 3);
+    assert_eq!(straight(&confs()), straight(&l2));
     // the tunnel of Trojan's port made with Iran-2: the copy goes through Iran-2, on the port it carries; VLESS
     // (443) is carried by no tunnel and gets no copy that would lead nowhere
     let t2 = crate::tunnelapi::Tunnel {
@@ -836,38 +838,44 @@ fn a_server_with_a_tunnel_gets_a_copy_of_each_link_through_iran() {
     crate::tunnelapi::test_set(vec![t2.clone()]);
     // an address typed before 3.61 (server or Xray's own) changes nothing
     app.db.set("srv_tunnel", &json!({ "de": { "on": true, "host": "old.example.com", "cores": { "xray": "old.example.com" } } }).to_string());
-    let l = user_links_at(&app, &u);
+    let l = confs();
     assert_eq!(l.len(), 4, "{:?}", l);
-    assert!(l[1].1.contains("@ir2.example.com:9443?"), "{}", l[1].1);
     assert!(
-        !l.iter().any(|x| x.1.contains("old.example.com")),
-        "{:?}",
-        l
+        l[3].link.starts_with("trojan://") && l[3].link.contains("@ir2.example.com:9443?"),
+        "{}",
+        l[3].link
     );
     assert!(
-        !l.iter()
-            .any(|x| x.0.starts_with("🇮🇷") && x.0.contains("VLESS")),
+        !l.iter().any(|x| x.link.contains("old.example.com")),
         "{:?}",
         l
     );
     // the app reads where each link goes and which two are one row
-    let v = sub_info(&app, &u);
+    let v = crate::api::xray_info(&app, &l);
     let a = v.as_array().unwrap();
     assert_eq!(
         a.iter()
             .map(|x| x["via"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["direct", "tunnel", "direct", "direct"]
+        vec!["direct", "direct", "direct", "tunnel"]
     );
-    assert_eq!(a[0]["group"], a[1]["group"]);
-    assert_ne!(a[0]["group"], a[2]["group"]);
+    assert_eq!(a[0]["group"], a[3]["group"]);
+    assert_ne!(a[0]["group"], a[1]["group"]);
+    assert_eq!(a[3]["exit_cc"], "DE");
     // the same tunnel moved to the other Iran server: the copy follows it at the next update
     let mut moved = t2.clone();
     moved.entry = "ir".into();
     crate::tunnelapi::test_set(vec![moved]);
-    assert!(user_links_at(&app, &u)[1]
-        .1
-        .contains("@ir.example.com:9443?"));
+    assert!(confs()[3].link.contains("@ir.example.com:9443?"));
+    // an inbound the admin pointed at the Iran server by hand is a tunnel config too
+    x.inbounds[1].link_host = "IR.example.com".into();
+    app.db.set("xray_cfg", &serde_json::to_string(&x).unwrap());
+    let l = confs();
+    assert_eq!(
+        l.iter().map(|c| c.via.as_str()).collect::<Vec<_>>(),
+        vec!["direct", "direct", "tunnel", "tunnel"]
+    );
+    assert_eq!(l[2].name, "🇩🇪 Germany · 3 (🇮🇷 Tunnel)");
 }
 
 #[test]
@@ -953,8 +961,7 @@ fn a_cdn_domain_adds_a_link_beside_the_direct_one() {
         d
     );
     // the CDN copy: the CDN domain as address, Host and SNI; HTTP/1.1 for WebSocket
-    let (n, c) = link_cdn(&s, &ws, &u).unwrap();
-    assert!(n.ends_with(" · CDN"));
+    let c = link_cdn(&s, &ws, &u).unwrap();
     assert!(
         c.contains("@cdn.example.com:443?")
             && c.contains("host=cdn.example.com")
@@ -963,7 +970,7 @@ fn a_cdn_domain_adds_a_link_beside_the_direct_one() {
         "{}",
         c
     );
-    let (_, g) = link_cdn(&s, &grpc, &u).unwrap();
+    let g = link_cdn(&s, &grpc, &u).unwrap();
     assert!(
         g.contains("@cdn.example.com:2096?")
             && g.contains("sni=cdn.example.com")
@@ -971,7 +978,7 @@ fn a_cdn_domain_adds_a_link_beside_the_direct_one() {
         "{}",
         g
     );
-    assert!(link_cdn(&s, &plain, &u).unwrap().1.starts_with("vmess://"));
+    assert!(link_cdn(&s, &plain, &u).unwrap().starts_with("vmess://"));
     // REALITY never goes through the CDN, even with the switch on
     assert!(link_cdn(&s, &reality, &u).is_none());
     assert_eq!(
