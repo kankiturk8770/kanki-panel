@@ -67,7 +67,7 @@ fn an_encrypted_vless_gives_each_side_its_own_key() {
     assert!(!l.contains(&ib.enc_private));
     let o = outbound_of(&l);
     assert_eq!(
-        o["settings"]["vnext"][0]["users"][0]["encryption"],
+        o["settings"]["encryption"],
         format!("mlkem768x25519plus.random.0rtt.{}", ib.enc_public)
     );
     mask_private(&mut v);
@@ -107,8 +107,8 @@ fn a_cdn_address_is_dialled_with_the_cdn_domain_as_host_and_sni() {
     check_cdn_address(&s, &mut checked).unwrap();
     assert_eq!(checked.cdn_address, "edge.example.com");
     let o = outbound_of(&link(&app, &s, &checked, &u).unwrap());
-    assert_eq!(o["settings"]["vnext"][0]["address"], "edge.example.com");
-    assert_eq!(o["settings"]["vnext"][0]["port"], 443);
+    assert_eq!(o["settings"]["address"], "edge.example.com");
+    assert_eq!(o["settings"]["port"], 443);
     assert_eq!(
         o["streamSettings"]["wsSettings"]["host"],
         "edge.example.com"
@@ -126,7 +126,7 @@ fn a_cdn_address_is_dialled_with_the_cdn_domain_as_host_and_sni() {
     let mut ip = ws_tls("104.16.1.1");
     check_cdn_address(&s, &mut ip).unwrap();
     let o = outbound_of(&link(&app, &s, &ip, &u).unwrap());
-    assert_eq!(o["settings"]["vnext"][0]["address"], "104.16.1.1");
+    assert_eq!(o["settings"]["address"], "104.16.1.1");
     assert_eq!(
         o["streamSettings"]["wsSettings"]["host"],
         "front.example.com"
@@ -137,7 +137,7 @@ fn a_cdn_address_is_dialled_with_the_cdn_domain_as_host_and_sni() {
     );
     // no CDN address: straight to the server's own address
     let o = outbound_of(&link(&app, &s, &ws_tls(""), &u).unwrap());
-    assert_eq!(o["settings"]["vnext"][0]["address"], "203.0.113.9");
+    assert_eq!(o["settings"]["address"], "203.0.113.9");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn with_a_cdn_address_every_link_and_config_goes_through_it() {
     let cfgs = user_client_configs(&app, &u).unwrap();
     assert_eq!(cfgs.len(), 2);
     let addr = |c: &Value| {
-        c["outbounds"][0]["settings"]["vnext"][0]["address"]
+        c["outbounds"][0]["settings"]["address"]
             .as_str()
             .unwrap_or("")
             .to_string()

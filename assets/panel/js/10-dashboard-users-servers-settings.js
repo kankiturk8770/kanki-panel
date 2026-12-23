@@ -318,9 +318,8 @@ function restoreBox(){var pg=$('#pg');if(!pg||S.page!='backup'||$('#svp_rs'))ret
 
 // ---------------------------------------------------------------- security
 function pSecurity(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Security')+'</h2><p>'+t('Login, 2FA, sessions and IP access')+'</p></div></div><div id="sec">'+skel()+'</div>';loadSec()}
-// what to fix first, in colour: 2FA off (red), the old full-access API key (yellow), no IP allow list (grey)
+// what to fix first, in colour: 2FA off (red), no HTTPS (yellow), no IP allow list (grey)
 function secStatus(s){var r=[[s.totp_on?'g':'r',t('Two-step login (2FA)'),s.totp_on?t('On'):t('Off: turn it on below, the panel is open on the internet')],
-  [s.legacy_key?'y':'g',t('Old API key'),s.legacy_key?t('Still there, with full access: delete it below if nothing uses it'):t('None')],
   [s.ip_allow?'g':'',t('Login only from your IPs'),s.ip_allow?t('On'):t('Off (optional)')],
   [s.https_only?'g':'y',t('HTTPS only'),s.https_only?t('On: the panel listens only behind HTTPS'):t('The panel also listens without HTTPS (PANEL_BIND)')],
   ['g',t('Login and subscription rate limit'),t('On')]];
@@ -545,17 +544,17 @@ function stUpdate(force){var m=$('#st_um');if(!m||(!force&&m._done))return;m._do
 // removal (finished ones go by themselves within minutes).
 var TRL={d:null};
 function p_trials(){$('#pg').innerHTML='<div class="ph"><div><h2>'+t('Trials')+'</h2><p id="trl_n"></p></div><div class="row"><button type="button" class="kib" id="trl_rf" title="'+t('Refresh')+'" aria-label="'+t('Refresh')+'">'+ic('refresh',17)+'</button></div></div>'+
- '<div class="card"><small class="muted">'+t('One trial per device and Telegram account; it goes by itself when it ends.')+'</small></div>'+
+ '<div class="card"><small class="muted">'+t('One trial per Telegram account; it goes by itself when it ends.')+'</small></div>'+
  '<div class="uchips" id="trl_l"><div class="empty2">'+skel()+'</div></div>';
  $('#trl_rf').onclick=trLoad2;
  $('#trl_l').onclick=function(e){var b=e.target.closest('[data-trd]');if(!b)return;var id=+b.dataset.trd;confirmDo(function(){api('DELETE','/api/trials/'+id).then(function(){toast(t('Done'));trLoad2()}).catch(fail)})};
  trLoad2();autoRefresh(trLoad2)}
 function trLeft(s){if(s<=0)return t('Ended');var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return bidi(N(h)+':'+N(('0'+m).slice(-2)))}
 function trLoad2(){return api('GET','/api/trials').then(function(r){TRL.d=r;var el=$('#trl_l');if(!el)return;var l=r.trials||[];
- $('#trl_n').textContent=N(l.length)+' '+t('trials')+' · '+N(r.devices_claimed||0)+' '+t('devices claimed');
- el.innerHTML=l.length?l.map(function(x){var src=x.source=='app'?'📱 '+t('App'):x.source=='bot'?'🤖 '+t('Bot'):t('Panel');
+ $('#trl_n').textContent=N(l.length)+' '+t('trials');
+ el.innerHTML=l.length?l.map(function(x){var src=x.source=='bot'?'🤖 '+t('Bot'):t('Panel');
   return '<div class="uchip"><div class="uc-h"><b dir="ltr">'+esc(x.username)+'</b><span class="dot '+(x.online?'g':'')+'"></span></div>'+
-   '<small class="muted">'+src+(x.device?' · <code dir="ltr">'+esc(x.device)+'…</code>':'')+(x.tg_id?' · <span dir="ltr">'+esc(String(x.tg_id))+'</span>':'')+'</small>'+
+   '<small class="muted">'+src+(x.tg_id?' · <span dir="ltr">'+esc(String(x.tg_id))+'</span>':'')+'</small>'+
    '<div class="muted" style="font-size:12px">'+t('Time left')+': <b>'+trLeft(x.left_s)+'</b> · '+N(x.used_mb)+' / '+N(x.quota_mb)+' MB</div>'+
    '<div class="row"><button type="button" class="b2 sm bd" data-trd="'+x.id+'">'+t('Delete')+'</button></div></div>'}).join(''):'<div class="empty2">'+t('No trials right now')+'</div>'}).catch(fail)}
 window.p_trials=p_trials;

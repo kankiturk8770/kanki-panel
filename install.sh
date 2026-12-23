@@ -86,15 +86,15 @@ rand(){ tr -dc 'A-Za-z0-9' </dev/urandom | head -c "${1:-24}"; }
 # 3.69: the third-party programs installed as root are fixed releases whose SHA-256 is written here (the same
 # values the panel program carries, src/core/release.rs); nothing is run before its hash matched, and no remote
 # install script runs at all
-HY2_VER=v2.14.0
+HY2_VER=v2.14.1
 CADDY_VER=2.11.9
 CADDY_BIN=/usr/local/bin/caddy
 pin_sha(){ # $1=name-arch: the SHA-256 of that release file
   case "$1" in
-    hy2-amd64) echo fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2;;
-    hy2-arm64) echo e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab;;
-    hy2-arm) echo 50a7a9ac1ab0660ebfae0651f03faa234c7d99d0701806e10a7f5060857647ab;;
-    hy2-386) echo a30c618690b4aecf521c10ea2ec199aa13cff54696d3cecd5fa4502abdb2985a;;
+    hy2-amd64) echo 365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115;;
+    hy2-arm64) echo 01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18;;
+    hy2-arm) echo 9bf65ae191a76abac803020cf6921c0e8d1d9207831dbd2fc326c432c78ab0c8;;
+    hy2-386) echo 1e3a843c2ce629f884a7d4ba4f734afcf8f92be3822b9f055de14071ebc6c1c4;;
     caddy-amd64) echo 5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb;;
     caddy-arm64) echo 5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165;;
     caddy-armv7) echo 8c191dd2688c30dbe19793a0a3f532ede64547c5a70a47eebf7d8ab43a4d7514;;

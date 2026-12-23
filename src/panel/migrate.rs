@@ -111,7 +111,7 @@ pub async fn freeze_loop(app: Arc<App>) {
                 app.db.set(k, "");
             }
             eprintln!("the move was not finished in time: the panel runs on here");
-            crate::monitor::notify("⚠️ انتقال پنل تمام نشد (سرور تازه خبر نداد) و فرمانش منقضی شد: پنل روی همین سرور دوباره کار می‌کند.", None).await;
+            crate::monitor::notify("⚠️ انتقال پنل تمام نشد (سرور تازه خبر نداد) و فرمانش منقضی شد: پنل روی همین سرور دوباره کار می‌کند.").await;
         }
     }
 }
@@ -147,7 +147,7 @@ pub async fn ip_loop(app: Arc<App>) {
                     eprintln!("this server's IP changed from {} to {}: the addresses that named the old one are set again", old, ip);
                     forget_ip(&app, &old, &ip);
                     app.db.set("my_ip", &ip);
-                    crate::monitor::notify(&format!("ℹ️ آی‌پی سرور پنل عوض شد: {} ← {}. آدرس‌هایی که آی‌پی قبلی را داشتند درست شدند.", ip, old), None).await;
+                    crate::monitor::notify(&format!("ℹ️ آی‌پی سرور پنل عوض شد: {} ← {}. آدرس‌هایی که آی‌پی قبلی را داشتند درست شدند.", ip, old)).await;
                 }
             } else {
                 app.db.set("my_ip", &ip);
@@ -530,10 +530,10 @@ mod tests {
             (Method::POST, "/api/users"),
             (Method::PUT, "/api/settings"),
             (Method::DELETE, "/api/users/3"),
-            (Method::POST, "/api/plans"),
+            (Method::POST, "/api/nodes"),
             (Method::POST, "/tg/api/buy"),
             (Method::POST, "/tg/api/trial"),
-            (Method::POST, "/tg/api/admin/panel"),
+            (Method::POST, "/tg/api/upgrade"),
             (Method::POST, "/join/register"),
             (Method::POST, "/tg/api/send"),
             (Method::POST, "/tg/api/file_ticket"),
@@ -552,7 +552,7 @@ mod tests {
             (Method::DELETE, "/api/migrate"),
             (Method::GET, "/api/migrate"),
             (Method::GET, "/tg/api/me"),
-            (Method::GET, "/tg/api/admin/monitor"),
+            (Method::GET, "/tg/api/shop"),
             (Method::POST, "/tunnel/agent"),
             (Method::GET, "/api/config/3/wg"),
         ] {

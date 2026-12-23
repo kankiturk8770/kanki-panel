@@ -1,0 +1,16 @@
+//! Tests
+use super::*;
+
+mod account_page;
+mod amnezia_name;
+mod conf_name;
+mod host;
+mod leftover;
+mod media;
+mod node_route;
+mod panel_js;
+mod proto_all;
+mod size;
+mod token_rights;
+mod users_page;
+mod versioned;

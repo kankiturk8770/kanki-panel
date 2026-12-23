@@ -18,15 +18,15 @@ const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
 // the very order the program serves them in
-const JS_ORDER = [...fs.readFileSync(path.join(ROOT, 'src/panel/api.rs'), 'utf8').matchAll(/include_str!\("\.\.\/\.\.\/assets\/panel\/js\/([\w-]+\.js)"\)/g)].map((m) => m[1]);
+const JS_ORDER = [...fs.readFileSync(path.join(ROOT, 'src/panel/api/page.rs'), 'utf8').matchAll(/include_str!\("[./]*\/assets\/panel\/js\/([\w-]+\.js)"\)/g)].map((m) => m[1]);
 const PANEL_JS = JS_ORDER.map((f) => fs.readFileSync(path.join(ROOT, 'assets/panel/js', f), 'utf8')).join('');
 const PANEL_CSS = fs.readFileSync(path.join(ROOT, 'assets/panel/panel.css'), 'utf8');
 const INDEX = fs.readFileSync(path.join(ROOT, 'assets/panel/index.html'), 'utf8');
 const SUB = fs.readFileSync(path.join(ROOT, 'assets/sub/sub.html'), 'utf8');
 // the policy and the media exactly as the binary sends them
-const API_RS = fs.readFileSync(path.join(ROOT, 'src/panel/api.rs'), 'utf8');
+const API_RS = fs.readFileSync(path.join(ROOT, 'src/panel/api/page.rs'), 'utf8');
 const SUB_CSP = (API_RS.match(/pub const SUB_CSP: &str = "([^"]+)";/) || [])[1];
-if (!SUB_CSP) throw new Error('SUB_CSP not found in src/panel/api.rs');
+if (!SUB_CSP) throw new Error('SUB_CSP not found in src/panel/api/page.rs');
 const MEDIA = {
   '/assets/kanki-logo.webp': ['image/webp', 'assets/sub/kanki-logo.webp'],
   '/assets/vazirmatn.woff': ['font/woff', 'assets/fonts/vazirmatn.woff'],

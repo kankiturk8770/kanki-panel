@@ -28,22 +28,17 @@ pub const SEALED_SETTINGS: &[&str] = &[
     "bot_token",
     "mon_token",
     "tgb_pass",
-    "ai_key",
-    "np_key",
-    "zp_merchant",
     "toncenter_key",
     "card_number",
-    "giveaway_secret",
     "tun_servers",
     "xray_cfg",
     "cred_key",
     "tun_removed_tok",
     "node_sig",
-    // 3.85: the old engine's tunnels (removed on start since 4.0, still sealed in a backup from before), the Iran
-    // relay (the relay key's source) and the key the app's device ids are hashed with
+    // the old engine's tunnels (removed on start since 4.0, still sealed in a backup from before) and the Iran
+    // relay (the relay key's source)
     "tun_list",
     "sub_iran",
-    "app_device_key",
     // the move command (its passphrase decrypts the full backup) and the tokens of deleted servers kept for cleanup
     "mig_pass",
     "mig_cmd",
@@ -299,12 +294,12 @@ mod tests {
         assert!(s.starts_with(PREFIX) && !s.contains("secret-token"));
         assert_eq!(open("bot_token", &s).unwrap(), "123456:secret-token-value");
         // moved to another setting: refused (the name is in the aad)
-        assert!(open("ai_key", &s).is_err());
-        assert_eq!(opened("ai_key", &s), "");
+        assert!(open("toncenter_key", &s).is_err());
+        assert_eq!(opened("toncenter_key", &s), "");
         // a value from before 3.68 is read as it is; empty stays empty
         assert_eq!(open("bot_token", "plain-old").unwrap(), "plain-old");
         assert_eq!(seal("bot_token", ""), "");
-        assert!(is_sealed("bot_token", &s) && !is_sealed("ai_key", &s));
+        assert!(is_sealed("bot_token", &s) && !is_sealed("toncenter_key", &s));
         // a plain value that only starts like a sealed one is sealed too, and comes back as it was
         let odd = seal("bot_token", "enc1:not-really-sealed");
         assert!(!is_sealed("bot_token", "enc1:not-really-sealed") && is_sealed("bot_token", &odd));
@@ -343,9 +338,9 @@ mod tests {
         db.migrate_secrets();
         assert_eq!(raw("SELECT v FROM settings WHERE k='bot_token'"), before);
         // a new value is sealed when written
-        db.set("ai_key", "sk-new-value");
-        assert!(raw("SELECT v FROM settings WHERE k='ai_key'").starts_with(PREFIX));
-        assert_eq!(db.get("ai_key"), "sk-new-value");
+        db.set("toncenter_key", "new-value");
+        assert!(raw("SELECT v FROM settings WHERE k='toncenter_key'").starts_with(PREFIX));
+        assert_eq!(db.get("toncenter_key"), "new-value");
         // the backup copy: everything opened
         let dir =
             std::env::temp_dir().join(format!("kanki-sec-copy-{}", crate::util::rand_token(8)));

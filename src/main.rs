@@ -10,17 +10,17 @@ mod access;
 mod access_tests;
 #[path = "core/caddy.rs"]
 mod caddy;
-#[path = "core/certbot.rs"]
+#[path = "core/certbot/mod.rs"]
 mod certbot;
 #[path = "core/counted.rs"]
 mod counted;
 #[path = "core/creds.rs"]
 mod creds;
-#[path = "core/db.rs"]
+#[path = "core/db/mod.rs"]
 mod db;
 #[path = "core/events.rs"]
 mod events;
-#[path = "core/fw.rs"]
+#[path = "core/fw/mod.rs"]
 mod fw;
 #[path = "core/journal.rs"]
 mod journal;
@@ -51,17 +51,17 @@ mod sign_tests;
 mod sni;
 #[path = "core/sys.rs"]
 mod sys;
-#[path = "core/util.rs"]
+#[path = "core/util/mod.rs"]
 mod util;
 
 // panel: the admin panel's web server and API, login and tokens, request limits, system and updates, backups (src/panel)
-#[path = "panel/admin.rs"]
+#[path = "panel/admin/mod.rs"]
 mod admin;
-#[path = "panel/api.rs"]
+#[path = "panel/api/mod.rs"]
 mod api;
-#[path = "panel/auth.rs"]
+#[path = "panel/auth/mod.rs"]
 mod auth;
-#[path = "panel/backup.rs"]
+#[path = "panel/backup/mod.rs"]
 mod backup;
 #[path = "panel/bkcrypt.rs"]
 mod bkcrypt;
@@ -87,7 +87,7 @@ mod domain;
 mod exitgeo;
 #[path = "servers/ports.rs"]
 mod ports;
-#[path = "servers/servers.rs"]
+#[path = "servers/servers/mod.rs"]
 mod servers;
 #[path = "servers/traffic.rs"]
 mod srvtraffic;
@@ -105,7 +105,7 @@ mod devices;
 mod formats;
 #[path = "subscription/subdomain.rs"]
 mod subdomain;
-#[path = "subscription/subiran.rs"]
+#[path = "subscription/subiran/mod.rs"]
 mod subiran;
 #[path = "subscription/sublink.rs"]
 mod sublink;
@@ -135,24 +135,18 @@ mod mtu;
 mod nodecall;
 #[path = "vpn/places.rs"]
 mod places;
-#[path = "vpn/sync.rs"]
+#[path = "vpn/sync/mod.rs"]
 mod sync;
 #[path = "vpn/wg.rs"]
 mod wg;
 
-// bot: the Telegram sales bot, its shop and mini app, the smart channel, the AI writer (src/bot)
-#[path = "bot/ai.rs"]
-mod ai;
-#[path = "bot/appapi.rs"]
-mod appapi;
-#[path = "bot/bot.rs"]
+// bot: the Telegram sales bot, its shop and mini app, and the report bot (src/bot)
+#[path = "bot/sales/mod.rs"]
 mod bot;
 #[path = "bot/buttons.rs"]
 mod buttons;
-#[path = "bot/campaign.rs"]
-mod campaign;
-#[path = "bot/channel.rs"]
-mod channel;
+#[path = "bot/deal.rs"]
+mod deal;
 #[path = "bot/miniapp.rs"]
 mod miniapp;
 #[path = "bot/monitor.rs"]
@@ -209,6 +203,15 @@ pub(crate) fn test_app() -> std::sync::Arc<App> {
 /// `test_app` with more settings of kanki.env (a node's NODE_TOKEN …)
 #[cfg(test)]
 pub(crate) fn test_app_env(extra: &[(&str, &str)]) -> std::sync::Arc<App> {
+    test_app_on(extra, |_| {})
+}
+
+/// `test_app_env` whose database file `before` makes first (an older version's), before the panel opens it
+#[cfg(test)]
+pub(crate) fn test_app_on(
+    extra: &[(&str, &str)],
+    before: impl FnOnce(&std::path::Path),
+) -> std::sync::Arc<App> {
     let dir = std::env::temp_dir().join(format!("kanki-test-{}", util::rand_token(8)));
     std::fs::create_dir_all(&dir).unwrap();
     // DATA_DIR in the test's own directory: a test never writes to the real /var/lib/kanki (nor needs root for it)
@@ -221,6 +224,7 @@ pub(crate) fn test_app_env(extra: &[(&str, &str)]) -> std::sync::Arc<App> {
         ("DATA_DIR".to_string(), dir.to_string_lossy().to_string()),
     ]);
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    before(&dir.join("kanki.db"));
     let db = db::Db::open(dir.join("kanki.db").to_str().unwrap());
     creds::init(&db).unwrap();
     std::sync::Arc::new(App {
@@ -380,6 +384,12 @@ fn secure_files(data: &str) {
     harden_units();
 }
 
+/// What earlier versions left on this server
+fn clean_leftovers() {
+    let p = std::path::Path::new;
+    util::clean_leftovers(p("/etc/kanki"), p("/usr/local/bin"));
+}
+
 /// Units installed before 3.68 get the hardening of new installs as a drop-in (PrivateTmp, NoNewPrivileges);
 /// it takes effect at their next restart
 fn harden_units() {
@@ -445,6 +455,7 @@ async fn main() {
         }
         "tunnel-agent" => {
             netq::spawn();
+            clean_leftovers();
             tokio::task::spawn_blocking(selfup::refresh_menu);
             tokio::spawn(selfup::settle());
             agents::agent::run(VERSION).await;
@@ -571,6 +582,7 @@ async fn main() {
     }
     // 3.68: the data folder (database, its WAL, keys, backups' work files) is root's alone
     secure_files(&data);
+    clean_leftovers();
     // 3.69: no signed request made before this start is taken (the nonces seen before a restart are gone)
     sign::init_floor(&format!(
         "{}/sig-floor-{}",
@@ -650,7 +662,7 @@ async fn main() {
         return;
     }
 
-    // main server: local node + legacy API key
+    // the panel server itself
     if app.db.node("local").is_none() {
         let name = app
             .env
@@ -672,8 +684,6 @@ async fn main() {
             cdn::ensure_on_start(&a);
         });
     }
-    auth::legacy_key_start(&app.db);
-    // upgrade legacy sha256 admin hash stored in the db is done at next successful login
 
     // 3.61: the typed Iran addresses of the second config go once (the tunnels give them)
     agents::forget_old_tunnels(&app);
@@ -716,9 +726,7 @@ async fn main() {
     tokio::spawn(subiran::panel_loop(app.clone()));
     servers::install_cores(&app);
     tokio::spawn(cleanup::sweep_loop(app.clone()));
-    tokio::spawn(channel::channel_loop(app.clone()));
-    // 3.77: the Kanki app's TON orders (settled only from the chain) and the end of finished trials
-    tokio::spawn(appapi::run(app.clone()));
+    // the sales bot
     if let Some(b) = bot::Bot::new(app.clone()) {
         tokio::spawn(b.run());
         eprintln!("telegram bot started");

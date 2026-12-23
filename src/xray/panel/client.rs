@@ -285,25 +285,89 @@ pub fn link_outbound(link: &str) -> Result<Value, String> {
     Ok(match l.scheme.as_str() {
         "vmess" => json!({
             "protocol": "vmess",
-            "settings": { "vnext": [{ "address": l.host, "port": l.port, "users": [{ "id": l.cred, "security": or("scy", "auto") }] }] },
+            "settings": { "address": l.host, "port": l.port, "id": l.cred, "security": or("scy", "auto") },
             "streamSettings": client_stream(&l.q)?,
         }),
         "ss" => {
             let (method, pass) = l.cred.split_once(':').unwrap_or_default();
-            json!({ "protocol": "shadowsocks", "settings": { "servers": [{ "address": l.host, "port": l.port, "method": method, "password": pass }] } })
+            json!({ "protocol": "shadowsocks", "settings": { "address": l.host, "port": l.port, "method": method, "password": pass } })
         }
         "vless" => {
-            let mut u = json!({ "id": l.cred, "encryption": or("encryption", "none") });
+            let mut s = json!({ "address": l.host, "port": l.port, "id": l.cred, "encryption": or("encryption", "none") });
             if !l.get("flow").is_empty() {
-                u["flow"] = json!(l.get("flow"));
+                s["flow"] = json!(l.get("flow"));
             }
-            json!({ "protocol": "vless", "settings": { "vnext": [{ "address": l.host, "port": l.port, "users": [u] }] }, "streamSettings": client_stream(&l.q)? })
+            json!({ "protocol": "vless", "settings": s, "streamSettings": client_stream(&l.q)? })
         }
         "trojan" => {
-            json!({ "protocol": "trojan", "settings": { "servers": [{ "address": l.host, "port": l.port, "password": l.cred }] }, "streamSettings": client_stream(&l.q)? })
+            json!({ "protocol": "trojan", "settings": { "address": l.host, "port": l.port, "password": l.cred }, "streamSettings": client_stream(&l.q)? })
         }
         _ => return Err("the link is not a vless, vmess, trojan or ss link".into()),
     })
+}
+
+/// Where the older form of an outbound's settings keeps its server: (protocols, the list of servers)
+const NESTED: &[(&[&str], &str)] = &[
+    (&["vless", "vmess"], "vnext"),
+    (&["trojan", "shadowsocks", "socks", "http"], "servers"),
+];
+
+/// An outbound written by hand in the older form (`vnext`, `servers`, `mux`) as Xray takes it: the server and the user right
+/// in `settings` (since 25.9; since 26.12 the only form), shared connections in `settings.multiplex` (VLESS and VMess)
+pub(super) fn flat(o: &mut Value) {
+    let protocol = o["protocol"].as_str().unwrap_or("").to_string();
+    let Some((_, list)) = NESTED.iter().find(|x| x.0.contains(&protocol.as_str())) else {
+        return;
+    };
+    if let Some(s) = o["settings"].as_object_mut() {
+        if let Some(Value::Array(servers)) = s.remove(*list) {
+            let mut server = match servers.into_iter().next() {
+                Some(Value::Object(x)) => x,
+                _ => Default::default(),
+            };
+            if let Some(Value::Array(users)) = server.remove("users") {
+                if let Some(Value::Object(u)) = users.into_iter().next() {
+                    server.extend(u);
+                }
+            }
+            // what was already written flat stays
+            for (k, v) in server {
+                s.entry(k).or_insert(v);
+            }
+        }
+    }
+    let Some(mux) = o.as_object_mut().and_then(|x| x.remove("mux")) else {
+        return;
+    };
+    if *list != "vnext" || mux["enabled"] != true {
+        return;
+    }
+    // (-1 = that kind is not shared; nothing written = Xray's own 8)
+    let n = |k: &str, none: i64| mux[k].as_i64().unwrap_or(none).max(0);
+    let mut m = json!({ "maxInnerConns": n("concurrency", 8), "xudpMaxInnerConns": n("xudpConcurrency", 0) });
+    if let Some(x) = mux["xudpProxyUDP443"].as_str().filter(|x| !x.is_empty()) {
+        m["xudpProxyUDP443"] = json!(x);
+    }
+    o["settings"]["multiplex"] = m;
+}
+
+/// The reverse of `flat` for an app that still reads its server from the older form
+pub fn nested(o: &mut Value) {
+    let protocol = o["protocol"].as_str().unwrap_or("").to_string();
+    let Some((_, list)) = NESTED.iter().find(|x| x.0.contains(&protocol.as_str())) else {
+        return;
+    };
+    let Some(mut s) = o["settings"].as_object().cloned() else {
+        return;
+    };
+    let mut server = json!({ "address": s.remove("address"), "port": s.remove("port") });
+    if *list == "vnext" {
+        server["users"] = json!([s]);
+    } else if let Some(x) = server.as_object_mut() {
+        x.extend(s);
+    }
+    o["settings"] = json!({});
+    o["settings"][*list] = json!([server]);
 }
 
 /// Local ports of the generated client configs: SOCKS5 (with UDP) and HTTP, on 127.0.0.1 only

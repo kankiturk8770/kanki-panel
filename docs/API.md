@@ -1,4 +1,4 @@
-# REST API (4.3.0)
+# REST API (4.4.0)
 
 Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API tokens** and pick scopes:
 `users:read`, `users:write`, `nodes`, `settings`, `backup`, `admin` (everything).
@@ -34,7 +34,6 @@ Public (no auth): `POST /join/register` with `{token, node_token, address, endpo
 | POST | `/api/backup` `{passphrase}` | backup |
 | POST | `/api/restore` (file body, headers `X-Passphrase`, `X-Full: 1`) | login session |
 | GET / PUT | `/api/tgbackup` `{on, at "HH:MM" (Iran time), pass + current}`, POST `/api/tgbackup/send` | backup |
-| GET / PUT / DELETE | `/api/app-msg` — PUT `{text (max 500), minutes (0 = until removed), users ("" = everyone, or usernames separated by commas)}` | settings |
 
 ## System
 | Method | Path | Scope | Notes |
@@ -52,7 +51,7 @@ Public (no auth): `POST /join/register` with `{token, node_token, address, endpo
 | `/sub/kanki-<id>-<code>` | the same, with the code (older links with another prefix keep working) |
 | `/sub/…/v2l/<n>`, `/sub/…/v2l/<n>/qr` | the n-th V2Ray config of the account and its QR code; `/sub/…/v2all`: all of them, one a line |
 | `/sub/kanki-<id>-<code>/raw` | base64 list for v2rayNG / Hiddify |
-| `/sub/kanki-<id>-<code>/json` | JSON for apps; `app_msg` is `{id, text, until}` (unix seconds, 0 = no end) while an app message is active for this user, else `null`. The same JSON is inside the subscription page (`<script id="data">`) |
+| `/sub/kanki-<id>-<code>/json` | JSON for apps. The same JSON is inside the subscription page (`<script id="data">`) |
 | `/api/config/:id/{wireguard,amneziawg,hysteria2}?sub=..&node=..` | config file; add `/qr` or `/uri` |
 
 ## Servers and cores (scope `nodes`)
@@ -86,18 +85,10 @@ Tunnels live on the kanki-tunnel controller; the panel passes changes on.
 | POST / DELETE | `/api/tunnels/agents/:sid/join`, `/api/tunnels/agents/:sid` | a server's install command, its removal (a stray one goes with its tunnels) |
 | GET / PUT | `/api/tunnel-api` `{url, key, pin}` | the controller |
 
-## v2.5 additions
-| Method | Path | Notes |
-|---|---|---|
-| PUT | `/api/plans/:id` `{active?, toman?, name?}` | show / hide or edit a plan |
-| GET / POST | `/api/discounts` `{code, percent, uses, hours}` | list / add codes (`hours` 0 = no end) |
-| DELETE | `/api/discounts/:code` | remove a code |
-| GET / POST | `/api/campaigns`, PUT / DELETE `/api/campaigns/:id` `{act: start\|stop}` | occasion campaigns (scope `settings`) |
-| GET / PUT | `/api/channel` | smart channel settings: `on, id, hours, kinds, sign, code, auto_offer` |
-| POST | `/api/channel/preview` `{kind}` | build a post (`auto` or a kind) without sending |
-| POST | `/api/channel/post` `{text, kind?}` | publish to the channel |
-| POST | `/api/db/clean` | clean and compact the database |
-
+## The shop
+Plans, prices, discount codes, gifts, payments and everything else of the sales bot are managed in the bot itself, in the
+owner's chat; there is no API for them. `GET /api/bot` / `PUT /api/bot` (scope `settings`) connect the two bots
+(token and admins). The mini app is for customers only: `/tg/` and `/tg/api/*`, signed by Telegram.
 
 ## Server roles, user tiers, Xray CDN address (Phase 1)
 - Server role: `POST /api/servers/:key/role` (scope `nodes`) `{"role": "gaming" | "antifilter" | "hybrid"}`. `gaming` runs only WireGuard; `antifilter` only Xray, Hysteria2 and AmneziaWG; `hybrid` (every server from before) runs everything. A core the role does not run counts as off (no service, no link); switching it on answers `409`. Servers (`GET /api/servers`) show `node.role`; `core_off` is the effective list.
@@ -113,14 +104,7 @@ Tunnels live on the kanki-tunnel controller; the panel passes changes on.
 - Server roles: `gaming` now runs AmneziaWG as well (WireGuard, AmneziaWG). New servers stay `hybrid`; the per-core switches are the normal way to choose what a server runs.
 - `GET /sub/<code>/v2qr`: QR code (SVG) of the combined V2Ray subscription link (accounts with Xray or Hysteria2).
 
-## 3.89.0 changes
-- The Kanki app sells nothing by itself: `POST /api/app/orders`, `/api/app/quote`, `/api/app/orders/:id/status`, `/api/app/toman-intent` and `/api/app/toman-intent/status` are removed (`404`); the catalog's `ton_enabled` and `toman_enabled` are always `false`. Every purchase and renewal is made in the bot, with every way of paying the bot has.
-- `POST /api/app/renew` `{activation_code, device_id?}` (rate limit `app_order`, 20 in 10 minutes): `{bot_deep_link: "https://t.me/<bot>?start=rn_<22 letters and digits>", expires_at}`. The token works once for 30 minutes and is bound to the code's account (and to the app trial's offer of `device_id`); `400 invalid_body` / `invalid_device_id`, `403 sales_closed`, `404 unknown_activation_code`, `503 bot_unavailable`. The bot opens on that account's renewal plans; the account's owner never changes.
-- Bot `/start buy`: the shop, as the «buy» button.
-
 ## 3.85.0 changes
-- App orders: `POST /api/app/orders/:id/status` `{device_id}` (was `GET`): answers only the device that made the order; any other device, or the id alone, gets `404 unknown_order`. A paid order shows the account's code for a day after delivery.
-- Mini app admin: `POST /tg/api/admin/ask` `{key}` and `POST /tg/api/admin/preview` (were `GET`) need the `X-Tg-Nonce` header (16–64 of `A-Z a-z 0-9 _ -`), used once: a repeated nonce gets `409`. `GET` answers `405`.
 - Mini app `POST /tg/api/buy`: a renewal (`renew`: one of the buyer's own accounts; anyone else's is refused) with a plan (`pid`) or a custom plan (`svc`) of another tier gets `409` before anything is made; an upgrade is the way to another tier.
 - `POST /api/servers/:key/ports` is the one route that changes a server's WireGuard / AmneziaWG / Hysteria2 ports (`/api/node-ports/:id` is gone). A port that does not come up is put back and the answer says so.
 - `POST /api/protocols/:proto/assign-all` / `unassign-all` change every account in one transaction (`500` changes nothing).

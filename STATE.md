@@ -1,5 +1,16 @@
 # STATE
 
+## 4.4.0 — a lean bot, one place for gifts, one receipt at a time
+- `src/bot/sales/` (module `crate::bot`): one file a task, `Bot` in `mod.rs` is the state they share. Buying: `buy` (menus, invoice) → `checkout` (`METHODS` card/ton/stars) → `receipt` | `ton` | `stars` → `order` (`new_order`, `decide`) → `deliver` (one transaction). `callback.rs` = every button, `message.rs` = every text; owner: `admin.rs` (menu, `CHANGES` → audit `telegram:<id>`), `admin_{money,users,plans,settings,look,guides}`, `apps`, `gift`. Tests: `sales/tests/` by theme; `walk()` taps every button of the owner's and the customer's pages.
+- One open receipt: `order::in_review` (an order `pending`) is asked by `shut()` (chat), `miniapp::seller`, `on_pre_checkout` and inside `new_order`'s transaction.
+- Price: `crate::deal` (`best`, `still_open`, `code_pct`, `refusal`, `spend`): a code or the first-purchase offer, never both, nothing on an upgrade. `orders.deal` = `code:<X>` | `offer`; `discounts.uses_left<0` = no limit, `tg` = one person only.
+- Gifts: `gift.rs` (`Draft`, `To`, tables `gifts` / `gift_to`, `tell_gifts` marks before it sends).
+- Mini app: `bot/miniapp.rs` (customers only, `Result<Response, Response>` handlers) + `assets/bot/miniapp.{html,css,js}` joined into one page; `scripts/miniapp-audit.js` checks every view and what each button asks.
+- Out: `/api/app/*`, `/api/plans`, `/api/discounts`, `/api/campaigns`, `/api/channel`, `/api/app-msg`, `/tg/api/admin/*`, the internal tokens, `api_key`. `db::migrate::migrate_lean` turns paid `app_orders` into `orders` and drops the tables and `GONE_KEYS`; old columns (`plans.usd`, `orders.discount` …) stay unused for a rollback to 4.3. Before the first drop the whole database is copied to `kanki.db.before-4.4` (`clean_db` removes it after 14 days). `core/db/layout_4_2_1.sql` = the tables of an installed panel, for the test of that update.
+- Xray ≥ 26.12 takes only flat outbounds: `xray::panel::client::flat` (hand-written ones), `nested` (AmneziaVPN reads the older form); `settings.multiplex` instead of `mux`.
+- CI: the build runs `bot_tour` and keeps its messages (artifact `bot-tour`, drawn by `scripts/bot_tour.js`).
+- Folders instead of big files: `core/{db,util,fw,certbot}`, `panel/{api,auth,admin,backup}`, `servers/servers`, `subscription/subiran`, `vpn/sync`, `agents`; long tests beside their file (`*_tests.rs`).
+
 ## 4.3.0 — nobody is cut off, every core whole, one link for every app
 - Device limit: `vpn/places.rs` (pure, `round` / `judge`). Nothing is closed beforehand; more devices than places active together in 3 windows (≥ 25 s) → the newest are closed until a kept one is gone (75 s). `UNLISTED` = Xray traffic without an address. Hysteria2: every login its own id (`hy2meter.rs`, `name~n`). WireGuard: a device = its address (`sync::key_devices`), blocked by ip:port (`connlimit.rs`).
 - Accounting: `core/counted.rs` (`Counted{run,users}`): counters are read, never reset, with the process they belong to and the last ones of the one before; Xray over gRPC (`xray/grpc.rs`). The numbers of deleted users rest 600 s; `usage::Fresh` = a server's first report after an account was made is its baseline.
@@ -18,15 +29,13 @@
 - Account link: `api::account_link` (`/sub/h/<hash>`) is the only one, for everything: `api::v2_client` (anything that does not ask for `text/html`) gets the subscription, a browser gets `assets/sub/sub.html`. A strict VIP account has none (404; `user_json.link` = ""), only its code. The Kanki app keeps `app-page.html`.
 - `sub.html`: tabs link / apps / configs / Amnezia / WireGuard; configs come from `/sub/:code/v2l/:i[/qr]` when tapped (`link_tags`, `v2_list`), never in the markup.
 - Bot texts: `fact()` (one line, one thing), `page()` (title, blocks, call); every message is made with them. Colours: `GREEN` / `BLUE` / `RED`, `STYLE_KEYS`, `paint()` = one colour a row; `ux_once` v13 clears the colours stored for the old layout.
-- Gifts: `bot/quick.rs` («🎉 هدیه و کمپین»: who → how much → yes) over `campaign::quick` (the same one again within 10 minutes is refused, one `round` at a time).
 - Gone: audio, `kanki-fx.js`, the panel-wide join token (a server joins with its own token, `JoinClaim`), bulk plans, `/api/sync`, clean-ups of versions before 4.0, unused CSS and translations. `scripts/*-audit.js` fail when sound, a canvas or a second link comes back.
 
 ## 4.1.0 — the port book, tunnels that heal, campaigns, a smaller panel
 - `servers/ports.rs`: `book` (every `Hold` of every server), `free(app, what)`, `holder`/`refusal`, `tunnel_fits`; `GET /api/ports`. Used by cores, `tunnelapi/routes.rs` (auto port), `xray/panel.rs`, `subiran.rs`; in the page `pbLoad`/`pbHolder`/`xrFreePort` (`03-xray.js`).
 - `tunnelapi`: `strays` (agents whose server is gone), `sweep` (24 h, without tunnels), `health_in` = the panel's servers only.
 - Xray: `vless_enc` + `enc_private`/`enc_public` (`mlkem768x25519plus`); encrypted links stay out of the AmneziaVPN backup; `relay_of` compares the target.
-- `bot/campaign.rs` (`deal_of` = the one place a purchase's discount is decided, `deliver` once a person through `campaign_gifts`, `round` every minute), code rules in `code_rule`; mini app tab «کمپین». Tests: `campaign_tests.rs`, `miniapp-audit.js`.
-- Bot, against cheating: `Wait::Receipt` carries its `Quoted` (plan, price, deal); `orders.proof` = one order a receipt (`RECEIPT_USED`), `proof_look` = the same picture again (only told to the admin); `shop::custom_good` in `plan_on_sale`; `users.gift_gb`/`gift_days` (`txn::gift`, `renew_plan`) and `orders.pct` keep gifts and discounts out of `upgrade::basis`.
+- Bot, against cheating: `Wait::Receipt` carries its `Quoted` (plan, price, deal); `orders.proof` = one order a receipt, `proof_look` = the same picture again (only told to the admin); `shop::custom_good` in `plan_on_sale`; `users.gift_gb`/`gift_days` (`txn::gift`, `renew_plan`) and `orders.pct` keep gifts and discounts out of `upgrade::basis`.
 - Pages: `#bots` (Settings), logs = `logsPanel` on the dashboard (`#dash/logs`; `#logs`, `#bot`, `#plans` lead there), core pages open on their servers. `N()` no longer changes digits. `panel.css`: `.redline`, `.warnbox`, slim `.ku-stats`, `.kcb` as wide as its words.
 - Account files: `WgRoute.awg` → `Amz.[Iran.]<CODE>`; `sections.wg` = a plain WireGuard file exists.
 - Needs kanki-tunnel 4.1.0 for the healing part; any 4.x agent works with it.

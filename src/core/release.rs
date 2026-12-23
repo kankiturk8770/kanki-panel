@@ -9,44 +9,44 @@
 
 // ------------------------------------------------------------------ pinned releases
 
-/// Hysteria2 (`app/v2.14.0`): SHA-256 of `hysteria-linux-<arch>` as published in the release's hashes.txt. Only
+/// Hysteria2 (`app/v2.14.1`): SHA-256 of `hysteria-linux-<arch>` as published in the release's hashes.txt. Only
 /// install.sh downloads it; the test keeps these and the script's the same.
 #[cfg(test)]
-pub const HY2_VERSION: &str = "v2.14.0";
+pub const HY2_VERSION: &str = "v2.14.1";
 #[cfg(test)]
 const HY2_SHA256: &[(&str, &str)] = &[
     (
         "amd64",
-        "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+        "365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115",
     ),
     (
         "arm64",
-        "e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab",
+        "01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18",
     ),
     (
         "arm",
-        "50a7a9ac1ab0660ebfae0651f03faa234c7d99d0701806e10a7f5060857647ab",
+        "9bf65ae191a76abac803020cf6921c0e8d1d9207831dbd2fc326c432c78ab0c8",
     ),
     (
         "386",
-        "a30c618690b4aecf521c10ea2ec199aa13cff54696d3cecd5fa4502abdb2985a",
+        "1e3a843c2ce629f884a7d4ba4f734afcf8f92be3822b9f055de14071ebc6c1c4",
     ),
 ];
 
 /// Xray-core: SHA-256 of the release zips (the `SHA2-256` line of each `.dgst`)
-pub const XRAY_VERSION: &str = "v26.11.9";
+pub const XRAY_VERSION: &str = "v26.12.22";
 const XRAY_SHA256: &[(&str, &str)] = &[
     (
         "Xray-linux-64.zip",
-        "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
+        "70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e",
     ),
     (
         "Xray-linux-arm64-v8a.zip",
-        "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be",
+        "8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6",
     ),
     (
         "Xray-linux-arm32-v7a.zip",
-        "19c51e08a6562705fb1cb032a84fd87df21d7e27b194f035be7e754dbe3a97b3",
+        "e3cc6a228c80c19083cb5a4499d84c060bfa27f8273af22ef88a74ca0aa3cfe6",
     ),
 ];
 

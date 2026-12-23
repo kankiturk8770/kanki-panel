@@ -34,15 +34,9 @@ fn loopback_ports(config: &Value) -> Vec<u16> {
         }
     }
     for o in config["outbounds"].as_array().into_iter().flatten() {
-        for srv in o["settings"]["servers"]
-            .as_array()
-            .into_iter()
-            .chain(o["settings"]["vnext"].as_array())
-            .flatten()
-        {
-            if srv["address"].as_str().map(local).unwrap_or(false) {
-                v.extend(srv["port"].as_u64().and_then(|p| u16::try_from(p).ok()));
-            }
+        let s = &o["settings"];
+        if s["address"].as_str().map(local).unwrap_or(false) {
+            v.extend(s["port"].as_u64().and_then(|p| u16::try_from(p).ok()));
         }
     }
     // a local DNS server ("127.0.0.1:5353", "https://localhost:8053/dns-query", {address, port}) and a
@@ -456,7 +450,7 @@ mod tests {
     fn the_ports_the_config_needs_stay_open() {
         let c = serde_json::json!({
             "inbounds": [{ "settings": { "fallbacks": [{ "dest": 8080 }, { "dest": "127.0.0.1:2002" }, { "dest": "80" }, { "dest": "1.2.3.4:443" }, { "dest": 10085 }] } }],
-            "outbounds": [{ "settings": { "servers": [{ "address": "127.0.0.1", "port": 1080 }, { "address": "8.8.8.8", "port": 9 }] } }, { "settings": { "redirect": "127.0.0.1:7000" } }],
+            "outbounds": [{ "settings": { "address": "127.0.0.1", "port": 1080 } }, { "settings": { "address": "8.8.8.8", "port": 9 } }, { "settings": { "redirect": "127.0.0.1:7000" } }],
             "dns": { "servers": ["1.1.1.1", "127.0.0.1:5353", "https://localhost:8053/dns-query", { "address": "127.0.0.1", "port": 5300 }, "https://dns.google/dns-query"] }
         });
         // the API port never, an outside address never

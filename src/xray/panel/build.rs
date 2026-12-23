@@ -396,6 +396,7 @@ pub fn build_config(s: &XraySettings, sid: &str, users: &[User]) -> Value {
     if let Ok(Value::Array(extra)) = serde_json::from_str::<Value>(&s.outbounds) {
         // a custom outbound first becomes the default route
         let mut e = extra;
+        e.iter_mut().for_each(flat);
         e.extend(outbounds);
         outbounds = e;
     }

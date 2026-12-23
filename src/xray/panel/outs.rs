@@ -71,8 +71,6 @@ pub(super) const STRATEGIES: [&str; 12] = [
     "ForceIPv4v6",
     "ForceIPv6v4",
 ];
-/// The kinds that are a connection to another server: they can share it and be cut into pieces
-const PROXIES: [&str; 3] = ["socks", "http", "link"];
 
 /// `5` or `5-10`
 pub(super) fn span(t: &str) -> bool {
@@ -226,7 +224,7 @@ impl OutMore {
     }
 
     /// Lays the common options over a finished outbound
-    fn over(&self, kind: &str, v: &mut Value) -> Result<(), String> {
+    fn over(&self, v: &mut Value) -> Result<(), String> {
         let mut masks = serde_json::Map::new();
         if !self.frag.is_empty() {
             masks.insert("tcp".into(), json!([{ "type": "fragment", "settings": { "packets": self.frag, "length": self.frag_len, "delay": self.frag_wait } }]));
@@ -241,19 +239,15 @@ impl OutMore {
         if !masks.is_empty() {
             lay_over(&mut v["streamSettings"]["finalmask"], &masks);
         }
-        if PROXIES.contains(&kind) && (self.mux != 0 || self.xudp != 0) {
-            let mut m = json!({ "enabled": true, "concurrency": self.mux });
-            if self.mux == 0 {
-                // UDP alone shares
-                m["concurrency"] = json!(-1);
-            }
-            if self.xudp != 0 {
-                m["xudpConcurrency"] = json!(self.xudp);
-            }
+        // (only VLESS and VMess share a connection)
+        if ["vless", "vmess"].iter().any(|p| v["protocol"] == *p) && (self.mux > 0 || self.xudp > 0)
+        {
+            let mut m =
+                json!({ "maxInnerConns": self.mux.max(0), "xudpMaxInnerConns": self.xudp.max(0) });
             if !self.xudp443.is_empty() {
                 m["xudpProxyUDP443"] = json!(self.xudp443);
             }
-            v["mux"] = m;
+            v["settings"]["multiplex"] = m;
         }
         if !self.via.is_empty() {
             v["streamSettings"]["sockopt"]["dialerProxy"] = json!(self.via);
@@ -297,11 +291,12 @@ pub fn out_json(o: &XOut, ipv4: bool, sid: &str) -> Result<Value, String> {
             if o.address.trim().is_empty() || o.port == 0 {
                 return Err(format!("{}: address and port are required", tag));
             }
-            let mut srv = json!({ "address": o.address.trim(), "port": o.port });
+            let mut s = json!({ "address": o.address.trim(), "port": o.port });
             if !o.user.is_empty() {
-                srv["users"] = json!([{ "user": o.user, "pass": o.pass }]);
+                s["user"] = json!(o.user);
+                s["pass"] = json!(o.pass);
             }
-            json!({ "protocol": o.kind, "settings": { "servers": [srv] } })
+            json!({ "protocol": o.kind, "settings": s })
         }
         "link" => link_outbound(o.link.trim())?,
         "dns" => {
@@ -335,7 +330,8 @@ pub fn out_json(o: &XOut, ipv4: bool, sid: &str) -> Result<Value, String> {
             json!({ "protocol": "freedom", "settings": s })
         }
     };
-    m.over(&o.kind, &mut v)?;
+    m.over(&mut v)?;
+    flat(&mut v);
     v["tag"] = json!(tag);
     Ok(v)
 }
@@ -394,7 +390,7 @@ mod tests {
         );
         assert_eq!(
             out_json(&out("socks", none()), false, "").unwrap(),
-            json!({ "protocol": "socks", "settings": { "servers": [{ "address": "1.2.3.4", "port": 1080 }] }, "tag": "a" })
+            json!({ "protocol": "socks", "settings": { "address": "1.2.3.4", "port": 1080 }, "tag": "a" })
         );
         assert_eq!(
             out_json(&out("blackhole", none()), false, "").unwrap(),
@@ -437,12 +433,23 @@ mod tests {
                 "sockopt": { "dialerProxy": "b", "tcpKeepAliveIdle": 60 },
             })
         );
+        // a SOCKS5 outbound shares no connection; one from a VLESS link does
         assert_eq!(
-            (v["mux"].clone(), v["sendThrough"].clone()),
-            (
-                json!({ "enabled": true, "concurrency": 8, "xudpProxyUDP443": "reject" }),
-                json!("9.9.9.9")
-            )
+            (&v["sendThrough"], &v["settings"]["multiplex"]),
+            (&json!("9.9.9.9"), &Value::Null)
+        );
+        let mut link = out(
+            "link",
+            OutMore {
+                mux: 8,
+                xudp443: "reject".into(),
+                ..Default::default()
+            },
+        );
+        link.link = "vless://11111111-2222-4333-8444-555555555555@1.2.3.4:443?type=tcp#x".into();
+        assert_eq!(
+            out_json(&link, false, "").unwrap()["settings"]["multiplex"],
+            json!({ "maxInnerConns": 8, "xudpMaxInnerConns": 0, "xudpProxyUDP443": "reject" })
         );
         for bad in [
             OutMore {

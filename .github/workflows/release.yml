@@ -40,6 +40,15 @@ jobs:
       - name: Tests (a real entry and exit on this machine, TCP and UDP)
         run: cargo test -- --nocapture --test-threads=4 || cargo test -- --nocapture --test-threads=1
 
+      # every main way through the sales bot in one go; the messages can be looked at with scripts/bot_tour.js
+      - name: A tour of the sales bot
+        run: TOUR_OUT="$RUNNER_TEMP/tour.json" cargo test bot_tour -- --ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bot-tour
+          path: ${{ runner.temp }}/tour.json
+          retention-days: 7
+
       - name: The firewall guard, the device limit and the MTU on a real kernel
         run: |
           sudo apt-get update -qq

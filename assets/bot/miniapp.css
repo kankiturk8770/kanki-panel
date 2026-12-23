@@ -1,0 +1,154 @@
+/* The mini app: one dark look in every Telegram theme. --tc is the colour of the page (the shop's tier, else emerald),
+   --ac the colour of one part of it. Only transform and opacity move. */
+@font-face{font-family:Vazirmatn;src:url(/assets/vazirmatn.woff) format("woff");font-weight:100 900;font-display:swap}
+:root{--tc:#34d399;--tx:#f8fafc;--soft:#cbd5e1;--hint:#94a3b8;--line:rgba(148,163,184,.16);--card:rgba(9,20,18,.82);
+ --edge:rgba(110,231,183,.13);--ok:#34d399;--warn:#f59e0b;--bad:#f87171;--ease:cubic-bezier(.2,.8,.2,1);color-scheme:dark}
+*{box-sizing:border-box}
+html{background:#050b0a}
+body{max-width:560px;min-height:100vh;margin:0 auto;padding:0 16px calc(28px + env(safe-area-inset-bottom));overflow-x:hidden;
+ background:radial-gradient(120% 60vh at 50% -8vh,color-mix(in srgb,var(--tc) 16%,transparent),transparent) no-repeat;
+ color:var(--tx);font:14px/1.6 Vazirmatn,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+button,a{cursor:pointer;text-decoration:none;color:inherit}
+[hidden]{display:none!important}
+small{font-size:11.5px;color:var(--hint)}
+.ltr{direction:ltr;unicode-bidi:isolate;white-space:nowrap}
+.key{direction:ltr;unicode-bidi:isolate;padding:0 6px;border-radius:6px;background:rgba(148,163,184,.12);border:1px solid var(--line);
+ font:600 12px/1.6 ui-monospace,Menlo,monospace;white-space:nowrap}
+.cut{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* the head: one row of 52 px that stays */
+header{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:8px;height:52px;margin:0 -16px;padding:0 16px;
+ background:rgba(5,12,11,.86);border-bottom:1px solid var(--edge)}
+header img{border-radius:50%;box-shadow:0 0 0 1px rgba(0,230,138,.3),0 0 14px 2px rgba(52,211,153,.35)}
+header b{flex:1;font:800 15px/1 system-ui,sans-serif;letter-spacing:.2em;text-align:right;white-space:nowrap}
+header b span{background:linear-gradient(90deg,#6ee7b7,#34d399 45%,#f5b73b);-webkit-background-clip:text;background-clip:text;color:transparent}
+
+main{padding-top:6px}
+
+/* a switch: buttons of one width and the pill that slides under the chosen one (--n how many, --i which, --p from where) */
+.seg{--c:var(--tc);position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));margin:0 0 6px;padding:3px;
+ border-radius:14px;background:rgba(6,14,12,.9);border:1px solid var(--edge)}
+.seg i{position:absolute;z-index:-1;top:3px;bottom:3px;inset-inline-start:3px;width:calc((100% - 6px)/var(--n));border-radius:11px;
+ background:linear-gradient(160deg,color-mix(in srgb,var(--c) 24%,transparent),color-mix(in srgb,var(--c) 8%,transparent));
+ border:1px solid color-mix(in srgb,var(--c) 48%,transparent);transform:translateX(calc(var(--i)*-100%));animation:slide .3s var(--ease)}
+@keyframes slide{from{transform:translateX(calc(var(--p)*-100%))}}
+.seg button{display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;height:34px;padding:0 3px;border:0;background:none;
+ color:var(--hint);font-size:12.5px;font-weight:800;white-space:nowrap;transition:color .2s}
+.seg button.on{color:var(--tx)}
+.seg button.on svg.i{color:var(--c)}
+.seg svg{width:16px;height:16px}
+#nav{position:sticky;top:56px;z-index:2;margin:4px 0 0}
+
+/* a card and what stands in it */
+.card{--ac:var(--tc);position:relative;margin:0 0 12px;padding:14px;border-radius:18px;background:var(--card);border:1px solid var(--edge);
+ border-top-color:color-mix(in srgb,var(--ac) 45%,transparent)}
+.line{display:flex;align-items:center;gap:10px}
+.t{flex:1;min-width:0}
+.t b,.t small{display:block}
+.card>.line~.line{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+h2{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:15px;font-weight:900}
+h2 svg{color:var(--ac)}
+p{margin:0 0 8px;font-size:12.5px;line-height:1.8;color:var(--hint)}
+.ic{flex:none;display:grid;place-items:center;width:36px;height:36px;border-radius:11px;color:var(--ac);
+ background:color-mix(in srgb,var(--ac) 14%,transparent);border:1px solid color-mix(in srgb,var(--ac) 30%,transparent)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:0;min-height:40px;padding:0 14px;border-radius:12px;
+ border:1px solid var(--line);background:rgba(148,163,184,.06);font-size:13px;font-weight:800;white-space:nowrap;transition:transform .12s}
+.btn:active{transform:scale(.97)}
+.btn:disabled{opacity:.45}
+.btn.sm{min-height:34px;padding:0 10px;font-size:12px;border-radius:11px}
+.btn.sm svg{width:16px;height:16px}
+.btn.pri{border:0;color:#031018;background-color:var(--ac);background-image:linear-gradient(135deg,color-mix(in srgb,var(--ac) 65%,#fff),var(--ac) 60%)}
+.btn.tint{color:var(--tx);border-color:color-mix(in srgb,var(--ac) 45%,transparent);background:color-mix(in srgb,var(--ac) 11%,transparent)}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.acts .btn{flex:1 1 auto}
+.empty{padding:36px 12px;text-align:center}
+.empty .ic{width:56px;height:56px;margin:0 auto 12px;border-radius:18px}
+.empty b{display:block;font-size:15px}
+.in{width:100%;height:44px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:rgba(5,11,10,.7);direction:ltr;text-align:left}
+.in:focus{outline:2px solid var(--ac);outline-offset:1px}
+.sk{margin:0 0 12px;border-radius:18px;background:var(--card);animation:wait 1.2s ease-in-out infinite}
+@keyframes wait{50%{opacity:.5}}
+
+/* a service: its name, what is left, a bar and one row of what can be done */
+.svc{padding:12px 14px}
+.svc .line{gap:7px}
+.svc .name{min-width:0;font-size:15.5px;font-weight:900;overflow-wrap:anywhere;line-height:1.35}
+.svc .left{margin-inline-start:auto;font-size:12.5px;font-weight:800;color:#e2e8f0;white-space:nowrap}
+.dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dc);box-shadow:0 0 8px var(--dc)}
+.bar{height:4px;margin-top:9px;border-radius:4px;background:rgba(148,163,184,.14);overflow:hidden}
+.bar span{display:block;height:100%;border-radius:4px;background:var(--ac);transform-origin:100% 50%;transform:scaleX(var(--v))}
+.bar.low span{background:var(--bad)}
+.svc p{margin:8px 0 0;font-weight:800;color:var(--warn)}
+.svc .acts{flex-wrap:nowrap;gap:5px}
+.svc .btn{padding:0 6px;font-size:11.5px}
+.svc .btn svg{display:none}
+.svc .renew{--ac:#10b981}
+.go{display:flex;width:100%;text-align:right}
+.go>svg:last-child{transform:rotate(90deg);color:var(--hint)}
+.facts{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 2px 10px;font-size:12.5px;color:var(--hint)}
+.facts span{display:inline-flex;align-items:center;gap:6px}
+.facts b{color:var(--tx)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.chips .btn.on{border-color:color-mix(in srgb,var(--tc) 50%,transparent)}
+.chips .btn:not(.on){color:var(--hint)}
+.flag{flex:none;width:32px;text-align:center;font-size:20px}
+
+/* a part that opens in place */
+.fold{padding:0}
+.fold>button{display:flex;align-items:center;gap:10px;width:100%;min-height:60px;padding:10px 12px;border:0;background:none;text-align:right}
+.fold>button>svg:last-child{color:var(--hint);transition:transform .3s var(--ease)}
+.fold.open>button>svg:last-child{transform:rotate(180deg)}
+.fold>div{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s var(--ease)}
+.fold.open>div{grid-template-rows:1fr}
+.fold>div>div{min-height:0;overflow:hidden;padding:0 12px}
+.fold.open>div>div{padding-bottom:12px}
+.best{flex:none;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:900;color:#031018;background:#f5b73b}
+ol{margin:0;padding:0;list-style:none;counter-reset:s;font-size:13px;line-height:1.9;color:var(--soft)}
+li{counter-increment:s;display:flex;gap:10px;margin:6px 0}
+li:before{content:counter(s);flex:none;display:grid;place-items:center;width:22px;height:22px;margin-top:2px;border-radius:50%;font-size:12px;font-weight:800;
+ color:var(--tx);background:color-mix(in srgb,var(--ac) 18%,transparent);border:1px solid color-mix(in srgb,var(--ac) 35%,transparent)}
+
+/* the shop: the tier on one strip, a plan on one row */
+.strip{--ac:var(--tc);margin:0 0 6px;padding:7px 12px;border-radius:14px;border:1px solid color-mix(in srgb,var(--ac) 24%,transparent);
+ background:linear-gradient(270deg,color-mix(in srgb,var(--ac) 11%,transparent),transparent 70%)}
+.strip b{display:flex;justify-content:space-between;gap:8px;font-size:13.5px;font-weight:900;line-height:1.4}
+.strip small{display:block}
+.plan{display:flex;align-items:center;gap:10px;min-height:68px;margin:0 0 8px;padding:12px 14px;border-radius:16px}
+.plan.feat{border-color:var(--ac);box-shadow:0 0 16px -8px var(--ac)}
+.plan .t b{display:flex;align-items:center;gap:6px;font-size:17px;font-weight:900;line-height:1.3;white-space:nowrap}
+.tag{padding:1px 7px;border-radius:9px;font-size:10.5px;line-height:1.6;color:#1a0d02;background:var(--ac)}
+.off{padding:0 6px;border-radius:9px;font-weight:900;color:var(--ok);background:rgba(16,185,129,.14)}
+.price{flex:none;text-align:left;line-height:1.2;white-space:nowrap}
+.price s{display:block;font-size:11px;color:var(--hint)}
+.price strong{font-size:16px;font-weight:900}
+.big{font-size:16px;font-weight:900;color:#031018;background:linear-gradient(135deg,#6ee7b7,#10b981);border:0;width:auto;min-width:52px;padding:0 8px}
+.inv{display:grid;gap:4px;margin:10px 0 0;padding:8px 10px;border-radius:12px;background:rgba(127,127,127,.08);font-size:12.5px}
+.inv div{display:flex;justify-content:space-between;gap:8px}
+.inv div:last-child{padding-top:4px;border-top:1px solid var(--line);font-size:14px;color:var(--ac)}
+/* the custom plan: three sliders, the price and the button at the foot of the screen */
+.sl{margin-top:14px}
+.sl .line b{margin-inline-start:auto;font-size:16px;font-weight:900}
+.ends{display:flex;justify-content:space-between;direction:ltr}
+.ends small{direction:rtl}
+input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;height:36px;margin:0;background:none;direction:ltr;touch-action:pan-y}
+input[type=range]:focus{outline:none}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(to right,var(--ac) var(--f),rgba(148,163,184,.18) var(--f))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:-9px;border-radius:50%;background:var(--tx);border:3px solid var(--ac)}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:rgba(148,163,184,.18)}
+input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:var(--ac)}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--tx);border:3px solid var(--ac)}
+.foot{--ac:var(--tc);position:fixed;z-index:4;inset:auto 0 0;max-width:560px;margin:0 auto;display:flex;align-items:center;gap:12px;
+ padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:rgba(5,12,11,.96);border-top:1px solid var(--edge)}
+.foot .price{flex:1;min-width:0;text-align:right}
+.foot .price strong{display:block;font-size:20px}
+.foot .btn{min-height:46px;padding:0 18px;font-size:14px}
+.room{height:84px}
+
+#toast{position:fixed;z-index:5;inset:auto 16px calc(92px + env(safe-area-inset-bottom));max-width:528px;margin:0 auto;padding:12px;border-radius:14px;
+ text-align:center;font-weight:800;color:#ecfdf5;background:rgba(8,26,21,.96);border:1px solid rgba(52,211,153,.4);
+ opacity:0;transform:translateY(12px);pointer-events:none;transition:opacity .2s,transform .2s}
+#toast.on{opacity:1;transform:none}
+@media (max-width:370px){.seg button{font-size:12px;gap:4px}.svc .btn{padding:0 4px;font-size:11px}.plan{gap:8px;padding:12px}.plan .btn{padding:0 12px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

@@ -746,10 +746,7 @@ async fn the_sub_link_starts_with_the_live_status_and_keeps_the_app_headers() {
     assert_eq!(st, StatusCode::OK);
     assert!(h.contains_key("subscription-userinfo"));
     let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        v[0]["outbounds"][0]["settings"]["vnext"][0]["address"],
-        "203.0.113.9"
-    );
+    assert_eq!(v[0]["outbounds"][0]["settings"]["address"], "203.0.113.9");
 }
 
 #[tokio::test]

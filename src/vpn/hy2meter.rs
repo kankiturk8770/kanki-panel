@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const SERVICE: &str = "hysteria-server.service";
-/// Between the user's name and the number of the login (no account name has it, see `api::valid_username`)
+/// Between the user's name and the number of the login (no account name has it, see `util::valid_cfg_name`)
 const SEP: char = '~';
 /// The most logins of one user open at the same time
 const MAX_LOGINS: usize = 64;

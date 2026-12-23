@@ -1,30 +1,6 @@
 //! Tests of the panel's side of Xray
 use super::*;
-
-/// A user with nothing set
-fn test_user() -> User {
-    User {
-        id: 0,
-        username: String::new(),
-        code: String::new(),
-        limit_gb: 0.0,
-        used_bytes: 0,
-        expires_at: 0,
-        max_conn: 0,
-        enabled: true,
-        protocols: String::new(),
-        nodes: String::new(),
-        notes: String::new(),
-        tg_id: 0,
-        created_at: 0,
-        last_seen: 0,
-        online: 0,
-        warned: 0,
-        tier_raw: String::new(),
-        cred: 0,
-        strict: true,
-    }
-}
+use crate::db::test_user;
 
 /// 3.85: the server resolves names no domain rule caught, so a domain that points at 127.0.0.1, a private
 /// network or an IPv4-mapped IPv6 address meets the block rules; an AsIs saved before counts as IPIfNonMatch
@@ -310,16 +286,10 @@ fn links_turn_back_into_outbounds() {
     let l = link_with(&s, &ib, &u, "1.2.3.4").unwrap();
     let o = link_outbound(&l).unwrap();
     assert_eq!(o["protocol"], "vless");
-    assert_eq!(o["settings"]["vnext"][0]["address"], "1.2.3.4");
-    assert_eq!(o["settings"]["vnext"][0]["port"], 443);
-    assert_eq!(
-        o["settings"]["vnext"][0]["users"][0]["id"],
-        crate::creds::xray_uuid(&u)
-    );
-    assert_eq!(
-        o["settings"]["vnext"][0]["users"][0]["flow"],
-        "xtls-rprx-vision"
-    );
+    assert_eq!(o["settings"]["address"], "1.2.3.4");
+    assert_eq!(o["settings"]["port"], 443);
+    assert_eq!(o["settings"]["id"], crate::creds::xray_uuid(&u));
+    assert_eq!(o["settings"]["flow"], "xtls-rprx-vision");
     assert_eq!(o["streamSettings"]["realitySettings"]["publicKey"], q);
     assert_eq!(o["streamSettings"]["realitySettings"]["shortId"], "abcd");
     // Xray's REALITY turns away every greeting without an X25519MLKEM768 key: a browser that sends none is not named
@@ -345,7 +315,7 @@ fn links_turn_back_into_outbounds() {
         ..Default::default()
     };
     let o = link_outbound(&link_with(&s, &vm, &u, "5.6.7.8").unwrap()).unwrap();
-    assert_eq!(o["settings"]["vnext"][0]["port"], 8080);
+    assert_eq!(o["settings"]["port"], 8080);
     assert_eq!(o["streamSettings"]["wsSettings"]["path"], "/x y");
     let ss = Inbound {
         id: "c".into(),
@@ -356,11 +326,8 @@ fn links_turn_back_into_outbounds() {
         ..Default::default()
     };
     let o = link_outbound(&link_with(&s, &ss, &u, "[2001:db8::1]").unwrap()).unwrap();
-    assert_eq!(
-        o["settings"]["servers"][0]["method"],
-        "2022-blake3-aes-128-gcm"
-    );
-    assert_eq!(o["settings"]["servers"][0]["address"], "2001:db8::1");
+    assert_eq!(o["settings"]["method"], "2022-blake3-aes-128-gcm");
+    assert_eq!(o["settings"]["address"], "2001:db8::1");
     assert!(link_outbound("http://example.com").is_err());
     assert!(link_outbound("vless://11111111-2222-4333-8444-555555555555@1.2.3.4:443?type=tcp&security=reality&pbk=abc#x").is_err());
 }
@@ -416,18 +383,15 @@ fn grpc_vmess_and_odd_links_keep_what_they_say() {
         link_outbound("trojan://pa%40ss@5.6.7.8:443?type=ws&path=%2Fa%40b&security=tls#n").unwrap();
     assert_eq!(
         (
-            o["settings"]["servers"][0]["password"].as_str(),
-            o["settings"]["servers"][0]["address"].as_str()
+            o["settings"]["password"].as_str(),
+            o["settings"]["address"].as_str()
         ),
         (Some("pa@ss"), Some("5.6.7.8"))
     );
     assert_eq!(o["streamSettings"]["wsSettings"]["path"], "/a@b");
     // the old whole-base64 Shadowsocks form
     let old = format!("ss://{}#x", b64_std(b"aes-128-gcm:pw@9.9.9.9:8388"));
-    assert_eq!(
-        link_outbound(&old).unwrap()["settings"]["servers"][0]["port"],
-        8388
-    );
+    assert_eq!(link_outbound(&old).unwrap()["settings"]["port"], 8388);
     for bad in [
         "ss://YWVzLTEyOC1nY206cHc@9.9.9.9:8388/?plugin=obfs-local%3Bobfs%3Dhttp",
         "vless://@1.2.3.4:443?type=tcp",
@@ -1204,4 +1168,55 @@ fn a_tunnel_and_a_proxy_of_the_admins_carry_no_users() {
         assert!(link_with(&XraySettings::default(), x, &u, "1.2.3.4").is_none());
         assert!(inbound_json(x, &[])["settings"]["clients"].is_null());
     }
+}
+
+/// An outbound written by hand in the form of before Xray 26.12 goes out as Xray takes it now; one that is new already stays;
+/// `nested` is the way back for the app that still reads the older one
+#[test]
+fn an_older_outbound_is_written_as_xray_takes_it() {
+    let turned = |mut o: Value| {
+        flat(&mut o);
+        o
+    };
+    for (old, new) in [
+        (
+            json!({ "protocol": "vless", "settings": { "vnext": [{ "address": "a.example", "port": 443, "users": [{ "id": "u", "encryption": "none", "flow": "f" }] }] },
+                "mux": { "enabled": true, "concurrency": -1, "xudpConcurrency": 16, "xudpProxyUDP443": "reject" } }),
+            json!({ "protocol": "vless", "settings": { "address": "a.example", "port": 443, "id": "u", "encryption": "none", "flow": "f",
+                "multiplex": { "maxInnerConns": 0, "xudpMaxInnerConns": 16, "xudpProxyUDP443": "reject" } } }),
+        ),
+        (
+            json!({ "protocol": "socks", "settings": { "servers": [{ "address": "a.example", "port": 1080, "users": [{ "user": "u", "pass": "p" }] }] }, "mux": { "enabled": true } }),
+            json!({ "protocol": "socks", "settings": { "address": "a.example", "port": 1080, "user": "u", "pass": "p" } }),
+        ),
+        (
+            json!({ "protocol": "trojan", "settings": { "servers": [{ "address": "a.example", "port": 443, "password": "p" }] } }),
+            json!({ "protocol": "trojan", "settings": { "address": "a.example", "port": 443, "password": "p" } }),
+        ),
+        (
+            json!({ "protocol": "freedom", "settings": {} }),
+            json!({ "protocol": "freedom", "settings": {} }),
+        ),
+    ] {
+        assert_eq!(turned(old), new);
+        assert_eq!(turned(new.clone()), new);
+    }
+    let link = "vless://11111111-2222-4333-8444-555555555555@1.2.3.4:443?type=tcp#x";
+    let new = link_outbound(link).unwrap();
+    let mut old = new.clone();
+    nested(&mut old);
+    assert_eq!(
+        old["settings"]["vnext"][0]["users"][0]["id"],
+        new["settings"]["id"]
+    );
+    assert_eq!(turned(old), new);
+    // one of the panel's own custom outbounds
+    let s = XraySettings {
+        outbounds: r#"[{"tag":"x","protocol":"trojan","settings":{"servers":[{"address":"a.example","port":443,"password":"p"}]}}]"#.into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        build_config(&s, "local", &[])["outbounds"][0]["settings"]["address"],
+        "a.example"
+    );
 }

@@ -24,7 +24,7 @@ function xfMore(title,body,key,open){return '<details class="secc u-mt3"'+(key?'
 var XI={
  tls:[['tls_max','s','Highest TLS version','',[['','Default'],['1.2'],['1.3']]],['ciphers','t','Cipher suites (TLS 1.2)','','TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'],['curves','t','Key exchange (curves)','','X25519MLKEM768, X25519'],
   ['ech','t','Encrypted Client Hello: the name others see','The real name is hidden. The apps get the key with their link. Empty = off.','www.example.com']],
- reality:[['max_client','t','Newest client version let in','','26.11.9'],['free_mb','n','Strangers: MB of the target at full speed','','1'],['then_kb','n','Strangers: then KB a second','','32'],
+ reality:[['max_client','t','Newest client version let in','','26.12.22'],['free_mb','n','Strangers: MB of the target at full speed','','1'],['then_kb','n','Strangers: then KB a second','','32'],
   ['mldsa','c','Second signature (ML-DSA-65)','Safe from quantum computers. The links get long, and old apps do not read them.']],
  xhttp:[['scMaxEachPostBytes','t','Largest piece of an upload (bytes)','','1000000'],['scMinPostsIntervalMs','t','Least time between uploads (ms)','','30'],['scMaxBufferedPosts','t','Uploads that may wait','','30'],['scStreamUpServerSecs','t','Sign of life of stream-up (seconds)','','20-80'],
   ['noSSEHeader','c','Without the SSE header',''],['noGRPCHeader','c','Without the gRPC header',''],['xPaddingObfsMode','c','Hide the padding','']],
@@ -76,7 +76,7 @@ var XO={
  dns:[['net','s','Ask over','',[['','As it came'],['tcp','TCP'],['udp','UDP']]]],
  wg:[['wg_secret','t','Private key',''],['wg_address','t','Addresses of this side','','172.16.0.2/32, fd00::2/128'],['wg_peer','t','Public key of the other side',''],['wg_endpoint','t','Address of the other side','','host.example.com:51820'],['wg_psk','t','Shared key (optional)',''],['wg_reserved','t','Reserved bytes (WARP)','','1,2,3'],['wg_keepalive','n','Sign of life every (seconds)','','25']],
  mtu:[['wg_mtu','n','MTU','','1280']],
- mux:[['mux','n','Connections that share one (mux)','0 = each its own. Not with Vision.','8'],['xudp','n','The same for UDP','','16'],['xudp443','s','QUIC in shared connections','',[['','Default'],['reject','Refuse (the app uses TCP)'],['allow','Take along'],['skip','Its own way']]]],
+ mux:[['mux','n','Connections that share one (mux)','0 = each its own. Only for VLESS and VMess, not with Vision.','8'],['xudp','n','The same for UDP','','16'],['xudp443','s','QUIC in shared connections','',[['','Default'],['reject','Refuse (the app uses TCP)'],['allow','Take along'],['skip','Its own way']]]],
  frag:[['frag','t','First packets in pieces','tlshello, or packet numbers like 1-3. Empty = off.','tlshello'],['frag_len','t','Length of a piece (bytes)','','100-200'],['frag_wait','t','Wait between pieces (ms)','','10-20'],['noise','a','Noise before UDP (one per line)','kind, what, milliseconds after it','rand 10-20 10-16']],
  way:[['from','t','Leaves from this address of the server','','1.2.3.4']],
  json:[['json','j','Anything else of the outbound (JSON, by Xray\'s names)','','{"streamSettings":{"sockopt":{"mark":255}}}']]};
@@ -129,12 +129,12 @@ function xrOutEdit(i){var o=i>=0?Object.assign({},XR.outs[i]):{tag:'',kind:'link
   '<p class="hint" data-ok="dns">'+t('Answers the DNS questions sent to it with Xray\'s own DNS. The address is optional.')+'</p>'+
   '<div data-ok="wireguard">'+xf('xo',XO.wg,m)+'</div><div data-ok="freedom">'+xf('xo',XO.free,m)+'</div><div data-ok="blackhole">'+xf('xo',XO.hole,m)+'</div><div data-ok="dns">'+xf('xo',XO.dns,m)+'</div>'+
   '<div data-ok="link socks http freedom wireguard warp dns json">'+xfMore('More options',
-   '<div data-ok="wireguard warp">'+xf('xo',XO.mtu,m)+'</div><div data-ok="link socks http">'+xf('xo',XO.mux,m)+'</div><div data-ok="link socks http freedom wireguard warp">'+xf('xo',XO.frag,m)+'</div>'+
+   '<div data-ok="wireguard warp">'+xf('xo',XO.mtu,m)+'</div><div data-ok="link">'+xf('xo',XO.mux,m)+'</div><div data-ok="link socks http freedom wireguard warp">'+xf('xo',XO.frag,m)+'</div>'+
    xf('xo',[['via','s','Goes out through','',via]].concat(XO.way),m)+'<p class="u-mt3"><b>'+t('Connection (socket)')+'</b></p>'+xfPart('xos',XI.sock,m.sock,'{"mark":255}')+xf('xoo',XO.json,m))+'</div>'+
   '<p id="xo_say" class="hint" role="status"></p><div class="row u-mt3 u-g2"><button class="b2 u-f1" id="xo_t">'+t('Try it')+'</button><button class="b2 u-f1" id="xo_s">{ } JSON</button><button class="btn u-f2" id="xo_go">'+t('OK')+'</button></div><pre id="xo_out" class="hide" style="max-height:220px;overflow:auto;margin-top:10px"></pre>','wide');
  var ui=function(){var k=$('#xo_k').value;$$('#mbox [data-ok]').forEach(function(e){e.style.display=e.dataset.ok.split(' ').indexOf(k)>=0?'':'none'})};$('#xo_k').onchange=ui;ui();
  var read=function(){var k=$('#xo_k').value,on=function(l){return l.indexOf(k)>=0},n={warp:m.warp||[]},add=function(p,s){Object.assign(n,xfRead(p,s))};
-  if(k=='wireguard')add('xo',XO.wg);if(k=='freedom')add('xo',XO.free);if(k=='blackhole')add('xo',XO.hole);if(k=='dns')add('xo',XO.dns);if(on(['wireguard','warp']))add('xo',XO.mtu);if(on(['link','socks','http']))add('xo',XO.mux);if(on(['link','socks','http','freedom','wireguard','warp']))add('xo',XO.frag);
+  if(k=='wireguard')add('xo',XO.wg);if(k=='freedom')add('xo',XO.free);if(k=='blackhole')add('xo',XO.hole);if(k=='dns')add('xo',XO.dns);if(on(['wireguard','warp']))add('xo',XO.mtu);if(k=='link')add('xo',XO.mux);if(on(['link','socks','http','freedom','wireguard','warp']))add('xo',XO.frag);
   if(k!='blackhole'){add('xo',[['via','s'],['from','t']]);n.sock=xfPartRead('xos',XI.sock);add('xoo',XO.json)}
   return {tag:$('#xo_tag').value.trim(),kind:k,address:$('#xo_a').value.trim(),port:+unN($('#xo_p').value)||0,user:$('#xo_u').value,pass:$('#xo_pw').value,link:$('#xo_l').value.trim(),json:$('#xo_j').value,more:n}};
  // asks the panel: builds it (and, with `really`, opens a page through it)

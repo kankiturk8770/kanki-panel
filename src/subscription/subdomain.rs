@@ -118,7 +118,7 @@ fn block(domain: &str, port: &str) -> String {
         ""
     };
     format!(
-        "{b}\n{d} {{\n  @deny path /tg/api/admin/* /assets/panel/*\n  handle @deny {{\n    respond 404\n  }}\n  @pub path /sub/* /api/config/* /assets/* /tg/* /api/app/* /dl/app/* /dl/v2rayn-win /dl/v2rayng-apk /dl/amnezia-win /dl/amnezia-apk{l}\n  handle @pub {{\n    reverse_proxy 127.0.0.1:{p}\n  }}\n  handle {{\n    respond 404\n  }}\n  header {{\n    Strict-Transport-Security \"max-age=31536000\"\n    X-Content-Type-Options nosniff\n    Referrer-Policy no-referrer\n    -Server\n  }}\n}}\n{e}\n",
+        "{b}\n{d} {{\n  @deny path /assets/panel/*\n  handle @deny {{\n    respond 404\n  }}\n  @pub path /sub/* /api/config/* /assets/* /tg/* /dl/app/* /dl/v2rayn-win /dl/v2rayng-apk /dl/amnezia-win /dl/amnezia-apk{l}\n  handle @pub {{\n    reverse_proxy 127.0.0.1:{p}\n  }}\n  handle {{\n    respond 404\n  }}\n  header {{\n    Strict-Transport-Security \"max-age=31536000\"\n    X-Content-Type-Options nosniff\n    Referrer-Policy no-referrer\n    -Server\n  }}\n}}\n{e}\n",
         b = BEGIN, d = domain, p = port, e = END, l = legacy
     )
 }

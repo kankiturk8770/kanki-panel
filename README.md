@@ -31,8 +31,8 @@ its cores (and, if ticked, the operating systems). An update that does not start
 
 ## The two bots
 The panel holds only their tokens and admins (**Settings › Bots**).
-- **Sales bot**: everything about selling, managed in Telegram: plans, prices, payments, renewals, trials, invites, discount
-  codes and campaigns for occasions.
+- **Sales bot**: everything about selling, managed in Telegram: plans, prices, payments (card to card, TON, Stars), renewals,
+  trials, invites, gifts and discount codes.
 - **Report bot** (second token): faults of servers and tunnels, and one encrypted backup a day. The sales bot never sends these.
 
 ## Project layout

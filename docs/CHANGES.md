@@ -1,3 +1,38 @@
+# v4.4.0 — a lean bot, one place for gifts, one receipt at a time
+
+**Sales bot**
+- Three ways to pay: card to card, TON and Telegram Stars. NOWPayments, the bank gateway and the crypto wallet page are out.
+- One receipt at a time: until you approve or reject it, that customer buys nothing and sends no second receipt, in the
+  chat and in the mini app. Many receipts sent at the same moment make one order.
+- «🎁 هدیه و کد تخفیف» is the one place for giving something away. A gift of volume and days goes to one person, to
+  everybody, to buyers or to those whose renewal is due, with your own words; the preview says how many get it, and each is
+  told once, also when the panel restarts in the middle. A discount code has its percent, number of uses, end, tier, new
+  purchase or renewal, once a person; it is made for one person, posted in the channel, or sent to the bot's people or to
+  those due. The occasion campaigns are out.
+- Everything of the bot is managed in its chat, also what was only in the admin's mini app: the price list of custom plans,
+  buttons and texts, tutorials, the app's files. What an admin changes there stands in the audit.
+- The last use of a discount code could go to two customers who paid at the same moment. It goes to one.
+- The code of the Kanki app is no longer wiped by a tap on a menu button under it.
+- The connection guide gives the newest v2rayNG, v2rayN and AmneziaVPN from the panel's own address.
+- Out: the smart channel with its AI, the giveaway links, the second admin panel in the mini app.
+
+**Mini app**
+- Written again, for customers only: services, servers and files, shop with the custom plan, orders, guide. Less than half the
+  code, the same look, everything it did for them.
+
+**The Kanki app's shop in the panel** (`/api/app/*`) is gone from the root; a renewal goes through the bot. What it had sold
+stays in the books. (The free trial inside the installed app stops until the app itself is changed.)
+
+**Cores**
+- Xray 26.12.22 and Hysteria2 2.14.1. Outbounds written by hand in the older form keep working: the panel writes them as the
+  new Xray takes them. Connections are shared (mux) with VLESS and VMess only, as Xray has it now.
+
+**Inside**
+- The bot was one file of 16 thousand lines; it is 34 small ones, a task each, and the other big files are taken apart too.
+  About 13 thousand lines less in all. Tables and settings of what was taken out go by themselves; the old unrestricted API key too.
+- Before the tables go, the panel keeps a copy of its database as it was, for two weeks.
+- Empty folders of earlier versions on the servers go at the next start.
+
 # v4.3.0 — nobody is cut off, every core whole, one link for every app
 
 **Nobody is cut off any more**

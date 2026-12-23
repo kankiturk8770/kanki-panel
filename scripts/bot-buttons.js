@@ -7,15 +7,15 @@ const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
 
-const src = fs.readFileSync(path.join(__dirname, '..', 'src/bot/bot.rs'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'src/bot/sales/plan.rs'), 'utf8');
 const table = src.slice(src.indexOf('const SERVICES:'));
 const un = (s) => s.replace(/\\u\{([0-9A-Fa-f]+)\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)));
-const labels = [...table.slice(0, table.indexOf('\n];')).matchAll(/\(\s*"(basic|pro|vip)",\s*"\w",\s*"([^"]*)"/g)].map((m) => un(m[2]));
+const labels = [...table.slice(0, table.indexOf('\n];')).matchAll(/\(\s*"(basic|pro|vip)",\s*"([^"]*)"/g)].map((m) => un(m[2]));
 const FONTS = ['Vazirmatn', 'Noto Sans Arabic', 'DejaVu Sans'];
 const font = fs.readFileSync(path.join(__dirname, '..', 'assets/fonts/vazirmatn.woff')).toString('base64');
 
 (async () => {
-  if (labels.length !== 3) throw new Error('the three buttons were not found in bot.rs: ' + labels.length);
+  if (labels.length !== 3) throw new Error('the three buttons were not found in sales/plan.rs: ' + labels.length);
   const b = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu'] });
   const p = await b.newPage();
   await p.setContent(`<style>@font-face{font-family:Vazirmatn;src:url(data:font/woff;base64,${font})}span{white-space:pre;font-size:16px;font-weight:500}</style><div dir="rtl" id="x"></div>`);

@@ -133,11 +133,10 @@ fn xray_link(conf: &str) -> bool {
 /// 127.0.0.1:10808, which the app moves to a free port of its own, and the link's outbound) as the last config
 /// of its Xray container ("amnezia-ssxray" for Shadowsocks)
 fn xray_server(link: &str, description: &str) -> Option<Value> {
-    let out = crate::xray::panel::link_outbound(link).ok()?;
-    let host = out["settings"]["vnext"][0]["address"]
-        .as_str()
-        .or(out["settings"]["servers"][0]["address"].as_str())?
-        .to_string();
+    let mut out = crate::xray::panel::link_outbound(link).ok()?;
+    let host = out["settings"]["address"].as_str()?.to_string();
+    // (the app reads the server from the older form)
+    crate::xray::panel::nested(&mut out);
     let config = json!({
         "log": { "loglevel": "error" },
         "inbounds": [{ "listen": "127.0.0.1", "port": 10808, "protocol": "socks", "settings": { "udp": true } }],

@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn xrays_reason_is_short_and_says_where() {
-        let out = "Xray 26.11.9 (Xray, Penetrates Everything.)\nA unified platform for anti-censorship.\n2026/12/22 11:38:12 [Info] infra/conf/serial: Reading config: &{Name:/tmp/x Format:json}\nFailed to start: main: failed to load config files: [/tmp/x] > infra/conf: failed to build inbound config with tag in-ab > infra/conf: unknown transport protocol: abc\n";
+        let out = "Xray 26.12.22 (Xray, Penetrates Everything.)\nA unified platform for anti-censorship.\n2026/12/22 11:38:12 [Info] infra/conf/serial: Reading config: &{Name:/tmp/x Format:json}\nFailed to start: main: failed to load config files: [/tmp/x] > infra/conf: failed to build inbound config with tag in-ab > infra/conf: unknown transport protocol: abc\n";
         assert_eq!(
             refusal(out),
             "failed to build inbound config with tag in-ab: unknown transport protocol: abc"
@@ -324,7 +324,7 @@ mod tests {
         });
         // (loopback is private: Xray's freedom only goes there when it is told to)
         let open =
-            json!({ "protocol": "freedom", "settings": { "finalRules": [{ "action": "allow" }] } });
+            json!({ "protocol": "freedom", "settings": { "firewall": [{ "action": "allow" }] } });
         let page = format!("http://{}/", at);
         assert!(try_out(&[open], &page).is_ok());
         let nowhere = json!({ "protocol": "blackhole" });

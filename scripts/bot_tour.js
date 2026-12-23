@@ -1,4 +1,4 @@
-// The sales bot as Telegram shows it: the messages and buttons of a tour (`bot_tour` in src/bot/bot.rs) drawn as
+// The sales bot as Telegram shows it: the messages and buttons of a tour (`bot_tour` in src/bot/sales/tests/tour.rs) drawn as
 // a phone chat, one screenshot per step. Usage:
 //   TOUR_OUT=/tmp/tour.json cargo test --release bot_tour -- --ignored
 //   node scripts/bot_tour.js /tmp/tour.json /tmp/tour   (writes /tmp/tour/NN.png and /tmp/tour/all.html)
@@ -28,6 +28,8 @@ let cur = null;
 for (const { m, v } of log) {
   if (m === 'STEP') { cur = { title: v.title, msgs: [] }; steps.push(cur); continue; }
   if (!cur) continue;
+  // (an uploaded file is not JSON: only that it was sent is known)
+  if (!v) { if (m === 'sendDocument') cur.msgs.push({ chat: 0, html: '📎 file', kb: '' }); continue; }
   if (m === 'sendMessage') cur.msgs.push({ chat: v.chat_id, html: tgHtml(v.text), kb: kb(v) });
   else if (m === 'editMessageText') cur.msgs.push({ chat: v.chat_id, html: tgHtml(v.text), kb: kb(v), edit: true });
   else if (m === 'sendDocument') cur.msgs.push({ chat: v.chat_id, html: '📎 ' + esc(v.caption || 'file'), kb: kb(v) });

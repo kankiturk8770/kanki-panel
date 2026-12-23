@@ -10,16 +10,14 @@ use rusqlite::Connection;
 /// `plans.active` of a deleted plan an open purchase still points at
 pub const GONE: i64 = 3;
 /// The plans of purchases that are not over yet
-const OPEN: &str = "SELECT plan_id FROM orders WHERE plan_id IS NOT NULL AND COALESCE(status,'') NOT IN ('done','rejected','failed','expired')
-    UNION SELECT plan_id FROM app_orders WHERE status<>'paid' UNION SELECT plan_id FROM app_intents WHERE used=0";
+const OPEN: &str = "SELECT plan_id FROM orders WHERE plan_id IS NOT NULL AND COALESCE(status,'') NOT IN ('done','rejected','failed','expired')";
 /// What a purchase keeps of its plan, read back with `was`
 const SNAPSHOT: &str = "json_object('name',COALESCE(p.name,''),'days',COALESCE(p.days,0),'gb',COALESCE(p.gb,0),'toman',COALESCE(p.toman,0),
     'old_toman',COALESCE(p.old_toman,0),'category',COALESCE(p.category,''),'service',COALESCE(p.service,'vip'))";
 
 /// The column that holds it
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
-    crate::db::add_column(c, "orders", "plan_was", "TEXT NOT NULL DEFAULT ''")?;
-    crate::db::add_column(c, "app_orders", "plan_was", "TEXT NOT NULL DEFAULT ''")
+    crate::db::add_column(c, "orders", "plan_was", "TEXT NOT NULL DEFAULT ''")
 }
 
 /// SQL for field `f` of the plan of purchase `o`: the plan's own (`p`, LEFT JOINed) or, when it was deleted, what the
@@ -52,18 +50,14 @@ pub fn purge(c: &Connection) -> Result<usize, String> {
         "SELECT id FROM plans WHERE active={} AND id NOT IN ({})",
         GONE, OPEN
     );
-    for t in ["orders", "app_orders"] {
-        c.execute(
-            &format!(
-                "UPDATE {t} SET plan_was=(SELECT {s} FROM plans p WHERE p.id={t}.plan_id) WHERE plan_was='' AND plan_id IN ({free})",
-                t = t,
-                s = SNAPSHOT,
-                free = free
-            ),
-            [],
-        )
-        .map_err(e)?;
-    }
+    c.execute(
+        &format!(
+            "UPDATE orders SET plan_was=(SELECT {} FROM plans p WHERE p.id=orders.plan_id) WHERE plan_was='' AND plan_id IN ({})",
+            SNAPSHOT, free
+        ),
+        [],
+    )
+    .map_err(e)?;
     c.execute(&format!("DELETE FROM plans WHERE id IN ({})", free), [])
         .map_err(e)
 }
@@ -98,12 +92,12 @@ mod tests {
     use super::*;
 
     fn plan(db: &crate::db::Db, name: &str, active: i64) -> i64 {
-        db.exec("INSERT INTO plans(name,days,gb,toman,usd,conns,active,service) VALUES(?1,30,10,100000,0,1,?2,'pro')", &[&name, &active]).unwrap();
+        db.exec("INSERT INTO plans(name,days,gb,toman,conns,active,service) VALUES(?1,30,10,100000,1,?2,'pro')", &[&name, &active]).unwrap();
         db.count("SELECT MAX(id) FROM plans")
     }
 
     fn order(db: &crate::db::Db, pid: Option<i64>, status: &str) {
-        db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,discount,created) VALUES(1,?1,'new',7,'card','90000',?2,'','',0)", &[&pid, &status]).unwrap();
+        db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,method,amount,status,ref,created) VALUES(1,?1,'new',7,'card','90000',?2,'',0)", &[&pid, &status]).unwrap();
     }
 
     fn names(db: &crate::db::Db) -> Vec<(String, i64)> {

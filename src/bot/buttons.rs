@@ -9,8 +9,7 @@
 //! The panel's bot page and the bot's own admin menu both edit the same settings.
 
 use crate::db::Db;
-use crate::App;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// The custom emoji of each button key
@@ -141,151 +140,10 @@ pub fn keep_custom_emoji(text: &str, m: &Value) -> String {
     out
 }
 
-/// Every button for the panel's manager, in the bot's order: key, where it shows, default, current text, emoji, colour
-pub fn list(app: &App) -> Value {
-    let db = &app.db;
-    let ic = icons(db);
-    let v: Vec<Value> = crate::bot::BTNS.iter().map(|(k, def, place)| {
-        let sk = style_key(k);
-        let def_style = sk.and_then(|s| crate::bot::STYLE_KEYS.iter().find(|x| x.0 == s)).map(|x| x.1).unwrap_or("");
-        json!({
-            "key": k, "place": place, "default": def, "text": db.get(&format!("btn_{}", k)),
-            "icon": ic.get(*k).cloned().unwrap_or_default(),
-            "style_key": sk, "style": sk.map(|s| db.get(&format!("bst_{}", s))).unwrap_or_default(), "style_default": def_style,
-            "main": crate::bot::MAIN_BTNS.contains(k), "hidden": db.on(&format!("hide_{}", k)),
-        })
-    }).collect();
-    json!({ "buttons": v, "bot": !crate::bot::bot_token(app).is_empty() })
-}
-
-/// Saves {key: {text, icon, style, hidden}} from the panel; anything not a known button or value is refused
-pub fn save(app: &App, b: &Value) -> Result<(), String> {
-    let db = &app.db;
-    let Some(m) = b["buttons"].as_object() else {
-        return Err("no buttons".into());
-    };
-    // check everything first: nothing is half saved
-    for (k, v) in m {
-        if !crate::bot::BTNS.iter().any(|x| x.0 == k) {
-            return Err(format!("unknown button {}", k));
-        }
-        if let Some(t) = v["text"].as_str() {
-            if t.chars().count() > 60 {
-                return Err("a button text is at most 60 characters".into());
-            }
-        }
-        if let Some(i) = v["icon"].as_str() {
-            if !i.is_empty() && !valid_id(i) {
-                return Err("an emoji id is a number: send the emoji to the bot to get it".into());
-            }
-        }
-        if let Some(s) = v["style"].as_str() {
-            if !["", "success", "primary", "danger", "none"].contains(&s)
-                || (!s.is_empty() && style_key(k).is_none())
-            {
-                return Err("bad colour".into());
-            }
-        }
-    }
-    let _held = icons_lock();
-    let mut ic = icons(db);
-    for (k, v) in m {
-        if let Some(t) = v["text"].as_str() {
-            db.set(&format!("btn_{}", k), t.trim());
-        }
-        if let Some(i) = v["icon"].as_str() {
-            if i.is_empty() {
-                ic.remove(k);
-            } else {
-                ic.insert(k.clone(), i.to_string());
-            }
-        }
-        if let (Some(s), Some(sk)) = (v["style"].as_str(), style_key(k)) {
-            db.set(&format!("bst_{}", sk), s);
-        }
-        if let Some(h) = v["hidden"].as_bool() {
-            if crate::bot::MAIN_BTNS.contains(&k.as_str()) {
-                db.set(&format!("hide_{}", k), if h { "1" } else { "0" });
-            }
-        }
-    }
-    store_icons(db, &ic);
-    Ok(())
-}
-
-/// The largest premium emoji picture the panel's preview reads
-const EMOJI_MAX: usize = 512 * 1024;
-
-/// The picture of a premium emoji for the panel's preview: its still thumbnail (WebP), read once from Telegram
-pub async fn emoji_image(app: &App, id: &str) -> Option<(Vec<u8>, &'static str)> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (Vec<u8>, &'static str)>>> =
-        std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(x) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
-        return Some(x.clone());
-    }
-    if !valid_id(id) {
-        return None;
-    }
-    let tok = crate::bot::bot_token(app);
-    if tok.is_empty() {
-        return None;
-    }
-    let api = |m: &str| format!("https://api.telegram.org/bot{}/{}", tok, m);
-    let call = |m: &str, body: Value| {
-        let r = app
-            .http
-            .post(api(m))
-            .json(&body)
-            .timeout(std::time::Duration::from_secs(15))
-            .send();
-        async move {
-            let v: Value = r.await.ok()?.json().await.ok()?;
-            (v["ok"] == true).then(|| v["result"].clone())
-        }
-    };
-    let st = call("getCustomEmojiStickers", json!({"custom_emoji_ids": [id]})).await?;
-    let s = st.as_array()?.first()?.clone();
-    // a still sticker is a WebP itself; animated (.tgs) and video ones have a WebP thumbnail
-    let (fid, kind) = match s["thumbnail"]["file_id"].as_str() {
-        Some(t) => (t.to_string(), "image/webp"),
-        None if s["is_animated"] == false && s["is_video"] == false => {
-            (s["file_id"].as_str()?.to_string(), "image/webp")
-        }
-        None => return None,
-    };
-    let f = call("getFile", json!({"file_id": fid})).await?;
-    let path = f["file_path"].as_str()?;
-    let r = app
-        .http
-        .get(format!("https://api.telegram.org/file/bot{}/{}", tok, path))
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-        .ok()?;
-    if !r.status().is_success() {
-        return None;
-    }
-    // read at most 512 KiB: a bigger answer is refused while it streams, never held whole
-    let bytes = match crate::util::body_capped(r, EMOJI_MAX).await {
-        Ok(b) if !b.is_empty() => b,
-        Ok(_) => return None,
-        Err(e) => {
-            eprintln!("premium emoji picture: {}", e);
-            return None;
-        }
-    };
-    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if c.len() > 300 {
-        c.clear();
-    }
-    c.insert(id.to_string(), (bytes.clone(), kind));
-    Some((bytes, kind))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// 3.85: icons written from many threads at once are all kept (the read-change-write is one at a time)
     #[test]
@@ -349,7 +207,7 @@ mod tests {
         assert_eq!(style_key("pay_ton"), Some("pay"));
         assert_eq!(style_key("cfg_w"), Some("cfg"));
         assert_eq!(style_key("back"), Some("back"));
-        assert_eq!(style_key("other_plans"), None);
+        assert_eq!(style_key("home"), None);
         assert!(valid_id("5368324170671202286") && !valid_id("12a") && !valid_id(""));
     }
 }

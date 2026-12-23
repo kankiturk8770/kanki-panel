@@ -1,0 +1,223 @@
+//! ufw itself: its rules read, one added, one taken away
+use super::*;
+
+/// ufw's default policies ("allow", "deny" or "reject") as `ufw default` takes them
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub(super) struct Policies {
+    pub(super) incoming: String,
+    pub(super) outgoing: String,
+    pub(super) routed: String,
+}
+
+pub(super) const UFW_DEFAULTS: &str = "/etc/default/ufw";
+
+/// The default policies written in /etc/default/ufw (ufw keeps them there, on or off)
+pub(super) fn policies_of(text: &str) -> Result<Policies, String> {
+    let get = |key: &str| -> Result<String, String> {
+        let v = text
+            .lines()
+            .filter_map(|l| {
+                l.split('#')
+                    .next()?
+                    .trim()
+                    .strip_prefix(key)?
+                    .trim_start()
+                    .strip_prefix('=')
+            })
+            .next_back()
+            .map(|v| v.trim().trim_matches('"').trim().to_ascii_uppercase())
+            .ok_or_else(|| format!("{} is not set in {}", key, UFW_DEFAULTS))?;
+        match v.as_str() {
+            "ACCEPT" => Ok("allow".into()),
+            "DROP" => Ok("deny".into()),
+            "REJECT" => Ok("reject".into()),
+            _ => Err(format!("{}={} in {} is not a policy", key, v, UFW_DEFAULTS)),
+        }
+    };
+    Ok(Policies {
+        incoming: get("DEFAULT_INPUT_POLICY")?,
+        outgoing: get("DEFAULT_OUTPUT_POLICY")?,
+        routed: get("DEFAULT_FORWARD_POLICY")?,
+    })
+}
+
+pub(super) fn read_policies() -> Result<Policies, String> {
+    let text = std::fs::read_to_string(UFW_DEFAULTS)
+        .map_err(|e| format!("{} cannot be read: {}", UFW_DEFAULTS, e))?;
+    policies_of(&text)
+}
+
+/// Undo the guard: ufw off again when Kanki turned it on, and the default policies as they were before
+/// (incoming first: what was reachable before is reachable again before anything else is touched)
+pub(super) fn undo(by_kanki: bool, prior: Option<&Policies>) -> Result<(), String> {
+    if by_kanki {
+        let (ok, out) = ufw(&["--force", "disable"]);
+        if !ok {
+            return Err(format!(
+                "ufw could not be turned off: {}",
+                crate::sys::last_line(&out)
+            ));
+        }
+    }
+    let Some(p) = prior else {
+        // a guard turned on before 3.85.3 did not keep them: ufw is off when Kanki turned it on, otherwise the
+        // admin's own ufw stays as it is
+        return Ok(());
+    };
+    for (dir, policy) in [
+        ("incoming", &p.incoming),
+        ("outgoing", &p.outgoing),
+        ("routed", &p.routed),
+    ] {
+        let (ok, out) = ufw(&["default", policy, dir]);
+        if !ok {
+            return Err(format!(
+                "\"ufw default {} {}\" failed: {}",
+                policy,
+                dir,
+                crate::sys::last_line(&out)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// rule numbers in `ufw status numbered` for exactly `r` (v4 and v6), highest first (deleting one renumbers
+/// the ones after it)
+pub(super) fn numbered(status: &str, r: &str) -> Vec<u32> {
+    let mut v: Vec<u32> = status
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let rest = l.strip_prefix('[')?;
+            let (n, tail) = rest.split_once(']')?;
+            let f: Vec<&str> = tail.split_whitespace().filter(|x| *x != "(v6)").collect();
+            // 3.85: only an allow from anywhere ("[ 2] 53/udp ALLOW IN Anywhere"), never one limited to a source
+            (f.first() == Some(&r)
+                && f.get(1) == Some(&"ALLOW")
+                && f.get(2) == Some(&"IN")
+                && f.get(3) == Some(&"Anywhere"))
+            .then(|| n.trim().parse().ok())
+            .flatten()
+        })
+        .collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v.dedup();
+    v
+}
+
+/// Deletes the allow rule `r` and says whether ufw really no longer has it. `ufw delete allow X` exits 0 even
+/// for a rule it does not find (one added as `proto udp to any port X`, with a comment, …): then the rule is
+/// deleted by its numbers.
+pub(super) fn ufw_delete(r: &str) -> bool {
+    if !valid_rule(r) {
+        return false;
+    }
+    // its exit status says nothing (see above): what ufw lists afterwards does
+    let (_, out) = ufw(&["--force", "delete", "allow", r]);
+    if !status_rules(&ufw_status()).contains(r) {
+        return true;
+    }
+    eprintln!(
+        "firewall: {} is still listed after deleting it ({}); deleting it by number",
+        r,
+        crate::sys::last_line(&out)
+    );
+    let (_, num) = ufw(&["status", "numbered"]);
+    for n in numbered(&num, r) {
+        crate::sys::logged(
+            "firewall",
+            "ufw",
+            &["--force", "delete", &n.to_string()],
+            UFW_SECS,
+        );
+    }
+    !status_rules(&ufw_status()).contains(r)
+}
+
+/// The port ranges the panel gives Kanki's cores (WireGuard/AmneziaWG, Hysteria2) and the system's outgoing range (an
+/// older version took users' own UDP flows for services and opened their ports): an unused open rule in them was left
+/// by Kanki, not opened by hand
+pub(super) fn kanki_range(r: &str) -> bool {
+    // the cores' and the tunnels' ports here are all UDP: a TCP rule in the same numbers was opened by someone else
+    if !r.ends_with("/udp") {
+        return false;
+    }
+    let Some(p) = r.split('/').next().and_then(|p| p.parse::<u16>().ok()) else {
+        return false;
+    };
+    OUTGOING.contains(&p)
+        || [(8444, 8499), (30000, 30999), (4000, 4299), (24300, 24399)]
+            .iter()
+            .any(|(a, b)| (*a..=*b).contains(&p))
+}
+
+/// how long one ufw command may take (it waits for the xtables lock of another program)
+pub(super) const UFW_SECS: u64 = 60;
+
+/// `ufw args...` as an argument list (never through a shell), with a time limit
+pub(super) fn ufw(args: &[&str]) -> (bool, String) {
+    crate::sys::run("ufw", args, UFW_SECS)
+}
+
+/// `ufw status` (empty when ufw cannot be asked)
+pub(super) fn ufw_status() -> String {
+    let (ok, out) = ufw(&["status"]);
+    if ok {
+        out
+    } else {
+        eprintln!(
+            "firewall: ufw status failed: {}",
+            crate::sys::last_line(&out)
+        );
+        String::new()
+    }
+}
+
+/// Allow `r` ("443/tcp") in ufw: false (and logged) when ufw refused it
+pub(super) fn ufw_allow(r: &str) -> bool {
+    valid_rule(r) && crate::sys::logged("firewall", "ufw", &["allow", r], UFW_SECS)
+}
+
+/// Delete the allow rule `r` from ufw (a removed service's port) when ufw is installed; false (and logged) when
+/// it is still there
+pub fn delete_rule(r: &str) -> bool {
+    if !ufw_here() {
+        return true;
+    }
+    if protected(r, &ssh_ports()) {
+        eprintln!("firewall: {} is SSH: it stays open", r);
+        return false;
+    }
+    let gone = ufw_delete(r);
+    if !gone {
+        eprintln!("firewall: {} could not be deleted from ufw", r);
+    }
+    gone
+}
+
+/// Allow `r` when ufw is installed and on (a moved port of a core): with ufw off nothing is closed anyway
+pub fn allow_if_active(r: &str) -> bool {
+    if !valid_rule(r) {
+        eprintln!("firewall: {:?} is not a rule", r);
+        return false;
+    }
+    !ufw_here() || !ufw_active() || ufw_allow(r)
+}
+
+pub(super) fn ufw_here() -> bool {
+    crate::sys::have("ufw")
+}
+
+pub(super) fn ufw_active() -> bool {
+    is_active(&ufw_status())
+}
+
+/// `ufw status` says it is on
+pub(super) fn is_active(status: &str) -> bool {
+    status.lines().any(|l| l.trim() == "Status: active")
+}
+
+pub(super) fn install_ufw() -> bool {
+    crate::sys::apt_ensure("firewall", "ufw", ufw_here)
+}
