@@ -26,6 +26,9 @@ const ONLINE_SECS: i64 = 30;
 const STRAY_SECS: i64 = 24 * 3600;
 /// A tunnel whose ping is over this is slow (an alert of its own)
 pub const TUNNEL_SLOW_MS: u64 = 800;
+/// The MTU kanki-tunnel gives an AmneziaWG link when none is set: on the bare line, and inside a Kanki link
+const AWG_MTU: u16 = 1360;
+const AWG_WRAPPED_MTU: u16 = 1280;
 /// How many tunnels a port is followed back through (Iran → Turkey → Germany is two)
 const MAX_HOPS: usize = 8;
 
@@ -605,6 +608,65 @@ fn port_entry_at_in(
         return None;
     }
     port_entry_in(s, sid, port, tcp)
+}
+
+/// The largest packet tunnel `t` takes whole: what its two ends say their interface has now, else what an AmneziaWG
+/// link is set to. None = it has no interface (a Kanki link cuts and joins by itself, NAT adds nothing), or a GRE
+/// link that has not said it yet.
+fn mtu_of(s: &Snapshot, t: &Tunnel) -> Option<u16> {
+    let known = |v: &Value| v.as_u64().and_then(|m| u16::try_from(m).ok());
+    let told = |end: &Value| known(&end["mtu"]).filter(|m| *m > 0);
+    let now = route_of(s, &t.id).and_then(|r| {
+        let ends = [told(&r.entry_status), told(&r.exit_status)];
+        ends.into_iter().flatten().min()
+    });
+    let set = || {
+        let a = t.awg.as_ref()?;
+        let default = if a["wrap"].as_bool() == Some(true) {
+            AWG_WRAPPED_MTU
+        } else {
+            AWG_MTU
+        };
+        Some(known(&a["mtu"]).filter(|m| *m > 0).unwrap_or(default))
+    };
+    now.or_else(set)
+}
+
+/// The narrowest of the tunnels that bring TCP or UDP `port` to server `sid`, whichever of them a user comes through:
+/// (the largest packet it takes whole, its name). None = none of them has a limit of its own.
+pub fn narrowest(sid: &str, port: u16, tcp: bool) -> Option<(u16, String)> {
+    narrowest_in(&snapshot(), sid, port, tcp)
+}
+
+fn narrowest_in(s: &Snapshot, sid: &str, port: u16, tcp: bool) -> Option<(u16, String)> {
+    let list = port_tunnels(s);
+    // every (server, port) the packets may come through, each once
+    let mut at = vec![(sid.to_string(), port)];
+    let mut least: Option<(u16, String)> = None;
+    let mut i = 0;
+    while let Some((cur, p)) = at.get(i).cloned() {
+        i += 1;
+        for t in list.iter().filter(|t| t.exit == cur) {
+            let from: Vec<u16> = carried(t, tcp)
+                .iter()
+                .filter(|(_, b)| *b == p)
+                .map(|(a, _)| *a)
+                .collect();
+            if from.is_empty() {
+                continue;
+            }
+            if let Some(m) = mtu_of(s, t).filter(|m| least.as_ref().is_none_or(|l| *m < l.0)) {
+                least = Some((m, t.name.clone()));
+            }
+            for a in from {
+                let before = (t.entry.clone(), a);
+                if !at.contains(&before) {
+                    at.push(before);
+                }
+            }
+        }
+    }
+    least
 }
 
 /// The enabled tunnel that brings TCP or UDP `port` to server `sid` (its name), if one does: a VPN port it carries

@@ -12,8 +12,9 @@
 //! (setting `mtu_budget`, 1380 by default: well under what Iran's mobile networks pass, so no
 //! router there ever cuts it). So the MTU of the config = `budget - overhead(core)`.
 //!
-//! 4.0: the tunnels between the servers (kanki-tunnel) carry the user's datagrams as bytes of their own link,
-//! or (an AmneziaWG link) through an interface whose MTU is above the budget: they add no limit of their own.
+//! **Leg 2** (kanki-tunnel): a Kanki link carries the user's datagrams as bytes of its own and NAT adds nothing to
+//! them: no limit there. An AmneziaWG or a GRE link is an interface with an MTU of its own, and a bigger packet is cut in
+//! two there or lost, so a config that goes through one fits it as well (4.5, `tunnelapi::narrowest`).
 //!
 //! Applied (setting `mtu_auto`, on by default; off = the hand-set `mtu` as before):
 //! * WireGuard / AmneziaWG configs and links (`api::wg_uri`, the config file, the Amnezia backup);
@@ -25,9 +26,8 @@
 //! from FakeTCP to an AmneziaWG link (or back) changes every config on the next subscription
 //! refresh and every server on the next sync, by itself.
 //!
-//! Not set here: Hysteria2 (QUIC sets "don't fragment" and sizes its own packets; the panel only
-//! checks it fits) and Xray (TCP,
-//! the kernel sizes it; an mKCP inbound never goes over 1352, see `xray::panel::stream`).
+//! Not set here: Hysteria2 (QUIC sets "don't fragment" and sizes its own packets) and Xray (TCP, the kernel sizes it;
+//! an mKCP inbound never goes over 1352, see `xray::panel::stream`, and the report says when that does not fit).
 //!
 //! Older configs (MTU 1380 or 1420) keep working: a server takes in packets bigger than its
 //! interface MTU, and TCP through `wg0` / `awg0` is clamped to it both ways (`mss_rules`).
@@ -100,6 +100,8 @@ pub struct Plan {
     /// through an Iran tunnel (false = straight to the server)
     pub via: bool,
     pub cap: u16,
+    /// the tunnel that sets `cap` ("" = the mobile network does)
+    pub limit: String,
     pub overhead: u16,
     pub mtu: u16,
     pub fits: bool,
@@ -107,21 +109,36 @@ pub struct Plan {
 
 impl Plan {
     pub fn json(&self) -> Value {
-        json!({ "core": self.core, "via": if self.via { "tunnel" } else { "direct" }, "cap": self.cap, "overhead": self.overhead, "mtu": self.mtu, "wire": self.mtu.saturating_add(self.overhead), "fits": self.fits })
+        json!({ "core": self.core, "via": if self.via { "tunnel" } else { "direct" }, "cap": self.cap, "limit": self.limit, "overhead": self.overhead, "mtu": self.mtu, "wire": self.mtu.saturating_add(self.overhead), "fits": self.fits })
     }
+}
+
+/// The largest outer packet that reaches UDP `port` of server `sid` whole, and the tunnel that sets it ("" = the mobile
+/// network does)
+fn cap_of(app: &App, sid: &str, port: Option<u16>) -> (u16, String) {
+    let budget = budget(app);
+    port.and_then(|p| crate::tunnelapi::narrowest(sid, p, false))
+        .filter(|(mtu, _)| *mtu < budget)
+        .unwrap_or((budget, String::new()))
 }
 
 /// The plan of a core's config on a server, `via` = the copy through the server's Iran tunnel
 pub fn plan(app: &App, n: &Node, core: &str, via: bool) -> Option<Plan> {
     let oh = overhead(core, if core == "awg" { awg_pad(n) } else { 0 })?;
-    let cap = budget(app);
     // the main configs of a server whose address is an Iran entry go through the tunnel too
     let via = via || crate::direct::through_tunnel(app, n);
+    let (cap, limit) = if via {
+        let sid = crate::twin::sid_of_node(app, &n.id);
+        cap_of(app, &sid, crate::twin::core_port(n, core))
+    } else {
+        (budget(app), String::new())
+    };
     let (mtu, fits) = safe(cap, oh);
     Some(Plan {
         core: core.into(),
         via,
         cap,
+        limit,
         overhead: oh,
         mtu,
         fits,
@@ -438,7 +455,9 @@ pub fn report(app: &App) -> Value {
         .map(|ib| {
             // the config of the inbound never goes over 1352 (`xray::panel::stream`); 0 = Xray's own 1350
             let m = if ib.kcp_mtu == 0 { 1350 } else { ib.kcp_mtu.min(1352) };
-            json!({ "id": ib.id, "mtu": m, "wire": m + (IPV4 + UDP) as u32, "fits": m + ((IPV4 + UDP) as u32) <= b as u32 })
+            let wire = m + u32::from(IPV4 + UDP);
+            let (cap, limit) = cap_of(app, &ib.server, Some(ib.port));
+            json!({ "id": ib.id, "mtu": m, "wire": wire, "cap": cap, "limit": limit, "fits": wire <= u32::from(cap) })
         })
         .collect();
     json!({ "auto": auto(app), "budget": b, "manual": manual(app, "wg"), "layers": layers(), "rows": rows, "xray_kcp": xray })
@@ -458,6 +477,73 @@ mod tests {
         assert_eq!(safe(1380, 60), (1320, true));
         // a path too small for 1280 keeps 1280 and says it does not fit
         assert_eq!(safe(1280, 60), (1280, false));
+    }
+
+    /// Straight to the server the mobile network is the limit; through an AmneziaWG link the link is, and the server's
+    /// own interface follows it. A tunnel without an interface changes nothing.
+    #[test]
+    fn a_config_through_an_amneziawg_link_fits_the_link() {
+        let app = crate::test_app();
+        let info = json!({ "wg_port": "51820", "wg_pub": "k", "awg_port": "51821", "awg_pub": "k",
+            "awg": [["S4", "16"]] });
+        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online) VALUES('n1','DE','https://5.5.5.1:2096','5.5.5.1','tok','custom',?1,1)", &[&info.to_string()]).unwrap();
+        let machine = |id: &str, node: &str, addr: &str| crate::agents::TServer {
+            id: id.into(),
+            name: id.into(),
+            node: node.into(),
+            addr: addr.into(),
+            ..Default::default()
+        };
+        crate::agents::save_servers(
+            &app,
+            &[
+                machine("ir", "", "203.0.113.5"),
+                machine("de", "n1", "5.5.5.1"),
+            ],
+        );
+        let tunnel = |awg: Option<Value>| {
+            crate::tunnelapi::test_set(vec![crate::tunnelapi::Tunnel {
+                id: "a".into(),
+                name: "IR-DE".into(),
+                entry: "ir".into(),
+                exit: "de".into(),
+                enabled: true,
+                awg,
+                carries: crate::tunnelapi::Carries {
+                    tcp: vec![],
+                    udp: vec![(4000, 51820), (4001, 51821)],
+                },
+                ..Default::default()
+            }])
+        };
+        let n = app.db.node("n1").unwrap();
+        let mtus = |core: &str| {
+            (
+                client(&app, &n, core, false),
+                client(&app, &n, core, true),
+                server(&app, &n, core).unwrap(),
+            )
+        };
+        tunnel(None);
+        assert_eq!(mtus("wg"), (1320, 1320, 1320));
+        tunnel(Some(json!({ "mtu": 0, "wrap": false })));
+        assert_eq!(mtus("wg"), (1320, 1300, 1300));
+        assert_eq!(mtus("awg"), (1304, 1284, 1284));
+        // a link too narrow for any config: the lowest MTU, and the report names the tunnel
+        tunnel(Some(json!({ "mtu": 1280, "wrap": false })));
+        assert_eq!(mtus("wg"), (1320, 1280, 1280));
+        let r = report(&app);
+        let row = |via: &str| {
+            let rows = r["rows"].as_array().unwrap();
+            let x = rows.iter().find(|x| x["core"] == "wg" && x["via"] == via);
+            let x = x.unwrap();
+            (
+                x["fits"].as_bool().unwrap(),
+                x["limit"].as_str().unwrap().to_string(),
+            )
+        };
+        assert_eq!(row("direct"), (true, String::new()));
+        assert_eq!(row("tunnel"), (false, "IR-DE".to_string()));
     }
 
     #[test]

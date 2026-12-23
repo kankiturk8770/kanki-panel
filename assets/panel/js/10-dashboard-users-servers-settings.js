@@ -476,12 +476,12 @@ window.addEventListener('beforeunload',function(e){if(S.page=='settings'&&$$('#s
 // automatic MTU: what every config gets (mtu.rs)
 var MTU_CORE={wg:'WireGuard',awg:'AmneziaWG'};
 function stMtu(){var box=$('#mtu_rep');if(!box)return;api('GET','/api/mtu').then(function(r){if(!$('#mtu_rep'))return;
- var rows=(r.rows||[]).map(function(x){var path=x.via=='tunnel'?(x.hops||[]).map(function(h){return h.transport||'?'}).join(' → '):'';
-  var fec=(x.hops||[]).filter(function(h){return h.fec}).map(function(h){return kuTag('FEC '+h.fec+' (+'+N(h.fec_pct)+'%)')}).join('');
-  return kuItem({dot:x.fits?'g':'r',name:esc(x.node)+' · '+MTU_CORE[x.core],act:'<b class="ltr">'+N(r.auto?x.mtu:r.manual)+'</b>',
-   tags:kuTag(x.via=='tunnel'?t('Through Iran tunnel'):t('Direct'),x.via=='tunnel'?'b':'')+(path?kuTag(esc(path)):'')+fec+(x.fits?'':kuTag(t('Tunnel too small'),'r')),
+ // the tunnel whose own MTU is under the limit of the mobile network
+ var lim=function(x){return x.limit?kuTag(esc(x.limit),x.fits?'':'r'):''};
+ var rows=(r.rows||[]).map(function(x){return kuItem({dot:x.fits?'g':'r',name:esc(x.node)+' · '+MTU_CORE[x.core],act:'<b class="ltr">'+N(r.auto?x.mtu:r.manual)+'</b>',
+   tags:kuTag(x.via=='tunnel'?t('Through Iran tunnel'):t('Direct'),x.via=='tunnel'?'b':'')+lim(x)+(x.fits?'':kuTag(t('Tunnel too small'),'r')),
    addr:N(x.mtu)+' + '+N(x.overhead)+' = '+N(x.wire)+' / '+N(x.cap)})});
- var xr=(r.xray_kcp||[]).map(function(x){return kuItem({dot:x.fits?'g':'y',name:'Xray mKCP · '+esc(x.id),act:'<b class="ltr">'+N(x.mtu)+'</b>',tags:x.fits?'':kuTag(t('Bigger than the limit'),'y'),addr:N(x.wire)+' / '+N(r.budget)})});
+ var xr=(r.xray_kcp||[]).map(function(x){return kuItem({dot:x.fits?'g':'y',name:'Xray mKCP · '+esc(x.id),act:'<b class="ltr">'+N(x.mtu)+'</b>',tags:lim(x)+(x.fits?'':kuTag(t('Bigger than the limit'),'y')),addr:N(x.wire)+' / '+N(x.cap)})});
  box.innerHTML=(r.auto?'':'<div class="warnbox">'+t('Automatic MTU is off: every config gets the MTU written above.')+'</div>')+
   (rows.length||xr.length?rows.concat(xr).join(''):'<p class="muted">'+t('No server runs WireGuard or AmneziaWG yet.')+'</p>')+
   '<div class="hint">'+t('Hysteria2 sizes its own packets (QUIC, never fragmented).')+'</div>'}).catch(function(){var b=$('#mtu_rep');if(b)b.textContent=t('Could not load')})}

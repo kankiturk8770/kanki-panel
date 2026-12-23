@@ -152,7 +152,7 @@ function tunEdit(id){if(!TN.d)return tunLoad().then(function(){tunEdit(id)}).cat
  if(!TN.d.configured){tunApi();return}
  var x=id?tunOf(id):null;if(id&&!x){toast(t('Nothing found'),1);return}
  var sv=TN.d.servers||[],ir=sv.filter(function(s){return srvLoc(s)=='iran'})[0],ab=sv.filter(function(s){return srvLoc(s)!='iran'})[0];
- x=x||{kind:'link',mode:'reverse',transport:'tcp',conns:4,enabled:true,entry:ir?ir.id:'',exit:ab?ab.id:'',tcp:[],udp:[],awg:{profile:'classic',mtu:1280,keepalive:25,nat_exit:true}};
+ x=x||{kind:'link',mode:'reverse',transport:'tcp',conns:4,enabled:true,entry:ir?ir.id:'',exit:ab?ab.id:'',tcp:[],udp:[],awg:{profile:'classic',keepalive:25,nat_exit:true}};
  var aw=x.awg||{},fw=x.fwd||{mode:'nat'};
  var srvOpt=function(v){return function(s){var a=s.agent,tag=!a||!a.enrolled?' · '+t('no agent'):!a.online?' · '+t('offline'):'';return '<option value="'+esc(s.id)+'"'+(s.id==v?' selected':'')+'>'+esc(s.name+tag)+'</option>'}};
  modal(mhead(id?t('Edit tunnel'):t('New tunnel'),id||'')+
@@ -163,7 +163,7 @@ function tunEdit(id){if(!TN.d)return tunLoad().then(function(){tunEdit(id)}).cat
   '<div data-k="fwd"><label class="f">'+t('Kernel mode')+'</label>'+tunSel('tf_fm',fw.mode,[['nat','NAT (iptables)'],['gre','GRE']])+'</div>'+
   '<div data-k="awg">'+tunIn('tf_ap',t('AmneziaWG port (UDP)'),aw.port||'',t('automatic'))+
    '<label class="f">'+t('Profile')+'</label>'+tunSel('tf_apr',aw.profile||'classic',[['classic','Classic'],['heavy','Heavy'],['mimic','Mimic (awg-tools 1.5+)']])+
-   '<div class="g2"><div>'+tunIn('tf_amt','MTU',aw.mtu||1280)+'</div><div>'+tunIn('tf_aka',t('Keepalive (s)'),aw.keepalive==null?25:aw.keepalive)+'</div></div>'+
+   '<div class="g2"><div>'+tunIn('tf_amt','MTU',aw.mtu||'',t('automatic'))+'</div><div>'+tunIn('tf_aka',t('Keepalive (s)'),aw.keepalive==null?25:aw.keepalive)+'</div></div>'+
    tunIn('tf_aft',t('TCP ports it carries'),(aw.fwd_tcp||[]).join(', '),'443, 8443:443')+tunIn('tf_afu',t('UDP ports it carries'),(aw.fwd_udp||[]).join(', '),'51820')+
    tunIn('tf_atg',t('Target on the exit (empty = the exit itself)'),aw.fwd_target||'')+
    tunIn('tf_art',t('Networks routed through the link'),(aw.routes||[]).join(', '),'0.0.0.0/0')+tunIn('tf_asr',t('Source networks sent into the link'),(aw.src_routes||[]).join(', '),'10.8.0.0/24')+

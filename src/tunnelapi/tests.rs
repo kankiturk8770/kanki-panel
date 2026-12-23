@@ -1,6 +1,7 @@
 //! The panel's reading of the controller's state: ports followed back through tunnels, the alerts, and the checks
 //! on what is passed to the controller. Every test works on its own `Snapshot` (the shared copy is never touched).
 use super::*;
+use serde_json::json;
 use std::collections::HashSet;
 
 fn tun(id: &str, entry: &str, exit: &str, tcp: &[(u16, u16)], udp: &[(u16, u16)]) -> Tunnel {
@@ -70,6 +71,54 @@ fn a_port_is_followed_back_to_the_first_iran_server() {
     assert_eq!(first_entry_in(&s, "ir"), "");
     assert_eq!(carried_to_in(&s, "de", 51820, false), Some("T-c".into()));
     assert_eq!(carried_to_in(&s, "de", 51821, false), None);
+}
+
+#[test]
+fn the_narrowest_tunnel_on_the_way_of_a_port_is_found() {
+    let way = |s: &Snapshot, port: u16| narrowest_in(s, "de", port, false);
+    let awg = |mut t: Tunnel, v: Value| {
+        t.kind = "awg".into();
+        t.awg = Some(v);
+        t
+    };
+    // Iran → Turkey over an AmneziaWG link, Turkey → Germany over a Kanki link (no limit of its own)
+    let mut s = snap(vec![
+        tun("a", "tr", "de", &[], &[(4001, 51820)]),
+        awg(
+            tun("b", "ir", "tr", &[], &[(4000, 4001)]),
+            json!({ "mtu": 0, "wrap": false }),
+        ),
+        tun("c", "ir", "de", &[], &[(8443, 8443)]),
+    ]);
+    assert_eq!(way(&s, 51820), Some((AWG_MTU, "T-b".into())));
+    assert_eq!(way(&s, 8443), None);
+    // a second way to the same port, through a link inside a Kanki link: the config must fit that one too
+    s.tunnels.push(awg(
+        tun("d", "ir2", "de", &[], &[(4000, 51820)]),
+        json!({ "mtu": 0, "wrap": true }),
+    ));
+    assert_eq!(way(&s, 51820), Some((AWG_WRAPPED_MTU, "T-d".into())));
+    // what the admin set counts, and before it what the interfaces really have
+    s.tunnels[3].awg = Some(json!({ "mtu": 1440, "wrap": true }));
+    assert_eq!(way(&s, 51820), Some((AWG_MTU, "T-b".into())));
+    let route = |id: &str, entry: Value, exit: Value| Route {
+        id: id.into(),
+        entry_status: entry,
+        exit_status: exit,
+        ..Default::default()
+    };
+    s.routes = vec![
+        route("b", json!({ "mtu": 1400 }), Value::Null),
+        // a GRE link over a route of 1420, seen by one end so far; the other end is an older agent
+        route("c", json!({ "mtu": 1396 }), json!({ "links": 1 })),
+    ];
+    assert_eq!(way(&s, 51820), Some((1400, "T-b".into())));
+    assert_eq!(way(&s, 8443), Some((1396, "T-c".into())));
+    // a tunnel that is off carries nobody, and tunnels in a ring end
+    s.tunnels[2].enabled = false;
+    assert_eq!(way(&s, 8443), None);
+    s.tunnels.push(tun("e", "de", "ir", &[], &[(51820, 4000)]));
+    assert_eq!(way(&s, 51820), Some((1400, "T-b".into())));
 }
 
 #[test]
