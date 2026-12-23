@@ -1,3 +1,19 @@
+# v4.5.0 — configs named by country and number, an MTU that fits every tunnel
+
+**Names of the Xray and Hysteria2 configs**
+- By country and number, the ones straight to the server first, those through Iran after them, numbered on:
+  `🇸🇪 Sweden · 1`, `🇸🇪 Sweden · 2`, `🇸🇪 Sweden · 3 (🇮🇷 Tunnel)`. Those through a CDN stand in between, marked `(CDN)`.
+  Two servers in one country share the numbers. A name you gave to an address of your own stands behind it in brackets.
+- The same names in the same order in the subscription, on the account page, in the sales bot with its mini app, and in the Kanki app.
+- Hysteria2 gives its straight config and the one through the tunnel, both.
+
+**MTU**
+- WireGuard and AmneziaWG configs that go through an AmneziaWG or GRE tunnel are made to fit that tunnel. Until now only the
+  mobile network counted, and full packets were cut in two inside the tunnel. The servers tell the panel the size
+  (kanki-tunnel 4.3), and the MTU page names the tunnel that sets the limit.
+- A new AmneziaWG tunnel leaves its MTU to the servers (1360, inside another tunnel 1280) instead of a fixed 1280. A tunnel
+  saved with 1280 keeps it until you empty the field.
+
 # v4.4.0 — a lean bot, one place for gifts, one receipt at a time
 
 **Sales bot**

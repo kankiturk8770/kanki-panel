@@ -1,4 +1,4 @@
-# REST API (4.4.0)
+# REST API (4.5.0)
 
 Auth header: `Authorization: Bearer <token>`. Create tokens in **Security > API tokens** and pick scopes:
 `users:read`, `users:write`, `nodes`, `settings`, `backup`, `admin` (everything).

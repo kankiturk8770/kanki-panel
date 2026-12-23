@@ -1,5 +1,9 @@
 # STATE
 
+## 4.5.0 — configs named by country and number, an MTU that fits every tunnel
+- `panel/api/v2.rs` = the one list of an account's V2Ray configs (Xray and Hysteria2) for the subscription, the page, the bots and the app: `v2_confs` groups by country, straight → CDN → tunnel, numbered on: `🇸🇪 Sweden · 1`, `… · 4 (🇮🇷 Tunnel)`, `… (CDN)`, the admin's own name of an address as `(note)`. `xray/panel/links.rs::links_meta` only says where each link goes (`LinkMeta`); `client::with_name` writes the name into a link.
+- `vpn/mtu.rs`: a config through an AmneziaWG or GRE tunnel fits that tunnel too: `tunnelapi::narrowest` over every way that brings the port, from the `mtu` both ends report (kanki-tunnel 4.3; before it, the setting or 1360, wrapped 1280). The report names the tunnel that sets the limit. The tunnel form leaves the MTU empty = automatic.
+
 ## 4.4.0 — a lean bot, one place for gifts, one receipt at a time
 - `src/bot/sales/` (module `crate::bot`): one file a task, `Bot` in `mod.rs` is the state they share. Buying: `buy` (menus, invoice) → `checkout` (`METHODS` card/ton/stars) → `receipt` | `ton` | `stars` → `order` (`new_order`, `decide`) → `deliver` (one transaction). `callback.rs` = every button, `message.rs` = every text; owner: `admin.rs` (menu, `CHANGES` → audit `telegram:<id>`), `admin_{money,users,plans,settings,look,guides}`, `apps`, `gift`. Tests: `sales/tests/` by theme; `walk()` taps every button of the owner's and the customer's pages.
 - One open receipt: `order::in_review` (an order `pending`) is asked by `shut()` (chat), `miniapp::seller`, `on_pre_checkout` and inside `new_order`'s transaction.
@@ -27,7 +31,7 @@
 
 ## 4.2.0 — no music, a new account page, one layout for every bot message, gifts in three taps
 - Account link: `api::account_link` (`/sub/h/<hash>`) is the only one, for everything: `api::v2_client` (anything that does not ask for `text/html`) gets the subscription, a browser gets `assets/sub/sub.html`. A strict VIP account has none (404; `user_json.link` = ""), only its code. The Kanki app keeps `app-page.html`.
-- `sub.html`: tabs link / apps / configs / Amnezia / WireGuard; configs come from `/sub/:code/v2l/:i[/qr]` when tapped (`link_tags`, `v2_list`), never in the markup.
+- `sub.html`: tabs link / apps / configs / Amnezia / WireGuard; configs come from `/sub/:code/v2l/:i[/qr]` when tapped (`link_tags`, `v2_links`), never in the markup.
 - Bot texts: `fact()` (one line, one thing), `page()` (title, blocks, call); every message is made with them. Colours: `GREEN` / `BLUE` / `RED`, `STYLE_KEYS`, `paint()` = one colour a row; `ux_once` v13 clears the colours stored for the old layout.
 - Gone: audio, `kanki-fx.js`, the panel-wide join token (a server joins with its own token, `JoinClaim`), bulk plans, `/api/sync`, clean-ups of versions before 4.0, unused CSS and translations. `scripts/*-audit.js` fail when sound, a canvas or a second link comes back.
 
