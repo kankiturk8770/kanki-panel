@@ -128,9 +128,11 @@ const PAGES = [
   ['inboundproxy', '#xray/inbounds', "xrInbound('i5')"], ['inboundtunnel', '#xray/inbounds', "xrInbound('i6')"], ['xrayroute', '#xray/routing'], ['xrayset', '#xray/settings'], ['xrayaddr', '#xray/servers', "xrSrvEdit('se1')"],
   ['firewall', '#firewall'], ['firewallopen', '#firewall', "FW.open='nl1';fwDraw()"],
   ['settings', '#settings'], ['setnet', '#settings', "$('.stn [data-sec=net]').click()"], ['setnew', '#settings', "$('.stn [data-sec=newu]').click()"], ['setupd', '#settings', "$('.stn [data-sec=upd]').click()"],
-  ['setdirty', '#settings', "$('.stn [data-sec=upd]').click();var r=$('#st [data-k=update_repo]');r.value='owner/kanki-panel';r.dispatchEvent(new Event('input',{bubbles:true}));r.scrollIntoView({block:'nearest'})"], ['login', '#settings', 'loginView()'],
+  ['setdirty', '#settings', "$('.stn [data-sec=upd]').click();var r=$('#st [data-k=update_repo]');r.value='owner/kanki-panel';r.focus();r.dispatchEvent(new Event('input',{bubbles:true}));r.scrollIntoView({block:'nearest'})"], ['login', '#settings', 'loginView()'],
   ['security', '#security'], ['seclogin', '#security', "$('#sec_tabs [data-sv=login]').click()"], ['secsess', '#security', "$('#sec_tabs [data-sv=sess]').click()"], ['backup', '#backup'],
 ];
+// an answer that comes only after the page was used, as on a slow line: what it adds must not move the page under the reader
+const LATE = { setdirty: '/api/update/check' };
 // what a page must show, as a test in the page: [what is wrong when it is false, the test]. `fa`: a Persian page, `ph`: a phone
 const MUST = {
   servers: [
@@ -188,7 +190,9 @@ async function main() {
       const p = await cx.newPage();
       p.on('pageerror', (e) => fail(where, `script error: ${e.message}`));
       p.on('dialog', (d) => d.dismiss());
-      await p.route('**/*', (r) => {
+      let free;
+      const late = new Promise((ok) => { free = ok; });
+      await p.route('**/*', async (r) => {
         const u = new URL(r.request().url());
         const send = (type, body) => r.fulfill({ status: 200, contentType: type, body });
         if (u.pathname === '/admin') return send('text/html; charset=utf-8', INDEX);
@@ -197,13 +201,14 @@ async function main() {
         if (u.pathname === '/assets/vazirmatn.woff') return send('font/woff', FONT);
         const a = r.request().method() === 'GET' ? answer(u) : { ok: true };
         if (a === undefined) { fail(where, `unknown request ${r.request().method()} ${u.pathname}`); return r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }); }
+        if (u.pathname === LATE[name]) await late;
         return send('application/json', JSON.stringify(a));
       });
       await p.goto('https://panel.example.com/admin' + hash);
       try {
         await p.waitForSelector('#pg > *', { timeout: 8000 });
         await p.waitForTimeout(350);
-        if (act) { await p.evaluate(act); await p.waitForTimeout(350); }
+        if (act) { await p.evaluate(act); free(); await p.waitForTimeout(350); }
       } catch (e) { fail(where, `did not open: ${e.message.split('\n')[0]}`); }
       const r = await p.evaluate(() => {
         const w = document.documentElement.clientWidth, out = [];

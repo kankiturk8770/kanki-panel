@@ -445,6 +445,11 @@ var ST_WORD={dirty:'Unsaved changes',saving:'Saving…',fail:'Save failed'};
 function stState(sec,k){var b=$('.sbar',sec);if(!b)return;b.dataset.st=k;b.hidden=k=='clean';
  $('[data-msg]',b).textContent=t(ST_WORD[k]||'');
  $$('button',b).forEach(function(x){x.disabled=k=='saving'})}
+// the bar rides over the form: when the page grows (the bar itself, or an answer that came late), the field being
+// changed must not end up under it
+function stKeep(){var sec=$('.sts.on'),b=sec&&$('.sbar',sec),el=document.activeElement;if(!b||b.hidden||!sec.contains(el)||b.contains(el))return;
+ var r=el.getBoundingClientRect(),q=b.getBoundingClientRect();if(r.bottom>q.top&&r.top<q.bottom)el.scrollIntoView({block:'nearest'})}
+if(window.ResizeObserver)new ResizeObserver(stKeep).observe(document.documentElement);
 function stIsDirty(sec){return $$('[data-k]',sec).some(function(el){return el._orig!==undefined&&stVal(el)!==el._orig})}
 function stDirty(sec){var any=stIsDirty(sec);
  stState(sec,any?'dirty':'clean');
