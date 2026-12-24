@@ -370,11 +370,14 @@ function customPrice(P, tier, gb, days, users) {
   const months = (d) => (d <= 30 ? Math.max(d / 30, P.min_month) : 1 + (P.long_month * (d - 30)) / 30);
   const raw = (g, d, u) => (d <= 30 ? s.base * Math.max(d / 30, P.min_month) : s.base + (d / 30 - 1) * s.month) + s.factor * volume(g) + (Math.max(1, u) - 1) * s.user * months(d);
   const mine = raw(gb, days, users);
-  // never under a listed plan that gives no more than this one
-  const floor = P.floors.filter(([k, g, d, u, t]) => k === tier && g > 0 && d > 0 && t > 0 && g <= gb + 1e-9 && d <= days && u <= users)
-    .reduce((best, [, g, d, u, t]) => { const at = raw(g, d, Math.max(1, u)); return Math.max(best, t * Math.max(1, at > 0 ? mine / at : 1)); }, 0);
+  const listed = P.floors.filter(([k, g, d, , t]) => k === tier && g > 0 && d > 0 && t > 0);
+  // never under a listed plan that gives no more than this one (`even`: held against every listed plan)
+  const floor = listed.filter(([, g, d, u]) => P.even || (g <= gb + 1e-9 && d <= days && Math.max(1, u) <= users))
+    .reduce((best, [, g, d, u, t]) => { const at = raw(g, d, Math.max(1, u)); return Math.max(best, t * Math.max(P.even ? 0 : 1, at > 0 ? mine / at : 1)); }, 0);
   const price = Math.max(mine * (1 + P.margin / 100) * (s.mult > 0 ? s.mult : 1), floor * (1 + P.floor_pct / 100));
-  return Math.max(1, Math.ceil(price / P.round - 1e-9)) * P.round;
+  // and never over the cheapest listed plan that gives at least as much
+  const cap = Math.min(...listed.filter(([, g, d, u]) => g + 1e-9 >= gb && d >= days && Math.max(1, u) >= users).map((f) => f[4]));
+  return Math.min(cap, Math.max(1, Math.ceil(price / P.round - 1e-9)) * P.round);
 }
 window.kankiPrice = (tier, gb, days, users, P) => customPrice(P || S.shop.custom, tier, gb, days, users);
 

@@ -17,6 +17,14 @@
 - Configs are named in Persian by country and number, with their way («از راه ایران») and, for two alike, their port. The
   names inside the links are as they were.
 
+**Prices**
+- A custom plan of a size that is also in the list costs what the list says, and never more than a listed plan that gives as
+  much (50 GB for 30 days was 190,000 in the chat and 230,000 in the mini app).
+- For the owner, in the bot › پلن‌ها › «🎛 پلن دلخواه»: how many percent a custom plan stays above the listed ones (it was
+  fixed at 15), and the switch «هماهنگ با پلن‌های آماده»: sizes under the smallest listed plan are priced by it too, so 45 GB is no
+  way around the 50 GB plan (130,000 against 190,000). It is off until the owner turns it on. Each service's page shows
+  what a customer pays for a row of sizes.
+
 # v4.5.2 — back to 4.5.0
 
 - The bot, the mini app, the panel and the account pages are those of 4.5.0 again: 4.5.1 is taken back whole. The number is

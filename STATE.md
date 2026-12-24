@@ -2,6 +2,7 @@
 
 ## 4.5.3 — a panel that fits a phone, account pages with the tab in sight; the bot of 4.5.0
 - The bot and the mini app are 4.5.0's (the owner's choice): the bot of 4.5.1 (`f21a109`, `abc5632`) is out and stays in the history. `/start renew` = `services_page`, for the account page's button. `db::migrate::migrate_labels_back` takes the plan label of 4.5.1 back once.
+- Price: `shop::Pricing` = one formula for the bot and, copied and held to the same pins, the mini app (`customPrice`): never over a listed plan that gives as much (`cap`), `floor_pct` over the listed ones it covers, `even` = held against all of them.
 - `Db::period_start` = when the running period began; «time left» on the account page (`sub.html`) is a part of it.
 - Updates: `tunnelapi::behind` = agents older than the newest kanki-tunnel any server runs; `/api/servers` rows carry `update` (either program), `agents::update::ask_update_one` brings both.
 - Tunnel events: `tunnelapi/changes.rs` (`change_of`, `note`): args `why` (new, deleted, on, off, port, ends, transport, carries, config, name), `from`/`to`, `auto` = by the panel itself; texts in `06-logs.js` `EV_TUN`/`EV_WHY`.

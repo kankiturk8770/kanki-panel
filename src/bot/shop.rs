@@ -5,9 +5,10 @@
 //! months(d) = max(d / 30, 0.65) up to a month, 1 + 0.85 × (d − 30) / 30 beyond it
 //! time      = base × max(d / 30, 0.65) up to a month, base + (d / 30 − 1) × per month beyond it
 //! price     = time + factor × volume + (users − 1) × per user × months(d)
-//! custom    = price × (1 + margin), never under 115 % of a listed plan of the same service that it covers
+//! custom    = price × (1 + margin), never under (1 + floor) × a listed plan of the same service that it covers
 //!             (as much volume, days and users or more; its price stretched by the formula to the custom
-//!             plan's size), then up to the next rounding step (5,000)
+//!             plan's size; with `even` every listed plan of the service, the bigger ones too), then up to the next rounding step (5,000), and never over the cheapest listed plan of
+//!             the service that gives at least as much: the size of a listed plan costs the listed price here too
 //! volume    = the GB priced tier by tier (the first GB at one rate, the next at another, …)
 //!
 //! A custom purchase becomes a plan row with active = 2: never listed in the bot or the panel, payable once
@@ -46,7 +47,7 @@ pub struct Floor {
 pub const MIN_MONTH: f64 = 0.65;
 /// Each month after the first, for the extra users: this part of a whole one
 pub const LONG_MONTH: f64 = 0.85;
-/// A custom plan costs at least this percent more than a listed plan it covers
+/// A custom plan costs at least this percent more than a listed plan it covers (the default of `Pricing::floor_pct`)
 pub const FLOOR_PCT: f64 = 15.0;
 
 /// The month-equivalents of `days` (extra users are paid for this many months)
@@ -75,6 +76,10 @@ pub struct Pricing {
     pub vip: Svc,
     /// extra percent on a custom purchase
     pub margin: f64,
+    /// percent a custom plan stays above the listed plans it is held against
+    pub floor_pct: f64,
+    /// held against every listed plan, not only the ones it covers: a little less than a listed plan is no way around it
+    pub even: bool,
     pub round: f64,
     pub min_gb: i64,
     pub max_gb: i64,
@@ -118,6 +123,8 @@ impl Default for Pricing {
                 mult: 1.0,
             },
             margin: 20.0,
+            floor_pct: FLOOR_PCT,
+            even: false,
             round: 5000.0,
             min_gb: 10,
             max_gb: 300,
@@ -170,36 +177,46 @@ impl Pricing {
             + ((users.max(1) - 1) as f64) * s.user * months(days)
     }
 
-    /// The floor from the listed plans of `svc` that this size covers (their volume, days and users or more):
-    /// each listed price stretched by the formula from its size to this one (a 60-day or a 2-user plan is never
-    /// priced as the 30-day, 1-user one it covers), the dearest of them; 0 for none
-    pub fn floor(&self, svc: &str, gb: f64, days: i64, users: i64) -> f64 {
+    /// The listed plans of `svc` that have a volume, a length and a price
+    fn listed(&self, svc: &str) -> impl Iterator<Item = &Floor> {
         let svc = crate::api::plan_service(svc);
         self.floors
             .iter()
+            .filter(move |f| f.svc == svc && f.gb > 0.0 && f.days > 0 && f.toman > 0)
+    }
+
+    /// The cheapest listed plan of `svc` that gives at least this size, if there is one: a custom plan never costs
+    /// more than it (nobody pays more for the same, or for less)
+    pub fn cap(&self, svc: &str, gb: f64, days: i64, users: i64) -> Option<i64> {
+        self.listed(svc)
+            .filter(|f| f.gb + 1e-9 >= gb && f.days >= days && f.users.max(1) >= users.max(1))
+            .map(|f| f.toman)
+            .min()
+    }
+
+    /// The floor from the listed plans of `svc` that this size covers (their volume, days and users or more):
+    /// each listed price stretched by the formula from its size to this one (a 60-day or a 2-user plan is never
+    /// priced as the 30-day, 1-user one it covers), the dearest of them; 0 for none. `even`: every listed plan of
+    /// `svc`, a bigger one shrunk to this size the same way
+    pub fn floor(&self, svc: &str, gb: f64, days: i64, users: i64) -> f64 {
+        self.listed(svc)
             .filter(|f| {
-                f.svc == svc
-                    && f.gb > 0.0
-                    && f.days > 0
-                    && f.toman > 0
-                    && f.gb <= gb + 1e-9
-                    && f.days <= days
-                    && f.users.max(1) <= users.max(1)
+                self.even || (f.gb <= gb + 1e-9 && f.days <= days && f.users.max(1) <= users.max(1))
             })
             .map(|f| {
-                let at = self.raw(&svc, f.gb, f.days, f.users);
+                let at = self.raw(svc, f.gb, f.days, f.users);
                 let stretch = if at > 0.0 {
-                    self.raw(&svc, gb, days, users) / at
+                    self.raw(svc, gb, days, users) / at
                 } else {
                     1.0
                 };
-                f.toman as f64 * stretch.max(1.0)
+                f.toman as f64 * stretch.max(if self.even { 0.0 } else { 1.0 })
             })
             .fold(0.0, f64::max)
     }
 
     /// Toman price of `gb` GB for `days` days and `users` users of a service; `custom` adds the margin and the
-    /// profit floor and rounds up to the step (else to the nearest step)
+    /// profit floor and rounds up to the step (else to the nearest step), and stops at the listed plan that gives as much
     pub fn price(&self, svc: &str, gb: f64, days: i64, users: i64, custom: bool) -> i64 {
         let mut p = self.raw(svc, gb, days, users);
         let rd = if self.round > 0.0 { self.round } else { 1000.0 };
@@ -207,8 +224,23 @@ impl Pricing {
             return ((p / rd).round() * rd).max(rd) as i64;
         }
         p *= (1.0 + self.margin / 100.0) * self.svc(svc).mult;
-        p = p.max(self.floor(svc, gb, days, users) * (1.0 + FLOOR_PCT / 100.0));
-        ceil_to(p, rd)
+        p = p.max(self.floor(svc, gb, days, users) * (1.0 + self.floor_pct / 100.0));
+        let toman = ceil_to(p, rd);
+        self.cap(svc, gb, days, users)
+            .map_or(toman, |listed| toman.min(listed))
+    }
+
+    /// What this list comes to, for the owner: the days nearest to a month, and the price of some volumes for one user
+    pub fn samples(&self, svc: &str) -> (i64, Vec<(i64, i64)>) {
+        let step = self.step_days.max(1);
+        let most = (self.max_days - self.min_days) / step;
+        let days = self.min_days + ((30 - self.min_days).max(0) / step).min(most) * step;
+        let mut gbs = vec![self.min_gb, 20, 30, 45, 50, 100, 200, self.max_gb];
+        gbs.retain(|g| (self.min_gb..=self.max_gb).contains(g));
+        gbs.sort_unstable();
+        gbs.dedup();
+        let price = |gb: i64| (gb, self.price(svc, gb as f64, days, 1, true));
+        (days, gbs.into_iter().map(price).collect())
     }
 
     pub fn to_json(&self) -> Value {
@@ -216,8 +248,8 @@ impl Pricing {
         json!({
             "tiers": self.tiers.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
             "services": { "basic": s(&self.basic), "pro": s(&self.pro), "vip": s(&self.vip) },
-            "margin": self.margin, "round": self.round,
-            "min_month": MIN_MONTH, "long_month": LONG_MONTH, "floor_pct": FLOOR_PCT,
+            "margin": self.margin, "round": self.round, "floor_pct": self.floor_pct, "even": self.even,
+            "min_month": MIN_MONTH, "long_month": LONG_MONTH,
             "floors": self.floors.iter().map(|f| json!([f.svc, f.gb, f.days, f.users, f.toman])).collect::<Vec<_>>(),
             "gb": [self.min_gb, self.max_gb], "days": [self.min_days, self.max_days, self.step_days], "users": self.max_users,
         })
@@ -321,6 +353,17 @@ pub fn parse(v: &Value) -> Result<Pricing, String> {
             return Err("margin".into());
         }
         p.margin = x;
+    }
+    if let Some(x) = given(&v["floor_pct"], "floor_pct")? {
+        if !(0.0..=100.0).contains(&x) {
+            return Err("floor_pct".into());
+        }
+        p.floor_pct = x;
+    }
+    match &v["even"] {
+        Value::Null => {}
+        Value::Bool(x) => p.even = *x,
+        _ => return Err("even".into()),
     }
     if let Some(x) = given(&v["round"], "round")? {
         if !(1.0..=1_000_000.0).contains(&x) {

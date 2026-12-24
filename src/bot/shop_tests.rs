@@ -90,7 +90,7 @@ fn the_formula_scales_users_with_time_and_never_prices_a_short_plan_as_a_fractio
 }
 
 #[test]
-fn custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_plans() {
+fn custom_prices_never_fall_with_a_bigger_choice_and_meet_the_listed_plans() {
     let p = with_curated();
     let bare = Pricing::default();
     let gbs: Vec<i64> = (2..=60).map(|x| x * 5).collect();
@@ -117,7 +117,9 @@ fn custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_pl
                     // never cheaper for more days or more users
                     if let Some(nd) = DAYS.iter().find(|x| **x > d) {
                         assert!(
-                            p.price(svc, gb, *nd, u, true) > t,
+                            p.price(svc, gb, *nd, u, true) >= t
+                                && bare.price(svc, gb, *nd, u, true)
+                                    > bare.price(svc, gb, d, u, true),
                             "{} {} GB {}→{} d {} u",
                             svc,
                             gb,
@@ -128,7 +130,9 @@ fn custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_pl
                     }
                     if u < 4 {
                         assert!(
-                            p.price(svc, gb, d, u + 1, true) > t,
+                            p.price(svc, gb, d, u + 1, true) >= t
+                                && bare.price(svc, gb, d, u + 1, true)
+                                    > bare.price(svc, gb, d, u, true),
                             "{} {} GB {} d {}→{} u",
                             svc,
                             gb,
@@ -147,14 +151,26 @@ fn custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_pl
                             gb
                         );
                     }
-                    // at least 15 % over every listed plan of the service that it covers
+                    // never over a listed plan of the service that gives as much or more, whatever its own formula says
+                    let cap = p.cap(svc, gb, d, u);
+                    assert!(
+                        cap.is_none_or(|c| t <= c),
+                        "{} {} GB {} d {} u: {} over {:?}",
+                        svc,
+                        gb,
+                        d,
+                        u,
+                        t,
+                        cap
+                    );
+                    // at least 15 % over every listed plan of the service that it covers, unless such a plan stops it
                     for f in p
                         .floors
                         .iter()
                         .filter(|f| f.svc == *svc && f.gb <= gb && f.days <= d && f.users <= u)
                     {
                         assert!(
-                            t as f64 >= f.toman as f64 * 1.15,
+                            t as f64 >= f.toman as f64 * 1.15 || Some(t) == cap,
                             "{} {} GB {} d {} u: {} vs listed {}",
                             svc,
                             gb,
@@ -167,7 +183,7 @@ fn custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_pl
                     // a 15-day plan is its own price: under the 30-day one, over 65 % of the time part
                     if d == 15 {
                         assert!(
-                            t < p.price(svc, gb, 30, u, true),
+                            t <= p.price(svc, gb, 30, u, true),
                             "{} {} GB {} u",
                             svc,
                             gb,
@@ -178,17 +194,82 @@ fn custom_prices_rise_with_every_choice_end_on_5000_and_stay_above_the_listed_pl
             }
         }
     }
-    // the exact size of a listed plan costs 15 % more, rounded up: VIP 50 GB · 30 days · 1 user (190,000 → 218,500)
-    assert_eq!(p.price("vip", 50.0, 30, 1, true), 220000);
-    // BASIC 30 GB · 30 days · 1 user (90,000 → 103,500); PRO 80 GB · 30 days · 2 users: the dearest floor is the
-    // PRO 40 GB · 1 user plan stretched to that size (140,000 × 1.749 × 1.15 → 285,000), not its own 200,000
-    assert_eq!(p.price("basic", 30.0, 30, 1, true), 105000);
-    assert_eq!(p.price("pro", 80.0, 30, 2, true), 285000);
+    // the exact size of a listed plan costs what the bot's list says, in every service (VIP 50 GB · 30 days · 1 user: 190,000)
+    for (svc, gb, days, users, toman, _) in CURATED.iter().copied() {
+        assert_eq!(p.price(svc, gb, days, users, true), toman);
+    }
+    // a little less of a listed plan costs no more than it; a little more is a custom plan's own rate again
+    assert_eq!(p.price("pro", 75.0, 30, 2, true), 200000);
+    assert_eq!(p.price("vip", 55.0, 30, 1, true), 235000);
     // a listed plan of another tier is never a floor: the tiers stay apart in price
-    assert!(p.price("basic", 100.0, 30, 2, true) < p.price("pro", 100.0, 30, 2, true));
-    assert!(p.price("pro", 100.0, 30, 2, true) < p.price("vip", 100.0, 30, 2, true));
+    assert!(p.price("basic", 100.0, 30, 3, true) < p.price("pro", 100.0, 30, 3, true));
+    assert!(p.price("pro", 100.0, 30, 3, true) < p.price("vip", 100.0, 30, 3, true));
     // a floor without a matching size (more users than the listed plan) still applies to the bigger plan
     assert!(p.price("vip", 100.0, 30, 3, true) as f64 >= 270000.0 * 1.15);
+}
+
+/// The owner's two rules: how far a custom plan stays above the listed ones, and «even», which holds the sizes under the
+/// smallest listed plan against it too. In every setting a listed size costs the listed price and more never costs less
+#[test]
+fn the_owner_sets_how_custom_plans_stand_to_the_listed_ones() {
+    let list = |floor_pct: f64, even: bool| Pricing {
+        floor_pct,
+        even,
+        ..with_curated()
+    };
+    // without it 5 GB less than the listed 50 GB plan (190,000) was a way around it
+    let (off, on) = (list(FLOOR_PCT, false), list(FLOOR_PCT, true));
+    assert_eq!(off.price("vip", 45.0, 30, 1, true), 130000);
+    // the same numbers the mini app's copy of the formula is held to (scripts/miniapp-audit.js)
+    for (svc, gb, days, users, toman) in [
+        ("vip", 45.0, 30, 1, 190000),
+        ("vip", 20.0, 30, 1, 160000),
+        ("pro", 30.0, 30, 2, 185000),
+        ("basic", 10.0, 15, 1, 55000),
+        ("vip", 300.0, 180, 4, 1790000),
+    ] {
+        assert_eq!(
+            on.price(svc, gb, days, users, true),
+            toman,
+            "{} {}",
+            svc,
+            gb
+        );
+    }
+    let near = list(0.0, true);
+    assert_eq!(near.price("vip", 45.0, 30, 1, true), 185000);
+    assert_eq!(near.price("vip", 55.0, 30, 1, true), 205000);
+    for p in [off, on, near, list(100.0, true), list(0.0, false)] {
+        for (svc, gb, days, users, toman, _) in CURATED.iter().copied() {
+            assert_eq!(p.price(svc, gb, days, users, true), toman);
+        }
+        for svc in SERVICES {
+            let mut last = 0;
+            for gb in (2..=60).map(|x| (x * 5) as f64) {
+                let t = p.price(svc, gb, 30, 1, true);
+                assert!(t >= last, "{} {} GB: {} after {}", svc, gb, t, last);
+                assert!(p.price(svc, gb, 45, 1, true) >= t && p.price(svc, gb, 30, 2, true) >= t);
+                last = t;
+            }
+        }
+    }
+    // what is saved is read back, and nothing but a switch is one
+    let kept = parse(&list(5.0, true).to_json()).unwrap();
+    assert_eq!((kept.floor_pct, kept.even), (5.0, true));
+    assert!(
+        parse(&json!({ "floor_pct": 101 })).is_err() && parse(&json!({ "even": "1" })).is_err()
+    );
+    // the owner's examples keep to the sizes on offer, also a list that begins after a month or has one size
+    assert_eq!(list(15.0, false).samples("vip").0, 30);
+    let one = Pricing {
+        min_gb: 60,
+        max_gb: 60,
+        min_days: 60,
+        max_days: 60,
+        ..with_curated()
+    };
+    let t = one.price("vip", 60.0, 60, 1, true);
+    assert_eq!(one.samples("vip"), (60, vec![(60, t)]));
 }
 
 #[test]
@@ -203,7 +284,9 @@ fn the_kept_price_list_follows_every_change_at_once() {
         &[],
     )
     .unwrap();
-    assert_eq!(pricing(&d).price("vip", 50.0, 30, 1, true), 460000);
+    let now = pricing(&d);
+    assert_eq!(now.floor("vip", 50.0, 30, 1), 400000.0);
+    assert_eq!(now.price("vip", 60.0, 30, 3, true), 680000);
     d.set("pricing", &json!({"margin": 30}).to_string());
     assert_eq!(pricing(&d).margin, 30.0);
     // a retired plan is no floor
@@ -212,7 +295,7 @@ fn the_kept_price_list_follows_every_change_at_once() {
         &[],
     )
     .unwrap();
-    assert!(pricing(&d).price("vip", 50.0, 30, 1, true) < 460000);
+    assert!(pricing(&d).price("vip", 60.0, 30, 3, true) < 680000);
 }
 
 #[test]

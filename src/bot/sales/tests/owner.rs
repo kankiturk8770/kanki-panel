@@ -66,6 +66,7 @@ async fn every_page_of_the_owner_opens() {
         "p:new",
         "p:price:svc:",
         "p:price:set:",
+        "p:price:even",
         "v:see:",
         "v:pin:",
         "v:new",
@@ -248,6 +249,22 @@ async fn the_price_list_is_changed_in_the_chat() {
     assert!(last(&log, ADMIN).contains("مقدار نادرست") && price() == was);
     say(&bot, ADMIN, "80000").await;
     assert!(price() > was && last(&log, ADMIN).contains("پلن دلخواه"));
+    // the switch and the percent change what the shop asks, and the page of a service shows it
+    crate::shop::curated_once(bot.db());
+    bot.db().set("pricing", "");
+    let small = || crate::shop::pricing(bot.db()).price("vip", 45.0, 30, 1, true);
+    assert_eq!(small(), 130000);
+    tap(&bot, ADMIN, "p:price:even").await;
+    assert_eq!(small(), 190000);
+    tap(&bot, ADMIN, "p:price:set:floor_pct").await;
+    say(&bot, ADMIN, "0").await;
+    assert_eq!(small(), 185000);
+    tap(&bot, ADMIN, "p:price:svc:vip").await;
+    assert!(last(&log, ADMIN).contains("45 گیگ: 185,000"));
+    // a customer reaches none of it
+    meet(&bot, 7411, "Ali");
+    tap(&bot, 7411, "p:price:even").await;
+    assert_eq!(small(), 185000);
 }
 
 /// An account from the chat: made, found, extended, renamed, stopped, given new keys, deleted; and all of it in the audit

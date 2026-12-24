@@ -35,7 +35,7 @@ const SHOP = {
   plans: CURATED.map(([service, gb, days, conns, toman, badge], i) => ({ id: i + 1, service, gb, days, conns, toman, badge, old_toman: 0 })),
   custom: {
     on: true, tiers: [[20, 1500], [50, 1000], [100, 1200], [0, 800]], services: { basic: svc(25000, 0.9, 20000, 30000), pro: svc(37000, 0.9, 20000, 30000), vip: svc(50000, 1, 25000, 35000) },
-    margin: 20, round: 5000, min_month: 0.65, long_month: 0.85, floor_pct: 15, gb: [10, 300], days: [15, 180, 15], users: 4, floors: CURATED.map((p) => p.slice(0, 5)),
+    margin: 20, round: 5000, min_month: 0.65, long_month: 0.85, floor_pct: 15, even: false, gb: [10, 300], days: [15, 180, 15], users: 4, floors: CURATED.map((p) => p.slice(0, 5)),
   },
   live: { total: 5, online: 5 },
   locs: { basic: [{ flag: '🇩🇪', fa: 'آلمان' }, { flag: '🇳🇱', fa: 'هلند' }], pro: [{ flag: '🇩🇪', fa: 'آلمان' }], vip: [{ flag: '🇩🇪', fa: 'آلمان' }, { flag: '🇸🇪', fa: 'سوئد' }] },
@@ -60,10 +60,12 @@ const ME = {
   ],
   need_name: false, name_hint: '', trial: false, offer: 0, in_review: false, brand: 'کانکی', android_app: true, app_link: '', support: '@kanki_support',
 };
-// the prices shop.rs pins in its tests: [tier, gb, days, users, toman], by the formula alone and with the listed plans under it
+// the prices shop.rs pins in its tests: [tier, gb, days, users, toman], by the formula alone, with the listed plans, and
+// with every custom plan held against them (`even`)
 const PINNED = [
   [['basic', 10, 15, 1, 40000], ['vip', 120, 90, 3, 470000], ['pro', 75, 45, 2, 195000], ['basic', 255, 105, 4, 610000], ['pro', 300, 180, 4, 905000]],
-  [['vip', 50, 30, 1, 220000], ['basic', 30, 30, 1, 105000], ['pro', 80, 30, 2, 285000]],
+  [['vip', 50, 30, 1, 190000], ['basic', 30, 30, 1, 90000], ['pro', 80, 30, 2, 200000], ['pro', 75, 30, 2, 200000], ['vip', 55, 30, 1, 235000], ['vip', 45, 30, 1, 130000]],
+  [['vip', 45, 30, 1, 190000], ['vip', 20, 30, 1, 160000], ['pro', 30, 30, 2, 185000], ['basic', 10, 15, 1, 55000], ['vip', 300, 180, 4, 1790000]],
 ];
 
 const TELEGRAM = `(() => {
@@ -229,9 +231,10 @@ async function shop(p, where, asked) {
   await p.evaluate(() => scrollTo(0, 1e6));
   await p.waitForTimeout(120);
   check(await p.evaluate(() => { const f = document.querySelector('.foot').getBoundingClientRect(), last = [...document.querySelectorAll('.sl')].pop().getBoundingClientRect(); return f.bottom <= innerHeight + 1 && last.bottom < f.top; }), where, 'the last slider is under the price bar');
-  const off = await p.evaluate(([plain, floors]) => { const out = [], P = Object.assign({}, window.__P, { floors: [] });
+  const off = await p.evaluate(([plain, floors, even]) => { const out = [], P = Object.assign({}, window.__P, { floors: [] });
     for (const [t, g, d, u, want] of plain) { const v = window.kankiPrice(t, g, d, u, P); if (v !== want) out.push([t, g, d, u, v, want]); }
     for (const [t, g, d, u, want] of floors) { const v = window.kankiPrice(t, g, d, u); if (v !== want) out.push([t, g, d, u, v, want]); }
+    for (const [t, g, d, u, want] of even) { const v = window.kankiPrice(t, g, d, u, Object.assign({}, window.__P, { even: true })); if (v !== want) out.push([t, g, d, u, v, want]); }
     return out; }, PINNED).catch((e) => [String(e)]);
   same(off, [], where + ' prices against shop.rs');
   asked.length = 0;

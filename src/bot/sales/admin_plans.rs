@@ -239,6 +239,7 @@ impl Bot {
             ),
             fact("کاربر", &format!("تا {}", p.max_users)),
             fact("سود روی قیمت", &pct_fa(p.margin as i64)),
+            fact("بالاتر از پلن آماده", &pct_fa(p.floor_pct as i64)),
             fact("گرد کردن", &toman(p.round as i64)),
         ];
         let mut rows = vec![vec![self.switch("cp_on")]];
@@ -261,6 +262,15 @@ impl Bot {
             b("✏️ حداکثر کاربر", "p:price:set:users"),
             b("✏️ گرد کردن", "p:price:set:round"),
         ]);
+        rows.push(vec![b(
+            "✏️ درصد بالاتر از پلن آماده",
+            "p:price:set:floor_pct",
+        )]);
+        let dot = if p.even { "🟢" } else { "⚪️" };
+        rows.push(vec![b(
+            &format!("{} هماهنگ با پلن‌های آماده", dot),
+            "p:price:even",
+        )]);
         rows.push(vec![b("⬅️ پلن‌ها", "a:plans")]);
         let t = page(
             "🎛 پلن دلخواه",
@@ -268,14 +278,27 @@ impl Bot {
                 "▫️ مشتری در مینی‌اپ حجم، روز و کاربر را خودش انتخاب می‌کند.",
                 &limits.join("\n"),
                 &format!("💰 <b>هر گیگ</b>\n{}", tiers.join("\n")),
+                "▫️ هم‌اندازه‌ی پلن آماده، هم‌قیمت همان پلن است.\n▫️ «هماهنگ با پلن‌های آماده»: حجم‌های کمتر هم از روی قیمت پلن‌های آماده حساب می‌شوند، تا کسی با چند گیگ کمتر پلن شما را دور نزند.",
             ],
         );
         self.edit(chat, mid, &t, Some(ik(rows))).await
     }
 
-    /// `p:price:svc:<tier>` one service's prices; `p:price:set:<key>` a value to type
+    /// `p:price:svc:<tier>` one service's prices; `p:price:set:<key>` a value to type; `p:price:even` the switch
     async fn price_cb(&self, uid: i64, chat: i64, mid: i64, p: &[&str]) {
         let key = p.get(1).copied().unwrap_or("");
+        if p.first() == Some(&"even") {
+            let list = crate::shop::pricing(self.db());
+            let mut v = list.to_json();
+            v["even"] = json!(!list.even);
+            return match crate::api::setting_value("pricing", &v, "") {
+                Ok(v) => {
+                    self.db().set("pricing", &v);
+                    self.price_page(chat, mid).await
+                }
+                Err(e) => self.admin_error(chat, mid, "ذخیره نشد", &e).await,
+            };
+        }
         if p.first() == Some(&"svc") {
             let all = crate::shop::pricing(self.db());
             let s = all.svc(key);
@@ -287,6 +310,11 @@ impl Bot {
                 _ => s.mult.to_string(),
             };
             let facts: Vec<String> = PRICES.iter().map(|x| fact(x.1, &value(x.0))).collect();
+            let (days, samples) = all.samples(key);
+            let samples: Vec<String> = samples
+                .into_iter()
+                .map(|(gb, t)| format!("{} گیگ: {}", gb, toman(t)))
+                .collect();
             let mut rows = grid(
                 PRICES
                     .iter()
@@ -300,7 +328,14 @@ impl Bot {
             rows.push(vec![b("⬅️ پلن دلخواه", "a:price")]);
             let t = page(
                 &format!("💰 {}", crate::shop::service_name(key)),
-                &[&facts.join("\n")],
+                &[
+                    &facts.join("\n"),
+                    &format!(
+                        "🧮 <b>قیمت برای مشتری</b> ({} روز، 1 کاربر)\n{}",
+                        days,
+                        samples.join("\n")
+                    ),
+                ],
             );
             return self.edit(chat, mid, &t, Some(ik(rows))).await;
         }
@@ -309,6 +344,7 @@ impl Bot {
             None => match key {
                 "tiers" => "قیمت هر گیگ را پله‌پله، مثل <code>20:1500 50:1000 0:800</code> (0 = بیشتر از آن)",
                 "margin" => "درصد سود روی قیمت (0 تا 100)",
+                "floor_pct" => "پلن دلخواه چند درصد بالاتر از پلن آماده‌ی مشابه باشد (0 تا 100)",
                 "gb" => "کمترین و بیشترین حجم، مثل <code>10 300</code>",
                 "days" => "کمترین و بیشترین روز و فاصله‌ی آن‌ها، مثل <code>15 180 15</code>",
                 "users" => "بیشترین تعداد کاربر (1 تا 10)",
@@ -366,7 +402,7 @@ fn with_price(mut v: Value, key: &str, text: &str) -> Result<Value, String> {
         "gb" if n.len() == 2 => v["gb"] = json!(n),
         "days" if n.len() == 3 => v["days"] = json!(n),
         "gb" | "days" => return Err("تعداد عددها درست نیست".into()),
-        "margin" | "round" | "users" => v[key] = one()?,
+        "margin" | "floor_pct" | "round" | "users" => v[key] = one()?,
         _ => {
             let (svc, f) = key.split_once('.').ok_or("unknown")?;
             if v["services"][svc][f].is_null() {
@@ -388,6 +424,7 @@ mod tests {
         let set = |k: &str, t: &str| with_price(list(), k, t).and_then(|v| crate::shop::parse(&v));
         assert_eq!(set("vip.base", "60,000").unwrap().vip.base, 60_000.0);
         assert_eq!(set("margin", "25").unwrap().margin, 25.0);
+        assert_eq!(set("floor_pct", "5").unwrap().floor_pct, 5.0);
         let p = set("gb", "5 500").unwrap();
         assert_eq!((p.min_gb, p.max_gb), (5, 500));
         assert_eq!(
@@ -398,6 +435,8 @@ mod tests {
             ("vip.base", "x"),
             ("vip.nope", "1"),
             ("margin", "500"),
+            ("floor_pct", "101"),
+            ("even", "1"),
             ("gb", "5"),
             ("days", "15 180"),
             ("tiers", "20"),
