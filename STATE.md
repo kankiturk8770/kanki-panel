@@ -1,6 +1,6 @@
 # STATE
 
-## After 4.5.0 (no version yet) — a shorter bot menu, a panel that fits a phone, account pages with the tab in sight
+## 4.5.1 — a shorter bot menu, a panel that fits a phone, account pages with the tab in sight
 - Bot: `learn.rs` = «📚 مرکز آموزش و دانلود اپ‌ها» (one page a device; the tutorials pinned to it, the apps of `subscription/apps.rs`), «سرویس‌های من و تمدید» = `services_page` (also `/start renew`, the account page's button). Broadcast: optional buttons under the message. An admin's own texts and buttons (`txt_*`, `btn_*`, `welcome`) still win over the new defaults.
 - Price: a custom size that the list sells costs the list's price (`shop::listed`, `cap`), in the chat and in the mini app. `Db::period_start` = when the running period began; «time left» is a part of it (mini app, `sub.html`).
 - Updates: `tunnelapi::behind` = agents older than the newest kanki-tunnel any server runs; `/api/servers` rows carry `update` (either program), `agents::update::ask_update_one` brings both.
