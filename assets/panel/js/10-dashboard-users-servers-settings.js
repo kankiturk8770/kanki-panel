@@ -446,9 +446,10 @@ function stState(sec,k){var b=$('.sbar',sec);if(!b)return;b.dataset.st=k;b.hidde
  $('[data-msg]',b).textContent=t(ST_WORD[k]||'');
  $$('button',b).forEach(function(x){x.disabled=k=='saving'})}
 // the bar rides over the form: when the page grows (the bar itself, or an answer that came late), the field being
-// changed must not end up under it
+// changed must not end up under it (by the exact overlap: Chromium up to 141 leaves scrollIntoView undone for a field
+// that is on the screen, covered or not)
 function stKeep(){var sec=$('.sts.on'),b=sec&&$('.sbar',sec),el=document.activeElement;if(!b||b.hidden||!sec.contains(el)||b.contains(el))return;
- var r=el.getBoundingClientRect(),q=b.getBoundingClientRect();if(r.bottom>q.top&&r.top<q.bottom)el.scrollIntoView({block:'nearest'})}
+ var r=el.getBoundingClientRect(),q=b.getBoundingClientRect();if(r.bottom>q.top&&r.top<q.bottom)window.scrollBy(0,r.bottom-q.top+12)}
 if(window.ResizeObserver)new ResizeObserver(stKeep).observe(document.documentElement);
 function stIsDirty(sec){return $$('[data-k]',sec).some(function(el){return el._orig!==undefined&&stVal(el)!==el._orig})}
 function stDirty(sec){var any=stIsDirty(sec);

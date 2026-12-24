@@ -128,7 +128,7 @@ const PAGES = [
   ['inboundproxy', '#xray/inbounds', "xrInbound('i5')"], ['inboundtunnel', '#xray/inbounds', "xrInbound('i6')"], ['xrayroute', '#xray/routing'], ['xrayset', '#xray/settings'], ['xrayaddr', '#xray/servers', "xrSrvEdit('se1')"],
   ['firewall', '#firewall'], ['firewallopen', '#firewall', "FW.open='nl1';fwDraw()"],
   ['settings', '#settings'], ['setnet', '#settings', "$('.stn [data-sec=net]').click()"], ['setnew', '#settings', "$('.stn [data-sec=newu]').click()"], ['setupd', '#settings', "$('.stn [data-sec=upd]').click()"],
-  ['setdirty', '#settings', "$('.stn [data-sec=upd]').click();var r=$('#st [data-k=update_repo]');r.value='owner/kanki-panel';r.focus();r.dispatchEvent(new Event('input',{bubbles:true}));r.scrollIntoView({block:'nearest'})"], ['login', '#settings', 'loginView()'],
+  ['setdirty', '#settings', "$('.stn [data-sec=upd]').click();var r=$('#st [data-k=update_repo]');r.value='owner/kanki-panel';r.focus({preventScroll:true});scrollBy(0,r.getBoundingClientRect().bottom-innerHeight+90);r.dispatchEvent(new Event('input',{bubbles:true}))"], ['login', '#settings', 'loginView()'],
   ['security', '#security'], ['seclogin', '#security', "$('#sec_tabs [data-sv=login]').click()"], ['secsess', '#security', "$('#sec_tabs [data-sv=sess]').click()"], ['backup', '#backup'],
 ];
 // an answer that comes only after the page was used, as on a slow line: what it adds must not move the page under the reader
