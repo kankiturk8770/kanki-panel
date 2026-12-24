@@ -7,14 +7,23 @@ pub(super) fn b(t: &str, d: &str) -> (String, String) {
 /// Every customer-facing button whose text the admin can change from the bot: (key, default text, where it shows).
 /// The text is kept in the setting `btn_<key>`; an empty setting means the default.
 pub(crate) const BTNS: &[(&str, &str, &str)] = &[
-    ("buy", "🛒 خرید اشتراک", "منوی اصلی"),
-    ("trial", "🎁 تست رایگان", "منوی اصلی"),
-    ("my", "📦 سرویس‌های من", "منوی اصلی"),
-    ("renew", "🔄 تمدید اشتراک", "منوی اصلی"),
-    ("guide", "📖 راهنمای اتصال", "منوی اصلی"),
-    ("ref", "🤝 دعوت دوستان", "منوی اصلی"),
-    ("app", "📱 دانلود اپلیکیشن", "منوی اصلی"),
-    ("support", "💬 پشتیبانی", "منوی اصلی"),
+    ("buy", "⚡ خرید اشتراک جدید", "منوی اصلی"),
+    ("trial", "🎁 دریافت تست رایگان", "منوی اصلی"),
+    ("my", "👤 سرویس‌های من و تمدید", "منوی اصلی"),
+    ("guide", "📚 مرکز آموزش و دانلود اپ‌ها", "منوی اصلی"),
+    ("ref", "💎 دعوت دوستان (حجم رایگان)", "منوی اصلی"),
+    (
+        "mini",
+        "✨ پنل گرافیکی (\u{2066}My Kanki\u{2069})",
+        "منوی اصلی (مینی‌اپ)",
+    ),
+    ("support", "🎧 پشتیبانی آنلاین", "منوی اصلی"),
+    (
+        "guide_upd",
+        "🔄 آموزش آپدیت ساب‌لینک",
+        "زیر پیام همگانی (اختیاری)",
+    ),
+    ("app", "📱 دانلود اپلیکیشن", "زیر پیام اشتراک"),
     (
         "guide_acc",
         "🎬 آموزش ویدیویی",
@@ -41,47 +50,73 @@ pub(crate) const BTNS: &[(&str, &str, &str)] = &[
         "🎛️ پلن دلخواه",
         "داخل هر دسته‌ی پلن (خرید از مینی‌اپ)",
     ),
-    ("shop_all", "🛍️ فروشگاه", "صفحه‌ی خرید اشتراک"),
+    (
+        "shop_all",
+        "✨ خرید گرافیکی و ساخت پلن دلخواه (وب‌اپ)",
+        "صفحه‌ی خرید اشتراک",
+    ),
     ("renew_this", "🔄 تمدید اشتراک", "زیر پیام اشتراک"),
     ("disc", "🎟 کد تخفیف دارم", "صفحه‌ی پرداخت"),
     ("pay_card", "💳 کارت به کارت", "صفحه‌ی پرداخت"),
     ("pay_ton", "💎 پرداخت \u{2066}TON\u{2069}", "صفحه‌ی پرداخت"),
     ("pay_stars", "⭐️ استارز تلگرام", "صفحه‌ی پرداخت"),
     ("back", "↩️ بازگشت", "همه‌ی صفحه‌ها"),
-    ("home", "🏠 منوی اصلی", "بعد از خرید و زیر آموزش‌ها"),
+    (
+        "home",
+        "🔙 بازگشت به منوی اصلی",
+        "بعد از خرید و زیر آموزش‌ها",
+    ),
 ];
 
 /// Buttons of the main menu, in order; each one can also be hidden (`hide_<key>` = 1).
-pub(crate) const MAIN_BTNS: &[&str] = &[
-    "buy", "renew", "trial", "my", "app", "guide", "ref", "support",
-];
+pub(crate) const MAIN_BTNS: &[&str] = &["buy", "trial", "my", "guide", "ref", "mini", "support"];
 
 /// How they stand: the block's buttons, and how many a row
 pub(super) const HOME: &[(&[&str], usize)] = &[
     (&["buy"], 1),
-    (&["renew", "trial"], 2),
-    (&["my", "app", "guide", "ref"], 2),
-    (&["support"], 1),
+    (&["trial", "my"], 2),
+    (&["guide", "ref"], 2),
+    (&["mini", "support"], 2),
 ];
+
+/// Whether a tap on `d` opens a page of the menu (and not something of its own, like a config)
+pub(super) fn opens_page(d: &str) -> bool {
+    d == "home"
+        || MAIN_BTNS.contains(&d)
+        || ["acc:", "ed:"].iter().any(|p| d.starts_with(p))
+        // the menu's buttons before 4.6, in messages sent then
+        || ["app", "renew"].contains(&d)
+}
+
+/// In front of a button's data: its page is a new message, and the message it stands under stays (a message to all)
+pub(super) const AS_NEW: &str = "new:";
+
+/// In front of a button's data: the way back from a page the customer opened, in the same message even when that page
+/// shows a link (it is always there again in the menu)
+pub(super) const IN_PLACE: &str = "back:";
+
+/// A message Telegram cannot turn into a text: a file, a picture or a video
+pub(super) fn is_media(m: &Value) -> bool {
+    ["document", "photo", "video", "animation"]
+        .iter()
+        .any(|k| m.get(*k).is_some())
+}
 
 /// A message that must never be edited into a menu: a file, a picture or video, or a text with a config or a
 /// subscription link in it (what the customer bought)
 pub(super) fn keeps(m: &Value) -> bool {
-    if ["document", "photo", "video", "animation"]
-        .iter()
-        .any(|k| m.get(*k).is_some())
-    {
-        return true;
-    }
     let t = m["text"].as_str().or_else(|| m["caption"].as_str());
-    has_config(t.unwrap_or(""))
+    is_media(m) || has_config(t.unwrap_or(""))
 }
 
-/// A text that hands the customer something to keep: a subscription link, a config, the code of the app
+/// A text that hands the customer something to keep: a subscription link, a config (`vless://`, `vpn://`, …), the code
+/// of the app. A plain web address (the invite link, a download) is not one.
 pub(super) fn has_config(t: &str) -> bool {
-    ["/sub/", "://", "[Interface]", "کد ورود اپلیکیشن"]
+    ["/sub/", "[Interface]", "کد ورود اپلیکیشن"]
         .iter()
         .any(|x| t.contains(x))
+        || t.match_indices("://")
+            .any(|(at, _)| !["http", "https"].iter().any(|web| t[..at].ends_with(web)))
 }
 
 /// The longest text a `copy_text` button may carry (Bot API: 1–256 characters)
@@ -137,8 +172,8 @@ pub(super) fn grid(items: Vec<(String, String)>, cols: usize) -> Kb {
 }
 
 /// The three colours Telegram has for a button (besides its own plain one). 4.2: a keyboard reads from the top: green
-/// goes on (buy, renew, pay, copy), blue is looked at (services, apps, files), red ends it (back, support); a row has one
-/// colour, so nothing looks like a chessboard
+/// goes on (buy, renew, pay, copy), blue is looked at (services, apps, files, support), red ends it (back); a row has
+/// one colour, so nothing looks like a chessboard
 pub(super) const GREEN: &str = "success";
 
 pub(super) const BLUE: &str = "primary";
@@ -148,13 +183,13 @@ pub(super) const RED: &str = "danger";
 /// The keys a button colour can be set for (setting `bst_<key>`), and the colour each has by default
 pub const STYLE_KEYS: &[(&str, &str)] = &[
     ("buy", GREEN),
-    ("renew", GREEN),
     ("trial", GREEN),
     ("my", BLUE),
     ("app", BLUE),
     ("guide", BLUE),
     ("ref", BLUE),
-    ("support", RED),
+    ("mini", BLUE),
+    ("support", BLUE),
     ("renew_this", GREEN),
     ("plan", GREEN),
     ("pay", GREEN),
@@ -233,7 +268,7 @@ impl Bot {
                     .as_object_mut()
                     .and_then(|o| o.remove("_k"))
                     .and_then(|k| k.as_str().map(|s| s.to_string()));
-                let style = if ends.contains(&words) || words.starts_with(['⬅', '↩']) {
+                let style = if ends.contains(&words) || words.starts_with(['⬅', '↩', '🔙']) {
                     self.style_of("back")
                 } else if words.starts_with('🗑') {
                     RED.to_string()
@@ -282,6 +317,10 @@ impl Bot {
     }
 
     pub(super) fn style_for(&self, data: &str) -> String {
+        let data = [AS_NEW, IN_PLACE]
+            .iter()
+            .find_map(|p| data.strip_prefix(p))
+            .unwrap_or(data);
         let (head, rest) = data.split_once(':').unwrap_or((data, ""));
         match head {
             "ap" => "success".into(),
@@ -290,24 +329,31 @@ impl Bot {
             "tchk" => self.style_of("pay"),
             "rbk" => self.style_of("renew_this"),
             "acc" => self.style_of("my"),
-            "hw" | "apk" | "gd" | "guide1" => self.style_of("guide"),
+            "hw" | "apk" | "gd" | "guide1" | "ed" => self.style_of("guide"),
             "cfgsk" => self.style_of("buy"),
             "pay" => self.style_of("pay"),
             "rnw" => self.style_of("renew_this"),
             "amz" | "amp" => self.style_of("amz"),
             "cfg" => self.style_of("cfg"),
             "app2" => self.style_of("app"),
+            "renew" => self.style_of("renew_this"),
             k if rest.is_empty() && STYLE_KEYS.iter().any(|x| x.0 == k) => self.style_of(k),
             _ => BLUE.to_string(),
         }
     }
 
     pub(super) fn home_kb(&self, uid: i64) -> Value {
-        // what goes on (green), what is looked at (blue), who helps (red): a hidden button leaves no gap in its block
+        // what goes on (green), then what is looked at and who helps (blue): a hidden button leaves no gap in its row
+        let mini = crate::miniapp::url(&self.app);
         let shown = |keys: &[&str]| -> Vec<(String, String)> {
             keys.iter()
                 .filter(|k| !self.db().on(&format!("hide_{}", k)))
-                .map(|k| b(&self.bt(k), k))
+                // Telegram opens a mini app only over https
+                .filter(|k| **k != "mini" || mini.starts_with("https://"))
+                .map(|k| match *k {
+                    "mini" => b(&self.bt(k), &format!("webapp:mini:{}", mini)),
+                    k => b(&self.bt(k), k),
+                })
                 .collect()
         };
         let mut rows: Kb = vec![];

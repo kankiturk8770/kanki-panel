@@ -132,7 +132,7 @@ impl Bot {
                 }
             ));
         }
-        if k == "guide" || k == "guide_acc" {
+        if k == "guide_acc" {
             txt.push_str("\n\n⚠️ بدون آموزش، این دکمه دیده نمی‌شود.");
         }
         // the button itself first: with its premium emoji and colour, the same as customers see it

@@ -98,8 +98,8 @@ impl Bot {
         });
     }
 
-    /// Sends one tutorial (video, gif, file, photo or text) with a button back to the main menu.
-    pub(super) async fn send_guide(&self, chat: i64, g: &Value) {
+    /// Sends one tutorial (video, gif, file, photo or text) with a button back to the main menu; whether it got there.
+    pub(super) async fn send_guide(&self, chat: i64, g: &Value) -> bool {
         let kind = g["kind"].as_str().unwrap_or("text");
         let file = g["file"].as_str().unwrap_or("");
         let title = g["title"].as_str().unwrap_or("");
@@ -117,8 +117,7 @@ impl Bot {
             _ => ("", ""),
         };
         if method.is_empty() || file.is_empty() {
-            self.send(chat, &esc(&cap), Some(kb)).await;
-            return;
+            return self.send(chat, &esc(&cap), Some(kb)).await.is_some();
         }
         let short: String = cap.chars().take(1000).collect();
         let mut body = json!({"chat_id": chat, "caption": esc(&short), "parse_mode": "HTML", "reply_markup": kb});
@@ -126,7 +125,8 @@ impl Bot {
         if kind == "video" {
             body["supports_streaming"] = json!(true);
         }
-        if self.call(method, body).await.is_none() {
+        let sent = self.call(method, body).await.is_some();
+        if !sent {
             self.send(
                 chat,
                 "⚠️ <b>آموزش فرستاده نشد</b>\n\n▫️ به پشتیبانی پیام دهید.",
@@ -134,6 +134,7 @@ impl Bot {
             )
             .await;
         }
+        sent
     }
 
     /// The tutorial button for under the account / app messages (only when a tutorial exists).
@@ -303,7 +304,7 @@ impl Bot {
         let t = page(
             &format!("📌 {}", esc(g["title"].as_str().unwrap_or(""))),
             &[
-                "▫️ در راهنمای اتصالِ برنامه‌های روشن، این آموزش هم فرستاده می‌شود.",
+                "▫️ در راهنمای اتصال و صفحه‌ی همان دستگاه در مرکز آموزش، این آموزش هم دیده می‌شود.\n▫️ بدون جای مشخص، در «آموزش‌های ویدیویی» می‌ماند.",
                 "👇 برنامه‌ها را انتخاب کنید:",
             ],
         );

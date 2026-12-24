@@ -26,6 +26,7 @@ mod gift;
 mod gift_words;
 mod guide;
 mod keep;
+mod learn;
 mod look;
 mod message;
 mod names;
@@ -85,8 +86,8 @@ enum Wait {
     Rename(i64),
     PlanField(i64, String),
     Price(String),
-    /// a message for every customer (true = pinned)
-    Broadcast(bool),
+    /// a message for every customer: pinned or not, and the buttons under it (letters of `SAY_BTNS`)
+    Broadcast(bool, String),
     Guide(GuideStep),
     /// one of the app's files (`APP_STEPS`)
     AppFile(usize),

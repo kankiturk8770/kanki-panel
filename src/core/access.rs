@@ -57,17 +57,17 @@ impl Tier {
     pub fn label(self) -> &'static str {
         match self {
             Tier::Basic => "V2Ray",
-            Tier::Pro => "آمنزیا و وایرگارد",
+            Tier::Pro => "Amnezia و WireGuard",
             Tier::Vip => "Kanki VPN",
         }
     }
 
-    /// The name with its icon («💠 V2Ray», «💠 آمنزیا و وایرگارد», «👑 Kanki VPN»)
+    /// The name with its icon («🔸 V2Ray», «🔹 Amnezia و WireGuard», «⚡ Kanki VPN»)
     pub fn badge(self) -> &'static str {
         match self {
-            Tier::Basic => "💠 V2Ray",
-            Tier::Pro => "💠 آمنزیا و وایرگارد",
-            Tier::Vip => "👑 Kanki VPN",
+            Tier::Basic => "🔸 V2Ray",
+            Tier::Pro => "🔹 Amnezia و WireGuard",
+            Tier::Vip => "⚡ Kanki VPN",
         }
     }
 

@@ -7,8 +7,8 @@ pub(super) const UPGRADE_BTN: &str = "⬆️ ارتقا به سطح بالاتر
 /// Why an upgrade cannot be offered, for the customer (`crate::upgrade::refusal` / `quote`)
 fn upgrade_why(e: &str) -> &'static str {
     match e {
-        "trial" => "تست رایگان ارتقا ندارد؛ از «خرید اشتراک» یک پلن بگیرید.",
-        "top" => "این اشتراک در بالاترین سطح (👑 VIP) است.",
+        "trial" => "تست رایگان ارتقا ندارد؛ از «خرید اشتراک جدید» یک پلن انتخاب کنید.",
+        "top" => "این اشتراک در بالاترین سطح (⚡ Kanki VPN) است.",
         "inactive" => "اول اشتراک را تمدید کنید، بعد ارتقا دهید.",
         "plan" => "این پلن برای ارتقای این اشتراک ارائه نمی‌شود.",
         _ => "این اشتراک پیدا نشد.",

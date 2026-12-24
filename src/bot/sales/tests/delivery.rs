@@ -355,7 +355,7 @@ async fn the_guide_by_device_and_app() {
     tap(&bot, c, &format!("hw:{}:a:v", basic.id)).await;
     let t = last(&log, c);
     assert!(t.contains("🚀 v2rayNG") && t.contains(&crate::api::account_link(&bot.app, &basic)));
-    assert!(has(&log, c, "https://fi.example.com/dl/v2rayng-apk"));
+    assert!(has(&log, c, "https://fi.example.com/dl/app/v2rayng-apk"));
     // AmneziaVPN: the store, then its backup file
     tap(&bot, c, &format!("hw:{}:a:z", pro.id)).await;
     assert!(last(&log, c).contains("4️⃣") && has(&log, c, AMNEZIA_PLAY));

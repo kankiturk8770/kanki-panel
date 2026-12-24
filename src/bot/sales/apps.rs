@@ -37,56 +37,75 @@ fn app_step_kb() -> Value {
 }
 
 impl Bot {
-    /// "Download the app": a button per phone type when the files are uploaded in the panel
-    /// (the bot sends the file itself), else the download link of the settings.
-    pub(super) fn app_menu(&self, with_back: bool) -> (String, Kb) {
-        let files = crate::apps::list(&self.app);
-        let l = self.db().get("app_link");
+    /// The Kanki app's downloads: a line and a button for each file the bot has (one a phone type, then Windows), else for
+    /// the owner's link of that system
+    fn app_files(&self) -> (Vec<String>, Kb) {
+        let mut lines = vec![];
         let mut rows: Kb = vec![];
-        let text = if files.is_empty() {
-            format!(
-                "📱 <b>دانلود اپلیکیشن {}</b>\n\n{}\n\n{}",
-                self.brand(),
-                if l.is_empty() {
-                    "▫️ فایل نصب به‌زودی اینجا قرار می‌گیرد.".to_string()
-                } else {
-                    ltr(&esc(&l))
-                },
-                self.tx("txt_app")
-            )
-        } else {
-            let ver = files
-                .iter()
-                .map(|f| f.version.clone())
-                .find(|v| !v.is_empty())
-                .map(|v| format!(" · {}", ltr(&esc(&v))))
-                .unwrap_or_default();
-            let mut facts = vec![];
-            for f in &files {
-                let (title, hint) = crate::apps::title(&f.abi);
-                facts.push(fact(title, hint));
-                rows.push(vec![b(
-                    &format!("⬇️ {} · {}", title, mb(f.size)),
-                    &format!("apk:{}", f.abi),
-                )]);
-            }
-            let t = page(
-                &format!("📱 دانلود {}{}", self.brand(), ver),
-                &[
-                    &facts.join("\n"),
-                    &self.tx("txt_app"),
-                    "👇 نسخه‌ی خود را انتخاب کنید:",
-                ],
-            );
-            t
+        let mut add = |abi: &str, size: Option<u64>, target: String| {
+            let (title, hint) = crate::apps::title(abi);
+            let icon = if abi == "windows" { "💻" } else { "🔹" };
+            lines.push(format!("{} <b>{}:</b> {}", icon, title, hint));
+            let size = size.map(|n| format!(" · {}", mb(n))).unwrap_or_default();
+            rows.push(vec![b(&format!("⬇️ {}{}", title, size), &target)]);
         };
-        if let Some(r) = self.guide_row() {
-            rows.push(r);
+        let link = |k: &str| https_link(&self.db().get(k)).map(|l| format!("url:{}", l));
+        let phones = crate::apps::phones(&self.app);
+        for f in &phones {
+            add(&f.abi, Some(f.size), format!("apk:{}", f.abi));
         }
+        if let Some(l) = link("app_link").filter(|_| phones.is_empty()) {
+            add("universal", None, l);
+        }
+        match crate::apps::get_file(&self.app, "windows") {
+            Some(f) => add("windows", Some(f.size), "apk:windows".into()),
+            None => {
+                if let Some(l) = link("win_link") {
+                    add("windows", None, l);
+                }
+            }
+        }
+        (lines, rows)
+    }
+
+    /// «📲 دانلود اپلیکیشن Kanki VPN»: every file with what it is for, the connection tutorials and the login code's guide.
+    /// `with_back`: a page of the education center (else a message of its own, from the mini app or under an account)
+    pub(super) fn app_menu(&self, with_back: bool) -> (String, Kb) {
+        let (lines, mut rows) = self.app_files();
+        let version = crate::apps::list(&self.app)
+            .into_iter()
+            .map(|f| f.version)
+            .find(|v| !v.is_empty())
+            .map(|v| format!(" <i>(نسخه‌ی {})</i>", ltr(&esc(&v))))
+            .unwrap_or_default();
+        let head = format!("📲 <b>دانلود اپلیکیشن {}</b>{}", self.brand(), version);
+        let parts = if lines.is_empty() {
+            vec![head, "▫️ فایل نصب به‌زودی اینجا قرار می‌گیرد.".to_string()]
+        } else {
+            vec![
+                head,
+                "برای نصب روی دستگاه خود، نسخه‌ی مناسب را انتخاب کنید:".to_string(),
+                lines.join("\n"),
+                format!(
+                    "🍎 <i>کاربر آیفون هستید؟</i> برای {} از سرویس‌های <b>{}</b> یا <b>{}</b> استفاده کنید (راهنما در مرکز آموزش).",
+                    ltr("iOS"),
+                    ltr("V2Ray"),
+                    ltr("Amnezia")
+                ),
+                self.tx("txt_app"),
+            ]
+        };
+        let videos = self.videos_for(|app, _| app == "k");
+        if videos.is_empty() {
+            rows.extend(self.guide_row());
+        } else {
+            rows.extend(videos);
+        }
+        rows.push(vec![b("🔑 راهنمای کد ورود", "ed:k")]);
         if with_back {
-            rows.push(vec![b(&self.bt("back"), "home")]);
+            rows.push(vec![b(&self.bt("back"), "guide")]);
         }
-        (text, rows)
+        (parts.join("\n\n"), rows)
     }
 
     /// The "download the app" message in the customer's chat (from the mini app)
@@ -101,7 +120,7 @@ impl Bot {
         let Some(f) = crate::apps::get_file(&self.app, abi) else {
             self.send(
                 chat,
-                "⚠️ <b>نسخه‌ی تازه‌ای آمده است</b>\n\n▫️ دوباره «📱 دانلود اپلیکیشن» را بزنید.",
+                "⚠️ <b>نسخه‌ی تازه‌ای آمده است</b>\n\n▫️ دوباره از «مرکز آموزش و دانلود اپ‌ها» دانلود کنید.",
                 None,
             )
             .await;

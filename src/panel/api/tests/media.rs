@@ -164,6 +164,7 @@ async fn the_pages_take_their_own_media_and_say_kanki_vpn() {
     assert!(!mini.contains("github.com"));
     for x in mini.split("'/dl/").skip(1) {
         let name = x.split('\'').next().unwrap_or("");
-        assert!(crate::clientdl::OLD.contains(&name), "{}", name);
+        let app = name.strip_prefix("app/").unwrap_or("");
+        assert!(crate::clientdl::client(app).is_some(), "{}", name);
     }
 }

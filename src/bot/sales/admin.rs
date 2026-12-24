@@ -17,7 +17,7 @@ fn typed_change(w: &Wait) -> String {
         Wait::Rename(id) => format!("account:{}:rename", id),
         Wait::PlanField(id, f) => format!("plan:{}:{}", id, f),
         Wait::Price(k) => format!("price:{}", k),
-        Wait::Broadcast(_) => "message-to-all".into(),
+        Wait::Broadcast(..) => "message-to-all".into(),
         Wait::Guide(_) => "guide".into(),
         Wait::AppFile(_) => "app-file".into(),
         _ => String::new(),
@@ -28,6 +28,14 @@ fn typed_change(w: &Wait) -> String {
 pub(super) fn to_menu() -> Vec<(String, String)> {
     vec![b("⬅️ پنل مدیریت", "adm")]
 }
+
+/// The buttons a message to all may carry: (its letter, the button's key, the page it opens)
+const SAY_BTNS: &[(char, &str, &str)] = &[
+    ('u', "guide_upd", "ed:u"),
+    ('s', "support", "support"),
+    ('m', "my", "my"),
+    ('b', "buy", "buy"),
+];
 
 impl Bot {
     /// What an admin did in the chat, in the panel's audit (who and what, never a value)
@@ -76,7 +84,7 @@ impl Bot {
             "make" => self.make_page(uid, chat, mid).await,
             "plans" => self.plans_page(chat, mid).await,
             "price" => self.price_page(chat, mid).await,
-            "say" => self.say_page(chat, mid).await,
+            "say" => self.say_page(chat, mid, "").await,
             "guides" => self.videos_page(chat, mid).await,
             "apps" => self.apps_page(uid, chat, mid).await,
             "looks" => self.looks_page(chat, mid).await,
@@ -132,7 +140,7 @@ impl Bot {
             Wait::Rename(id) => self.rename_typed(uid, chat, id, text).await,
             Wait::PlanField(id, f) => self.plan_typed(uid, chat, id, &f, text).await,
             Wait::Price(k) => self.price_typed(uid, chat, &k, text).await,
-            Wait::Broadcast(pin) => self.say_typed(chat, pin, m).await,
+            Wait::Broadcast(pin, under) => self.say_typed(chat, pin, &under, m).await,
             Wait::Guide(step) => self.video_typed(uid, chat, step, text, m).await,
             Wait::AppFile(step) => self.app_file_typed(uid, chat, step, m).await,
             Wait::Gift(ask) => self.gift_typed(uid, chat, ask, text).await,
@@ -156,30 +164,65 @@ impl Bot {
         self.edit(chat, mid, t, Some(kb)).await
     }
 
-    /// «📣 پیام همگانی»
-    async fn say_page(&self, chat: i64, mid: i64) {
-        let rows = vec![
-            vec![
-                b("📣 فرستادن", "say:send"),
-                b("📌 فرستادن و سنجاق", "say:pin"),
-            ],
-            to_menu(),
-        ];
-        let t = "📣 <b>پیام همگانی</b>\n\n▫️ برای همه‌ی کاربران ربات\n▫️ متن، عکس، ویدیو یا فایل\n\n👇 انتخاب کنید:";
+    /// «📣 پیام همگانی»: the buttons it carries are switched on here (`on`: their letters), then it is sent
+    async fn say_page(&self, chat: i64, mid: i64, on: &str) {
+        let mut rows = grid(
+            SAY_BTNS
+                .iter()
+                .map(|(c, key, _)| {
+                    let chosen = on.contains(*c);
+                    let next: String = SAY_BTNS
+                        .iter()
+                        .map(|x| x.0)
+                        .filter(|x| on.contains(*x) != (x == c))
+                        .collect();
+                    let mark = if chosen { "✅" } else { "▫️" };
+                    let name = crate::buttons::without_lead_emoji(&self.bt(key));
+                    b(&format!("{} {}", mark, name), &format!("say:with:{}", next))
+                })
+                .collect(),
+            2,
+        );
+        rows.push(vec![
+            b("📣 فرستادن", &format!("say:send:{}", on)),
+            b("📌 فرستادن و سنجاق", &format!("say:pin:{}", on)),
+        ]);
+        rows.push(to_menu());
+        let t = "📣 <b>پیام همگانی</b>\n\n▫️ برای همه‌ی کاربران ربات\n▫️ متن، عکس، ویدیو یا فایل\n▫️ دکمه‌های زیر پیام اختیاری است؛ هر کدام را که می‌خواهید روشن کنید\n\n👇 انتخاب کنید:";
         self.edit(chat, mid, t, Some(ik(rows))).await
     }
 
-    async fn say_tap(&self, uid: i64, chat: i64, mid: i64, how: &str) {
-        let w = Wait::Broadcast(how == "pin");
+    /// `say:with|send|pin:<letters>`
+    async fn say_tap(&self, uid: i64, chat: i64, mid: i64, rest: &str) {
+        let (how, on) = rest.split_once(':').unwrap_or((rest, ""));
+        if !matches!(how, "send" | "pin") {
+            return self.say_page(chat, mid, on).await;
+        }
+        let w = Wait::Broadcast(how == "pin", on.into());
         self.ask_page(uid, chat, mid, w, "📣 پیام را بفرستید:", "a:say")
             .await
     }
 
-    async fn say_typed(&self, chat: i64, pin: bool, m: &Value) {
+    /// The buttons under a message to all: each opens its page as a new message, so the message itself stays
+    fn say_kb(&self, on: &str) -> Option<Value> {
+        let rows: Kb = SAY_BTNS
+            .iter()
+            .filter(|(c, _, _)| on.contains(*c))
+            .map(|(_, key, page)| {
+                let to = match self.support_link().filter(|_| *key == "support") {
+                    Some(l) => format!("url:{}", l),
+                    None => format!("{}{}", AS_NEW, page),
+                };
+                vec![b(&self.bt(key), &to)]
+            })
+            .collect();
+        (!rows.is_empty()).then(|| ik(rows))
+    }
+
+    async fn say_typed(&self, chat: i64, pin: bool, under: &str, m: &Value) {
         self.send(chat, "⏳ در حال فرستادن…", None).await;
-        let n = self
-            .broadcast(chat, m["message_id"].as_i64().unwrap_or(0), pin)
-            .await;
+        let id = m["message_id"].as_i64().unwrap_or(0);
+        let n = self.broadcast(chat, id, pin, self.say_kb(under)).await;
         let t = page(
             "✅ پیام فرستاده شد",
             &[&fact("برای", &format!("{} نفر", n))],

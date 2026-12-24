@@ -64,7 +64,7 @@ pub(super) fn plan_label(p: &Plan, active: bool) -> String {
         "نامحدود".into()
     };
     let dur = match p.days {
-        0 => "بی‌پایان".to_string(),
+        0 => "نامحدود".to_string(),
         30 => "یک‌ماهه".to_string(),
         d if d % 30 == 0 => format!("{} ماهه", d / 30),
         d => format!("{} روزه", d),
@@ -109,7 +109,7 @@ pub(super) struct Plan {
     pub(super) old_toman: i64,
 }
 
-/// The tier's short name for one line (3.82: «💠 V2Ray», «💠 آمنزیا و وایرگارد», «👑 Kanki VPN»), a Latin name isolated
+/// The tier's short name for one line («🔸 V2Ray», «🔹 Amnezia و WireGuard», «⚡ Kanki VPN»), a Latin name isolated
 pub(super) fn tier_name(t: crate::access::Tier) -> String {
     let (icon, name) = t.badge().split_once(' ').unwrap_or(("", t.badge()));
     if name.is_ascii() {
@@ -149,10 +149,7 @@ pub(super) fn plan_facts(p: &Plan) -> String {
 
 /// The tier's icon alone (beside a service in «سرویس‌های من»)
 pub(super) fn tier_icon(t: crate::access::Tier) -> &'static str {
-    match t {
-        crate::access::Tier::Basic | crate::access::Tier::Pro => "💠",
-        crate::access::Tier::Vip => "👑",
-    }
+    t.badge().split(' ').next().unwrap_or_default()
 }
 
 /// The apps that fit a tier, in the order they are recommended: v = a V2Ray app, k = the Kanki app (VIP only),
@@ -165,16 +162,16 @@ pub(super) fn tier_apps(t: crate::access::Tier) -> &'static [&'static str] {
     }
 }
 
-/// The three tiers a plan can sell, in the shop's order: (tier, its full-width button, the head of its plans). No core's
-/// name in the customer's copy, only what each one does for them. Every line starts with a right-to-left mark and each Latin
-/// name is isolated (U+2066 … U+2069), so Telegram on Android, iOS and desktop never reverses it.
+/// The three tiers a plan can sell, in the shop's order: (tier, its full-width button, the head of its plans). What each one
+/// is for and on which devices, never a core's name. Each Latin name is isolated (U+2066 … U+2069), so Telegram on Android,
+/// iOS and desktop never reverses the line.
 pub(super) const SERVICES: &[(&str, &str, &str)] = &[
-    ("basic", "\u{200F}💠 اشتراک 🔸 کانفیگ \u{2066}V2Ray\u{2069} 🔸 اقتصادی",
-     "\u{200F}💠 <b>اشتراک 🔸 کانفیگ \u{2066}V2Ray\u{2069} 🔸 اقتصادی</b>\n\n\u{200F}🌐 لینک اشتراک اختصاصی و پرسرعت\n\u{200F}مناسب وب‌گردی، دانلود، یوتیوب و اینستاگرام\n\n\u{200F}📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n\n\u{200F}📲 برنامه‌ها: \u{2066}V2Box · v2rayNG · v2rayN\u{2069}"),
-    ("pro", "\u{200F}💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای",
-     "\u{200F}💠 <b>اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای</b>\n\n\u{200F}🛡️ اتصال پایدار و ضدقطعی با یک فایل آماده\n\u{200F}مناسب وب‌گردی، گیم و عبور از اختلالات شدید اینترنت\n\n\u{200F}📱 دستگاه‌ها: اندروید · آیفون · ویندوز\n\n\u{200F}📲 برنامه‌ها: \u{2066}AmneziaVPN · WireGuard\u{2069}"),
-    ("vip", "\u{200F}👑 اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی",
-     "\u{200F}👑 <b>اپلیکیشن 🔸 \u{2066}Kanki VPN\u{2069} 🔸 اختصاصی</b>\n\n\u{200F}⚡ اتصال با یک کلیک، بدون دردسر کپی کانفیگ\n\u{200F}پینگ پایین و ثابت برای گیم، دی‌ان‌اس گیمینگ و سرورهای خلوت اختصاصی\n\n\u{200F}✨ امکانات:\n\u{200F}▫️ حالت گیمینگ (پینگ پایین و بدون نوسان)\n\u{200F}▫️ ضد فیلترینگ هوشمند\n\u{200F}▫️ دی‌ان‌اس گیمینگ اختصاصی\n\u{200F}▫️ سرورهای خلوت و پرسرعت\n\n\u{200F}💻 قابل نصب روی: اندروید و ویندوز\n\u{200F}🔑 تحویل فوری کد فعال‌سازی بعد از خرید"),
+    ("vip", "\u{200F}⚡ اپ اختصاصی \u{2066}Kanki VPN\u{2069} (اندروید و ویندوز)",
+     "⚡ <b>اپلیکیشن اختصاصی \u{2066}Kanki VPN\u{2069}</b> (اندروید و ویندوز)\n\nاتصال با یک کلیک، بدون نیاز به کپی کانفیگ.\n\n✨ <b>امکانات</b>\n▫️ حالت گیمینگ با پینگ ثابت\n▫️ \u{2066}DNS\u{2069} اختصاصی\n▫️ سیستم هوشمند عبور از اختلال\n▫️ سرورهای خلوت و پرسرعت\n\n🔑 کد فعال‌سازی بلافاصله پس از پرداخت تحویل داده می‌شود.\n🍎 برای آیفون، سرویس \u{2066}V2Ray\u{2069} یا \u{2066}Amnezia\u{2069} را انتخاب کنید."),
+    ("pro", "\u{200F}🔹 \u{2066}Amnezia\u{2069} و \u{2066}WireGuard\u{2069} (همه‌ی دستگاه‌ها)",
+     "🔹 <b>اشتراک حرفه‌ای \u{2066}Amnezia\u{2069} و \u{2066}WireGuard\u{2069}</b>\n\nبالاترین پایداری در زمان اختلالات شدید اینترنت، اتصال با یک فایل آماده؛ گزینه‌ای ایده‌آل برای گیمرها و کاربران آیفون.\n\n📱 دستگاه‌ها: آیفون · اندروید · ویندوز\n📲 برنامه‌ها: \u{2066}AmneziaVPN · AmneziaWG · WireGuard\u{2069}"),
+    ("basic", "\u{200F}🔸 اشتراک \u{2066}V2Ray\u{2069} (به‌صرفه، همه‌ی دستگاه‌ها)",
+     "🔸 <b>اشتراک استاندارد \u{2066}V2Ray\u{2069}</b>\n\nلینک اشتراک پرسرعت با قابلیت سوییچ خودکار روی چند لوکیشن؛ عالی برای وب‌گردی، یوتیوب، اینستاگرام و دانلود.\n\n📱 دستگاه‌ها: همه‌ی دستگاه‌ها (آیفون · اندروید · ویندوز · مک)\n📲 برنامه‌ها: \u{2066}V2Box · v2rayNG · v2rayN\u{2069}"),
 ];
 
 /// 3.82: a tier's head with its locations: the exit countries of the servers tagged for it in the panel
@@ -197,8 +194,8 @@ pub(super) fn tier_head(app: &crate::App, svc: &str) -> String {
     format!("{}\n\n{}📍 لوکیشن‌ها:\n{}{}", head, RLM, RLM, line)
 }
 
-/// A plan's button inside its category, one a row, short enough for a phone (≤ 38 characters, never clipped):
-/// «🔥 50 گیگ · 30 روزه · 1 کاربر | 125,000 ت»
+/// A plan's button inside its category, one a row, short enough for a phone: its size and price, and what its badge says
+/// beside its icon: «🔥 80 گیگ · 30 روزه · 2 کاربر | 200,000 ت (پرفروش)»
 pub(super) fn plan_button(p: &Plan) -> String {
     let vol = if p.gb > 0.0 {
         gb_fa(p.gb)
@@ -208,9 +205,13 @@ pub(super) fn plan_button(p: &Plan) -> String {
     let dur = if p.days > 0 {
         format!("{} روزه", p.days)
     } else {
-        "بی‌پایان".into()
+        "نامحدود".into()
     };
-    let mark = p.badge.split_whitespace().next().filter(|e| icon_word(e));
+    let (mark, says) = match p.badge.trim().split_once(' ') {
+        Some((icon, says)) if icon_word(icon) => (icon, says.trim()),
+        _ if icon_word(p.badge.trim()) => (p.badge.trim(), ""),
+        _ => ("", p.badge.trim()),
+    };
     let t = format!(
         "{} · {} · {} کاربر | {}",
         vol,
@@ -218,10 +219,16 @@ pub(super) fn plan_button(p: &Plan) -> String {
         p.conns.max(1),
         fa_price(p.toman)
     );
-    match mark {
-        Some(m) => format!("{}{} {}", RLM, m, t),
-        None => format!("{}{}", RLM, t),
+    let mut out = String::from(RLM);
+    if !mark.is_empty() {
+        out.push_str(mark);
+        out.push(' ');
     }
+    out.push_str(&t);
+    if !says.is_empty() {
+        out.push_str(&format!(" ({})", says));
+    }
+    out
 }
 
 /// Every plan with whether it is on sale (active = 1; custom ones are active = 2)

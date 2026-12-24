@@ -175,6 +175,7 @@ impl Db {
                 .map_err(|e| format!("database {}: the copy before 4.4: {}", path, e))?;
         }
         step("one shop, one gift section (4.4)", migrate_lean(&c))?;
+        step("the plan labels", migrate_plan_labels(&c))?;
         // keep logs bounded
         trim_logs(&c);
         let db = Db(Mutex::new(c), Memo::default(), Kept::default());

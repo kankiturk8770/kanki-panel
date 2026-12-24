@@ -336,7 +336,7 @@ async fn the_owner_sends_the_app_files() {
     meet(&bot, c, "Cat");
     bot.db().set("app_link", "https://example.com/app");
     tap(&bot, c, "app").await;
-    assert!(last(&log, c).contains("https://example.com/app"));
+    assert!(has(&log, c, "https://example.com/app") && !has(&log, c, "apk:windows"));
     tap(&bot, ADMIN, "f:new").await;
     bot.on_message(&doc(ADMIN, "X1", "notes.txt")).await;
     assert!(last(&log, ADMIN).contains("این فایل نیست") && last(&log, ADMIN).contains("arm64"));
@@ -413,6 +413,61 @@ async fn a_message_to_everybody() {
     // one message only: the next one is not sent to anybody
     say(&bot, ADMIN, "x").await;
     assert_eq!(count(&log, "copyMessage", 7001), 1);
+}
+
+/// The buttons under a message to all are the ones the owner switched on; a tap opens their page as a new message, so the
+/// message stays in the chat
+#[tokio::test]
+async fn a_message_to_everybody_carries_the_chosen_buttons() {
+    let (bot, log) = bot().await;
+    let c = 7003;
+    meet(&bot, c, "Sara");
+    bot.db().set("support", "@kanki_support");
+    let sent = || {
+        let all = log.lock().unwrap();
+        let v = all
+            .iter()
+            .rev()
+            .find(|(m, v)| m == "copyMessage" && v["chat_id"] == c);
+        v.unwrap().1["reply_markup"]["inline_keyboard"].clone()
+    };
+    tap(&bot, ADMIN, "a:say").await;
+    tap(&bot, ADMIN, "say:send:").await;
+    say(&bot, ADMIN, "سلام").await;
+    assert_eq!(sent(), Value::Null, "none by default");
+    // one on, a second on, the first off again
+    tap(&bot, ADMIN, "a:say").await;
+    for (at, next) in [(0, "say:with:u"), (1, "say:with:us")] {
+        assert_eq!(buttons(&log, ADMIN)[at].1, next);
+        tap(&bot, ADMIN, next).await;
+    }
+    assert_eq!(buttons(&log, ADMIN)[0].1, "say:with:s");
+    tap(&bot, ADMIN, "say:pin:us").await;
+    say(&bot, ADMIN, "سلام").await;
+    let kb = sent();
+    assert_eq!(
+        (does(&kb[0][0]), does(&kb[1][0])),
+        (
+            "new:ed:u".to_string(),
+            "https://t.me/kanki_support".to_string()
+        )
+    );
+    let (edits, new) = (
+        count(&log, "editMessageText", c),
+        count(&log, "sendMessage", c),
+    );
+    tap(&bot, c, "new:ed:u").await;
+    assert!(last(&log, c).contains("آپدیت ساب‌لینک و رفع مشکل"));
+    assert_eq!(
+        (
+            count(&log, "editMessageText", c),
+            count(&log, "sendMessage", c)
+        ),
+        (edits, new + 1)
+    );
+    // an owner's page is not opened by the prefix for a customer
+    tap(&bot, c, "new:say:send:u").await;
+    assert!(!last(&log, c).contains("پیام را بفرستید"));
 }
 
 /// Two owners change the tutorials at the same moment: neither loses the other's

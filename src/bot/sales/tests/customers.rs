@@ -310,6 +310,120 @@ async fn an_invite_pays_both_sides() {
         assert!(t.contains(x), "{}: {}", x, t);
     }
     assert!(has(&log, host, &format!("copy:{}", link)));
+    // the ready message says what the friend gets, and the link goes with it
+    let share = buttons(&log, host)
+        .into_iter()
+        .find(|b| b.1.starts_with("https://t.me/share/url?"))
+        .unwrap()
+        .1;
+    for x in ["10% تخفیف خرید اول", "تست رایگان", "Kanki VPN"] {
+        assert!(share.contains(&url_enc(x)), "{}: {}", x, share);
+    }
+    assert!(share.contains(&format!("url={}", url_enc(&link))));
+}
+
+/// «بازگشت» never leaves a second page in the chat: from the invite page (its link is not a config), from a service's page
+/// (its link is always there again); only a delivered message stays as it is
+#[tokio::test]
+async fn the_way_back_edits_the_page() {
+    let (bot, log) = bot().await;
+    let db = bot.db();
+    db.set("bot_username", "kanki_test_bot");
+    db.set("sub_base", "https://sub.example.com");
+    let c = 7411;
+    meet(&bot, c, "Sara");
+    let u = account(&bot, c, "basic", "order #1");
+    // a tap under a message with this text
+    let under = |data: String, text: String| {
+        let bot = bot.clone();
+        async move {
+            let q = json!({"id": "q", "from": person(&bot, c), "data": data,
+                "message": {"message_id": 77, "chat": {"id": c, "type": "private"}, "text": text}});
+            bot.on_callback(&q).await;
+        }
+    };
+    let new = || count(&log, "sendMessage", c);
+    tap(&bot, c, "ref").await;
+    let (page, was) = (last(&log, c), new());
+    assert!(page.contains("https://t.me/kanki_test_bot?start=ref_"));
+    under("home".into(), page).await;
+    assert_eq!(new(), was, "the invite page became the menu");
+    tap(&bot, c, &format!("acc:{}", u.id)).await;
+    let (page, was) = (last(&log, c), new());
+    assert!(page.contains("/sub/h/") && has(&log, c, "back:my"));
+    under("back:my".into(), page.clone()).await;
+    assert_eq!(new(), was, "the service's page became the list");
+    // the same link in a delivered message: a menu opens under it
+    under("my".into(), page).await;
+    assert_eq!(new(), was + 1);
+}
+
+/// The education center: a pinned tutorial stands on its device's page, the others in a list of their own; the login code's
+/// page gives a customer only their own codes
+#[tokio::test]
+async fn the_education_center_has_every_tutorial_once() {
+    let (bot, log) = bot().await;
+    let db = bot.db();
+    db.set("sub_base", "https://sub.example.com");
+    db.set("app_link", "https://example.com/kanki.apk");
+    let video = |id: i64, title: &str, pin: &[&str]| json!({"id": id, "title": title, "kind": "video", "file": "F", "caption": "", "for": pin});
+    let (c, other) = (7421, 7422);
+    meet(&bot, c, "Sara");
+    meet(&bot, other, "Ali");
+    tap(&bot, c, "guide").await;
+    assert!(!has(&log, c, "ed:v"), "no list without a tutorial for it");
+    bot.save_guides(&[
+        video(1, "اندروید", &["v:a", "z:a"]),
+        video(2, "ویندوز", &["v:w"]),
+        video(3, "کانکی", &["k:a"]),
+        video(4, "آپدیت", &["u:s"]),
+        video(5, "معرفی", &[]),
+    ]);
+    tap(&bot, c, "guide").await;
+    let main: Vec<String> = buttons(&log, c).into_iter().map(|b| b.1).collect();
+    assert_eq!(
+        main,
+        ["app", "ed:a", "ed:i", "ed:d", "ed:u", "ed:v", "home"]
+    );
+    for (page, id) in [
+        ("ed:a", 1),
+        ("ed:d", 2),
+        ("app", 3),
+        ("ed:u", 4),
+        ("ed:v", 5),
+    ] {
+        tap(&bot, c, page).await;
+        let seen: Vec<String> = buttons(&log, c)
+            .into_iter()
+            .map(|b| b.1)
+            .filter(|d| d.starts_with("gd:"))
+            .collect();
+        assert_eq!(seen, [format!("gd:{}", id)], "{}", page);
+    }
+    tap(&bot, c, "ed:d").await;
+    assert!(has(&log, c, "https://sub.example.com/dl/app/hiddify-mac"));
+    // the mini app's guide lists the same tutorials and has them sent to the chat, each as a new message
+    let listed = bot.lessons();
+    assert_eq!(listed.len(), 5);
+    assert_eq!(listed[0]["for"], json!(["v:a", "z:a"]));
+    assert!(listed[0]["file"].is_null(), "a file's id stays in the bot");
+    let videos = count(&log, "sendVideo", c);
+    assert_eq!(bot.send_lesson(c, "gd", "2").await, Some(true));
+    assert_eq!(count(&log, "sendVideo", c), videos + 1);
+    assert_eq!(bot.send_lesson(c, "ed", "i").await, Some(true));
+    assert!(plain(&last(&log, c)).contains("آیفون"));
+    assert_eq!(bot.send_lesson(c, "app", "a").await, Some(true));
+    for (kind, which) in [("gd", "9"), ("gd", "x"), ("ed", "k"), ("cfg", "w")] {
+        assert_eq!(bot.send_lesson(c, kind, which).await, None);
+    }
+    // the code: one's own only
+    let (mine, theirs) = (
+        account(&bot, c, "vip", "order #1"),
+        account(&bot, other, "vip", "order #2"),
+    );
+    tap(&bot, c, "ed:k").await;
+    assert!(has(&log, c, &format!("copy:{}", mine.sub_code())));
+    assert!(!has(&log, c, &format!("copy:{}", theirs.sub_code())));
 }
 
 /// No reward for inviting oneself or in a loop; an inviter without an account keeps the reward for later
@@ -366,7 +480,8 @@ async fn every_page_of_a_customer_opens() {
     tap(&bot, c, "home").await;
     let seen = walk(&bot, &log, c, "home", &[]).await;
     for d in [
-        "buy", "renew", "trial", "my", "app", "guide", "ref", "support", "disc", "pay:card",
+        "buy", "trial", "my", "guide", "app", "ed:a", "ed:i", "ed:d", "ed:u", "ed:k", "ref",
+        "support", "disc", "pay:card",
     ] {
         assert!(
             seen.iter().any(|x| x == d),
