@@ -293,13 +293,35 @@ pub(super) fn link_tags(link: &str) -> Vec<String> {
             .to_ascii_uppercase()
     };
     if scheme != "hysteria2" && scheme != "hy2" {
+        // the way it is carried is always said, TCP too: two REALITY configs of one country differ only there
         for x in [of("security="), of("type=")] {
-            if !["", "NONE", "TCP", "RAW"].contains(&x.as_str()) {
-                v.push(x);
+            match x.as_str() {
+                "" | "NONE" => {}
+                "RAW" => v.push("TCP".to_string()),
+                _ => v.push(x),
             }
         }
     }
     v
+}
+
+/// The port a V2Ray link connects to (0: not readable from the link, like a VMess one)
+pub(super) fn link_port(link: &str) -> u16 {
+    link.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .and_then(|at| at.rsplit_once('@'))
+        .and_then(|(_, host)| host.rsplit_once(':'))
+        .and_then(|(_, port)| port.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The bot's address that opens the customer's renewals ("" while no bot is set)
+fn renew_link(app: &App) -> String {
+    let me = app.db.get("bot_username");
+    if me.is_empty() || !me.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return String::new();
+    }
+    format!("https://t.me/{}?start=renew", me)
 }
 
 /// What the browser's page shows, and nothing more: the account's summary, each V2Ray config (its name and what it is,
@@ -309,7 +331,12 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
     let sub = u.sub_code();
     let v2: Vec<Value> = v2_confs(app, u)
         .iter()
-        .map(|c| json!({ "cc": c.cc, "name": c.name, "tags": link_tags(&c.link) }))
+        .map(|c| {
+            json!({
+                "cc": c.cc, "name": c.name, "tags": link_tags(&c.link), "fa": country_fa(&c.cc), "flag": crate::amnezia::flag(&c.cc),
+                "n": c.n, "note": c.note, "via": c.via.as_str(), "port": link_port(&c.link),
+            })
+        })
         .collect();
     let mut wg: Vec<Value> = vec![];
     for n in user_nodes(app, u) {
@@ -347,7 +374,9 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
         "tier": u.tier().as_str(), "tier_name": u.tier().label(), "strict": u.strict,
         "sections": { "v2ray": show_v2, "amnezia": backup, "wg": wg.iter().any(|x| x["proto"] == "WG") },
         "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at, "max_conn": u.max_conn,
-        "last_seen": u.last_seen, "support": app.db.get("support"),
+        // the running period, for «time left» as a part of it
+        "start_ts": app.db.period_start(u),
+        "last_seen": u.last_seen, "support": app.db.get("support"), "renew": renew_link(app),
         // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
         "link": account_link(app, u),
         "v2": v2, "wg": wg, "amnezia": backup,
