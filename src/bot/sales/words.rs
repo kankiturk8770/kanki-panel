@@ -50,19 +50,18 @@ pub(super) fn https_link(s: &str) -> Option<String> {
     ok.then(|| l.to_string())
 }
 
-/// The welcome (/start and the main menu), short enough for one phone screen; `{brand}` is the brand name (setting
-/// `brand_name`), `{locations}` the countries of the servers that serve customers now («هلند، سوئد و ترکیه»)
-pub(super) const WELCOME: &str = "⚡ <b>به {brand} خوش آمدید</b>\nدسترسی آزاد، پایدار و بدون افت سرعت؛ طراحی‌شده برای شرایط اینترنت ایران.\n\n🔹 <b>اپلیکیشن اختصاصی تک‌کلیک</b> (اندروید و ویندوز)\n🔹 <b>سرویس‌های \u{2066}V2Ray\u{2069} و \u{2066}Amnezia\u{2069}</b> (قابل استفاده روی آیفون و همه‌ی دستگاه‌ها)\n🔹 <b>سرورهای اختصاصی و خلوت</b> در {locations}\n🔹 <b>تحویل آنی و خودکار</b> بلافاصله پس از پرداخت\n\n👇 برای شروع، یکی از گزینه‌های زیر را انتخاب کنید:";
+/// The welcome (/start and «🏠 منوی اصلی»), short enough for one phone screen; `{brand}` is the configured brand name (setting `brand_name`, default «کانکی»)
+pub(super) const WELCOME: &str = "👋 <b>به {brand} خوش آمدید</b>\n\n▫️ تحویل فوری بعد از پرداخت\n▫️ سرعت بالا و اتصال پایدار\n▫️ پشتیبانی همیشه در دسترس\n\n👇 از منوی زیر انتخاب کنید:";
 
 /// The brand name when the admin set none
-pub(crate) const BRAND_DEFAULT: &str = "Kanki VPN";
+pub(crate) const BRAND_DEFAULT: &str = "کانکی وی‌پی‌ان";
 
 /// Messages the admin can rewrite from the bot: (setting key, default, title). HTML (<b>, <i>, <code>) is allowed.
 pub(super) const TEXTS: &[(&str, &str, &str)] = &[
     ("welcome", WELCOME, "پیام خوش‌آمد (منوی اصلی)"),
     (
         "txt_menu",
-        "👇 یکی از گزینه‌های زیر را انتخاب کنید:",
+        "👇 از منوی زیر انتخاب کنید:",
         "جواب پیام‌های بی‌ربط",
     ),
     ("txt_cats", BUY_HEAD, "بالای صفحه‌ی خرید"),
@@ -88,12 +87,12 @@ pub(super) const TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "txt_app",
-        "🔑 پس از نصب، کافی است کد فعال‌سازی سرویس خود (کد ورود) را وارد کنید و با یک کلیک متصل شوید.",
+        "🔑 بعد از نصب، کد ورود خود را وارد کنید.",
         "زیر لینک دانلود اپ",
     ),
     (
         "txt_guides",
-        "🎬 <b>آموزش‌های ویدیویی</b>\n\n👇 آموزش مورد نظرتان را انتخاب کنید:",
+        "🎬 <b>آموزش ویدیویی</b>\n\n👇 آموزش خود را انتخاب کنید:",
         "بالای فهرست آموزش‌ها",
     ),
 ];
@@ -368,14 +367,9 @@ pub(super) fn card_digits(s: &str) -> String {
     }
 }
 
-/// The brand customers see (setting `brand_name`), HTML-escaped; a Latin name isolated, so a Persian line never turns it
+/// The brand customers see (setting `brand_name`, «کانکی» when empty), HTML-escaped
 pub(crate) fn brand_of(db: &crate::db::Db) -> String {
-    let b = brand_raw(db);
-    if b.is_ascii() {
-        ltr(&esc(&b))
-    } else {
-        esc(&b)
-    }
+    esc(&brand_raw(db))
 }
 
 /// A Telegram bot username as getMe gives it (5–32 of `[A-Za-z0-9_]`)
@@ -392,26 +386,12 @@ pub(crate) fn brand_raw(db: &crate::db::Db) -> String {
 pub(super) fn brand_now(db: &crate::db::Db) -> String {
     let b = db.get("brand_name");
     let b = b.trim();
-    let b = if b.is_empty() { BRAND_DEFAULT } else { b };
-    b.chars().filter(|c| !c.is_control()).take(32).collect()
-}
-
-/// «هلند، سوئد و ترکیه»
-pub(super) fn and_list(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [first @ .., last] => format!("{} و {}", first.join("، "), last),
-    }
-}
-
-/// `{locations}` in a text; without a server the words «در {locations}» go with it
-fn with_locations(t: &str, list: &str) -> String {
-    if list.is_empty() {
-        t.replace(" در {locations}", "").replace("{locations}", "")
+    let b = if b.is_empty() || b.eq_ignore_ascii_case("kanki vpn") {
+        BRAND_DEFAULT
     } else {
-        t.replace("{locations}", list)
-    }
+        b
+    };
+    b.chars().filter(|c| !c.is_control()).take(32).collect()
 }
 
 impl Bot {
@@ -427,8 +407,7 @@ impl Bot {
             .unwrap_or_else(|| k.to_string())
     }
 
-    /// A message text (the admin's own text, or the default); `{brand}` is the brand name and `{locations}` the
-    /// countries served now
+    /// A message text (the admin's own text, or the default); `{brand}` is the brand name
     pub(super) fn tx(&self, k: &str) -> String {
         let v = self.db().get(k);
         let t = if !v.trim().is_empty() {
@@ -440,28 +419,10 @@ impl Bot {
                 .map(|t| t.1.to_string())
                 .unwrap_or_default()
         };
-        let t = t.replace("{brand}", &self.brand());
-        if t.contains("{locations}") {
-            with_locations(&t, &self.locations())
-        } else {
-            t
-        }
+        t.replace("{brand}", &self.brand())
     }
 
-    /// The countries customers can connect to now, over every tier: «هلند، سوئد و ترکیه» ("" while no server is up)
-    fn locations(&self) -> String {
-        let mut names: Vec<String> = vec![];
-        for t in crate::access::TIERS {
-            for (_, _, n) in crate::api::tier_locations(&self.app, *t) {
-                if !names.contains(&n) {
-                    names.push(n);
-                }
-            }
-        }
-        and_list(&names)
-    }
-
-    /// The brand customers see (setting `brand_name`), HTML-escaped
+    /// The brand customers see (setting `brand_name`, «کانکی» when empty), HTML-escaped
     pub(crate) fn brand(&self) -> String {
         brand_of(self.db())
     }

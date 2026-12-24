@@ -123,27 +123,6 @@ pub(super) fn referral_tx(
     }))
 }
 
-/// The ready message a customer sends with the invite link (Telegram puts the link above it): what the service is, and what
-/// the friend gets
-fn invite_text(brand: &str, discount: i64, trial: bool) -> String {
-    let mut t = format!(
-        "⚡ {}؛ دسترسی آزاد، پایدار و بدون افت سرعت\n\n🔹 اتصال با یک کلیک در اندروید و ویندوز\n🔹 V2Ray و Amnezia برای آیفون و همه‌ی دستگاه‌ها\n🔹 تحویل آنی و خودکار",
-        brand
-    );
-    let mut gifts = vec![];
-    if trial {
-        gifts.push("تست رایگان".to_string());
-    }
-    if discount > 0 {
-        gifts.push(format!("{}% تخفیف خرید اول", discount));
-    }
-    if !gifts.is_empty() {
-        t.push_str(&format!("\n\n🎁 هدیه‌ی شما: {}", gifts.join(" + ")));
-    }
-    t.push_str("\n👆 برای شروع، روی لینک بالا بزنید.");
-    t
-}
-
 impl Bot {
     /// Tells an inviter what their friend's purchase gave them
     pub(super) async fn tell_referrer(&self, r: &RefOut) {
@@ -262,7 +241,7 @@ impl Bot {
                 &gb_fa((bank * 10.0).round() / 10.0),
             ));
         }
-        let mut t = page("💎 دعوت دوستان", &[&gives.join("\n"), &now_.join("\n")]);
+        let mut t = page("🤝 دعوت دوستان", &[&gives.join("\n"), &now_.join("\n")]);
         let mut rows: Kb = vec![];
         if me.is_empty() {
             // Telegram did not say the bot's name yet and none is saved: no broken link, a retry instead
@@ -270,13 +249,21 @@ impl Bot {
         } else {
             let link = format!("https://t.me/{}?start=ref_{}", me, uid);
             t.push_str(&format!(
-                "\n\n🔗 <b>لینک دعوت شما</b> (برای کپی، یک بار لمس کنید)\n{}",
+                "\n\n🔗 <b>لینک شما</b>\n{}",
                 ltr(&format!("<code>{}</code>", esc(&link)))
             ));
             let share = format!(
                 "https://t.me/share/url?url={}&text={}",
                 url_enc(&link),
-                url_enc(&invite_text(&brand_raw(db), newp, db.on("trial_on")))
+                url_enc(&if newp > 0 {
+                    format!(
+                        "با این لینک عضو {} شوید و {}% تخفیف خرید اول بگیرید 🎁",
+                        brand_raw(db),
+                        newp
+                    )
+                } else {
+                    format!("{}؛ دسترسی ساده و امن 🚀", brand_raw(db))
+                })
             );
             rows.push(vec![b("📋 کپی لینک دعوت", &format!("copy:{}", link))]);
             rows.push(vec![b("📤 ارسال برای دوستان", &format!("url:{}", share))]);

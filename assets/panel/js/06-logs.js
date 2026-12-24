@@ -27,20 +27,13 @@ var EV={
 var EV_ACT={update:'Update started on {s}',reboot:'Restart of {s} from the panel',cores:'The cores of {s} were changed',ports:'The ports of {s} were changed',domain:'The domain of {s} was changed',os_update:'Operating system update started on {s}',tunnel:'A tunnel of {s} was changed',replace:'{s} moves to a new machine',deps:'Update of Caddy and Hysteria2 on {s}',logs:'The logs of {s} were cleared',logs_all:'The logs of every server were cleared'};
 function evFill(k,e){var a=e.args||{};return t(k).replace(/\{(\w+)\}/g,function(_,x){var v=x=='s'?(e.server||t('the panel')):x=='core'?(EV_CORE[a.core]||a.core):a[x];return '⁨'+(typeof v=='number'?N(v):String(v==null?'?':v))+'⁩'})}
 function evText(e){var a=e.args||{};
- if(e.kind=='action')return a.what=='tunnel'&&a.why?evTunnel(e):{h:evFill(EV_ACT[a.what]||'{s}',e),w:[]};
+ if(e.kind=='action')return {h:evFill(EV_ACT[a.what]||'{s}',e),w:[]};
  var d=EV[e.kind]||[e.kind,''],w=[];
  // the cause first: what was done to this server just before
  if(a.after&&a.after.what)w.push(t('It started {n} seconds after {x}').replace('{n}',N(a.after.secs)).replace('{x}',t(EV_DID[a.after.what]||a.after.what)));
  if(a.days!=null)w.push(a.days<0?t('It has expired'):t('It ends in {n} days').replace('{n}',N(a.days)));
  if(a.error)w.push({raw:evError(a.error)});else if(!w.length&&d[1])w.push(evFill(d[1],e));
  return {h:evFill(d[0],e),w:w}}
-// a tunnel's change by its name: what it was, then every part that changed
-var EV_TUN={'new':'Tunnel {name} was added on {s}',deleted:'Tunnel {name} was deleted from {s}',on:'Tunnel {name} of {s} was switched on',off:'Tunnel {name} of {s} was switched off'};
-var EV_WHY={port:'port from {from} to {to}',ends:'the servers at its ends',transport:'transport',carries:'the ports it carries',config:'its settings',name:'name'};
-function evTunnel(e){var a=e.args,why=(a.why||[]).filter(function(x){return EV_WHY[x]}),w=[];
- if(why.length)w.push(t('What changed')+': '+why.map(function(x){return evFill(EV_WHY[x],e)}).join(t(', ')));
- if(a.auto)w.push(t('By the panel itself, for the subscription link'));
- return {h:evFill(EV_TUN[a.why[0]]||'The settings of tunnel {name} of {s} changed',e),w:w}}
 // a program's own words: short, and left to right when they are English
 function evError(m){m=String(m).trim();if(m.length>260)m=m.slice(0,257)+'…';return m}
 function evWhen(ts){var d=new Date(ts*1000),x=new Date();return d.toDateString()==x.toDateString()?p2(d.getHours())+':'+p2(d.getMinutes()):ago(ts)}

@@ -88,17 +88,6 @@ fn persian_lines_start_right_to_left_and_nothing_else_changes() {
     assert_eq!(big["text"].as_str(), Some(long.as_str()));
 }
 
-/// A server on sale in country `cc`
-fn serve_in(bot: &Bot, id: &str, cc: &str) {
-    let db = bot.db();
-    let info = r#"{"awg_pub":"YXdncHViYXdncHViYXdncHViYXdncHViYXdncHViYXc=","awg_port":"51821","hy2_port":"8443"}"#;
-    db.exec("INSERT INTO nodes(id,name,address,endpoint,token,endpoint_mode,info,online,role,allowed_tiers,enabled) VALUES(?1,?1,'https://x','198.51.100.8','t','custom',?2,1,'hybrid','basic,pro,vip',1)", &[&id, &info])
-        .unwrap();
-    let mut geo: Value = serde_json::from_str(&db.get("exit_geo")).unwrap_or_else(|_| json!({}));
-    geo[id] = json!({ "cc": cc });
-    db.set("exit_geo", &geo.to_string());
-}
-
 /// The menu: blocks of one colour from the top, the owner's row under it; a hidden button leaves no gap; the welcome says
 /// the brand
 #[tokio::test]
@@ -106,17 +95,8 @@ async fn the_main_menu_and_its_welcome() {
     let (bot, log) = bot().await;
     let db = bot.db();
     let c = 7801;
-    // the welcome names the countries served now, and nothing in their place while there is no server
     say(&bot, c, "/start").await;
-    let welcome = plain(&last(&log, c));
-    assert!(welcome.starts_with("⚡ <b>به Kanki VPN خوش آمدید</b>"));
-    assert!(welcome.contains("<b>سرورهای اختصاصی و خلوت</b>\n") && !welcome.contains('{'));
-    for (id, cc) in [("n1", "NL"), ("n2", "SE"), ("n3", "TR"), ("n4", "NL")] {
-        serve_in(&bot, id, cc);
-    }
-    db.set("sub_base", "https://sub.example.com");
-    say(&bot, c, "/start").await;
-    assert!(plain(&last(&log, c)).contains("<b>سرورهای اختصاصی و خلوت</b> در هلند، سوئد و ترکیه\n"));
+    assert_eq!(last(&log, c), WELCOME.replace("{brand}", BRAND_DEFAULT));
     assert!(
         last_msg(&log, c)["_rlm"].as_u64().unwrap() >= 4,
         "every Persian line starts right to left"
@@ -127,7 +107,7 @@ async fn the_main_menu_and_its_welcome() {
             .iter()
             .map(|r| {
                 r.iter()
-                    .map(|b| (plain(&word(b, "text")), word(b, "style")))
+                    .map(|b| (word(b, "text"), word(b, "style")))
                     .collect()
             })
             .collect()
@@ -139,23 +119,21 @@ async fn the_main_menu_and_its_welcome() {
             .collect()
     };
     let whole = vec![
-        row(GREEN, &["⚡ خرید اشتراک جدید"]),
-        row(GREEN, &["🎁 دریافت تست رایگان", "👤 سرویس‌های من و تمدید"]),
-        row(
-            BLUE,
-            &["📚 مرکز آموزش و دانلود اپ‌ها", "💎 دعوت دوستان (حجم رایگان)"],
-        ),
-        row(BLUE, &["✨ پنل گرافیکی (My Kanki)", "🎧 پشتیبانی آنلاین"]),
+        row(GREEN, &["🛒 خرید اشتراک"]),
+        row(GREEN, &["🔄 تمدید اشتراک", "🎁 تست رایگان"]),
+        row(BLUE, &["📦 سرویس‌های من", "📱 دانلود اپلیکیشن"]),
+        row(BLUE, &["📖 راهنمای اتصال", "🤝 دعوت دوستان"]),
+        row(RED, &["💬 پشتیبانی"]),
     ];
     assert_eq!(rows(), whole);
-    // a hidden button and a mini app Telegram would not open leave their row to the other one
-    db.set("hide_guide", "1");
-    db.set("sub_base", "http://sub.example.com");
+    db.set("hide_app", "1");
     db.set("brand_name", "Nova");
     tap(&bot, c, "home").await;
-    assert!(plain(&last(&log, c)).starts_with("⚡ <b>به Nova خوش آمدید</b>"));
-    assert_eq!(rows()[2], row(BLUE, &["💎 دعوت دوستان (حجم رایگان)"]));
-    assert_eq!(rows()[3], row(BLUE, &["🎧 پشتیبانی آنلاین"]));
+    assert!(last(&log, c).starts_with("👋 <b>به Nova خوش آمدید</b>"));
+    assert_eq!(
+        rows()[2],
+        row(BLUE, &["📦 سرویس‌های من", "📖 راهنمای اتصال"])
+    );
     say(&bot, ADMIN, "/start").await;
     assert_eq!(
         last_kb(&log, ADMIN).last().unwrap()[0]["text"],
@@ -192,9 +170,9 @@ async fn a_button_gets_its_premium_emoji() {
             .iter()
             .any(|(_, v)| v["chat_id"] == c && v.to_string().contains(ID))
     };
-    tap(&bot, ADMIN, "bic:my").await;
+    tap(&bot, ADMIN, "bic:renew").await;
     bot.on_message(&premium("🔥", 0)).await;
-    assert_eq!(crate::buttons::icons(bot.db())["my"], ID);
+    assert_eq!(crate::buttons::icons(bot.db())["renew"], ID);
     say(&bot, c, "/start").await;
     assert!(
         !menu_has(),
@@ -204,8 +182,8 @@ async fn a_button_gets_its_premium_emoji() {
     say(&bot, c, "/start").await;
     let kb = last_kb(&log, c);
     assert_eq!(
-        (&kb[1][1]["icon_custom_emoji_id"], &kb[1][1]["text"]),
-        (&json!(ID), &json!("سرویس‌های من و تمدید"))
+        (&kb[1][0]["icon_custom_emoji_id"], &kb[1][0]["text"]),
+        (&json!(ID), &json!("تمدید اشتراک"))
     );
     crate::buttons::set_icon(bot.db(), "trial", None);
     // a plain emoji is refused; a message's text keeps its premium one
@@ -232,7 +210,7 @@ async fn a_button_gets_its_premium_emoji() {
         }
     }));
     let b2 = bot_at(bot.app.clone(), &serve(refuses).await, "T");
-    let kb = ik(vec![vec![b(&b2.bt("my"), "my")]]);
+    let kb = ik(vec![vec![b(&b2.bt("renew"), "renew")]]);
     assert!(b2.send(c, "menu", Some(kb)).await.is_some());
     let sent = seen.lock().unwrap().clone();
     assert_eq!(
@@ -240,7 +218,7 @@ async fn a_button_gets_its_premium_emoji() {
             sent.len(),
             &sent[1].1["reply_markup"]["inline_keyboard"][0][0]["text"]
         ),
-        (2, &json!("👤 سرویس‌های من و تمدید"))
+        (2, &json!("🔄 تمدید اشتراک"))
     );
     assert!(
         !b2.try_icon(ADMIN, "trial", ID).await

@@ -45,9 +45,9 @@ async fn bot_tour() {
     )
     .unwrap();
     bot.trial_hook().await;
-    step("⚡ خرید اشتراک جدید");
+    step("🛒 خرید اشتراک");
     tap(&bot, c, "buy").await;
-    step("⚡ Kanki VPN");
+    step("👑 Kanki VPN");
     tap(&bot, c, "psv:0:vip").await;
     let pl = buttons(&log, c)
         .into_iter()
@@ -72,10 +72,8 @@ async fn bot_tour() {
     tap(&bot, c, &pl).await;
     tap(&bot, c, "pay:ton").await;
     let u = db.users_of_tg(c).remove(0);
-    for (tier, title) in [
-        ("basic", "تحویل V2Ray"),
-        ("pro", "تحویل Amnezia و WireGuard"),
-    ] {
+    for (tier, title) in [("basic", "تحویل V2Ray"), ("pro", "تحویل آمنزیا و وایرگارد")]
+    {
         step(title);
         let a = account(&bot, c, tier, "");
         let (t, kb) = bot.delivery(&bot.tx("txt_bought"), &a, "");
@@ -90,16 +88,10 @@ async fn bot_tour() {
     }
     for (title, data) in [
         ("راهنمای اتصال › اندروید", format!("hw:{}:a", u.id)),
-        ("👤 سرویس‌های من و تمدید", "my".into()),
-        ("💎 دعوت دوستان", "ref".into()),
-        ("🎧 پشتیبانی", "support".into()),
-        ("📚 مرکز آموزش", "guide".into()),
-        ("📚 مرکز آموزش › اپلیکیشن Kanki VPN", "app".into()),
-        ("📚 مرکز آموزش › کد ورود", "ed:k".into()),
-        ("📚 مرکز آموزش › اندروید", "ed:a".into()),
-        ("📚 مرکز آموزش › آیفون", "ed:i".into()),
-        ("📚 مرکز آموزش › ویندوز و مک", "ed:d".into()),
-        ("📚 مرکز آموزش › آپدیت و رفع مشکل", "ed:u".into()),
+        ("📦 سرویس‌های من", "my".into()),
+        ("🤝 دعوت از دوستان", "ref".into()),
+        ("💬 پشتیبانی", "support".into()),
+        ("📱 دانلود اپلیکیشن", "app".into()),
     ] {
         step(title);
         tap(&bot, c, &data).await;

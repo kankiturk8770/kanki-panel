@@ -721,11 +721,11 @@ impl Bot {
                 vec![vec![b(&self.bt("my"), "my")]]
             } else {
                 match facts.map(|f| f.applies).as_deref() {
-                    Some("renew") => vec![vec![b(&self.bt("renew_this"), "renew")]],
+                    Some("renew") => vec![vec![b(&self.bt("renew"), "renew")]],
                     Some("new") => vec![vec![b(&self.bt("buy"), "buy")]],
                     _ => vec![vec![
                         b(&self.bt("buy"), "buy"),
-                        b(&self.bt("renew_this"), "renew"),
+                        b(&self.bt("renew"), "renew"),
                     ]],
                 }
             };

@@ -370,6 +370,6 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
         &s.token,
         &h,
         StatusCode::OK,
-        &json!({ "tunnels": [], "node_unknown": node_unknown(&app, &s, b["node"].as_str().unwrap_or("")), "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "kt": ktupdate::wanted(&app, &id), "upkeep": upkeep::orders_for(&app, &id, upkeep::now_ms()), "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
+        &json!({ "tunnels": [], "node_unknown": node_unknown(&app, &s, b["node"].as_str().unwrap_or("")), "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "kt": ktupdate::wanted(&app), "upkeep": upkeep::orders_for(&app, &id, upkeep::now_ms()), "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
     )
 }

@@ -85,17 +85,11 @@ pub(super) async fn update_check(
     } else {
         crate::VERSION
     };
-    let mut old: Vec<String> = crate::agents::versions(&app)
+    let old: Vec<String> = crate::agents::versions(&app)
         .into_iter()
         .filter(|(_, v)| newer(top, v))
         .map(|(name, _)| name)
         .collect();
-    // a kanki-tunnel behind another server's is an older version too: «Update all» brings it
-    let mut names = crate::agents::server_names(&app);
-    names.extend(app.db.node("local").map(|n| (n.id, n.name)));
-    for sid in crate::tunnelapi::behind() {
-        old.extend(names.remove(&sid).filter(|n| !old.contains(n)));
-    }
     Json(json!({
         "current": crate::VERSION, "latest": latest, "error": error, "signed": crate::release::signing_active(),
         "available": !latest.is_empty() && newer(&latest, crate::VERSION), "servers": old,

@@ -43,10 +43,6 @@ pub(crate) struct V2Conf {
     pub group: String,
     /// exit country code in capitals ("" = not known yet)
     pub cc: String,
-    /// its number among the configs of its country, and the admin's own name for the address it goes through
-    /// ("" = none): two parts of `name`, for a page that says them in its own words
-    pub n: usize,
-    pub note: String,
     pub name: String,
     pub link: String,
 }
@@ -158,8 +154,6 @@ pub(crate) fn v2_confs(app: &App, u: &User) -> Vec<V2Conf> {
                 via: m.via,
                 group: m.group,
                 cc,
-                n: 0,
-                note: String::new(),
                 name: String::new(),
                 link: m.link,
             },
@@ -179,8 +173,6 @@ pub(crate) fn v2_confs(app: &App, u: &User) -> Vec<V2Conf> {
                     via,
                     group: format!("hy2:{}", n.id),
                     cc: cc.clone(),
-                    n: 0,
-                    note: String::new(),
                     name: String::new(),
                     link,
                 },
@@ -225,8 +217,6 @@ fn numbered(found: Vec<Found>) -> Vec<V2Conf> {
             let name = format!("{} · {}{}", place, i + 1, way);
             out.push(V2Conf {
                 link: crate::xray::panel::with_name(&f.conf.link, &name),
-                n: i + 1,
-                note: f.note,
                 name,
                 ..f.conf
             });

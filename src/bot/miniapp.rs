@@ -326,7 +326,7 @@ fn account_json(app: &App, u: &User) -> Value {
         // a free trial renews with any tier's plan, any other account only with its own (`bot::renews_with`)
         "trial": u.notes == "trial",
         "used_gb": (u.used_gb() * 100.0).round() / 100.0, "limit_gb": u.limit_gb,
-        "start_ts": app.db.period_start(u), "expires_ts": u.expires_at, "days_left": days_left, "connections": u.max_conn,
+        "expires_ts": u.expires_at, "days_left": days_left, "connections": u.max_conn,
         "v2link": if v2 { page.clone() } else { String::new() },
         "code": if code { u.sub_code() } else { String::new() },
         "wg": wg && has("wireguard"), "awg": wg && has("amneziawg"), "amz": amz,
@@ -413,8 +413,6 @@ async fn me(State(app): St, h: HeaderMap) -> Result<Response, Response> {
         "trial": bot.is_some_and(|b| b.trial_open(tg)), "offer": bot.map_or(0, |b| b.offer(tg).0),
         // a receipt the owner has not decided on yet: nothing else is bought until then
         "in_review": bot.is_some_and(|b| b.in_review(tg)),
-        // the tutorials the owner made in the bot, with the app and the device each is about
-        "lessons": bot.map(|b| b.lessons()).unwrap_or_default(),
         "android_app": !crate::apps::list(&app).is_empty(), "app_link": crate::api::app_link(&app), "support": app.db.get("support"),
     })))
 }
@@ -499,25 +497,18 @@ async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Result<R
 
 /// POST /tg/api/send {uid, what}: one thing of an account, sent to its customer's chat. `what` is `amz:i|a|w` (the
 /// AmneziaVPN backup), `cfg:w|a[:CC]` (WireGuard / AmneziaWG files, of one country), `cfg:v` (the V2Ray link with how to add
-/// it). What the education center shows needs no account: `app:a` (the Kanki app's download page), `ed:a|i|d` (the steps on
-/// Android, iPhone, Windows and Mac) and `gd:<id>` (one tutorial).
+/// it) or `app:a` (the Kanki app's files).
 async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Result<Response, Response> {
     let (tg, b) = change(&app, &h, &raw)?;
+    let u = account(&app, tg, int(&b, "uid"))?;
     let what = field(&b, "what");
     let (kind, code) = what
         .split_once(':')
         .ok_or_else(|| fail(StatusCode::BAD_REQUEST, "what"))?;
-    if ["app", "ed", "gd"].contains(&kind) {
-        let known = live_bot()?.send_lesson(tg, kind, code).await;
-        return known
-            .map(sent)
-            .ok_or_else(|| fail(StatusCode::BAD_REQUEST, "what"));
-    }
-    let u = account(&app, tg, int(&b, "uid"))?;
     let first = code.split(':').next().unwrap_or("");
     // configs only for a working account, and only what its tier delivers
     let part = if kind == "amz" { "amz" } else { first };
-    if !crate::bot::delivers(&u, part, false) {
+    if kind != "app" && !crate::bot::delivers(&u, part, false) {
         return Err(fail(StatusCode::FORBIDDEN, "not part of this account"));
     }
     let bot = live_bot()?;
@@ -536,6 +527,7 @@ async fn send(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Result<Re
         {
             Ok(sent(bot.send_configs(tg, "", &u, code).await))
         }
+        "app" => Ok(sent(bot.send_app_menu(tg).await)),
         _ => Err(fail(StatusCode::BAD_REQUEST, "what")),
     }
 }

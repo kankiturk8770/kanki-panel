@@ -113,8 +113,8 @@ function tnPorts(x,all){var o=tnPortList(x),h='';['tcp','udp'].forEach(function(
 function tunRow(x){var e=tunSrv(x.entry),xs=tunSrv(x.exit),es=x.entry_status||{},st=x.state=='up'?'g':x.state=='partial'?'y':x.state=='off'?'':'r';
  var head='<span class="dot '+st+'"></span><b>'+esc(x.name||(e.name+' → '+xs.name))+'</b>'+tunSuit(tunSuitKey(x),1)+'<span class="sp"></span>'+
   '<span class="kxr-st '+st+'">'+(x.state=='up'&&es.rtt_ms?'<bdi class="ltr">'+N(es.rtt_ms)+' ms</bdi>':tunStateTxt(x.state))+'</span>'+
-  '<span class="tn-l2"><span class="tn-flow"><span class="tn-e"><bdi>'+esc(e.name)+'</bdi></span><i class="tn-ar" aria-hidden="true">➔</i><span class="kxr-st tn-p">'+esc(tunShort(x))+'</span>'+
-   '<i class="tn-ar" aria-hidden="true">➔</i><span class="tn-x">'+tnFlag(xs)+'<bdi>'+esc(xs.name)+'</bdi></span></span>'+tnPorts(x)+'</span>';
+  '<span class="tn-l2"><span class="tn-flow"><span class="tn-e">'+esc(e.name)+'</span><i class="tn-ar" aria-hidden="true">➔</i><span class="kxr-st tn-p">'+esc(tunShort(x))+'</span>'+
+   '<i class="tn-ar" aria-hidden="true">➔</i><span class="tn-x">'+tnFlag(xs)+esc(xs.name)+'</span></span>'+tnPorts(x)+'</span>';
  return accRow('tn',x.id,head,function(){return tunBody(x)},x.enabled?'':'off')}
 function tunBody(x){var e=tunSrv(x.entry),xs=tunSrv(x.exit),es=x.entry_status||{},xx=x.exit_status||{},aw=x.kind=='awg'?(x.awg||{}):null,fw=x.kind=='fwd'?(x.fwd||{}):null;
  var err=es.error?e.name+': '+es.error:xx.error?xs.name+': '+xx.error:'';

@@ -362,10 +362,6 @@ pub(super) const GONE_KEYS: &[&str] = &[
     "twin_auto_v1",
     "btn_cfg_h",
     "btn_cfg_l",
-    "btn_renew",
-    "bst_renew",
-    "hide_renew",
-    "hide_app",
 ];
 
 fn table(c: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -461,21 +457,6 @@ pub(super) fn migrate_strict(c: &Connection) -> rusqlite::Result<()> {
         tx.execute(
             "INSERT OR REPLACE INTO settings(k,v) VALUES('plan_names_v382','1')",
             [],
-        )?;
-    }
-    tx.commit()
-}
-
-/// The long plan's label of the original catalog says what it is («⭐ به‌صرفه‌ترین»); once, and only where the label is still
-/// the catalog's own
-pub(super) fn migrate_plan_labels(c: &Connection) -> rusqlite::Result<()> {
-    const DONE: &str = "plan_labels_v2";
-    let tx = c.unchecked_transaction()?;
-    let fresh = tx.execute("INSERT OR IGNORE INTO settings(k,v) VALUES(?1,'1')", [DONE])? == 1;
-    if fresh {
-        tx.execute(
-            "UPDATE plans SET badge=?1 WHERE badge='⭐ ویژه'",
-            [crate::shop::BADGE_BEST],
         )?;
     }
     tx.commit()

@@ -11,19 +11,16 @@ async fn the_shop_shows_the_tiers_then_the_plans_of_one() {
     let c = 7201;
     meet(&bot, c, "Sara");
     tap(&bot, c, "buy").await;
-    assert_eq!(last(&log, c), BUY_HEAD);
+    assert_eq!(last(&log, c), BUY_HEAD.replace(RLM, ""));
     let shown: Vec<(String, String)> = buttons(&log, c)
         .into_iter()
         .map(|b| (plain(&b.0), b.1))
         .collect();
     let want = [
-        ("⚡ اپ اختصاصی Kanki VPN (اندروید و ویندوز)", "psv:0:vip"),
-        ("🔹 Amnezia و WireGuard (همه‌ی دستگاه‌ها)", "psv:0:pro"),
-        ("🔸 اشتراک V2Ray (به‌صرفه، همه‌ی دستگاه‌ها)", "psv:0:basic"),
-        (
-            "✨ خرید گرافیکی و ساخت پلن دلخواه (وب‌اپ)",
-            "https://sub.example.com/tg/?buy=1",
-        ),
+        ("💠 اشتراک 🔸 کانفیگ V2Ray 🔸 اقتصادی", "psv:0:basic"),
+        ("💠 اشتراک 🔸 آمنزیا و وایرگارد 🔸 حرفه‌ای", "psv:0:pro"),
+        ("👑 اپلیکیشن 🔸 Kanki VPN 🔸 اختصاصی", "psv:0:vip"),
+        ("🛍️ فروشگاه", "https://sub.example.com/tg/?buy=1"),
         ("↩️ بازگشت", "home"),
     ];
     assert_eq!(shown, want.map(|(a, b)| (a.to_string(), b.to_string())));
@@ -33,18 +30,18 @@ async fn the_shop_shows_the_tiers_then_the_plans_of_one() {
             "vip",
             [
                 "50 گیگ · 30 روزه · 1 کاربر | 190,000 ت",
-                "🔥 100 گیگ · 30 روزه · 2 کاربر | 270,000 ت (پرفروش)",
+                "🔥 100 گیگ · 30 روزه · 2 کاربر | 270,000 ت",
                 "200 گیگ · 60 روزه · 2 کاربر | 470,000 ت",
-                "⭐ 300 گیگ · 90 روزه · 3 کاربر | 680,000 ت (به‌صرفه‌ترین)",
+                "⭐ 300 گیگ · 90 روزه · 3 کاربر | 680,000 ت",
             ],
         ),
         (
             "basic",
             [
                 "30 گیگ · 30 روزه · 1 کاربر | 90,000 ت",
-                "🔥 60 گیگ · 30 روزه · 2 کاربر | 140,000 ت (پرفروش)",
+                "🔥 60 گیگ · 30 روزه · 2 کاربر | 140,000 ت",
                 "120 گیگ · 60 روزه · 2 کاربر | 250,000 ت",
-                "⭐ 200 گیگ · 90 روزه · 3 کاربر | 370,000 ت (به‌صرفه‌ترین)",
+                "⭐ 200 گیگ · 90 روزه · 3 کاربر | 370,000 ت",
             ],
         ),
     ] {
@@ -81,25 +78,6 @@ async fn the_shop_shows_the_tiers_then_the_plans_of_one() {
     assert!(!last(&log, c).contains("تخفیف خرید اول"));
 }
 
-/// The subscription page's «renew»: the customer's own accounts, each a tap away from its renewal; nobody else's
-#[tokio::test]
-async fn the_page_opens_the_renewals_of_its_customer() {
-    let (bot, log) = bot().await;
-    crate::shop::curated_once(bot.db());
-    let (c, other) = (7352, 7353);
-    meet(&bot, c, "Ali");
-    meet(&bot, other, "Sara");
-    let u = account(&bot, c, "basic", "order #1");
-    say(&bot, c, "/start renew").await;
-    assert!(
-        has(&log, c, &format!("rnw:{}", u.id)),
-        "{:?}",
-        buttons(&log, c)
-    );
-    say(&bot, other, "/start renew").await;
-    assert!(has(&log, other, "buy") && !has(&log, other, &format!("rnw:{}", u.id)));
-}
-
 /// Every plan's invoice: what it is, its price, a button for each open way of paying
 #[tokio::test]
 async fn an_invoice_says_what_is_bought_and_how_it_is_paid() {
@@ -111,9 +89,9 @@ async fn an_invoice_says_what_is_bought_and_how_it_is_paid() {
         tap(&bot, c, &format!("pl:{}:0", p.id)).await;
         let t = plain(&last(&log, c));
         let name = match p.service.as_str() {
-            "basic" => "🔸 V2Ray",
-            "pro" => "🔹 Amnezia و WireGuard",
-            _ => "⚡ Kanki VPN",
+            "basic" => "💠 V2Ray",
+            "pro" => "💠 آمنزیا و وایرگارد",
+            _ => "👑 Kanki VPN",
         };
         let want = format!(
             "<b>🧾 فاکتور خرید</b>\n\n▫️ سرویس: <b>{}</b>\n▫️ حجم: <b>{} گیگ</b>\n▫️ مدت: <b>{} روز</b>\n▫️ کاربر همزمان: <b>{}</b>\n\n💰 مبلغ: <b>{}</b>",

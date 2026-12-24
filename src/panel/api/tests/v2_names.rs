@@ -161,16 +161,6 @@ async fn straight_configs_first_then_the_tunnel_ones_numbered_on() {
             .collect::<Vec<_>>(),
         want.iter().map(|x| x.0.as_str()).collect::<Vec<_>>()
     );
-    // and its parts, for the page to say them in Persian: the country, its number, its way, its port (a VMess link has
-    // none to read)
-    let part = |i: usize| {
-        let x = &page[i];
-        json!([x["flag"], x["fa"], x["n"], x["via"], x["port"]])
-    };
-    assert_eq!(part(3), json!(["🇸🇪", "سوئد", 4, "direct", 8443]));
-    assert_eq!(part(5), json!(["🇸🇪", "سوئد", 6, "tunnel", 0]));
-    assert_eq!(part(6), json!(["🇸🇪", "سوئد", 7, "tunnel", 9003]));
-    assert_eq!(part(8), json!(["🇩🇪", "آلمان", 2, "direct", 8443]));
     // the tunnel goes: the straight ones keep their names
     crate::tunnelapi::test_set(vec![]);
     let left: Vec<_> = want

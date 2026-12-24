@@ -13,7 +13,7 @@ function editUser(id,tab){var u=findU(id);if(!u)return;if(tab=='edit')return use
  // the tier and the time left
  modal('<div class="us-h"><div class="us-h1"><span class="dot '+((u.online_connections>0||liveOf(u).length)?'g':'')+'"></span><b class="ltr nm">'+esc(u.username)+'</b>'+
   '<label class="sw"><input type="checkbox" id="e_sw" '+(u.enabled?'checked':'')+' aria-label="'+t('Enable')+'"><span></span></label><button class="ib" onclick="closeModal()" aria-label="close">✕</button></div>'+
-  '<div class="us-h2"><span class="u-st '+cls+'" id="e_badge">'+lbl+'</span>'+tierBadge(u.tier)+'<span class="us-exp">'+ic('clock',13)+'<span>'+leftTxt(u.expires_ts)+'</span></span></div></div>'+
+  '<div class="us-h2"><span class="u-st '+cls+'" id="e_badge">'+lbl+'</span>'+tierBadge(u.tier)+'<span class="us-exp">'+ic('clock',13)+'<span>'+(u.expires_ts?leftTxt(u.expires_ts):'∞')+'</span></span></div></div>'+
   '<div class="us-tags">'+(tg||'<span class="ptag none">—</span>')+'</div>'+
   (liveOf(u).length?'<div class="lvlist"><small class="muted" style="width:100%">'+t('Connected now')+'</small>'+liveOf(u).map(function(c){return '<span style="--pc:'+(PCOL[c.p]||'#888')+'"><b>'+esc(pname(c.p))+'</b>'+(c.cc?flagOf(c.cc)+' ':'')+esc(c.s)+(c.t?' · '+flagOf('IR')+' '+t('through Iran'):'')+'</span>'}).join('')+'</div>':'<div class="lvlist"><small class="muted">'+t('Not connected right now')+'</small></div>')+
   '<div class="us-st"><div><small>'+t('Used')+'</small><b class="ltr">'+exactB(u.used_bytes)+' / '+(u.traffic_limit_gb>0?N(gbtxt(u.traffic_limit_gb)):'∞')+'</b><div class="trk"><div class="fil '+(p>85?'hot':'')+'" style="width:'+(p<0?100:Math.max(2,p))+'%"></div></div></div>'+

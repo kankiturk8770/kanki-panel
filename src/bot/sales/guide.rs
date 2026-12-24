@@ -1,13 +1,6 @@
 use super::*;
 
-/// The projects' own download pages, used while the panel has no public address
-pub(super) const AMNEZIA_PROJECT: &str =
-    "https://github.com/amnezia-vpn/amnezia-client/releases/latest";
-pub(super) const HIDDIFY_PROJECT: &str = "https://github.com/hiddify/hiddify-app/releases/latest";
-pub(super) const V2RAYN_PROJECT: &str = "https://github.com/2dust/v2rayN/releases/latest";
-
-/// Where a tutorial can be pinned: every app of the connection guide on every device it is offered on (app, device), and
-/// «u:s», the page about updating the subscription
+/// Every app of the connection guide on every device it is offered on: (app, device), for pinning a tutorial
 pub(super) const HOW_TARGETS: &[(&str, &str)] = &[
     ("k", "a"),
     ("k", "w"),
@@ -20,9 +13,6 @@ pub(super) const HOW_TARGETS: &[(&str, &str)] = &[
     ("g", "a"),
     ("g", "i"),
     ("g", "w"),
-    ("v", "m"),
-    ("z", "m"),
-    ("u", "s"),
 ];
 
 /// The icon of an app in the device menu
@@ -37,10 +27,10 @@ pub(super) fn app_icon(app: &str) -> &'static str {
 
 pub(super) fn how_app_name(app: &str, os: &str) -> &'static str {
     match (app, os) {
-        ("k", _) => BRAND_DEFAULT,
+        ("k", _) => "اپلیکیشن کانکی",
         ("z", _) => "AmneziaVPN",
         ("v", "i") => "V2Box",
-        ("v", "w" | "m") => "Hiddify",
+        ("v", "w") => "v2rayN",
         ("v", _) => "v2rayNG",
         _ => "WireGuard",
     }
@@ -48,16 +38,12 @@ pub(super) fn how_app_name(app: &str, os: &str) -> &'static str {
 
 /// «AmneziaVPN · آیفون» for a pin target
 pub(super) fn how_target_title(app: &str, os: &str) -> String {
-    if app == "u" {
-        return "آپدیت ساب‌لینک و رفع مشکل".into();
-    }
     format!(
         "{} · {}",
         how_app_name(app, os),
         match os {
             "i" => "آیفون",
             "w" => "ویندوز",
-            "m" => "مک",
             _ => "اندروید",
         }
     )
@@ -136,10 +122,7 @@ impl Bot {
         let fit = tier_apps(u.tier());
         let mut rows: Kb = vec![];
         for (i, a) in apps.iter().enumerate() {
-            let name = match *a {
-                "k" => format!("اپلیکیشن {}", self.brand()),
-                a => how_app_name(a, os).to_string(),
-            };
+            let name = how_app_name(a, os).replace("کانکی", &self.brand());
             let first = i == 0 && fit.contains(a) && apps.len() > 1;
             rows.push(vec![b(
                 &format!(
@@ -153,6 +136,46 @@ impl Bot {
         }
         rows.push(vec![b("🔄 تغییر دستگاه", &format!("hw:{}", u.id))]);
         (t, rows)
+    }
+
+    /// «راهنمای اتصال»: the tutorials; without one, the written guide of the newest account
+    pub(super) async fn guides_page(&self, uid: i64, chat: i64, mid: i64) {
+        let back = vec![b(&self.bt("back"), "home")];
+        let videos = self.guides();
+        if let [one] = &videos[..] {
+            return self.send_guide(chat, one).await;
+        }
+        if !videos.is_empty() {
+            let mut rows: Kb = videos
+                .iter()
+                .map(|x| {
+                    let t = format!("🎬 {}", x["title"].as_str().unwrap_or(""));
+                    vec![b(&t, &format!("gd:{}", x["id"].as_i64().unwrap_or(0)))]
+                })
+                .collect();
+            rows.push(back);
+            return self
+                .edit(chat, mid, &self.tx("txt_guides"), Some(ik(rows)))
+                .await;
+        }
+        let accs = self.db().users_of_tg(uid);
+        let Some(u) = accs.iter().find(|u| u.active()).or(accs.first()) else {
+            let rows = vec![
+                vec![b(&self.bt("buy"), "buy"), b(&self.bt("trial"), "trial")],
+                back,
+            ];
+            let t = "📖 <b>راهنمای اتصال</b>\n\n▫️ اول یک اشتراک یا تست رایگان بگیرید.";
+            return self.edit(chat, mid, t, Some(ik(rows))).await;
+        };
+        let t = page(
+            "📖 راهنمای اتصال",
+            &[
+                &fact("اشتراک", &esc(&u.username)),
+                "👇 دستگاه خود را انتخاب کنید:",
+            ],
+        );
+        let rows = vec![self.how_devices_kb(u.id), back];
+        self.edit(chat, mid, &t, Some(ik(rows))).await
     }
 
     /// `hw:<account>` the devices, `hw:<account>:<device>` its apps, `hw:<account>:<device>:<app>` one of them
@@ -213,11 +236,11 @@ impl Bot {
         }
     }
 
-    /// The panel's own download of an app's latest release (`/dl/app/…`), else the project's page
-    pub(super) fn latest(&self, name: &str, project: &str) -> String {
+    /// The panel's own download of an app's latest release (`/dl/…`), else the project's page
+    fn latest(&self, name: &str, project: &str) -> String {
         let origin = crate::api::sub_origin(&self.app);
         match origin.strip_prefix("https://") {
-            Some(host) if !host.is_empty() => format!("{}/dl/app/{}", origin, name),
+            Some(host) if !host.is_empty() => format!("{}/dl/{}", origin, name),
             _ => project.into(),
         }
     }
@@ -232,7 +255,7 @@ impl Bot {
                 "برنامه را دانلود و نصب کنید",
             )
         } else {
-            let get = "نسخه‌ی 64 بیتی (پیشنهادی) را دانلود و نصب کنید";
+            let get = "نسخه‌ی «64 بیتی» را دانلود و نصب کنید";
             (crate::apps::phones(&self.app), "app_link", get)
         };
         let mut rows: Kb = vec![vec![b("📋 کپی کد ورود", &format!("copy:{}", u.sub_code()))]];
@@ -265,44 +288,37 @@ impl Bot {
         (t, rows)
     }
 
-    /// Where AmneziaVPN is downloaded for a device
-    pub(super) fn amnezia_get(&self, os: &str) -> Vec<(String, String)> {
-        match os {
+    fn amnezia_guide(&self, os: &str) -> (String, Kb) {
+        let get = match os {
             "i" => store(
-                "⬇️ دانلود AmneziaVPN",
+                "⬇️ دانلود از App Store",
                 "https://apps.apple.com/app/amneziavpn/id1600529900",
             ),
-            "w" => store(
-                "⬇️ دانلود AmneziaVPN",
-                &self.latest("amnezia-win", AMNEZIA_PROJECT),
-            ),
-            _ => store("⬇️ دانلود AmneziaVPN", AMNEZIA_PLAY),
-        }
-    }
-
-    fn amnezia_guide(&self, os: &str) -> (String, Kb) {
-        let t = format!(
-            "🛡️ <b>AmneziaVPN</b>\n\n{}\n\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.",
-            amnezia_steps(os, "فایل پیام بعدی را ذخیره کنید")
-        );
-        (t, vec![self.amnezia_get(os)])
-    }
-
-    /// The V2Ray app of a device: its steps and where it is downloaded
-    pub(super) fn v2ray_steps(&self, os: &str) -> (&'static str, Vec<(String, String)>) {
-        match os {
-            "i" => ("1️⃣ برنامه را نصب کنید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>Configs › ➕ › Add subscription</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید",
-                store("⬇️ دانلود V2Box", "https://apps.apple.com/app/v2box-v2ray-client/id6446814690")),
-            "w" => ("1️⃣ برنامه را نصب کنید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>New profile › Add from clipboard</code>\n4️⃣ دکمه‌ی اتصال را بزنید",
-                store("⬇️ دانلود Hiddify", &self.latest("hiddify-win", HIDDIFY_PROJECT))),
-            _ => ("1️⃣ برنامه را نصب کنید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>➕ › Import config from Clipboard</code>\n4️⃣ از منوی <b>⋮</b>: <code>Update subscription</code>\n5️⃣ یک سرور انتخاب کنید و وصل شوید",
-                store("⬇️ دانلود v2rayNG", &self.latest("v2rayng-apk", "https://github.com/2dust/v2rayNG/releases/latest"))),
-        }
+            "w" => {
+                let project = "https://github.com/amnezia-vpn/amnezia-client/releases/latest";
+                store("⬇️ دانلود AmneziaVPN", &self.latest("amnezia-win", project))
+            }
+            _ => store("⬇️ دانلود از Google Play", AMNEZIA_PLAY),
+        };
+        let save = if os == "i" {
+            " (<code>Save to Files</code>)"
+        } else {
+            ""
+        };
+        let t = format!("🛡️ <b>AmneziaVPN</b>\n\n1️⃣ برنامه را نصب کنید\n2️⃣ فایل پیام بعدی را ذخیره کنید{}\n3️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید\n\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.", save);
+        (t, vec![get])
     }
 
     fn v2ray_guide(&self, u: &User, os: &str) -> (String, Kb) {
         let link = crate::api::account_link(&self.app, u);
-        let (steps, get) = self.v2ray_steps(os);
+        let (steps, get) = match os {
+            "i" => ("1️⃣ برنامه را نصب کنید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>Configs › ➕ › Add subscription</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید",
+                store("⬇️ دانلود V2Box", "https://apps.apple.com/app/v2box-v2ray-client/id6446814690")),
+            "w" => ("1️⃣ برنامه را دانلود کنید و از حالت فشرده درآورید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>Subscription group › Settings › Add</code>\n4️⃣ <code>Update subscription</code> و بعد <code>Set system proxy</code>",
+                store("⬇️ دانلود v2rayN", &self.latest("v2rayn-win", "https://github.com/2dust/v2rayN/releases/latest"))),
+            _ => ("1️⃣ برنامه را نصب کنید\n2️⃣ لینک اشتراک را کپی کنید\n3️⃣ در برنامه: <code>➕ › Import config from Clipboard</code>\n4️⃣ از منوی <b>⋮</b>: <code>Update subscription</code>\n5️⃣ یک سرور انتخاب کنید و وصل شوید",
+                store("⬇️ دانلود v2rayNG", &self.latest("v2rayng-apk", "https://github.com/2dust/v2rayNG/releases/latest"))),
+        };
         let t = page(
             &format!("🚀 {}", how_app_name("v", os)),
             &[
@@ -316,16 +332,6 @@ impl Bot {
         let copy = vec![b("📋 کپی لینک اشتراک", &format!("copy:{}", link))];
         (t, vec![copy, get])
     }
-}
-
-/// AmneziaVPN's steps; `file` says where its backup file comes from
-pub(super) fn amnezia_steps(os: &str, file: &str) -> String {
-    let save = if os == "i" {
-        " (<code>Save to Files</code>)"
-    } else {
-        ""
-    };
-    format!("1️⃣ برنامه را نصب کنید\n2️⃣ {}{}\n3️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید", file, save)
 }
 
 fn wireguard_guide(os: &str) -> (String, Kb) {
@@ -348,6 +354,6 @@ fn wireguard_guide(os: &str) -> (String, Kb) {
 }
 
 /// A row with the one button that leads to a download
-pub(super) fn store(label: &str, url: &str) -> Vec<(String, String)> {
+fn store(label: &str, url: &str) -> Vec<(String, String)> {
     vec![b(label, &format!("url:{}", url))]
 }

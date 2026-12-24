@@ -145,17 +145,13 @@ function fmtDate(ts,withTime){return jdate(ts,withTime)}
 // (3.71) the number first and the whole phrase isolated, so it never turns around inside a left-to-right box
 // («2 ثانیه پیش», never «ثانیه پیش 2»); under 5 seconds «just now»
 function bidi(x){return S.lang=='fa'?'\u2067'+x+'\u2069':x}
-// `short` (a small card): only the biggest unit («13 hours ago»), and the days alone after a week
-function ago(ts,short){if(!ts)return t('never');var s=Math.max(0,Math.floor(Date.now()/1000-ts));if(s<5)return t('just now');if(s<60)return bidi(N(s)+' '+t('seconds ago'));
+function ago(ts){if(!ts)return t('never');var s=Math.max(0,Math.floor(Date.now()/1000-ts));if(s<5)return t('just now');if(s<60)return bidi(N(s)+' '+t('seconds ago'));
  var u=function(n,one,many){return N(n)+' '+t(n==1?one:many)},d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
  if(s<3600)return bidi(u(m,'minute','minutes')+' '+t('ago'));
- if(s<86400)return bidi(u(h,'hour','hours')+(m&&!short?' '+t('and')+' '+u(m,'minute','minutes'):'')+' '+t('ago'));
- if(d<7||short)return bidi(u(d,'day','days')+(h&&!short?' '+t('and')+' '+u(h,'hour','hours'):'')+' '+t('ago'));
+ if(s<86400)return bidi(u(h,'hour','hours')+(m?' '+t('and')+' '+u(m,'minute','minutes'):'')+' '+t('ago'));
+ if(d<7)return bidi(u(d,'day','days')+(h?' '+t('and')+' '+u(h,'hour','hours'):'')+' '+t('ago'));
  return jdate(ts,true)}
-// an account sold without an end carries a date years away: no date at all, or over this many days, is «unlimited»
-var ENDLESS_DAYS=3000;
-function endless(ts){return !ts||ts-Date.now()/1000>ENDLESS_DAYS*86400}
-function leftTxt(ts){if(endless(ts))return t('Unlimited (∞)');var sec=ts-Date.now()/1000;if(sec<=0)return t('Expired');var d=Math.ceil(sec/86400);return sec<86400?t('less than a day'):N(d)+' '+t('days left')}
+function leftTxt(ts){if(!ts)return t('Unlimited');var sec=ts-Date.now()/1000;if(sec<=0)return t('Expired');var d=Math.ceil(sec/86400);return sec<86400?t('less than a day'):N(d)+' '+t('days left')}
 
 // ---------------------------------------------------------------- icons (stroke = currentColor)
 var ICO={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -278,7 +274,7 @@ function dl(blobRes){var a=document.createElement('a');a.href=URL.createObjectUR
 // ---------------------------------------------------------------- login
 // nothing of a signed-in session outlives it: its timers, the copies of its pages' data, who was signed in
 function endSession(){clearPageTimers();SWR={};S.me=null}
-function loginView(otp){endSession();document.title=t('Sign in to Kanki Panel');$('#app').innerHTML='';document.body.className='';applyLook();
+function loginView(otp){endSession();$('#app').innerHTML='';document.body.className='';applyLook();
  var sun=function(){return ic(document.body.classList.contains('light')?'moon':'k310sun',17)};
  $('#app').innerHTML='<div class="login k310login"><i class="k310orb a"></i><i class="k310orb b"></i><div class="'+logoCls()+'">'+logoInner('K')+'</div><div class="k310brand">'+t('VPN management panel')+'</div>'+
  '<div class="card"><h3>'+esc(document.title)+'</h3><p class="k310sub">'+t('Sign in to continue')+'</p>'+

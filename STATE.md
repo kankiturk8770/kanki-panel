@@ -1,12 +1,5 @@
 # STATE
 
-## 4.5.1 — a shorter bot menu, a panel that fits a phone, account pages with the tab in sight
-- Bot: `learn.rs` = «📚 مرکز آموزش و دانلود اپ‌ها» (one page a device; the tutorials pinned to it, the apps of `subscription/apps.rs`), «سرویس‌های من و تمدید» = `services_page` (also `/start renew`, the account page's button). Broadcast: optional buttons under the message. An admin's own texts and buttons (`txt_*`, `btn_*`, `welcome`) still win over the new defaults.
-- Price: a custom size that the list sells costs the list's price (`shop::listed`, `cap`), in the chat and in the mini app. `Db::period_start` = when the running period began; «time left» is a part of it (mini app, `sub.html`).
-- Updates: `tunnelapi::behind` = agents older than the newest kanki-tunnel any server runs; `/api/servers` rows carry `update` (either program), `agents::update::ask_update_one` brings both.
-- Tunnel events: `tunnelapi/changes.rs` (`change_of`, `note`): args `why` (new, deleted, on, off, port, ends, transport, carries, config, name), `from`/`to`, `auto` = by the panel itself; texts in `06-logs.js` `EV_TUN`/`EV_WHY`.
-- Panel on a phone: five sections (`SECS` 6th field = the section a page belongs to), their pages in `#mgrp`; the save bar only with something to save. `scripts/panel-pages.js` `MUST` = what a page has to show. `panel-audit.js [width …]` runs one width alone.
-
 ## 4.5.0 — configs named by country and number, an MTU that fits every tunnel
 - `panel/api/v2.rs` = the one list of an account's V2Ray configs (Xray and Hysteria2) for the subscription, the page, the bots and the app: `v2_confs` groups by country, straight → CDN → tunnel, numbered on: `🇸🇪 Sweden · 1`, `… · 4 (🇮🇷 Tunnel)`, `… (CDN)`, the admin's own name of an address as `(note)`. `xray/panel/links.rs::links_meta` only says where each link goes (`LinkMeta`); `client::with_name` writes the name into a link.
 - `vpn/mtu.rs`: a config through an AmneziaWG or GRE tunnel fits that tunnel too: `tunnelapi::narrowest` over every way that brings the port, from the `mtu` both ends report (kanki-tunnel 4.3; before it, the setting or 1360, wrapped 1280). The report names the tunnel that sets the limit. The tunnel form leaves the MTU empty = automatic.

@@ -63,7 +63,7 @@ function draw(force){var g=$('#svp_g');if(!g||!SV.d)return;
  g.innerHTML=srvBox('abroad','Abroad servers','🌍',ab)+srvBox('iran','Iran servers',fl('IR'),ir);
  // the numbers on top: every server once
  var cnt={all:list.length,ok:0,warn:0,off:0,upd:0};list.forEach(function(x){var n=x.node,on=online(x),h=n?nHealthOf(n):null;
-  if(!on)cnt.off++;else if(h&&h.c!='g')cnt.warn++;else cnt.ok++;if(x.update)cnt.upd++});
+  if(!on)cnt.off++;else if(h&&h.c!='g')cnt.warn++;else cnt.ok++;if(x.agent&&x.agent.can_update)cnt.upd++});
  var sm=$('#svp_sum');if(sm)sm.innerHTML=kuStats([[t('Online'),N(cnt.all-cnt.off)+' / '+N(cnt.all),cnt.off?'':'g'],[t('Needs a look'),N(cnt.warn),cnt.warn?'y':''],[t('Not connected'),N(cnt.off),cnt.off?'r':''],[t('Update ready'),N(cnt.upd),cnt.upd?'y':'']]);
  // the server open in its window follows the new data (unless something is being typed there)
  var m=$('#srvm');if(m&&$('#modal').classList.contains('on')&&!m.dataset.dirty&&!(document.activeElement&&m.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))){var cur=find(m.dataset.key);if(cur)srvOpen(cur.key,1)}}
@@ -90,12 +90,12 @@ function srvIp(s){var a=s.agent||{},n=s.node||{};return a.addr||a.ip||(n.effecti
 function stOf(s){var n=s.node,on=online(s),h=n?nHealthOf(n):null,col=!on?'r':h&&h.c=='r'?'y':h?h.c:'g';
  return {col:col,txt:!on?t('Not connected'):col=='y'?t('Needs a look'):t('Online')}}
 function verOf(s){var n=s.node,a=s.agent;return (a&&a.version)||(n&&n.info&&n.info.version)||''}
-function srvRow(s){var st=stOf(s),x=statsOf(s),on=online(s),os=(x&&x.os)||{},bar=function(l,p){return '<span class="mini '+lvOf(p)+'"><small>'+t(l)+'</small><i><s style="width:'+Math.round(p)+'%"></s></i><b class="ltr">'+N(Math.round(p))+'%</b></span>'};
+function srvRow(s){var st=stOf(s),n=s.node,x=statsOf(s),on=online(s),os=(x&&x.os)||{},bar=function(l,p){return '<span class="mini '+lvOf(p)+'"><small>'+t(l)+'</small><i><s style="width:'+Math.round(p)+'%"></s></i><b class="ltr">'+N(Math.round(p))+'%</b></span>'};
  var tags=coresOf(s).filter(function(c){return c[2]}).map(function(c){return '<i class="'+c[2]+'">'+c[1]+'</i>'}).join('');
- var todo=!on?'':s.update?t('Update ready'):os.reboot?t('Needs a restart'):os.security?N(os.security)+' '+t('security updates'):'';
+ var todo=!on?t('Not connected'):s.agent&&s.agent.can_update?t('Update ready'):os.reboot?t('Needs a restart'):os.security?N(os.security)+' '+t('security updates'):'';
  return '<button type="button" class="srvl-r'+(on?'':' off')+'" onclick="srvOpen(\''+jsa(s.key)+'\')"><span class="dot '+st.col+'" title="'+esc(st.txt)+'"></span><span class="srvl-n">'+(s.cc?fl(s.cc):'')+'<b dir="auto">'+esc(s.name)+'</b>'+(s.local?'<em>'+t('Panel')+'</em>':'')+'</span>'+
   (on&&x?bar('CPU',+x.cpu||0)+bar('RAM',pc(x.mem_used,x.mem_total))+bar('Disk',pc(x.disk_used,x.disk_total)):'<span class="srvl-w">'+t(on?'No numbers yet':'Not connected')+'</span>')+
-  '<span class="srvl-u"><span>'+srvUse(s)+'</span>'+(todo?'<em class="y">'+esc(todo)+'</em>':'')+'</span>'+(tags?'<span class="srvl-c">'+tags+'</span>':'')+'</button>'}
+  '<span class="srvl-u">'+(todo&&on?'<em class="y">'+esc(todo)+'</em>':n&&n.enabled&&!s.local?N(n.users||0)+' '+t('users'):t(isIr(s)?'Tunnels':s.local?'Panel':'Agent only'))+'</span>'+(tags?'<span class="srvl-c">'+tags+'</span>':'')+'</button>'}
 // the head of a server's window: flag, name, its state and a second line
 function srvHead(s,name,sub){var st=s&&s.key?stOf(s):null;
  return '<div class="mh svh"><div><b style="font-size:17px">'+(s&&s.cc?fl(s.cc)+' ':'')+esc(name||(s&&s.name)||'')+'</b><small>'+(st?'<span class="dot '+st.col+'"></span>'+esc(st.txt):'')+(sub?(st?' · ':'')+sub:'')+'</small></div><button class="ib" onclick="closeModal()" aria-label="'+esc(t('Close'))+'">✕</button></div>'}
@@ -206,17 +206,16 @@ function srvBody(s){var k=s.key,a=s.agent,n=s.node,ni=n?n.id:'';
  var bt=function(cls,js,icon,label){return '<button class="b2 sm'+(cls?' '+cls:'')+'" onclick="'+js+'">'+icon+'<span>'+t(label)+'</span></button>'};
  var vpnB=[],agB=[],srvB=[];
  if(n){vpnB.push(bt('',"nHealth('"+jsa(ni)+"')",'♡','Health'),bt('',"nAct('"+jsa(ni)+"','sync')",'⇄','Sync'),bt('',"nAct('"+jsa(ni)+"','repair')",'↻','Restart VPN services'));
-  if(!s.local)vpnB.push(bt(s.update&&!a?'okb':'',"nAct('"+jsa(ni)+"','update')",'⇪','Update VPN part'));
+  if(!s.local)vpnB.push(bt('',"nAct('"+jsa(ni)+"','update')",'⇪','Update VPN part'));
   vpnB.push(bt('okb',"nAssign('"+jsa(ni)+"',1)",ic('plus',13),'Add to all users'));
   if(!s.local)vpnB.push(bt('',"nAssign('"+jsa(ni)+"',0)",'−','Remove from all users'))}
  // every server with an agent (Iran and abroad alike): the same controls on its agent
  if(a&&!s.local){var ai=a.id;
   agB.push(bt('',"agHealth('"+jsa(ai)+"')",'♡','Health'),
-   bt(s.update?'okb':'',"srvUpdate('"+jsa(k)+"')",'⇪',s.update?'Update this server':'Update agent'))}
+   bt(a.can_update?'okb':'',"srvUpdate('"+jsa(k)+"')",'⇪',a.can_update?'Update this server':'Update agent'))}
  if(!s.local)srvB.push(bt('',"srvCmd('"+jsa(k)+"')",ic('link',13),'Show command'));
  if(a&&!s.local)srvB.push(bt('',"srvReplace('"+jsa(a.id)+"')",ic('move',13),'Replace the machine'));
  // the panel server itself moves with everything it holds (Backup › Move)
- if(s.local&&s.update)srvB.push(bt('okb','updateAll()','⇪','Update all'));
  if(s.local)srvB.push(bt('',"srvMovePanel()",ic('move',13),'Move the panel to a new server or IP'));
  // the operating system: what waits there, and the two things that settle it
  var os=(stt&&stt.os)||null,osB=[],osT='';
@@ -270,7 +269,7 @@ window.srvDomain=function(key,btn){var d=$('#sx_dom').value.trim().toLowerCase()
 function find(key){var l=(SV.d&&SV.d.servers)||[];for(var i=0;i<l.length;i++)if(l[i].key==key)return l[i]}
 window.srvFind=find;
 // one server takes the panel's program (an Iran server too; it never needs GitHub)
-window.srvUpdate=function(k){api('POST','/api/servers/'+encodeURIComponent(k)+'/update').then(function(r){toast(t('The server takes the new version in a minute')+' (v'+r.version+')');if((r.tunnel||{}).ok===false)toast('kanki-tunnel: '+r.tunnel.error,1);setTimeout(function(){load(true)},60000)}).catch(fail)};
+window.srvUpdate=function(k){api('POST','/api/servers/'+encodeURIComponent(k)+'/update').then(function(r){toast(t('The server takes the new version in a minute')+' (v'+r.version+')');setTimeout(function(){load(true)},60000)}).catch(fail)};
 
 // ---------------------------------------------------------------- add a server (one command)
 window.srvAdd=function(loc){loc=loc=='iran'?'iran':'abroad';

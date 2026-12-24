@@ -9,47 +9,48 @@
 <title>{{TITLE}} · KANKI VPN</title>
 <style>
 @font-face{font-family:Vazirmatn;src:url(/assets/vazirmatn.woff) format("woff");font-weight:100 900;font-display:swap}
-/* one card, read from the top: whose it is (header), how much is left (two bars), one line of facts, then tabs of plain
-   rows: a tag, a name, its buttons. Short enough above the tabs that the first tab is in sight on a phone. The panel's
-   colours, by night (as it opens) and by day; nothing moves by itself. */
+/* 4.2: one card, read from the top: who (header), how much is left (ring, one big number, six facts), then tabs of plain
+   rows: a tag, a name, its buttons. The panel's colours, by night and by day; nothing moves by itself. */
 :root{--bg:#0f1720;--card:#16212c;--row:#1a2733;--row2:#1f2e3c;--ln:#263543;--tx:#e8eef3;--mu:#9aabba;--a:#f0b429;--on:#1c1503;--ok:#45c08a;--bad:#f0705f;--warn:#f2a33c;--info:#64a8e8;--vio:#a78bfa;--pink:#ec7fb0;--sh:0 1px 2px rgba(0,0,0,.4);color-scheme:dark}
 html[data-theme=light]{--bg:#e9edf1;--card:#fff;--row:#f5f7f9;--row2:#edf1f4;--ln:#dbe2e8;--tx:#16212b;--mu:#5b6b77;--a:#d99a0b;--ok:#16805a;--bad:#c23b2a;--warn:#a66300;--info:#2168ae;--vio:#6d4bd8;--pink:#b83a78;--sh:0 1px 3px rgba(22,33,43,.12);color-scheme:light}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{background:var(--bg)}
-body{margin:0;min-height:100vh;padding:24px 16px calc(28px + env(safe-area-inset-bottom));background:var(--bg);color:var(--tx);font:14px/1.6 Vazirmatn,system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
-button,a{font:inherit;color:inherit;border:0;cursor:pointer;text-decoration:none;background:none}
+body{margin:0;min-height:100vh;padding:28px 16px calc(28px + env(safe-area-inset-bottom));background:var(--bg);color:var(--tx);font:14px/1.6 Vazirmatn,system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,a.b{font:inherit;color:inherit;border:0;cursor:pointer;text-decoration:none;background:none}
 :focus-visible{outline:2px solid var(--a);outline-offset:2px}
 bdi,.ltr{direction:ltr;unicode-bidi:isolate}
 svg{display:block;flex:none}
 .card{max-width:880px;margin:0 auto;padding:24px;border-radius:14px;background:var(--card);border:1px solid var(--ln);box-shadow:var(--sh)}
 /* header */
-.hd{display:flex;align-items:center;gap:12px;margin-bottom:14px}
-.hd img{width:44px;height:44px;border-radius:12px;background:#05100c;object-fit:cover}
+.hd{display:flex;align-items:center;gap:12px;padding-bottom:18px;margin-bottom:22px;border-bottom:1px solid var(--ln)}
+.hd img{width:46px;height:46px;border-radius:13px;background:#05100c;object-fit:cover}
 .hd-t{flex:1;min-width:0}
-.hd-t b{display:block;font-size:17px;font-weight:800;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hd-t b{display:block;font-size:18px;font-weight:800;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hd-t small{display:block;font-size:12.5px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hd-t strong{color:var(--a);font-weight:800}
 .tb{display:flex;gap:8px}
 .tb button{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--ln);background:var(--row);color:var(--mu);font-size:12.5px;font-weight:800}
 .tb button:hover{color:var(--tx);border-color:var(--a)}
 .tb svg{width:18px;height:18px}
 /* what is left */
 .hero{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.mt{min-width:0;padding:12px 14px;border-radius:14px;border:1px solid var(--ln);background:var(--row)}
+.mt{min-width:0;padding:16px;border-radius:14px;border:1px solid var(--ln);background:var(--row)}
 .mt .lb{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--mu)}
 .mt .lb svg{width:16px;height:16px;color:var(--c,var(--a))}
-.big{display:flex;align-items:baseline;justify-content:flex-start;gap:6px;line-height:1.15;margin:4px 0 8px}
-.big b{font-size:30px;font-weight:800;letter-spacing:-.02em}
+.big{display:flex;align-items:baseline;justify-content:flex-start;gap:6px;line-height:1.15;margin:8px 0 12px}
+.big b{font-size:34px;font-weight:800;letter-spacing:-.02em}
 .big span{font-size:15px;color:var(--mu)}
 .mt.bad .big b{color:var(--bad)}
-.br{height:8px;border-radius:6px;background:var(--row2);overflow:hidden}
+.br{height:10px;border-radius:6px;background:var(--row2);overflow:hidden}
 .br i{display:block;height:100%;width:0;border-radius:6px;background:var(--c,var(--a));transition:width .8s cubic-bezier(.2,.8,.2,1)}
-.of{display:flex;justify-content:space-between;gap:2px 10px;flex-wrap:wrap;margin-top:6px;font-size:12.5px;color:var(--mu)}
-.st{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin:8px 0 0;padding:7px 12px;border-radius:10px;border:1px solid var(--ln);background:var(--row);font-size:13px}
-.st b{font-weight:700}
+.of{display:flex;justify-content:space-between;gap:10px;margin-top:8px;font-size:12.5px;color:var(--mu)}
+.st{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 0}
+.st>div{padding:8px 12px;border-radius:10px;border:1px solid var(--ln);background:var(--row);min-width:0}
+.st dt{font-size:12px;color:var(--mu)}
+.st dd{margin:1px 0 0;font-weight:700;overflow-wrap:anywhere}
 .tag{display:inline-flex;align-items:center;min-height:22px;padding:0 8px;border-radius:6px;font-size:11.5px;font-weight:800;white-space:nowrap;color:var(--c,var(--mu));border:1px solid color-mix(in srgb,var(--c,var(--mu)) 45%,transparent);background:color-mix(in srgb,var(--c,var(--mu)) 12%,transparent);direction:ltr}
-/* tabs: they stay at the top while a long list goes by */
-.tabs{position:sticky;top:0;z-index:3;display:flex;gap:4px;margin:12px 0 12px;background:var(--card);border-bottom:1px solid var(--ln);overflow-x:auto;scrollbar-width:none}
+.st .tag{direction:inherit}
+/* tabs */
+.tabs{display:flex;gap:4px;margin:24px 0 14px;border-bottom:1px solid var(--ln);overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
 .tabs button{position:relative;flex:none;display:inline-flex;align-items:center;gap:7px;min-height:44px;padding:0 12px;color:var(--mu);font-weight:600;white-space:nowrap}
 .tabs svg{width:16px;height:16px}
@@ -65,7 +66,6 @@ svg{display:block;flex:none}
 .m b{display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .m small{display:block;font-size:12px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .m small.ltr{text-align:left}
-.m small.w{white-space:normal}
 html[dir=rtl] .m .ltr{text-align:right}
 .ac{display:flex;gap:4px;flex:none}
 .ib{width:38px;height:38px;border-radius:9px;display:grid;place-items:center;border:1px solid var(--ln);background:var(--card);color:var(--mu)}
@@ -76,25 +76,12 @@ html[dir=rtl] .m .ltr{text-align:right}
 .b svg{width:16px;height:16px}
 .b.pr{background:var(--a);border-color:var(--a);color:var(--on)}
 .b.sm{min-height:34px;padding:0 12px;font-size:12.5px}
-.bar{display:flex;align-items:center;gap:10px;margin-bottom:8px}
-.bar .hint{flex:1;margin:0}
-.hint{margin:2px 2px 0;color:var(--mu);font-size:12.5px}
-/* the way that needs no copying: a slim line that opens the apps */
-.go{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px 14px;border-radius:12px;border:1px solid color-mix(in srgb,var(--a) 55%,var(--ln));background:color-mix(in srgb,var(--a) 10%,var(--row));font-weight:700;text-align:start}
-.go:hover{border-color:var(--a)}
-.go svg{width:18px;height:18px;color:var(--a)}
-.go span{flex:1}
-/* two steps, one after the other */
-.stp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px;margin:0 0 10px;padding:10px 12px;list-style:none;border-radius:12px;border:1px solid var(--ln);background:var(--row);font-size:13px}
-.stp li{display:flex;gap:8px;min-width:0}
-.stp i{flex:none;display:grid;place-items:center;width:21px;height:21px;border-radius:50%;background:var(--a);color:var(--on);font-style:normal;font-size:12px;font-weight:800}
-.kh{margin:16px 2px 8px;font-size:14px;font-weight:800}
-.kh:first-of-type{margin-top:0}
-.qc{display:flex;align-items:center;gap:16px;padding:12px;border-radius:12px;border:1px solid var(--ln);background:var(--row)}
-.qc button{flex:none;padding:0;border-radius:10px}
-.qc img{display:block;width:124px;height:124px;padding:6px;border-radius:10px;background:#fff}
+.bar{display:flex;justify-content:flex-end;margin-bottom:8px}
+.qc{display:flex;align-items:center;gap:16px;margin-top:8px;padding:14px;border-radius:12px;border:1px dashed color-mix(in srgb,var(--a) 55%,var(--ln));background:var(--row)}
+.qc img{width:124px;height:124px;padding:6px;border-radius:10px;background:#fff;flex:none}
 .qc b{display:block;font-size:15px}
-.qc p{margin:2px 0 0;color:var(--mu);font-size:13px}
+.qc p{margin:2px 0 10px;color:var(--mu);font-size:13px}
+.hint{margin:10px 2px 0;color:var(--mu);font-size:12.5px}
 .empty{padding:22px;text-align:center;color:var(--mu)}
 /* apps */
 .seg{display:flex;gap:3px;overflow-x:auto;scrollbar-width:none;padding:3px;margin-bottom:12px;border-radius:10px;border:1px solid var(--ln);background:var(--row)}
@@ -103,13 +90,9 @@ html[dir=rtl] .m .ltr{text-align:right}
 .apps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .mk{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:none;font-size:12.5px;font-weight:900;color:var(--c);border:1px solid color-mix(in srgb,var(--c) 45%,transparent);background:color-mix(in srgb,var(--c) 14%,transparent);direction:ltr}
 .row.rec{border-color:color-mix(in srgb,var(--a) 60%,var(--ln))}
-.m small.rc{color:var(--a);font-weight:700}
-.apps .m b,.apps .m small{white-space:normal}
-.apps .m b em{font-style:normal;font-weight:600;font-size:12px;color:var(--mu)}
-.ft{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid var(--ln)}
-.ft .b{flex:1 1 150px}
-.ft .b:not(.pr) svg{color:var(--a)}
-.ft .b.pr{min-height:48px;font-size:15px}
+.ft{display:flex;justify-content:center;gap:18px;margin-top:22px;padding-top:16px;border-top:1px solid var(--ln);font-size:13px;color:var(--mu)}
+.ft a{display:inline-flex;align-items:center;gap:6px;color:var(--a);text-decoration:none;font-weight:700}
+.ft svg{width:16px;height:16px}
 /* the QR window */
 .mod{position:fixed;inset:0;display:none;place-items:center;padding:16px;background:rgba(0,0,0,.6);z-index:5}
 .mod.on{display:grid}
@@ -123,26 +106,25 @@ html[dir=rtl] .m .ltr{text-align:right}
 [hidden]{display:none!important}
 @media(max-width:720px){
  body{padding:12px 10px calc(20px + env(safe-area-inset-bottom))}
- .card{padding:14px}
+ .card{padding:16px 14px}
  .hero{gap:8px}
- .mt{padding:10px 12px}
- .mt .lb{font-size:12.5px}
- .big b{font-size:24px}
+ .mt{padding:12px}
+ .big b{font-size:26px}
  .big span{font-size:13px}
- .of{font-size:11.5px}
- .stp{grid-template-columns:1fr}
+ .of{flex-direction:column;gap:0}
+ .st{grid-template-columns:repeat(2,minmax(0,1fr))}
  .apps{grid-template-columns:1fr}
  .qc img{width:104px;height:104px}
  .ib{width:40px;height:40px}
- .hd{gap:10px;margin-bottom:10px}.hd img{width:40px;height:40px}.tb{gap:6px}.tb button{width:38px;height:38px}
- .tabs{gap:0;margin:8px 0 10px}.tabs button{padding:0 9px;gap:5px;font-size:13.5px}
+ .hd{gap:10px}.tb{gap:6px}.tb button{width:38px;height:38px}
+ .tabs{gap:0;margin-top:18px}.tabs button{padding:0 9px;gap:5px;font-size:13.5px}
  .m b,.m small:not(.ltr){white-space:normal}
  /* a config: its name, what it is under it, its buttons beside both */
  .cf{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}
  .cf .tgs{grid-row:2;grid-column:1;max-width:none}
  .cf .ac{grid-row:1/3;grid-column:2;align-self:center}
 }
-@media(max-width:400px){.go{padding:8px 10px;gap:7px;font-size:12.5px}.tabs svg{display:none}.seg button{padding:0 4px}}
+@media(max-width:400px){.tabs svg{display:none}.seg button{padding:0 4px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -151,7 +133,7 @@ html[dir=rtl] .m .ltr{text-align:right}
 <header class="hd"><img src="/assets/kanki-logo.webp" width="46" height="46" alt="KANKI VPN"><div class="hd-t"><b><bdi id="un">{{TITLE}}</bdi></b><small id="sub"></small></div>
 <div class="tb"><button type="button" id="th"></button><button type="button" id="lg"></button></div></header>
 <section class="hero" id="hero"></section>
-<div class="st" id="st"></div>
+<dl class="st" id="st"></dl>
 <nav class="tabs" id="tabs" role="tablist"></nav>
 <section id="pane" role="tabpanel"></section>
 <footer class="ft" id="ft" hidden></footer>
@@ -170,29 +152,19 @@ function kept(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function keep(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 
 // ---- words
-var T={fa:{plan:{v2:'اشتراک V2Ray',am:'امنزیا و وایرگارد',all:'اشتراک کامل'},users:'{n} کاربره',nolim:'نامحدود',left:'حجم باقی‌مانده',ofx:'از {x}',of:'از',nl2:'بدون سقف حجم',tleft:'زمان باقی‌مانده',usedx:'{x} مصرف شد',till:'تا {x}',dayu:'روز',houru:'ساعت',
- noexp:'بدون انقضا',last:'آخرین اتصال: {x}',never:'هنوز وصل نشده',
- active:'فعال',expired:'منقضی شده',depleted:'حجم تمام شده',disabled:'غیرفعال',link:'لینک اشتراک',apps:'برنامه‌ها',configs:'کانفیگ‌ها',am:'امنزیا',wg:'وایرگارد',
- scan:'با دوربین برنامه اسکن کنید',scan2:'همه‌ی سرورها یک‌جا اضافه می‌شوند و خودشان به‌روز می‌مانند.',cplink:'کپی لینک',share:'ارسال لینک',auto:'اتصال خودکار بدون کپی کردن (نصب و افزودن ←)',copyall:'کپی همه',copied:'کپی شد',copybad:'کپی نشد؛ دوباره امتحان کنید',
+var T={fa:{plan:{v2:'اشتراک V2Ray',am:'اشتراک آمنزیا و وایرگارد',all:'اشتراک کامل'},users:'{n} کاربره',nolim:'نامحدود',left:'حجم باقی‌مانده',ofx:'از {x}',nl2:'بدون سقف حجم',tleft:'زمان باقی‌مانده',usedx:'{x} مصرف شده',till:'تا {x}',dayu:'روز',houru:'ساعت',allf:'همه‌ی فایل‌ها با هم',allf2:'یک فایل zip؛ برنامه آن را یک‌جا وارد می‌کند',best:'پیشنهاد ما',
+ noexp:'بدون انقضا',status:'وضعیت',usersl:'هم‌زمان',plan1:'اشتراک',last:'آخرین اتصال',never:'هنوز وصل نشده',
+ active:'فعال',expired:'منقضی شده',depleted:'حجم تمام شده',disabled:'غیرفعال',link:'لینک اشتراک',apps:'برنامه‌ها',configs:'کانفیگ‌ها',am:'آمنزیا',wg:'وایرگارد',
+ scan:'با دوربین برنامه اسکن کنید',scan2:'همه‌ی سرورها یک‌جا اضافه می‌شوند و خودشان به‌روز می‌مانند.',cplink:'کپی لینک',copyall:'کپی همه',copied:'کپی شد',copybad:'کپی نشد؛ دوباره امتحان کنید',
  copy:'کپی',qr:'QR',dl:'دانلود',add:'افزودن',get:'دریافت',close:'بستن',none:'الان کانفیگی برای این اشتراک فعال نیست.',opened:'لینک هم کپی شد؛ اگر برنامه باز نشد، داخلش Import از کلیپ‌بورد را بزنید.',
- iran:'از راه ایران',direct:'مستقیم',cdn:'از راه CDN',port:'پورت {x}',best:'پیشنهاد ما',paid:'(پولی)',mser:'(مک‌های سری M)',paste:'کپی لینک و Paste در برنامه',
- irv:'سرورهای «از راه ایران» روی اینترنت همراه و در زمان اختلال پایدارترند؛ نشان آن‌ها در برنامه 🇮🇷 Tunnel است.',ira:'سرورهای «از راه ایران» روی اینترنت همراه و در زمان اختلال پایدارترند.',
- s1:'ابتدا روی «دریافت» بزنید و برنامه را نصب کنید.',s2:'به همین صفحه برگردید و «افزودن» را بزنید.',f1:'برنامه را نصب کنید و فایل آن را از تب «امنزیا» یا «وایرگارد» همین صفحه دانلود کنید.',f2:'فایل را در برنامه باز کنید: <bdi>.backup</bdi> در AmneziaVPN، <bdi>.zip</bdi> یا <bdi>.conf</bdi> در AmneziaWG و WireGuard.',
- r_avpn:'پیشنهاد ما · فایل یکجای همه سرورها',r_awg:'سبک و سریع · مخصوص فایل‌های جدا و ZIP',r_wg:'مخصوص تب وایرگارد',
- one:'همه‌ی سرورها در یک فایل',one1:'توصیه‌شده · سریع‌ترین روش',one2:'در AmneziaVPN گزینه‌ی Restore from backup را بزنید',allf:'همه‌ی فایل‌ها با هم',za:'فایل ZIP برای وارد کردن یک‌جا در AmneziaWG (برای AmneziaVPN از فایل بالایی استفاده کنید)',zw:'فایل ZIP برای وارد کردن یک‌جا در برنامه‌ی WireGuard',
- wgh:'با هر برنامه‌ی WireGuard باز می‌شوند و از راه ایران وصل می‌شوند.',renew:'تمدید اشتراک',
+ iran:'از راه ایران',direct:'مستقیم',one:'همه‌ی سرورها در یک فایل',one2:'در AmneziaVPN گزینه‌ی Restore from backup را بزنید',amh:'فایل‌های جدا فقط با AmneziaVPN یا AmneziaWG باز می‌شوند.',wgh:'با هر برنامه‌ی WireGuard باز می‌شوند و از راه ایران وصل می‌شوند.',
  a:'اندروید',i:'آیفون',w:'ویندوز',m:'مک',l:'لینوکس',support:'پشتیبانی',theme:'روشن / تیره',lang:'English'},
-en:{plan:{v2:'V2Ray',am:'Amnezia / WireGuard',all:'Full subscription'},users:'{n} users',nolim:'Unlimited',left:'Data left',ofx:'of {x}',of:'of',nl2:'No volume limit',tleft:'Time left',usedx:'{x} used',till:'until {x}',dayu:'days',houru:'hours',
- noexp:'No end date',last:'Last connection: {x}',never:'Not connected yet',
+en:{plan:{v2:'V2Ray subscription',am:'Amnezia and WireGuard',all:'Full subscription'},users:'{n} users',nolim:'Unlimited',left:'Data left',ofx:'of {x}',nl2:'No volume limit',tleft:'Time left',usedx:'{x} used',till:'until {x}',dayu:'days',houru:'hours',allf:'All files at once',allf2:'One zip; the app imports it whole',best:'Our choice',
+ noexp:'No end date',status:'Status',usersl:'At the same time',plan1:'Subscription',last:'Last connection',never:'Not connected yet',
  active:'Active',expired:'Expired',depleted:'Out of volume',disabled:'Disabled',link:'Subscription link',apps:'Apps',configs:'Configs',am:'Amnezia',wg:'WireGuard',
- scan:'Scan with your app',scan2:'Adds every server at once and keeps them up to date.',cplink:'Copy link',share:'Share the link',auto:'Connect without copying (install and add →)',copyall:'Copy all',copied:'Copied',copybad:'Not copied, try again',
+ scan:'Scan with your app',scan2:'Adds every server at once and keeps them up to date.',cplink:'Copy link',copyall:'Copy all',copied:'Copied',copybad:'Not copied, try again',
  copy:'Copy',qr:'QR',dl:'Download',add:'Add',get:'Get',close:'Close',none:'No config is active for this subscription now.',opened:'The link is copied too: if the app did not open, import it from the clipboard.',
- iran:'through Iran',direct:'direct',cdn:'through a CDN',port:'port {x}',best:'Our choice',paid:'(paid)',mser:'(M-series Macs)',paste:'Copy the link and paste it in the app',
- irv:'Servers «through Iran» hold better on mobile data and in bad hours; the app marks them 🇮🇷 Tunnel.',ira:'Servers «through Iran» hold better on mobile data and in bad hours.',
- s1:'First tap «Get» and install the app.',s2:'Come back to this page and tap «Add».',f1:'Install the app and download its file from the «Amnezia» or «WireGuard» tab of this page.',f2:'Open the file in the app: <bdi>.backup</bdi> in AmneziaVPN, <bdi>.zip</bdi> or <bdi>.conf</bdi> in AmneziaWG and WireGuard.',
- r_avpn:'Our choice · one file with every server',r_awg:'Light and fast · for single files and the ZIP',r_wg:'For the WireGuard tab',
- one:'Every server in one file',one1:'Recommended · the fastest way',one2:'In AmneziaVPN: Restore from backup',allf:'All files at once',za:'A ZIP to import at once in AmneziaWG (for AmneziaVPN use the file above)',zw:'A ZIP to import at once in the WireGuard app',
- wgh:'They open in any WireGuard app and go through Iran.',renew:'Renew',
+ iran:'through Iran',direct:'direct',one:'Every server in one file',one2:'In AmneziaVPN: Restore from backup',amh:'Single files open only in AmneziaVPN or AmneziaWG.',wgh:'They open in any WireGuard app and go through Iran.',
  a:'Android',i:'iPhone',w:'Windows',m:'Mac',l:'Linux',support:'Support',theme:'Light / dark',lang:'فارسی'}};
 var L=kept('kk_sub_lang')=='en'?'en':'fa';
 function t(k,x){var s=T[L][k]||k;return x==null?s:s.replace(/\{\w\}/,x)}
@@ -206,7 +178,6 @@ var I={cp:svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5
  list:svg('<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>'),sh:svg('<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6z"/>'),
  vol:svg('<ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v13c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-13M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/>'),clk:svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
  sun:svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/>'),moon:svg('<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>'),
- share:svg('<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="m8.4 10.7 7.2-4.3M8.4 13.3l7.2 4.3"/>'),bolt:svg('<path d="M13 2.5 4.5 14H11l-1 7.5L18.5 10H12z"/>'),
  chat:svg('<path d="M4 12a8 8 0 0 1 16 0v4a2.5 2.5 0 0 1-2.5 2.5H16V13h4M4 13h4v5.5H6.5A2.5 2.5 0 0 1 4 16z"/>')};
 
 // ---- copying: a text fetched on tap keeps the tap's permission in Safari through ClipboardItem
@@ -224,82 +195,60 @@ function done(p,b,m){p.then(function(){toast('✓ '+(m||t('copied')));if(b){b.cl
 // ---- numbers and dates (English digits in both languages)
 function size(g){g=Math.max(0,+g||0);if(g>=1024)return [(g/1024).toFixed(2).replace(/\.?0+$/,''),'TB'];if(g>0&&g<1)return [String(Math.round(g*1024)),'MB'];return [g>=100?String(Math.round(g)):g.toFixed(2).replace(/\.?0+$/,''),'GB']}
 function sz(g){var x=size(g);return '<bdi>'+x[0]+' '+x[1]+'</bdi>'}
-// «5.54 of 30 GB»: the unit once when both have the same
-function part(a,b){var x=size(a),y=size(b);return '<bdi>'+x[0]+(x[1]==y[1]?'':' '+x[1])+'</bdi> '+t('of')+' '+sz(b)}
 function day(ts,time){var o=time?{month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}:{year:'numeric',month:'long',day:'numeric'};
  try{return new Date(ts*1000).toLocaleString(L=='fa'?'fa-IR-u-nu-latn':'en-GB',o).replace(/[\u200e\u200f]/g,'')}catch(e){return new Date(ts*1000).toISOString().slice(0,10)}}
 
 // ---- the head and what is left
 var lim=+D.limit_gb||0,used=+D.used_gb||0,ex=+D.expires_ts||0,now=Date.now()/1000;
-// an account sold without an end carries a date years away
-if(ex-now>3000*86400)ex=0;
-var left=Math.max(0,lim-used),sec=ex?Math.max(0,ex-now):0;
 var state=D.active?'active':D.status=='Disabled'?'disabled':D.status=='Limited'?'depleted':'expired';
 function head(){document.documentElement.lang=L;document.documentElement.dir=L=='fa'?'rtl':'ltr';
  var kind=S.v2ray&&W.length?'all':S.v2ray?'v2':'am';
- $('sub').innerHTML='<strong class="ltr">Kanki VPN</strong> · '+T[L].plan[kind];
+ $('sub').textContent=T[L].plan[kind]+(+D.max_conn>0?' · '+t('users',D.max_conn):'');
  $('lg').textContent=L=='fa'?'EN':'فا';$('lg').title=t('lang');$('lg').setAttribute('aria-label',t('lang'));$('th').title=t('theme');$('th').setAttribute('aria-label',t('theme'));
  // a bar is what is left: full at the start, red near the end
  var bar=function(ic,label,big,unit,left,a,b){var c=left<=10?'var(--bad)':left<=25?'var(--warn)':'var(--a)';
   return '<div class="mt'+(state!='active'||left<=0?' bad':'')+'" style="--c:'+c+'"><div class="lb">'+ic+label+'</div><bdi class="big"><b>'+big+'</b><span>'+unit+'</span></bdi>'+
-   '<div class="br" role="progressbar" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(left)+'"><i data-w="'+left+'"></i></div><div class="of"><span>'+a+'</span>'+(b?'<span>'+b+'</span>':'')+'</div></div>'};
- // the time is a part of the running period: from the last purchase (or the day it was made) to its end
- var x=size(lim>0?left:used),hours=ex&&sec<172800,span=Math.max(ex-(+D.start_ts||now),sec,1);
- $('hero').innerHTML=bar(I.vol,t('left'),lim>0?x[0]:'∞',lim>0?x[1]:t('nolim'),lim>0?left/lim*100:100,t('usedx',lim>0?part(used,lim):sz(used)),lim>0?'':t('nl2'))+
-  bar(I.clk,t('tleft'),ex?(hours?Math.ceil(sec/3600):Math.ceil(sec/86400)):'∞',ex?t(hours?'houru':'dayu'):'',ex?sec/span*100:100,ex?t('till',day(ex)):t('noexp'),ex?t('ofx',Math.max(1,Math.round(span/86400))+' '+t('dayu')):'');
+   '<div class="br" role="progressbar" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(left)+'"><i data-w="'+left+'"></i></div><div class="of"><span>'+a+'</span><span>'+b+'</span></div></div>'};
+ var left=Math.max(0,lim-used),x=size(lim>0?left:used),sec=ex?Math.max(0,ex-now):0,hours=ex&&sec<172800,span=Math.max(30*86400,sec);
+ $('hero').innerHTML=bar(I.vol,t('left'),lim>0?x[0]:'∞',lim>0?x[1]:t('nolim'),lim>0?left/lim*100:100,t('usedx',sz(used)),lim>0?t('ofx',sz(lim)):t('nl2'))+
+  bar(I.clk,t('tleft'),ex?(hours?Math.ceil(sec/3600):Math.ceil(sec/86400)):'∞',ex?t(hours?'houru':'dayu'):'',ex?sec/span*100:100,ex?t('till',day(ex)):t('noexp'),'');
  requestAnimationFrame(function(){[].forEach.call(document.querySelectorAll('.br i'),function(e){e.style.width=e.dataset.w+'%'})});
- $('st').innerHTML='<span class="tag" style="--c:var(--'+(state=='active'?'ok':'bad')+')">'+t(state)+'</span><b>'+(+D.max_conn>0?t('users',+D.max_conn):t('nolim'))+'</b><span>'+(+D.last_seen>0?t('last',day(+D.last_seen,1)):t('never'))+'</span>'}
+ $('st').innerHTML=[[t('status'),'<span class="tag" style="--c:var(--'+(state=='active'?'ok':'bad')+')">'+t(state)+'</span>'],[t('plan1'),T[L].plan[kind]],[t('usersl'),+D.max_conn>0?t('users',D.max_conn):t('nolim')],
+  [t('last'),+D.last_seen>0?day(+D.last_seen,1):t('never')]].map(function(r){return '<div><dt>'+r[0]+'</dt><dd>'+r[1]+'</dd></div>'}).join('')}
 
 // ---- the tabs
-// the visitor's own system; «desktop site» on a phone says Macintosh or Linux, but a phone still has fingers
-var UA=navigator.userAgent,TOUCH=navigator.maxTouchPoints>0,OS=/iPhone|iPad|iPod/.test(UA)||(/Macintosh/.test(UA)&&TOUCH)?'i':/Android/.test(UA)||(/Linux|X11/.test(UA)&&TOUCH)?'a':/Macintosh/.test(UA)?'m':/Linux|X11/.test(UA)?'l':'w';
+var UA=navigator.userAgent,OS=/iPhone|iPad|iPod/.test(UA)||(/Macintosh/.test(UA)&&'ontouchend' in document)?'i':/Android/.test(UA)?'a':/Macintosh/.test(UA)?'m':/Linux|X11/.test(UA)?'l':'w';
 var LINK=D.link||location.href,ENC=encodeURIComponent(LINK),PLAY='https://play.google.com/store/apps/details?id=',AS='https://apps.apple.com/app/id';
 // each app: mark, colour, what opens it with the subscription ('' = it knows no such address: copy and paste)
 var B64='';try{B64=btoa(LINK)}catch(e){B64=''}
 var A={v2rayNG:['NG','var(--info)','v2rayng://install-sub?url='+ENC+'#KANKI'],v2rayN:['VN','var(--info)',''],Hiddify:['HI','var(--a)','hiddify://install-config?url='+ENC+'#KANKI'],FlClash:['FC','var(--vio)','clash://install-config?url='+ENC],
  V2Box:['VB','var(--ok)','v2box://install-sub?url='+ENC+'&name=KANKI'],v2RayTun:['VT','var(--vio)','v2raytun://import/'+LINK],Streisand:['ST','var(--info)','streisand://import/'+LINK+'#KANKI'],Happ:['HP','var(--vio)','happ://add/'+LINK],Shadowrocket:['SR','var(--pink)',B64?'sub://'+B64+'#KANKI':''],
  AmneziaVPN:['AV','var(--warn)',''],AmneziaWG:['AW','var(--vio)',''],WireGuard:['WG','var(--ok)','']};
-// [app, where to get it, a word beside its name]; the first one is the one we recommend (the bot and the mini app say the same)
+// [app, where to get it]; the first one is the one we recommend
 var APPS={v2:{a:[['v2rayNG','/dl/app/v2rayng-apk'],['Hiddify','/dl/app/hiddify-apk'],['v2RayTun',PLAY+'com.v2raytun.android'],['FlClash','/dl/app/flclash-apk']],
-  i:[['V2Box',AS+'6446814690'],['Streisand',AS+'6450534064'],['Happ',AS+'6504287215'],['Shadowrocket',AS+'932747118','paid']],
-  w:[['Hiddify','/dl/app/hiddify-win'],['v2rayN','/dl/app/v2rayn-win'],['FlClash','/dl/app/flclash-win']],
-  m:[['Hiddify','/dl/app/hiddify-mac'],['v2rayN','/dl/app/v2rayn-mac'],['FlClash','/dl/app/flclash-mac'],['Streisand',AS+'6450534064','mser']],
-  l:[['Hiddify','/dl/app/hiddify-linux'],['v2rayN','/dl/app/v2rayn-linux'],['FlClash','/dl/app/flclash-linux']]},
+  i:[['Streisand',AS+'6450534064'],['V2Box',AS+'6446814690'],['Happ',AS+'6504287215'],['Shadowrocket',AS+'932747118']],
+  w:[['v2rayN','/dl/app/v2rayn-win'],['Hiddify','/dl/app/hiddify-win'],['FlClash','/dl/app/flclash-win']],
+  m:[['Hiddify','/dl/app/hiddify-mac'],['v2rayN','/dl/app/v2rayn-mac'],['FlClash','/dl/app/flclash-mac'],['Streisand',AS+'6450534064']],
+  l:[['v2rayN','/dl/app/v2rayn-linux'],['Hiddify','/dl/app/hiddify-linux'],['FlClash','/dl/app/flclash-linux']]},
  am:{a:[['AmneziaVPN','/dl/app/amnezia-apk'],['AmneziaWG',PLAY+'org.amnezia.awg']],i:[['AmneziaVPN',AS+'1600529900'],['AmneziaWG',AS+'6478942365']],w:[['AmneziaVPN','/dl/app/amnezia-win'],['AmneziaWG','/dl/app/amneziawg-win']],
   m:[['AmneziaVPN','/dl/app/amnezia-mac'],['AmneziaWG',AS+'6478942365']],l:[['AmneziaVPN','/dl/app/amnezia-linux']]},
  wg:{a:[['WireGuard',PLAY+'com.wireguard.android']],i:[['WireGuard',AS+'1441195209']],w:[['WireGuard','https://download.wireguard.com/windows-client/wireguard-installer.exe']],m:[['WireGuard',AS+'1451685025']],l:[['WireGuard','https://www.wireguard.com/install/']]}};
-// what each file app is for: they are not three of the same
-var ROLE={AmneziaVPN:'r_avpn',AmneziaWG:'r_awg',WireGuard:'r_wg'};
 var COL={VLESS:'var(--a)',VMESS:'var(--info)',TROJAN:'var(--info)',SS:'var(--info)',HY2:'var(--pink)',REALITY:'var(--ok)',TLS:'var(--ok)'};
 function tags(l){return '<span class="tgs">'+l.map(function(x){return '<span class="tag" style="--c:'+(COL[x]||'var(--mu)')+'">'+esc(x)+'</span>'}).join('')+'</span>'}
 function ib(a,i,ic,l){return '<button type="button" class="ib" data-a="'+a+'" data-i="'+i+'" title="'+l+'" aria-label="'+l+'">'+ic+'</button>'}
 function acts(k,i){return '<span class="ac">'+(k=='v'?'':ib('wd',i,I.dl,t('dl')))+ib(k+'c',i,I.cp,t('copy'))+ib(k+'q',i,I.qr,t('qr'))+'</span>'}
 function file(i){var x=W[i];return '<div class="row">'+tags([x.proto=='WG'?'WG':'AWG']).replace('--c:var(--mu)','--c:'+(x.proto=='WG'?'var(--ok)':'var(--vio)'))+'<span class="m"><b>'+esc(x.flag||'')+' '+esc(L=='fa'?x.fa||x.country:x.country)+'</b><small>'+t(x.iran?'iran':'direct')+'</small></span>'+acts('w',i)+'</div>'}
-function zip(f,note){return '<div class="row">'+tags(['ZIP'])+'<span class="m"><b>'+t('allf')+'</b><small class="w">'+t(note)+'</small></span><span class="ac"><a class="b sm" href="'+BASE+'?format='+f+'" download>'+I.dl+t('dl')+'</a></span></div>'}
-function steps(a,b){return '<ol class="stp"><li><i>1</i><span>'+t(a)+'</span></li><li><i>2</i><span>'+t(b)+'</span></li></ol>'}
-function hint(k){return '<p class="hint">'+t(k)+'</p>'}
-// a config: its country and number, then its way; two that are alike in both and in their tags also say their port
-function kin(x){return [x.fa||x.name,x.via,x.note,(x.tags||[]).join()].join('|')}
-function conf(x,i){var land=L=='fa'&&x.fa?(x.flag||'')+' '+x.fa+' · '+x.n:String(x.name||'').replace(/ \([^()]*\)$/,''),way=[t({tunnel:'iran',cdn:'cdn'}[x.via]||'direct')];
- if(x.note)way.push('<bdi>'+esc(x.note)+'</bdi>');
- if(x.port&&V.filter(function(y){return kin(y)==kin(x)}).length>1)way.push(t('port',x.port));
- return '<div class="row cf">'+tags(x.tags||[])+'<span class="m"><b><bdi dir="auto">'+esc(land)+'</bdi></b><small>'+way.join(' · ')+'</small></span>'+acts('v',i)+'</div>'}
-function app(x,rec){var ext=/^https:/.test(x[1]),a=A[x[0]],role=ROLE[x[0]],sub=role?t(role):rec?t('best'):'';if(!role&&!a[2])sub+=(sub?' · ':'')+t('paste');
- return '<div class="row'+(rec?' rec':'')+'"><span class="mk" style="--c:'+a[1]+'">'+a[0]+'</span><span class="m"><b><bdi class="nm">'+x[0]+'</bdi>'+(x[2]?' <em>'+t(x[2])+'</em>':'')+'</b>'+(sub?'<small'+(rec?' class="rc"':'')+'>'+sub+'</small>':'')+'</span><span class="ac">'+(a[2]?'<button type="button" class="b pr sm" data-a="add" data-u="'+esc(a[2])+'">'+t('add')+'</button>':'')+
-  '<a class="b sm" href="'+esc(x[1])+'"'+(ext?' target="_blank" rel="noopener noreferrer"':'')+'>'+I.dl+t('get')+'</a></span></div>'}
-function apps(l){return '<div class="apps">'+l.map(function(x,i){return app(x,!i)}).join('')+'</div>'}
+function zip(f){return '<div class="row">'+tags(['ZIP'])+'<span class="m"><b>'+t('allf')+'</b><small>'+t('allf2')+'</small></span><span class="ac"><a class="b sm" href="'+BASE+'?format='+f+'" download>'+I.dl+t('dl')+'</a></span></div>'}
 var PANES={
- link:function(){return '<div class="rows"><div class="row"><span class="m"><b>'+t('link')+'</b><small class="ltr">'+esc(LINK)+'</small></span><span class="ac">'+(navigator.share?ib('ls',0,I.share,t('share')):'')+'<button type="button" class="b pr" data-a="lc">'+I.cp+t('cplink')+'</button></span></div>'+
-  '<button type="button" class="go" data-a="auto">'+I.bolt+'<span>'+t('auto')+'</span></button>'+
-  '<div class="qc"><button type="button" data-a="lq" aria-label="'+t('qr')+'"><img src="'+BASE+'/qr" alt="QR" loading="lazy"></button><div><b>'+t('scan')+'</b><p>'+t('scan2')+'</p></div></div></div>'},
- conf:function(){return V.length?'<div class="bar">'+(V.some(function(x){return x.via=='tunnel'})?hint('irv'):'<span class="hint"></span>')+'<button type="button" class="b sm" data-a="all">'+I.cp+t('copyall')+'</button></div><div class="rows">'+V.map(conf).join('')+'</div>':'<p class="empty">'+t('none')+'</p>'},
- am:function(){return '<div class="rows"><div class="row rec">'+tags(['VPN']).replace('--c:var(--mu)','--c:var(--warn)')+'<span class="m"><b>'+t('one')+'</b><small class="rc">'+t('one1')+'</small><small class="w">'+t('one2')+'</small></span><span class="ac"><button type="button" class="b pr sm" data-a="bk">'+I.dl+t('dl')+'</button></span></div>'+
-  (AM.length>1?zip('amneziawg','za'):'')+(AM.some(function(i){return W[i].iran})?hint('ira'):'')+AM.map(file).join('')+'</div>'},
- wg:function(){return '<div class="rows">'+hint('wgh')+(WG.length>1?zip('wireguard','zw'):'')+WG.map(file).join('')+'</div>'},
- // one group for a link and one for files, each with its own two steps
- apps:function(){var files=(S.amnezia?APPS.am[OS]:[]).concat(WG.length?APPS.wg[OS]:[]),both=S.v2ray&&files.length,ttl=function(k){return both?'<h2 class="kh">'+k+'</h2>':''};
-  return '<div class="seg" role="group">'+['a','i','w','m','l'].map(function(o){return '<button type="button" data-a="os" data-i="'+o+'" aria-pressed="'+(o==OS)+'">'+t(o)+'</button>'}).join('')+'</div>'+
-   (S.v2ray?ttl('V2Ray')+steps('s1','s2')+apps(APPS.v2[OS]):'')+(files.length?ttl(t('am')+' / '+t('wg'))+steps('f1','f2')+apps(files):'')}};
+ link:function(){return '<div class="rows"><div class="row">'+tags(['SUB']).replace('--c:var(--mu)','--c:var(--ok)')+'<span class="m"><b>'+t('link')+'</b><small class="ltr">'+esc(LINK)+'</small></span><span class="ac">'+ib('lc',0,I.cp,t('copy'))+ib('lq',0,I.qr,t('qr'))+'</span></div>'+
+  '<div class="qc"><img src="'+BASE+'/qr" alt="QR" loading="lazy"><div><b>'+t('scan')+'</b><p>'+t('scan2')+'</p><button type="button" class="b pr sm" data-a="lc">'+I.cp+t('cplink')+'</button></div></div></div>'},
+ conf:function(){return V.length?'<div class="bar"><button type="button" class="b sm" data-a="all">'+I.cp+t('copyall')+'</button></div><div class="rows">'+V.map(function(x,i){return '<div class="row cf">'+tags(x.tags||[])+'<span class="m"><b><bdi dir="auto">'+esc(x.name)+'</bdi></b></span>'+acts('v',i)+'</div>'}).join('')+'</div>':'<p class="empty">'+t('none')+'</p>'},
+ am:function(){return '<div class="rows"><div class="row">'+tags(['VPN']).replace('--c:var(--mu)','--c:var(--warn)')+'<span class="m"><b>'+t('one')+'</b><small>'+t('one2')+'</small></span><span class="ac"><button type="button" class="b pr sm" data-a="bk">'+I.dl+t('dl')+'</button></span></div>'+(AM.length>1?zip('amneziawg'):'')+AM.map(file).join('')+'</div>'+(AM.length?'<p class="hint">'+t('amh')+'</p>':'')},
+ wg:function(){return '<div class="rows">'+(WG.length>1?zip('wireguard'):'')+WG.map(file).join('')+'</div><p class="hint">'+t('wgh')+'</p>'},
+ apps:function(){var l=[];[['v2',S.v2ray],['am',S.amnezia],['wg',WG.length]].forEach(function(k){if(k[1])APPS[k[0]][OS].forEach(function(x,i){l.push([x[0],x[1],!i])})});
+  return '<div class="seg" role="group">'+['a','i','w','m','l'].map(function(o){return '<button type="button" data-a="os" data-i="'+o+'" aria-pressed="'+(o==OS)+'">'+t(o)+'</button>'}).join('')+'</div><div class="apps">'+l.map(function(x){var ext=/^https:/.test(x[1]),a=A[x[0]];
+   return '<div class="row'+(x[2]?' rec':'')+'"><span class="mk" style="--c:'+a[1]+'">'+a[0]+'</span><span class="m"><b class="ltr">'+x[0]+'</b>'+(x[2]?'<small>'+t('best')+'</small>':'')+'</span><span class="ac">'+(a[2]?'<button type="button" class="b pr sm" data-a="add" data-u="'+esc(a[2])+'">'+t('add')+'</button>':'')+
+    '<a class="b sm" href="'+esc(x[1])+'"'+(ext?' target="_blank" rel="noopener noreferrer"':'')+'>'+I.dl+t('get')+'</a></span></div>'}).join('')+'</div>'}};
 var TABS=[];
 if(S.v2ray)TABS.push(['link',I.link,'link'],['conf',I.list,'configs',V.length]);
 if(S.amnezia)TABS.push(['am',I.sh,'am',AM.length]);
@@ -307,14 +256,9 @@ if(WG.length)TABS.push(['wg',I.sh,'wg',WG.length]);
 TABS.push(['apps',I.apps,'apps']);
 if(S.v2ray)TABS.splice(1,0,TABS.pop());
 var cur=TABS[0][0];
-function draw(){$('tabs').innerHTML=TABS.map(function(x){return '<button type="button" role="tab" data-t="'+x[0]+'" aria-selected="'+(x[0]==cur)+'">'+x[1]+t(x[2])+(x[3]?'<em>'+x[3]+'</em>':'')+'</button>'}).join('');$('pane').innerHTML=PANES[cur]();foot()}
-// support, and the bot's renewals: in sight when little is left
-function foot(){var s=String(D.support||'').trim(),tg=/^https:\/\/t\.me\/\w+(\?start=\w+)?$/,u=tg.test(s)?s:/^@\w{4,}$/.test(s)?'https://t.me/'+s.slice(1):'',r=tg.test(D.renew||'')?D.renew:'',
-  low=state!='active'||(lim>0&&left<lim*.2)||(ex>0&&sec<3*86400),a=function(h,k,ic,c){return h?'<a class="b'+c+'" href="'+h+'" target="_blank" rel="noopener noreferrer">'+ic+t(k)+'</a>':''};
- $('ft').hidden=!(u||r);$('ft').innerHTML=a(r,'renew',I.bolt,low?' pr':'')+a(u,'support',I.chat,'')}
-// another tab from far down a list starts at its own top, under the tabs
-function show(k){cur=k;draw();var top=$('pane').getBoundingClientRect().top-$('tabs').offsetHeight-12;if(top<0)window.scrollBy(0,top)}
-$('tabs').onclick=function(e){var b=e.target.closest('[data-t]');if(b)show(b.dataset.t)};
+function draw(){$('tabs').innerHTML=TABS.map(function(x){return '<button type="button" role="tab" data-t="'+x[0]+'" aria-selected="'+(x[0]==cur)+'">'+x[1]+t(x[2])+(x[3]?'<em>'+x[3]+'</em>':'')+'</button>'}).join('');$('pane').innerHTML=PANES[cur]();
+ var s=String(D.support||'').trim(),u=/^https:\/\/t\.me\/\w+$/.test(s)?s:/^@\w{4,}$/.test(s)?'https://t.me/'+s.slice(1):'';$('ft').hidden=!u;if(u)$('ft').innerHTML='<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+I.chat+t('support')+'</a>'}
+$('tabs').onclick=function(e){var b=e.target.closest('[data-t]');if(b){cur=b.dataset.t;draw()}};
 function wgUrl(x,k){return x.path+(k?'/'+k:'')+'?'+x.q}
 var last=null;
 function qr(title,src,copy){$('mt').innerHTML=title;$('qi').src=src;last=copy;$('mk').innerHTML=I.cp+t('copy');$('mc').textContent=t('close');$('mod').classList.add('on');$('mc').focus()}
@@ -323,13 +267,11 @@ $('mc').onclick=shut;$('mk').onclick=function(){if(last)done(last())};$('mod').o
 document.addEventListener('keydown',function(e){if(e.key=='Escape')shut()});
 $('pane').onclick=function(e){var b=e.target.closest('[data-a]');if(!b)return;var a=b.dataset.a,i=b.dataset.i,x=W[+i],v=V[+i];
  var link=function(){return copyText(LINK)},one=function(){return copyFrom(BASE+'/v2l/'+(+i))},conf=function(){return copyFrom(wgUrl(x,'text'))};
- if(a=='lc')done(link());
- else if(a=='auto')show('apps');
- else if(a=='ls')navigator.share({title:'Kanki VPN',url:LINK}).catch(function(x){if(x.name!='AbortError')done(link())});
+ if(a=='lc')done(link(),b.classList.contains('ib')?b:null);
  else if(a=='lq')qr(t('link'),BASE+'/qr',link);
  else if(a=='all')done(copyFrom(BASE+'/v2all'));
  else if(a=='vc')done(one(),b);
- else if(a=='vq')qr('<bdi>'+esc(v.name)+'</bdi>',BASE+'/v2l/'+(+i)+'/qr',one);
+ else if(a=='vq')qr(esc(v.name),BASE+'/v2l/'+(+i)+'/qr',one);
  else if(a=='bk')location.href=BASE+'/amnezia/'+({m:'i',l:'w'}[OS]||OS);
  else if(a=='wd'){var f=document.createElement('a');f.href=wgUrl(x);f.download=x.file;document.body.appendChild(f);f.click();f.remove()}
  else if(a=='wc')done(conf(),b);
@@ -337,8 +279,8 @@ $('pane').onclick=function(e){var b=e.target.closest('[data-a]');if(!b)return;va
  else if(a=='os'){OS=i;draw()}
  else if(a=='add'){done(link(),null,t('opened'));location.href=b.dataset.u}};
 
-// ---- the look: the brand's own dark one, until the visitor chooses the light one
-var th=kept('kk_sub_theme')=='light'?'light':'dark';
+// ---- the look: the visitor's own choice, else the system's
+var th=kept('kk_sub_theme')||(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
 function look(){document.documentElement.setAttribute('data-theme',th);$('th').innerHTML=th=='dark'?I.sun:I.moon;document.querySelector('meta[name=theme-color]').content=th=='dark'?'#0f1720':'#e9edf1'}
 $('th').onclick=function(){th=th=='dark'?'light':'dark';keep('kk_sub_theme',th);look()};
 $('lg').onclick=function(){L=L=='fa'?'en':'fa';keep('kk_sub_lang',L);head();draw()};

@@ -47,13 +47,7 @@ impl Bot {
     }
 
     /// Copies one message to every bot user (optionally pinning it in each chat); returns how many got it.
-    pub(super) async fn broadcast(
-        &self,
-        from: i64,
-        msg_id: i64,
-        pin: bool,
-        kb: Option<Value>,
-    ) -> i64 {
+    pub(super) async fn broadcast(&self, from: i64, msg_id: i64, pin: bool) -> i64 {
         let db = &self.app.db;
         let ids: Vec<i64> = match db.rows("SELECT tg_id FROM bot_users WHERE blocked=0", [], |r| {
             r.get(0)
@@ -66,11 +60,13 @@ impl Bot {
         };
         let mut ok = 0;
         for t in ids {
-            let mut body = json!({"chat_id": t, "from_chat_id": from, "message_id": msg_id});
-            if let Some(k) = &kb {
-                body["reply_markup"] = k.clone();
-            }
-            match self.call_res("copyMessage", body).await {
+            match self
+                .call_res(
+                    "copyMessage",
+                    json!({"chat_id": t, "from_chat_id": from, "message_id": msg_id}),
+                )
+                .await
+            {
                 Ok(res) => {
                     ok += 1;
                     if pin {

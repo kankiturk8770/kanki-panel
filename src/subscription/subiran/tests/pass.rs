@@ -140,33 +140,6 @@ async fn the_relay_passes_an_app_post_with_its_body() {
     let _ = t2.await;
 }
 
-/// A phone that loses its network ends TLS without close_notify: ordinary, never a line in the log
-#[tokio::test]
-async fn a_client_that_vanishes_is_no_fault() {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    let (acc, cert) = server_tls();
-    let served = |l: tokio::net::TcpListener, acc: tokio_rustls::TlsAcceptor| async move {
-        let (tcp, _) = l.accept().await.unwrap();
-        super::relay::handle(tcp, "198.51.100.9".into(), acc, "127.0.0.1:9", "").await
-    };
-    let relay = tokio::spawn(served(l, acc.clone()));
-    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let name = rustls::pki_types::ServerName::try_from(NAME).unwrap();
-    let mut tls = client(cert).connect(name, tcp).await.unwrap();
-    // half a request, then the socket closes with no goodbye
-    tls.write_all(b"GET /sub/x HTTP/1.1\r\n").await.unwrap();
-    tls.flush().await.unwrap();
-    drop(tls);
-    assert_eq!(relay.await.unwrap(), Err(HUNG_UP.to_string()));
-    // gone before the handshake ended
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    let relay = tokio::spawn(served(l, acc));
-    drop(tokio::net::TcpStream::connect(addr).await.unwrap());
-    assert_eq!(relay.await.unwrap(), Err(HUNG_UP.to_string()));
-}
-
 /// The Iran relay in passthrough: the panel opens TLS, the relay passes only encrypted bytes after the PROXY
 /// header (no code, no header, no path readable there), a wrong server name or a missing PROXY header gets nothing
 #[tokio::test]

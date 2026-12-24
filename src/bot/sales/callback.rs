@@ -44,20 +44,12 @@ impl Bot {
             return;
         }
         // a menu button under a message that delivered something (a config, a file, a subscription link) opens the
-        // menu as a new message: editing would wipe what the customer got. Other menus are edited in place, and so is
-        // the way back from a page the customer opened (only a file or a picture cannot become a text).
-        let msg = &q["message"];
-        let (d, stays) = if let Some(d) = d.strip_prefix(AS_NEW) {
-            (d, true)
-        } else if let Some(d) = d.strip_prefix(IN_PLACE) {
-            (d, is_media(msg))
-        } else {
-            (d, opens_page(d) && keeps(msg))
-        };
-        let mid = if stays {
+        // menu as a new message: editing would wipe what the customer got. Other menus are edited in place.
+        let nav = d == "home" || MAIN_BTNS.contains(&d) || d.starts_with("acc:");
+        let mid = if nav && keeps(&q["message"]) {
             0
         } else {
-            msg["message_id"].as_i64().unwrap_or(0)
+            q["message"]["message_id"].as_i64().unwrap_or(0)
         };
         self.touch(uid, &q["from"], 0);
         if !self.joined(uid).await {
@@ -108,7 +100,7 @@ impl Bot {
             "my" | "renew" => self.services_page(uid, chat, mid, head == "renew").await,
             "acc" => {
                 if let Some(u) = self.account(uid, n) {
-                    let back = vec![vec![b(&self.bt("back"), &format!("{}my", IN_PLACE))]];
+                    let back = vec![vec![b(&self.bt("back"), "my")]];
                     self.edit(
                         chat,
                         mid,
@@ -154,20 +146,15 @@ impl Bot {
                 self.send_app_menu(chat).await;
             }
             "apk" => self.send_apk(chat, rest).await,
-            "guide" => {
-                self.learn_page(chat, mid).await;
-            }
-            "ed" => {
-                self.learn_tap(uid, chat, mid, rest).await;
-            }
+            "guide" => self.guides_page(uid, chat, mid).await,
             "guide1" => {
                 if let Some(g) = self.guides().first() {
-                    self.send_guide(chat, g).await;
+                    self.send_guide(chat, g).await
                 }
             }
             "gd" => {
                 if let Some(g) = self.guide(n) {
-                    self.send_guide(chat, &g).await;
+                    self.send_guide(chat, &g).await
                 }
             }
             "hw" => {
@@ -187,14 +174,13 @@ impl Bot {
         }
     }
 
-    /// «سرویس‌های من و تمدید»: the customer's accounts, two a row: «🟢 sara · ⚡». `renew` (a renewal gift's button): a tap
-    /// goes straight to that account's renewal
-    pub(super) async fn services_page(&self, uid: i64, chat: i64, mid: i64, renew: bool) {
+    /// «سرویس‌های من» / «تمدید اشتراک»: the customer's accounts, two a row: «🟢 sara · 👑»
+    async fn services_page(&self, uid: i64, chat: i64, mid: i64, renew: bool) {
         let accs = self.db().users_of_tg(uid);
         let back = vec![b(&self.bt("back"), "home")];
         if accs.is_empty() {
             let rows = vec![vec![b(&self.bt("buy"), "buy")], back];
-            let t = "👤 <b>سرویس‌های من و تمدید</b>\n\n▫️ هنوز سرویسی ندارید.";
+            let t = "📦 <b>سرویس‌های من</b>\n\n▫️ هنوز سرویسی ندارید.";
             return self.edit(chat, mid, t, Some(ik(rows))).await;
         }
         let to = if renew { "rnw" } else { "acc" };
@@ -211,7 +197,7 @@ impl Bot {
         let t = if renew {
             "🔄 <b>تمدید اشتراک</b>\n\n👇 سرویس خود را انتخاب کنید:"
         } else {
-            "👤 <b>سرویس‌های من و تمدید</b>\n\n▫️ مشاهده‌ی حجم و زمان، دریافت لینک و فایل، تمدید و ارتقا\n\n👇 سرویس خود را انتخاب کنید:"
+            "📦 <b>سرویس‌های من</b>\n\n👇 سرویس خود را انتخاب کنید:"
         };
         self.edit(chat, mid, t, Some(ik(rows))).await
     }
@@ -226,15 +212,12 @@ impl Bot {
         };
         let mut rows: Kb = vec![];
         if let Some(l) = self.support_link() {
-            rows.push(vec![b("🎧 پیام به پشتیبانی", &format!("url:{}", l))]);
+            rows.push(vec![b("💬 پیام به پشتیبانی", &format!("url:{}", l))]);
         }
         rows.push(vec![b(&self.bt("back"), "home")]);
         let t = page(
-            "🎧 پشتیبانی آنلاین",
-            &[
-                &fact("آیدی", &id),
-                "👇 نام اشتراک و مشکل خود را بنویسید تا سریع‌تر راهنمایی شوید.",
-            ],
+            "💬 پشتیبانی",
+            &[&fact("آیدی", &id), "👇 نام اشتراک و مشکل خود را بنویسید."],
         );
         self.edit(chat, mid, &t, Some(ik(rows))).await
     }

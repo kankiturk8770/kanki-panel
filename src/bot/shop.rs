@@ -7,8 +7,7 @@
 //! price     = time + factor × volume + (users − 1) × per user × months(d)
 //! custom    = price × (1 + margin), never under 115 % of a listed plan of the same service that it covers
 //!             (as much volume, days and users or more; its price stretched by the formula to the custom
-//!             plan's size), then up to the next rounding step (5,000), and never over the cheapest listed plan of
-//!             the service that gives at least as much: the size of a listed plan costs the listed price here too
+//!             plan's size), then up to the next rounding step (5,000)
 //! volume    = the GB priced tier by tier (the first GB at one rate, the next at another, …)
 //!
 //! A custom purchase becomes a plan row with active = 2: never listed in the bot or the panel, payable once
@@ -171,33 +170,26 @@ impl Pricing {
             + ((users.max(1) - 1) as f64) * s.user * months(days)
     }
 
-    /// The listed plans of `svc` that have a volume, a length and a price
-    fn listed(&self, svc: &str) -> impl Iterator<Item = &Floor> {
-        let svc = crate::api::plan_service(svc);
-        self.floors
-            .iter()
-            .filter(move |f| f.svc == svc && f.gb > 0.0 && f.days > 0 && f.toman > 0)
-    }
-
-    /// The cheapest listed plan of `svc` that gives at least this size, if there is one: a custom plan never costs
-    /// more than it (nobody pays more for the same, or for less)
-    pub fn cap(&self, svc: &str, gb: f64, days: i64, users: i64) -> Option<i64> {
-        self.listed(svc)
-            .filter(|f| f.gb + 1e-9 >= gb && f.days >= days && f.users.max(1) >= users.max(1))
-            .map(|f| f.toman)
-            .min()
-    }
-
     /// The floor from the listed plans of `svc` that this size covers (their volume, days and users or more):
     /// each listed price stretched by the formula from its size to this one (a 60-day or a 2-user plan is never
     /// priced as the 30-day, 1-user one it covers), the dearest of them; 0 for none
     pub fn floor(&self, svc: &str, gb: f64, days: i64, users: i64) -> f64 {
-        self.listed(svc)
-            .filter(|f| f.gb <= gb + 1e-9 && f.days <= days && f.users.max(1) <= users.max(1))
+        let svc = crate::api::plan_service(svc);
+        self.floors
+            .iter()
+            .filter(|f| {
+                f.svc == svc
+                    && f.gb > 0.0
+                    && f.days > 0
+                    && f.toman > 0
+                    && f.gb <= gb + 1e-9
+                    && f.days <= days
+                    && f.users.max(1) <= users.max(1)
+            })
             .map(|f| {
-                let at = self.raw(svc, f.gb, f.days, f.users);
+                let at = self.raw(&svc, f.gb, f.days, f.users);
                 let stretch = if at > 0.0 {
-                    self.raw(svc, gb, days, users) / at
+                    self.raw(&svc, gb, days, users) / at
                 } else {
                     1.0
                 };
@@ -207,7 +199,7 @@ impl Pricing {
     }
 
     /// Toman price of `gb` GB for `days` days and `users` users of a service; `custom` adds the margin and the
-    /// profit floor and rounds up to the step (else to the nearest step), and stops at the listed plan that gives as much
+    /// profit floor and rounds up to the step (else to the nearest step)
     pub fn price(&self, svc: &str, gb: f64, days: i64, users: i64, custom: bool) -> i64 {
         let mut p = self.raw(svc, gb, days, users);
         let rd = if self.round > 0.0 { self.round } else { 1000.0 };
@@ -216,9 +208,7 @@ impl Pricing {
         }
         p *= (1.0 + self.margin / 100.0) * self.svc(svc).mult;
         p = p.max(self.floor(svc, gb, days, users) * (1.0 + FLOOR_PCT / 100.0));
-        let toman = ceil_to(p, rd);
-        self.cap(svc, gb, days, users)
-            .map_or(toman, |listed| toman.min(listed))
+        ceil_to(p, rd)
     }
 
     pub fn to_json(&self) -> Value {
@@ -467,7 +457,7 @@ pub fn custom_good(db: &Db, service: &str, gb: f64, days: i64, users: i64, toman
 
 /// The badges of the two featured plans of each service (the mini app gives them a glow)
 pub const BADGE_OFFER: &str = "🔥 پرفروش";
-pub const BADGE_BEST: &str = "⭐ به‌صرفه‌ترین";
+pub const BADGE_BEST: &str = "⭐ ویژه";
 
 /// The curated catalog (3.78): four plans a tier at fixed prices: (tier, gb, days, users, toman, badge)
 pub const CURATED: [(&str, f64, i64, i64, i64, &str); 12] = [

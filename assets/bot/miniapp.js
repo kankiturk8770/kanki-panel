@@ -31,13 +31,13 @@ const ltr = (x) => `<span class="ltr">${x}</span>`;
 const key = (x) => `<span class="key">${x}</span>`;
 const money = (n) => Math.round(n).toLocaleString('en-US');
 const gigs = (x) => (x >= 100 ? Math.round(x) : Math.round(x * 100) / 100);
-const daysOf = (d) => (d > 0 ? `${d} روزه` : 'نامحدود');
+const daysOf = (d) => (d > 0 ? `${d} روزه` : 'بی‌پایان');
 const dateOf = (ts) => digits(new Date(ts * 1000).toLocaleDateString('fa-IR-u-nu-latn', { year: 'numeric', month: '2-digit', day: '2-digit' })).replace(/[‎‏]/g, '');
 const flagOf = (cc) => (/^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((c) => 0x1F1A5 + c.charCodeAt(0))) : '🌐');
 
 const TIERS = {
-  basic: { name: 'V2Ray', title: `اشتراک ${ltr('V2Ray')} · به‌صرفه`, color: '#CBD5E1', edge: '#64748B', os: 'همه‌ی دستگاه‌ها', apps: 'V2Box · v2rayNG · Hiddify' },
-  pro: { name: 'Amnezia', title: `${ltr('Amnezia')} و ${ltr('WireGuard')} · حرفه‌ای`, color: '#F97316', edge: '#C2410C', os: 'همه‌ی دستگاه‌ها', apps: 'AmneziaVPN · WireGuard' },
+  basic: { name: 'V2Ray', title: `اشتراک ${ltr('V2Ray')} · اقتصادی`, color: '#CBD5E1', edge: '#64748B', os: 'آیفون · اندروید · ویندوز', apps: 'V2Box · v2rayNG · v2rayN' },
+  pro: { name: 'آمنزیا / وایرگارد', title: 'اشتراک آمنزیا و وایرگارد · حرفه‌ای', color: '#F97316', edge: '#C2410C', os: 'اندروید · آیفون · ویندوز', apps: 'AmneziaVPN · WireGuard' },
   vip: { name: 'Kanki VPN', title: `اپلیکیشن ${ltr('Kanki VPN')} · اختصاصی`, color: '#F5B73B', edge: '#B45309', os: 'اندروید · ویندوز', apps: 'Kanki VPN' },
 };
 const tierOf = (k) => (TIERS[k] ? k : 'vip');
@@ -155,7 +155,6 @@ const ICONS = {
   gift: '<rect x="4" y="9" width="16" height="11.5" rx="2"/><path d="M3 9h18M12 9v11.5"/><path d="M12 9c-1.5-3.5-5.5-4-5.5-1.5S10 9 12 9c2 0 5.5 0 5.5-1.5S13.5 5.5 12 9z"/>',
   phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   desk: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/>',
-  play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10.2 9.2 4.8 2.8-4.8 2.8z"/>',
   down: '<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>',
 };
 const icon = (k) => (TIERS[k] ? crown(k) : `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`);
@@ -233,16 +232,18 @@ const VIEWS = {
     return h;
   },
 
-  // the guide, the same three services as the bot's education center: on the chosen device, what to install and how. The
-  // customer's own service is open, with its link, file or code
+  // the guide of one account: for each app it uses on the chosen device, where it is and three steps
   guide() {
-    const u = list()[S.acc], cards = guides(u);
+    const u = list()[S.acc];
+    if (!u) return VIEWS.mine();
+    const cards = guides(u);
     let h = accounts() + choice('os', [['a', 'اندروید', 'phone', '#34d399'], ['i', 'آیفون', 'phone', '#93c5fd'], ['w', 'ویندوز', 'desk', '#38bdf8']], S.os);
-    const seen = `${u ? u.id : 0}:${S.os}`;
-    if (S.open[seen] == null) S.open[seen] = Math.max(0, cards.findIndex((c) => c.own));
+    if (!cards.length) return h + empty('book', 'برای این دستگاه برنامه‌ای نیست', `لطفاً به پشتیبانی پیام دهید${S.me.support ? `: ${ltr(esc(S.me.support))}` : ''}.`);
+    const seen = `${u.id}:${S.os}`;
+    if (S.open[seen] == null) S.open[seen] = 0;
     h += cards.map((c, i) => `<div class="card fold${S.open[seen] === i ? ' open' : ''}" style="--ac:${TIERS[c.tier].color}">` +
-      `<button type="button" aria-expanded="${S.open[seen] === i}" ${tap('fold', `${seen}|${i}`)}>${badge(c.tier)}${words(ltr(c.app), c.small)}${c.own ? '<span class="best">سرویس شما</span>' : ''}${icon('down')}</button>` +
-      `<div><div>${c.steps.length ? `<ol>${c.steps.map((x) => `<li><span>${x}</span></li>`).join('')}</ol>` : `<p>${c.none}</p>`}${acts(c.buttons)}</div></div></div>`).join('');
+      `<button type="button" aria-expanded="${S.open[seen] === i}" ${tap('fold', `${seen}|${i}`)}>${badge(c.tier)}${words(ltr(c.app), c.small)}${i === 0 && cards.length > 1 ? '<span class="best">پیشنهادی</span>' : ''}${icon('down')}</button>` +
+      `<div><div><ol>${c.steps.map((x) => `<li><span>${x}</span></li>`).join('')}</ol>${acts(c.buttons)}</div></div></div>`).join('');
     return h;
   },
 
@@ -281,32 +282,22 @@ const VIEWS = {
   },
 };
 
-// what is left of one thing: its words, the amount and a bar (`part` of 1), red when little is left
-const meter = (name, left, part, low) => `<div class="meter${low ? ' low' : ''}"><small>${name}</small><b>${left}</b>` +
-  `<div class="bar" role="progressbar" aria-label="${name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(part * 100)}"><span style="--v:${part.toFixed(3)}"></span></div></div>`;
-const ENDLESS = 3000; // days: an account that long has no end
-const LOW = { part: 0.2, days: 3 };
-function meters(u) {
-  const left = Math.max(0, u.limit_gb - u.used_gb), limited = u.limit_gb > 0, volume = limited ? Math.min(1, left / u.limit_gb) : 1;
-  const ends = u.days_left >= 0 && u.days_left <= ENDLESS, whole = Math.max(1, u.expires_ts - u.start_ts);
-  const time = ends ? Math.min(1, Math.max(0, u.expires_ts - Date.now() / 1000) / whole) : 1;
-  return meter('حجم باقی‌مانده', limited ? `${gigs(left)} از ${gigs(u.limit_gb)} گیگ` : 'نامحدود', volume, volume < LOW.part) +
-    meter('زمان باقی‌مانده', ends ? `${u.days_left} از ${Math.max(u.days_left, Math.round(whole / 86400))} روز` : 'نامحدود', time, ends && u.days_left < LOW.days);
-}
-
 // one account on «اشتراک من»: only what its tier delivers; the activation code is copied, never written on the page
 function service(u) {
-  const k = tierOf(u.tier), [said, color] = STATUS[u.status] || STATUS.Active, app = S.os === 'w' ? u.app[1] || u.app[0] : u.app[0] || u.app[1];
+  const k = tierOf(u.tier), [said, color] = STATUS[u.status] || STATUS.Active, limited = u.limit_gb > 0;
+  const left = Math.max(0, u.limit_gb - u.used_gb), part = limited ? left / u.limit_gb : 1, app = S.os === 'w' ? u.app[1] || u.app[0] : u.app[0] || u.app[1];
   const buttons = [
     u.v2link && button('کپی لینک', 'copy', u.v2link, 'copy') + button('ارسال به چت', 'send', `${u.id}|cfg:v`, 'send'),
-    !u.v2link && u.amz && button('بکاپ Amnezia', ...(canDownload() ? ['backup', u.id] : ['send', `${u.id}|amz:${S.os}`]), 'download', 'tint'),
+    !u.v2link && u.amz && button('بکاپ آمنزیا', ...(canDownload() ? ['backup', u.id] : ['send', `${u.id}|amz:${S.os}`]), 'download', 'tint'),
     !u.v2link && (u.wg || u.awg || u.amz) && link('کانفیگ‌ها', u.page, 'tint'),
     u.code && button('کپی کد', 'copy', u.code, 'copy', 'tint'),
     u.code && app && link('دانلود اپ', app, 'tint'),
     selling() && button('تمدید', 'renew', u.id, 'refresh', 'tint renew'),
     selling() && u.upgrade && u.upgrade.plans.length > 0 && button('ارتقا', 'upgrade', u.id, 'up', 'tint'),
   ];
-  return `<article class="card svc" style="--ac:${TIERS[k].color}"><div class="line"><bdi class="name">${esc(u.name)}</bdi>${crown(k)}<span class="state" style="--dc:${color}"><i class="dot"></i>${said}</span></div>${meters(u)}${acts(buttons)}</article>`;
+  return `<article class="card svc" style="--ac:${TIERS[k].color}"><div class="line"><bdi class="name">${esc(u.name)}</bdi>${crown(k)}<i class="dot" style="--dc:${color}" title="${said}"></i>` +
+    `<span class="left">${ltr(limited ? `${gigs(left)} GB` : '∞')} · ${u.days_left < 0 ? 'بی‌پایان' : `${u.days_left} روز`}</span></div>` +
+    `<div class="bar${part < 0.2 ? ' low' : ''}"><span style="--v:${part.toFixed(3)}"></span></div>${u.status === 'Active' ? '' : `<p>${said}</p>`}${acts(buttons)}</article>`;
 }
 
 const accounts = () => (list().length > 1 ? `<div class="chips">${list().map((u, i) => button(ltr(esc(u.name)), 'account', i, tierOf(u.tier), `sm${i === S.acc ? ' on' : ''}`)).join('')}</div>` : '');
@@ -328,40 +319,34 @@ function countries(u) {
 // Telegram saves a file itself since 8.0; an older one gets it in the chat
 const canDownload = () => Boolean(tg() && tg().downloadFile && tg().isVersionAtLeast && tg().isVersionAtLeast('8.0'));
 
-// the apps on each device: a store where there is one, else the panel's own download of the latest release
+// the apps: a store where there is one, else the panel's own download of the latest release
 const STORES = {
-  amnezia: { a: [['https://play.google.com/store/apps/details?id=org.amnezia.vpn', 'Google Play'], ['/dl/app/amnezia-apk', 'فایل APK']], i: [['https://apps.apple.com/app/amneziavpn/id1600529900', 'App Store']], w: [['/dl/app/amnezia-win', 'دانلود AmneziaVPN']] },
-  v2ray: { a: [['/dl/app/v2rayng-apk', 'دانلود v2rayNG']], i: [['https://apps.apple.com/app/v2box-v2ray-client/id6446814690', 'App Store']], w: [['/dl/app/hiddify-win', 'دانلود Hiddify'], ['/dl/app/v2rayn-win', 'v2rayN']] },
+  amnezia: { a: [['https://play.google.com/store/apps/details?id=org.amnezia.vpn', 'Google Play'], ['/dl/amnezia-apk', 'فایل APK']], i: [['https://apps.apple.com/app/amneziavpn/id1600529900', 'App Store']], w: [['/dl/amnezia-win', 'دانلود مستقیم']] },
+  v2rayng: { a: [['/dl/v2rayng-apk', 'دانلود مستقیم']] },
+  v2rayn: { w: [['/dl/v2rayn-win', 'دانلود مستقیم']] },
+  v2box: { a: [['https://play.google.com/store/apps/details?id=dev.hexasoftware.v2box', 'Google Play']], i: [['https://apps.apple.com/app/v2box-v2ray-client/id6446814690', 'App Store']] },
 };
 const stores = (app) => STORES[app][S.os].map(([href, w]) => link(w, href));
-// a tutorial comes in the chat, as Telegram keeps its video: the ones the owner pinned to this app and device, then the page
-// of the bot's education center with everything in words
-const lessons = (app, page) => (S.me.lessons || []).filter((g) => g.for.includes(`${app}:${S.os}`))
-  .map((g, i, all) => button(all.length > 1 ? esc(g.title) : 'آموزش ویدیویی', 'lesson', `gd:${g.id}`, 'play')).concat(button('آموزش متنی در چت', 'lesson', page, 'book'));
-
-// the three services on the chosen device; `u` (it may be missing) is the account whose link, file or code they carry
 function guides(u) {
-  const { me, os } = S, mine = u || {}, page = `ed:${os === 'w' ? 'd' : os}`, own = Object.keys(TIERS).includes(mine.tier) ? mine.tier : '';
-  const sell = (k) => k !== own && selling() && button('خرید این سرویس', 'want', k, 'bag');
-  const file = os === 'a' ? (mine.app && mine.app[0]) || me.app_link : mine.app && mine.app[1];
-  const paste = { a: `دکمه‌ی ${key('+')} و سپس ${key('Import config from Clipboard')}`, i: `${key('Configs')}، دکمه‌ی ${key('+')} و سپس ${key('Add subscription')}`, w: `${key('New profile')} و سپس ${key('Add from clipboard')}` }[os];
-  return [
-    os === 'i' ? { tier: 'vip', app: 'Kanki VPN', small: 'ویژه‌ی اندروید و ویندوز', steps: [], none: `این اپلیکیشن برای اندروید و ویندوز است. روی آیفون از سرویس ${ltr('Amnezia')} یا ${ltr('V2Ray')} استفاده کنید.`, buttons: [] } : {
-      tier: 'vip', app: 'Kanki VPN', small: 'اپ اختصاصی؛ اتصال با یک کد',
-      steps: ['برنامه را دانلود و نصب کنید.', 'کد فعال‌سازی را کپی و در برنامه وارد کنید؛ همه‌ی سرورها خودکار اضافه می‌شوند.', 'دکمه‌ی اتصال را بزنید.'],
-      buttons: [file ? link('دانلود برنامه', file, 'pri') : me.android_app && button('دریافت فایل نصب در چت', 'lesson', 'app:a', 'download', 'pri'), mine.code && button('کپی کد فعال‌سازی', 'copy', mine.code, 'copy'), ...lessons('k', 'app:a'), sell('vip')],
-    },
-    {
-      tier: 'pro', app: 'AmneziaVPN', small: 'همه‌ی سرورها در یک فایل بکاپ',
-      steps: ['برنامه را نصب کنید.', `فایل بکاپ سرویس را دریافت${os === 'i' ? ` و در ${key('Files')} ذخیره` : ''} کنید.`, `در برنامه: ${key('Settings › Backup › Restore from backup')} را بزنید و فایل را انتخاب کنید.`],
-      buttons: [...stores('amnezia'), mine.amz && canDownload() && button('دانلود بکاپ', 'backup', mine.id, 'download', 'pri'), mine.amz && button('بکاپ به چت', 'send', `${mine.id}|amz:${os}`, 'send', canDownload() ? '' : 'pri'), ...lessons('z', page), sell('pro')],
-    },
-    {
-      tier: 'basic', app: 'V2Ray', small: `${{ a: 'v2rayNG', i: 'V2Box', w: 'Hiddify' }[os]}؛ همه در یک لینک`,
-      steps: ['برنامه را نصب کنید.', '«لینک اشتراک» را کپی کنید.', `در برنامه ${paste} را بزنید و وصل شوید.`],
-      buttons: [...stores('v2ray'), mine.v2link && button('کپی لینک اشتراک', 'copy', mine.v2link, 'copy', 'pri'), ...lessons('v', page), sell('basic')],
-    },
-  ].map((c) => Object.assign(c, { own: c.tier === own }));
+  const out = [], { me, os } = S;
+  if (u.code && os !== 'i') {
+    const file = os === 'a' ? u.app[0] || me.app_link : u.app[1];
+    const get = file ? link('دانلود برنامه', file, 'pri') : os === 'a' && me.android_app && button('دریافت فایل نصب در چت', 'send', `${u.id}|app:a`, 'send', 'pri');
+    if (get) out.push({ tier: 'vip', app: 'Kanki VPN', small: 'اتصال با یک کد؛ همه سرورها خودکار', steps: ['برنامه را دانلود و نصب کنید.', 'کد فعال‌سازی را کپی کنید و داخل برنامه وارد کنید؛ تمام سرورها خودکار اضافه می‌شوند.', 'دکمه‌ی اتصال را بزنید.'], buttons: [get, button('کپی کد فعال‌سازی', 'copy', u.code, 'copy')] });
+  }
+  if (u.amz) {
+    out.push({
+      tier: 'pro', app: 'AmneziaVPN', small: 'همه سرورها در یک فایل بکاپ',
+      steps: ['برنامه را نصب کنید.', `فایل بکاپ را دریافت کنید${os === 'i' ? ` و در ${key('Files')} ذخیره کنید` : ''}.`, `در برنامه بخش پشتیبان‌گیری را باز کنید و با ${key('Restore')} فایل را انتخاب کنید.`],
+      buttons: [...stores('amnezia'), canDownload() && button('دانلود بکاپ', 'backup', u.id, 'download', 'pri'), button('بکاپ به چت', 'send', `${u.id}|amz:${os}`, 'send', canDownload() ? '' : 'pri')],
+    });
+  }
+  if (u.v2link) {
+    const paste = `دکمه‌ی ${key('+')} و سپس ${key('Import config from Clipboard')}`, box = `دکمه‌ی ${key('+')} و ${key('Import v2ray uri from clipboard')}`;
+    const apps = { a: [['v2rayng', 'v2rayNG', paste], ['v2box', 'V2Box', box]], i: [['v2box', 'V2Box', box]], w: [['v2rayn', 'v2rayN', `${key('Ctrl+V')} و سپس ${key('Set system proxy')}`]] }[os];
+    for (const [k, app, how] of apps) out.push({ tier: 'basic', app, small: 'یک لینک اشتراک برای همه سرورها', steps: ['برنامه را نصب کنید.', '«لینک اشتراک» را کپی کنید.', `در برنامه ${how} را بزنید و وصل شوید.`], buttons: [...stores(k), button('کپی لینک اشتراک', 'copy', u.v2link, 'copy')] });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- the shop's prices
@@ -386,19 +371,16 @@ function customPrice(P, tier, gb, days, users) {
   const raw = (g, d, u) => (d <= 30 ? s.base * Math.max(d / 30, P.min_month) : s.base + (d / 30 - 1) * s.month) + s.factor * volume(g) + (Math.max(1, u) - 1) * s.user * months(d);
   const mine = raw(gb, days, users);
   // never under a listed plan that gives no more than this one
-  const listed = P.floors.filter(([k, g, d, , t]) => k === tier && g > 0 && d > 0 && t > 0);
-  const floor = listed.filter(([, g, d, u]) => g <= gb + 1e-9 && d <= days && Math.max(1, u) <= users)
+  const floor = P.floors.filter(([k, g, d, u, t]) => k === tier && g > 0 && d > 0 && t > 0 && g <= gb + 1e-9 && d <= days && u <= users)
     .reduce((best, [, g, d, u, t]) => { const at = raw(g, d, Math.max(1, u)); return Math.max(best, t * Math.max(1, at > 0 ? mine / at : 1)); }, 0);
   const price = Math.max(mine * (1 + P.margin / 100) * (s.mult > 0 ? s.mult : 1), floor * (1 + P.floor_pct / 100));
-  // and never over the cheapest listed plan that gives at least as much
-  const cap = Math.min(...listed.filter(([, g, d, u]) => g + 1e-9 >= gb && d >= days && Math.max(1, u) >= users).map((f) => f[4]));
-  return Math.min(cap, Math.max(1, Math.ceil(price / P.round - 1e-9)) * P.round);
+  return Math.max(1, Math.ceil(price / P.round - 1e-9)) * P.round;
 }
 window.kankiPrice = (tier, gb, days, users, P) => customPrice(P || S.shop.custom, tier, gb, days, users);
 
 function planRow(p, fresh) {
   const now = offered(p.toman, fresh), was = Math.max(p.old_toman, now < p.toman ? p.toman : 0), off = was > now ? Math.round((1 - now / was) * 100) : 0;
-  const tag = esc(p.badge.replace(/^[^\p{L}]+/u, '')); // the badge's words, as on the bot's button
+  const tag = /پرفروش/.test(p.badge) ? 'پرفروش' : /ویژه/.test(p.badge) ? 'ویژه' : '';
   return `<div class="card plan${tag ? ' feat' : ''}"><div class="t"><b>${p.gb > 0 ? `${gigs(p.gb)} گیگ` : 'نامحدود'}${tag && `<span class="tag">${tag}</span>`}</b><small class="cut">${daysOf(p.days)} · ${p.conns || 1} کاربر${off ? ` · <span class="off">${ltr(`${off}%`)}</span>` : ''}</small></div>` +
     `<div class="price">${off ? `<s>${money(was)}</s>` : ''}<strong>${money(now)} <small>ت</small></strong></div>${button('خرید', 'plan', p.id, '', 'sm pri')}</div>`;
 }
@@ -416,7 +398,7 @@ function builder(mine) {
     `<div class="sl"><div class="line">${icon(x.ic)}<span>${x.name}</span><b id="v_${k}"></b></div><input type="range" data-range="${k}" min="${x.min}" max="${x.max}" step="${x.step}" value="${w[k]}" aria-label="${x.name}">` +
     `<div class="ends"><small>${x.say(x.min)}</small><small>${x.say(x.max)}</small></div></div>`).join('');
   return `<div class="card"><h2>${icon('sliders')}پلن دلخواه</h2>${parts}</div><div class="room"></div>` +
-    `<div class="foot" role="region" aria-label="قیمت پلن دلخواه"><div class="price"><small id="sum"></small><strong><span id="price"></span> <small>تومان</small></strong><small id="rate"></small></div>${button('خرید اشتراک', 'build', '', 'bag', 'pri')}</div>`;
+    `<div class="foot" role="region" aria-label="قیمت پلن دلخواه"><div class="price"><small id="sum"></small><strong><span id="price"></span> <small>تومان</small></strong></div>${button('خرید اشتراک', 'build', '', 'bag', 'pri')}</div>`;
 }
 // the sliders' words, fills and the price, in place (the page is not drawn again under the finger)
 function priceNow() {
@@ -427,16 +409,13 @@ function priceNow() {
     e.style.setProperty('--f', `${((w[k] - x.min) / (x.max - x.min)) * 100}%`);
   }
   byId('sum').textContent = Object.keys(all).map((k) => all[k].say(w[k])).join(' · ');
-  // the size of a listed plan costs what the list says; any other size has the custom plans' own rate
-  const listed = S.shop.plans.some((p) => p.service === S.tier && p.gb === w.gb && p.days === w.days && (p.conns || 1) === w.users);
-  byId('rate').textContent = listed ? 'هم‌قیمت پلن آماده' : 'تعرفه‌ی پلن دلخواه';
   byId('price').textContent = money(offered(customPrice(S.shop.custom, S.tier, w.gb, w.days, w.users), !mine));
 }
 
 // ---------------------------------------------------------------- one page, one listener
 function tabs() {
   const has = list().length > 0;
-  return [has && ['mine', 'اشتراک من', 'shield'], selling() && ['shop', 'فروشگاه', 'bag'], S.me.orders.length > 0 && ['orders', 'سفارش‌ها', 'list'], ['guide', 'راهنما', 'book']].filter(Boolean);
+  return [has && ['mine', 'اشتراک من', 'shield'], selling() && ['shop', 'فروشگاه', 'bag'], S.me.orders.length > 0 && ['orders', 'سفارش‌ها', 'list'], has && ['guide', 'راهنما', 'book']].filter(Boolean);
 }
 function render() {
   const items = tabs(), now = { servers: 'mine', upgrade: 'mine' }[S.view] || S.view;
@@ -483,8 +462,6 @@ const TAPS = {
     });
   },
   send: (v, b) => { const [uid, what] = v.split('|'); return ask(b, '/tg/api/send', { uid: Number(uid), what }, '✓ به چت تلگرام ارسال شد'); },
-  lesson: (v, b) => ask(b, '/tg/api/send', { what: v }, '✓ به چت تلگرام ارسال شد'),
-  want: (v) => { S.renew = 0; S.tier = v; S.custom = false; go('shop'); },
   backup: async (v, b) => {
     const r = await ask(b, '/tg/api/file', { uid: Number(v), p: S.os });
     if (r) tg().downloadFile({ url: r.url, file_name: `${accountOf(v).name.replace(/[^A-Za-z0-9_-]/g, '')}.backup` });

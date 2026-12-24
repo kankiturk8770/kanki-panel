@@ -25,9 +25,9 @@ const NOW = Math.floor(Date.now() / 1000);
 // ---- what the panel answers (`shop` and `me` of src/bot/miniapp.rs)
 // the curated plans of shop.rs: [tier, gb, days, users, toman, badge]
 const CURATED = [
-  ['basic', 30, 30, 1, 90000, ''], ['basic', 60, 30, 2, 140000, '🔥 پرفروش'], ['basic', 120, 60, 2, 250000, ''], ['basic', 200, 90, 3, 370000, '⭐ به‌صرفه‌ترین'],
-  ['pro', 40, 30, 1, 140000, ''], ['pro', 80, 30, 2, 200000, '🔥 پرفروش'], ['pro', 160, 60, 2, 360000, ''], ['pro', 250, 90, 3, 520000, '⭐ به‌صرفه‌ترین'],
-  ['vip', 50, 30, 1, 190000, ''], ['vip', 100, 30, 2, 270000, '🔥 پرفروش'], ['vip', 200, 60, 2, 470000, ''], ['vip', 300, 90, 3, 680000, '⭐ به‌صرفه‌ترین'],
+  ['basic', 30, 30, 1, 90000, ''], ['basic', 60, 30, 2, 140000, '🔥 پرفروش'], ['basic', 120, 60, 2, 250000, ''], ['basic', 200, 90, 3, 370000, '⭐ ویژه'],
+  ['pro', 40, 30, 1, 140000, ''], ['pro', 80, 30, 2, 200000, '🔥 پرفروش'], ['pro', 160, 60, 2, 360000, ''], ['pro', 250, 90, 3, 520000, '⭐ ویژه'],
+  ['vip', 50, 30, 1, 190000, ''], ['vip', 100, 30, 2, 270000, '🔥 پرفروش'], ['vip', 200, 60, 2, 470000, ''], ['vip', 300, 90, 3, 680000, '⭐ ویژه'],
 ];
 const svc = (base, factor, user, month) => ({ base, factor, user, month, mult: 1 });
 const SHOP = {
@@ -43,7 +43,7 @@ const SHOP = {
 const srv = (name, cc, iran, protocols) => ({ name, cc, iran, protocols });
 const up = (plan_id, tier, gb, price, credit) => ({ plan_id, tier, name: tier, gb, days: 30, users: 1, price, credit, payable: price - credit });
 const ACC = (o) => Object.assign({
-  status: 'Active', trial: false, used_gb: 30.15, limit_gb: 50, start_ts: NOW - 40 * 86400, expires_ts: NOW + 20 * 86400, days_left: 20, connections: 2,
+  status: 'Active', trial: false, used_gb: 30.15, limit_gb: 50, expires_ts: NOW + 20 * 86400, days_left: 20, connections: 2,
   v2link: '', code: '', wg: false, awg: false, amz: false, page: 'https://sub.kanki.test/sub/h/s1', app: ['', ''], upgrade: null,
 }, o);
 const VIP = ACC({ id: 1, name: 'sara', tier: 'vip', code: 'kanki-1-abcdef', app: ['https://sub.kanki.test/sub/x/app/arm64-v8a', '/sub/x/app/windows'],
@@ -59,12 +59,11 @@ const ME = {
     { id: 12, plan: 'VIP · 50 گیگ · 30 روزه · 1 کاربر', amount: '185000', status: 'done', created: NOW - 86400, kind: 'new' },
   ],
   need_name: false, name_hint: '', trial: false, offer: 0, in_review: false, brand: 'کانکی', android_app: true, app_link: '', support: '@kanki_support',
-  lessons: [{ id: 1, title: 'اتصال روی اندروید', for: ['v:a', 'z:a'] }, { id: 2, title: 'کد ورود', for: ['k:a', 'k:w'] }, { id: 3, title: 'کد ورود 2', for: ['k:w'] }],
 };
 // the prices shop.rs pins in its tests: [tier, gb, days, users, toman], by the formula alone and with the listed plans under it
 const PINNED = [
   [['basic', 10, 15, 1, 40000], ['vip', 120, 90, 3, 470000], ['pro', 75, 45, 2, 195000], ['basic', 255, 105, 4, 610000], ['pro', 300, 180, 4, 905000]],
-  [['vip', 50, 30, 1, 190000], ['basic', 30, 30, 1, 90000], ['pro', 80, 30, 2, 200000], ['pro', 75, 30, 2, 200000], ['vip', 55, 30, 1, 235000]],
+  [['vip', 50, 30, 1, 220000], ['basic', 30, 30, 1, 105000], ['pro', 80, 30, 2, 285000]],
 ];
 
 const TELEGRAM = `(() => {
@@ -154,12 +153,9 @@ async function layout(p, where) {
 async function services(p, where, asked) {
   same(await p.$$eval('#nav button', (b) => b.map((x) => x.dataset.v)), ['mine', 'shop', 'orders', 'guide'], where + ' tabs');
   await see(p, where, 'services');
-  const cards = await p.$$eval('.svc', (es) => es.map((e) => [e.querySelector('.name').textContent, [...e.querySelectorAll('.btn')].map((b) => b.textContent.trim()).join('|'), e.getBoundingClientRect().height <= 190,
+  const cards = await p.$$eval('.svc', (es) => es.map((e) => [e.querySelector('.name').textContent, [...e.querySelectorAll('.btn')].map((b) => b.textContent.trim()).join('|'), e.getBoundingClientRect().height <= 125,
     new Set([...e.querySelectorAll('.btn')].map((b) => Math.round(b.getBoundingClientRect().top))).size]));
-  same(cards, [['sara', 'کپی کد|دانلود اپ|تمدید', true, 1], ['nima', 'بکاپ Amnezia|کانفیگ‌ها|تمدید|ارتقا', true, 1], ['mahtab', 'کپی لینک|ارسال به چت|تمدید|ارتقا', true, 1]], where + ' cards');
-  // the two bars: the volume left, and the days left of the whole 60-day period
-  const bars = await p.$$eval('.svc:first-child .meter', (es) => es.map((e) => [e.innerText.replace(/\s+/g, ' ').trim(), Number(e.querySelector('.bar').getAttribute('aria-valuenow')), e.classList.contains('low'), Math.round(100 * e.querySelector('.bar span').getBoundingClientRect().width / e.querySelector('.bar').clientWidth)]));
-  same(bars, [['حجم باقی‌مانده 19.85 از 50 گیگ', 40, false, 40], ['زمان باقی‌مانده 20 از 60 روز', 33, false, 33]], where + ' bars');
+  same(cards, [['sara', 'کپی کد|دانلود اپ|تمدید', true, 1], ['nima', 'بکاپ آمنزیا|کانفیگ‌ها|تمدید|ارتقا', true, 1], ['mahtab', 'کپی لینک|ارسال به چت|تمدید|ارتقا', true, 1]], where + ' cards');
   await tap(p, 'copy', VIP.code);
   await toast(p, /کپی شد/, where);
   same(await p.evaluate(() => navigator.clipboard.readText()), VIP.code, where + ' the copied code');
@@ -191,44 +187,26 @@ async function servers(p, where, asked) {
   check(/لینک اشتراک/.test(await text(p)) && !/WireGuard|Amnezia/.test(await text(p)), where, 'servers of a V2Ray account');
 }
 
-// the three services on every device, the customer's own one open: with its link, file or code, its tutorial and the rest in the chat
-async function guide(p, where, asked) {
+async function guide(p, where) {
   await tap(p, 'go', 'guide');
-  const CHAT = 'آموزش متنی در چت', FILM = 'آموزش ویدیویی';
-  for (const [i, os, at, buttons] of [
-    [2, 'a', 2, ['دانلود v2rayNG', 'کپی لینک اشتراک', FILM, CHAT]], [2, 'i', 2, ['App Store', 'کپی لینک اشتراک', CHAT]], [2, 'w', 2, ['دانلود Hiddify', 'v2rayN', 'کپی لینک اشتراک', CHAT]],
-    [1, 'a', 1, ['Google Play', 'فایل APK', 'دانلود بکاپ', 'بکاپ به چت', FILM, CHAT]], [1, 'i', 1, ['App Store', 'دانلود بکاپ', 'بکاپ به چت', CHAT]],
-    [0, 'a', 0, ['دانلود برنامه', 'کپی کد فعال‌سازی', FILM, CHAT]], [0, 'w', 0, ['دانلود برنامه', 'کپی کد فعال‌سازی', 'کد ورود', 'کد ورود 2', CHAT]], [0, 'i', 0, []]]) {
+  for (const [i, os, apps] of [[2, 'a', 'v2rayNG,V2Box'], [2, 'i', 'V2Box'], [2, 'w', 'v2rayN'], [1, 'a', 'AmneziaVPN'], [1, 'i', 'AmneziaVPN'], [0, 'a', 'Kanki VPN'], [0, 'w', 'Kanki VPN'], [0, 'i', '']]) {
     await tap(p, 'account', String(i));
     await tap(p, 'os', os);
     await see(p, where, `guide-${ME.accounts[i].tier}-${os}`);
-    same(await p.$$eval('.fold b', (es) => es.map((e) => e.textContent).join()), 'Kanki VPN,AmneziaVPN,V2Ray', `${where} guide ${i} ${os}`);
-    same(await p.$$eval('.fold', (es) => es.map((e) => [e.classList.contains('open'), Boolean(e.querySelector('.best'))])), [0, 1, 2].map((n) => [n === at, n === at]), `${where} the open card ${i} ${os}`);
-    same(await p.$$eval('.fold.open .btn', (es) => es.map((e) => e.textContent)), buttons, `${where} buttons ${i} ${os}`);
-    // another service is offered, never with a link, file or code of this account
-    check(await p.$$eval('.fold:not(.open)', (es) => es.every((e) => !e.querySelector('[data-tap="copy"], [data-tap="backup"], [data-tap="send"]'))), where, 'a card carries what its account has not');
+    same(await p.$$eval('.fold b', (es) => es.map((e) => e.textContent).join()), apps, `${where} guide ${i} ${os}`);
     check(!(await p.$('a[href*="github.com"]')), where, 'a download that leaves for GitHub');
-    check(await p.$$eval('.fold', (es) => es.every((e, n) => e.querySelectorAll('li').length === 3 || n === 0)) && (os !== 'i' || /اندروید و ویندوز/.test(await text(p))), where, 'a card without its steps');
+    if (apps) check(await p.$eval('.fold', (e) => e.classList.contains('open') && e.querySelectorAll('li').length === 3), where, 'the first app is not open with its three steps');
   }
   // one part open at a time
   await tap(p, 'account', '2');
   await tap(p, 'os', 'a');
-  await p.locator('.fold > button').nth(1).click();
-  same(await p.$$eval('.fold', (es) => es.map((e) => e.classList.contains('open'))), [false, true, false], where + ' folds');
-  asked.length = 0;
-  await p.waitForTimeout(350);
-  await p.click('.fold.open [data-tap="lesson"]');
-  await toast(p, /ارسال شد/, where);
-  await p.click('.fold.open [data-v="ed:a"]');
-  await p.waitForTimeout(150);
-  same(asked, [['/tg/api/send', { what: 'gd:1' }], ['/tg/api/send', { what: 'ed:a' }]], where + ' the tutorials asked for');
-  await p.click('.fold.open [data-tap="want"]');
-  same(await p.$eval('[data-tap="tier"].on', (e) => e.dataset.v), 'pro', where + ' the shop of that service');
+  await p.click('.fold:last-child > button');
+  same(await p.$$eval('.fold', (es) => es.map((e) => e.classList.contains('open'))), [false, true], where + ' folds');
 }
 
 async function shop(p, where, asked) {
   await tap(p, 'go', 'shop');
-  for (const [tier, color, title, flags] of [['pro', '#F97316', 'Amnezia و WireGuard · حرفه‌ای🇩🇪', 1], ['basic', '#CBD5E1', 'اشتراک V2Ray · به‌صرفه🇩🇪🇳🇱', 2], ['vip', '#F5B73B', 'اپلیکیشن Kanki VPN · اختصاصی🇩🇪🇸🇪', 2]]) {
+  for (const [tier, color, title, flags] of [['pro', '#F97316', 'اشتراک آمنزیا و وایرگارد · حرفه‌ای🇩🇪', 1], ['basic', '#CBD5E1', 'اشتراک V2Ray · اقتصادی🇩🇪🇳🇱', 2], ['vip', '#F5B73B', 'اپلیکیشن Kanki VPN · اختصاصی🇩🇪🇸🇪', 2]]) {
     await tap(p, 'tier', tier);
     await see(p, where, `shop-${tier}`);
     const s = await p.evaluate(() => ({ color: getComputedStyle(document.documentElement).getPropertyValue('--tc').trim(), title: document.querySelector('.strip b').textContent, first: document.querySelector('.plan').getBoundingClientRect().top + scrollY,
@@ -240,8 +218,6 @@ async function shop(p, where, asked) {
   // the custom plan: every slider from end to end, the price moves under the finger, the bar stays in view
   await tap(p, 'kind', 'custom');
   await see(p, where, 'custom');
-  // 50 GB, 30 days, 1 user is on the list: the same price here; any other size says that it is the custom plans' own
-  same(await p.evaluate(() => [document.getElementById('price').textContent, document.getElementById('rate').textContent]), ['190,000', 'هم‌قیمت پلن آماده'], where + ' a listed size');
   for (const k of ['gb', 'days', 'users']) {
     const e = await p.$(`[data-range="${k}"]`);
     await e.evaluate((x) => x.scrollIntoView({ block: 'center' }));
@@ -258,7 +234,6 @@ async function shop(p, where, asked) {
     for (const [t, g, d, u, want] of floors) { const v = window.kankiPrice(t, g, d, u); if (v !== want) out.push([t, g, d, u, v, want]); }
     return out; }, PINNED).catch((e) => [String(e)]);
   same(off, [], where + ' prices against shop.rs');
-  same(await p.$eval('#rate', (e) => e.textContent), 'تعرفه‌ی پلن دلخواه', where + ' the rate of a custom size');
   asked.length = 0;
   await tap(p, 'build');
   await toast(p, /صفحه‌ی پرداخت/, where);
@@ -297,14 +272,14 @@ async function rest(p, where, asked) {
       await p.evaluate((P) => { window.__P = P; }, SHOP.custom);
       await services(p, where, asked);
       await servers(p, where, asked);
-      await guide(p, where, asked);
+      await guide(p, where);
       await shop(p, where, asked);
       await rest(p, where, asked);
     });
   }
   const fresh = Object.assign({}, ME, { accounts: [], orders: [], trial: true, offer: 15, need_name: true, name_hint: 'sara' });
   await open(browser, phone, { name: 'newcomer', me: fresh, wait: '.plan' }, async (p, where, asked) => {
-    same(await p.$$eval('#nav button', (b) => b.map((x) => x.dataset.v)), ['shop', 'guide'], where + ' tabs');
+    check(await p.$eval('#nav', (e) => e.hidden), where, 'a tab bar with one tab');
     await see(p, where, 'shop');
     // the first-purchase offer: the price before and after, as the panel counts it
     check(/15% تخفیف خرید اول/.test(await text(p)) && /50 گیگ 30 روزه · 1 کاربر · 15% 190,000 161,500 ت/.test(await text(p)), where, 'the offer: ' + await text(p));
@@ -329,7 +304,7 @@ async function rest(p, where, asked) {
   await open(browser, phone, { name: 'odd', me: Object.assign({}, ME, { accounts: odd }) }, async (p, where) => {
     await see(p, where, 'services');
     const t = await text(p);
-    check(/<b>x<\/b> .*زمان تمام شده/.test(t) && /حجم تمام شده/.test(t) && /حجم باقی‌مانده نامحدود زمان باقی‌مانده نامحدود/.test(t) && !(await p.$('.name b')), where, t);
+    check(/<b>x<\/b> .*زمان تمام شده/.test(t) && /حجم تمام شده/.test(t) && /∞ · بی‌پایان/.test(t) && !(await p.$('.name b')), where, t);
     await tap(p, 'go', 'servers');
     await tap(p, 'account', '1');
     await see(p, where, 'no-servers');

@@ -43,8 +43,7 @@ impl Bot {
         }
     }
 
-    /// `/start [what]`: the menu; `ref_<id>` a friend's invite, `buy` the shop, `renew` the customer's own renewals (the
-    /// subscription page's button), `app` the app's downloads
+    /// `/start [what]`: the menu; `ref_<id>` a friend's invite, `buy` the shop, `app` the app's downloads
     async fn on_start(&self, uid: i64, chat: i64, what: Option<&str>, m: &Value) {
         let what = what.unwrap_or("");
         let known = |id: &i64| -> bool {
@@ -75,7 +74,6 @@ impl Bot {
         }
         match what {
             "buy" => self.open_shop(uid, chat, 0).await,
-            "renew" => self.services_page(uid, chat, 0, true).await,
             "app" => {
                 let (t, rows) = self.app_menu(true);
                 self.send(chat, &t, Some(ik(rows))).await;

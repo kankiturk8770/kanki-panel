@@ -250,38 +250,6 @@ fn only_a_browser_gets_the_page() {
     assert!(!ask("KankiVPN-Android/1.53.0", "*/*"));
 }
 
-/// «Time left» is a part of the account's own period (a 60-day account with 40 days left is not full), and the page's
-/// renewal opens the bot that is really connected
-#[test]
-fn the_page_knows_the_period_and_the_bot() {
-    let app = crate::test_app();
-    let u = app
-        .db
-        .create_user("sixty", 10.0, 60, 1, "xray", "", "", 0)
-        .unwrap();
-    let made = u.created_at - 20 * 86400;
-    app.db
-        .exec(
-            "UPDATE users SET created_at=?1 WHERE id=?2",
-            &[&made, &u.id],
-        )
-        .unwrap();
-    let u = app.db.user(u.id).unwrap();
-    let d = crate::api::web_data(&app, &u);
-    assert_eq!(
-        (d["start_ts"].as_i64(), d["expires_ts"].as_i64()),
-        (Some(made), Some(u.expires_at))
-    );
-    for (bot, link) in [
-        ("", ""),
-        ("Kankivpn_bot", "https://t.me/Kankivpn_bot?start=renew"),
-        ("x\" onclick=\"y", ""),
-    ] {
-        app.db.set("bot_username", bot);
-        assert_eq!(crate::api::web_data(&app, &u)["renew"], link, "{}", bot);
-    }
-}
-
 #[test]
 fn a_config_says_what_it_is() {
     let t = |l: &str| super::link_tags(l).join(" ");
@@ -291,17 +259,10 @@ fn a_config_says_what_it_is() {
     );
     assert_eq!(
         t("vless://u@h:443?encryption=none&type=tcp&security=reality#x"),
-        "VLESS REALITY TCP"
+        "VLESS REALITY"
     );
     assert_eq!(t("vless://u@h:2087?type=ws&security=tls#x"), "VLESS TLS WS");
     assert_eq!(t("hysteria2://p@h:8443/?obfs=salamander#x"), "HY2");
-    // the port, for two that are alike in everything else
-    let p = super::link_port;
-    assert_eq!(p("hysteria2://p@h:8443/?obfs=salamander#x"), 8443);
-    assert_eq!(p("vless://u@[2001:db8::1]:2053?type=ws#a@b:1"), 2053);
-    for unreadable in ["vmess://eyJhZGQiOiJoIn0=", "vless://u@h", "x", ""] {
-        assert_eq!(p(unreadable), 0, "{}", unreadable);
-    }
 }
 
 #[test]

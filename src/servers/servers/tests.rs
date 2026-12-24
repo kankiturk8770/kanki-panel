@@ -331,39 +331,6 @@ fn the_program_is_given_only_for_a_token_in_the_headers() {
 }
 
 #[test]
-fn a_server_behind_in_any_program_has_an_update_ready() {
-    let app = crate::test_app();
-    let srv = |id: &str| tp::TServer {
-        id: id.into(),
-        name: id.to_uppercase(),
-        ..Default::default()
-    };
-    // the seen agents are shared by every test: ids of its own
-    let ids = ["upd-same", "upd-kt", "upd-old", "upd-off"];
-    tp::save_servers(&app, &ids.map(srv));
-    tp::test_seen("upd-same", crate::VERSION);
-    tp::test_seen("upd-kt", crate::VERSION);
-    tp::test_seen("upd-old", "3.9.0");
-    crate::tunnelapi::test_agents(&[
-        (crate::tunnelapi::PANEL_AGENT, "4.3.0"),
-        ("upd-same", "4.3.0"),
-        ("upd-kt", "4.2.0"),
-        // its agent said nothing to the panel: it could not take the update
-        ("upd-off", "4.2.0"),
-    ]);
-    let list = list_json(&app);
-    let ready = |k: &str| {
-        let rows = list["servers"].as_array().unwrap();
-        rows.iter().find(|r| r["key"] == k).unwrap()["update"].clone()
-    };
-    assert_eq!(ready("local"), false);
-    assert_eq!(ready("upd-same"), false);
-    assert_eq!(ready("upd-kt"), true, "its kanki-tunnel is behind");
-    assert_eq!(ready("upd-old"), true, "its panel program is behind");
-    assert_eq!(ready("upd-off"), false);
-}
-
-#[test]
 fn tokens_of_a_server_are_shown_only_to_a_login() {
     let app = crate::test_app();
     let rt = tokio::runtime::Builder::new_current_thread()

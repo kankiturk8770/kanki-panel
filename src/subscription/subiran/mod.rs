@@ -327,28 +327,27 @@ fn keep_id(app: &App, was: &SubIran, id: &str) {
 }
 
 /// Makes the controller hold the hidden tunnel the settings ask for: added, changed or deleted. Called after each
-/// refresh of the controller's state; nothing is sent while the copy already matches. Returns the id of the tunnel it
-/// changed.
-pub async fn reconcile_tunnel(app: &App) -> Result<Option<String>, String> {
+/// refresh of the controller's state; nothing is sent while the copy already matches.
+pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
     let s = settings(app);
     let (host, port) = panel_target(app);
     let w = want(&s, &host, port);
     let snap = crate::tunnelapi::snapshot();
     if snap.at == 0 {
-        return Ok(None);
+        return Ok(false);
     }
     let cur = (!s.tunnel_id.is_empty())
         .then(|| snap.tunnels.iter().find(|t| t.id == s.tunnel_id))
         .flatten();
     let Some(c) = crate::tunnelapi::client::Client::of(app)? else {
-        return Ok(None);
+        return Ok(false);
     };
     match (w, cur) {
         (None, None) => {
             if !s.tunnel_id.is_empty() {
                 keep_id(app, &s, "");
             }
-            Ok(None)
+            Ok(false)
         }
         (None, Some(t)) => {
             let (code, v) = c
@@ -363,9 +362,9 @@ pub async fn reconcile_tunnel(app: &App) -> Result<Option<String>, String> {
             }
             eprintln!("subiran: the hidden tunnel {} is deleted", t.id);
             keep_id(app, &s, "");
-            Ok(Some(t.id.clone()))
+            Ok(true)
         }
-        (Some(w), Some(t)) if same(t, &w) => Ok(None),
+        (Some(w), Some(t)) if same(t, &w) => Ok(false),
         (Some(w), Some(t)) => {
             let (code, v) = c
                 .call(
@@ -378,7 +377,7 @@ pub async fn reconcile_tunnel(app: &App) -> Result<Option<String>, String> {
                 return Err(crate::tunnelapi::client::error_of(code, &v));
             }
             eprintln!("subiran: the hidden tunnel {} is changed", t.id);
-            Ok(Some(t.id.clone()))
+            Ok(true)
         }
         (Some(w), None) => {
             let (code, v) = c
@@ -390,7 +389,7 @@ pub async fn reconcile_tunnel(app: &App) -> Result<Option<String>, String> {
             }
             eprintln!("subiran: the hidden tunnel {} is added", id);
             keep_id(app, &s, id);
-            Ok(Some(id.to_string()))
+            Ok(true)
         }
     }
 }
