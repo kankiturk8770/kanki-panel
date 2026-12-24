@@ -46,7 +46,9 @@ function dashSys(){if(S.page!='dash'||document.visibilityState!='visible')return
   $('#d_srvn').textContent=N(up)+' / '+N(l.length)+' '+t('connected');el.innerHTML=l.map(dashRow).join('')}).catch(function(e){var el=$('#d_srv');if(el)el.innerHTML='<p class="muted pnl-e">'+esc(t(e.message||'Could not load'))+'</p>'})}
 function srvOrder(x,y){return (y.local?1:0)-(x.local?1:0)||(x.loc=='iran')-(y.loc=='iran')||String(x.name).localeCompare(String(y.name))}
 function srvUp(s){return !!(s.local||(s.agent&&s.agent.online)||(s.node&&s.node.online))}
-function dashRow(s){var st=statsOf(s),on=srvUp(s),n=s.node,bar=function(l,p){return '<span class="mini '+lvOf(p)+'"><small>'+t(l)+'</small><i><s style="width:'+Math.round(p)+'%"></s></i><b class="ltr">'+N(Math.round(p))+'%</b></span>'};
+function dashRow(s){var st=statsOf(s),on=srvUp(s),bar=function(l,p){return '<span class="mini '+lvOf(p)+'"><small>'+t(l)+'</small><i><s style="width:'+Math.round(p)+'%"></s></i><b class="ltr">'+N(Math.round(p))+'%</b></span>'};
  return '<button type="button" class="srvl-r'+(on?'':' off')+'" data-k="'+esc(s.key)+'"><span class="dot '+(on?'g':'r')+'"></span><span class="srvl-n">'+(s.cc?flagOf(s.cc):'')+'<b dir="auto">'+esc(s.name)+'</b>'+(s.local?'<em>'+t('Panel')+'</em>':'')+'</span>'+
   (on&&st?bar('CPU',+st.cpu||0)+bar('RAM',pc(st.mem_used,st.mem_total))+bar('Disk',pc(st.disk_used,st.disk_total)):'<span class="srvl-w">'+t(on?'No numbers yet':'Not connected')+'</span>')+
-  '<span class="srvl-u">'+(n&&n.enabled&&!s.local?N(n.users||0)+' '+t('users'):t(s.loc=='iran'?'Tunnels':s.local?'Panel':'Agent only'))+'</span></button>'}
+  '<span class="srvl-u">'+srvUse(s)+'</span></button>'}
+// what a server does, in two words: how many users it has, or what else it is there for
+function srvUse(s){var n=s.node;return n&&n.enabled&&!s.local?N(n.users||0)+' '+t('users'):t(s.loc=='iran'?'Tunnels':s.local?'Panel':'Agent only')}

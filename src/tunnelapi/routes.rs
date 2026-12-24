@@ -1,7 +1,7 @@
 //! The panel's tunnel pages: what the controller holds (from the panel's copy) and the admin's changes passed on
 //! to it. Entry and exit are panel server ids here and agent ids at the controller.
 use super::client::{self, ApiCfg, Client};
-use super::{agent_id, snapshot, Agent, TUNNEL_FIELDS};
+use super::{agent_id, snapshot, Agent, Snapshot, TUNNEL_FIELDS};
 use crate::api::err;
 use crate::guard;
 use crate::App;
@@ -105,7 +105,7 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
 
 /// The tunnels for the pages (the map, the list): each with its state ("off", "up", "partial" while not every link
 /// is up, "down") and what its two ends report
-fn rows(app: &App, s: &super::Snapshot) -> Vec<Value> {
+fn rows(app: &App, s: &Snapshot) -> Vec<Value> {
     s.tunnels
         .iter()
         .map(|t| {
@@ -253,23 +253,20 @@ fn to_controller(app: &App, b: &Value, id: Option<&str>) -> Result<Value, String
     Ok(Value::Object(out))
 }
 
-/// Reads the controller's state again after a change of the tunnel with these ends, and notes the change on both servers
-/// (a server that stops answering right after it shows it as the cause)
-async fn after_change(app: &App, ends: &[String]) {
-    for sid in ends {
-        crate::events::acted(app, sid, "tunnel");
-    }
+/// Reads the controller's state again after a call that may have changed something on it
+async fn read_again(app: &App) {
     if let Err(e) = super::refresh(app).await {
         eprintln!("tunnel controller: refresh after a change: {}", e);
     }
 }
 
-/// The panel server ids a tunnel's body names
-fn ends_of(b: &Value) -> Vec<String> {
-    ["entry", "exit"]
-        .iter()
-        .filter_map(|k| b[*k].as_str().map(String::from))
-        .collect()
+/// Reads the controller's state again after a change of tunnel `id` (`before`: the copy from before the call, `r`:
+/// what the controller answered) and notes on its servers what the change was; one it refused changed nothing
+async fn after_change(app: &App, before: &Snapshot, id: &str, r: &Result<(u16, Value), String>) {
+    read_again(app).await;
+    if matches!(r, Ok((200..=299, _))) {
+        super::changes::note(app, before, id, false);
+    }
 }
 
 async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
@@ -282,10 +279,14 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
+    let before = snapshot();
     let r = c
         .call(reqwest::Method::POST, "/v1/tunnels", Some(&body))
         .await;
-    after_change(&app, &ends_of(&b)).await;
+    let id = r
+        .as_ref()
+        .map_or("", |(_, v)| v["id"].as_str().unwrap_or(""));
+    after_change(&app, &before, id, &r).await;
     pass(r)
 }
 
@@ -307,6 +308,7 @@ async fn edit(
         Ok(c) => c,
         Err(r) => return r,
     };
+    let before = snapshot();
     let r = c
         .call(
             reqwest::Method::PUT,
@@ -314,7 +316,7 @@ async fn edit(
             Some(&body),
         )
         .await;
-    after_change(&app, &ends_of(&b)).await;
+    after_change(&app, &before, &id, &r).await;
     pass(r)
 }
 
@@ -323,16 +325,11 @@ async fn del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     if !id_ok(&id) {
         return err(StatusCode::BAD_REQUEST, "bad tunnel id");
     }
-    let ends: Vec<String> = snapshot()
-        .tunnels
-        .iter()
-        .filter(|t| t.id == id)
-        .flat_map(|t| [t.entry.clone(), t.exit.clone()])
-        .collect();
     let c = match client_or_409(&app) {
         Ok(c) => c,
         Err(r) => return r,
     };
+    let before = snapshot();
     let r = c
         .call(
             reqwest::Method::DELETE,
@@ -340,7 +337,7 @@ async fn del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
             None,
         )
         .await;
-    after_change(&app, &ends).await;
+    after_change(&app, &before, &id, &r).await;
     pass(r)
 }
 
@@ -388,7 +385,7 @@ async fn join(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Response
         )
         .await
     };
-    after_change(&app, &[]).await;
+    read_again(&app).await;
     match r {
         Ok((st, v)) if (200..300).contains(&st) => {
             let cfg = client::settings(&app);
@@ -427,7 +424,7 @@ async fn agent_del(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Res
             None,
         )
         .await;
-    after_change(&app, &[]).await;
+    read_again(&app).await;
     pass(r)
 }
 
@@ -478,7 +475,7 @@ async fn cfg_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response
     if let Err(e) = client::save(&app, &c) {
         return err(StatusCode::BAD_REQUEST, &e);
     }
-    after_change(&app, &[]).await;
+    read_again(&app).await;
     Json(json!({ "ok": true })).into_response()
 }
 

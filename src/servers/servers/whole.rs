@@ -79,10 +79,14 @@ pub fn list_json(app: &App) -> Value {
             .map(|n| crate::api::node_json(app, n, &users))
             .unwrap_or(Value::Null)
     };
+    let kt_old = crate::tunnelapi::behind();
+    let kt_behind = |sid: &str| kt_old.iter().any(|s| s == sid);
     let mut out = vec![];
+    // "update" of a row: something it runs is older than what the panel can give it (the panel's own program, or a
+    // kanki-tunnel behind another server's), and it is there to take it
     // the panel server
     out.push(json!({
-        "key": "local", "name": nodes.iter().find(|n| n.id == "local").map(|n| n.name.clone()).unwrap_or_else(|| "Main".into()),
+        "key": "local", "update": kt_behind("local"), "name": nodes.iter().find(|n| n.id == "local").map(|n| n.name.clone()).unwrap_or_else(|| "Main".into()),
         "local": true, "loc": locs.get("local").map(|x| x.0.clone()).unwrap_or_default(), "cc": crate::exitgeo::cc(app, "local"),
         "agent": { "id": "local", "online": true, "last_seen": t, "version": crate::VERSION, "addr": app.db.get("tun_local_addr") },
         "main": tp::main_of(app, "local"), "cdn": tp::cdn_of(app, "local"),
@@ -113,17 +117,19 @@ pub fn list_json(app: &App) -> Value {
                     .unwrap_or_default()
             });
         let pending = !s.join.is_empty() && s.join_exp > t;
+        let online = at > 0 && t - at < 20;
+        // only an older agent is offered the panel's version (a newer one is never moved back)
+        let can_update = online && !ver.is_empty() && ver_lt(&ver, crate::VERSION);
         out.push(json!({
-            "key": s.id, "name": s.name, "local": false, "main": tp::main_of(app, &s.id), "cdn": s.cdn,
+            "key": s.id, "update": can_update || (online && kt_behind(&s.id)), "name": s.name, "local": false, "main": tp::main_of(app, &s.id), "cdn": s.cdn,
             "loc": locs.get(&s.id).map(|x| x.0.clone()).unwrap_or_default(), "cc": cc,
-            "agent": { "id": s.id, "online": at > 0 && t - at < 20, "last_seen": at, "version": ver.clone(), "ip": ip, "addr": s.addr,
+            "agent": { "id": s.id, "online": online, "last_seen": at, "version": ver.clone(), "ip": ip, "addr": s.addr,
                        "can_setup": !ver.is_empty() && !ver_lt(&ver, SETUP_FROM),
                        // the machine itself (Iran servers too, with no VPN part) and one-tap update from the panel
                        "stats": tp::agent_stats(&s.id),
                        // 3.71: what listens on it now (Ports page; an Iran server without a VPN part too)
                        "listen": listen_json(&s.id),
-                       // only an older agent is offered the panel's version (a newer one is never moved back)
-                       "can_update": at > 0 && t - at < 20 && !ver.is_empty() && ver_lt(&ver, crate::VERSION) },
+                       "can_update": can_update },
             "node": node, "ports": if s.node.is_empty() { json!({}) } else { ports_json(&uses, &s.node) },
             // the ports a joined server really uses, not the ones planned when it joined (3.58.1)
             "planned": if !s.node.is_empty() && app.db.node(&s.node).is_some() { node_ports(app, &s.node) } else { s.ports.clone() }, "pending": pending, "vpn_wanted": s.vpn, "domain": s.domain, "ssl": !s.no_ssl,
@@ -137,8 +143,13 @@ pub fn list_json(app: &App) -> Value {
         .iter()
         .filter(|n| n.id != "local" && !linked.contains(&n.id))
     {
+        let ver = crate::api::node_info(n)["version"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
         out.push(json!({
             "key": format!("node:{}", n.id), "name": n.name, "local": false,
+            "update": n.online && !ver.is_empty() && ver_lt(&ver, crate::VERSION),
             "loc": if crate::exitgeo::cc(app, &n.id) == "IR" { "iran" } else { "abroad" }, "cc": crate::exitgeo::cc(app, &n.id),
             "agent": Value::Null, "node": node_v(&n.id), "ports": ports_json(&uses, &n.id), "jobs": Value::Null, "switches": cores_state(app, &format!("node:{}", n.id)),
             "tunnel": crate::twin::info(app, &format!("node:{}", n.id), Some(n.id.as_str())),
@@ -326,9 +337,9 @@ pub(super) async fn update_one(State(app): St, h: HeaderMap, Path(id): Path<Stri
     if !tp::servers(&app).iter().any(|s| s.id == id) {
         return err(StatusCode::NOT_FOUND, "unknown server");
     }
-    tp::ask_update_one(&app, &id);
     crate::events::acted(&app, &id, "update");
-    Json(json!({ "ok": true, "version": crate::VERSION })).into_response()
+    let tunnel = tp::ask_update_one(&app, &id).await;
+    Json(json!({ "ok": true, "version": crate::VERSION, "tunnel": tunnel })).into_response()
 }
 
 /// { addr }: this server moves to a new machine (the old one died, or its IP was filtered). Gives the

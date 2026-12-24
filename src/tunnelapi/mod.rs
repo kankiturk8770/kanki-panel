@@ -5,6 +5,7 @@
 //!
 //! An agent is linked to a panel server by its id: the server's own id, and `panel` for the panel's machine
 //! ("local" in the panel).
+mod changes;
 pub mod client;
 pub mod routes;
 
@@ -204,6 +205,28 @@ pub fn test_set(tunnels: Vec<Tunnel>) {
     });
 }
 
+/// The servers whose kanki-tunnel is older than the newest one any server runs (the panel does not know the newest
+/// release: it only takes the program when an update is asked for). Only the ones that answer now: another cannot
+/// take an update
+pub fn behind() -> Vec<String> {
+    let (s, now) = (snapshot(), crate::util::now());
+    let older = |a: &str, b: &str| crate::servers::ver_lt(a, b);
+    let Some(top) = s
+        .agents
+        .iter()
+        .map(|a| a.version.as_str())
+        .filter(|v| !v.is_empty())
+        .reduce(|x, y| if older(x, y) { y } else { x })
+    else {
+        return vec![];
+    };
+    s.agents
+        .iter()
+        .filter(|a| a.online(now) && !a.version.is_empty() && older(&a.version, top))
+        .map(|a| server_id(&a.id))
+        .collect()
+}
+
 /// Translates the controller's agent ids to panel server ids
 fn to_panel(mut t: Tunnel) -> Tunnel {
     t.entry = server_id(&t.entry);
@@ -212,6 +235,22 @@ fn to_panel(mut t: Tunnel) -> Tunnel {
         n.0 = server_id(&n.0);
     }
     t
+}
+
+/// Tests: the kanki-tunnel agents of the controller, (id, version), all heard just now
+#[cfg(test)]
+pub fn test_agents(agents: &[(&str, &str)]) {
+    let one = |(id, version): &(&str, &str)| Agent {
+        id: id.to_string(),
+        version: version.to_string(),
+        seen_at: crate::util::now(),
+        ..Default::default()
+    };
+    store(Snapshot {
+        agents: agents.iter().map(one).collect(),
+        at: 1,
+        ..Default::default()
+    });
 }
 
 /// Reads everything once; the copy is replaced only by a complete answer
@@ -323,8 +362,13 @@ pub async fn refresh_loop(app: Arc<crate::App>) {
         let r = match refresh(&app).await {
             // a tunnel added, changed or deleted: the copy is read again so the pages show it at once
             Ok(()) => match crate::subiran::reconcile_tunnel(&app).await {
-                Ok(true) => refresh(&app).await,
-                Ok(false) => Ok(()),
+                Ok(Some(id)) => {
+                    let before = snapshot();
+                    let r = refresh(&app).await;
+                    changes::note(&app, &before, &id, true);
+                    r
+                }
+                Ok(None) => Ok(()),
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),

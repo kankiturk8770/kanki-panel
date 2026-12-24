@@ -564,8 +564,7 @@ body.kg .seg button.on,body.kg .segl button.on{color:var(--on)}
 @media(min-width:900px){
  #st .stn{position:sticky;top:84px;align-self:start}
 }
-#st .sts .sbar{position:sticky;bottom:12px;z-index:3;border-radius:var(--r);padding:10px 12px;margin-top:14px;background:var(--c1);border:1px solid var(--gb,var(--ln))}
-#st .sts .sbar:has(button[data-save]:not(:disabled)){border-color:color-mix(in srgb,var(--a) 55%,transparent)}
+#st .sts .sbar{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:3;border-radius:var(--r);padding:10px 12px;margin-top:14px;background:var(--c1);border:1px solid color-mix(in srgb,var(--a) 55%,transparent)}
 #st .stn button.dirty em{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--a);margin-inline-start:auto}
 #st .sts .srow{padding:8px 0;border-bottom:1px solid var(--gb,var(--ln))}
 /* ---- side menu ---- */
@@ -839,8 +838,9 @@ body.ks-topm .kst{display:flex;position:sticky;top:var(--head-h);z-index:var(--z
 .kst-it:hover{color:var(--t);background:color-mix(in srgb,var(--t) 4%,transparent)}
 .kst-it.on{color:var(--t);font-weight:800;background:color-mix(in srgb,var(--a) 13%,transparent)}
 main#pg{display:block;min-width:0;margin-inline-start:var(--side-w);padding:var(--pad) max(var(--pad),calc((100% - var(--content-max)) / 2)) 64px;outline:none;transition:margin var(--dur) var(--ease)}
-/* phones and tablets: no sidebar; the name in the header, the bar at the bottom, «More» for the rest */
-.kmb{display:none}
+/* phones and tablets: no sidebar; the name in the header, the bar of the five main sections at the bottom,
+   and the pages that belong to one of them (servers, cores, firewall) as tabs over the page */
+.kmb,.kgrp{display:none}
 @media(max-width:899px){
  body.kg{--side-w:0px}
  .kss,body.ks-topm .kst{display:none}
@@ -848,11 +848,14 @@ main#pg{display:block;min-width:0;margin-inline-start:var(--side-w);padding:var(
  .ksh-id{display:none}
  .ksh-top{gap:var(--sp2);justify-content:space-between}
  main#pg{padding-bottom:calc(64px + 32px + env(safe-area-inset-bottom,0px))}
- .kmb{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));position:fixed;inset-inline:0;bottom:0;z-index:var(--z-bar);height:calc(64px + env(safe-area-inset-bottom,0px));padding:6px 6px env(safe-area-inset-bottom,0px);gap:2px;background:var(--bg2);border-top:1px solid var(--gb)}
+ .kmb{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;inset-inline:0;bottom:0;z-index:var(--z-bar);height:calc(64px + env(safe-area-inset-bottom,0px));padding:6px 6px env(safe-area-inset-bottom,0px);gap:2px;background:var(--bg2);border-top:1px solid var(--gb)}
  .kmb a,.kmb button{min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:52px;border:0;border-radius:var(--r);background:transparent;color:var(--s);font:inherit;font-size:11px;font-weight:700;text-decoration:none;cursor:pointer}
  .kmb span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .kmb a.on,.kmb button.on{color:var(--t);background:color-mix(in srgb,var(--a) 13%,transparent)}
- .kmb a.on svg,.kmb button.on svg{color:var(--a)}
+ .kmb a.on svg,.kmb button.on svg,.kgrp a.on svg{color:var(--a)}
+ .kgrp:not([hidden]){display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;margin:var(--sp3) var(--pad) 0;padding:3px;border:1px solid var(--gb2);border-radius:var(--r-ctl);background:var(--surface)}
+ .kgrp a{display:flex;align-items:center;justify-content:center;gap:var(--sp2);min-width:0;height:40px;border-radius:7px;color:var(--s);text-decoration:none;font-size:13px;font-weight:600}
+ .kgrp a.on{color:var(--t);font-weight:800;background:var(--sel)}
  #toast{bottom:calc(80px + env(safe-area-inset-bottom,0px))}
 }
 @media(max-width:619px){
@@ -964,7 +967,7 @@ body.kg.light .kskel{background:linear-gradient(90deg,rgba(80,62,24,.05),rgba(80
  .klog-tools{width:100%}
  .klog-q{flex:1 1 100%}
  .klog-q input{width:100%!important}
- .klog-tools label:not(.klog-q){flex:1}
+ .klog-tools label:not(.klog-q){flex:1 1 130px;min-width:130px}
  .klog-tools select{width:100%!important}
 }
 .lgt{display:flex;flex-wrap:wrap;gap:var(--sp2);margin:0 0 var(--sp3)}
@@ -1105,7 +1108,6 @@ pre.cmd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .sts .klink{margin:var(--sp5) 0 0}
 .sbar-st{margin-inline-end:auto;font-size:13px;font-weight:600;color:var(--s)}
 .sbar[data-st=dirty] .sbar-st{color:var(--warn)}
-.sbar[data-st=saved] .sbar-st{color:var(--ok)}
 .sbar[data-st=fail] .sbar-st{color:var(--bad)}
 body.kg #pg{scroll-padding-bottom:120px}
 /* links that are navigation keep the text colour in both themes (not the link gold) */
@@ -1280,14 +1282,6 @@ body.kg .ku-tabs a:hover,body.kg .ksn-it:hover,body.kg .kst-it:hover,body.kg .kc
 }
 /* ===================================================== 3.48 — dashboard: the panel and only what needs you */
 .dot.b{background:var(--info)}
-/* ===================================================== 3.48 — phones: every section in one bottom bar that scrolls sideways */
-@media(max-width:899px){
- .kmb.kmb2{display:flex!important}
-}
-.kmb.kmb2{grid-template-columns:none;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
-.kmb.kmb2::-webkit-scrollbar{display:none}
-.kmb.kmb2 a{flex:0 0 auto;min-width:68px;padding:0 8px;scroll-snap-align:center}
-.kmb.kmb2 a span{white-space:nowrap}
 /* 3.48: the core rail scrolls inside itself; the page never grows sideways because of it */
 .kcb-wrap{overflow:hidden}
 #pg{overflow-x:clip}
@@ -1317,7 +1311,7 @@ body.kg .ku-tabs a:hover,body.kg .ksn-it:hover,body.kg .kst-it:hover,body.kg .kc
 .uc-bar.warm i{background:var(--warn)}
 .uc-bar.full i{background:var(--bad)}
 .uc-bar.inf i{background:var(--a)}
-.uc-m{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--s);min-width:0}
+.uc-m{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;font-size:12px;color:var(--s);min-width:0}
 .uc-m span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .uc-m b{color:var(--t);font-weight:700;font-variant-numeric:tabular-nums}
 .uc-p{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:20px;min-width:0}
@@ -1356,6 +1350,8 @@ body.light .kcb-t.on{background:var(--sel)}
 @media(max-width:899px){
  #st .sts .sbar{bottom:calc(72px + env(safe-area-inset-bottom,0px))}
 }
+/* a field that takes the focus is never left under the bar */
+#st .sts :is(input,select,textarea,button){scroll-margin-bottom:calc(160px + env(safe-area-inset-bottom,0px))}
 .sbar .btn,.sbar .b2{min-height:40px}
 /* settings sections: a list beside the form on a desktop; one row that swipes sideways under the head on a phone or tablet */
 @media(max-width:899px){
@@ -1447,10 +1443,9 @@ body.light .kcb-t.on{background:var(--sel)}
 .tnpc i.more{color:var(--s)}
 .tn-allp{display:grid;gap:6px;margin-top:var(--sp3)}
 .tn-allp>small{font-size:12px;color:var(--s)}
-/* a tunnel's route on one line: entry ➔ type ➔ exit, long names cut */
-.ku .kxr .tn-l2 .tn-flow{flex-wrap:nowrap;max-width:100%}
-.ku .kxr .tn-flow .tn-e,.ku .kxr .tn-flow .tn-x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}
+/* a tunnel's route: entry ➔ type ➔ exit, whole names; what does not fit goes to a second line */
 .ku .kxr .tn-flow .tn-p,.ku .kxr .tn-flow .tn-ar{flex:none}
+#tn_list .kxr-h>b{white-space:normal;overflow-wrap:anywhere}
 .tnpc i[dir]{unicode-bidi:isolate}
 /* the tunnel form: the cores of the exit server as an even grid */
 /* (3.63) what a tunnel is good for */
@@ -1500,13 +1495,8 @@ body.light .kcb-t.on{background:var(--sel)}
 @media (prefers-reduced-motion:reduce){
  .xmark{animation:none}
 }
-/* the settings' save bar never sits on a card: room under the last card for the bar and the phone bar */
-#st .sts{padding-bottom:8px}
-#st .sts .sbar{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom))}
-@media(max-width:899px){
- #st .sts .sbar{bottom:calc(72px + env(safe-area-inset-bottom))}
- #pg{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
-}
+/* the settings: room under the last card, so the save bar and the phone bar never end up on it */
+#st{padding-bottom:var(--sp4)}
 /* numbers' titles wrap to two lines instead of «مجموع سهمیه کاربران محدو…» */
 .ku-stats small{white-space:normal;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.35}
 /* the user form: one core per full-width row, the whole name readable (no «…eGuard»), plan buttons stacked on a phone */
@@ -1732,7 +1722,7 @@ details.pnl>div{padding:0 16px 16px}
 .srvl-u em.y{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
 .srvl-w{grid-column:span 3;color:var(--s)}
 .srvl-r.off .srvl-w{color:var(--bad)}
-.srvl-u{color:var(--s);font-size:12.5px;text-align:end;white-space:nowrap}
+.srvl-u{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:2px 8px;color:var(--s);font-size:12.5px;text-align:end;white-space:nowrap}
 .srvl-c{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:4px 14px}
 .srvl-c i{font-style:normal;font-size:12px;color:var(--s);direction:ltr}
 .srvl-c i:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ok);margin-right:5px;vertical-align:1px}
@@ -1836,6 +1826,7 @@ html[dir=ltr] .fw-n svg{transform:rotate(-90deg)}
 @media(max-width:900px){
  .srvl-r{grid-template-columns:10px repeat(3,minmax(0,1fr));gap:8px 14px}
  .srvl-n{grid-column:2/4}
+ .srvl-n b{white-space:normal;overflow-wrap:anywhere}
  .srvl-r .mini:nth-of-type(3){grid-column:2}
  .srvl-u{grid-column:4;grid-row:1}
  .srvl-w{grid-column:2/-1}
@@ -1852,8 +1843,8 @@ html[dir=ltr] .fw-n svg{transform:rotate(-90deg)}
  .cx td.cx-ir:before{display:none}
 }
 @media(max-width:620px){
- .evf-r{flex:1 1 100%;min-width:0}
- .evf-r select{flex:1 1 0;min-width:0}
+ .evf-r{flex:1 1 100%;flex-wrap:wrap;min-width:0}
+ .evf-r select{flex:1 1 130px;min-width:130px;min-height:40px}
  .mtrs{grid-template-columns:1fr 1fr}
  .mtr{padding:13px 14px}
  .mtr:nth-child(2n){border-inline-end:0}

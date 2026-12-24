@@ -51,8 +51,8 @@ function protoAll(p,add){var nm='Xray';
 var TIER_KEYS=['basic','pro','vip'];
 // (3.80) the plain tier names (no coloured balls); beside a user's name the tier is its crown alone (crown())
 // 3.82: the three strict tiers by what they are (the keys basic / pro / vip stay)
-var TIER_NAMES={basic:'V2Ray',pro:'آمنزیا و وایرگارد',vip:'Kanki VPN'};
-var TIER_SHORT={basic:'V2Ray',pro:'آمنزیا/وایرگارد',vip:'Kanki VPN'};
+var TIER_NAMES={basic:'V2Ray',pro:'امنزیا و وایرگارد',vip:'Kanki VPN'};
+var TIER_SHORT={basic:'V2Ray',pro:'امنزیا/وایرگارد',vip:'Kanki VPN'};
 var TIER_CORES={basic:['xray','hy2'],pro:['awg','wg'],vip:['xray','hy2','awg','wg']};
 // an account from before 3.82 keeps its tier's older, wider set while it stays in that tier (PRO still had V2Ray)
 var TIER_WIDE={basic:['xray','hy2'],pro:['xray','hy2','awg','wg'],vip:['xray','hy2','awg','wg']};
@@ -67,7 +67,7 @@ var KC_DEFS='<svg width="0" height="0" style="position:absolute;width:0;height:0
  '<linearGradient id="kcg-pro" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FED7AA"/><stop offset=".45" stop-color="#FB923C"/><stop offset="1" stop-color="#F97316"/></linearGradient>'+
  '<linearGradient id="kcg-vip" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FDE047"/><stop offset=".5" stop-color="#FBBF24"/><stop offset="1" stop-color="#F59E0B"/></linearGradient>'+
  '</defs></svg>';
-var KC_NAME={basic:'V2Ray',pro:'آمنزیا و وایرگارد',vip:'Kanki VPN'};
+var KC_NAME={basic:'V2Ray',pro:'امنزیا و وایرگارد',vip:'Kanki VPN'};
 function crown(k,sz){k=k=='pro'||k=='vip'?k:'basic';var s=sz||16,g='url(#kcg-'+k+')',ed={basic:'#64748B',pro:'#C2410C',vip:'#B45309'}[k],n=KC_NAME[k];
  var h='<svg class="kc kc-'+k+'" width="'+s+'" height="'+s+'" viewBox="0 0 24 24" role="img" aria-label="'+n+'"><title>'+n+'</title>'+
   '<path d="M3.2 8.7 7.5 12.4 12 5.6l4.5 6.8 4.3-3.7-1.6 8.6H4.8z" fill="'+g+'" stroke="'+ed+'" stroke-width=".9" stroke-linejoin="round"/>'+
