@@ -612,3 +612,38 @@ fn mixplus_is_cleaned_out() {
     assert_eq!(db.get("kc_door"), "");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 4.5.2: a database 4.5.1 wrote gets the catalog's plan label back once; a label of the owner's own stays, and a
+/// database 4.5.1 never opened is not touched
+#[test]
+fn the_plan_label_of_4_5_1_is_taken_back_once() {
+    let (dir, db) = temp_db();
+    let path = dir.join("kanki.db");
+    let path = path.to_str().unwrap();
+    let label = |db: &Db, name: &str| -> String {
+        db.with(|c| {
+            c.query_row("SELECT badge FROM plans WHERE name=?1", [name], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap()
+    };
+    db.exec("INSERT INTO plans(name,days,gb,toman,service,badge) VALUES('l1',90,200,1000,'basic','⭐ به‌صرفه‌ترین'),('l2',30,50,900,'basic','🔥 داغ')", &[]).unwrap();
+    drop(db);
+    let db = Db::open(path);
+    assert_eq!(label(&db, "l1"), "⭐ به‌صرفه‌ترین", "no mark, no change");
+    db.set("plan_labels_v2", "1");
+    drop(db);
+    let db = Db::open(path);
+    assert_eq!(label(&db, "l1"), crate::shop::BADGE_BEST);
+    assert_eq!(label(&db, "l2"), "🔥 داغ");
+    assert_eq!(db.get("plan_labels_v2"), "", "the mark is gone");
+    db.exec(
+        "UPDATE plans SET badge='⭐ به‌صرفه‌ترین' WHERE name='l2'",
+        &[],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(label(&Db::open(path), "l2"), "⭐ به‌صرفه‌ترین", "only once");
+    let _ = std::fs::remove_dir_all(&dir);
+}

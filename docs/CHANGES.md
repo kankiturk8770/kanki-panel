@@ -1,3 +1,11 @@
+# v4.5.2 — back to 4.5.0
+
+- The bot, the mini app, the panel and the account pages are those of 4.5.0 again: 4.5.1 is taken back whole. The number is
+  higher because a panel takes no lower one.
+- The plan label 4.5.1 wrote («⭐ به‌صرفه‌ترین») is «⭐ ویژه» again.
+- Not brought back by itself: a text, a colour or a «hidden» of your own on the button «تمدید اشتراک», and a hidden «دانلود
+  اپلیکیشن»: 4.5.1 removed those settings. Set them again in the bot › دکمه‌ها.
+
 # v4.5.0 — configs named by country and number, an MTU that fits every tunnel
 
 **Names of the Xray and Hysteria2 configs**

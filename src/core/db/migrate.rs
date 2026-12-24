@@ -462,6 +462,19 @@ pub(super) fn migrate_strict(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// 4.5.2: 4.5.1 wrote the long plan's label anew and marked it with `plan_labels_v2`; the label of the catalog is back.
+/// Without that mark (4.5.1 never ran here, or this step has) nothing is touched.
+pub(super) fn migrate_labels_back(c: &Connection) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
+    if tx.execute("DELETE FROM settings WHERE k='plan_labels_v2'", [])? == 1 {
+        tx.execute(
+            "UPDATE plans SET badge=?1 WHERE badge='⭐ به‌صرفه‌ترین'",
+            [crate::shop::BADGE_BEST],
+        )?;
+    }
+    tx.commit()
+}
+
 /// A stored plan name with a Latin tier word before the volume, Persian first (None = already clean)
 pub fn clean_plan_name(name: &str) -> Option<String> {
     const WORDS: &[&str] = &["BASIC", "PRO", "VIP", "V2Ray", "Basic", "Pro", "Vip"];
