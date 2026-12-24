@@ -1,3 +1,35 @@
+# Next version — a shorter menu in the bot, a panel that fits a phone, account pages that open on what matters
+
+**Sales bot**
+- The main menu has seven buttons in four rows. «سرویس‌های من» and «تمدید» are one, the app downloads and the connection
+  guides are one place, «📚 مرکز آموزش و دانلود اپ‌ها», by device. Support is 🎧 and no longer red.
+- The first page of buying says which of the three services is for whom, and that the Kanki app is for Android and Windows.
+  The plan in the middle is marked 🔥 (پرفروش), the longest ⭐ (به‌صرفه‌ترین).
+- «بازگشت» edits the message everywhere, also from the invitation page. The invitation link is copied with a tap, and
+  «ارسال برای دوستان» sends a ready message with it.
+- A custom plan of a size that is also in the list costs what the list says (50 GB for 30 days was 190,000 in the chat and
+  230,000 in the mini app). Every other size says that it is priced by the custom tariff.
+- A message to everybody can carry buttons: how to update the link, and support.
+
+**Mini app**: bars for the volume and the time that are left, and a guide with a card for each of the three services.
+
+**Panel**
+- On a phone: five sections at the bottom, the cores and the firewall under the servers; the save bar only when there is
+  something to save; log filters, tunnel names and user cards whole; «نامحدود (∞)» for an account without a near end.
+- «آپدیت آماده» counts a server whose kanki-tunnel is behind the others too, and its update button brings it. The number of
+  users stands beside every server, also while an update waits.
+- «اتفاق‌ها» says what changed in which tunnel: its port, its ends, its transport, its ports, its settings.
+- The login page has its own title, a session is «Chrome · Android», and only the 2FA button that can be used is shown.
+- The relay of the subscription link no longer logs a client that closes without a goodbye.
+
+**Account page**
+- Half as tall above the tabs, the tabs stay in sight, dark until the visitor chooses, «time left» as a part of the real
+  period, a renew button that opens the customer's renewals in the bot.
+- One button copies the link and one line leads to the apps. The apps have two steps above them, V2Box is the first on
+  iPhone and Hiddify on Windows and Linux, and AmneziaVPN, AmneziaWG and WireGuard each say what they are for.
+- Configs are named in Persian by country and number, with their way («از راه ایران») and, for two alike, their port. The
+  names inside the links are as they were.
+
 # v4.5.0 — configs named by country and number, an MTU that fits every tunnel
 
 **Names of the Xray and Hysteria2 configs**
