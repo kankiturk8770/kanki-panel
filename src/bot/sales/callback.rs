@@ -175,7 +175,7 @@ impl Bot {
     }
 
     /// «سرویس‌های من» / «تمدید اشتراک»: the customer's accounts, two a row: «🟢 sara · 👑»
-    async fn services_page(&self, uid: i64, chat: i64, mid: i64, renew: bool) {
+    pub(super) async fn services_page(&self, uid: i64, chat: i64, mid: i64, renew: bool) {
         let accs = self.db().users_of_tg(uid);
         let back = vec![b(&self.bt("back"), "home")];
         if accs.is_empty() {

@@ -78,6 +78,25 @@ async fn the_shop_shows_the_tiers_then_the_plans_of_one() {
     assert!(!last(&log, c).contains("تخفیف خرید اول"));
 }
 
+/// The subscription page's «renew»: the customer's own accounts, each a tap away from its renewal; nobody else's
+#[tokio::test]
+async fn the_page_opens_the_renewals_of_its_customer() {
+    let (bot, log) = bot().await;
+    crate::shop::curated_once(bot.db());
+    let (c, other) = (7352, 7353);
+    meet(&bot, c, "Ali");
+    meet(&bot, other, "Sara");
+    let u = account(&bot, c, "basic", "order #1");
+    say(&bot, c, "/start renew").await;
+    assert!(
+        has(&log, c, &format!("rnw:{}", u.id)),
+        "{:?}",
+        buttons(&log, c)
+    );
+    say(&bot, other, "/start renew").await;
+    assert!(has(&log, other, "buy") && !has(&log, other, &format!("rnw:{}", u.id)));
+}
+
 /// Every plan's invoice: what it is, its price, a button for each open way of paying
 #[tokio::test]
 async fn an_invoice_says_what_is_bought_and_how_it_is_paid() {

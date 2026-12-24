@@ -260,6 +260,34 @@ fn the_number_of_a_deleted_user_rests_for_a_while() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// «Time left» is a part of the running period: from the last delivered purchase (what was left is in it), not from the
+/// first day of an account that has been renewed for a year, and never from an order that was not delivered
+#[test]
+fn a_period_starts_at_the_last_delivered_purchase() {
+    let (dir, db) = temp_db();
+    let day = 86400;
+    let made = db.create_user("a", 1.0, 30, 1, "wg", "", "", 7).unwrap();
+    assert_eq!(db.period_start(&made), made.created_at);
+    db.exec(
+        "UPDATE users SET created_at=?1, notes='order #1' WHERE id=?2",
+        &[&(made.created_at - 300 * day), &made.id],
+    )
+    .unwrap();
+    let u = db.user(made.id).unwrap();
+    let order = |kind: &str, target: i64, status: &str, created: i64, decided: i64| {
+        db.exec("INSERT INTO orders(tg_id,plan_id,kind,target,status,created,decided) VALUES(7,1,?1,?2,?3,?4,?5)", &[&kind, &target, &status, &created, &decided]).unwrap();
+    };
+    // its first purchase, found by its note: approved two hours after it was asked for
+    order("new", 0, "done", u.created_at - 7200, u.created_at + 5);
+    assert_eq!(db.period_start(&u), u.created_at + 5);
+    let renewed = u.created_at + 280 * day;
+    order("renew", u.id, "done", renewed, 0);
+    order("renew", u.id, "rejected", renewed + 5 * day, 0);
+    order("renew", u.id + 1, "done", renewed + 6 * day, 0);
+    assert_eq!(db.period_start(&u), renewed);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn deleting_a_user_keeps_open_orders() {
     let (dir, db) = temp_db();

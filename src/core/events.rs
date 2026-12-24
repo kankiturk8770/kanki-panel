@@ -88,10 +88,16 @@ pub fn note(app: &App, level: i64, sid: &str, kind: &str, args: Value) {
 /// Something was done to server `sid` from the panel (`what`: update, reboot, cores, ports, domain, os_update,
 /// tunnel, replace): noted, and named as the cause if the server stops answering now
 pub fn acted(app: &App, sid: &str, what: &str) {
+    acted_about(app, sid, what, json!({}));
+}
+
+/// `acted`, and what exactly was done: the fields of `about` are kept with the note, for the list to say
+pub fn acted_about(app: &App, sid: &str, what: &str, mut about: Value) {
     mem()
         .acts
         .insert(sid.to_string(), (what.to_string(), now()));
-    did(app, sid, what);
+    about["what"] = json!(what);
+    note(app, INFO, sid, "action", about);
 }
 
 /// The admin did something that can be the cause of nothing: the list says it, no more

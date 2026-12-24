@@ -22,6 +22,8 @@ const WINDOW_SECS: i64 = 900;
 /// The sha256 of the program the panel holds, and until when agents take it
 const SHA_KEY: &str = "kt_sha";
 const UNTIL_KEY: &str = "kt_until";
+/// The same for one server at a time: {server id: until}
+const ONE_KEY: &str = "kt_until_one";
 
 /// The files and services of kanki-tunnel on a machine (the paths of its install.sh)
 pub struct Install {
@@ -118,16 +120,22 @@ pub fn open_window(app: &App) {
         .set(UNTIL_KEY, &(crate::util::now() + WINDOW_SECS).to_string());
 }
 
-/// The sha256 agents are told now (None outside an update)
-pub fn wanted(app: &App) -> Option<String> {
-    let until = app.db.get(UNTIL_KEY).parse::<i64>().unwrap_or(0);
+/// The update of one server was asked for: only its agent is told the program
+pub(super) fn open_window_of(app: &App, sid: &str) {
+    super::update::allow_one(app, ONE_KEY, sid);
+}
+
+/// The sha256 server `sid` is told now (None outside an update)
+pub fn wanted(app: &App, sid: &str) -> Option<String> {
+    let all = app.db.get(UNTIL_KEY).parse::<i64>().unwrap_or(0);
+    let until = all.max(super::update::until_of(app, ONE_KEY, sid));
     let sha = app.db.get(SHA_KEY);
     (crate::util::now() < until && sum_of(&sha).is_some()).then_some(sha)
 }
 
-/// The program an agent asks for: the cached file, only while it is the announced one
-pub fn program(app: &App) -> Result<(Vec<u8>, String), String> {
-    let want = wanted(app).ok_or("no kanki-tunnel update was asked for")?;
+/// The program the agent of server `sid` asks for: the cached file, only while it is the announced one
+pub fn program(app: &App, sid: &str) -> Result<(Vec<u8>, String), String> {
+    let want = wanted(app, sid).ok_or("no kanki-tunnel update was asked for")?;
     let bytes = std::fs::read(cache(app)).map_err(|e| format!("kanki-tunnel: {}", e))?;
     if !crate::release::matches(&bytes, &want) {
         return Err("kanki-tunnel: the panel's copy changed; press Update all again".into());
@@ -202,7 +210,7 @@ fn shared_dir(d: &Path) -> Result<(), String> {
 
 /// The panel server's own kanki-tunnel (its agent runs inside the panel): installed from the cache now
 pub async fn install_here(app: &App) -> Value {
-    let (bytes, want) = match program(app) {
+    let (bytes, want) = match program(app, "local") {
         Ok(x) => x,
         Err(e) => return json!({ "ok": false, "error": e }),
     };
@@ -268,21 +276,25 @@ mod tests {
     #[test]
     fn agents_are_told_only_during_an_update() {
         let app = crate::test_app();
-        assert!(wanted(&app).is_none());
+        assert!(wanted(&app, "s1").is_none());
         app.db.set(SHA_KEY, &"a".repeat(64));
-        assert!(wanted(&app).is_none(), "no update asked for");
+        assert!(wanted(&app, "s1").is_none(), "no update asked for");
         open_window(&app);
-        assert_eq!(wanted(&app), Some("a".repeat(64)));
+        assert_eq!(wanted(&app, "s1"), Some("a".repeat(64)));
         // the cache does not hold that program: nothing is handed out
-        assert!(program(&app).is_err());
+        assert!(program(&app, "s1").is_err());
         let bytes = prog("4.0.1");
         let file = cache(&app);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, &bytes).unwrap();
         app.db.set(SHA_KEY, &crate::release::sha256_hex(&bytes));
-        assert_eq!(program(&app).unwrap().0, bytes);
+        assert_eq!(program(&app, "s1").unwrap().0, bytes);
         app.db.set(UNTIL_KEY, &(crate::util::now() - 1).to_string());
-        assert!(program(&app).is_err(), "the window is over");
+        assert!(program(&app, "s1").is_err(), "the window is over");
+        // one server asked for alone: only it takes the program
+        open_window_of(&app, "s1");
+        assert_eq!(program(&app, "s1").unwrap().0, bytes);
+        assert!(program(&app, "s2").is_err(), "nobody asked it to update");
         assert_eq!(
             sum_of(&format!("{}  {}", "AB".repeat(32), ASSET)),
             Some("ab".repeat(32))

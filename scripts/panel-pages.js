@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Every page and every form of the panel, opened in a headless Chromium against a recorded API (sample data, no
 // server): Persian and English, night and day, a phone and a desktop. It fails on a script error, a request the sample
-// API does not know, a page wider than its screen, text cut off in a button, a digit that is not an English one, and a
-// text without its Persian.
+// API does not know, a page wider than its screen, text cut off in a button, a digit that is not an English one, a
+// text without its Persian, and a page that does not show what it must (`MUST`).
 // Usage: node scripts/panel-pages.js [page …]    SHOTS=<dir> keeps a picture of each.
 'use strict';
 const fs = require('fs');
@@ -31,7 +31,7 @@ const services = (down) => ['wireguard', 'amneziawg', 'hysteria2', 'node', 'web'
 const sw = (o) => Object.fromEntries(['wg', 'awg', 'hy2', 'xray'].map((c) => [c, Object.assign({ can: true, on: true, why: '', installed: true }, (o || {})[c])]));
 const srv = (key, name, cc, o) => Object.assign({
   key, name, cc, loc: cc === 'IR' ? 'iran' : 'abroad', local: false, main: key + '.example.com', cdn: '', domain: key + '.example.com', ssl: true,
-  agent: { id: key, online: true, last_seen: NOW - 3, version: '4.0.0', ip: '192.0.2.10', addr: '', can_update: false, stats: stats(12, 40, 22) },
+  agent: { id: key, online: true, last_seen: NOW - 3, version: '4.0.0', ip: '192.0.2.10', addr: '', can_update: false, stats: stats(12, 40, 22) }, update: false,
   node: { id: 'node-' + key, name, enabled: true, online: true, last_sync: NOW - 5, users: 27, users_by: { wg: 20, awg: 20, hy2: 12 }, endpoint: key + '.example.com', effective_endpoint: key + '.example.com', endpoint_mode: 'custom', address: 'https://' + key + '.example.com:2096', accept_all: true, note: '', role: 'hybrid', allowed_tiers: ['basic', 'pro', 'vip'], sync_state: 'synced', cc,
     info: { version: '4.0.0', services: services(), stats: stats(12, 40, 22), wg_port: '51820', awg_port: '51821', hy2_port: '8443', wg_pub: 'x', awg_pub: 'x', awg: [['Jc', '4'], ['Jmin', '40'], ['Jmax', '70'], ['S1', '15']], hy2_sni: key + '.example.com', installed: ['wg', 'awg', 'hy2'] } },
   ports: { wg: 51820, awg: 51821, hy2: 8443 }, jobs: { tunnels: 2, tunnels_up: 2, xray: 3, xray_on: true, subsrv: false }, command: null, planned: [51820, 51821, 8443],
@@ -43,9 +43,9 @@ const SERVERS = [
   srv('local', 'Panel', 'DE', { local: true, main: '', agent: { id: 'local', online: true, last_seen: NOW, version: '4.0.0', addr: '' }, jobs: { tunnels: 0 },
     node: Object.assign(srv('local', 'Panel', 'DE').node, { id: 'local', enabled: false, users: 0, info: { version: '4.0.0', services: [{ key: 'panel', unit: 'kanki-panel.service', active: true, state: 'active' }, { key: 'web', unit: 'caddy.service', active: true, state: 'active' }], stats: stats(31, 68, 39, { updates: 14, security: 3, reboot: true, jobs: {} }), installed: [] } }),
     switches: { cores: sw({ wg: { on: false, installed: false }, awg: { on: false, installed: false }, hy2: { on: false, installed: false }, xray: { on: false } }), role: 'hybrid', vpn_part: true } }),
-  srv('se1', 'Sweden', 'SE', { cdn: 'cdn.example.com' }),
-  srv('nl1', 'NETHERLANDS-LONG-NAME', 'NL', { switches: { cores: sw({ hy2: { setup: { state: 'failed', tail: 'E: no network' } }, xray: { on: false } }), role: 'hybrid', vpn_part: true } }),
-  srv('tr1', 'TURKEY', 'TR', { agent: { id: 'tr1', online: false, last_seen: NOW - 900, version: '3.9.0', ip: '192.0.2.12', can_update: true, stats: null }, node: Object.assign(srv('tr1', 'TURKEY', 'TR').node, { online: false }) }),
+  srv('se1', 'Sweden', 'SE', { cdn: 'cdn.example.com', update: true }),
+  srv('nl1', 'NETHERLANDS-LONG-NAME', 'NL', { node: Object.assign(srv('nl1', 'NETHERLANDS-LONG-NAME', 'NL').node, { info: Object.assign({}, srv('nl1', '', 'NL').node.info, { stats: stats(12, 40, 22, { updates: 9, security: 5, reboot: false, jobs: {} }) }) }), switches: { cores: sw({ hy2: { setup: { state: 'failed', tail: 'E: no network' } }, xray: { on: false } }), role: 'hybrid', vpn_part: true } }),
+  srv('tr1', 'TURKEY', 'TR', { agent: { id: 'tr1', online: false, last_seen: NOW - 900, version: '3.9.0', ip: '192.0.2.12', can_update: false, stats: null }, node: Object.assign(srv('tr1', 'TURKEY', 'TR').node, { online: false }) }),
   srv('ir1', 'IRAN 1', 'IR', IR),
 ];
 const tserv = (s) => ({ id: s.key, name: s.name, local: s.local, addr: '', host: s.main, main: s.main, cdn: s.cdn, online: s.key !== 'tr1', last_seen: NOW - 2, version: '4.0.0', loc: s.loc, loc_guess: false, cc: s.cc, agent: { enrolled: true, online: s.key !== 'tr1', version: '4.0.1', seen_ip: '192.0.2.10', seen_at: NOW - 3, join_exp: 0 } });
@@ -69,9 +69,9 @@ const XRAY = {
   servers: [{ server: 'se1', name: 'Sweden', address: 'se1.example.com', effective: 'se1.example.com', domain: 'se1.example.com', cdn: 'cdn.example.com', ssl: true, status_at: NOW - 4, status: { active: true, core: '26.12.22', certs: ['se1.example.com'], cert_errors: {}, inbounds: 2, online: [], users: 27, taken: [] } }],
 };
 const user = (id, username, tier, o) => Object.assign({ id, username, subscription_id: 'c' + id, code: 'kanki-' + id, link: 'https://sub.example.com/sub/kanki-' + id, traffic_limit_gb: 50, traffic_used_gb: 12.5, used_bytes: 12.5 * GB, expires_at: '', expires_ts: NOW + 20 * 86400, max_connections: 2, online_connections: 0, enabled: true, status: 'Active', protocols: tier === 'pro' ? 'awg,wg' : 'xray,hy2,awg,wg', nodes: '', notes: '', tier, strict: true, tg_id: 0, created_at: '', last_seen_at: '', last_seen_ts: NOW - 300, live: [], after_limit: {}, devices: [] }, o || {});
-const USERS = [user(1, 'mahtab87', 'vip', { online_connections: 1, live: [{ p: 'wg', s: 'SE', cc: 'SE', t: 1 }] }), user(2, 'sara', 'pro'), user(3, 'nima', 'basic', { status: 'Expired', expires_ts: NOW - 86400 }), user(4, 'olduser_with_long_name', 'basic', { traffic_limit_gb: 0, status: 'Disabled', enabled: false })];
+const USERS = [user(1, 'mahtab87', 'vip', { online_connections: 1, live: [{ p: 'wg', s: 'SE', cc: 'SE', t: 1 }] }), user(2, 'sara', 'pro'), user(3, 'nima', 'basic', { status: 'Expired', expires_ts: NOW - 86400 }), user(4, 'olduser_with_long_name', 'basic', { traffic_limit_gb: 0, status: 'Disabled', enabled: false }), user(5, 'forever', 'vip', { expires_ts: NOW + 4000 * 86400, last_seen_ts: NOW - 13 * 3600 - 1500 })];
 const ev = (id, kind, level, server, args, o) => Object.assign({ id, ts: NOW - 600 * id, last: NOW - 600 * id, n: 1, level, server, sid: server, kind, args, open: false, closed: 0 }, o || {});
-const EVENTS = [ev(1, 'server_offline', 3, 'TURKEY', { last: NOW - 900, error: 'timed out', after: { what: 'update', secs: 41 } }, { open: true }), ev(2, 'open_relay', 3, 'Sweden', { inbound: 'Old', target: 'www.example.org:443' }, { open: true }), ev(3, 'action', 1, 'Sweden', { what: 'update' }), ev(4, 'updated', 1, 'Sweden', { from: '3.89.0', to: '4.0.0' }), ev(5, 'cert_failed', 3, 'Sweden', { domain: 'de.example.com', days: 6, error: 'port 80 is closed' }, { closed: NOW - 100 }), ev(6, 'tunnel_bad', 2, 'IRAN 1', { name: 'Netherlands', ping: 420, loss: 8.1, jitter: 30 }, { closed: NOW - 200, n: 3 }), ev(7, 'core_down', 3, 'NETHERLANDS', { core: 'hy2', state: 'failed' }, { closed: NOW - 90 })];
+const EVENTS = [ev(1, 'server_offline', 3, 'TURKEY', { last: NOW - 900, error: 'timed out', after: { what: 'update', secs: 41 } }, { open: true }), ev(2, 'open_relay', 3, 'Sweden', { inbound: 'Old', target: 'www.example.org:443' }, { open: true }), ev(3, 'action', 1, 'Sweden', { what: 'update' }), ev(4, 'updated', 1, 'Sweden', { from: '3.89.0', to: '4.0.0' }), ev(5, 'cert_failed', 3, 'Sweden', { domain: 'de.example.com', days: 6, error: 'port 80 is closed' }, { closed: NOW - 100 }), ev(6, 'tunnel_bad', 2, 'IRAN 1', { name: 'Netherlands', ping: 420, loss: 8.1, jitter: 30 }, { closed: NOW - 200, n: 3 }), ev(7, 'core_down', 3, 'NETHERLANDS', { core: 'hy2', state: 'failed' }, { closed: NOW - 90 }), ev(8, 'action', 1, 'IRAN 2', { what: 'tunnel', name: 'Netherlands', why: ['port', 'config'], from: 443, to: 2053 }), ev(9, 'action', 1, 'IRAN 2', { what: 'tunnel', name: 'sub', why: ['config'], auto: true }), ev(10, 'action', 1, 'IRAN 2', { what: 'tunnel' })];
 const fwRow = (s, o) => Object.assign({ id: s.key, name: s.name, cc: s.cc, online: s.key !== 'tr1', want: true, on: true, confirmed: true, active: true, installed: true, note: '', ports: [['22/tcp', ['ssh']], ['443/tcp', ['xray']], ['2087/tcp', ['xray']], ['51820/udp', ['vpn', 'wg']], ['8443/udp', ['hy2', 'vpn']], ['2096/tcp', ['node']]], unused: [], manual: [] }, o || {});
 const SETTINGS = { panel_name: 'Kanki Panel', lang: 'fa', theme: 'dark', color: 'gold', refresh: '15', dns: '1.1.1.1', mtu: '1380', mtu_auto: '1', mtu_budget: '1380', conn_limit_on: '1', wg_tunnel_on: '1', awg_compat: '0', domain: 'panel.example.com', https_port: '443', endpoint: '', sub_base: '', sub_domain: '', web_bind: '127.0.0.1', web_port: '8000', default_tier: 'vip', def_gb: '30', def_days: '30', def_conns: '1', update_repo: '', repo_env: false, endpoint_stale: false };
 const API = {
@@ -95,7 +95,7 @@ const API = {
   '/api/xray': XRAY,
   '/api/mtu': { auto: true, budget: 1380, manual: 1380, layers: [], xray_kcp: [{ id: 'k1', mtu: 1350, wire: 1378, cap: 1360, limit: 'Sweden-awg', fits: false }], rows: [{ node: 'Sweden', node_id: 'node-se1', core: 'wg', via: 'direct', cap: 1380, limit: '', overhead: 60, mtu: 1320, wire: 1380, fits: true }, { node: 'Sweden', node_id: 'node-se1', core: 'awg', via: 'tunnel', cap: 1360, limit: 'Sweden-awg', overhead: 80, mtu: 1280, wire: 1360, fits: true }] },
   '/api/settings': SETTINGS,
-  '/api/security': { admin_user: 'admin', my_ip: '192.0.2.99', totp_on: true, force_2fa: false, https_only: true, ip_allow: '', ip_deny: '', session_hours: '24', scopes: [], current_session: 'a', sessions: [{ id: 'a', ip: '192.0.2.99', ua: 'Mozilla/5.0', username: 'admin', created: NOW - 999, last_seen: NOW - 5, expires: NOW + 999 }], tokens: [{ id: 1, name: 'script', prefix: 'kk_ab', scopes: 'nodes', created: NOW - 999, last_used: 0, expires: 0 }], logins: [{ ts: NOW - 99, username: 'admin', ip: '192.0.2.99', method: 'password', ok: true }], audit: [], audit_intact: true },
+  '/api/security': { admin_user: 'admin', my_ip: '192.0.2.99', totp_on: true, force_2fa: false, https_only: true, ip_allow: '', ip_deny: '', session_hours: '24', scopes: [], current_session: 'a', sessions: [{ id: 'a', ip: '192.0.2.99', ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36', username: 'admin', created: NOW - 999, last_seen: NOW - 5, expires: NOW + 999 }], tokens: [{ id: 1, name: 'script', prefix: 'kk_ab', scopes: 'nodes', created: NOW - 999, last_used: 0, expires: 0 }], logins: [{ ts: NOW - 99, username: 'admin', ip: '192.0.2.99', method: 'password', ok: true }], audit: [], audit_intact: true },
   '/api/tgbackup': { on: true, at: '09:00', bot: '', bot_set: false, bot_on: false, pass_set: true, pass_weak: false, pass_min: 12, cleaned: NOW - 9000, db_size: 2400000, last: NOW - 9000, status: 'ok' },
   '/api/migrate': { error: '' }, '/api/restore/check': { restored_at: 0, services: [], servers: [], sub_domain: '', moved_from: '', bot_conflict: false },
   '/api/panel-cdn': { domain: '', url: null, caddy: true, in_caddyfile: false },
@@ -117,7 +117,7 @@ const answer = (url) => {
 // [name, hash, what to open there (runs in the page), the forms' own name]
 const PAGES = [
   ['dash', '#dash'], ['logs', '#logs'], ['loglines', '#dash/logs', "$('[data-lk=lines]').click()"], ['traffic', '#traffic'],
-  ['users', '#users'], ['newuser', '#users', 'newUser()'], ['edituser', '#users', 'editUser(1)'], ['trials', '#trials'],
+  ['users', '#users'], ['usersall', '#users', "$('#ust [data-f=all]').click()"], ['newuser', '#users', 'newUser()'], ['edituser', '#users', 'editUser(1)'], ['trials', '#trials'],
   ['bots', '#bots'], ['botform', '#bots', "$('[data-be=sales]').click()"], ['botson', '#bots', "Object.assign(S.bot,{paused:true,mon_set:true,mon_online:false,mon_username:'report_bot',mon_masked:'456…def',mon_admins:'1',mon_error:'Unauthorized'});botDraw()"],
   ['servers', '#nodes'], ['server', '#nodes', "srvOpen('se1')"], ['servercores', '#nodes', "SV.tab.nl1='net';srvOpen('nl1')"], ['serverctl', '#nodes', "SV.tab.local='ctl';srvOpen('local')"], ['serveriran', '#nodes', "SV.tab.ir1='net';srvOpen('ir1')"],
   ['addserver', '#nodes', 'srvAdd()'], ['addiran', '#nodes', "srvAdd('iran')"], ['delserver', '#nodes', "srvDel('se1')"], ['updateall', '#nodes', 'updateAll()'],
@@ -128,8 +128,33 @@ const PAGES = [
   ['inboundproxy', '#xray/inbounds', "xrInbound('i5')"], ['inboundtunnel', '#xray/inbounds', "xrInbound('i6')"], ['xrayroute', '#xray/routing'], ['xrayset', '#xray/settings'], ['xrayaddr', '#xray/servers', "xrSrvEdit('se1')"],
   ['firewall', '#firewall'], ['firewallopen', '#firewall', "FW.open='nl1';fwDraw()"],
   ['settings', '#settings'], ['setnet', '#settings', "$('.stn [data-sec=net]').click()"], ['setnew', '#settings', "$('.stn [data-sec=newu]').click()"], ['setupd', '#settings', "$('.stn [data-sec=upd]').click()"],
+  ['setdirty', '#settings', "$('.stn [data-sec=upd]').click();var r=$('#st [data-k=update_repo]');r.value='owner/kanki-panel';r.focus({preventScroll:true});scrollBy(0,r.getBoundingClientRect().bottom-innerHeight+90);r.dispatchEvent(new Event('input',{bubbles:true}))"], ['login', '#settings', 'loginView()'],
   ['security', '#security'], ['seclogin', '#security', "$('#sec_tabs [data-sv=login]').click()"], ['secsess', '#security', "$('#sec_tabs [data-sv=sess]').click()"], ['backup', '#backup'],
 ];
+// an answer that comes only after the page was used, as on a slow line: what it adds must not move the page under the reader
+const LATE = { setdirty: '/api/update/check' };
+// what a page must show, as a test in the page: [what is wrong when it is false, the test]. `fa`: a Persian page, `ph`: a phone
+const MUST = {
+  servers: [
+    ['a server without its number of users', "$$('#svp_g section:first-child .srvl-r').filter(function(r){return !/27/.test($('.srvl-u',r).textContent)}).length==1"],
+    ['the counter of updates is not the servers that have one', "$('#svp_sum').innerText.replace(/\\s+/g,' ').match(/(آپدیت آماده|Update ready) ?1|1 ?(آپدیت آماده|Update ready)/)"],
+    ['the phone bar is not the five sections, all in sight', "!ph||($$('#mbar a').length==5&&$('#mbar').scrollWidth<=$('#mbar').clientWidth+1&&$$('#mgrp a').length==3)"],
+  ],
+  firewall: [['the firewall is not lit under the servers', "!ph||($('#mbar a.on').dataset.sec=='servers'&&$('#mgrp a.on').dataset.sec=='firewall'&&$('#mgrp').offsetHeight>0)"]],
+  usersall: [['an account without an end shows its days', "/(نامحدود|Unlimited) \\(∞\\)/.test($('[data-id=\"5\"]').textContent)"],
+    ['cards of one row are not of one height', "(function(){var by={};$$('#ul .uc').forEach(function(c){var b=c.getBoundingClientRect();(by[Math.round(b.top)]=by[Math.round(b.top)]||[]).push(Math.round(b.height))});return Object.keys(by).every(function(k){return Math.max.apply(null,by[k])-Math.min.apply(null,by[k])<=1})})()"],
+    ['the last connection is cut', "$$('.uc-p small').every(function(x){return x.scrollWidth<=x.clientWidth+1})"]],
+  tunnels: [['a server name is cut', "$$('#tn_list .tn-e,#tn_list .tn-x,#tn_list .kxr-h>b').every(function(x){return x.scrollWidth<=x.clientWidth+1||getComputedStyle(x).overflow=='visible'})"]],
+  logs: [['a filter is too narrow to read', "$$('#lg_f select').every(function(x){return x.offsetWidth>=120})"],
+    ['a changed tunnel does not say what changed', "$('#ev_l').textContent.replace(/[\\u2068\\u2069]/g,'').match(/(پورت از 443 به 2053|port from 443 to 2053)/)"]],
+  loglines: [['a filter is too narrow to read', "$$('.klog-tools select').every(function(x){return x.offsetWidth>=110})"]],
+  secsess: [['a session is not named by its browser', "/Chrome · Android/.test($('#pg').innerText)&&!/Mozilla/.test($('#pg').innerText)"]],
+  seclogin: [['not only the 2FA button that can be used', "$$('[onclick^=totp]').length==1"]],
+  setupd: [['the save bar shows with nothing to save', "!$('.sts.on .sbar').offsetHeight"]],
+  setdirty: [['no save bar for a changed field', "$('.sts.on .sbar').offsetHeight>0"],
+    ['the save bar covers the changed field', "(function(){var a=$('.sts.on .sbar').getBoundingClientRect(),b=$('#st [data-k=update_repo]').getBoundingClientRect();return b.bottom<=a.top||b.top>=a.bottom})()"]],
+  login: [['the login page has another title', "document.title==(fa?'ورود به Kanki Panel':'Sign in to Kanki Panel')&&$('.login h3').textContent==document.title"]],
+};
 const VIEWS = [
   { name: 'm', width: 390, height: 844, lang: 'fa', theme: 'dark' },
   { name: 'd', width: 1366, height: 850, lang: 'fa', theme: 'dark' },
@@ -165,7 +190,9 @@ async function main() {
       const p = await cx.newPage();
       p.on('pageerror', (e) => fail(where, `script error: ${e.message}`));
       p.on('dialog', (d) => d.dismiss());
-      await p.route('**/*', (r) => {
+      let free;
+      const late = new Promise((ok) => { free = ok; });
+      await p.route('**/*', async (r) => {
         const u = new URL(r.request().url());
         const send = (type, body) => r.fulfill({ status: 200, contentType: type, body });
         if (u.pathname === '/admin') return send('text/html; charset=utf-8', INDEX);
@@ -174,13 +201,14 @@ async function main() {
         if (u.pathname === '/assets/vazirmatn.woff') return send('font/woff', FONT);
         const a = r.request().method() === 'GET' ? answer(u) : { ok: true };
         if (a === undefined) { fail(where, `unknown request ${r.request().method()} ${u.pathname}`); return r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }); }
+        if (u.pathname === LATE[name]) await late;
         return send('application/json', JSON.stringify(a));
       });
       await p.goto('https://panel.example.com/admin' + hash);
       try {
         await p.waitForSelector('#pg > *', { timeout: 8000 });
         await p.waitForTimeout(350);
-        if (act) { await p.evaluate(act); await p.waitForTimeout(350); }
+        if (act) { await p.evaluate(act); free(); await p.waitForTimeout(350); }
       } catch (e) { fail(where, `did not open: ${e.message.split('\n')[0]}`); }
       const r = await p.evaluate(() => {
         const w = document.documentElement.clientWidth, out = [];
@@ -188,7 +216,7 @@ async function main() {
           const e = [...document.querySelectorAll('body *')].filter((x) => { const b = x.getBoundingClientRect(); return b.width && (b.right > w + 1 || b.left < -1) && getComputedStyle(x).position !== 'fixed'; })[0];
           out.push(`wider than the screen (${document.documentElement.scrollWidth} > ${w})${e ? ': ' + e.tagName + '.' + e.className : ''}`);
         }
-        const root = document.querySelector('#modal.on #mbox') || document.querySelector('#pg');
+        const root = document.querySelector('#modal.on #mbox') || document.querySelector('#pg') || document.querySelector('#app');
         for (const b of root.querySelectorAll('button,.btn,.b2,h2,h3')) {
           if (b.offsetParent && b.scrollWidth > b.clientWidth + 2 && getComputedStyle(b).overflow !== 'visible' && getComputedStyle(b).textOverflow !== 'ellipsis') out.push(`cut text in ${b.tagName}.${b.className}: "${b.textContent.trim().slice(0, 40)}"`);
         }
@@ -216,6 +244,10 @@ async function main() {
         return out;
       });
       r.forEach((x) => fail(where, x));
+      for (const [what, test] of MUST[name] || []) {
+        const ok = await p.evaluate(`(function(fa,ph){return !!(${test})})(${v.lang === 'fa'},${v.width < 900})`).catch((e) => fail(where, `${what}: ${e.message.split('\n')[0]}`) || true);
+        if (!ok) fail(where, what);
+      }
       if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${v.name}-${name}.png`), fullPage: !act || !(await p.$('#modal.on')) });
       await p.close();
     }

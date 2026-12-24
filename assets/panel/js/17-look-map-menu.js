@@ -167,7 +167,7 @@ window.tmDraw=function(cv,T){var st=TM.reg[cv.dataset.tm];if(!st||!st.m)return;v
   // stacked label (drawn once, by the first of them) so their texts never cover each other
   if(m.L[x.id]){var bp=m.L[x.id];
    labs.push(function(){var zr=es.rtt_ms||0,zc=tmRgb(x.state=='down'?tunCol('down'):x._col||tunCol(x.state)),l1=x._lab||tmShort(x),l2=x.state=='down'||x.state=='off'?t('down'):zr?zr+'ms':'…';
-    c.direction='ltr';c.textAlign='center';c.font='800 10.5px Vazirmatn,sans-serif';var lw=Math.max(c.measureText(l1).width,c.measureText(l2).width)+16,lh=31;
+    c.direction=/[\u0600-\u06FF]/.test(l1)?'rtl':'ltr';c.textAlign='center';c.font='800 10.5px Vazirmatn,sans-serif';var lw=Math.max(c.measureText(l1).width,c.measureText(l2).width)+16,lh=31;
     c.fillStyle=th.disc;tmRound(c,bp.x-lw/2,bp.y-lh/2,lw,lh,9);c.fill();c.strokeStyle=tmA(zc,.7);c.lineWidth=1;c.stroke();
     c.fillStyle=th.t;c.fillText(l1,bp.x,bp.y-2);c.font='700 10px Vazirmatn,sans-serif';c.fillStyle=tmA(zc,1);c.fillText(l2,bp.x,bp.y+11)})}});
  labs.forEach(function(f){f()});
@@ -243,7 +243,7 @@ window.shell=function(){var me=S.me||{},nm=me.panel_name||'Kanki Panel',L=nm.cha
   '<div class="ksh-ctl"><div class="segl ksh-lang" role="group" aria-label="'+esc(t('Language'))+'"><button type="button" data-l="fa" class="'+(S.lang=='fa'?'on':'')+'">FA</button><button type="button" data-l="en" class="'+(S.lang=='en'?'on':'')+'">EN</button></div>'+
   '<button type="button" class="kib" id="thm" aria-label="theme">'+ic('moon',18)+'</button>'+
   '<div class="kacc"><button type="button" class="kacct" id="kacct" aria-haspopup="menu" aria-expanded="false" aria-controls="kmenu" onclick="kAcct()"><i>'+esc((me.user||'A').charAt(0).toUpperCase())+'</i><span class="ltr">'+esc(me.user||'')+'</span><span class="dot" id="updot"></span></button>'+acctMenu(me)+'</div></div></header>'+
- topNav()+navBar()+'<div class="updb" id="updb" role="status" hidden></div><main id="pg" tabindex="-1"></main>';
+ topNav()+navBar()+'<div class="updb" id="updb" role="status" hidden></div><nav class="kgrp" id="mgrp" aria-label="'+esc(t('Pages of this section'))+'" hidden></nav><main id="pg" tabindex="-1"></main>';
  $$('[data-l]').forEach(function(b){b.onclick=function(){S.lang=b.dataset.l;lsSet('kk_lang',S.lang);applyLook();shell();route()}});
  $('#thm').onclick=function(){S.theme=S.theme=='light'?'dark':'light';lsSet('kk_theme',S.theme);applyLook()};
  $('#lo').onclick=function(){logout()};
@@ -259,13 +259,13 @@ window.updCheck=function(now){return api('GET','/api/update/check'+(now?'':'?cac
  if(d)d.className='dot '+(m?'y':r.error?'':'g');if(d1)d1.className=m?'dot y':'dot hide';if(u)u.textContent=m||(r.error?t('Could not ask GitHub'):t('You are on the latest version.'));
  if(b){b.hidden=!m;b.innerHTML=m?'<span><b>'+esc(m)+'</b>'+((r.servers||[]).length?'<small dir="auto">'+esc(r.servers.join('، '))+'</small>':'')+'</span><button type="button" class="btn sm" onclick="updateAll()">'+t('Update all')+'</button>':''}
  return r})};
-function markAll(){var sk=V.secOf(S.page)[0];
- $$('#kdtop a[data-sec]').forEach(function(a){var on=a.dataset.sec==sk;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
+function lit(links,sec){$$(links).forEach(function(a){var on=a.dataset.sec==sec;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')})}
+function markAll(){lit('#kdtop a[data-sec]',V.secOf(S.page)[0]);
  var on=$('#kdtop a.on');if(on&&document.body.classList.contains('ks-topm')){var r=$('#kdtop'),rr=r.getBoundingClientRect(),ar=on.getBoundingClientRect();if(ar.left<rr.left||ar.right>rr.right)r.scrollLeft+=(ar.left+ar.width/2)-(rr.left+rr.width/2)}}
 // the open section lit in every menu, the core bar on top of a core's page
-window.navMark=function(p){var sk=V.secOf(p)[0];
- $$('#side a[data-sec],#mbar a[data-sec]').forEach(function(a){var on=a.dataset.sec==sk;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
- V.drawSecTabs(p);V.markTabs();markAll();if(window.mbarShow)setTimeout(mbarShow,30)};
+window.navMark=function(p){var s=V.secOf(p);V.grpDraw(s);
+ lit('#side a[data-sec],#mgrp a[data-sec]',s[0]);lit('#mbar a[data-sec]',V.phoneSec(s));
+ V.drawSecTabs(p);V.markTabs();markAll()};
 
 // ---------------------------------------------------------------- pages
 window.route=function(){var hs=location.hash||'';S.navAt=Date.now();
@@ -313,7 +313,7 @@ new MutationObserver(reality).observe($('#mbox'),{childList:true,subtree:true});
  var gbs=function(g){g=+g||0;return N(g>=100?Math.round(g):g>=10?g.toFixed(1):g.toFixed(2))};
  window.uchip=function(u){var st=ustate(u),lv=liveOf(u),conn=+u.online_connections||0,on=conn>0||lv.length>0,
    dot=on?'g':'',raw=usageVal(u),now=Date.now()/1000,
-   left=!u.expires_ts?'∞':u.expires_ts<now?t('Expired'):N(Math.ceil((u.expires_ts-now)/86400))+' '+t('days'),
+   left=endless(u.expires_ts)?t('Unlimited (∞)'):u.expires_ts<now?t('Expired'):N(Math.ceil((u.expires_ts-now)/86400))+' '+t('days'),
    badge=st=='active'?['g',t('Active')]:st=='finished'?['y',t(u.status=='Limited'?'Limited':'Expired')]:['r',t('Disabled')],
    bar=raw<0?'inf':raw>=1?'full':raw>=.8?'warm':'',
    seen=u.last_seen_ts||u.last_seen||0,
@@ -330,7 +330,7 @@ new MutationObserver(reality).observe($('#mbox'),{childList:true,subtree:true});
    // only what the user is connected to right now (protocol, exit country, through Iran); the configs the
    // user has are in the edit window
    '<div class="uc-p">'+(lv.length?'<span class="ulv">'+liveBadges(lv)+'</span>':
-    '<small class="muted">'+(seen?t('Last online')+' '+ago(typeof seen=='number'?seen:Date.parse(seen)/1000):t('Not connected right now'))+'</small>')+'</div>'+
+    '<small class="muted">'+(seen?t('Last connection')+': '+ago(typeof seen=='number'?seen:Date.parse(seen)/1000,1):t('Never connected'))+'</small>')+'</div>'+
    '<div class="uc-a">'+btn('link',u.link?'link':'key',t(u.link?'Copy link':'Copy the login code'))+btn('qr','qr','QR')+btn('edit','edit',t('Edit'))+'</div></div>'};
 
 look();

@@ -24,24 +24,46 @@ pub(crate) fn versions(app: &App) -> Vec<(String, String)> {
 
 /// One server asked to update (Servers > ⋯ > Update): until when it may take the panel's program
 pub(super) fn update_one_until(app: &App, sid: &str) -> i64 {
-    serde_json::from_str::<HashMap<String, i64>>(&app.db.get("tun_update_one"))
+    until_of(app, ONE_KEY, sid)
+}
+
+/// The servers asked one by one to take the panel's program: {server id: until}
+const ONE_KEY: &str = "tun_update_one";
+
+pub(super) fn until_of(app: &App, key: &str, sid: &str) -> i64 {
+    serde_json::from_str::<HashMap<String, i64>>(&app.db.get(key))
         .unwrap_or_default()
         .get(sid)
         .copied()
         .unwrap_or(0)
 }
 
-/// Lets one tunnel server (an Iran server too) take the panel's program in the next 15 minutes
-pub(crate) fn ask_update_one(app: &App, sid: &str) {
+/// Notes under `key` that server `sid` may take a program in the next 15 minutes
+pub(super) fn allow_one(app: &App, key: &str, sid: &str) {
     let t = now();
-    let mut m: HashMap<String, i64> =
-        serde_json::from_str(&app.db.get("tun_update_one")).unwrap_or_default();
+    let mut m: HashMap<String, i64> = serde_json::from_str(&app.db.get(key)).unwrap_or_default();
     m.retain(|_, until| *until > t);
     m.insert(sid.to_string(), t + 900);
-    app.db.set(
-        "tun_update_one",
-        &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
-    );
+    app.db.set(key, &json!(m).to_string());
+}
+
+/// Lets one tunnel server (an Iran server too) take the panel's program in the next 15 minutes, and kanki-tunnel's
+/// when the one it runs is behind another server's. The answer says how kanki-tunnel went (null = nothing to do)
+pub(crate) async fn ask_update_one(app: &App, sid: &str) -> Value {
+    allow_one(app, ONE_KEY, sid);
+    if !crate::tunnelapi::behind().iter().any(|s| s == sid) {
+        return Value::Null;
+    }
+    match ktupdate::fetch(app).await {
+        Ok(_) => {
+            ktupdate::open_window_of(app, sid);
+            json!({ "ok": true })
+        }
+        Err(e) => {
+            eprintln!("update {}: {}", sid, e);
+            json!({ "ok": false, "error": e })
+        }
+    }
 }
 
 /// 3.69: a server agent's download request (`/tunnel/binary`, `/tunnel/hy2bin`, `/tunnel/xraybin`): signed with
@@ -158,7 +180,7 @@ pub(super) async fn agent_kt_binary(
             "kanki-tunnel is published for x86_64 only; update it by hand",
         );
     }
-    let (bytes, sum) = match ktupdate::program(&app) {
+    let (bytes, sum) = match ktupdate::program(&app, &s.id) {
         Ok(x) => x,
         Err(e) => return err(StatusCode::CONFLICT, &e),
     };

@@ -5,7 +5,7 @@
 'use strict';
 
 // ---------------------------------------------------------------- sections and menu
-// [section key, label, icon, [[page, sub page, tab label], ...], menu group]
+// [section key, label, icon, [[page, sub page, tab label], ...], menu group, the section it sits under on a phone]
 // (4.0) one section for one thing, all of them in sight: the tunnels, the cores and the firewall each have their own
 // (4.1) the logs are at the bottom of the dashboard; what is sold is managed in the sales bot, which only connects here
 var SECS=[
@@ -13,13 +13,15 @@ var SECS=[
  ['users','Users','users',[['users','','Users'],['trials','','Trials']],'Customers'],
  ['servers','Servers','nodes',[['nodes','','Servers']],'Network'],
  ['tunnels','Tunnels','tunnel',[['tunnels','','Tunnels']],'Network'],
- ['cores','Cores','cores',[['vpn','','All cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['xray','status','Xray']],'Network'],
- ['firewall','Firewall','shield2',[['firewall','','Firewall']],'Network'],
+ ['cores','Cores','cores',[['vpn','','All cores'],['wg','','WireGuard'],['awg','','AmneziaWG'],['hy2','','Hysteria2'],['xray','status','Xray']],'Network','servers'],
+ ['firewall','Firewall','shield2',[['firewall','','Firewall']],'Network','servers'],
  ['settings','Settings','settings',[['settings','','Settings'],['bots','','Bots'],['security','','Security'],['backup','','Backup & move']],'System']];
 // the cores: their tabs carry a live dot
 var CORES=['wg','awg','hy2','xray'];
 function secOf(p){for(var i=0;i<SECS.length;i++)if(SECS[i][3].some(function(x){return x[0]==p}))return SECS[i];return SECS[0]}
-window.V37={secOf:secOf,SECS:SECS,CORES:CORES,watchPg:watchPg,drawSecTabs:drawSecTabs};
+window.V37={secOf:secOf,SECS:SECS,CORES:CORES,watchPg:watchPg,drawSecTabs:drawSecTabs,phoneSec:phoneSec};
+// the tab of the phone's bottom bar a section belongs to
+function phoneSec(s){return s[5]||s[0]}
 
 // ---------------------------------------------------------------- the core bar
 // One row: the section's first page on its own, then the others in one rail that scrolls inside itself
@@ -86,7 +88,7 @@ window.flagOf=flag;
 
 // ==================================================================== phone bar, night/day
 // the look: night (pure black) and day (pure white) from one button in the top bar, the menu in
-// groups, and on phones a bar of every section at the bottom.
+// groups, and on phones a bar of the main sections at the bottom.
 (function(){
 'use strict';
 var V=V37;
@@ -95,13 +97,13 @@ var V=V37;
 // [section key, label, icon, [[page, sub page, tab label], ...], group]
 
 
-// phones (3.48, as the owner liked it): every section in the bottom bar, one row that scrolls sideways inside itself;
-// no «More» sheet. The open section is kept in sight.
+// phones: the five main sections in the bottom bar, all in sight. The cores and the firewall belong to the servers
+// there: the three are one row of tabs over their pages (`grpDraw`)
 window.navBar=function(){
- return '<nav class="kmb kmb2" id="mbar" aria-label="'+esc(t('Main menu'))+'">'+V.SECS.map(function(s){var f=s[3][0];
-  return '<a href="#'+f[0]+'" data-p="'+f[0]+'" data-sec="'+s[0]+'">'+ic(s[2],20)+'<span>'+t(s[1])+'</span></a>'}).join('')+'</nav>'};
-window.mbarShow=function(){var r=$('#mbar'),a=r&&r.querySelector('a.on');if(!a||r.scrollWidth<=r.clientWidth+1)return;
- var rr=r.getBoundingClientRect(),ar=a.getBoundingClientRect();if(ar.left<rr.left+24||ar.right>rr.right-24)r.scrollLeft+=(ar.left+ar.width/2)-(rr.left+rr.width/2)};
+ return '<nav class="kmb" id="mbar" aria-label="'+esc(t('Main menu'))+'">'+V.SECS.filter(function(s){return !s[5]}).map(function(s){return secLink(s,20)}).join('')+'</nav>'};
+function secLink(s,size){var f=s[3][0];return '<a href="#'+f[0]+'" data-p="'+f[0]+'" data-sec="'+s[0]+'">'+ic(s[2],size)+'<span>'+t(s[1])+'</span></a>'}
+V.grpDraw=function(s){var b=$('#mgrp');if(!b)return;var top=V.phoneSec(s),l=V.SECS.filter(function(x){return V.phoneSec(x)==top});
+ b.hidden=l.length<2;if(b.dataset.of!=top){b.dataset.of=top;b.innerHTML=b.hidden?'':l.map(function(x){return secLink(x,16)}).join('')}};
 
 
 // ---------------------------------------------------------------- night / day in the top bar

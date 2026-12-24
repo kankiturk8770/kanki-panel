@@ -28,6 +28,31 @@ impl Db {
         self.with(|c| txn::user(c, id))
     }
 
+    /// When the account's running period began: its last delivered purchase (a renewal adds to what is left, so the
+    /// whole period is from there to the end), else when the account was made. «Time left» is a part of this period.
+    pub fn period_start(&self, u: &User) -> i64 {
+        // a renewal or an upgrade names its account; a bought account carries «order #<id>» in its note
+        let made_by: i64 = u
+            .notes
+            .strip_prefix("order #")
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(0);
+        let last = self.with(|c| {
+            c.query_row(
+                "SELECT MAX(MAX(COALESCE(created,0), decided)) FROM orders WHERE status='done' AND (target=?1 OR id=?2)",
+                [u.id, made_by],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+        });
+        match last {
+            Ok(at) => at.unwrap_or(0).max(u.created_at),
+            Err(e) => {
+                eprintln!("db: the period of account {} not read: {}", u.id, e);
+                u.created_at
+            }
+        }
+    }
+
     /// «Give everyone» / «take from everyone» protocol `proto`: each account whose tier has it gets it (or loses
     /// it), read and written in one transaction, so a change to an account's list made meanwhile is never written
     /// over with what it was before. The number of accounts changed.

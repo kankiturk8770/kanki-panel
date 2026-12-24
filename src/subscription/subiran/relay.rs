@@ -353,7 +353,7 @@ pub(super) async fn handle(
     let tls = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp))
         .await
         .map_err(|_| "tls timeout")?
-        .map_err(|e| e.to_string())?;
+        .map_err(client_err)?;
     relay(tls, client, upstream, key).await
 }
 
@@ -397,8 +397,20 @@ pub(super) async fn refuse<S: tokio::io::AsyncWrite + Unpin>(
     }
 }
 
-/// A connection that ends before it asked for anything (a scanner, a browser's spare connection): not a fault, never logged
+/// A connection that ends before it asked for anything (a scanner, a browser's spare connection), or that the
+/// client's side cut (`client_err`): not a fault, never logged
 pub(crate) const HUNG_UP: &str = "closed before a request";
+
+/// What went wrong while the client's side was read. Apps and phones that lose their network end a TLS connection
+/// without its last word (rustls: «peer closed connection without sending TLS close_notify») or by a reset:
+/// ordinary, thousands a day, and nothing the relay did
+pub(super) fn client_err(e: std::io::Error) -> String {
+    use std::io::ErrorKind::{ConnectionReset, UnexpectedEof};
+    match e.kind() {
+        UnexpectedEof | ConnectionReset => HUNG_UP.to_string(),
+        _ => e.to_string(),
+    }
+}
 
 /// One request of an app or browser, already past TLS: its head (paths and headers checked by `proxy_head`,
 /// every app header kept: X-Kanki-Sub, X-Kanki-Device, X-Kanki-Seal, Authorization) goes to the panel, the
@@ -420,7 +432,7 @@ pub(crate) async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
             if buf.len() > 16384 {
                 return Err("head too big".to_string());
             }
-            let n = tls.read(&mut tmp).await.map_err(|e| e.to_string())?;
+            let n = tls.read(&mut tmp).await.map_err(client_err)?;
             if n == 0 {
                 return Err(if buf.is_empty() { HUNG_UP } else { "closed" }.to_string());
             }

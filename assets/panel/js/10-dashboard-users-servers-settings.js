@@ -336,11 +336,11 @@ function loadSec(){api('GET','/api/security').then(function(s){S.sec=s;var el=$(
   '<section class="card"><div class="kc-h"><div><h3>'+t('Login history')+'</h3><small class="muted">'+t('Last logins to the panel')+'</small></div></div><div class="list">'+(lg.map(function(l){return '<div class="li"><span><b>'+esc(l.username||'—')+'</b><small class="ltr">'+esc(l.ip)+' · '+fmtDate(l.ts,1)+'</small></span><span class="badge '+(l.ok?'g':'r')+'">'+(l.ok?'OK':'FAIL')+'</span></div>'}).join('')||'<span class="muted">—</span>')+'</div></section></div>'+
  '<div data-sp="login"><div class="kgrid"><section class="card c6"><h3>'+t('Change login')+'</h3><label class="f" for="cp_cur">'+t('Current password')+'</label><input type="password" id="cp_cur" autocomplete="current-password"><label class="f" for="cp_u">'+t('New username (optional)')+'</label><input id="cp_u" class="ltr" placeholder="'+esc(s.admin_user)+'"><label class="f" for="cp_p">'+t('New password (min 12)')+'</label><input type="password" id="cp_p" autocomplete="new-password"><div class="kfoot"><span></span><button class="btn" onclick="chPass()">'+t('Save')+'</button></div></section>'+
   '<section class="card c6"><div class="kc-h"><div><h3>'+t('Two-step login')+'</h3><small class="muted">'+t('TOTP with apps like Google Authenticator / 2FAS')+'</small></div><span class="kpill '+(s.totp_on?'g':'r')+'"><i class="dot '+(s.totp_on?'g':'r')+'"></i><span>'+(s.totp_on?t('On'):t('Off'))+'</span></span></div>'+
-  '<div class="row"><button class="b2" onclick="totpSetup()" '+(s.totp_on?'disabled':'')+'>'+t('Enable 2FA')+'</button><button class="b2 bd" onclick="totpOff()" '+(s.totp_on?'':'disabled')+'>'+t('Disable 2FA')+'</button></div>'+
+  '<div class="row">'+(s.totp_on?'<button class="b2 bd" onclick="totpOff()">'+t('Disable 2FA')+'</button>':'<button class="b2" onclick="totpSetup()">'+t('Enable 2FA')+'</button>')+'</div>'+
   '<label class="chk" style="margin-top:12px"><input type="checkbox" id="ip_f" '+(s.force_2fa?'checked':'')+'>'+t('Enforce 2FA for admin')+'</label>'+
   '<label class="f" for="ip_h">'+t('Session lifetime (hours)')+'</label><input type="number" id="ip_h" min="1" value="'+esc(s.session_hours)+'">'+pol+'</section></div></div>'+
  '<div data-sp="sess"><section class="card"><div class="kc-h"><div><h3>'+t('Active sessions')+'</h3><small class="muted">'+t('Devices and IPs logged in to the panel')+'</small></div><button class="b2 bd" onclick="revokeOthers()">'+t('Log out others')+'</button></div><div class="list">'+
-  s.sessions.map(function(x){var cur=x.id==s.current_session;return '<div class="li"><span><b class="ltr">'+esc(x.ip)+'</b> '+(cur?'<span class="badge g">'+t('current')+'</span>':'')+'<small class="ltr">'+esc(x.ua.slice(0,60))+' · '+ago(x.last_seen)+'</small></span>'+(cur?'':'<button class="b2 bd sm" onclick="sessDel(\''+jsa(x.id)+'\')" aria-label="'+esc(t('Log out'))+'">✕</button>')+'</div>'}).join('')+'</div></section>'+
+  s.sessions.map(function(x){var cur=x.id==s.current_session;return '<div class="li"><span><b class="ltr">'+esc(x.ip)+'</b> '+(cur?'<span class="badge g">'+t('current')+'</span>':'')+'<small title="'+esc(x.ua)+'"><bdi class="ltr">'+esc(uaName(x.ua))+'</bdi> · '+ago(x.last_seen)+'</small></span>'+(cur?'':'<button class="b2 bd sm" onclick="sessDel(\''+jsa(x.id)+'\')" aria-label="'+esc(t('Log out'))+'">✕</button>')+'</div>'}).join('')+'</div></section>'+
   // API tokens: a key for a script or a helper with only some rights (shown once when made)
   '<section class="card"><div class="kc-h"><div><h3>'+t('API tokens')+'</h3><small class="muted">'+t('A key with only some rights, for a script or for someone helping you. Delete it when the work is done.')+'</small></div><button class="b2" onclick="tokNew()">'+ic('plus',15)+'<span>'+t('Create API token')+'</span></button></div><div class="list">'+
   ((s.tokens||[]).map(function(k){return '<div class="li"><span><b>'+esc(k.name)+'</b> <span class="ltr muted">'+esc(k.prefix)+'…</span><small class="ltr">'+esc(k.scopes)+' · '+(k.last_used?ago(k.last_used):t('never used'))+'</small></span><button class="b2 bd sm" onclick="tokDel('+(+k.id)+')" aria-label="'+esc(t('Delete'))+'">✕</button></div>'}).join('')||'<span class="muted">—</span>')+'</div></section></div>'+
@@ -352,6 +352,12 @@ function loadSec(){api('GET','/api/security').then(function(s){S.sec=s;var el=$(
 // 3.68: security changes ask for the admin's password again (step-up); the field is a password input, never a prompt()
 function askPass(cb){modal(mhead(t('Confirm with your password'))+'<input id="sp_p" type="password" autocomplete="current-password" class="ltr" placeholder="'+t('Current password')+'"><button class="btn" style="width:100%;margin-top:10px" id="sp_go">'+t('Confirm')+'</button>');
  var go=function(){var v=$('#sp_p').value;if(!v)return;closeModal();cb(v)};$('#sp_go').onclick=go;$('#sp_p').onkeydown=function(e){if(e.key==='Enter')go()};$('#sp_p').focus()}
+// a User-Agent as a person reads it: «Chrome · Android»; a program that is no browser by its own first word
+var UA_APP=[[/Edg/,'Edge'],[/OPR|Opera/,'Opera'],[/SamsungBrowser/,'Samsung Internet'],[/Firefox|FxiOS/,'Firefox'],[/Chrome|CriOS/,'Chrome'],[/Safari/,'Safari']];
+var UA_OS=[[/Android/,'Android'],[/iPhone/,'iPhone'],[/iPad/,'iPad'],[/Windows/,'Windows'],[/Mac OS X|Macintosh/,'macOS'],[/CrOS/,'ChromeOS'],[/Linux/,'Linux']];
+function uaName(ua){ua=String(ua||'');var of=function(l){return (l.filter(function(x){return x[0].test(ua)})[0]||[])[1]},app=of(UA_APP),os=of(UA_OS);
+ if(!app&&!/^Mozilla/.test(ua))app=(ua.match(/^[\w.-]{1,24}/)||[])[0];
+ return [app,os].filter(Boolean).join(' · ')||t('Unknown device')}
 function totpSetup(){askPass(function(pw){api('POST','/api/security/2fa/setup',{current:pw}).then(function(r){modal(mhead(t('Enable 2FA'))+'<p class="muted">'+t('Scan with your authenticator app, then enter the 6-digit code')+'</p><div class="qr">'+r.qr+'</div><pre>'+esc(r.secret)+'</pre><input id="tf_c" inputmode="numeric" maxlength="6" class="ltr" placeholder="123456"><button class="btn" style="width:100%;margin-top:10px" id="tf_go">'+t('Confirm')+'</button>');
  $('#tf_go').onclick=function(){api('POST','/api/security/2fa/enable',{code:$('#tf_c').value}).then(function(){closeModal();toast(t('Done'));loadSec()}).catch(fail)}}).catch(fail)})}
 function totpOff(){var c=prompt(t('2FA code'));if(!c)return;askPass(function(pw){api('POST','/api/security/2fa/disable',{code:c,current:pw}).then(function(){toast(t('Done'));loadSec()}).catch(fail)})}
@@ -424,7 +430,7 @@ function pSettings(){var cur=S.stsec||'look';
  api('GET','/api/settings').then(function(s){if(!$('#st'))return;S.st=s;if(!STSEC.some(function(x){return x[0]==cur}))cur='look';
   $('#st').innerHTML='<div class="stw"><div class="stn" role="tablist">'+STSEC.map(function(x){return '<button type="button" data-sec="'+x[0]+'" class="'+(x[0]==cur?'on':'')+'"><span class="si">'+ic(x[2],17)+'</span>'+t(x[1])+'<em></em></button>'}).join('')+'</div><div>'+
   STSEC.map(function(x){return '<section class="sts card'+(x[0]==cur?' on':'')+'" data-sec="'+x[0]+'"><div class="sth"><span class="phi">'+ic(x[2],20)+'</span><div><b>'+t(x[1])+'</b><small>'+t(x[3])+'</small></div></div>'+stBody(x[0],s)+
-   (x[4].length?'<div class="sbar" data-st="clean"><span class="sbar-st" data-msg aria-live="polite">'+t('No changes')+'</span><button class="b2" type="button" data-undo disabled>'+t('Undo')+'</button><button class="btn" type="button" data-save disabled>'+t('Save')+'</button></div>':'')+'</section>'}).join('')+'</div></div>';
+   (x[4].length?'<div class="sbar" data-st="clean" hidden><span class="sbar-st" data-msg aria-live="polite"></span><button class="b2" type="button" data-undo>'+t('Undo')+'</button><button class="btn" type="button" data-save>'+t('Save')+'</button></div>':'')+'</section>'}).join('')+'</div></div>';
   stFill(s);stWire();wireLogo();stUpdate(false);stIran();stCdn()}).catch(fail)}
 function stVal(el){return el.type=='checkbox'?(el.checked?'1':'0'):el.value}
 function stFill(s){$$('#st [data-k]').forEach(function(el){var k=el.dataset.k,v=s[k]==null?'':String(s[k]);
@@ -434,10 +440,17 @@ function stFill(s){$$('#st [data-k]').forEach(function(el){var k=el.dataset.k,v=
 // pickers and protocol chips follow their hidden input
 function stSync(root){$$('[data-pick]',root).forEach(function(g){var h=$('#st [data-k="'+g.dataset.pick+'"]');$$('button',g).forEach(function(b){b.classList.toggle('on',b.dataset.v==h.value)})});
  $$('[data-multi]',root).forEach(function(g){var h=$('#st [data-k="'+g.dataset.multi+'"]'),on=h.value.split(',');$$('input',g).forEach(function(c){c.checked=on.indexOf(c.value)>=0})})}
-// the save bar of a section: no changes · unsaved changes · saving · saved · save failed
-function stState(sec,k){var b=$('.sbar',sec),m=$('[data-msg]',sec);if(!b)return;b.dataset.st=k;
- if(m)m.textContent=t({clean:'No changes',dirty:'Unsaved changes',saving:'Saving…',saved:'Saved',fail:'Save failed'}[k]);
- var sv=$('[data-save]',b),un=$('[data-undo]',b);if(sv)sv.disabled=k=='clean'||k=='saving'||k=='saved';if(un)un.disabled=k=='clean'||k=='saving'||k=='saved'}
+// the save bar of a section is there only while something waits to be saved: unsaved changes · saving · save failed
+var ST_WORD={dirty:'Unsaved changes',saving:'Saving…',fail:'Save failed'};
+function stState(sec,k){var b=$('.sbar',sec);if(!b)return;b.dataset.st=k;b.hidden=k=='clean';
+ $('[data-msg]',b).textContent=t(ST_WORD[k]||'');
+ $$('button',b).forEach(function(x){x.disabled=k=='saving'})}
+// the bar rides over the form: when the page grows (the bar itself, or an answer that came late), the field being
+// changed must not end up under it (by the exact overlap: Chromium up to 141 leaves scrollIntoView undone for a field
+// that is on the screen, covered or not)
+function stKeep(){var sec=$('.sts.on'),b=sec&&$('.sbar',sec),el=document.activeElement;if(!b||b.hidden||!sec.contains(el)||b.contains(el))return;
+ var r=el.getBoundingClientRect(),q=b.getBoundingClientRect();if(r.bottom>q.top&&r.top<q.bottom)window.scrollBy(0,r.bottom-q.top+12)}
+if(window.ResizeObserver)new ResizeObserver(stKeep).observe(document.documentElement);
 function stIsDirty(sec){return $$('[data-k]',sec).some(function(el){return el._orig!==undefined&&stVal(el)!==el._orig})}
 function stDirty(sec){var any=stIsDirty(sec);
  stState(sec,any?'dirty':'clean');
@@ -453,11 +466,11 @@ function stWire(){
  $$('#st [data-fill] button').forEach(function(b){b.onclick=function(){var g=b.parentNode,i=$('#st [data-k="'+g.dataset.fill+'"]');i.value=b.dataset.v;stDirty(g.closest('.sts'))}});
  $$('.sts [data-undo]').forEach(function(b){b.onclick=function(){var sec=b.closest('.sts');
   $$('[data-k]',sec).forEach(function(el){if(el.type=='checkbox')el.checked=el._orig=='1';else el.value=el._orig});stSync(sec);stDirty(sec)}});
- $$('.sts [data-save]').forEach(function(b){b.onclick=function(){stSave(b.closest('.sts'),b)}});
+ $$('.sts [data-save]').forEach(function(b){b.onclick=function(){stSave(b.closest('.sts'))}});
  var ck=$('#st_chk');if(ck)ck.onclick=function(){stUpdate(true)};
  var sg=$('#sd_go');if(sg)sg.onclick=function(){stSub($('#sd_in').value.trim())};var sr=$('#sd_rm');if(sr)sr.onclick=function(){confirmDo(function(){stSub('')})};
 }
-function stSave(sec,btn){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEach(function(el){body[el.dataset.k]=stVal(el)});
+function stSave(sec){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEach(function(el){body[el.dataset.k]=stVal(el)});
  if(id=='newu'&&!TIER_CORES[body.default_tier])return toast(t('Choose a tier'),1);
  if(id=='upd'&&body.update_repo&&!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.update_repo))return toast(t('Write it as owner/repo'),1);
  // (3.85) a number field is empty (the default) or a whole number in its range: text never turns into 0
@@ -465,12 +478,12 @@ function stSave(sec,btn){var id=sec.dataset.sec,body={};$$('[data-k]',sec).forEa
  if(id=='newu'&&bad('def_gb',0,100000))return toast(t('Volume (GB)')+': 0-100000',1);
  if(id=='newu'&&bad('def_days',1,36500,1))return toast(t('Days')+': 1-36500',1);
  if(id=='newu'&&bad('def_conns',0,1000,1))return toast(t('Connections')+': 0-1000',1);
- var all=id=='net'&&$('#st_all')&&$('#st_all').checked;btn.disabled=true;stState(sec,'saving');
+ var all=id=='net'&&$('#st_all')&&$('#st_all').checked;stState(sec,'saving');
  api('PUT','/api/settings',body).then(function(){return all?api('POST','/api/settings/apply-endpoint'):null}).then(function(){
-  Object.assign(S.st,body);$$('[data-k]',sec).forEach(function(el){el._orig=stVal(el)});stDirty(sec);stState(sec,'saved');toast(t('Saved'));
+  Object.assign(S.st,body);$$('[data-k]',sec).forEach(function(el){el._orig=stVal(el)});stDirty(sec);toast(t('Saved'));
   if(id=='newu'&&S.me){S.me.default_tier=body.default_tier;S.me.def_gb=body.def_gb;S.me.def_days=body.def_days;S.me.def_conns=body.def_conns}
   if(id=='look'){S.lang=body.lang;S.theme=body.theme;S.color=body.color;lsSet('kk_lang',S.lang);lsSet('kk_theme',S.theme);lsSet('kk_color',S.color);S.stsec='look';boot()}
-  if(id=='upd')stUpdate(true);}).catch(function(e){stState(sec,'fail');btn.disabled=false;fail(e)})}
+  if(id=='upd')stUpdate(true);}).catch(function(e){stState(sec,'fail');fail(e)})}
 // a page change or a closed tab with unsaved settings: the browser asks first
 window.addEventListener('beforeunload',function(e){if(S.page=='settings'&&$$('#st .sts').some(stIsDirty)){e.preventDefault();e.returnValue=''}});
 // automatic MTU: what every config gets (mtu.rs)
@@ -512,7 +525,7 @@ function stIran(){var box=$('#si_in');if(!box)return;api('GET','/api/sub-iran').
  box.innerHTML='<div class="g3"><div><label class="f">'+t('Tunnel server')+'</label><select id="si_srv"><option value="">—</option>'+(r.agents||[]).filter(function(a){return a.loc=='iran'||a.id==r.server}).map(function(a){return '<option value="'+esc(a.id)+'"'+(a.id==r.server?' selected':'')+'>'+esc(a.name)+(a.ip?' ('+esc(a.ip)+')':'')+'</option>'}).join('')+'</select></div>'+
   '<div><label class="f">'+t('Domain')+'</label><input class="ltr" id="si_dom" placeholder="sub.example.com" value="'+esc(r.domain||'')+'"></div>'+
   '<div><label class="f">'+t('Port')+'</label><input class="ltr" id="si_port" inputmode="numeric" value="'+esc(String(r.port||2053))+'"></div></div>'+
-  '<div class="hint" id="si_ip"></div><div class="row" style="margin-top:8px"><button class="btn" type="button" id="si_go">'+t('Save')+'</button>'+(r.server&&st.error?'<button class="b2" type="button" id="si_re">↻ '+t('Try SSL again')+'</button>':'')+(r.server?'<button class="b2 bd" type="button" id="si_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint">'+msg+'</div>'+
+  '<div class="hint" id="si_ip"></div><div class="row" style="margin-top:8px"><button class="btn" type="button" id="si_go">'+t('Register and connect')+'</button>'+(r.server&&st.error?'<button class="b2" type="button" id="si_re">↻ '+t('Try SSL again')+'</button>':'')+(r.server?'<button class="b2 bd" type="button" id="si_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint">'+msg+'</div>'+
   (r.server&&st.error?'<details class="secc" style="margin-top:8px" open><summary>'+t('Why SSL is not taken')+'</summary><div class="bd2"><ul style="margin:0;padding-inline-start:18px;line-height:2">'+
    ['The domain\'s A record must point to this Iran server\'s IP, without a CDN.',
     'Port 80 of the server must be open from abroad, in the data center\'s firewall too.',
@@ -525,7 +538,7 @@ function stIran(){var box=$('#si_in');if(!box)return;api('GET','/api/sub-iran').
  var re=$('#si_re');if(re)re.onclick=function(){re.disabled=true;api('POST','/api/tunnels/servers/'+encodeURIComponent(r.server)+'/ssl-retry').then(function(){toast(t('Sent: the server tries SSL again within a minute'));setTimeout(stIran,8000)}).catch(function(e){re.disabled=false;fail(e)})}}).catch(function(e){box.textContent=e.message||''})}
 function stCdn(){var box=$('#pc_in');if(!box)return;api('GET','/api/panel-cdn').then(function(r){if(!$('#pc_in'))return;
  var cmd=r.url?"sed -i 's#^PANEL_URL=.*#PANEL_URL="+r.url+"#' /etc/kanki/tunnel.env && systemctl restart kanki-tunnel":'';
- box.innerHTML='<div class="cpy"><input class="ltr" id="pc_dom" placeholder="cdn.example.com" value="'+esc(r.domain||'')+'"><button class="btn" type="button" id="pc_go">'+t('Save')+'</button>'+(r.domain?'<button class="b2 bd" type="button" id="pc_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint" id="pc_msg">'+(r.url?'✓ <span class="ltr">'+esc(r.url)+'</span>':'')+'</div>'+
+ box.innerHTML='<div class="cpy"><input class="ltr" id="pc_dom" placeholder="cdn.example.com" value="'+esc(r.domain||'')+'"><button class="btn" type="button" id="pc_go">'+t('Register and connect')+'</button>'+(r.domain?'<button class="b2 bd" type="button" id="pc_rm">'+t('Remove')+'</button>':'')+'</div><div class="hint" id="pc_msg">'+(r.url?'✓ <span class="ltr">'+esc(r.url)+'</span>':'')+'</div>'+
   (r.url?'<div class="hint">'+t('On a server that cannot reach the panel now, run this once over SSH:')+'</div><div class="cpy"><input class="ltr" readonly id="pc_cmd" value="'+esc(cmd)+'"><button class="b2" type="button" id="pc_cp">'+t('Copy')+'</button></div>':'');
  var go=function(d){var g=$('#pc_go'),m=$('#pc_msg');g.disabled=true;m.textContent='…';api('POST','/api/panel-cdn',{domain:d}).then(function(x){toast(t('Saved'));if(x.through_cdn===false)toast(t('Saved, but it does not answer yet: check the DNS record and SSL «Full» in Cloudflare.'));stCdn()}).catch(function(e){g.disabled=false;m.textContent=e.message||'';fail(e)})};
  $('#pc_go').onclick=function(){go($('#pc_dom').value.trim())};
