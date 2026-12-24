@@ -1,8 +1,11 @@
 # STATE
 
-## 4.5.2 — back to 4.5.0
-- The nine commits of 4.5.1 (`f21a109` to `6425321`) are reverted whole; the code is 4.5.0's and the work stays in the history.
-- `db::migrate::migrate_labels_back`: where 4.5.1 ran (mark `plan_labels_v2`), its plan label is taken back once and the mark goes.
+## 4.5.3 — a panel that fits a phone, account pages with the tab in sight; the bot of 4.5.0
+- The bot and the mini app are 4.5.0's (the owner's choice): the bot of 4.5.1 (`f21a109`, `abc5632`) is out and stays in the history. `/start renew` = `services_page`, for the account page's button. `db::migrate::migrate_labels_back` takes the plan label of 4.5.1 back once.
+- `Db::period_start` = when the running period began; «time left» on the account page (`sub.html`) is a part of it.
+- Updates: `tunnelapi::behind` = agents older than the newest kanki-tunnel any server runs; `/api/servers` rows carry `update` (either program), `agents::update::ask_update_one` brings both.
+- Tunnel events: `tunnelapi/changes.rs` (`change_of`, `note`): args `why` (new, deleted, on, off, port, ends, transport, carries, config, name), `from`/`to`, `auto` = by the panel itself; texts in `06-logs.js` `EV_TUN`/`EV_WHY`.
+- Panel on a phone: five sections (`SECS` 6th field = the section a page belongs to), their pages in `#mgrp`; the save bar only with something to save. `scripts/panel-pages.js` `MUST` = what a page has to show. `panel-audit.js [width …]` runs one width alone.
 
 ## 4.5.0 — configs named by country and number, an MTU that fits every tunnel
 - `panel/api/v2.rs` = the one list of an account's V2Ray configs (Xray and Hysteria2) for the subscription, the page, the bots and the app: `v2_confs` groups by country, straight → CDN → tunnel, numbered on: `🇸🇪 Sweden · 1`, `… · 4 (🇮🇷 Tunnel)`, `… (CDN)`, the admin's own name of an address as `(note)`. `xray/panel/links.rs::links_meta` only says where each link goes (`LinkMeta`); `client::with_name` writes the name into a link.

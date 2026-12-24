@@ -1,3 +1,22 @@
+# v4.5.3 — a panel that fits a phone, account pages that open on what matters; the bot stays the one of 4.5.0
+
+**Panel**
+- On a phone: five sections at the bottom, the cores and the firewall under the servers; the save bar only when there is
+  something to save; log filters, tunnel names and user cards whole; «نامحدود (∞)» for an account without a near end.
+- «آپدیت آماده» counts a server whose kanki-tunnel is behind the others too, and its update button brings it. The number of
+  users stands beside every server, also while an update waits.
+- «اتفاق‌ها» says what changed in which tunnel: its port, its ends, its transport, its ports, its settings.
+- The login page has its own title, a session is «Chrome · Android», and only the 2FA button that can be used is shown.
+- The relay of the subscription link no longer logs a client that closes without a goodbye.
+
+**Account page**
+- Half as tall above the tabs, the tabs stay in sight, dark until the visitor chooses, «time left» as a part of the real
+  period, a renew button that opens the customer's renewals in the bot.
+- One button copies the link and one line leads to the apps. The apps have two steps above them, V2Box is the first on
+  iPhone and Hiddify on Windows and Linux, and AmneziaVPN, AmneziaWG and WireGuard each say what they are for.
+- Configs are named in Persian by country and number, with their way («از راه ایران») and, for two alike, their port. The
+  names inside the links are as they were.
+
 # v4.5.2 — back to 4.5.0
 
 - The bot, the mini app, the panel and the account pages are those of 4.5.0 again: 4.5.1 is taken back whole. The number is
