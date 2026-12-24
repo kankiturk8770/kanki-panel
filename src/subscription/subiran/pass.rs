@@ -400,7 +400,7 @@ pub(super) async fn panel_tls_one(
     let tls = tokio::time::timeout(Duration::from_secs(10), acc.accept(tcp))
         .await
         .map_err(|_| "tls timeout")?
-        .map_err(|e| e.to_string())?;
+        .map_err(client_err)?;
     let key = relay_key(&settings(&app));
     relay(
         tls,
