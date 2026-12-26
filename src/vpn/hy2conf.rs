@@ -207,15 +207,36 @@ pub fn listen_port(conf: &str) -> Option<u16> {
         .ok()
 }
 
-/// The chain as `iptables -t nat -S` prints it: a new flow to one of the ports goes to Hysteria's. A port another program
-/// of this server listens on (`busy`) keeps its own flows.
-fn chain(hop: (u16, u16), to: u16, busy: &[u16]) -> Vec<String> {
+/// The parts of `hop` that `busy` covers, in order, those that touch as one
+fn taken(hop: (u16, u16), busy: &[(u16, u16)]) -> Vec<(u16, u16)> {
+    let mut v: Vec<(u16, u16)> = busy
+        .iter()
+        .map(|b| (b.0.max(hop.0), b.1.min(hop.1)))
+        .filter(|b| b.0 <= b.1)
+        .collect();
+    v.sort_unstable();
+    let mut out: Vec<(u16, u16)> = vec![];
+    for b in v {
+        match out.last_mut() {
+            Some(l) if b.0 <= l.1.saturating_add(1) => l.1 = l.1.max(b.1),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
+/// The chain as `iptables -t nat -S` prints it: a new flow to one of the ports goes to Hysteria's. The ports something else
+/// on this server answers on (`busy`, first and last) keep their own flows.
+fn chain(hop: (u16, u16), to: u16, busy: &[(u16, u16)]) -> Vec<String> {
     let mut v = vec![format!("-N {}", CHAIN)];
-    v.extend(
-        busy.iter()
-            .filter(|p| (hop.0..=hop.1).contains(*p))
-            .map(|p| format!("-A {} -p udp -m udp --dport {} -j RETURN", CHAIN, p)),
-    );
+    v.extend(taken(hop, busy).iter().map(|(a, b)| {
+        let ports = if a == b {
+            a.to_string()
+        } else {
+            format!("{}:{}", a, b)
+        };
+        format!("-A {} -p udp -m udp --dport {} -j RETURN", CHAIN, ports)
+    }));
     v.push(format!(
         "-A {} -p udp -m udp --dport {}:{} -j REDIRECT --to-ports {}",
         CHAIN, hop.0, hop.1, to
@@ -226,28 +247,19 @@ fn chain(hop: (u16, u16), to: u16, busy: &[u16]) -> Vec<String> {
 /// Makes the firewall lead the ports `hop` to Hysteria's (None = none, what was there goes). Cheap when nothing changed.
 /// Blocking.
 pub fn hop(hop: Option<(u16, u16)>, conf: &str) -> Result<(), String> {
-    let to = listen_port(conf);
-    let busy: Vec<u16> = {
-        let mut v: Vec<u16> = crate::certbot::public_listeners()
-            .into_iter()
-            .filter(|l| l.1 && Some(l.0) != to)
-            .map(|l| l.0)
-            .collect();
-        // (WireGuard's sockets are the kernel's: no program holds them)
-        v.extend(["wg", "awg"].iter().filter_map(|p| crate::wg::port_of(p)));
-        v.sort_unstable();
-        v.dedup();
-        v
+    let want = match (hop, listen_port(conf)) {
+        (Some(h), Some(to)) => {
+            let mut busy = crate::fw::udp_in_use(CHAIN);
+            busy.retain(|b| *b != (to, to));
+            chain(h, to, &busy)
+        }
+        _ => vec![],
     };
     let mut errs = vec![];
     for t in ["iptables", "ip6tables"] {
         if !crate::isolate::tool_here(t) {
             continue;
         }
-        let want = match (hop, to) {
-            (Some(h), Some(to)) => chain(h, to, &busy),
-            _ => vec![],
-        };
         if let Err(e) = put_chain(t, &want) {
             errs.push(e);
         }
@@ -257,6 +269,23 @@ pub fn hop(hop: Option<(u16, u16)>, conf: &str) -> Result<(), String> {
     } else {
         Err(format!("the ports to hop over: {}", errs.join("; ")))
     }
+}
+
+/// The `iptables-restore` input that puts the jump to the chain behind every other rule of PREROUTING, once (None = there it
+/// is). Whoever leads single ports elsewhere (kanki-tunnel's forwards, Docker) is asked first; the range gets the rest.
+fn jump_last(prerouting: &str) -> Option<String> {
+    let rules: Vec<&str> = prerouting
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("-A "))
+        .collect();
+    let ours = format!("-A PREROUTING -p udp -j {}", CHAIN);
+    let n = rules.iter().filter(|l| **l == ours).count();
+    if n == 1 && rules.last() == Some(&ours.as_str()) {
+        return None;
+    }
+    let old = ours.replacen("-A", "-D", 1) + "\n";
+    Some(format!("*nat\n{}{}\nCOMMIT\n", old.repeat(n), ours))
 }
 
 fn put_chain(t: &str, want: &[String]) -> Result<(), String> {
@@ -278,6 +307,9 @@ fn put_chain(t: &str, want: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
+    let restore = |text: &str| {
+        crate::wg::tool_run(&format!("{}-restore", t), &["-w", "--noflush"], Some(text)).map(drop)
+    };
     if !there
         || now
             .lines()
@@ -287,15 +319,13 @@ fn put_chain(t: &str, want: &[String]) -> Result<(), String> {
         // the whole chain at once: no flow finds it half full
         let rules: String = want.iter().skip(1).map(|r| format!("{}\n", r)).collect();
         let text = format!("*nat\n:{} - [0:0]\n{}COMMIT\n", CHAIN, rules);
-        crate::wg::tool_run(&format!("{}-restore", t), &["-w", "--noflush"], Some(&text))?;
+        restore(&text)?;
     }
-    if !run(&with("-C")).0 {
-        let (ok, out) = run(&with("-I"));
-        if !ok {
-            return Err(said("PREROUTING", &out));
-        }
+    let (ok, out) = run(&["-w", "-t", "nat", "-S", "PREROUTING"]);
+    if !ok {
+        return Err(said("PREROUTING", &out));
     }
-    Ok(())
+    jump_last(&out).map_or(Ok(()), |text| restore(&text))
 }
 
 /// The range of `hop` as the settings have it
@@ -416,12 +446,106 @@ mod tests {
         assert_eq!(listen_port("listen: \"[::]:443\"\n"), Some(443));
         assert_eq!(listen_port("listen: x\n"), None);
         assert_eq!(
-            chain((20000, 30000), 8443, &[53, 21820, 51820]),
+            chain(
+                (20000, 30000),
+                8443,
+                &[
+                    (53, 53),
+                    (21820, 21820),
+                    (51820, 51820),
+                    // a tunnel's forwards: a range that begins below, two that touch, one that ends above
+                    (19990, 20010),
+                    (25000, 25010),
+                    (25011, 25020),
+                    (25005, 25005),
+                    (29999, 40000),
+                ]
+            ),
             [
                 "-N KANKI-HOP",
+                "-A KANKI-HOP -p udp -m udp --dport 20000:20010 -j RETURN",
                 "-A KANKI-HOP -p udp -m udp --dport 21820 -j RETURN",
+                "-A KANKI-HOP -p udp -m udp --dport 25000:25020 -j RETURN",
+                "-A KANKI-HOP -p udp -m udp --dport 29999:30000 -j RETURN",
                 "-A KANKI-HOP -p udp -m udp --dport 20000:30000 -j REDIRECT --to-ports 8443"
             ]
+        );
+    }
+
+    #[test]
+    fn whoever_forwards_a_port_is_asked_before_the_hopping() {
+        let (hop, fwd) = (
+            "-A PREROUTING -p udp -j KANKI-HOP\n",
+            "-A PREROUTING -j KFWD-PRE\n",
+        );
+        let head = "-P PREROUTING ACCEPT\n";
+        let last = |r: &[&str]| jump_last(&format!("{}{}", head, r.concat()));
+        assert_eq!(last(&[fwd, hop]), None);
+        assert_eq!(
+            last(&[fwd]).as_deref(),
+            Some("*nat\n-A PREROUTING -p udp -j KANKI-HOP\nCOMMIT\n")
+        );
+        // from before: it was put in front, and a second copy came with a restored firewall
+        assert_eq!(
+            last(&[hop, fwd, hop, "-A PREROUTING -p udp --dport 4000 -j DNAT --to-destination 10.88.1.1:1\n"])
+                .as_deref(),
+            Some("*nat\n-D PREROUTING -p udp -j KANKI-HOP\n-D PREROUTING -p udp -j KANKI-HOP\n-A PREROUTING -p udp -j KANKI-HOP\nCOMMIT\n")
+        );
+    }
+
+    /// The real tools: the tunnels' forwards (a chain of kanki-tunnel's and a rule of an AmneziaWG link) keep their ports, a
+    /// round that finds everything right writes nothing. Needs root and iptables (`scripts/kernel_tests.sh`).
+    #[test]
+    #[ignore]
+    fn the_kernel_keeps_the_tunnels_ports_out_of_the_hopping() {
+        let ipt = |a: &str| {
+            let a: Vec<&str> = ["-w", "-t", "nat"]
+                .into_iter()
+                .chain(a.split(' '))
+                .collect();
+            let (ok, out) = crate::sys::run("iptables", &a, 15);
+            assert!(ok, "{:?}: {}", a, out);
+            out
+        };
+        // what 4.5.2 left: the jump in front of everything
+        ipt("-N KANKI-HOP");
+        ipt("-I PREROUTING -p udp -j KANKI-HOP");
+        ipt("-N KFWD-PRE");
+        ipt("-A PREROUTING -j KFWD-PRE");
+        ipt("-A KFWD-PRE -p udp --dport 21000 -j DNAT --to-destination 10.89.0.2:51820");
+        ipt("-A PREROUTING -p udp -m addrtype --dst-type LOCAL --dport 22000 -j DNAT --to-destination 10.88.1.1:443");
+        let on = || hop(Some((20000, 30000)), "listen: :8443\n").expect("hop");
+        on();
+        // (this machine's own services may be in the list too)
+        let list = ipt("-S KANKI-HOP");
+        let rules: Vec<&str> = list.lines().collect();
+        for port in ["21000", "22000"] {
+            let own = format!("-A KANKI-HOP -p udp -m udp --dport {} -j RETURN", port);
+            assert!(rules.contains(&own.as_str()), "{}", list);
+        }
+        let all = "-A KANKI-HOP -p udp -m udp --dport 20000:30000 -j REDIRECT --to-ports 8443";
+        assert_eq!(rules.last(), Some(&all), "{}", list);
+        let pre = ipt("-S PREROUTING");
+        assert_eq!(pre.matches("KANKI-HOP").count(), 1, "{}", pre);
+        assert!(pre.trim_end().ends_with("-j KANKI-HOP"), "{}", pre);
+        // counters survive a round that has nothing to do
+        ipt(&format!(
+            "{} -c 7 420",
+            all.replace("-A KANKI-HOP", &format!("-R KANKI-HOP {}", rules.len() - 1))
+        ));
+        on();
+        let now = ipt("-v -S KANKI-HOP");
+        assert!(now.contains("-c 7 420"), "rebuilt: {}", now);
+        // the tunnel is gone: its port hops again; hopping off: nothing of it stays, the tunnels' rules do
+        ipt("-F KFWD-PRE");
+        on();
+        assert!(!ipt("-S KANKI-HOP").contains("21000"));
+        hop(None, "listen: :8443\n").expect("off");
+        let all = ipt("-S");
+        assert!(
+            !all.contains("KANKI-HOP") && all.contains("--dport 22000"),
+            "{}",
+            all
         );
     }
 }

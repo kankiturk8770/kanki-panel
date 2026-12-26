@@ -24,6 +24,7 @@ mod used;
 pub use guard::*;
 use ssh::*;
 pub use ufw::*;
+pub use used::udp_in_use;
 use used::*;
 
 const STATE: &str = "/var/lib/kanki/fw.json";
@@ -190,15 +191,18 @@ fn file_lock() -> Option<crate::util::ExLock> {
     }
 }
 
-/// The rules to close when `owner` goes from `old` to `want`: the ones nobody else needs any more.
+/// The rules to close when `owner` goes from `old` to `want`: the ones nobody else needs any more, kanki-tunnel's agent
+/// (`tunnels`) included.
 fn to_close(
     st: &State,
     owner: &str,
     old: &BTreeSet<String>,
     want: &BTreeSet<String>,
+    tunnels: &BTreeSet<String>,
 ) -> Vec<String> {
+    let tunnels: Vec<(u16, u16, bool)> = tunnels.iter().filter_map(|r| span(r)).collect();
     old.iter()
-        .filter(|r| !want.contains(*r))
+        .filter(|r| !want.contains(*r) && !used(r, &tunnels, &HashSet::new()))
         .filter(|r| {
             !st.owners
                 .iter()
@@ -240,11 +244,11 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
         seen.insert(owner.to_string(), Instant::now());
         return;
     }
-    // a broken state forgot the other owners: open what is wanted, close nothing this time
-    let close = if known {
-        to_close(&st, owner, &old, &want)
-    } else {
-        vec![]
+    // a broken state (this one, or the one that names the tunnels' ports) forgot who else needs what: open what is wanted,
+    // close nothing this time. What stays is still noted as Kanki's own: it is closed once it was unused for a while
+    let close = match tunnel_wants().filter(|_| known) {
+        Some(tunnels) => to_close(&st, owner, &old, &want, &tunnels),
+        None => vec![],
     };
     if ufw_active() {
         // only the rules ufw does not have yet (one status read, not one command per port)

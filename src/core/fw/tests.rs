@@ -5,9 +5,81 @@ fn the_guard_keeps_kanki_tunnels_ports_and_only_real_rules() {
     let w = tunnel_wants_of(
         r#"{"want":["443/tcp","51820/udp","22/tcp; rm -rf /","0/tcp","x/udp"],"opened":[]}"#,
     );
-    assert_eq!(w.into_iter().collect::<Vec<_>>(), ["443/tcp", "51820/udp"]);
-    assert!(tunnel_wants_of("not json").is_empty());
-    assert!(tunnel_wants_of(r#"{"opened":["443/tcp"]}"#).is_empty());
+    let names = |w: BTreeSet<String>| w.into_iter().collect::<Vec<_>>();
+    assert_eq!(w.map(names), Ok(vec!["443/tcp".into(), "51820/udp".into()]));
+    assert!(tunnel_wants_of("not json").is_err());
+    assert_eq!(
+        tunnel_wants_of(r#"{"opened":["443/tcp"]}"#),
+        Ok(BTreeSet::new())
+    );
+    // its programs are Kanki's, also when their unit is not known
+    assert!(ours("kanki-tunnel", "") && ours("x", "kanki-tunnel-agent.service"));
+    assert!(!ours("nginx", "nginx.service"));
+}
+
+/// A state of the tunnels that does not read is not «no tunnels»: its last good copy counts, and without one nobody knows
+#[test]
+fn a_damaged_tunnel_state_closes_nothing() {
+    let dir = std::env::temp_dir().join(format!("kanki-fw-test-{}", crate::util::rand_token(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("fw.json").to_string_lossy().to_string();
+    let bak = format!("{}.bak", f);
+    let good = r#"{"want":["8443/tcp"]}"#;
+    let one = Some(BTreeSet::from(["8443/tcp".to_string()]));
+    assert_eq!(
+        tunnel_wants_at(&f),
+        Some(BTreeSet::new()),
+        "no tunnels here"
+    );
+    std::fs::write(&f, good).unwrap();
+    assert_eq!(tunnel_wants_at(&f), one);
+    for broken in ["", r#"{"want":["8443/"#] {
+        std::fs::write(&f, broken).unwrap();
+        crate::sys::remove(std::path::Path::new(&bak));
+        assert_eq!(tunnel_wants_at(&f), None);
+        std::fs::write(&bak, broken).unwrap();
+        assert_eq!(tunnel_wants_at(&f), None);
+        std::fs::write(&bak, good).unwrap();
+        assert_eq!(tunnel_wants_at(&f), one);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What a NAT rule leads elsewhere is in use, ranges too: Hysteria2's hopping was closed as unused or never counted
+#[test]
+fn nat_rules_name_the_ports_and_the_ranges_they_use() {
+    let nat = "-P PREROUTING ACCEPT
+-N KANKI-HOP
+-N KFWD-PRE
+-A PREROUTING -j KFWD-PRE
+-A PREROUTING -p udp -m addrtype --dst-type LOCAL -m udp --dport 4000 -j DNAT --to-destination 10.88.1.1:51820
+-A PREROUTING ! -i docker0 -p tcp -m tcp ! --dport 81 -j DOCKER
+-A PREROUTING -p udp -j KANKI-HOP
+-A KANKI-HOP -p udp -m udp --dport 20000:50000 -j REDIRECT --to-ports 8443
+-A KFWD-PRE -p udp -m multiport --dports 21000,22000:22010 -j DNAT --to-destination 10.89.0.2
+-A POSTROUTING -s 10.66.0.0/16 -p tcp -j MASQUERADE --to-ports 1024-2048
+";
+    let all: Vec<String> = nat_ports(nat, "").into_iter().collect();
+    assert_eq!(
+        all,
+        [
+            "1024:2048/tcp",
+            "20000:50000/udp",
+            "21000/udp",
+            "22000:22010/udp",
+            "4000/udp",
+            "8443/udp"
+        ]
+    );
+    let others = nat_ports(nat, "KANKI-HOP");
+    assert!(!others.contains("20000:50000/udp") && !others.contains("8443/udp"));
+    assert!(others.contains("4000/udp") && others.contains("22000:22010/udp"));
+    // an open rule in it is used; the guard does not open the range itself: ufw sees the port the packets go to
+    let need: Vec<(u16, u16, bool)> = all.iter().filter_map(|r| span(r)).collect();
+    assert!(used("20000:50000/udp", &need, &HashSet::new()));
+    let l = labeled_with(&State::default(), &[], &nat_ports(nat, ""));
+    assert!(l.contains_key("4000/udp") && l.contains_key("8443/udp"));
+    assert!(!l.contains_key("20000:50000/udp") && !l.contains_key("22000:22010/udp"));
 }
 
 #[test]
@@ -82,13 +154,30 @@ fn a_port_another_owner_needs_stays_open() {
         .insert("dns".into(), set(&["53/udp", "443/tcp", "80/tcp"]));
     st.owners.insert("xray".into(), set(&["443/tcp"]));
     let old = st.owners["dns"].clone();
-    let mut close = to_close(&st, "dns", &old, &BTreeSet::new());
+    let mut close = to_close(&st, "dns", &old, &BTreeSet::new(), &BTreeSet::new());
     close.sort();
     assert_eq!(close, vec!["53/udp".to_string(), "80/tcp".to_string()]);
     // a smaller list closes only what was dropped
     assert_eq!(
-        to_close(&st, "dns", &old, &set(&["53/udp", "443/tcp"])),
+        to_close(
+            &st,
+            "dns",
+            &old,
+            &set(&["53/udp", "443/tcp"]),
+            &BTreeSet::new()
+        ),
         vec!["80/tcp".to_string()]
+    );
+    // a tunnel of kanki-tunnel's agent here takes one of them (it opened nothing: the port was open)
+    assert_eq!(
+        to_close(
+            &st,
+            "dns",
+            &old,
+            &BTreeSet::new(),
+            &set(&["80/tcp", "9/udp"])
+        ),
+        vec!["53/udp".to_string()]
     );
 }
 
