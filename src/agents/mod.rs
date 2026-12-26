@@ -211,6 +211,29 @@ pub(crate) fn host_of(app: &App, sid: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The addresses of this panel's own servers, as far as they are known: what comes from one of them came through a tunnel or
+/// a relay there, never from a user's device. Names are not looked up here: the address each server was seen at, and the
+/// one `exitgeo` found for its name, stand for them.
+pub(crate) fn own_ips(app: &App) -> std::collections::HashSet<std::net::IpAddr> {
+    use crate::api::host_part;
+    let mut v = vec![host_of(app, "local")];
+    for s in servers(app) {
+        v.extend(seen_ip(&s.id));
+        v.push(s.addr);
+    }
+    for n in app.db.nodes() {
+        v.extend([n.address, n.endpoint]);
+    }
+    for a in &crate::tunnelapi::snapshot().agents {
+        v.extend([a.addr.clone(), a.seen_ip.clone()]);
+    }
+    v.extend(crate::exitgeo::ips(app));
+    v.iter()
+        .filter_map(|h| host_part(h).parse::<std::net::IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+        .collect()
+}
+
 /// "iran" or "abroad" when written, else "".
 fn clean_loc(v: &str) -> String {
     if v == "iran" || v == "abroad" {

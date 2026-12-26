@@ -9,7 +9,13 @@ fn a_node_never_gets_the_account_code() {
         .create_user("ali", 0.0, 30, 1, "hy2", "", "", 0)
         .unwrap();
     let n = app.db.node("n1").unwrap();
-    let (req, _) = super::desired_for(&app, &Default::default(), &app.db.users(), &n);
+    let (req, _) = super::desired_for(
+        &app,
+        &Default::default(),
+        &app.db.users(),
+        &n,
+        &Default::default(),
+    );
     let wire = serde_json::to_string(&req).unwrap();
     assert!(!wire.contains(&u.code), "the account code went to the node");
     let pass = crate::creds::hy2_pass(&u);
