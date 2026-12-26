@@ -219,13 +219,7 @@ pub fn settle(c: &crate::hy2conf::Hy2, pass: &str) -> Result<(), String> {
         return Ok(());
     };
     // (a firewall that refuses them keeps nothing else back)
-    let hop = match crate::hy2conf::hop(crate::hy2conf::hop_range(c), &old) {
-        Ok(()) => {
-            *hop_now().lock().unwrap_or_else(|e| e.into_inner()) = c.hop.clone();
-            Ok(())
-        }
-        e => e,
-    };
+    let hop = lead_to(c, &old);
     let Some(new) = c.put_in(&old, pass) else {
         *no = None;
         return hop;
@@ -237,6 +231,22 @@ pub fn settle(c: &crate::hy2conf::Hy2, pass: &str) -> Result<(), String> {
     *no = None;
     eprintln!("hysteria2: settings changed");
     hop
+}
+
+/// The ports its users may hop over lead to Hysteria again (a reboot emptied the firewall); its config stays as it is.
+/// Blocking.
+pub fn lead(c: &crate::hy2conf::Hy2) -> Result<(), String> {
+    let _one = refused().lock().unwrap_or_else(|e| e.into_inner());
+    match conf()? {
+        Some(conf) => lead_to(c, &conf),
+        None => Ok(()),
+    }
+}
+
+fn lead_to(c: &crate::hy2conf::Hy2, conf: &str) -> Result<(), String> {
+    crate::hy2conf::hop(crate::hy2conf::hop_range(c), conf)?;
+    *hop_now().lock().unwrap_or_else(|e| e.into_inner()) = c.hop.clone();
+    Ok(())
 }
 
 /// The ports that lead to Hysteria now, as the firewall took them

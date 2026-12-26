@@ -129,6 +129,8 @@ mod hy2conf;
 mod hy2meter;
 #[path = "vpn/isolate.rs"]
 mod isolate;
+#[path = "vpn/kept.rs"]
+mod kept;
 #[path = "vpn/mtu.rs"]
 mod mtu;
 #[path = "vpn/nodecall.rs"]
@@ -637,7 +639,7 @@ async fn main() {
     }
 
     // the users of the last sync are served from the first moment, and Hysteria2's counters are read from now on
-    apply::restore(&app);
+    kept::restore(&app);
     hy2meter::start(app.clone());
     tokio::task::spawn_blocking(domain::mend_hook);
 
