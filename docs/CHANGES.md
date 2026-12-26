@@ -1,3 +1,26 @@
+# v4.5.3 — a reboot opens nothing, and nobody is shut out for another's port
+
+**Security**
+- After a reboot the ports of Xray meant for Cloudflare only were open to everyone until the next change of its config. The
+  rules come back with the program, and are looked at with every report.
+- After a reboot without the panel in reach, WireGuard and AmneziaWG users were connected before the rules that keep them off
+  private networks and the cloud's metadata address stood. Now the rules come first, and the device limit, the MTU and
+  Hysteria2's hop ports come back too. Setting AmneziaWG's parameters no longer loses its MTU.
+
+**Connections**
+- Users who come through a tunnel share its address: they were counted as devices, and a blocked port of the tunnel could shut
+  out whoever got that port next. A tunnel is one device now, and nothing of it is ever blocked.
+- Hysteria2 asked its whole list of connections for each login, one after the other, and refused the user when an answer was
+  late. A thousand phones that come back at once share one list, and a late answer refuses nobody.
+- Hysteria2's hop ports leave out what the tunnels of kanki-tunnel use, ranges too, and stand behind their rules.
+- A renewed certificate on a restored server no longer disconnects everyone on Hysteria2. An update restarts Caddy only when
+  its version changes.
+
+**Servers**
+- A damaged state of the firewall, on either side, closes no port. An update writes the network settings and today's service
+  files; Kanki's services start again after a crash with a growing wait, and at once when they ask for it.
+- `wireguard://` links name the DNS servers. A config without an MTU gets 1320 in the Amnezia backup (it was 1376 or 1280).
+
 # v4.5.2 — back to 4.5.0
 
 - The bot, the mini app, the panel and the account pages are those of 4.5.0 again: 4.5.1 is taken back whole. The number is
