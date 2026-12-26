@@ -325,8 +325,8 @@ fn write_conf(path: &str, text: &str) -> std::io::Result<()> {
 /// What Kanki adds to the service the official installer makes, in a file of its own
 const DROP_IN: &str = "/etc/systemd/system/hysteria-server.service.d/kanki.conf";
 /// 4.3: the official service is not started again after a crash, and its program may read and write whatever its user
-/// may. Its log names the sites its users failed to reach: errors only.
-const UNIT_MORE: &str = "# written by Kanki
+/// may. Its log names the sites its users failed to reach: errors only. (install.sh, `hy2_more`, writes the same.)
+pub(crate) const UNIT_MORE: &str = "# written by Kanki
 [Unit]
 StartLimitIntervalSec=0
 

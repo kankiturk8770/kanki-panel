@@ -492,7 +492,7 @@ async fn update_from_panel(
     }
     crate::util::restart_siblings();
     eprintln!("updated from the panel: restarting");
-    std::process::exit(0);
+    crate::util::restart_me();
 }
 
 /// kanki-tunnel's program `want` (sha256) from the panel, when this machine runs another one

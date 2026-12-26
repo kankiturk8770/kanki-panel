@@ -507,8 +507,8 @@ pub fn setup_tunnel_agent(
     )
     .map_err(|e| e.to_string())?;
     let unit = format!(
-        "[Unit]\nDescription=Kanki (kanki-tunnel)\nAfter=network-online.target wg-quick@wg0.service\n\n[Service]\nExecStart={} tunnel-agent\nRestart=always\nRestartSec=3\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n",
-        exe
+        "[Unit]\nDescription=Kanki (kanki-tunnel)\nAfter=network-online.target wg-quick@wg0.service\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={} tunnel-agent\n{}\n[Install]\nWantedBy=multi-user.target\n",
+        exe, SERVICE_RULES
     );
     crate::util::write_private("/etc/systemd/system/kanki-tunnel.service", &unit)
         .map_err(|e| e.to_string())?;
@@ -579,14 +579,24 @@ pub(super) async fn service_action(
     }
 }
 
-/// systemd (Restart=always) brings the process back. The answer goes out first.
+/// The restart rules of Kanki's own services (install.sh, `unit_file`, writes the same)
+pub(crate) const SERVICE_RULES: &str = "Restart=on-failure
+# the program ends with 0 when it wants to be started again (an update, a restored backup)
+RestartForceExitStatus=0
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=60
+LimitNOFILE=1048576
+";
+
+/// The panel starts again. The answer goes out first.
 pub fn restart_self() {
     #[cfg(test)]
     RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     #[cfg(not(test))]
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-        std::process::exit(0)
+        crate::util::restart_me()
     });
 }
 
