@@ -38,6 +38,22 @@ fn wg(awg: bool) -> WgConf {
     }
 }
 
+/// The link carries what the file says, the DNS servers too (an app that got none sent the names past the tunnel)
+#[test]
+fn a_wireguard_link_names_the_dns_servers() {
+    let mut c = wg(false);
+    c.dns = "1.1.1.1, 2606:4700::1111".into();
+    let link = c.uri("x y");
+    let (_, query) = link.split_once('?').unwrap();
+    let (query, name) = query.split_once('#').unwrap();
+    assert_eq!(name, "x%20y");
+    let of = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k));
+    assert_eq!(of("dns="), Some("1.1.1.1%2C2606%3A4700%3A%3A1111"));
+    assert_eq!(of("mtu="), Some(c.mtu.to_string().as_str()));
+    c.dns.clear();
+    assert!(!c.uri("x").contains("dns="));
+}
+
 /// Every kind of link the panel makes, and both tunnels
 fn sample() -> Vec<Entry> {
     let id = "b831381d-6324-4d53-ad4f-8cda48b30811";

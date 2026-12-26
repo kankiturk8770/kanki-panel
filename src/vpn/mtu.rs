@@ -91,6 +91,11 @@ pub fn safe(cap: u16, overhead: u16) -> (u16, bool) {
     (m.clamp(MIN, 1500), m >= MIN)
 }
 
+/// The MTU of a config that names none: what the panel's defaults make of it
+pub fn by_default(awg_pad: u16) -> u16 {
+    safe(DEFAULT_BUDGET, (IPV4 + UDP + WG).saturating_add(awg_pad)).0
+}
+
 // ------------------------------------------------------------------ the tunnels on the way
 
 /// What one config of one core on one server gets

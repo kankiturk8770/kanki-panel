@@ -114,6 +114,17 @@ fn the_narrowest_tunnel_on_the_way_of_a_port_is_found() {
     ];
     assert_eq!(way(&s, 51820), Some((1400, "T-b".into())));
     assert_eq!(way(&s, 8443), Some((1396, "T-c".into())));
+    // one that is new, or that an older controller tells about, has said nothing: what every GRE link starts with. NAT
+    // between two servers has no interface, and says so (0)
+    s.routes.pop();
+    s.tunnels[2].kind = "fwd".into();
+    s.tunnels[2].fwd = Some(json!({ "mode": "gre" }));
+    assert_eq!(way(&s, 8443), Some((GRE_MTU, "T-c".into())));
+    s.tunnels[2].fwd = Some(json!({ "mode": "nat" }));
+    assert_eq!(way(&s, 8443), None);
+    s.routes
+        .push(route("c", json!({ "mtu": 0 }), json!({ "mtu": 0 })));
+    assert_eq!(way(&s, 8443), None);
     // a tunnel that is off carries nobody, and tunnels in a ring end
     s.tunnels[2].enabled = false;
     assert_eq!(way(&s, 8443), None);

@@ -218,9 +218,8 @@ pub fn server(conf: &str, description: &str) -> Option<Value> {
         }
     }
     let mtu = match s(&m, "MTU") {
-        "" if awg => "1280",
-        "" => "1376",
-        x => x,
+        "" => crate::mtu::by_default(s(&m, "S4").parse().unwrap_or(0)).to_string(),
+        x => x.to_string(),
     };
     last.insert("mtu".into(), json!(mtu));
 
@@ -429,7 +428,27 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(last["mtu"], "1376");
+        assert_eq!(last["mtu"], "1320");
+    }
+
+    #[test]
+    fn a_config_without_an_mtu_gets_the_panels_default() {
+        let mtu = |conf: &str| {
+            let s = server(conf, "x").unwrap();
+            let c = &s["containers"][0];
+            let last = ["awg", "wireguard"]
+                .iter()
+                .find_map(|p| c[*p]["last_config"].as_str())
+                .unwrap();
+            serde_json::from_str::<Value>(last).unwrap()["mtu"].clone()
+        };
+        let none = AWG.replace("MTU = 1380\n", "");
+        assert_eq!(mtu(AWG), "1380");
+        // 1380 on the mobile network, less IP, UDP and WireGuard (60) and AmneziaWG's own bytes in front of each packet
+        assert_eq!(mtu(&none), "1320");
+        assert_eq!(mtu(&none.replace("S2 = 30", "S2 = 30\nS4 = 20")), "1300");
+        assert_eq!(mtu(&none.replace("S2 = 30", "S2 = 30\nS4 = 65535")), "1280");
+        assert_eq!(mtu(WG), "1320");
     }
 
     #[test]
@@ -443,7 +462,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(last["hostName"], "2001:db8::1");
-        assert_eq!(last["mtu"], "1376");
+        assert_eq!(last["mtu"], "1320");
         assert!(last.get("psk_key").is_none());
         assert!(s.get("dns1").is_none());
     }

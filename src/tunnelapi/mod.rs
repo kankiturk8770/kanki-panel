@@ -29,6 +29,8 @@ pub const TUNNEL_SLOW_MS: u64 = 800;
 /// The MTU kanki-tunnel gives an AmneziaWG link when none is set: on the bare line, and inside a Kanki link
 const AWG_MTU: u16 = 1360;
 const AWG_WRAPPED_MTU: u16 = 1280;
+/// ... and a GRE link, until it was measured (`GRE_MTU` of kanki-tunnel)
+const GRE_MTU: u16 = 1420;
 /// How many tunnels a port is followed back through (Iran → Turkey → Germany is two)
 const MAX_HOPS: usize = 8;
 
@@ -611,8 +613,8 @@ fn port_entry_at_in(
 }
 
 /// The largest packet tunnel `t` takes whole: what its two ends say their interface has now, else what an AmneziaWG
-/// link is set to. None = it has no interface (a Kanki link cuts and joins by itself, NAT adds nothing), or a GRE
-/// link that has not said it yet.
+/// link is set to or a GRE link starts with. None = it has no interface (a Kanki link cuts and joins by itself, NAT adds
+/// nothing).
 fn mtu_of(s: &Snapshot, t: &Tunnel) -> Option<u16> {
     let known = |v: &Value| v.as_u64().and_then(|m| u16::try_from(m).ok());
     let told = |end: &Value| known(&end["mtu"]).filter(|m| *m > 0);
@@ -629,7 +631,11 @@ fn mtu_of(s: &Snapshot, t: &Tunnel) -> Option<u16> {
         };
         Some(known(&a["mtu"]).filter(|m| *m > 0).unwrap_or(default))
     };
-    now.or_else(set)
+    let gre = || {
+        let link = t.kind == "fwd" && t.entry != t.exit;
+        (link && t.fwd.as_ref()?["mode"] == "gre").then_some(GRE_MTU)
+    };
+    now.or_else(set).or_else(gre)
 }
 
 /// The narrowest of the tunnels that bring TCP or UDP `port` to server `sid`, whichever of them a user comes through:
