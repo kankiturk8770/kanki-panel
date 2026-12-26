@@ -6,6 +6,44 @@ use std::sync::Mutex;
 
 const LO_CHAIN: &str = "KANKI-XRAY-LO";
 
+/// One change of the guards at a time: a deploy and the status rounds beside it read the config and write the rules as
+/// one step, so neither puts back what the other just replaced
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Both guards for the config Xray runs now (None = Xray is gone from this server: both go). Blocking.
+pub(super) fn set(config: Option<&Value>) -> Result<(), String> {
+    let _one = one_at_a_time();
+    let r = [
+        loopback_guard(config),
+        cdn_guard(config.unwrap_or(&Value::Null)),
+    ];
+    let errs: Vec<String> = r.into_iter().filter_map(Result::err).collect();
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("; "))
+    }
+}
+
+/// Puts back what the kernel lost of the guards: a reboot empties the firewall while systemd starts Xray with the config
+/// it had, and no deploy runs for a config that is applied already. Only reads the rules when they are right, so every
+/// status round may ask. `conf` is read under the lock: Null (no config, or one that does not read) says nothing about
+/// what the rules should be, so they stay as they are. Blocking.
+pub(super) fn heal(conf: impl Fn() -> Value) {
+    let _one = one_at_a_time();
+    let conf = conf();
+    if conf.is_null() {
+        return;
+    }
+    heal_loopback_guard(&conf);
+    if let Err(e) = cdn_guard(&conf) {
+        eprintln!("xray: {}", e);
+    }
+}
+
 /// The loopback ports the config itself needs: fallback targets ("80", "127.0.0.1:2002"), outbounds to a
 /// local proxy, and DNS (53)
 fn loopback_ports(config: &Value) -> Vec<u16> {
@@ -182,7 +220,7 @@ fn lo_drop(t: &str) -> Result<(), String> {
 /// panel and the other local services listen there) except to the ports its own config needs. A domain
 /// that resolves to 127.0.0.1 gets past routing rules, so this is done by the kernel for the Xray service
 /// only (its cgroup). Without iptables' cgroup match it stays with the routing rules. Blocking.
-pub(super) fn loopback_guard(config: Option<&Value>) -> Result<(), String> {
+fn loopback_guard(config: Option<&Value>) -> Result<(), String> {
     static WARNED: std::sync::Once = std::sync::Once::new();
     let mut errs = vec![];
     for (t, dests) in LO_DESTS {
@@ -256,10 +294,10 @@ fn guard_pid() -> &'static Mutex<String> {
     P.get_or_init(|| Mutex::new(String::new()))
 }
 
-/// Xray was restarted by systemd (a crash) since the guard was set: set it again for the new process
-pub(super) fn heal_loopback_guard(conf: &Value) {
+/// Xray was started by systemd (a crash, a reboot) since the guard was set: set it again for the new process
+fn heal_loopback_guard(conf: &Value) {
     let pid = xray_pid();
-    if pid.is_empty() || conf.is_null() {
+    if pid.is_empty() {
         return;
     }
     let last = guard_pid()
@@ -362,7 +400,7 @@ fn cdn_chain_rules(ports: &[u16], v6: bool) -> Vec<String> {
 
 /// 3.85: the ports of inbounds that trust the CDN's header take connections only from the CDN (a chain of its
 /// own ahead of the firewall); no such inbound, no chain
-pub(super) fn cdn_guard(config: &Value) -> Result<(), String> {
+fn cdn_guard(config: &Value) -> Result<(), String> {
     let ports = cdn_ports(config);
     let every: &[crate::isolate::Jump] = &[&[]];
     let mut errs = vec![];
@@ -444,6 +482,62 @@ mod tests {
                 && super::cdn_edge("2606:4700::1")
                 && !super::cdn_edge("5.6.7.8")
         );
+    }
+
+    /// A reboot loses the rules while the config stays: a round puts them back, a round that finds them right writes
+    /// nothing (the counters of the rules survive it), and a config that does not read takes nothing away
+    #[test]
+    #[ignore]
+    fn the_kernel_gets_the_cdn_guard_back() {
+        let conf = || {
+            serde_json::json!({ "inbounds": [{ "port": 2053,
+                "streamSettings": { "sockopt": { "trustedXForwardedFor": ["CF-Connecting-IP"] } } }] })
+        };
+        let tools = [("iptables", false), ("ip6tables", true)];
+        let ipt = |t: &str, a: &[&str]| {
+            crate::isolate::run(t, a).unwrap_or_else(|e| panic!("{}", e));
+        };
+        let check = || {
+            for (t, v6) in tools {
+                assert_eq!(
+                    crate::isolate::listed(t, super::CDN_CHAIN),
+                    Some(super::cdn_chain_rules(&[2053], v6)),
+                    "{}",
+                    t
+                );
+                assert_eq!(
+                    crate::isolate::listed(t, "INPUT")
+                        .and_then(|r| r.into_iter().find(|l| l.starts_with("-A "))),
+                    Some(format!("-A INPUT -j {}", super::CDN_CHAIN)),
+                    "{}",
+                    t
+                );
+            }
+        };
+        super::heal(conf);
+        check();
+        // the reboot
+        for (t, _) in tools {
+            ipt(t, &["-F"]);
+            ipt(t, &["-X"]);
+        }
+        super::heal(conf);
+        check();
+        let last = (super::CDN_V4.len() + 1).to_string();
+        let drop = "-p tcp -m tcp --dport 2053 -j DROP -c 7 420";
+        let mut a = vec!["-R", super::CDN_CHAIN, &last];
+        a.extend(drop.split(' '));
+        ipt("iptables", &a);
+        super::heal(conf);
+        let out = crate::sys::run_env("iptables", &["-v", "-S", super::CDN_CHAIN], &[], 10).1;
+        assert!(out.contains("-c 7 420"), "rebuilt: {}", out);
+        super::heal(|| serde_json::Value::Null);
+        check();
+        // Xray is gone from this server: nothing of it stays
+        super::set(None).expect("removed");
+        for (t, _) in tools {
+            assert_eq!(crate::isolate::listed(t, super::CDN_CHAIN), None);
+        }
     }
 
     #[test]
