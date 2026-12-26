@@ -19,6 +19,8 @@
 **Servers**
 - A damaged state of the firewall, on either side, closes no port. An update writes the network settings and today's service
   files; Kanki's services start again after a crash with a growing wait, and at once when they ask for it.
+- An AmneziaWG tunnel inside another tunnel takes whole packets (kanki-tunnel 4.3.1: 1500, it was 1280) and limits the MTU
+  of the users' configs no more.
 - `wireguard://` links name the DNS servers. A config without an MTU gets 1320 in the Amnezia backup (it was 1376 or 1280).
 
 # v4.5.2 — back to 4.5.0

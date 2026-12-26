@@ -534,11 +534,8 @@ mod tests {
         tunnel(Some(json!({ "mtu": 0, "wrap": false })));
         assert_eq!(mtus("wg"), (1320, 1300, 1300));
         assert_eq!(mtus("awg"), (1304, 1284, 1284));
-        // a link too narrow for any config: the lowest MTU, and the report names the tunnel
-        tunnel(Some(json!({ "mtu": 1280, "wrap": false })));
-        assert_eq!(mtus("wg"), (1320, 1280, 1280));
-        let r = report(&app);
         let row = |via: &str| {
+            let r = report(&app);
             let rows = r["rows"].as_array().unwrap();
             let x = rows.iter().find(|x| x["core"] == "wg" && x["via"] == via);
             let x = x.unwrap();
@@ -547,6 +544,14 @@ mod tests {
                 x["limit"].as_str().unwrap().to_string(),
             )
         };
+        // inside a Kanki link, before its ends said anything: no limit, the mobile network sets the size
+        tunnel(Some(json!({ "mtu": 0, "wrap": true })));
+        assert_eq!(mtus("wg"), (1320, 1320, 1320));
+        assert_eq!(mtus("awg"), (1304, 1304, 1304));
+        assert_eq!(row("tunnel"), (true, String::new()));
+        // a link too narrow for any config: the lowest MTU, and the report names the tunnel
+        tunnel(Some(json!({ "mtu": 1280, "wrap": false })));
+        assert_eq!(mtus("wg"), (1320, 1280, 1280));
         assert_eq!(row("direct"), (true, String::new()));
         assert_eq!(row("tunnel"), (false, "IR-DE".to_string()));
     }
