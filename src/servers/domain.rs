@@ -27,7 +27,7 @@ type St = State<Arc<App>>;
 const CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 const ENV_FILE: &str = "/etc/kanki/kanki.env";
-const TLS_DIR: &str = "/etc/kanki/tls";
+pub(crate) const TLS_DIR: &str = "/etc/kanki/tls";
 /// The renewal hook install.sh writes (`get_cert`): it copies the renewed certificate to `TLS_DIR`
 const TLS_HOOK: &str = "/etc/letsencrypt/renewal-hooks/deploy/kanki.sh";
 /// The services that read the TLS files (restarted on every renewal)
@@ -342,7 +342,7 @@ pub async fn agent_domain(Json(b): Json<Value>) -> Response {
 
 /// The renewal hook for `domain` (the same script install.sh writes). The new files take the place of the old ones whole;
 /// Caddy is told to read them, Hysteria2 sees them by itself (4.3: it was restarted, and everyone on it disconnected).
-fn tls_hook(domain: &str) -> String {
+pub(crate) fn tls_hook(domain: &str) -> String {
     format!(
         "#!/bin/sh\nset -e\nfor f in privkey fullchain; do\n  cp -L /etc/letsencrypt/live/{d}/$f.pem {t}/$f.pem.new\n  chgrp kankitls {t}/$f.pem.new; chmod 640 {t}/$f.pem.new\ndone\nfor f in privkey fullchain; do mv -f {t}/$f.pem.new {t}/$f.pem; done\nsystemctl reload caddy || true\n",
         d = domain,

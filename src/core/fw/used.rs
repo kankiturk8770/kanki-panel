@@ -10,18 +10,32 @@ pub(super) fn used(r: &str, need: &[(u16, u16, bool)], live: &HashSet<(u16, bool
         || live.iter().any(|(p, u)| *u == udp && (a..=b).contains(p))
 }
 
+/// A listening port: (port, udp, program, unit)
+pub(super) type Listener = (u16, bool, String, String);
+
+/// Is this socket a user's flow through one of Kanki's programs, and not a service?
+fn flow((p, udp, prog, unit): &Listener) -> bool {
+    *udp && OUTGOING.contains(p) && (prog == "kernel" || ours(prog, unit))
+}
+
 /// The open rules nothing uses, from `ufw status`: no owner, no core, no program and not SSH
 pub(super) fn unused_of(status: &str, st: &State) -> Vec<String> {
-    let ssh = ssh_ports();
-    let mut need: Vec<(u16, u16, bool)> = needed(st).iter().filter_map(|r| span(r)).collect();
-    need.extend(ssh.iter().map(|p| (*p, *p, false)));
+    // what the tunnels here need is not known: any of these rules may be one of theirs
+    if tunnel_wants().is_none() {
+        return vec![];
+    }
+    let (listeners, hidden) = (crate::certbot::public_listeners(), hidden_users(""));
+    let mut need: Vec<(u16, u16, bool)> = labeled_with(st, &listeners, &hidden)
+        .keys()
+        .chain(&hidden)
+        .filter_map(|r| span(r))
+        .collect();
+    need.extend(ssh_ports().iter().map(|p| (*p, *p, false)));
     // a user's UDP flow through Xray or Hysteria2 must not keep a left-over rule open
-    let live = crate::certbot::public_listeners()
-        .into_iter()
-        .filter(|(p, udp, prog, unit)| {
-            !(*udp && OUTGOING.contains(p) && (prog == "kernel" || ours(prog, unit)))
-        })
-        .map(|(p, udp, _, _)| (p, udp))
+    let live = listeners
+        .iter()
+        .filter(|l| !flow(l))
+        .map(|l| (l.0, l.1))
         .collect();
     status_rules(status)
         .into_iter()
@@ -45,9 +59,68 @@ pub(super) fn due(st: &mut State, unused: &[String], t: i64) -> Vec<String> {
         .collect()
 }
 
+/// The UDP ports (first, last) something on this server answers on, for who wants to lead a whole range of ports elsewhere
+/// (Hysteria2's hopping, whose own NAT chain is `chain`): what programs listen on, WireGuard interfaces and NAT rules, the
+/// tunnels' too, the cores' configs and every port that is wanted here. A core or a tunnel that is not up yet keeps its port.
+pub fn udp_in_use(chain: &str) -> Vec<(u16, u16)> {
+    let (listeners, hidden) = (crate::certbot::public_listeners(), hidden_users(chain));
+    // which of them the tunnels want is said by their state; without it every socket counts, also one that may be a flow
+    let sure = tunnel_wants().is_some();
+    let live = listeners
+        .iter()
+        .filter(|l| l.1 && !(sure && flow(l)))
+        .map(|l| (l.0, l.0));
+    labeled_with(&load(), &listeners, &hidden)
+        .keys()
+        .chain(&hidden)
+        .filter_map(|r| span(r))
+        .filter(|s| s.2)
+        .map(|s| (s.0, s.1))
+        .chain(live)
+        .collect()
+}
+
+/// The rules for the ports of one `iptables -t nat -S` listing: what leads somewhere else (`--dport`, `--dports`) and where
+/// to (`--to-ports`), ranges as ranges. The chain `except` is left out
+pub(super) fn nat_ports(list: &str, except: &str) -> BTreeSet<String> {
+    let mut v = BTreeSet::new();
+    for l in list.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.get(1).is_some_and(|c| *c == except) {
+            continue;
+        }
+        let proto = f
+            .windows(2)
+            .find(|w| w[0] == "-p")
+            .map(|w| w[1])
+            .unwrap_or("");
+        for w in f
+            .windows(3)
+            .filter(|w| w[0] != "!" && ["--dport", "--dports", "--to-ports"].contains(&w[1]))
+        {
+            for ports in w[2].split(',') {
+                let (a, b) = ports.split_once([':', '-']).unwrap_or((ports, ports));
+                let ports = if a == b {
+                    a.to_string()
+                } else {
+                    format!("{}:{}", a, b)
+                };
+                v.extend(
+                    ["tcp", "udp"]
+                        .iter()
+                        .filter(|pr| proto.is_empty() || proto == **pr)
+                        .map(|pr| format!("{}/{}", ports, pr))
+                        .filter(|r| valid_rule(r)),
+                );
+            }
+        }
+    }
+    v
+}
+
 /// ports that a kernel module or iptables uses without a listening socket (WireGuard / AmneziaWG
-/// interfaces, NAT redirects, Docker): never offered for closing
-pub(super) fn hidden_users() -> BTreeSet<String> {
+/// interfaces, NAT redirects but those of the chain `except`, Docker): never offered for closing
+pub(super) fn hidden_users(except: &str) -> BTreeSet<String> {
     let mut v = BTreeSet::new();
     for tool in ["wg", "awg"] {
         if !crate::sys::have(tool) {
@@ -87,31 +160,19 @@ pub(super) fn hidden_users() -> BTreeSet<String> {
             );
         }
     }
-    for l in nat.lines() {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        let proto = f
-            .windows(2)
-            .find(|w| w[0] == "-p")
-            .map(|w| w[1])
-            .unwrap_or("");
-        for w in f
-            .windows(2)
-            .filter(|w| w[0] == "--dport" || w[0] == "--to-ports")
-        {
-            if let Ok(p) = w[1].parse::<u16>() {
-                for pr in ["tcp", "udp"] {
-                    if proto.is_empty() || proto == pr {
-                        v.insert(format!("{}/{}", p, pr));
-                    }
-                }
-            }
-        }
-    }
+    v.extend(nat_ports(&nat, except));
     v
 }
 
 /// programs of Kanki (and the services it installs) whose listening ports the guard keeps open
-pub(super) const OURS: &[&str] = &["kanki-panel", "caddy", "hysteria", "xray", "sshd"];
+pub(super) const OURS: &[&str] = &[
+    "kanki-panel",
+    "kanki-tunnel",
+    "caddy",
+    "hysteria",
+    "xray",
+    "sshd",
+];
 
 /// whether a public listener belongs to Kanki (or SSH)
 pub(super) fn ours(prog: &str, unit: &str) -> bool {
@@ -166,6 +227,14 @@ pub(super) fn needed(st: &State) -> BTreeSet<String> {
 /// `needed`, each rule with what it is for (the panel's firewall table, 3.62.0): "ssh", "wg", "awg", "hy2",
 /// "panel", "node", an owner ("tunnels", "dns", "xray" …) or the program that listens there
 pub(super) fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
+    labeled_with(st, &crate::certbot::public_listeners(), &hidden_users(""))
+}
+
+pub(super) fn labeled_with(
+    st: &State,
+    listeners: &[Listener],
+    hidden: &BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<String>> {
     let mut v: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut add = |r: String, what: &str| {
         v.entry(r).or_default().insert(what.to_string());
@@ -205,20 +274,22 @@ pub(super) fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
             add(rule(p, udp), what);
         }
     }
-    for (port, udp, prog, unit) in crate::certbot::public_listeners() {
+    for (port, udp, prog, unit) in listeners {
         // UDP in the range of outgoing sockets is a user's flow, not a service, also when its socket was closed before its
         // program could be read (it looks like the kernel's then): real services there are named by a config, the
         // kernel's own list (`hidden_users`) or an owner
-        if (udp && OUTGOING.contains(&port)) || !(ours(&prog, &unit) || (udp && prog == "kernel")) {
+        if (*udp && OUTGOING.contains(port)) || !(ours(prog, unit) || (*udp && prog == "kernel")) {
             continue;
         }
-        add(rule(port, udp), &reason(&prog, &unit));
+        add(rule(*port, *udp), &reason(prog, unit));
     }
-    for r in hidden_users() {
-        add(r, "nat");
+    // a range that NAT leads elsewhere is in use, but ufw never sees its packets (it sees the port they go to): opening it
+    // would only show whatever else listens in there
+    for r in hidden.iter().filter(|r| !r.contains(':')) {
+        add(r.clone(), "nat");
     }
     // 4.0: the ports kanki-tunnel's agent on this machine needs (its own `want` list)
-    for r in tunnel_wants() {
+    for r in tunnel_wants().into_iter().flatten() {
         add(r, "tunnel");
     }
     for (o, rs) in &st.owners {
@@ -253,34 +324,61 @@ pub(super) fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
 /// kanki-tunnel's firewall state on this machine (read only): `{"want": ["443/tcp", …], "opened": […]}`
 pub(super) const TUNNEL_STATE: &str = "/var/lib/kanki-tunnel/fw.json";
 
-/// The rules kanki-tunnel's agent here wants open (none when it is not installed)
-pub(super) fn tunnel_wants() -> BTreeSet<String> {
-    let text = match std::fs::read_to_string(TUNNEL_STATE) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BTreeSet::new(),
-        Err(e) => {
-            eprintln!("firewall: {}: {}", TUNNEL_STATE, e);
-            return BTreeSet::new();
-        }
-    };
-    tunnel_wants_of(&text)
+/// The rules kanki-tunnel's agent here wants open (an empty set when it is not installed). None: it is, but neither its
+/// state nor the copy beside it reads, so nobody knows them and no port may be closed on its account.
+pub(super) fn tunnel_wants() -> Option<BTreeSet<String>> {
+    tunnel_wants_at(TUNNEL_STATE)
 }
 
-pub(super) fn tunnel_wants_of(text: &str) -> BTreeSet<String> {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(v) => v["want"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r.as_str())
-            .filter(|r| valid_rule(r))
-            .map(String::from)
-            .collect(),
-        Err(e) => {
-            eprintln!("firewall: {} is damaged: {}", TUNNEL_STATE, e);
-            BTreeSet::new()
+pub(super) fn tunnel_wants_at(path: &str) -> Option<BTreeSet<String>> {
+    let read = |path: &str| match std::fs::read_to_string(path) {
+        Ok(t) => tunnel_wants_of(&t).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    // asked several times a minute: each trouble is told once
+    static SAID: Mutex<String> = Mutex::new(String::new());
+    let tell = |now: String| {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if *said != now {
+            if !now.is_empty() {
+                eprintln!("firewall: {}", now);
+            }
+            *said = now;
+        }
+    };
+    let e = match read(path) {
+        Ok(w) => {
+            tell(String::new());
+            return Some(w.unwrap_or_default());
+        }
+        Err(e) => format!("{} does not read ({})", path, e),
+    };
+    match read(&format!("{}.bak", path)) {
+        Ok(Some(w)) => {
+            tell(format!("{}, using the last good copy", e));
+            Some(w)
+        }
+        _ => {
+            tell(format!(
+                "{} and has no good copy: no port is closed until the tunnels' ports are known again",
+                e
+            ));
+            None
         }
     }
+}
+
+pub(super) fn tunnel_wants_of(text: &str) -> Result<BTreeSet<String>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    Ok(v["want"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str())
+        .filter(|r| valid_rule(r))
+        .map(String::from)
+        .collect())
 }
 
 /// the rules ufw has, on or off ("ufw show added" lists them either way)

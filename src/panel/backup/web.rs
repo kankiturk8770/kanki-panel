@@ -142,7 +142,7 @@ pub(super) async fn restore_upload(State(app): St, h: HeaderMap, body: Bytes) ->
                     if let Err(e) = tokio::task::spawn_blocking(restart_services).await {
                         eprintln!("restore: the services were not restarted: {}", e);
                     }
-                    std::process::exit(0)
+                    crate::util::restart_me()
                 });
             } else {
                 crate::admin::restart_self();

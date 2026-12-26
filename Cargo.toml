@@ -1,6 +1,6 @@
 [package]
 name = "kanki-panel"
-version = "4.5.2"
+version = "4.5.3"
 edition = "2021"
 
 [dependencies]
@@ -45,6 +45,8 @@ blake2 = "0.10"
 
 [dev-dependencies]
 rcgen = "0.13"
+# the tests of what waits run on a clock of their own
+tokio = { version = "1", features = ["full", "test-util"] }
 
 [profile.release]
 opt-level = 3

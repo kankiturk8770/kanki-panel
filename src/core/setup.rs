@@ -198,4 +198,97 @@ mod tests {
             "bash /var/lib/kanki/core-hy2.sh > /var/lib/kanki/core-hy2.log 2>&1 < /dev/null; echo $? > /var/lib/kanki/core-hy2.exit"
         );
     }
+
+    const SH: &str = include_str!("../../install.sh");
+
+    /// The installer and the program write the same files: whichever wrote last, the server runs the same way
+    #[test]
+    fn the_installer_writes_what_the_program_writes() {
+        assert!(SH.contains(crate::admin::SERVICE_RULES));
+        assert!(SH.contains(crate::hy2::UNIT_MORE));
+        // one hook, for a new server and for a restored one: whole files, and nobody on Hysteria2 is disconnected
+        let hook = crate::domain::tls_hook("$1")
+            .replace("$f", "\\$f")
+            .replace(crate::domain::TLS_DIR, "$TLS");
+        assert!(SH.contains(&hook), "{}", hook);
+        assert_eq!(SH.matches("cp -L /etc/letsencrypt/live/").count(), 1);
+        assert_eq!(SH.matches("\n    cert_hook \"$DOMAIN\"\n").count(), 1);
+    }
+
+    /// One function of install.sh, its paths under `root`
+    fn sh_function(name: &str, root: &str) -> String {
+        let at = SH
+            .find(&format!("\n{}(){{", name))
+            .unwrap_or_else(|| panic!("no {}", name));
+        let end = SH[at..].find("\n}\n").expect("its end");
+        SH[at..at + end + 3].replace("/etc/", &format!("{}/etc/", root))
+    }
+
+    /// `update` in a folder of its own: the Caddy that runs is left alone when it is the pinned one, old units become
+    /// today's (not one the admin changed), and the network settings are written
+    #[test]
+    fn an_update_restarts_only_what_changed() {
+        let root = std::env::temp_dir().join(format!("kanki-setup-{}", crate::util::rand_token(8)));
+        let units = root.join("etc/systemd/system");
+        std::fs::create_dir_all(&units).unwrap();
+        std::fs::create_dir_all(root.join("etc/caddy")).unwrap();
+        std::fs::write(root.join("etc/caddy/Caddyfile"), "").unwrap();
+        std::fs::write(root.join("env"), "MODE=panel\n").unwrap();
+        let at = root.to_string_lossy().to_string();
+        let old = |start: &str| format!("[Service]\nExecStart={}\nRestart=always\n", start);
+        std::fs::write(
+            units.join("kanki-panel.service"),
+            old(&format!("{}/kp serve", at)),
+        )
+        .unwrap();
+        std::fs::write(units.join("kanki-node.service"), old("/opt/mine node")).unwrap();
+        let run = |caddy: &str| {
+            let mut sh = format!(
+                "set -e\nENV={at}/env; BIN={at}/kp; CADDY_VER=9.9.9; CADDY_BIN={at}/caddy\n\
+                printf '#!/bin/sh\\necho \"{caddy} h1:x\"\\n' > {at}/caddy; cp {at}/caddy {at}/kp; chmod +x {at}/caddy {at}/kp\n\
+                for f in need_repo download_bin install_caddy restart_kanki tune_net systemctl; do eval \"$f(){{ echo $f \\$*; }}\"; done\n\
+                ok(){{ :; }}; say(){{ :; }}; warn(){{ echo warn $*; }}\n"
+            );
+            for f in ["unit_file", "renew_units", "update_caddy", "update"] {
+                sh += &sh_function(f, &at);
+            }
+            for f in ["caddy_have", "caddy_current"] {
+                sh += SH
+                    .lines()
+                    .find(|l| l.starts_with(&format!("{}()", f)))
+                    .expect("one line");
+                sh += "\n";
+            }
+            let (ok, out) = crate::sys::run("bash", &["-c", &(sh + "update\n")], 20);
+            assert!(ok, "{}", out);
+            out.lines()
+                .map(|l| l.trim().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            run("v9.9.9"),
+            [
+                "need_repo",
+                "download_bin",
+                "systemctl daemon-reload",
+                "restart_kanki",
+                "tune_net"
+            ]
+        );
+        let unit = |n: &str| std::fs::read_to_string(units.join(n)).unwrap();
+        let panel = unit("kanki-panel.service");
+        assert!(panel.contains("/kp serve\nRestart=on-failure\n"));
+        assert!(panel.contains(crate::admin::SERVICE_RULES));
+        assert_eq!(unit("kanki-node.service"), old("/opt/mine node"));
+        assert!(!units.join("kanki-tunnel.service").exists());
+        // another version: it is replaced, and restarted once
+        let out = run("v9.9.8");
+        let caddy: Vec<&str> = out
+            .iter()
+            .filter(|l| l.contains("caddy"))
+            .map(|l| l.as_str())
+            .collect();
+        assert_eq!(caddy, ["install_caddy", "systemctl restart caddy"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

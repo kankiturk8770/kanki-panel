@@ -292,6 +292,9 @@ pub fn drops_on(sid: &str) -> Vec<(i64, String)> {
 
 /// The panel server itself can run Xray too: deploy and count here every 15 seconds.
 pub async fn local_loop(app: Arc<App>) {
+    if let Err(e) = tokio::task::spawn_blocking(crate::xray::heal_guards).await {
+        eprintln!("xray: the guards at startup: {}", e);
+    }
     let mut last_err = String::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(15)).await;

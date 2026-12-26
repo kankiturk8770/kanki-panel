@@ -68,6 +68,14 @@ pub fn all_cc(app: &App) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// Every address found for a server's name
+pub fn ips(app: &App) -> Vec<String> {
+    cache(app)
+        .into_iter()
+        .filter_map(|(_, e)| e["ip"].as_str().map(String::from))
+        .collect()
+}
+
 /// The exit fields one node adds to the app's subscription data (empty strings while unknown).
 pub fn fields(app: &App, node_id: &str) -> Value {
     let c = cache(app);

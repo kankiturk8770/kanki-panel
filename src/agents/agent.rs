@@ -492,7 +492,7 @@ async fn update_from_panel(
     }
     crate::util::restart_siblings();
     eprintln!("updated from the panel: restarting");
-    std::process::exit(0);
+    crate::util::restart_me();
 }
 
 /// kanki-tunnel's program `want` (sha256) from the panel, when this machine runs another one
@@ -589,6 +589,8 @@ pub async fn run(version: &str) {
         "kanki tunnel agent {} for {} (server {})",
         version, panel, id
     );
+    // a reboot emptied the kernel's firewall: the guards of Xray are back before the first report
+    off_thread("Xray guards", crate::xray::heal_guards).await;
     // 4.0: tunnels run in kanki-tunnel's own agent. What this agent ran before (its saved list and the firewall
     // ports it opened for it) goes once, so the two never hold the same port
     remove_logged(OLD_TUNNELS);

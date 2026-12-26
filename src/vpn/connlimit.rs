@@ -80,11 +80,19 @@ fn set_name(proto: &str, v6: bool) -> String {
     format!("kanki-lim-{}{}", proto, if v6 { 6 } else { 4 })
 }
 
+/// The address of a device of its own ("1.2.3.4:5678"): on the internet. None: loopback, a private or a carrier-grade NAT
+/// address, where a tunnel hands over the packets of many users. Its ports are the tunnel's: the next one it gives such a
+/// port to is somebody else, so nothing from there is ever blocked.
+pub fn own_address(at: &str) -> Option<SocketAddr> {
+    let a: SocketAddr = at.parse().ok()?;
+    crate::util::public_ip(a.ip()).then(|| SocketAddr::new(a.ip().to_canonical(), a.port()))
+}
+
 /// "wg 1.2.3.4:5678" -> ("wg", false, "1.2.3.4,udp:5678"); anything else is not an address to block
 fn entry(x: &str) -> Option<(&'static str, bool, String)> {
     let (proto, at) = x.split_once(' ')?;
     let proto = PROTOS.into_iter().find(|p| *p == proto)?;
-    let sa: SocketAddr = at.parse().ok()?;
+    let sa = own_address(at)?;
     Some((
         proto,
         sa.is_ipv6(),
@@ -179,6 +187,37 @@ mod tests {
         );
     }
 
+    /// Behind a tunnel an address stands for many users, one after another on the same port: also a panel that still sends
+    /// one shuts nobody out
+    #[test]
+    fn the_far_end_of_a_tunnel_is_never_blocked() {
+        for at in [
+            "127.0.0.1:40000",
+            "10.88.3.2:40000",
+            "100.64.0.9:40000",
+            "172.16.5.1:40000",
+            "192.168.1.1:40000",
+            "169.254.1.1:40000",
+            "[::1]:40000",
+            "[fd00::1]:40000",
+            "[fe80::1]:40000",
+            "[::ffff:10.0.0.1]:40000",
+        ] {
+            let x = format!("wg {}", at);
+            assert!(entry(&x).is_none(), "{}", at);
+            let s = format!(
+                "{}{}",
+                restore_script(std::slice::from_ref(&x), false),
+                restore_script(&[x], true)
+            );
+            assert!(!s.contains("\nadd "), "{}", s);
+        }
+        assert_eq!(
+            own_address("[::ffff:1.2.3.4]:5").map(|a| a.to_string()),
+            Some("1.2.3.4:5".into())
+        );
+    }
+
     #[test]
     fn a_core_without_a_listen_port_gets_no_rule() {
         let r = chain_rules(&[("wg", 51820)], false);
@@ -228,7 +267,30 @@ mod tests {
             &JUMPS,
         )
         .expect("chain");
+        crate::isolate::top_jumps("iptables", "INPUT", CHAIN, &JUMPS).expect("jump");
+        // the device is kept off its core and nothing else: Hysteria2, DNS and the tunnels answer the same address and port
+        let (ok, out) = crate::sys::run_env(
+            "ip",
+            &["address", "add", "192.0.2.7/32", "dev", "lo"],
+            &[],
+            10,
+        );
+        assert!(ok, "{}", out);
+        let from = std::net::UdpSocket::bind("192.0.2.7:4242").expect("the device");
+        let hears = |port: u16| {
+            let s = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("a service");
+            s.set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                .expect("a limit");
+            from.send_to(b"x", ("127.0.0.1", port)).expect("sent");
+            s.recv_from(&mut [0u8; 8]).is_ok()
+        };
+        assert!(!hears(51820), "the blocked device reached its core");
+        assert!(
+            hears(8443) && hears(53),
+            "it was kept off other services too"
+        );
         restore(&restore_script(&[], false)).expect("restore empty");
+        assert!(hears(51820), "unblocked, and still kept out");
         let (_, out) = crate::sys::run_env("ipset", &["list", "kanki-lim-wg4"], &[], 10);
         assert!(!out.contains("192.0.2.7"), "{}", out);
         // the chain still names the set, so destroying it is refused while the rule is there

@@ -1,6 +1,7 @@
 //! What a server does with the panel's sync: its users' keys and logins, its firewall, its cores, and what it answers.
 use crate::counted::Counted;
 use crate::hy2meter::Login;
+use crate::kept::{self, Here, Kept};
 use crate::util::now;
 use crate::wg::{self, PeerSpec, PeerStat};
 use crate::App;
@@ -169,7 +170,7 @@ async fn hy2_safe() {
 
 /// Apply on this server
 pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
-    SYNCED.store(true, Ordering::Release);
+    off_thread("sync: the start", crate::kept::synced).await;
     hy2_safe().await;
     if let Some(c) = req.hy2_conf.clone() {
         let pass = app.env.get("HY2_OBFS").cloned().unwrap_or_default();
@@ -182,7 +183,7 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
         }
     }
     *app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner()) = req.hy2.clone();
-    let block = req.block;
+    let block = req.block.clone();
     off_thread("wg: the block list", move || {
         crate::connlimit::set_blocked(&block)
     })
@@ -203,11 +204,14 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
         wg: req.wg,
         awg: req.awg,
         hy2: req.hy2.clone(),
+        block: req.block,
+        mtu: req.mtu,
+        hy2_conf: req.hy2_conf,
     };
-    let (path, mtu) = (kept_file(app), req.mtu);
+    let path = kept::file(app);
     let (w, a) = off_thread("wg: the keys", move || {
         let r = (wg::apply("wg", &kept.wg), wg::apply("awg", &kept.awg));
-        crate::mtu::apply_ifaces(&mtu);
+        crate::mtu::apply_ifaces(&kept.mtu);
         kept.save(&path);
         r
     })
@@ -229,14 +233,14 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
 }
 
 /// New shared values for this server's AmneziaWG (`awgconf::apply`). Its interface may have been restarted for them: the
-/// keys of the last sync are on it again at once.
+/// size and the keys of the last sync are on it again at once.
 pub async fn set_awg(app: &App, b: &Value) -> Result<(), String> {
     let s: crate::awgconf::Set = serde_json::from_value(b["params"].clone())
         .map_err(|e| format!("the values do not read: {}", e))?;
-    let path = kept_file(app);
+    let (path, env) = (kept::file(app), app.env.clone());
     off_thread("awg: the new values", move || {
         crate::awgconf::apply(&s)?;
-        wg::apply("awg", &Kept::load(&path).awg);
+        kept::refill(&Here { env: &env }, &Kept::load(&path), "awg");
         eprintln!("awg: new values in its config");
         Ok(())
     })
@@ -244,121 +248,9 @@ pub async fn set_awg(app: &App, b: &Value) -> Result<(), String> {
     .unwrap_or_else(|| Err("the task failed".into()))
 }
 
-/// A sync came since this program started: what was kept is old
-static SYNCED: AtomicBool = AtomicBool::new(false);
-
-/// 4.3: the users of the last sync, kept on this server (their keys and logins are in it: 0600). After a restart of the
-/// server its users connect at once: before, they waited for the panel, for as long as it was away.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-struct Kept {
-    #[serde(default)]
-    wg: Vec<PeerSpec>,
-    #[serde(default)]
-    awg: Vec<PeerSpec>,
-    #[serde(default)]
-    hy2: HashMap<String, String>,
-}
-
-fn kept_file(app: &App) -> String {
-    format!("{}/last-sync.json", app.data_dir())
-}
-
-impl Kept {
-    fn load(path: &str) -> Kept {
-        match std::fs::read_to_string(path) {
-            Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
-                eprintln!("sync: {} does not read: {}", path, e);
-                Kept::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kept::default(),
-            Err(e) => {
-                eprintln!("sync: {}: {}", path, e);
-                Kept::default()
-            }
-        }
-    }
-
-    /// Written only when it changed
-    fn save(&self, path: &str) {
-        static LAST: Mutex<Option<Kept>> = Mutex::new(None);
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.as_ref() == Some(self) {
-            return;
-        }
-        let r = serde_json::to_string(self)
-            .map_err(|e| e.to_string())
-            .and_then(|t| crate::util::write_private(path, &t).map_err(|e| e.to_string()));
-        match r {
-            Ok(()) => *last = Some(self.clone()),
-            Err(e) => eprintln!("sync: {} could not be kept: {}", path, e),
-        }
-    }
-}
-
-/// The program started: Hysteria2's logins are checked against the last sync from the first moment on, and keys go back
-/// on an interface that has none (the server was restarted). The panel's next sync has the last word.
-pub fn restore(app: &Arc<App>) {
-    let kept = Kept::load(&kept_file(app));
-    *app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner()) = kept.hy2;
-    let mut left = vec![("wg", kept.wg), ("awg", kept.awg)];
-    left.retain(|x| !x.1.is_empty());
-    if left.is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        // the interfaces come up beside this program
-        for _ in 0..60 {
-            left.retain(|(proto, peers)| {
-                if SYNCED.load(Ordering::Acquire) {
-                    return false;
-                }
-                match wg::peers(proto) {
-                    None => true,
-                    Some(0) => {
-                        wg::apply(proto, peers);
-                        eprintln!("{}: {} keys of the last sync are back", proto, peers.len());
-                        false
-                    }
-                    Some(_) => false,
-                }
-            });
-            if left.is_empty() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_last_sync_is_kept_private_and_read_again() {
-        use std::os::unix::fs::PermissionsExt;
-        let app = crate::test_app();
-        let path = kept_file(&app);
-        assert_eq!(Kept::load(&path), Kept::default());
-        let k = Kept {
-            wg: vec![PeerSpec {
-                pubkey: "K".into(),
-                psk: "P".into(),
-                ip: "10.66.0.2".into(),
-            }],
-            awg: vec![],
-            hy2: HashMap::from([("pw".to_string(), "ali".to_string())]),
-        };
-        k.save(&path);
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(Kept::load(&path), k);
-        // logins are answered from it before the panel spoke
-        restore(&app);
-        assert_eq!(app.hy2_allowed.lock().unwrap()["pw"], "ali");
-        std::fs::write(&path, "{ broken").unwrap();
-        assert_eq!(Kept::load(&path), Kept::default());
-    }
 
     /// A panel and an agent of different versions understand each other: what one does not know is left out
     #[test]

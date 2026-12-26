@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The tests that need root, ufw, ipset and a kernel to change, each in a network namespace of its own: the firewall guard
-# (also asked from outside which ports answer), the device limit's sets, and the MTU rules.
+# (also asked from outside which ports answer), the device limit's sets, the MTU rules, the isolation of the VPN's users,
+# the guard of the CDN-only ports and Hysteria2's hopping.
 #   sudo scripts/kernel_tests.sh "$(cargo test --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test).executable')"
 set -euo pipefail
 
@@ -29,6 +30,9 @@ ip netns exec lim ip link set lo up
 ip netns exec lim ip link add wg0 type dummy
 one lim connlimit::tests::the_kernel_takes_the_sets_and_the_rule
 one lim mtu::tests::mtu_live
+one lim isolate::tests::the_kernel_keeps_the_users_off_the_private_networks
+one lim xray::guard::tests::the_kernel_gets_the_cdn_guard_back
+one lim hy2conf::tests::the_kernel_keeps_the_tunnels_ports_out_of_the_hopping
 
 # the guard: listeners on 22 (SSH), 8443 and 9443 (tunnels) and 9999 (something else)
 ip netns add fwt
@@ -86,4 +90,4 @@ ports "another tunnel" open closed open closed
 if ! wait "${pid[test]}"; then cat "$log"; exit 1; fi
 grep -q "GUARD LIVE OK" "$log"
 ports "guard off" open closed open open
-echo "the firewall guard, the device limit and the MTU: fine"
+echo "the firewall guard, the device limit, the MTU, the isolation, the CDN-only ports and the hopping: fine"

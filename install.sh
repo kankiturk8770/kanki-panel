@@ -331,17 +331,13 @@ tls_perms(){
   chgrp kankitls "$TLS" $TLS/*.pem; chmod 750 "$TLS"; chmod 640 $TLS/*.pem
 }
 
-get_cert(){ # $1=domain $2=email; CERT_SOFT=1: a failure warns and returns 1 instead of stopping the install
-  say "Getting an SSL certificate for $1 ..."
-  apt-get install -y -qq certbot >/dev/null
-  port_busy 80 && warn "Port 80 is busy; certbot needs it free for a moment" || true
-  certbot certonly --standalone -n --agree-tos -m "$2" -d "$1" \
-    --pre-hook "systemctl stop caddy 2>/dev/null || true" --post-hook "systemctl start caddy 2>/dev/null || true" \
-    || { [ -n "${CERT_SOFT:-}" ] && { warn "SSL failed: a self-signed certificate is used. The domain must point DIRECTLY (no Cloudflare proxy) to this server and port 80 must be open; then press «Try SSL again» in the panel."; return 1; }
-         die "SSL failed. The domain must point DIRECTLY (no Cloudflare proxy) to this server and port 80 must be open."; }
-  mkdir -p /etc/letsencrypt/renewal-hooks/deploy "$TLS"
-  # the same script as domain.rs: the new files take the place of the old ones whole; Hysteria2 sees them by itself
-  cat > /etc/letsencrypt/renewal-hooks/deploy/kanki.sh <<EOF
+# The certificate of $1 goes to $TLS now and at every renewal. The same script as domain.rs (tls_hook): the new files take
+# the place of the old ones whole; Caddy is told to read them, Hysteria2 sees them by itself (nobody is disconnected).
+cert_hook(){ # $1=domain
+  local hook=/etc/letsencrypt/renewal-hooks/deploy/kanki.sh
+  getent group kankitls >/dev/null || groupadd kankitls
+  mkdir -p "${hook%/*}" "$TLS"
+  cat > "$hook" <<EOF
 #!/bin/sh
 set -e
 for f in privkey fullchain; do
@@ -351,8 +347,19 @@ done
 for f in privkey fullchain; do mv -f $TLS/\$f.pem.new $TLS/\$f.pem; done
 systemctl reload caddy || true
 EOF
-  chmod +x /etc/letsencrypt/renewal-hooks/deploy/kanki.sh
-  sh /etc/letsencrypt/renewal-hooks/deploy/kanki.sh
+  chmod +x "$hook"
+  sh "$hook"
+}
+
+get_cert(){ # $1=domain $2=email; CERT_SOFT=1: a failure warns and returns 1 instead of stopping the install
+  say "Getting an SSL certificate for $1 ..."
+  apt-get install -y -qq certbot >/dev/null
+  port_busy 80 && warn "Port 80 is busy; certbot needs it free for a moment" || true
+  certbot certonly --standalone -n --agree-tos -m "$2" -d "$1" \
+    --pre-hook "systemctl stop caddy 2>/dev/null || true" --post-hook "systemctl start caddy 2>/dev/null || true" \
+    || { [ -n "${CERT_SOFT:-}" ] && { warn "SSL failed: a self-signed certificate is used. The domain must point DIRECTLY (no Cloudflare proxy) to this server and port 80 must be open; then press «Try SSL again» in the panel."; return 1; }
+         die "SSL failed. The domain must point DIRECTLY (no Cloudflare proxy) to this server and port 80 must be open."; }
+  cert_hook "$1"
   tls_perms
   ok "SSL ready (auto renew enabled)"
 }
@@ -409,12 +416,53 @@ WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
 }
+# What Kanki adds to that service (hy2.rs writes the same file, UNIT_MORE): started again after a crash, many open files,
+# and only what it needs of the system
+hy2_more(){
+  local d=/etc/systemd/system/hysteria-server.service.d
+  mkdir -p "$d"
+  cat > "$d/kanki.conf" <<'EOF'
+# written by Kanki
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=60
+LimitNOFILE=1048576
+Environment=HYSTERIA_LOG_LEVEL=error
+WorkingDirectory=/
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+EOF
+  systemctl daemon-reload
+}
 setup_hysteria(){ # $1=auth url
   say "Installing Hysteria2 on UDP $HY2_PORT ..."
   hy2_install || { warn "Hysteria2 could not be installed"; HY2_PORT=""; return; }
   # the program without its service would look installed but never run
   systemctl cat hysteria-server.service >/dev/null 2>&1 || hy2_unit
   systemctl cat hysteria-server.service >/dev/null 2>&1 || { warn "Hysteria2 has no service on this server; it is not used"; HY2_PORT=""; return; }
+  hy2_more
   id hysteria >/dev/null 2>&1 && usermod -aG kankitls hysteria
   mkdir -p /etc/hysteria
   cat > /etc/hysteria/config.yaml <<EOF
@@ -458,9 +506,20 @@ EOF
 # The pinned Caddy release from GitHub, its SHA-256 checked before anything of it runs. The distribution's package is
 # years older (Ubuntu 24.04: 2.6.2) and is only the last resort where GitHub cannot be reached. The program goes to
 # /usr/local/bin, so a package of the same name never writes over it, and its service is Kanki's own unit.
+caddy_have(){ "$CADDY_BIN" version 2>/dev/null | cut -d' ' -f1; }
+caddy_current(){ [ -x "$CADDY_BIN" ] && [ "$(caddy_have)" = "v$CADDY_VER" ]; }
+# The Caddy in front of the panel or the node on the pinned release: replaced and restarted only when it is another one
+update_caddy(){
+  if [ ! -f /etc/caddy/Caddyfile ] || [ ! -f "$ENV" ]; then return 0; fi
+  if caddy_current; then ok "Caddy v$CADDY_VER is current"; return 0; fi
+  say "Updating Caddy to v$CADDY_VER ..."
+  install_caddy
+  systemctl restart caddy || { journalctl -u caddy -n 15 --no-pager; return 1; }
+  ok "Caddy: $(caddy_have)"
+}
 caddy_pinned(){ # true when /usr/local/bin/caddy is the pinned release afterwards
   local ca d want
-  if [ -x "$CADDY_BIN" ] && [ "$("$CADDY_BIN" version 2>/dev/null | cut -d' ' -f1)" = "v$CADDY_VER" ]; then return 0; fi
+  if caddy_current; then return 0; fi
   case "$(uname -m)" in x86_64|amd64) ca=amd64;; aarch64|arm64) ca=arm64;; armv7*) ca=armv7;; *) return 1;; esac
   want=$(pin_sha "caddy-$ca") || return 1
   d=$(mktemp -d) || return 1
@@ -559,17 +618,24 @@ bin_secret(){
   fi
 }
 
-service(){ # $1=name $2=args
-  cat > "/etc/systemd/system/$1.service" <<EOF
+unit_file(){ # $1=name $2=args
+  local f="/etc/systemd/system/$1.service"
+  # the rules from Restart= to LimitNOFILE= are the program's own too (services.rs, SERVICE_RULES)
+  cat > "$f.new" <<EOF
 [Unit]
 Description=Kanki ($1)
 After=network-online.target wg-quick@wg0.service
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=$BIN $2
-Restart=always
-RestartSec=3
-LimitNOFILE=65535
+Restart=on-failure
+# the program ends with 0 when it wants to be started again (an update, a restored backup)
+RestartForceExitStatus=0
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=60
+LimitNOFILE=1048576
 # its own /tmp, and nothing it starts can gain privileges (setuid); UMask stays default: the panel writes
 # files other services read (Caddyfile for caddy, Hysteria's config for hysteria) and sets their modes itself
 PrivateTmp=true
@@ -578,9 +644,26 @@ NoNewPrivileges=true
 [Install]
 WantedBy=multi-user.target
 EOF
+  mv -f "$f.new" "$f"
+}
+
+service(){ # $1=name $2=args
+  unit_file "$1" "$2"
   systemctl daemon-reload
   systemctl enable -q "$1"
   systemctl restart "$1"
+}
+
+# The services an older installer made get today's unit; one that starts something else is not ours to change
+renew_units(){
+  local s a f
+  while read -r s a; do
+    f="/etc/systemd/system/$s.service"
+    if [ -f "$f" ] && grep -qxF "ExecStart=$BIN $a" "$f"; then unit_file "$s" "$a"; fi
+  done <<< "kanki-panel serve
+kanki-node node
+kanki-tunnel tunnel-agent"
+  systemctl daemon-reload
 }
 
 # The three cores, by number; $1 = the default ("" = none: the main server runs only the panel and its
@@ -960,15 +1043,7 @@ update_deps(){
   [ -f "$ENV" ] || [ -f "$ENV_DIR/tunnel.env" ] || die "Kanki is not installed on this server"
   tune_net
   getent group kankitls >/dev/null || groupadd kankitls
-  if [ -f /etc/caddy/Caddyfile ] && [ -f "$ENV" ]; then
-    if [ "$("$CADDY_BIN" version 2>/dev/null | cut -d' ' -f1)" = "v$CADDY_VER" ]; then ok "Caddy v$CADDY_VER is current"
-    else
-      say "Updating Caddy to v$CADDY_VER ..."
-      install_caddy
-      systemctl restart caddy || { journalctl -u caddy -n 15 --no-pager; die "Caddy does not start"; }
-      ok "Caddy: $("$CADDY_BIN" version 2>/dev/null | cut -d' ' -f1)"
-    fi
-  fi
+  update_caddy || die "Caddy does not start"
   if [ -x /usr/local/bin/hysteria ] && [ -f /etc/hysteria/config.yaml ]; then
     if [ "$(hy2_have)" = "$HY2_VER" ]; then ok "Hysteria2 $HY2_VER is current"
     else
@@ -1013,11 +1088,10 @@ restart_kanki(){
 update(){
   need_repo
   download_bin
-  if [ -f /etc/caddy/Caddyfile ] && [ -f "$ENV" ]; then
-    install_caddy
-    if ! systemctl restart caddy; then journalctl -u caddy -n 15 --no-pager; warn "Caddy did not start"; fi
-  fi
+  renew_units
+  update_caddy || warn "Caddy did not start"
   restart_kanki
+  tune_net
   ok "Updated to $($BIN version)"
   if grep -q '^MODE=node' $ENV 2>/dev/null && ! grep -q '^NODE_BIND=' $ENV; then
     warn "This node uses the old plain-HTTP API. Reinstall it (option 2) to get TLS."
@@ -1173,6 +1247,7 @@ restore_bundle(){
   if [ -n "$HY2_PORT" ] && [ -f /etc/hysteria/config.yaml ]; then
     say "Installing Hysteria2 on UDP $HY2_PORT ..."
     if hy2_install; then
+      hy2_more
       id hysteria >/dev/null 2>&1 && usermod -aG kankitls hysteria
       systemctl enable -q hysteria-server.service 2>/dev/null || true
     else
@@ -1188,11 +1263,7 @@ restore_bundle(){
   # Caddy holds port 80: it steps aside while certbot answers (and for every renewal, which keeps these hooks)
   if certbot certonly --standalone -n --agree-tos --register-unsafely-without-email -d "$DOMAIN" \
        --pre-hook "systemctl stop caddy 2>/dev/null || true" --post-hook "systemctl start caddy 2>/dev/null || true" >/dev/null 2>&1; then
-    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-    printf '#!/bin/sh\ncp -L /etc/letsencrypt/live/%s/fullchain.pem %s/fullchain.pem\ncp -L /etc/letsencrypt/live/%s/privkey.pem %s/privkey.pem\nchgrp kankitls %s/*.pem; chmod 640 %s/*.pem\nsystemctl reload caddy 2>/dev/null || true\nsystemctl restart hysteria-server 2>/dev/null || true\n' \
-      "$DOMAIN" "$TLS" "$DOMAIN" "$TLS" "$TLS" "$TLS" > /etc/letsencrypt/renewal-hooks/deploy/kanki.sh
-    chmod +x /etc/letsencrypt/renewal-hooks/deploy/kanki.sh
-    sh /etc/letsencrypt/renewal-hooks/deploy/kanki.sh
+    cert_hook "$DOMAIN"
     ok "New SSL certificate for $DOMAIN"
   else
     warn "No new certificate yet ($DOMAIN does not point here yet, or port 80 is closed): the old server's certificate is used for now"

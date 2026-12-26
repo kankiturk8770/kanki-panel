@@ -182,15 +182,38 @@ pub fn clean_leftovers(etc: &std::path::Path, bin: &std::path::Path) {
     }
 }
 
+/// The Kanki service this process runs as
+fn own_service() -> &'static str {
+    match std::env::args().nth(1).as_deref() {
+        Some("node") => "kanki-node",
+        Some("tunnel-agent") => "kanki-tunnel",
+        _ => "kanki-panel",
+    }
+}
+
+/// This service starts again, with the program that is in its place now. systemd is asked to do it: a program that just
+/// ends counts as one more crash, and the more of them, the longer systemd waits (up to a minute, `RestartSteps`).
+/// Where it cannot be asked, ending is enough (`RestartForceExitStatus=0`). Blocking.
+pub fn restart_me() -> ! {
+    let unit = format!("{}.service", own_service());
+    let here = std::fs::read_to_string("/proc/self/cgroup")
+        .is_ok_and(|c| c.lines().any(|l| l.ends_with(&format!("/{}", unit))));
+    if here {
+        crate::sys::logged(
+            "restart",
+            "systemctl",
+            &["--no-block", "restart", &unit],
+            15,
+        );
+    }
+    std::process::exit(0)
+}
+
 /// After the program file was replaced: the other Kanki services of this machine that run the same
 /// file (the node and the tunnel agent) restart onto the new one, so no old copy keeps running (and
 /// keeps its disk space) and both parts of the server run one version. Only running ones restart.
 pub fn restart_siblings() {
-    let me = match std::env::args().nth(1).as_deref() {
-        Some("node") => "kanki-node",
-        Some("tunnel-agent") => "kanki-tunnel",
-        _ => "kanki-panel",
-    };
+    let me = own_service();
     let others: Vec<&str> = ["kanki-node", "kanki-tunnel"]
         .into_iter()
         .filter(|u| *u != me)

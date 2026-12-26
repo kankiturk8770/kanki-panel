@@ -92,12 +92,24 @@ fn the_narrowest_tunnel_on_the_way_of_a_port_is_found() {
     ]);
     assert_eq!(way(&s, 51820), Some((AWG_MTU, "T-b".into())));
     assert_eq!(way(&s, 8443), None);
-    // a second way to the same port, through a link inside a Kanki link: the config must fit that one too
+    // a second way to the same port, through a link inside a Kanki link, which takes a whole packet of any network: the
+    // narrower way still counts, and alone it is wider than any mobile network
     s.tunnels.push(awg(
         tun("d", "ir2", "de", &[], &[(4000, 51820)]),
         json!({ "mtu": 0, "wrap": true }),
     ));
-    assert_eq!(way(&s, 51820), Some((AWG_WRAPPED_MTU, "T-d".into())));
+    assert_eq!(way(&s, 51820), Some((AWG_MTU, "T-b".into())));
+    s.tunnels[1].enabled = false;
+    assert_eq!(way(&s, 51820), Some((1500, "T-d".into())));
+    // (its servers are still on kanki-tunnel 4.3.0 and say so: 1280 counts)
+    s.routes = vec![Route {
+        id: "d".into(),
+        entry_status: json!({ "mtu": 1280 }),
+        ..Default::default()
+    }];
+    assert_eq!(way(&s, 51820), Some((1280, "T-d".into())));
+    s.routes.clear();
+    s.tunnels[1].enabled = true;
     // what the admin set counts, and before it what the interfaces really have
     s.tunnels[3].awg = Some(json!({ "mtu": 1440, "wrap": true }));
     assert_eq!(way(&s, 51820), Some((AWG_MTU, "T-b".into())));
@@ -114,6 +126,17 @@ fn the_narrowest_tunnel_on_the_way_of_a_port_is_found() {
     ];
     assert_eq!(way(&s, 51820), Some((1400, "T-b".into())));
     assert_eq!(way(&s, 8443), Some((1396, "T-c".into())));
+    // one that is new, or that an older controller tells about, has said nothing: what every GRE link starts with. NAT
+    // between two servers has no interface, and says so (0)
+    s.routes.pop();
+    s.tunnels[2].kind = "fwd".into();
+    s.tunnels[2].fwd = Some(json!({ "mode": "gre" }));
+    assert_eq!(way(&s, 8443), Some((GRE_MTU, "T-c".into())));
+    s.tunnels[2].fwd = Some(json!({ "mode": "nat" }));
+    assert_eq!(way(&s, 8443), None);
+    s.routes
+        .push(route("c", json!({ "mtu": 0 }), json!({ "mtu": 0 })));
+    assert_eq!(way(&s, 8443), None);
     // a tunnel that is off carries nobody, and tunnels in a ring end
     s.tunnels[2].enabled = false;
     assert_eq!(way(&s, 8443), None);

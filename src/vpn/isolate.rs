@@ -289,6 +289,18 @@ pub fn apply(env: &HashMap<String, String>) -> Result<(), String> {
     }
 }
 
+/// The IPv4 rules (the only addresses the VPN's users have) are whole and stand where nothing goes past them. Blocking.
+pub fn stands(env: &HashMap<String, String>) -> bool {
+    let (inp, fwd) = rules(false, &public_https_ports(env));
+    [("INPUT", IN_CHAIN, inp), ("FORWARD", FWD_CHAIN, fwd)]
+        .iter()
+        .all(|(parent, chain, want)| {
+            listed("iptables", chain).as_ref() == Some(want)
+                && listed("iptables", parent)
+                    .is_some_and(|r| top_jump_plan(&r, parent, chain, &IFACE_JUMPS).0.is_empty())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,6 +363,29 @@ mod tests {
         assert!(tmp
             .iter()
             .all(|r| r.split_whitespace().nth(1) == Some("KANKI-ISO-IN-NEW")));
+    }
+
+    /// The real tool: `stands` only says yes to the whole set of rules, in its place. Needs root and iptables
+    /// (`scripts/kernel_tests.sh`).
+    #[test]
+    #[ignore]
+    fn the_kernel_keeps_the_users_off_the_private_networks() {
+        let env = HashMap::new();
+        let ipt = |a: &[&str]| run("iptables", a).unwrap_or_else(|e| panic!("{}", e));
+        assert!(!stands(&env), "nothing is there yet");
+        apply(&env).expect("apply");
+        assert!(stands(&env));
+        assert!(listed("iptables", FWD_CHAIN)
+            .is_some_and(|r| r.contains(&"-A KANKI-ISO-FWD -d 169.254.0.0/16 -j DROP".into())));
+        // a rule of someone else in front of the jumps lets packets past them
+        ipt(&["-I", "FORWARD", "1", "-j", "ACCEPT"]);
+        assert!(!stands(&env));
+        apply(&env).expect("again");
+        assert!(stands(&env));
+        ipt(&["-F", IN_CHAIN]);
+        assert!(!stands(&env));
+        apply(&env).expect("whole again");
+        assert!(stands(&env));
     }
 
     #[test]

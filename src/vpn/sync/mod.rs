@@ -9,6 +9,7 @@ use crate::util::now;
 use crate::wg::{PeerSpec, PeerStat};
 use crate::App;
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 mod limits;
@@ -19,6 +20,12 @@ mod tests;
 pub use limits::*;
 use tally::*;
 
+/// Does this address (of a WireGuard / AmneziaWG key) stand for a tunnel and not for a device? `own` = the addresses of the
+/// panel's servers (`agents::own_ips`)
+fn through_tunnel(at: &str, own: &HashSet<IpAddr>) -> bool {
+    crate::connlimit::own_address(at).is_none_or(|a| own.contains(&a.ip()))
+}
+
 /// What server `n` should have: its users on each of its cores, and what the places of their accounts allow there. With
 /// it the keys it gets: (user, protocol, public key)
 fn desired_for(
@@ -26,6 +33,7 @@ fn desired_for(
     places: &Places,
     users: &[User],
     n: &Node,
+    own: &HashSet<IpAddr>,
 ) -> (SyncReq, Vec<(i64, String, String)>) {
     let info = crate::api::node_info(n);
     let has = |k: &str| info[k].as_str().map(|s| !s.is_empty()).unwrap_or(false);
@@ -51,6 +59,7 @@ fn desired_for(
             let drops = places.drops_on(&n.id, p);
             drops
                 .into_iter()
+                .filter(|(_, at)| !through_tunnel(at, own))
                 .map(move |(_, at)| format!("{} {}", p, at))
         })
         .collect();
@@ -107,13 +116,16 @@ fn desired_for(
     (req, map)
 }
 
-/// The devices of one WireGuard / AmneziaWG key in a round. `rx` = what came from it since the last one.
+/// The devices of one WireGuard / AmneziaWG key in a round. `rx` = what came from it since the last one. What comes through
+/// a tunnel (`through_tunnel`) is one device without an address: the tunnel opens a new port for every flow, so neither can
+/// its ports be counted nor may one be blocked.
 fn key_devices(
     (uid, node, proto): (i64, &str, &str),
     st: &PeerStat,
     rx: i64,
     // the node's clock, and how far the panel's is ahead of it
     (node_now, skew): (i64, i64),
+    own: &HashSet<IpAddr>,
 ) -> Vec<Seen> {
     let one = |dev: &str, since: i64, last: i64| Seen {
         user: uid,
@@ -138,12 +150,18 @@ fn key_devices(
     let used: Vec<_> = st.eps.iter().filter(|e| node_now - e.last < 30).collect();
     if real && st.flips >= 3 && used.len() >= 2 {
         // a device is where it comes from, whatever port its app opens next time; two at one address are told apart by it
-        let ip = |at: &str| at.rsplit_once(':').map_or(at, |x| x.0).to_string();
+        let ip = |at: &str| {
+            if through_tunnel(at, own) {
+                return String::new();
+            }
+            at.rsplit_once(':').map_or(at, |x| x.0).to_string()
+        };
         let ips: HashSet<String> = used.iter().map(|e| ip(&e.at)).collect();
         let mut devs: std::collections::BTreeMap<String, Seen> = Default::default();
         for e in used {
-            let dev = if ips.len() > 1 {
-                ip(&e.at)
+            let from = ip(&e.at);
+            let dev = if ips.len() > 1 || from.is_empty() {
+                from
             } else {
                 e.at.clone()
             };
@@ -154,7 +172,9 @@ fn key_devices(
             });
             d.since = d.since.min(since);
             d.last = d.last.max(last);
-            d.addrs.push(e.at.clone());
+            if !d.dev.is_empty() {
+                d.addrs.push(e.at.clone());
+            }
         }
         return devs.into_values().collect();
     }
@@ -276,6 +296,7 @@ pub async fn sync_all(app: &Arc<App>) {
     }
     // every server is asked at the same time: one that does not answer must not hold the round (traffic,
     // limits and who is online) for everyone else
+    let own = crate::agents::own_ips(app);
     let mut jobs = vec![];
     for mut n in all_nodes.into_iter().filter(|n| n.enabled) {
         let local = n.id == "local";
@@ -284,7 +305,7 @@ pub async fn sync_all(app: &Arc<App>) {
             db_log(app, "UPDATE nodes SET info=?1 WHERE id='local'", &[&info]);
             n.info = info;
         }
-        let (req, map) = desired_for(app, &places::all(), &users, &n);
+        let (req, map) = desired_for(app, &places::all(), &users, &n, &own);
         jobs.push(async move {
             let want = req.wg.len() + req.awg.len();
             let resp: Result<SyncResp, String> = if local {
@@ -398,6 +419,7 @@ pub async fn sync_all(app: &Arc<App>) {
                     st,
                     came.get(key).copied().unwrap_or(0),
                     (node_now, now() - node_now),
+                    &own,
                 ));
             }
         }

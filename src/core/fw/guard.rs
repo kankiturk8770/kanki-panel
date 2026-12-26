@@ -117,8 +117,9 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
     let mut opened = false;
     match want {
         Some(true) if !st.guard.on => {
-            // asked again after it was rolled back or turned off by hand: only when the panel asks anew
-            if st.guard.note.is_empty() {
+            // asked again after it was rolled back or turned off by hand: only when the panel asks anew. Not while the ports of
+            // the tunnels here are unknown: it would cut them (tried again on the next round)
+            if st.guard.note.is_empty() && tunnel_wants().is_some() {
                 forget_ssh_ports();
                 let need = needed(&st);
                 match enable(&need) {

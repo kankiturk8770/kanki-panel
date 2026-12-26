@@ -90,14 +90,20 @@ impl WgConf {
 
     /// The wireguard:// link (AmneziaWG has no link other apps read)
     pub fn uri(&self, name: &str) -> String {
+        // (no spaces: an app may split the list at the commas and take each part as it is)
+        let dns = match self.dns.replace(' ', "") {
+            d if d.is_empty() => d,
+            d => format!("&dns={}", pct(&d)),
+        };
         format!(
-            "wireguard://{}@{}?publickey={}&presharedkey={}&address={}&mtu={}#{}",
+            "wireguard://{}@{}?publickey={}&presharedkey={}&address={}&mtu={}{}#{}",
             pct(&self.key),
             self.endpoint,
             pct(&self.peer),
             pct(&self.psk),
             pct(&format!("{}/32", self.ip)),
             self.mtu,
+            dns,
             pct(name)
         )
     }

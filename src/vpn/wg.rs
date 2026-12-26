@@ -233,6 +233,11 @@ fn tool(proto: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// The interface of a core
+pub fn iface(proto: &str) -> &'static str {
+    tool(proto).1
+}
+
 pub fn iface_pub(proto: &str) -> String {
     let (t, i) = tool(proto);
     run(t, &["show", i, "public-key"], None).unwrap_or_default()

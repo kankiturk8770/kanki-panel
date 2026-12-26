@@ -11,8 +11,9 @@ fn node(app: &App) -> Node {
 /// The node's clock runs 100 seconds behind the panel's
 #[test]
 fn a_key_is_one_device_unless_two_take_it_from_each_other() {
+    let none = HashSet::new();
     let at = |uid: i64, rx: i64, st: &PeerStat| {
-        key_devices((uid, "kd", "wg"), st, rx, (9_900, 100))
+        key_devices((uid, "kd", "wg"), st, rx, (9_900, 100), &none)
             .into_iter()
             .map(|d| (d.dev, d.since, d.last))
             .collect::<Vec<_>>()
@@ -44,7 +45,7 @@ fn a_key_is_one_device_unless_two_take_it_from_each_other() {
     );
     // the second one's app was started again: the same device from another port, and both ports are its addresses
     st.eps.push(ep("2.2.2.2:3", 9_895, 9_900));
-    let d = key_devices((-101, "kd", "wg"), &st, 5_000, (9_900, 100));
+    let d = key_devices((-101, "kd", "wg"), &st, 5_000, (9_900, 100), &none);
     assert_eq!((d.len(), d[1].since, d[1].last), (2, 9_992, 10_000));
     assert_eq!(d[1].addrs, ["2.2.2.2:2", "2.2.2.2:3"]);
     // two phones in one home: only the port tells them apart
@@ -52,13 +53,109 @@ fn a_key_is_one_device_unless_two_take_it_from_each_other() {
         ep("[2001:db8::1]:1", 9_000, 9_890),
         ep("[2001:db8::1]:2", 9_892, 9_899),
     ];
-    let d = key_devices((-101, "kd", "wg"), &st, 5_000, (9_900, 100));
+    let d = key_devices((-101, "kd", "wg"), &st, 5_000, (9_900, 100), &none);
     assert_eq!((d.len(), d[1].dev.as_str()), (2, "[2001:db8::1]:2"));
     // an app's ping: a handshake and nothing else
     assert_eq!(at(-102, 180, &st)[0].2, 0);
     // a session that is over
     st.handshake = 9_700;
     assert!(at(-101, 5_000, &st).is_empty());
+}
+
+/// Through a tunnel the server sees the tunnel: one key's packets come from port after port of it, and the next user's come
+/// from the same ones later. That is one device, and nobody is blocked for it
+#[test]
+fn what_comes_through_a_tunnel_is_one_device_and_never_blocked() {
+    let app = crate::test_app();
+    let n = node(&app);
+    let u = app
+        .db
+        .create_user("tun", 0.0, 30, 1, "wg", "", "", 0)
+        .unwrap();
+    // an Iran server entered by address, one entered by name whose address was looked up
+    crate::agents::save_servers(
+        &app,
+        &[crate::agents::TServer {
+            id: "ir1".into(),
+            addr: "5.6.7.8".into(),
+            ..Default::default()
+        }],
+    );
+    app.db.set("exit_geo", r#"{"srv:ir2":{"ip":"5.6.7.9"}}"#);
+    let own = crate::agents::own_ips(&app);
+    let ep = |a: &str| Ep {
+        at: a.into(),
+        first: 9_890,
+        last: 9_899,
+    };
+    let devices = |eps: &[&str]| {
+        let st = PeerStat {
+            handshake: 9_850,
+            flips: 6,
+            eps: eps.iter().map(|a| ep(a)).collect(),
+            ..Default::default()
+        };
+        key_devices((u.id, "n1", "wg"), &st, 50_000, (9_900, 100), &own)
+            .into_iter()
+            .map(|d| (d.dev, d.addrs))
+            .collect::<Vec<_>>()
+    };
+    let one = [(String::new(), vec![])];
+    for far in [
+        ["127.0.0.1:40001", "127.0.0.1:40002"],
+        ["10.88.3.2:1024", "100.64.0.1:1025"],
+        ["[fd00::2]:1", "[::1]:2"],
+        ["5.6.7.8:1024", "5.6.7.8:1025"],
+        ["5.6.7.8:1024", "5.6.7.9:1024"],
+        ["[::ffff:5.6.7.8]:1", "192.168.0.2:1"],
+    ] {
+        assert_eq!(devices(&far), one, "{:?}", far);
+    }
+    // a second phone that connects straight to the server is a device of its own, and the only one with an address
+    assert_eq!(
+        devices(&["5.6.7.8:1024", "1.2.3.4:9", "5.6.7.8:1025"]),
+        [
+            (String::new(), vec![]),
+            ("1.2.3.4".to_string(), vec!["1.2.3.4:9".to_string()])
+        ]
+    );
+    // addresses noted before the server was known to be ours do not reach the block list any more
+    let mut p = Places::default();
+    let (answered, lists) = (HashSet::from(["n1".to_string()]), HashSet::new());
+    let max = HashMap::from([(u.id, 1)]);
+    let seen = |dev: &str, addrs: &[&str], since: i64, last: i64| Seen {
+        user: u.id,
+        node: "n1".into(),
+        proto: "wg".into(),
+        dev: dev.into(),
+        addrs: addrs.iter().map(|x| x.to_string()).collect(),
+        since,
+        last,
+    };
+    for i in 1..=4 {
+        let now = 1_000 + i * 30;
+        let round = Round {
+            answered: &answered,
+            lists: &lists,
+            max: &max,
+            now,
+        };
+        p.round(
+            &[
+                seen("9.9.9.9", &["9.9.9.9:1"], 901, now),
+                seen("5.6.7.8", &["5.6.7.8:1024", "5.6.7.8:1025"], 902, now),
+                seen("1.2.3.4", &["1.2.3.4:9"], 903, now),
+            ],
+            &round,
+        );
+    }
+    let block = |own: &HashSet<IpAddr>| desired_for(&app, &p, &app.db.users(), &n, own).0.block;
+    assert_eq!(
+        block(&HashSet::new()).len(),
+        3,
+        "two devices without a place"
+    );
+    assert_eq!(block(&own), ["wg 1.2.3.4:9"]);
 }
 
 #[test]
@@ -181,7 +278,7 @@ fn the_servers_hear_who_goes_on_and_who_does_not() {
         .create_user("full", 0.0, 30, 1, "hy2", "", "", 0)
         .unwrap();
     let ask = |p: &Places| {
-        let (req, _) = desired_for(&app, p, &app.db.users(), &n);
+        let (req, _) = desired_for(&app, p, &app.db.users(), &n, &HashSet::new());
         (
             req.hy2.values().any(|x| x == "full"),
             req.limits.get("full").copied(),

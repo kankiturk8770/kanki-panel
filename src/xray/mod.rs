@@ -153,10 +153,7 @@ fn remove_all(old_domains: Vec<String>) -> Result<(), String> {
     }
     // removed from this server: its ports are closed and its certificates are no longer renewed
     crate::fw::close("xray");
-    if let Err(e) = guard::loopback_guard(None) {
-        errs.push(e);
-    }
-    if let Err(e) = guard::cdn_guard(&Value::Null) {
+    if let Err(e) = guard::set(None) {
         errs.push(e);
     }
     for d in old_domains {
@@ -287,8 +284,7 @@ pub fn deploy(
         .into_iter()
         .map(|(p, udp)| crate::fw::rule(p, udp));
     crate::fw::sync("xray", rules);
-    guard::loopback_guard(Some(&c.config))?;
-    guard::cdn_guard(&c.config)?;
+    guard::set(Some(&config))?;
     // missing certificates: deploy again on the next round (certbot waits 10 minutes after a failure)
     std::fs::write(
         VER_FILE,
@@ -475,11 +471,20 @@ pub fn needed_ports() -> Vec<(u16, bool)> {
     inbound_ports(&running_conf())
 }
 
+/// The guards around Xray are in the kernel (4.5.3): asked at startup, before anything waits, and with every status, so a
+/// reboot never leaves a CDN-only port open to everyone. Blocking.
+pub fn heal_guards() {
+    if std::path::Path::new(UNIT).exists() {
+        guard::heal(running_conf);
+    }
+}
+
 /// What the agent reports about Xray on this server (Null = not installed here). Blocking.
 pub fn status() -> Value {
     if !std::path::Path::new(UNIT).exists() {
         return Value::Null;
     }
+    heal_guards();
     let active = running();
     if active {
         for r in [meter::collect(), live::verify()] {
@@ -489,9 +494,6 @@ pub fn status() -> Value {
         }
     }
     let conf = running_conf();
-    if active {
-        guard::heal_loopback_guard(&conf);
-    }
     let errors = cert_errors()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

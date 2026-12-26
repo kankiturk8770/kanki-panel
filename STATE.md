@@ -1,12 +1,18 @@
 # STATE
 
+## 4.5.3 — a reboot opens nothing, and nobody is shut out for another's port
+- `vpn/kept.rs` = what a server keeps of the last sync (`last-sync.json`) and how it comes back without the panel: isolation → block list → hop ports → per interface MTU, then keys. `xray::heal_guards` puts both Xray guards back (`guard::heal`, one mutex), at the start and with every `status()`.
+- Device limit: an endpoint that is a tunnel's (private, or an address of ours: `agents::own_ips`) is one device and never in the block list (`connlimit::own_address`). `hy2meter::Door` = one `/online` list for all logins (1 s fresh, 30 s as a fallback).
+- Firewall: `fw::tunnel_wants` is None when kanki-tunnel's state does not read (`.bak` first): nothing is closed then. `fw::udp_in_use` = every UDP port taken here, ranges too; `hy2conf::hop` leaves those out and stands last in PREROUTING.
+- Services: `Restart=on-failure` + `RestartForceExitStatus=0` (`admin::SERVICE_RULES` = install.sh `unit_file`); the program restarts itself through systemd (`util::restart_me`), so `RestartSteps` counts crashes only. The tests in `core/setup.rs` hold install.sh and the program together (unit, Hysteria's drop-in, certificate hook, `update`).
+
 ## 4.5.2 — back to 4.5.0
 - The nine commits of 4.5.1 (`f21a109` to `6425321`) are reverted whole; the code is 4.5.0's and the work stays in the history.
 - `db::migrate::migrate_labels_back`: where 4.5.1 ran (mark `plan_labels_v2`), its plan label is taken back once and the mark goes.
 
 ## 4.5.0 — configs named by country and number, an MTU that fits every tunnel
 - `panel/api/v2.rs` = the one list of an account's V2Ray configs (Xray and Hysteria2) for the subscription, the page, the bots and the app: `v2_confs` groups by country, straight → CDN → tunnel, numbered on: `🇸🇪 Sweden · 1`, `… · 4 (🇮🇷 Tunnel)`, `… (CDN)`, the admin's own name of an address as `(note)`. `xray/panel/links.rs::links_meta` only says where each link goes (`LinkMeta`); `client::with_name` writes the name into a link.
-- `vpn/mtu.rs`: a config through an AmneziaWG or GRE tunnel fits that tunnel too: `tunnelapi::narrowest` over every way that brings the port, from the `mtu` both ends report (kanki-tunnel 4.3; before it, the setting or 1360, wrapped 1280). The report names the tunnel that sets the limit. The tunnel form leaves the MTU empty = automatic.
+- `vpn/mtu.rs`: a config through an AmneziaWG or GRE tunnel fits that tunnel too: `tunnelapi::narrowest` over every way that brings the port, from the `mtu` both ends report (kanki-tunnel 4.3; before it, the setting or 1360, wrapped 1500). The report names the tunnel that sets the limit. The tunnel form leaves the MTU empty = automatic.
 
 ## 4.4.0 — a lean bot, one place for gifts, one receipt at a time
 - `src/bot/sales/` (module `crate::bot`): one file a task, `Bot` in `mod.rs` is the state they share. Buying: `buy` (menus, invoice) → `checkout` (`METHODS` card/ton/stars) → `receipt` | `ton` | `stars` → `order` (`new_order`, `decide`) → `deliver` (one transaction). `callback.rs` = every button, `message.rs` = every text; owner: `admin.rs` (menu, `CHANGES` → audit `telegram:<id>`), `admin_{money,users,plans,settings,look,guides}`, `apps`, `gift`. Tests: `sales/tests/` by theme; `walk()` taps every button of the owner's and the customer's pages.
