@@ -184,29 +184,31 @@ pub(crate) async fn node_call(
     // 3.85.2: over plain http a body is sealed (only for a node that said it opens sealed bodies), and so is its answer
     let seal = body.is_some() && plain_http(addr) && node_seals(app, key);
     let build = |bare: bool| -> Result<(reqwest::RequestBuilder, String), String> {
-        let raw = body.clone().unwrap_or_default();
+        let mut raw = body.clone().unwrap_or_default();
+        let nonce = crate::sign::new_nonce();
         let mut rb = c.request(method.clone(), &url).timeout(timeout);
         if seal && !bare {
-            let nonce = crate::sign::new_nonce();
-            let sealed = crate::sign::seal_body(token, crate::sign::Way::Request, &nonce, &raw)
+            raw = crate::sign::seal_body(token, crate::sign::Way::Request, &nonce, &raw)
                 .ok_or_else(|| format!("{}: the request could not be sealed", addr))?;
-            let hs = crate::sign::headers_with(token, &nonce, method.as_str(), path, &sealed);
-            rb = rb
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .header(crate::sign::ENC, crate::sign::ENC_V1)
-                .body(sealed);
-            return Ok((hs.into_iter().fold(rb, |rb, (k, v)| rb.header(k, v)), nonce));
+            rb = rb.header(crate::sign::ENC, crate::sign::ENC_V1);
+        }
+        let mut hs = crate::sign::headers_with(token, &nonce, method.as_str(), path, &raw);
+        hs.extend(crate::sign::size_header(
+            token,
+            &hs,
+            method.as_str(),
+            path,
+            raw.len(),
+        ));
+        if bare {
+            hs.push(("x-node-token", token.to_string()));
         }
         if body.is_some() {
             rb = rb
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(raw.clone());
+                .body(raw);
         }
-        let (mut rb, nonce) = crate::sign::sign_nonce(rb, token, method.as_str(), path, &raw);
-        if bare {
-            rb = rb.header("X-Node-Token", token);
-        }
-        Ok((rb, nonce))
+        Ok((hs.into_iter().fold(rb, |rb, (k, v)| rb.header(k, v)), nonce))
     };
     let (rb, nonce) = build(false)?;
     let r = rb.send().await.map_err(|e| node_err(addr, &e))?;

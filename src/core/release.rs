@@ -125,10 +125,15 @@ pub struct Verified {
 impl Verified {
     /// The version named in a trusted comment `kanki-panel <version>` (what the release workflow signs)
     pub fn version(&self) -> Option<String> {
+        self.version_of("kanki-panel")
+    }
+
+    /// The version of `program` in a trusted comment `<program> <version>`
+    pub fn version_of(&self, program: &str) -> Option<String> {
         let rest = self
             .trusted
             .split_whitespace()
-            .skip_while(|w| *w != "kanki-panel")
+            .skip_while(|w| *w != program)
             .nth(1)?;
         let v = rest.trim_start_matches('v');
         (!v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
@@ -186,6 +191,17 @@ pub fn verify_update(data: &[u8], sig_text: &str) -> Result<Verified, String> {
         .ok_or("this build has no update signing key (KANKI_UPDATE_PUBKEY): update it by hand")?;
     let pk = PublicKey::parse(k)?;
     verify(&pk, data, sig_text)
+}
+
+/// The key kanki-tunnel's releases are signed with (the secret half is a secret of that repository; its install.sh
+/// holds the same one as KT_PUBKEY)
+pub const TUNNEL_KEY: &str = "RWSqUgWyTT9NUrzBUToxRNh1fkFZIj7o2m/63LT9JwKxjgrn4gMok9BJ";
+
+/// A kanki-tunnel program against `key`: the version it was signed as
+pub fn verify_tunnel(key: &str, data: &[u8], sig_text: &str) -> Result<String, String> {
+    verify(&PublicKey::parse(key)?, data, sig_text)?
+        .version_of("kanki-tunnel")
+        .ok_or_else(|| "it is not the signature of a kanki-tunnel release".into())
 }
 
 /// Where the signature of the program that runs here is kept (served to the agents with the program)
@@ -349,6 +365,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pinned_hashes_are_well_formed() {
+        assert!(PublicKey::parse(TUNNEL_KEY).is_ok());
         for (_, h) in HY2_SHA256.iter().chain(XRAY_SHA256).chain(CADDY_SHA256) {
             assert!(
                 h.len() == 64

@@ -74,12 +74,12 @@ pub fn swap_program_as(
     })
 }
 
-/// Runs `<path> version` and expects "`name_word` <version>" (kanki-panel, kanki-tunnel) within `limit`
+/// Runs `<path> version` and expects "`name_word` <version>" (kanki-panel, kanki-tunnel) within `limit`: the version
 pub fn check_program_as(
     path: &std::path::Path,
     limit: std::time::Duration,
     name_word: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     use std::io::Read;
     // a file written just now can be "busy" for a moment: a fork of another thread made while it was open for
     // writing holds a copy of that descriptor until its exec closes it
@@ -119,19 +119,16 @@ pub fn check_program_as(
     if let Some(mut o) = child.stdout.take() {
         let _ = o.read_to_string(&mut out);
     }
-    if status.success()
-        && out
-            .trim_start()
-            .strip_prefix(name_word)
-            .is_some_and(|r| r.starts_with(' '))
-    {
-        Ok(())
-    } else {
-        Err(format!(
-            "it answered {:?}",
-            out.trim().chars().take(80).collect::<String>()
-        ))
-    }
+    out.trim_start()
+        .strip_prefix(name_word)
+        .filter(|r| status.success() && r.starts_with(' '))
+        .map(|r| r.split_whitespace().next().unwrap_or("").to_string())
+        .ok_or_else(|| {
+            format!(
+                "it answered {:?}",
+                out.trim().chars().take(80).collect::<String>()
+            )
+        })
 }
 
 /// Temporary files of updates that were cut off (a crash, a full disk) are removed; one younger than

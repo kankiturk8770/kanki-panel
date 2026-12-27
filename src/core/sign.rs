@@ -117,6 +117,72 @@ pub fn headers_with(
     vec![(TS, ts.to_string()), (NONCE, nonce), (SIG, sig)]
 }
 
+/// 4.6.1: the size of a request's body, signed on its own: a node reads a big body (a sync of many users) only from who
+/// has its token, and knows that before it reads a byte. `hs`: the request's own signature headers (`headers_with`).
+///
+///   x-kanki-size: hex(HMAC-SHA256(secret, "kanki-size-v1\n{ts}\n{nonce}\n{METHOD}\n{path}\n{bytes}"))
+pub const SIZE: &str = "x-kanki-size";
+
+fn size_mac(
+    secret: &str,
+    ts: &str,
+    nonce: &str,
+    method: &str,
+    path: &str,
+    bytes: usize,
+) -> Option<HmacSha256> {
+    let mut m = HmacSha256::new_from_slice(secret.as_bytes()).ok()?;
+    m.update(
+        format!(
+            "kanki-size-v1\n{}\n{}\n{}\n{}\n{}",
+            ts,
+            nonce,
+            method.to_ascii_uppercase(),
+            path,
+            bytes
+        )
+        .as_bytes(),
+    );
+    Some(m)
+}
+
+pub fn size_header(
+    secret: &str,
+    hs: &[(&'static str, String)],
+    method: &str,
+    path: &str,
+    bytes: usize,
+) -> Option<(&'static str, String)> {
+    let get = |k: &str| hs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
+    let m = size_mac(secret, get(TS)?, get(NONCE)?, method, path, bytes)?;
+    Some((SIZE, hex::encode(m.finalize().into_bytes())))
+}
+
+/// Whether the sender of these headers has `secret` and said it sends `bytes` now. Only the size: the request itself is
+/// checked by `verify` when its body is there
+pub fn size_signed(
+    secret: &str,
+    h: &axum::http::HeaderMap,
+    method: &str,
+    path: &str,
+    bytes: usize,
+    now: i64,
+) -> bool {
+    let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let fresh = get(TS).parse::<i64>().is_ok_and(|t| in_window(t, now));
+    if secret.is_empty() || !fresh {
+        return false;
+    }
+    let (Ok(sig), Some(m)) = (
+        hex::decode(get(SIZE)),
+        size_mac(secret, get(TS), get(NONCE), method, path, bytes),
+    ) else {
+        return false;
+    };
+    // constant time
+    m.verify_slice(&sig).is_ok()
+}
+
 /// Adds the headers to a reqwest request, and gives the request's nonce (to check the signed answer with,
 /// `verify_reply`)
 pub fn sign_nonce(
@@ -437,7 +503,8 @@ fn body_key(secret: &str, way: Way) -> Option<chacha20poly1305::Key> {
 
 /// 3.85.2: a body to or from a node reached over plain http is sealed with a key made from the node's token
 /// (ChaCha20-Poly1305): signing keeps a body from being changed, this keeps it from being read (a sync carries
-/// every user's keys and passwords). `nonce` is the request's signature nonce, bound in, so a body cannot be moved
+/// every user's keys and passwords). 4.6.1: the panel's answer to a server agent too (a CDN in front of the panel
+/// opens its TLS). `nonce` is the request's signature nonce, bound in, so a body cannot be moved
 /// to another request. The result is 12 random bytes, then the ciphertext. Empty secret: None.
 pub fn seal_body(secret: &str, way: Way, nonce: &str, plain: &[u8]) -> Option<Vec<u8>> {
     use chacha20poly1305::aead::{Aead, KeyInit, Payload};

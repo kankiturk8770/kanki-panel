@@ -1,8 +1,11 @@
 # STATE
 
-## 4.6.1 — what the servers say to the panel
+## 4.6.1 — what the servers and the panel say to each other
 - `nodecall.rs`: a node's answer is read up to `NODE_ANSWER_MAX` (64 MiB, what an agent signs at most) and dropped there; before, a server that was taken over could fill the panel's memory within the time limit of a sync.
 - `sign::refusal_words`: a refusal is told with its reason on both sides (the panel's events and log, the agent's journal). A clock more than 5 minutes off is named; it read «the answer is not signed», or only «401». The reason is for reading: an unsigned refusal still counts for nothing.
+- `agents/ktupdate.rs`: kanki-tunnel's program is taken only with its signature (`release::TUNNEL_KEY`, the same key as `KT_PUBKEY` in its install.sh) and never an older one: the panel checks on download, every agent again before it installs. `resume`: an update under way whose signature this panel does not hold is fetched again at start. A new key: the panel's release first, then kanki-tunnel's.
+- `report.rs` `sealed_json` / `agent.rs` `open_answer`: the answer to a report is sealed with the server's token when the agent asks for it (`"seal": true`, inside the signed report); it holds the Xray users' keys, and on the reserve address (`cdn.rs`) the CDN opens the TLS. The report itself (state, traffic by user number, log lines) is only signed.
+- `sign::SIZE`: a node reads more than 2 MB only when the panel signed for that size beforehand, up to `NODE_SYNC_MAX` (32 MiB); a sync of some 6000 users ended at 2 MB before.
 - `App::http_insecure` (a client that checked no certificate, used by nothing since the pins) is gone.
 
 ## 4.6.0 — the panel in one design, phone first

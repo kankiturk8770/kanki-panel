@@ -158,11 +158,20 @@ pub(super) async fn agent_kt_binary(
             "kanki-tunnel is published for x86_64 only; update it by hand",
         );
     }
-    let (bytes, sum) = match ktupdate::program(&app) {
-        Ok(x) => x,
+    let p = match ktupdate::program(&app) {
+        Ok(p) => p,
         Err(e) => return err(StatusCode::CONFLICT, &e),
     };
-    signed_answer(&s.token, &h, StatusCode::OK, &[("x-sha256", sum)], bytes)
+    signed_answer(
+        &s.token,
+        &h,
+        StatusCode::OK,
+        &[
+            ("x-sha256", p.sha),
+            ("x-minisig", crate::util::b64(p.sig.as_bytes())),
+        ],
+        p.bytes,
+    )
 }
 
 /// One click: updates every node, asks every tunnel-only server to update from the panel, then the
@@ -220,7 +229,7 @@ pub(crate) async fn run_update_all(app: &Arc<App>) -> Value {
     // kanki-tunnel: the latest release for the agents (each machine that runs it takes it when its program differs)
     // and for this server's own controller and agent, before the panel restarts itself below
     let tunnel = match ktupdate::fetch(&app).await {
-        Ok(_) => {
+        Ok(()) => {
             ktupdate::open_window(&app);
             ktupdate::install_here(&app).await
         }

@@ -283,9 +283,27 @@ async fn read_reply(res: reqwest::Result<reqwest::Response>, token: &str, nonce:
         Err(e) => return Reply::Unreachable(crate::pin::error_text(&e)),
     };
     let (status, h) = (r.status(), r.headers().clone());
-    match r.bytes().await {
+    match crate::util::body_capped(r, crate::api::NODE_REPLY_MAX).await {
         Ok(b) => classify(token, nonce, status, &h, &b),
-        Err(e) => Reply::Unreachable(crate::pin::error_text(&e)),
+        Err(e) => Reply::Unreachable(e),
+    }
+}
+
+/// 4.6.1: the plain text of a checked answer: opened when the panel sealed it (`"seal": true` in the report asks for
+/// that; a panel from before answers in the clear)
+fn open_answer(
+    token: &str,
+    nonce: &str,
+    h: &reqwest::header::HeaderMap,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    match h.get(crate::sign::ENC).map(|v| v.to_str().unwrap_or("")) {
+        None => Ok(body.to_vec()),
+        Some(crate::sign::ENC_V1) => {
+            crate::sign::open_body(token, crate::sign::Way::Reply, nonce, body)
+                .ok_or_else(|| "the panel's sealed answer does not open".into())
+        }
+        Some(_) => Err("the panel's answer is sealed in an unknown way".into()),
     }
 }
 
@@ -306,7 +324,11 @@ fn classify(
     if status == 410 {
         return Reply::Gone;
     }
-    match serde_json::from_slice::<Value>(body) {
+    let plain = match open_answer(token, nonce, h, body) {
+        Ok(p) => p,
+        Err(e) => return Reply::Unreachable(e),
+    };
+    match serde_json::from_slice::<Value>(&plain) {
         Ok(v) if v.is_object() => Reply::Answer(v),
         _ => Reply::Unreachable("the answer is not the panel's JSON".into()),
     }
@@ -460,14 +482,9 @@ async fn update_from_panel(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_lowercase();
-    // 3.69: the release signature of the program (base64 of its .minisig), checked with the key built into this
-    // agent before the file is ever started; a panel without one (installed by hand, an older one) is refused
-    let sig = r
-        .headers()
-        .get("x-minisig")
-        .and_then(|v| v.to_str().ok())
-        .and_then(crate::util::b64decode)
-        .map(|b| String::from_utf8_lossy(&b).to_string());
+    // 3.69: the release signature of the program, checked with the key built into this agent before the file is ever
+    // started; a panel without one (installed by hand, an older one) is refused
+    let sig = sent_signature(&rh);
     let bytes = r.bytes().await.map_err(|e| e.to_string())?;
     check_reply(token, &nonce, &rh, status, &bytes)?;
     if want.is_empty() || !crate::release::matches(&bytes, &want) {
@@ -496,6 +513,14 @@ async fn update_from_panel(
     crate::util::restart_me();
 }
 
+/// The release signature that comes with a program (`x-minisig`: base64 of its .minisig)
+fn sent_signature(h: &reqwest::header::HeaderMap) -> Option<String> {
+    h.get("x-minisig")
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::util::b64decode)
+        .map(|b| String::from_utf8_lossy(&b).to_string())
+}
+
 /// kanki-tunnel's program `want` (sha256) from the panel, when this machine runs another one
 async fn kt_from_panel(
     http: &reqwest::Client,
@@ -504,7 +529,7 @@ async fn kt_from_panel(
     token: &str,
     want: &str,
 ) -> Result<crate::agents::ktupdate::Done, String> {
-    use crate::agents::ktupdate::{self as kt, Done, Install};
+    use crate::agents::ktupdate::{self as kt, Done, Install, Program};
     let have = tokio::task::spawn_blocking(|| kt::installed(&Install::here()))
         .await
         .map_err(|e| e.to_string())?;
@@ -543,14 +568,21 @@ async fn kt_from_panel(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_lowercase();
-    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = crate::util::body_capped(r, kt::MAX_PROGRAM).await?;
     check_reply(token, &nonce, &rh, status, &bytes)?;
-    // the program the panel announced, and the one it sent, are the same file
+    // the program the panel announced and the one it sent are the same file
     if sum != want {
         return Err("the panel sent another program than it announced: not installed".into());
     }
-    let want = want.to_string();
-    tokio::task::spawn_blocking(move || kt::install(&Install::here(), &bytes, &want))
+    // 4.6.1: the signature of the release, which this agent checks itself; a panel before that sends none
+    let sig = sent_signature(&rh)
+        .ok_or("the panel sent no signature of kanki-tunnel: not installed (update the panel)")?;
+    let p = Program {
+        bytes,
+        sha: sum,
+        sig,
+    };
+    tokio::task::spawn_blocking(move || kt::install(&Install::here(), &p))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -699,7 +731,7 @@ pub async fn run(version: &str) {
         let node = off_thread("node key", node_digest)
             .await
             .unwrap_or_default();
-        let mut body = json!({ "node": node, "id": id, "version": version, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
+        let mut body = json!({ "seal": true, "node": node, "id": id, "version": version, "xray_ver": xray_ver, "xray": xray_st, "subsrv": subsrv.status(), "fw": fw_st, "listen": listen, "setup": setup_st, "stats": stats });
         // the last warnings and errors of Kanki's services here, once a minute, for the panel's Logs page (3.58.1)
         if logs_at.elapsed() >= std::time::Duration::from_secs(60) {
             logs_at = std::time::Instant::now();
@@ -1065,6 +1097,64 @@ mod reply_tests {
             classify(tok, "n1", code(401), &h(&[]), expired.as_bytes()),
             Reply::Refused(401, why) if why.contains("clock")
         ));
+    }
+
+    /// 4.6.1: a report's answer (it holds the users' keys) cannot be read on the way, by the CDN of the panel's reserve
+    /// address: sealed for this server and this report. An agent from before, which does not ask for it, reads it as ever
+    #[tokio::test]
+    async fn the_answer_to_a_report_is_sealed_for_this_server() {
+        use tower::ServiceExt;
+        let app = crate::test_app();
+        let tok = "agent-secret-for-sealing-0123456789abcd";
+        crate::agents::save_servers(
+            &app,
+            &[crate::agents::TServer {
+                id: "se1".into(),
+                name: "se1".into(),
+                token: tok.into(),
+                signed: true,
+                ..Default::default()
+            }],
+        );
+        let ask = |seal: Value| {
+            let app = app.clone();
+            async move {
+                let raw = json!({ "id": "se1", "version": "4.6.1", "seal": seal }).to_string();
+                let path = crate::agents::REPORT_PATH;
+                let nonce = crate::sign::new_nonce();
+                let hs = crate::sign::headers_with(tok, &nonce, "POST", path, raw.as_bytes());
+                let rq = hs
+                    .into_iter()
+                    .fold(axum::http::Request::post(path), |r, (k, v)| r.header(k, v))
+                    .body(axum::body::Body::from(raw))
+                    .unwrap();
+                let r = crate::api::master_router(app).oneshot(rq).await.unwrap();
+                assert_eq!(r.status(), 200);
+                let mut m = reqwest::header::HeaderMap::new();
+                for (k, v) in r.headers() {
+                    m.insert(
+                        reqwest::header::HeaderName::from_bytes(k.as_str().as_bytes()).unwrap(),
+                        reqwest::header::HeaderValue::from_bytes(v.as_bytes()).unwrap(),
+                    );
+                }
+                let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+                let now = crate::util::now();
+                crate::sign::verify_reply(tok, &nonce, &m, 200, &b, now).unwrap();
+                (nonce, m, b.to_vec())
+            }
+        };
+        let in_clear = |b: &[u8]| b.windows(9).any(|w| w == b"\"tunnels\"");
+        let (nonce, m, b) = ask(json!(true)).await;
+        assert!(!in_clear(&b), "the answer went out in the clear");
+        let v: Value = serde_json::from_slice(&open_answer(tok, &nonce, &m, &b).unwrap()).unwrap();
+        assert_eq!(v["tunnels"], json!([]));
+        assert!(open_answer("another-token", &nonce, &m, &b).is_err());
+        assert!(open_answer(tok, &crate::sign::new_nonce(), &m, &b).is_err());
+        for older in [Value::Null, json!(false)] {
+            let (nonce, m, b) = ask(older).await;
+            assert!(in_clear(&b));
+            assert_eq!(open_answer(tok, &nonce, &m, &b).unwrap(), b);
+        }
     }
 
     #[test]

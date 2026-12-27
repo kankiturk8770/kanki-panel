@@ -1,7 +1,14 @@
-# v4.6.1 — what the servers say to the panel
+# v4.6.1 — what the servers and the panel say to each other
 
 A review of every connection: panel and servers, tunnels, subscription links, and what goes out to the internet.
 
+- kanki-tunnel's program is signed (from kanki-tunnel 4.3.2): the panel and every server check it themselves, and refuse
+  a program without the right signature, or an older one. Before, whoever could change its release page on GitHub could run
+  a program of their own on every server.
+- What the panel sends a server (the keys of the Xray users are in it) is sealed for that server. Before, a CDN in front of
+  the panel's reserve address could read it.
+- A server takes many more users: the list the panel sends may be 32 MB instead of 2 MB (from some 6,000 users to some
+  90,000).
 - A server whose clock is wrong is called that, in the events of the panel and in the server's own log. Before, it only looked
   switched off, or the message read as if somebody sat in the middle.
 - A server that was taken over can no longer fill the panel's memory with an answer that never ends.

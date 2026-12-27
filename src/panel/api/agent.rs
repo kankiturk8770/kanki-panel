@@ -16,7 +16,9 @@ pub fn node_router(app: Arc<App>) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(
             app.clone(),
             node_signed,
-        ));
+        ))
+        // what `node_signed` let through is read whole
+        .layer(axum::extract::DefaultBodyLimit::max(NODE_SYNC_MAX));
     Router::new()
         .merge(agent)
         // the Hysteria server of this machine (it cannot sign): loopback and its own key, see `hy2_auth`
@@ -25,8 +27,32 @@ pub fn node_router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// The largest request a node takes (a sync carries every user of the panel)
+/// The largest request a node reads from anybody, before it knows who sends it
 pub(super) const NODE_BODY_MAX: usize = 2 * 1024 * 1024;
+/// 4.6.1: … and from the panel, whose signed size comes first (`sign::SIZE`): a sync carries every user of the panel, some
+/// 350 bytes each with all cores. Before, some 6000 users were the end: the node refused the sync
+pub(crate) const NODE_SYNC_MAX: usize = 32 << 20;
+
+/// How much of this request's body is read: more than `NODE_BODY_MAX` only when the panel signed for that size
+fn body_limit(secret: &str, parts: &axum::http::request::Parts, path: &str) -> usize {
+    parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| (NODE_BODY_MAX..=NODE_SYNC_MAX).contains(n))
+        .filter(|n| {
+            crate::sign::size_signed(
+                secret,
+                &parts.headers,
+                parts.method.as_str(),
+                path,
+                *n,
+                now(),
+            )
+        })
+        .unwrap_or(NODE_BODY_MAX)
+}
 
 /// A request to this node's agent must be signed by the panel with the node token (`sign`): an unsigned
 /// one (the bare token of before 3.65 too), an old one, a changed one or one seen before is refused with
@@ -42,15 +68,16 @@ pub(super) async fn node_signed(
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, NODE_BODY_MAX).await else {
-        return err(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
-    };
     let path = parts
         .uri
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/")
         .to_string();
+    let limit = body_limit(&want, &parts, &path);
+    let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+    };
     if let Err(r) = crate::sign::verify(
         &want,
         &parts.headers,

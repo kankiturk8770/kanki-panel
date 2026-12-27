@@ -108,6 +108,57 @@ async fn an_oversized_request_is_refused_before_it_is_read_whole() {
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
+/// 4.6.1: a sync of many users (3 MB: some 9000) reaches a node, in the clear and sealed; that much is read from nobody
+/// but the panel, and there is an end for the panel too
+#[tokio::test]
+async fn a_node_reads_a_big_request_only_from_the_panel() {
+    let node = crate::test_app_env(&[("NODE_TOKEN", NODE_TOKEN)]);
+    let router = || crate::api::node_router(node.clone());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", l.local_addr().unwrap());
+    let r = router();
+    let server = tokio::spawn(async move { axum::serve(l, r).await });
+    let panel = crate::test_app();
+    let body = json!({ "wg": "not-a-port", "pad": "x".repeat(3 << 20) });
+    for (id, info) in [("n1", "{}"), ("n2", "{\"seal\":true}")] {
+        panel.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all,info) VALUES(?1,'DE',?2,'',?3,1,'panel',1,?4)", &[&id, &addr, &NODE_TOKEN, &info]).unwrap();
+        let n = panel.db.node(id).unwrap();
+        let v = crate::nodecall::remote_post_json(&panel, &n, "/agent/ports", &body)
+            .await
+            .unwrap();
+        assert_eq!(v["ok"], json!(false), "{}: {}", id, v);
+        assert!(!v.to_string().contains("too large"), "{}: {}", id, v);
+    }
+    server.abort();
+    // (what is sent, the size it is signed for, with which key)
+    let limit = crate::api::NODE_SYNC_MAX;
+    for (len, signed_for, key) in [
+        (3 << 20, 3 << 20, "not-the-token"),
+        (3 << 20, (3 << 20) - 1, NODE_TOKEN),
+        (limit + 1, limit + 1, NODE_TOKEN),
+    ] {
+        let raw = vec![b' '; len];
+        let mut hs = crate::sign::headers(key, "POST", "/agent/ports", &raw);
+        hs.extend(crate::sign::size_header(
+            key,
+            &hs,
+            "POST",
+            "/agent/ports",
+            signed_for,
+        ));
+        let rq = hs
+            .into_iter()
+            .fold(
+                Request::post("/agent/ports").header("content-length", len),
+                |r, (k, v)| r.header(k, v),
+            )
+            .body(Body::from(raw))
+            .unwrap();
+        let (st, _) = send(router(), rq).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{} {}", len, signed_for);
+    }
+}
+
 fn add_server(app: &Arc<App>, id: &str, token: &str, signed: bool) {
     let mut list = crate::agents::servers(app);
     list.push(crate::agents::TServer {

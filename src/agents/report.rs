@@ -136,6 +136,31 @@ pub(crate) fn signed_json(token: &str, h: &HeaderMap, status: StatusCode, v: &Va
     )
 }
 
+/// 4.6.1: `signed_json`, sealed with the server's token when its agent says that it opens that: through the panel's CDN
+/// address the CDN opens the TLS, and the answer holds every Xray user's key. The report that asks for it is signed, so
+/// nobody on the way takes the wish out of it.
+fn sealed_json(token: &str, h: &HeaderMap, v: &Value) -> Response {
+    let plain = serde_json::to_vec(v).unwrap_or_default();
+    let sealed = crate::sign::nonce_of(h)
+        .and_then(|n| crate::sign::seal_body(token, crate::sign::Way::Reply, &n, &plain));
+    let Some(sealed) = sealed else {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the answer could not be sealed",
+        );
+    };
+    signed_answer(
+        token,
+        h,
+        StatusCode::OK,
+        &[
+            ("content-type", "application/octet-stream".to_string()),
+            (crate::sign::ENC, crate::sign::ENC_V1.to_string()),
+        ],
+        sealed,
+    )
+}
+
 /// GET /api/tunnels/servers/:id/health: what the server's agent said last: when, its version, each tunnel
 /// (links, error), the firewall and the machine, and what needs a look
 pub(super) async fn server_health(
@@ -366,10 +391,10 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
         crate::xray::panel::drops_on(&id),
     );
     // "tunnels": [] stops the tunnels an agent from before 4.0 still runs (they moved to kanki-tunnel)
-    signed_json(
-        &s.token,
-        &h,
-        StatusCode::OK,
-        &json!({ "tunnels": [], "node_unknown": node_unknown(&app, &s, b["node"].as_str().unwrap_or("")), "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "kt": ktupdate::wanted(&app), "upkeep": upkeep::orders_for(&app, &id, upkeep::now_ms()), "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() }),
-    )
+    let answer = json!({ "tunnels": [], "node_unknown": node_unknown(&app, &s, b["node"].as_str().unwrap_or("")), "update": update, "xray": xray, "xray_block": xray_block, "xray_drop": xray_drop, "subsrv": subsrv, "free": free, "ssl_retry": ssl_retry, "fw_close": fw_close, "fw_guard": fw_guard, "fw_confirm": fw_confirm, "fw_fresh": fw_fresh, "setup": setup, "kt": ktupdate::wanted(&app), "upkeep": upkeep::orders_for(&app, &id, upkeep::now_ms()), "panel": crate::servers::panel_url(&app), "panel_alt": crate::cdn::url(&app).into_iter().collect::<Vec<_>>() });
+    if b["seal"].as_bool() == Some(true) && crate::sign::is_signed(&h) {
+        sealed_json(&s.token, &h, &answer)
+    } else {
+        signed_json(&s.token, &h, StatusCode::OK, &answer)
+    }
 }

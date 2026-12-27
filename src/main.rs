@@ -683,6 +683,7 @@ async fn main() {
     // what every server's network card moved (the traffic table of the servers)
     tokio::spawn(srvtraffic::run(app.clone()));
     tokio::spawn(agents::local_loop(app.clone()));
+    tokio::spawn(agents::ktupdate::resume(app.clone()));
     // the kanki-tunnel controller's tunnels, agents and routes, read every 10 seconds
     tokio::spawn(tunnelapi::refresh_loop(app.clone()));
     // a node and an agent of the same machine (added apart before 3.9) are shown as one server
