@@ -39,10 +39,13 @@ pub(super) async fn overview(State(app): St, h: HeaderMap) -> Response {
         )
         .unwrap_or(0)
     });
-    let mut protos: HashMap<&str, usize> = HashMap::new();
-    for p in USER_PROTOS {
-        protos.insert(p, us.iter().filter(|u| u.has_proto(p)).count());
-    }
+    let by = |l: &[User]| -> HashMap<&str, usize> {
+        USER_PROTOS
+            .iter()
+            .map(|p| (*p, l.iter().filter(|u| u.has_proto(p)).count()))
+            .collect()
+    };
+    let (protos, trial_protos) = (by(&us), by(&trials));
     // online: a VPN session, or Xray use right now
     let online = us
         .iter()
@@ -60,7 +63,7 @@ pub(super) async fn overview(State(app): St, h: HeaderMap) -> Response {
         "expired": us.iter().filter(|u| u.enabled && (u.expired() || u.over_quota())).count(),
         "disabled": us.iter().filter(|u| !u.enabled).count(),
         "nodes": nodes.len(), "nodes_online": nodes.iter().filter(|n| n.online).count(),
-        "sales": sales.0, "revenue": sales.1, "pending_orders": pending, "protocols": protos, "trials": trials.len(),
+        "sales": sales.0, "revenue": sales.1, "pending_orders": pending, "protocols": protos, "trials": trials.len(), "trial_protocols": trial_protos,
     })).into_response()
 }
 

@@ -16,6 +16,9 @@ pub struct Mon {
     api: String,
 }
 
+/// The setting that pauses the report bot: its token stays, nothing is sent and nobody is answered until it goes on
+pub const PAUSED: &str = "mon_paused";
+
 /// The report bot's token ("" = none)
 pub fn mon_token(app: &App) -> String {
     app.db.get("mon_token").trim().to_string()
@@ -44,8 +47,13 @@ fn slot() -> &'static Mutex<Option<Arc<Mon>>> {
     R.get_or_init(|| Mutex::new(None))
 }
 
+/// The report bot, unless it is paused
 fn running() -> Option<Arc<Mon>> {
-    slot().lock().unwrap_or_else(|e| e.into_inner()).clone()
+    awake(slot().lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+fn awake(m: Option<Arc<Mon>>) -> Option<Arc<Mon>> {
+    m.filter(|m| !m.app.db.on(PAUSED))
 }
 
 /// Is the report bot on (it then sends the alerts and the daily backup)?
@@ -66,7 +74,11 @@ pub async fn notify(text: &str) {
 /// sent is a clean one. What came of it is kept for the Backup page
 pub async fn send_backup(app: &Arc<App>) -> Result<(), String> {
     let Some(m) = running() else {
-        return Err("no report bot is set (Reports › Bots): the backup is sent only by it".into());
+        return Err(if app.db.on(PAUSED) {
+            "the report bot is paused (Settings › Bots): the backup is sent only by it".into()
+        } else {
+            "no report bot is set (Settings › Bots): the backup is sent only by it".into()
+        });
     };
     let admins = m.admins.clone();
     let r = m.backup_to(&admins, &backup_caption(app)).await;
@@ -667,7 +679,7 @@ impl Mon {
             let t = now();
             let at = minutes_of(&daily_at(&self.app)).unwrap_or(9 * 60);
             let day = daily_day(t, at);
-            if day.is_none() || crate::migrate::frozen() {
+            if day.is_none() || crate::migrate::frozen() || self.app.db.on(PAUSED) {
                 continue;
             }
             let day = day.map(|d| d.to_string()).unwrap_or_default();
@@ -809,7 +821,8 @@ impl Mon {
         }
         let mut offset = 0i64;
         loop {
-            if crate::migrate::frozen() {
+            // paused, or the panel is being moved (the messages wait at Telegram)
+            if crate::migrate::frozen() || self.app.db.on(PAUSED) {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 continue;
             }

@@ -86,3 +86,34 @@ async fn an_api_token_cannot_remove_the_bot() {
     assert_eq!(r.status(), StatusCode::OK);
     assert!(crate::bot::bot_token(&app).is_empty());
 }
+
+fn which(bot: &str) -> Query<HashMap<String, String>> {
+    let mut q = HashMap::new();
+    if !bot.is_empty() {
+        q.insert("bot".to_string(), bot.to_string());
+    }
+    Query(q)
+}
+
+/// each bot has a pause of its own; a stranger and an unknown bot change nothing
+#[tokio::test]
+async fn the_two_bots_are_paused_apart() {
+    let app = crate::test_app();
+    let h = session(&app);
+    let both = |a: &App| (a.db.on("bot_paused"), a.db.on(crate::monitor::PAUSED));
+    let r = bot_pause(State(app.clone()), HeaderMap::new(), which("mon")).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = bot_pause(State(app.clone()), h.clone(), which("other")).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(both(&app), (false, false));
+    bot_pause(State(app.clone()), h.clone(), which("mon")).await;
+    assert_eq!(both(&app), (false, true));
+    // without a name it is the sales bot, as before
+    bot_pause(State(app.clone()), h.clone(), which("")).await;
+    assert_eq!(both(&app), (true, true));
+    bot_pause(State(app.clone()), h.clone(), which("mon")).await;
+    assert_eq!(both(&app), (true, false));
+    // a bot without a token has nothing to test
+    let r = bot_test(State(app.clone()), h, which("mon")).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}

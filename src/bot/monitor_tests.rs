@@ -223,3 +223,20 @@ fn a_server_alert_comes_once_after_three_bad_rounds_and_once_when_back() {
     );
     assert!(check(&app, &mut st).is_empty());
 }
+
+/// paused: the bot keeps its token, but no alert and no backup goes through it until it is on again
+#[tokio::test]
+async fn a_paused_report_bot_sends_nothing() {
+    let app = crate::test_app();
+    app.db.set("mon_token", "222:report");
+    app.db.set("mon_admins", "20");
+    let m = Mon::new(app.clone());
+    assert!(awake(m.clone()).is_some());
+    app.db.set(PAUSED, "1");
+    assert!(awake(m.clone()).is_none());
+    assert_eq!(mon_token(&app), "222:report");
+    let why = send_backup(&app).await.unwrap_err();
+    assert!(why.contains("paused"), "{}", why);
+    app.db.set(PAUSED, "0");
+    assert!(awake(m).is_some());
+}

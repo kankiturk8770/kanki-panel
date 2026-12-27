@@ -16,6 +16,7 @@ pub(super) async fn bot_get(State(app): St, h: HeaderMap) -> Response {
         // the report bot (alerts and backups, its own token)
         "mon_set": !crate::monitor::mon_token(&app).is_empty(), "mon_masked": mask(&crate::monitor::mon_token(&app)),
         "mon_admins": app.db.get("mon_admins"), "mon_username": app.db.get("mon_username"),
+        "mon_paused": app.db.on(crate::monitor::PAUSED),
         "mon_online": crate::util::now() - app.db.get("mon_alive").parse::<i64>().unwrap_or(0) < 120, "mon_error": app.db.get("mon_error"),
     })).into_response()
 }
@@ -137,6 +138,7 @@ pub(super) async fn bot_put(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
         put("mon_token", "");
         put("mon_username", "");
         put("mon_alive", "");
+        put(crate::monitor::PAUSED, "0");
     }
     // the bots read these at start: the panel restarts only when one of them changed
     if changed {
@@ -186,9 +188,26 @@ pub async fn tg_get_me(app: &App, token: &str) -> Option<Value> {
     }
 }
 
-pub(super) async fn bot_test(State(app): St, h: HeaderMap) -> Response {
+/// Which bot a test or a pause is for: `?bot=mon` the report bot, without it the sales bot
+fn for_report_bot(q: &HashMap<String, String>) -> Result<bool, Response> {
+    match q.get("bot").map(String::as_str) {
+        None | Some("sales") => Ok(false),
+        Some("mon") => Ok(true),
+        Some(_) => Err(err(StatusCode::BAD_REQUEST, "unknown bot")),
+    }
+}
+
+pub(super) async fn bot_test(
+    State(app): St,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     guard!(app, h, "settings");
-    let t = crate::bot::bot_token(&app);
+    let t = match for_report_bot(&q) {
+        Ok(true) => crate::monitor::mon_token(&app),
+        Ok(false) => crate::bot::bot_token(&app),
+        Err(r) => return r,
+    };
     if t.is_empty() {
         return err(StatusCode::BAD_REQUEST, "no bot token");
     }
@@ -200,9 +219,18 @@ pub(super) async fn bot_test(State(app): St, h: HeaderMap) -> Response {
     }
 }
 
-pub(super) async fn bot_pause(State(app): St, h: HeaderMap) -> Response {
+pub(super) async fn bot_pause(
+    State(app): St,
+    h: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     guard!(app, h, "settings");
-    let v = if app.db.on("bot_paused") { "0" } else { "1" };
-    app.db.set("bot_paused", v);
+    let key = match for_report_bot(&q) {
+        Ok(true) => crate::monitor::PAUSED,
+        Ok(false) => "bot_paused",
+        Err(r) => return r,
+    };
+    let v = if app.db.on(key) { "0" } else { "1" };
+    app.db.set(key, v);
     Json(json!({"ok": true, "paused": v == "1"})).into_response()
 }
