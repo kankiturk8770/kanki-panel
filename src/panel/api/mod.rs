@@ -166,7 +166,7 @@ pub fn master_router(app: Arc<App>) -> Router {
             "/assets/kanki-panel.css",
             get(|h: HeaderMap| async move {
                 static GZ: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-                let css = include_str!("../../../assets/panel/panel.css").as_bytes();
+                let css = PANEL_CSS.as_bytes();
                 maybe_gzip(
                     &h,
                     css,

@@ -16,12 +16,13 @@ const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const FILES = [...read('src/panel/api/page.rs').matchAll(/include_str!\("[./]*\/assets\/panel\/js\/([\w-]+\.js)"\)/g)].map((m) => m[1]);
 const ALL = fs.readdirSync(path.join(ROOT, 'assets/panel/js')).filter((f) => f.endsWith('.js')).sort();
 const JS = FILES.map((f) => read('assets/panel/js/' + f)).join('');
-const CSS = read('assets/panel/panel.css');
+const CSS = [...read('src/panel/api/page.rs').matchAll(/include_str!\("[./]*\/(assets\/panel\/css\/[\w-]+\.css)"\)/g)].map((m) => read(m[1])).join('');
 const INDEX = read('assets/panel/index.html');
 const FONT = fs.readFileSync(path.join(ROOT, 'assets/fonts/vazirmatn.woff'));
 const SHOTS = process.env.SHOTS || '';
 const NOW = Math.floor(Date.now() / 1000);
 const GB = 2 ** 30;
+const TABS = Math.min(8, Math.max(2, require('os').cpus().length + 2));
 const bad = [];
 const fail = (where, what) => { bad.push(`${where}: ${what}`); };
 
@@ -84,7 +85,7 @@ const API = {
   '/api/tunnel-api': { url: 'https://tunnel.example.com:7443', key_set: true, pin: '', connected: true, error: '' },
   '/api/live': { host: 'panel', iface: 'eth0', kernel: '6.8', cores: 1, cpu_total: 1000, cpu_idle: 700, load: [0.3, 0.2, 0.1], mem_used: 0.68 * GB, mem_total: GB, swap_used: 0.3 * GB, swap_total: 2 * GB, net_rx: 9 * GB, net_tx: 7 * GB, tcp_est: 30, tcp_listen: 9, udp: 7, uptime: 1980000, ts: Date.now() },
   '/api/system': { cores: 1, cpu: 31, disk_used: 7.4 * GB, disk_total: 19 * GB, mem_used: GB / 2, mem_total: GB, load: [0.3], net_rx: 1, net_tx: 1, iface: 'eth0', uptime: 1980000, version: '4.0.0', services: [{ key: 'panel', unit: 'kanki-panel.service', active: true, state: 'active' }, { key: 'web', unit: 'caddy.service', active: true, state: 'active' }] },
-  '/api/overview': { users: 27, active: 24, online: 3, expired: 2, disabled: 1, offline: 20, trials: 1, nodes: 4, nodes_online: 3, pending_orders: 0, protocols: { wg: 20, awg: 20, hy2: 12, xray: 25 }, revenue: 1200000, sales: 9, traffic_gb: 510.6 },
+  '/api/overview': { users: 27, active: 24, online: 3, expired: 2, disabled: 1, offline: 20, trials: 1, nodes: 4, nodes_online: 3, pending_orders: 0, protocols: { wg: 17, awg: 17, hy2: 12, xray: 25 }, trial_protocols: { wg: 3, awg: 3, hy2: 0, xray: 1 }, revenue: 1200000, sales: 9, traffic_gb: 510.6 },
   '/api/events': { events: EVENTS, open: 2 },
   '/api/logs': { lines: [{ ts: NOW - 60, u: 'kanki-panel.service', p: 6, m: 'server Sweden: synced' }, { ts: NOW - 30, u: 'caddy.service', p: 3, m: '{"level":"error","msg":"dial tcp: refused"}' }] },
   '/api/firewall': { servers: [fwRow(SERVERS[0], { want: false, on: false, confirmed: false, active: false }), fwRow(SERVERS[1]), fwRow(SERVERS[2], { want: false, on: false, unused: ['32827/udp', '33427/udp', '8080/tcp'], manual: ['8443/tcp ALLOW 192.0.2.4'] }), fwRow(SERVERS[3]), fwRow(SERVERS[4], { on: true, confirmed: false })] },
@@ -116,26 +117,37 @@ const answer = (url) => {
 // ------------------------------------------------------------------ what is opened
 // [name, hash, what to open there (runs in the page), the forms' own name]
 const PAGES = [
-  ['dash', '#dash'], ['logs', '#logs'], ['loglines', '#dash/logs', "$('[data-lk=lines]').click()"], ['traffic', '#traffic'],
-  ['users', '#users'], ['newuser', '#users', 'newUser()'], ['edituser', '#users', 'editUser(1)'], ['trials', '#trials'],
+  ['dash', '#dash'], ['logs', '#logs'], ['loglines', '#dash/logs', "$('[data-lk=lines]').click()"], ['traffic', '#traffic'], ['trafficdays', '#traffic', "$('[data-v=days]').click()"],
+  ['users', '#users'], ['userlist', '#users', "$('#ust [data-f=all]').click()"], ['userselect', '#users', "$('#ust [data-f=all]').click();$('#selm').click();$('#ul [data-id]').click()"], ['newuser', '#users', 'newUser()'], ['bulkuser', '#users', "newUser();$('#modal .mbody').scrollTop=9999"], ['edituser', '#users', 'userEditModal(1)'], ['usersheet', '#users', 'editUser(1)'], ['userlink', '#users', "editUser(1,'link')"], ['newlink', '#users', "userEditModal(1);$('#s_rg').click()"], ['trials', '#trials'], ['trialsnone', '#trials', "window.api=function(){return Promise.resolve({devices_claimed:0,trials:[]})};trlLoad()"],
   ['bots', '#bots'], ['botform', '#bots', "$('[data-be=sales]').click()"], ['botson', '#bots', "Object.assign(S.bot,{paused:true,mon_set:true,mon_online:false,mon_username:'report_bot',mon_masked:'456…def',mon_admins:'1',mon_error:'Unauthorized'});botDraw()"],
-  ['servers', '#nodes'], ['server', '#nodes', "srvOpen('se1')"], ['servercores', '#nodes', "SV.tab.nl1='net';srvOpen('nl1')"], ['serverctl', '#nodes', "SV.tab.local='ctl';srvOpen('local')"], ['serveriran', '#nodes', "SV.tab.ir1='net';srvOpen('ir1')"],
+  ['servers', '#nodes'], ['server', '#nodes', "srvOpen('se1')"], ['servercores', '#nodes', "SV.tab='net';srvOpen('nl1')"], ['serverctl', '#nodes', "SV.tab='ctl';srvOpen('local')"], ['serverpanel', '#nodes', "SV.tab='net';srvOpen('local')"], ['serveriran', '#nodes', "SV.tab='net';srvOpen('ir1')"],
   ['addserver', '#nodes', 'srvAdd()'], ['addiran', '#nodes', "srvAdd('iran')"], ['delserver', '#nodes', "srvDel('se1')"], ['updateall', '#nodes', 'updateAll()'],
-  ['tunnels', '#tunnels'], ['tunnelopen', '#tunnels', "accToggle('tn','a1')"], ['tunneledit', '#tunnels', "tunEdit('a2')"], ['tunnelnew', '#tunnels', 'tunEdit()'], ['tunnelapi', '#tunnels', 'tunApi()'],
-  ['cores', '#vpn'], ['wg', '#wg'], ['wgsrv', '#wg', "accToggle('pv_wg','se1')"], ['wgtun', '#wg/tunnel'], ['wgset', '#wg/settings'], ['awgset', '#awg/settings'], ['awgsrv', '#awg', "accToggle('pv_awg','se1')"], ['hy2set', '#hy2/settings'], ['hy2srv', '#hy2'],
-  ['xray', '#xray/status'], ['xrayservers', '#xray/servers', "accToggle('xr','se1')"], ['xraytun', '#xray/tunnel'], ['xrayin', '#xray/inbounds'], ['inbound', '#xray/inbounds', "xrInbound('i1')"], ['inboundnew', '#xray/inbounds', 'xrInbound()'], ['xrayout', '#xray/outbounds'], ['xrayoutnew', '#xray/outbounds', "xrOutEdit(-1);$('#mbox .secc').open=true"], ['xrayoutlink', '#xray/outbounds', "xrOutEdit(1);$('#mbox .secc').open=true"], ['xrayoutwg', '#xray/outbounds', 'xrOutEdit(2)'], ['xraybal', '#xray/outbounds', 'xrBalEdit(0)'], ['xraydns', '#xray/dns'], ['xraydnsnew', '#xray/dns', 'xrDnsEdit(1)'], ['xrayrule', '#xray/routing', 'xrRuleEdit(0)'],
+  ['tunnels', '#tunnels'], ['tunnelopen', '#tunnels', "accToggle('tn','a1')"], ['tunnelone', '#tunnels', "$('#tn_f [data-f=ir1]').click()"], ['tunneledit', '#tunnels', "tunEdit('a2')"], ['tunnelnew', '#tunnels', 'tunEdit()'], ['tunnelapi', '#tunnels', 'tunApi()'], ['tunnelagentdel', '#tunnels', "tunAgentDel('ir1')"],
+  ['cores', '#vpn'], ['mtu', '#vpn', "$('#mtu_d').open=true"], ['wg', '#wg'], ['wgsrv', '#wg', "accToggle('pv_wg','se1')"], ['wgtun', '#wg/tunnel'], ['wgset', '#wg/settings'], ['awgset', '#awg/settings'], ['awgsrv', '#awg', "accToggle('pv_awg','se1')"], ['hy2set', '#hy2/settings'], ['hy2srv', '#hy2'], ['hy2tun', '#hy2/tunnel'],
+  ['xray', '#xray/status'], ['xrayservers', '#xray/servers', "accToggle('xr','se1')"], ['xraytun', '#xray/tunnel'], ['xrayin', '#xray/inbounds'], ['inbound', '#xray/inbounds', "xrInbound('i1')"], ['inboundnew', '#xray/inbounds', 'xrInbound()'], ['xrayclients', '#xray/inbounds', "xrClients('i1')"], ['xrayout', '#xray/outbounds'], ['xrayoutnew', '#xray/outbounds', "xrOutEdit(-1);$('#mbox .secc').open=true"], ['xrayoutlink', '#xray/outbounds', "xrOutEdit(1);$('#mbox .secc').open=true"], ['xrayoutwg', '#xray/outbounds', 'xrOutEdit(2)'], ['xraybal', '#xray/outbounds', 'xrBalEdit(0)'], ['xraydns', '#xray/dns'], ['xraydnsnew', '#xray/dns', 'xrDnsEdit(1)'], ['xrayrule', '#xray/routing', 'xrRuleEdit(0)'],
   ...['tr', 'sec', 'sn', 'lk', 'lim'].map((k) => ['inbound-' + k, '#xray/inbounds', `xrInbound('i4').then(function(){$('#xi_tabs [data-ft=${k}]').click();$$('#mbox .fsec.on .secc').forEach(function(x){x.open=true})})`]), ['inboundreality', '#xray/inbounds', "xrInbound('i1').then(function(){$('#xi_tabs [data-ft=sec]').click();$$('#mbox .fsec.on .secc').forEach(function(x){x.open=true})})"],
   ['inboundproxy', '#xray/inbounds', "xrInbound('i5')"], ['inboundtunnel', '#xray/inbounds', "xrInbound('i6')"], ['xrayroute', '#xray/routing'], ['xrayset', '#xray/settings'], ['xrayaddr', '#xray/servers', "xrSrvEdit('se1')"],
-  ['firewall', '#firewall'], ['firewallopen', '#firewall', "FW.open='nl1';fwDraw()"],
-  ['settings', '#settings'], ['setnet', '#settings', "$('.stn [data-sec=net]').click()"], ['setnew', '#settings', "$('.stn [data-sec=newu]').click()"], ['setupd', '#settings', "$('.stn [data-sec=upd]').click()"],
-  ['security', '#security'], ['seclogin', '#security', "$('#sec_tabs [data-sv=login]').click()"], ['secsess', '#security', "$('#sec_tabs [data-sv=sess]').click()"], ['backup', '#backup'],
+  ['firewall', '#firewall'], ['firewallopen', '#firewall', 'FW.open={nl1:true};fwDraw()'], ['firewallall', '#firewall', 'fwAll(1)'],
+  ['settings', '#settings'], ['setnet', '#settings/net'], ['setnew', '#settings/newu'], ['setupd', '#settings/upd'],
+  ['security', '#security'], ['seclogin', '#security/login'], ['secsess', '#security/sess'], ['secacc', '#security/acc'], ['backup', '#backup'], ['menuk', '#dash', 'kAcct(1)'],
+  ['netchart', '#dash', "clearInterval(S.timer);NET.rx=[];NET.tx=[];NET.at=[];for(var i=0;i<30;i++){NET.rx.push(2e6*(1+Math.sin(i/3))+3e5);NET.tx.push(8e5*(1+Math.cos(i/4))+1e5);NET.at.push(1.7e12+i*2000)}NET.pt=.6;netDraw()"],
+  ['pickmenu', '#tunnels', "var b=$('[onclick*=tunMenu]');b.scrollIntoView({block:'center'});setTimeout(function(){b.click()},120)"], ['picklong', '#xray/inbounds', "xrInbound('i1').then(function(){$('#xi_tabs [data-ft=sec]').click();$$('#mbox k-select').filter(function(x){return x.offsetParent}).sort(function(a,b){return b.options.length-a.options.length})[0]._b.click()})"],
+  ['picker', '#users', "$('#srt')._b.click()"], ['dirty', '#settings', "var e=$('#pg input:not([type=file])');e.value='Panel 2';e.dispatchEvent(new Event('input',{bubbles:true}))"],
 ];
 const VIEWS = [
+  { name: 's', width: 360, height: 740, lang: 'fa', theme: 'light' },
   { name: 'm', width: 390, height: 844, lang: 'fa', theme: 'dark' },
   { name: 'd', width: 1366, height: 850, lang: 'fa', theme: 'dark' },
-  { name: 'l', width: 390, height: 844, lang: 'fa', theme: 'light' },
+  { name: 'l', width: 1280, height: 800, lang: 'fa', theme: 'light' },
   { name: 'e', width: 1366, height: 850, lang: 'en', theme: 'light' },
 ];
+
+// the page script with one more line in t(): it notes every text asked for in Persian that has none (whatever builds its key);
+// names stay as they are
+const NAMES = /^(Xray|Trojan|Shadowsocks|Hysteria2?|WireGuard|AmneziaWG|Kanki|Google|Cloudflare|Classic|Heavy|Mimic|Freedom|Blackhole|Reno|Salamander)\b/;
+const T_HEAD = 'function t(k){';
+if (JS.split(T_HEAD).length !== 2) throw new Error('t() of the page script was not found');
+const JS_SAID = JS.replace(T_HEAD, () => `${T_HEAD}if(S.lang=='fa'&&/^[A-Z][a-z]+\\b/.test(k)&&!FA[k]&&!${NAMES}.test(k))(window.NO_FA=window.NO_FA||{})[k]=1;`);
 
 // ------------------------------------------------------------------ texts: each has its Persian, and none is left over
 function words() {
@@ -156,74 +168,101 @@ async function main() {
   words();
   const only = process.argv.slice(2);
   const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu'] });
+  // every page of every screen is a job of its own; a few run side by side (each in its own tab), in the listed order
+  const jobs = [];
   for (const v of VIEWS) {
     const cx = await browser.newContext({ viewport: { width: v.width, height: v.height }, deviceScaleFactor: 1 });
     await cx.addInitScript(([lang, theme]) => { localStorage.setItem('kk_lang', lang); localStorage.setItem('kk_theme', theme); }, [v.lang, v.theme]);
-    for (const [name, hash, act] of PAGES) {
-      if (only.length && !only.includes(name)) continue;
-      const where = `${name}/${v.name}`;
-      const p = await cx.newPage();
-      p.on('pageerror', (e) => fail(where, `script error: ${e.message}`));
-      p.on('dialog', (d) => d.dismiss());
-      await p.route('**/*', (r) => {
-        const u = new URL(r.request().url());
-        const send = (type, body) => r.fulfill({ status: 200, contentType: type, body });
-        if (u.pathname === '/admin') return send('text/html; charset=utf-8', INDEX);
-        if (u.pathname === '/assets/kanki-panel.js') return send('application/javascript; charset=utf-8', JS);
-        if (u.pathname === '/assets/kanki-panel.css') return send('text/css; charset=utf-8', CSS);
-        if (u.pathname === '/assets/vazirmatn.woff') return send('font/woff', FONT);
-        const a = r.request().method() === 'GET' ? answer(u) : { ok: true };
-        if (a === undefined) { fail(where, `unknown request ${r.request().method()} ${u.pathname}`); return r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }); }
-        return send('application/json', JSON.stringify(a));
-      });
-      await p.goto('https://panel.example.com/admin' + hash);
-      try {
-        await p.waitForSelector('#pg > *', { timeout: 8000 });
-        await p.waitForTimeout(350);
-        if (act) { await p.evaluate(act); await p.waitForTimeout(350); }
-      } catch (e) { fail(where, `did not open: ${e.message.split('\n')[0]}`); }
-      const r = await p.evaluate(() => {
-        const w = document.documentElement.clientWidth, out = [];
-        if (document.documentElement.scrollWidth > w + 1) {
-          const e = [...document.querySelectorAll('body *')].filter((x) => { const b = x.getBoundingClientRect(); return b.width && (b.right > w + 1 || b.left < -1) && getComputedStyle(x).position !== 'fixed'; })[0];
-          out.push(`wider than the screen (${document.documentElement.scrollWidth} > ${w})${e ? ': ' + e.tagName + '.' + e.className : ''}`);
-        }
-        const root = document.querySelector('#modal.on #mbox') || document.querySelector('#pg');
-        for (const b of root.querySelectorAll('button,.btn,.b2,h2,h3')) {
-          if (b.offsetParent && b.scrollWidth > b.clientWidth + 2 && getComputedStyle(b).overflow !== 'visible' && getComputedStyle(b).textOverflow !== 'ellipsis') out.push(`cut text in ${b.tagName}.${b.className}: "${b.textContent.trim().slice(0, 40)}"`);
-        }
-        // a control pushed out of the screen (nothing scrolls there, so it cannot be reached)
-        for (const c of root.querySelectorAll('button,select,input,a.btn,a.b2')) {
-          const b = c.getBoundingClientRect();
-          if (!b.width || !c.offsetParent || (b.left >= -1 && b.right <= w + 1) || getComputedStyle(c).opacity === '0') continue;
-          let a = c.parentElement;
-          while (a && !/auto|scroll/.test(getComputedStyle(a).overflowX)) a = a.parentElement;
-          if (!a || a === document.documentElement || a === document.body) out.push(`outside the screen: ${c.tagName}#${c.id}.${c.className} (${Math.round(b.left)}…${Math.round(b.right)} of ${w})`);
-        }
-        const far = root.innerText.match(/.{0,20}[۰-۹٠-٩].{0,20}/);
-        if (far) out.push('digits that are not English: ' + far[0]);
-        if (/\bundefined\b|\bNaN\b|\[object /.test(root.innerText)) out.push('a broken value in the text: ' + (root.innerText.match(/.{0,30}(undefined|NaN|\[object ).{0,20}/) || [''])[0]);
-        if (document.documentElement.lang === 'fa' || localStorage.getItem('kk_lang') === 'fa') {
-          const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-          for (let n; (n = tw.nextNode());) {
-            const s = n.textContent.trim(), e = n.parentElement;
-            if (!/^[A-Z][a-z']+,?( [a-z(][a-z'()]*,?){2,}/.test(s) || !e || !e.offsetParent || e.closest('.ltr,[dir=ltr],pre,code,textarea,script,style')) continue;
-            out.push('English in the Persian page: ' + s.slice(0, 60));
-          }
-        }
-        const err = document.querySelector('#toast.e');
-        if (err && getComputedStyle(err).display !== 'none') out.push('an error message: ' + err.textContent.trim());
-        return out;
-      });
-      r.forEach((x) => fail(where, x));
-      if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${v.name}-${name}.png`), fullPage: !act || !(await p.$('#modal.on')) });
-      await p.close();
-    }
-    await cx.close();
+    for (const page of PAGES) if (!only.length || only.includes(page[0])) jobs.push([v, cx, page]);
   }
+  const work = async () => { for (let j; (j = jobs.shift());) await check(...j); };
+  await Promise.all(Array.from({ length: TABS }, work));
   await browser.close();
-  bad.forEach((x) => console.log('✕ ' + x));
+  bad.sort().forEach((x) => console.log('✕ ' + x));
   console.log(bad.length ? `${bad.length} problem(s)` : `every page is fine (${PAGES.length} views, ${VIEWS.length} screens)`);
   process.exit(bad.length ? 1 : 0);
+}
+
+// one page on one screen
+async function check(v, cx, [name, hash, act]) {
+  const where = `${name}/${v.name}`;
+  const p = await cx.newPage();
+  p.on('pageerror', (e) => fail(where, `script error: ${e.message}`));
+  p.on('dialog', (d) => d.dismiss());
+  await p.route('**/*', (r) => {
+    const u = new URL(r.request().url());
+    const send = (type, body) => r.fulfill({ status: 200, contentType: type, body });
+    if (u.pathname === '/admin') return send('text/html; charset=utf-8', INDEX);
+    if (u.pathname === '/assets/kanki-panel.js') return send('application/javascript; charset=utf-8', JS_SAID);
+    if (u.pathname === '/assets/kanki-panel.css') return send('text/css; charset=utf-8', CSS);
+    if (u.pathname === '/assets/vazirmatn.woff') return send('font/woff', FONT);
+    if (u.pathname === '/api/qr') return send('image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><path d="M1 1h7v7H1zM21 1h7v7h-7zM1 21h7v7H1zM11 11h8v8h-8z"/></svg>');
+    const a = r.request().method() === 'GET' ? answer(u) : { ok: true };
+    if (a === undefined) { fail(where, `unknown request ${r.request().method()} ${u.pathname}`); return r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }); }
+    return send('application/json', JSON.stringify(a));
+  });
+  await p.goto('https://panel.example.com/admin' + hash);
+  try {
+    await p.waitForSelector('#pg > *', { timeout: 8000 });
+    await p.waitForTimeout(350);
+    if (act) { await p.evaluate(act); await p.waitForTimeout(350); }
+  } catch (e) { fail(where, `did not open: ${e.message.split('\n')[0]}`); }
+  const r = await p.evaluate((list) => {
+    const w = document.documentElement.clientWidth, out = [];
+    if (document.documentElement.scrollWidth > w + 1) {
+      const e = [...document.querySelectorAll('body *')].filter((x) => { const b = x.getBoundingClientRect(); return b.width && (b.right > w + 1 || b.left < -1) && getComputedStyle(x).position !== 'fixed'; })[0];
+      out.push(`wider than the screen (${document.documentElement.scrollWidth} > ${w})${e ? ': ' + e.tagName + '.' + e.className : ''}`);
+    }
+    const ask = document.querySelector('#ask.on #askbox'), win = ask || document.querySelector('#modal.on #mbox'), root = win || document.querySelector('#pg');
+    if (document.querySelector('select')) out.push('a native <select>');
+    if (list && !document.querySelector('#kpick .kp-o')) out.push('the list did not open');
+    if (list && !document.querySelector('#kpick .kp-o')) out.push('the list did not open');
+    // a window: its head (with the close button) and its foot are in view, and only the middle scrolls
+    if (win) {
+      const H = window.innerHeight, x = win.querySelector('.mx'), f = win.querySelector('.mfoot'), b = win.querySelector('.mbody');
+      if (!b) out.push('a window without a body');
+      if (!f) out.push('a window without a foot');
+      const mid = b && !list && b.scrollHeight > b.clientHeight + 1;
+      if (mid) b.scrollTop = b.scrollHeight;
+      for (const [n, e] of [['close button', x], ['foot', f]]) {
+        const q = e && e.getBoundingClientRect();
+        if (n === 'close button' && !e && !ask) out.push('a window without a close button');
+        if (q && (q.top < 0 || q.bottom > H + 1 || !q.height)) out.push(`the ${n} of the window is not in view`);
+      }
+      if (mid) b.scrollTop = 0;
+      if (win.scrollHeight > win.clientHeight + 2) out.push('the window itself is cut');
+    }
+    // one way to save at a time: the bar, or the button of the window
+    if (win && document.querySelector('#ksave:not([hidden])')) out.push('the save bar is under a window');
+    for (const b of root.querySelectorAll('button,.btn,.b2,h2,h3')) {
+      if (b.offsetParent && !b.classList.contains('vh') && b.scrollWidth > b.clientWidth + 2 && getComputedStyle(b).overflow !== 'visible' && getComputedStyle(b).textOverflow !== 'ellipsis') out.push(`cut text in ${b.tagName}.${b.className}: "${b.textContent.trim().slice(0, 40)}"`);
+    }
+    // a control pushed out of the screen (nothing scrolls there, so it cannot be reached)
+    for (const c of root.querySelectorAll('button,k-select,input,a.btn,a.b2')) {
+      const b = c.getBoundingClientRect();
+      if (!b.width || !c.offsetParent || (b.left >= -1 && b.right <= w + 1) || getComputedStyle(c).opacity === '0') continue;
+      let a = c.parentElement;
+      while (a && a.tagName !== 'K-TABS' && !/auto|scroll/.test(getComputedStyle(a).overflowX)) a = a.parentElement;
+      if (!a || a === document.documentElement || a === document.body) out.push(`outside the screen: ${c.tagName}#${c.id}.${c.className} (${Math.round(b.left)}…${Math.round(b.right)} of ${w})`);
+    }
+    const far = root.innerText.match(/.{0,20}[۰-۹٠-٩].{0,20}/);
+    if (far) out.push('digits that are not English: ' + far[0]);
+    if (/\bundefined\b|\bNaN\b|\[object /.test(root.innerText)) out.push('a broken value in the text: ' + (root.innerText.match(/.{0,30}(undefined|NaN|\[object ).{0,20}/) || [''])[0]);
+    if (document.documentElement.lang === 'fa' || localStorage.getItem('kk_lang') === 'fa') {
+      const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n; (n = tw.nextNode());) {
+        const s = n.textContent.trim(), e = n.parentElement;
+        if (!/^[A-Z][a-z']+,?( [a-z(][a-z'()]*,?){2,}/.test(s) || !e || !e.offsetParent || e.closest('.ltr,[dir=ltr],pre,code,textarea,script,style')) continue;
+        out.push('English in the Persian page: ' + s.slice(0, 60));
+      }
+    }
+    for (const k of Object.keys(window.NO_FA || {})) out.push(`no Persian for "${k}"`);
+    const err = document.querySelector('#toast.e');
+    if (err && getComputedStyle(err).display !== 'none') out.push('an error message: ' + err.textContent.trim());
+    return out;
+  }, name.startsWith('pick'));
+  r.forEach((x) => fail(where, x));
+  if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${v.name}-${name}.png`), fullPage: !(await p.$('#modal.on,#ask.on,#kpick')) });
+  await p.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

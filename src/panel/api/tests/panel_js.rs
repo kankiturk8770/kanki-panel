@@ -24,3 +24,19 @@ fn the_panel_script_is_its_parts_in_order() {
         );
     }
 }
+
+/// Every file of the look is served, in the order of its number (a file left out of the list would go unseen)
+#[test]
+fn the_panel_look_is_its_parts_in_order() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/panel/css");
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    files.sort();
+    let all: String = files
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .collect();
+    assert!(all == super::PANEL_CSS, "{files:?}");
+}

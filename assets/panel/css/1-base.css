@@ -1,0 +1,596 @@
+/* Kanki Panel: the whole look in one stylesheet (served as /assets/kanki-panel.css, cached per version).
+   4.0: flat surfaces, one accent (saffron) for what can be pressed or is chosen, status colours only for a status.
+   Every colour, corner and size below comes from these names.
+   4.1: a box is as big as what it holds: one slim line for numbers, tabs as wide as their words, an error is a red line. */
+@font-face{font-family:Vazirmatn;src:url(/assets/vazirmatn.woff) format("woff");font-weight:100 900;font-style:normal;font-display:swap}
+/* on body too: a name made of another one is worked out where it stands, so the day colours reach it */
+:root,body{--a:#f0b429;--btn:#f0b429;--on:#1c1503;--al:var(--a);--ad:var(--a);--ok:#45c08a;--bad:#f0705f;--warn:#f2a33c;--info:#64a8e8;--bg1:#0f1720;--bg2:#0b1219;--c1:#16212c;--c2:#1d2a37;--in:#111b25;--t:#e8eef3;--s:#9aabba;--mu:#7d8f9f;--off:#6b7c8b;--ln:#263543;--ln2:#2e3f4f;--gb:var(--ln);--gb2:var(--ln2);--line:var(--ln);--line-on:var(--a);--line-bad:var(--bad);--sel:color-mix(in srgb,var(--a) 14%,var(--c1));--surface:var(--c1);--gl:none;--sh:none;--float:0 18px 50px rgba(0,0,0,.5);--r:12px;--r2:12px;--r-card:12px;--r-ctl:9px;--r-badge:7px;--fs-title:19px;--fs-h:14.5px;--fs-m:12.5px;--sp1:4px;--sp2:8px;--sp3:12px;--sp4:16px;--sp5:16px;--h-ctl:36px;--h-touch:44px;--dur:160ms;--ease:cubic-bezier(.2,.8,.2,1);--head-h:60px;--content-max:1240px;--z-sticky:20;--z-head:30;--z-side:40;--z-bar:45;--z-sheet:60;--z-modal:80;--z-toast:90}
+body.light{--a:#946200;--btn:#f0b429;--ok:#16805a;--bad:#c23b2a;--warn:#a66300;--info:#2168ae;--bg1:#eff3f6;--bg2:#e6ecf1;--c1:#fff;--c2:#f3f6f9;--in:#fff;--t:#16212b;--s:#55656f;--mu:#6a7a86;--off:#8695a1;--ln:#d8e0e7;--ln2:#c8d3dc;--float:0 18px 50px rgba(22,33,43,.22)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0}
+body{min-height:100vh;background-attachment:fixed;color:var(--t);font-family:Vazirmatn,"Segoe UI",Tahoma,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:var(--a)}
+.ltr{direction:ltr;unicode-bidi:isolate}
+.logo{width:38px;height:38px;border-radius:var(--r);background:var(--btn);color:var(--on);font-weight:900;font-size:18px;display:flex;align-items:center;justify-content:center}
+.sp{flex:1}
+.ib{border:1px solid var(--ln);color:var(--t);min-width:36px;height:34px;padding:0 9px;cursor:pointer;font:inherit;font-size:12px;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.ib.on{background:var(--a);font-weight:800}
+.dot{border-radius:50%;background:var(--s);display:inline-block}
+.dot.g{background:var(--ok)}
+.dot.r{background:var(--bad)}
+.dot.y{background:var(--warn)}
+.ph{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ph h2{margin:0}
+.ph p{margin:3px 0 0;color:var(--s)}
+.card .sub{color:var(--s);margin:0 0 12px}
+.pc{border:1px solid var(--ln);border-radius:var(--r);padding:10px 12px;display:flex;justify-content:space-between}
+.btn{background:var(--btn);color:var(--on);border:0;font:inherit;font-weight:800;cursor:pointer}
+.b2{color:var(--t);border:1px solid var(--ln);border-radius:var(--r);padding:9px 12px;font:inherit;cursor:pointer;font-size:13px}
+.b2:hover{border-color:var(--a)}
+.b2:disabled,.btn:disabled{opacity:.4;cursor:not-allowed;filter:grayscale(.6)}
+.li button,.row button{white-space:nowrap}
+.b2.on{background:color-mix(in srgb,var(--a) 18%,transparent)}
+.bd{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,transparent);background:color-mix(in srgb,var(--bad) 10%,transparent)}
+label.f{display:block}
+input,textarea{width:100%;color:var(--t);font:inherit;outline:none}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--a)}
+textarea{min-height:80px;resize:vertical}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tags{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}
+.tag{border:1px solid var(--ln);border-radius:8px;padding:2px 8px;font-size:12px;color:var(--s)}
+.acts{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:8px}
+.acts button{border:1px solid var(--ln);border-radius:8px;padding:8px 0;background:transparent;color:var(--t);cursor:pointer;font-size:14px}
+.acts .x{color:var(--bad)}
+html[dir=rtl] .sw input:checked+span:before{transform:translateX(-20px)}
+.list{display:flex;flex-direction:column;gap:6px;max-height:360px;overflow:auto}
+.li{border:1px solid var(--ln);border-radius:var(--r);padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px}
+.li small{color:var(--s);display:block}
+pre{direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all;background:var(--in);padding:10px;border-radius:var(--r);font-size:12px}
+.qr{background:#fff;border-radius:var(--r);padding:10px;display:flex;justify-content:center}
+.qr img,.qr svg{width:min(260px,70vw);height:auto}
+.login{max-width:380px;margin:12vh auto;padding:0 14px}
+.login .logo{width:64px;height:64px;font-size:30px;margin:0 auto 12px;border-radius:var(--r)}
+.muted{color:var(--s);font-size:12px}
+.pager{display:flex;justify-content:center;gap:6px;margin-top:12px}
+.sc{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--ln);border-radius:8px;padding:3px 7px;font-size:12px;flex:none;background:var(--in);white-space:nowrap}
+.sc b{font-size:12px}
+.sc.pr{color:var(--s)}
+.sc.pr b{color:var(--t)}
+.sc.tot{border-color:var(--a)}
+.chips{margin-top:6px}
+.mbox input:not([type=checkbox]):not([type=radio]){padding:8px 10px}
+.hide,[hidden]{display:none!important}
+/* ===== v2.1: live dashboard + users, Kanki gold ===== */
+body{font-variant-numeric:tabular-nums}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--al);outline-offset:2px}
+/* ---- gauges ---- */
+.ch{height:54px;margin-top:6px}
+/* ---- services ---- */
+.svcs{display:flex;flex-direction:column;gap:8px}
+.sn{display:flex;align-items:center;gap:9px;min-width:0}
+.sn b{display:block;font-size:13px}
+.sn small{display:block;color:var(--s);font-size:12px}
+/* ---- users: toolbar ---- */
+button.sc{font:inherit;font-size:12px;color:var(--t);cursor:pointer}
+.sc.act{border-color:var(--a);background:color-mix(in srgb,var(--a) 14%,transparent)}
+/* ---- users: checkbox ---- */
+.ck{position:relative;flex:none;width:22px;height:22px;display:inline-block;cursor:pointer}
+.ck input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;padding:0;border:0;cursor:pointer}
+.ck i{position:absolute;inset:0;border:1.5px solid color-mix(in srgb,var(--a) 55%,transparent);border-radius:8px;transition:.15s}
+.ck input:checked+i{background:var(--a);border-color:var(--a)}
+.ck input:checked+i:after{content:"";position:absolute;left:6px;top:2px;width:6px;height:11px;border:solid var(--on);border-width:0 2.4px 2.4px 0;transform:rotate(45deg)}
+.ck input:indeterminate+i{background:color-mix(in srgb,var(--a) 30%,transparent)}
+.ck input:indeterminate+i:after{content:"";position:absolute;left:4px;top:8.5px;width:11px;height:2.4px;background:var(--a)}
+.ck input:focus-visible+i{outline:2px solid var(--al);outline-offset:2px}
+/* ---- users: cards ---- */
+.ptag{font-size:12px;padding:2px 9px;border-radius:8px;color:var(--pc);border:1px solid color-mix(in srgb,var(--pc) 50%,transparent);background:color-mix(in srgb,var(--pc) 11%,transparent)}
+.ptag.none{--pc:var(--s)}
+/* ---- v2.1 polish: phones, sheets, alignment ---- */
+html{scroll-padding-top:calc(var(--head-h) + 12px)}
+/* light mode: darker accents so text stays readable on cream */
+body.light a{color:var(--ad)}
+.logo{flex:none}
+@media(max-width:619px){
+ .ib.on[data-l]{display:none}
+ .ph h2{font-size:20px}
+}
+/* ---- v2.2: icons, logo, name boxes, nodes card, join ---- */
+.logo.has-img{background:none;box-shadow:none;padding:0;overflow:hidden}
+.logo img{width:100%;height:100%;object-fit:contain;display:block}
+.ib svg{display:block}
+.ni{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;flex:none;color:var(--a);background:color-mix(in srgb,var(--a) 10%,transparent);border:1px solid var(--ln);transition:.15s}
+.b2 svg,.btn svg{vertical-align:-3px}
+/* devices of a user (user window) and the phone / PC icons on a user's row */
+#selm.on{background:var(--a);color:var(--on)}
+/* add node: join command */
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in srgb,var(--a) 30%,transparent);border-top-color:var(--a);animation:sp 1s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){
+ .spin{animation:none}
+}
+/* ===== v2.3: Kanki Panel — logo, neon accents, soft light theme, new pages ===== */
+.logo.svgl{background:none;padding:0;overflow:visible;box-shadow:none}
+/* neon: buttons, toggles, active items glow a little in the accent color */
+.btn{transition:box-shadow .2s,transform .1s,filter .2s}
+.btn:hover:not(:disabled){filter:brightness(1.05)}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.b2,.ib{transition:border-color .15s,box-shadow .15s,color .15s}
+.b2:hover:not(:disabled),.ib:hover{border-color:var(--a)}
+.ib.on,.b2.on{border-color:var(--a);color:var(--a)}
+.ib.on{color:var(--on)}
+.b2.bd:hover:not(:disabled){border-color:var(--bad)}
+/* soft light theme: warm sand instead of white, gold kept readable */
+body.light .btn{color:var(--on)}
+/* compact user sheet */
+#us_p:not(:empty){margin-top:10px;border-top:1px solid var(--ln);padding-top:6px}
+/* sales bot */
+textarea[data-bs]{width:100%;min-height:62px}
+/* ports */
+.ph2{display:flex;align-items:center;gap:7px}
+.ph2 .sp{flex:1}
+/* Kanki Tunnel (v2.4) */
+.tempty{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;padding:26px 14px;color:var(--a)}
+.tempty b{color:var(--t)}
+.b2.sm{padding:5px 10px;font-size:12px;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+.sw{position:relative;display:inline-block;width:44px;height:24px;flex:none}
+.sw input{opacity:0;width:0;height:0}
+.sw span{position:absolute;inset:0;border-radius:var(--r);background:var(--in);border:1px solid var(--ln);transition:.2s;cursor:pointer}
+.sw span:before{content:"";position:absolute;width:18px;height:18px;top:2px;inset-inline-start:3px;border-radius:50%;background:var(--s);transition:.2s}
+.sw input:checked+span{background:var(--btn)}
+.sw input:checked+span:before{background:var(--on);transform:translateX(calc(var(--dir,1)*-19px))}
+html[dir=ltr] .sw input:checked+span:before{transform:translateX(19px)}
+/* ---- v2.4.1: compact dashboard, themed dropdowns, coloured config buttons ---- */
+html{background:#0c0a06;color-scheme:dark}
+html:has(body.light){background:#f6efe0;color-scheme:light}
+body.light{color-scheme:light}
+input:-webkit-autofill,input:-webkit-autofill:focus{-webkit-box-shadow:0 0 0 40px var(--bg2) inset;-webkit-text-fill-color:var(--t);caret-color:var(--t)}
+*{scrollbar-color:color-mix(in srgb,var(--a) 35%,transparent) transparent}
+#ch_net{height:54px;margin-top:4px}
+#tr_ch{height:96px}
+@media(max-width:619px){
+ #ch_net{height:46px}
+}
+.cfgb{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:8px;font-size:12.5px;font-weight:700;text-decoration:none;color:var(--pc);border:1px solid color-mix(in srgb,var(--pc) 55%,transparent);background:color-mix(in srgb,var(--pc) 14%,transparent);transition:background .15s,box-shadow .15s}
+.cfgb:hover{background:color-mix(in srgb,var(--pc) 24%,transparent)}
+.cfgb svg{flex:none}
+/* Vazirmatn for Persian; English a little bolder and clearer */
+input,textarea,button{font-family:inherit}
+html[lang=en] body{font-weight:500;letter-spacing:.012em}
+html[lang=en] small,html[lang=en] .muted,html[lang=en] .sub{font-weight:500}
+.ltr,code,pre,[dir=ltr]{font-weight:500;letter-spacing:.012em}
+b .ltr,.ltr b,b.ltr,strong.ltr{font-weight:700}
+/* =====================================================================
+   v2.8.4 — Kanki design: own layout and look (grouped sidebar, top bar,
+   calmer cards, settings with sections). Loaded last, so it wins.
+   ===================================================================== */
+body{background:var(--bg1);font-size:13.5px}
+/* cards */
+.card h3{display:flex;align-items:center;gap:8px}
+/* controls */
+input,textarea{background:var(--in);border:1px solid var(--ln2);border-radius:var(--r);padding:10px 12px;transition:border-color .15s,box-shadow .15s}
+input:focus,textarea:focus{border-color:color-mix(in srgb,var(--a) 70%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--a) 28%,transparent)}
+input[readonly]{opacity:.75;cursor:default}
+label.f{font-size:12px;font-weight:600;color:var(--s);margin:10px 0 5px}
+.btn{border-radius:var(--r);padding:10px 18px}
+.b2{border-color:var(--ln2);background:var(--in)}
+.ib{background:var(--in);border-color:var(--ln2);border-radius:8px}
+/* ---- shell: top bar ---- */
+#mlogo{display:none}
+@media(max-width:899px){
+ #mlogo{display:flex;width:34px;height:34px}
+}
+/* ---- page header ---- */
+.ph{align-items:center;margin:2px 0 18px;padding-bottom:14px;border-bottom:1px solid var(--ln2)}
+.ph>div:first-child{display:flex;align-items:center;gap:12px}
+.ph h2{font-size:21px;font-weight:900;letter-spacing:-.01em}
+.ph p{font-size:12.5px;margin-top:3px}
+.phi{width:44px;height:44px;border-radius:var(--r);flex:none;display:grid;place-items:center;color:var(--a);background:color-mix(in srgb,var(--a) 10%,transparent);border:1px solid color-mix(in srgb,var(--a) 28%,transparent)}
+/* ---- settings ---- */
+@keyframes stin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.tmapcv{width:100%;height:auto;display:block;border-radius:var(--r)}
+/* tunnel form: «Advanced settings» folds open and shut smoothly */
+.nm i{display:block;height:5px;border-radius:5px;background:rgba(127,127,127,.18);overflow:hidden;margin-top:3px}
+.nm s{display:block;height:100%;border-radius:5px;transition:width .4s}
+/* ===== v3.5 menu: groups that open in place (sidebar) and a section bar with drop-down tiles (phone) ===== */
+a.b2{text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+/* VPN services page: compact cards, tiles and rows (ids beat the theme's own card rules) */
+.bars{display:flex;flex-direction:column;gap:6px}
+.bars .br{display:grid;grid-template-columns:minmax(90px,170px) 1fr auto;gap:8px;align-items:center;font-size:12px}
+.bars .br .tk{height:8px;border-radius:6px;background:rgba(127,127,127,.18);overflow:hidden}
+.bars .br .tk i{display:block;height:100%;border-radius:6px;background:var(--a)}
+.lvf{font-size:11px;line-height:1;font-style:normal}
+.lvf.lvir{font-size:9px;opacity:.9}
+/* buttons: gold glass and frosted glass */
+body.ks .btn{position:relative;overflow:hidden;border-radius:var(--r);background:var(--btn);color:var(--on);border:1px solid color-mix(in srgb,var(--al) 60%,transparent);transition:transform .12s,box-shadow .2s,filter .2s}
+body.ks .btn:hover:not(:disabled):after{left:130%}
+body.ks .btn:hover:not(:disabled){transform:translateY(-1px);filter:brightness(1.05)}
+body.ks .btn:active:not(:disabled){transform:translateY(0) scale(.98)}
+body.ks .b2,body.ks .ib{background:var(--c2);border:1px solid var(--gb2)!important;border-radius:var(--r)!important;transition:transform .12s,border-color .15s,background .15s}
+body.ks.light .b2,body.ks.light .ib{background:var(--c2)}
+body.ks .b2:hover:not(:disabled),body.ks .ib:hover{border-color:color-mix(in srgb,var(--a) 65%,transparent)!important;transform:translateY(-1px)}
+body.ks input,body.ks textarea{background:color-mix(in srgb,var(--bg1) 45%,transparent);border:1px solid var(--gb2);border-radius:var(--r)}
+body.ks.light input,body.ks.light textarea{background:var(--c1)!important}
+/* phones: a wide strip (tabs, settings sections, tables) scrolls inside itself and never makes the
+   whole page wider than the screen (that pulled the hidden menu into view) */
+html,body{overflow-x:clip;max-width:100%}
+/* flags */
+.flg{font-size:1.05em;line-height:1;display:inline-block;vertical-align:-1px;font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
+.flg.nf{opacity:.55}
+/* tunnel transports in three columns */
+html:has(body.kg){background:#000}
+html:has(body.kg.light){background:#fff}
+/* surfaces: flat AMOLED cards with a thin edge */
+body.kg .btn:hover:not(:disabled):after{left:auto}
+body.kg .b2,body.kg .ib{position:relative;overflow:hidden}
+body.kg .b2:active:not(:disabled),body.kg .ib:active{transform:translateY(1px)}
+/* dashboard quick actions */
+.k38qa{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px;padding:12px 14px;border-radius:var(--r);border:1px solid var(--gb);background:var(--c1)}
+.k38qa>b{font-size:13.5px}
+/* phones: bottom tab bar and a sheet with the rest */
+@media(min-width:900px){
+ .side{overflow-y:auto;overscroll-behavior:contain}
+}
+/* sign-in */
+.k310login{position:relative;max-width:400px;margin:0 auto;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;justify-content:center;padding:32px 16px}
+.k310login .logo{position:relative;z-index:1;width:72px;height:72px;margin:0 auto 10px;border-radius:var(--r)}
+.k310brand{position:relative;z-index:1;text-align:center;font-size:12.5px;font-weight:700;color:var(--s);margin-bottom:18px;letter-spacing:.2px}
+.k310login .card{position:relative;z-index:1;padding:26px 24px 20px;border-radius:var(--r);border:1px solid var(--gb2,var(--ln));background:var(--c1)}
+.k310login .card h3{justify-content:center;font-size:20px;margin:0}
+.k310sub{text-align:center;margin:6px 0 10px;font-size:12.5px;color:var(--s)}
+.k310login input{height:46px;font-size:14px}
+.k310login .btn{height:48px;font-size:15px;font-weight:800;margin-top:20px!important;border-radius:var(--r)}
+.k310login .ib{width:40px;height:40px;display:inline-grid;place-items:center}
+/* desktop with the side menu: two columns need 1100px */
+#pg .ph .row .btn.sm,#pg .ph .row .b2.sm{display:inline-flex;align-items:center;gap:6px}
+@media(max-width:619px){
+ #pg .ph .row:has(#d_live){flex-wrap:wrap}
+}
+/* ---- every button that holds a word or two: one height, one size ---- */
+body.ks #pg .btn,body.ks #pg .b2{min-height:36px;padding-top:0!important;padding-bottom:0!important;padding-inline:15px!important;font-size:13px;border-radius:var(--r)!important;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+body.ks #pg .btn.sm,body.ks #pg .b2.sm{min-height:34px;padding-inline:11px!important;font-size:12px!important;border-radius:8px!important}
+body.ks #pg .ph .row{flex-wrap:wrap;gap:8px}
+/* ---- users: two columns of slim cards ---- */
+#kdrm{position:fixed;z-index:9998;inset-inline-start:50%;bottom:16px;transform:translate(50%,140%);width:min(380px,calc(100vw - 32px));max-height:min(60vh,420px);overflow:auto;background:var(--bg2,#0b0b0b);color:var(--t,#fff);border:1px solid color-mix(in srgb,var(--a,var(--a)) 45%,transparent);border-radius:var(--r);padding:10px 12px 12px;box-shadow:var(--float);font-size:12.5px;transition:transform .35s cubic-bezier(.2,.8,.2,1),opacity .35s;opacity:0}
+[dir=ltr] #kdrm{transform:translate(-50%,140%)}
+#kdrm.on{transform:translate(50%,0);opacity:1}
+[dir=ltr] #kdrm.on{transform:translate(-50%,0)}
+#kdrm.all{border-color:color-mix(in srgb,var(--ok,var(--ok)) 55%,transparent)}
+.kdrm-h{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.kdrm-h b{flex:1;font-weight:800;font-size:13px}
+.kdrm-sp,.kdrm-r i{width:14px;height:14px;flex:none;border-radius:50%;border:2px solid color-mix(in srgb,var(--a,var(--a)) 30%,transparent);border-top-color:var(--a,var(--a));animation:kdrmspin .8s linear infinite}
+#kdrm.all .kdrm-sp{animation:none;border-color:var(--ok,var(--ok));background:var(--ok,var(--ok))}
+.kdrm-x{background:none;border:0;color:var(--s,#aaa);font-size:13px;cursor:pointer;min-width:28px;min-height:28px;border-radius:8px}
+.kdrm-x:hover{color:var(--t,#fff);background:var(--ln2)}
+.kdrm-g{padding:6px 0;border-top:1px solid var(--ln2)}
+.kdrm-n{color:var(--s,#aaa);font-size:12px;margin-bottom:4px}
+.kdrm-n b{color:var(--a,var(--a))}
+.kdrm-r{display:flex;align-items:flex-start;gap:8px;padding:3px 0;line-height:1.5}
+.kdrm-r i{margin-top:2px;position:relative}
+.kdrm-r span{flex:1;min-width:0}
+.kdrm-r em{display:block;font-style:normal;font-size:12px;color:var(--s,#aaa)}
+.kdrm-r.done i{animation:none;border-color:var(--ok,var(--ok));background:var(--ok,var(--ok))}
+.kdrm-r.done i::after{content:'';position:absolute;inset-inline-start:3px;top:0;width:4px;height:7px;border:solid #000;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.kdrm-r.done em{color:var(--ok,var(--ok))}
+.kdrm-r.off i{animation:none;border-color:var(--warn,var(--warn));border-style:dashed}
+.kdrm-r.off em{color:var(--warn,var(--warn))}
+@keyframes kdrmspin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){
+ #kdrm{transition:none}
+ .kdrm-sp,.kdrm-r i{animation:none}
+}
+/* ==== the parts every page is built from (CLAUDE.md, design rules) ====
+   three widths only: phone < 620, tablet 620-899, desktop >= 900. Spaces 4/8/12/16/24/32, type 12/13/14/16/20.
+   A page is: a head, one row of tabs, then groups. A group is one card; its rows are split by hairlines,
+   never a card inside a card. */
+.ku{max-width:980px}
+/* the rows of a server list inside a group: flat, split by hairlines */
+.ku .card{margin:0 0 16px}
+/* weak connection note: the page keeps the last data while the panel is unreachable */
+#netnote{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:60;max-width:calc(100% - 32px);padding:8px 12px;border-radius:8px;background:#5a4300;color:#ffe9a8;font-size:13px;box-shadow:var(--float)}
+body.light #netnote{background:#fff3cd;color:#664d03}
+/* mobile tap targets: every button and control at least 40px (design rule); the body.ks rules above set 34-36px */
+@media(max-width:619px){
+ .ib,.b2,.btn,button.sc,body.ks #pg .btn,body.ks #pg .b2,body.ks #pg .btn.sm,body.ks #pg .b2.sm{min-height:40px}
+ .ib{min-width:40px}
+ a.b2{display:inline-flex;align-items:center;justify-content:center}
+ button.sc{padding:4px 10px}
+}
+/* small text never under 12px (the browser default for <small> is a fraction of the parent) */
+small{font-size:max(12px,.83em)}
+/* servers page (3.34): each server a card with its cores and load */
+.svc{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:700;color:var(--pc);background:color-mix(in srgb,var(--pc) 12%,transparent);border:1px solid color-mix(in srgb,var(--pc) 35%,transparent)}
+.svc i{width:6px;height:6px;border-radius:50%;background:var(--s)}
+.svc i.g{background:var(--ok)}
+.svc i.r{background:var(--bad)}
+/* ======================================================================================
+   3.40 — Kanki Glass: the panel's own look. Two themes only (dark default, light), one gold.
+   Deep ink background, frosted steel-glass panels, a metallic edge; gold only where it
+   means something (the page you are on, the main action). No moving edges or sheens:
+   only transform/opacity move. Layout comes from the rules above; this layer is the look.
+   ====================================================================================== */
+body.kg{background:var(--bg1);color:var(--t);overflow-x:clip}
+html:has(body.kg){overflow-x:clip}
+/* the glass: every panel the same material (the backdrop blur only on what floats over the page,
+   so a long page scrolls smoothly on a weak phone; cards sit on a still background) */
+body.kg .card{background:var(--c1) !important;border:1px solid var(--gb)!important}
+body.kg #netnote{background:color-mix(in srgb,var(--bg1) 70%,transparent)}
+/* buttons: gold for the main action, steel glass for the rest */
+body.kg .btn{background:var(--btn);color:var(--on);border:1px solid rgba(255,227,154,.7)}
+body.kg .btn:hover:not(:disabled){transform:translateY(-1px);filter:none}
+body.kg .btn:active:not(:disabled){transform:scale(.98)}
+body.kg .b2,body.kg .ib{background:var(--c2) !important;border:1px solid var(--gb2);color:var(--t)}
+body.kg.light .b2,body.kg.light .ib{background:var(--c2) !important}
+body.kg .b2:hover:not(:disabled),body.kg .ib:hover{border-color:color-mix(in srgb,var(--a) 55%,transparent)!important}
+body.kg input,body.kg textarea{background:var(--in);border:1px solid var(--gb2)!important;color:var(--t)}
+body.kg input:focus,body.kg textarea:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--a) 28%,transparent);outline:none}
+body.kg :focus-visible{outline:2px solid var(--a);outline-offset:2px}
+/* nothing wider than the screen: long names and addresses are cut, not pushed out */
+body.kg #pg,body.kg #pg>*{min-width:0;max-width:100%}
+body.kg #pg .row>*{min-width:0}
+body.kg .ltr{overflow-wrap:anywhere}
+body.kg pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){
+ body.kg *{animation-duration:.01ms;transition-duration:.01ms}
+}
+/* every field the same: 10px 14px, 12px corners, gold edge when in use */
+body.kg #pg input:not([type=checkbox]):not([type=radio]):not([type=range]),body.kg #pg textarea,body.kg .mbox input:not([type=checkbox]):not([type=radio]):not([type=range]),body.kg .mbox textarea{padding:10px 14px!important;border-radius:var(--r)!important;min-height:40px;font-size:13px}
+body.kg input:focus,body.kg textarea:focus{border-color:var(--a)!important}
+/* windows: come in by transform and opacity, the close button big enough for a thumb */
+@keyframes kgIn{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
+/* numbers line up in tables and counters */
+body.kg #pg{font-variant-numeric:tabular-nums}
+/* scrollbars inside boxes: thin and quiet */
+body.kg *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--a) 28%,transparent) transparent}
+body.kg ::-webkit-scrollbar{width:8px;height:8px}
+body.kg ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--a) 28%,transparent);border-radius:8px}
+body.kg ::-webkit-scrollbar-track{background:transparent}
+/* logs and server answers: monospace boxes with a metal edge, their own scroll */
+body.kg #em pre,body.kg #pg .logs{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;border:1px solid var(--gb2)!important;border-radius:var(--r);background:var(--in);max-height:340px;overflow:auto;overscroll-behavior:contain}
+/* ======================================================================================
+   3.41 — Kanki Console: one design system for the whole panel.
+   Tokens first (space on a 4/8 grid, one radius per kind of thing, one control height, the
+   layers), then the shell (sidebar 256, header 64, the content column), the core bar, and the
+   parts every page is made of. The glass stays; it is one sheet per surface, never a card in a card.
+   ====================================================================================== */
+body.kg{--side-w:256px;--pad:24px}
+@media(max-width:619px){
+ body.kg{--pad:16px}
+}
+/* ---- shell ---- */
+body.kg{padding:0}
+.kskip{position:fixed;top:-60px;inset-inline-start:16px;z-index:100;padding:10px 16px;border-radius:var(--r-ctl);background:var(--a);color:var(--on);font-weight:800;text-decoration:none}
+.kskip:focus{top:12px}
+.kss{position:fixed;top:0;bottom:0;inset-inline-start:0;z-index:var(--z-side);width:var(--side-w);display:flex;flex-direction:column;background:color-mix(in srgb,var(--bg1) 78%,transparent);border-inline-end:1px solid var(--gb);transition:width var(--dur) var(--ease)}
+.kss-brand{display:flex;align-items:center;gap:var(--sp3);height:var(--head-h);padding:0 var(--sp4);border-bottom:1px solid var(--line);flex:none}
+.kss-brand .logo,.ksh-brand .logo{width:36px;height:36px;border-radius:8px;flex:none}
+.kss-bt{min-width:0}
+.kss-bt b{display:block;font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kss-bt small{display:block;font-size:12px;color:var(--s)}
+.kss-nav{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:var(--sp3) var(--sp3) var(--sp4)}
+.ksn-g+.ksn-g{margin-top:var(--sp3)}
+.ksn-gl{font-size:12px;font-weight:700;color:var(--mu);padding:var(--sp2) var(--sp3) var(--sp1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ksn-it{position:relative;display:flex;align-items:center;gap:var(--sp3);height:40px;padding:0 var(--sp2);border-radius:var(--r-ctl);color:color-mix(in srgb,var(--t) 84%,transparent);text-decoration:none;font-size:14px;font-weight:600;transition:background var(--dur),color var(--dur)}
+.ksn-ic{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:8px;color:var(--s)}
+.ksn-l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ksn-it:hover{background:color-mix(in srgb,var(--t) 4%,transparent);color:var(--t)}
+body.kg.light .ksn-it:hover{background:rgba(80,62,24,.06)}
+.ksn-it.on{background:var(--sel);color:var(--t);font-weight:800}
+html[dir=ltr] .ksn-it.on{background:var(--sel)}
+.ksn-it.on .ksn-ic{background:var(--btn);color:var(--on)}
+body.kg.light .ksn-it.on .ksn-ic{background:var(--btn)}
+.ksn-it.on::before{content:"";position:absolute;inset-block:10px;inset-inline-start:-12px;width:3px;border-radius:3px;background:var(--a)}
+.kss-fold{display:flex;align-items:center;gap:var(--sp2);height:44px;margin:0 var(--sp3) var(--sp3);padding:0 var(--sp3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--s);font:inherit;font-size:13px;cursor:pointer;flex:none}
+.kss-fold:hover{color:var(--t);border-color:var(--gb2)}
+.kss-fold svg{transform:rotate(90deg);transition:transform var(--dur)}
+html[dir=ltr] .kss-fold svg{transform:rotate(-90deg)}
+body.ks-mini{--side-w:72px}
+body.ks-mini .kss-bt,body.ks-mini .ksn-l,body.ks-mini .kss-fold span,body.ks-mini .ksn-gl{display:none}
+body.ks-mini .ksn-g+.ksn-g{margin-top:var(--sp2);padding-top:var(--sp2);border-top:1px solid var(--line)}
+body.ks-mini .ksn-it{justify-content:center;padding:0}
+body.ks-mini .kss-brand{justify-content:center;padding:0}
+body.ks-mini .kss-fold{justify-content:center;padding:0}
+body.ks-mini .kss-fold svg{transform:rotate(-90deg)}
+html[dir=ltr] body.ks-mini .kss-fold svg{transform:rotate(90deg)}
+.ksh-top{position:sticky;top:0;z-index:var(--z-head);height:var(--head-h);margin-inline-start:var(--side-w);display:flex;align-items:center;gap:var(--sp4);padding:0 var(--pad);background:var(--bg1);border-bottom:1px solid var(--ln);transition:margin var(--dur) var(--ease)}
+.ksh-brand{display:none;align-items:center;gap:var(--sp2);min-width:0}
+.ksh-brand b{font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ksh-id{flex:1;min-width:0}
+.ksh-id ol{display:flex;align-items:center;gap:var(--sp2);margin:0;padding:0;list-style:none;min-width:0}
+.ksh-id li{font-size:13px;color:var(--s);white-space:nowrap}
+.ksh-id li+li::before{content:"/";margin-inline-end:var(--sp2);color:var(--mu)}
+.ksh-id li[aria-current]{color:var(--t);font-weight:700;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ksh-ctl{display:flex;align-items:center;gap:var(--sp2)}
+.kib{width:40px;height:40px;flex:none;display:inline-grid;place-items:center;border-radius:var(--r-ctl);border:1px solid var(--gb2);background:var(--c2);color:var(--t);font:inherit;cursor:pointer}
+body.kg.light .kib{background:#fff}
+.kib:hover{border-color:var(--line-on)}
+.kacc{position:relative}
+.kacct{display:inline-flex;align-items:center;gap:var(--sp2);height:40px;padding:0 var(--sp3) 0 4px;border-radius:var(--r-ctl);border:1px solid var(--gb2);background:var(--c2);color:var(--t);font:inherit;font-size:13px;font-weight:700;cursor:pointer;max-width:200px}
+html[dir=rtl] .kacct{padding:0 4px 0 var(--sp3)}
+body.kg.light .kacct{background:#fff}
+.kacct i,.kam-who i{width:30px;height:30px;flex:none;display:grid;place-items:center;border-radius:8px;font-style:normal;font-weight:900;color:var(--on);background:var(--btn)}
+.kacct span.ltr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kacct .dot.hide{display:none}
+.kam{position:absolute;top:calc(100% + 8px);inset-inline-end:0;z-index:var(--z-sheet);width:280px;padding:var(--sp2);border-radius:var(--r-card);border:1px solid var(--gb2);background:var(--c1);box-shadow:var(--float)}
+.kam[hidden]{display:none}
+.kam-who{display:flex;align-items:center;gap:var(--sp3);padding:var(--sp2) var(--sp2) var(--sp3);border-bottom:1px solid var(--line);margin-bottom:var(--sp1)}
+.kam-who b{display:block;font-size:14px}
+.kam-who small{display:block;font-size:12px;color:var(--s)}
+.kam-it{display:flex;text-decoration:none;align-items:center;gap:var(--sp3);width:100%;min-height:44px;padding:var(--sp2);border:0;border-radius:8px;background:transparent;color:var(--t);font:inherit;font-size:14px;text-align:start;cursor:pointer}
+.kam-it:hover,.kam-it:focus-visible{background:color-mix(in srgb,var(--t) 5%,transparent)}
+body.kg.light .kam-it:hover{background:rgba(80,62,24,.06)}
+.kam-it b{display:block;font-size:13px}
+.kam-it small{display:block;font-size:12px;color:var(--s)}
+.kam-it .dot{flex:none;margin-inline:9px}
+.kam-out{color:var(--bad);border-top:1px solid var(--line);border-radius:0 0 8px 8px;margin-top:var(--sp1)}
+.kam-sep{display:flex;align-items:center;justify-content:space-between;gap:var(--sp2);padding:var(--sp2);font-size:13px;color:var(--s)}
+.kam-lang{display:none}
+.kst{display:none}
+body.ks-topm{--side-w:0px}
+body.ks-topm .kss{display:none}
+body.ks-topm .ksh-brand{display:flex}
+body.ks-topm .kst{display:flex;position:sticky;top:var(--head-h);z-index:var(--z-sticky);gap:var(--sp1);align-items:center;overflow-x:auto;scrollbar-width:none;height:52px;padding:0 var(--pad);background:var(--bg1);border-bottom:1px solid var(--ln)}
+.kst::-webkit-scrollbar{display:none}
+.kst-g{flex:none;font-size:12px;font-weight:700;color:var(--mu);padding:0 var(--sp2) 0 var(--sp4)}
+.kst-g:first-child{padding-inline-start:0}
+.kst-it{flex:none;display:inline-flex;align-items:center;gap:var(--sp2);height:36px;padding:0 var(--sp3);border-radius:8px;color:var(--s);text-decoration:none;font-size:13px;font-weight:600}
+.kst-it:hover{color:var(--t);background:color-mix(in srgb,var(--t) 4%,transparent)}
+.kst-it.on{color:var(--t);font-weight:800;background:color-mix(in srgb,var(--a) 13%,transparent)}
+main#pg{display:block;min-width:0;margin-inline-start:var(--side-w);padding:var(--pad) max(var(--pad),calc((100% - var(--content-max)) / 2)) 64px;outline:none;transition:margin var(--dur) var(--ease)}
+/* phones and tablets: no sidebar; the name in the header, the bar at the bottom, «More» for the rest */
+.kmb{display:none}
+@media(max-width:899px){
+ body.kg{--side-w:0px}
+ .kss,body.ks-topm .kst{display:none}
+ .ksh-brand{display:flex}
+ .ksh-id{display:none}
+ main#pg{padding-bottom:calc(64px + 32px + env(safe-area-inset-bottom,0px))}
+ .kmb{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));position:fixed;inset-inline:0;bottom:0;z-index:var(--z-bar);height:calc(64px + env(safe-area-inset-bottom,0px));padding:6px 6px env(safe-area-inset-bottom,0px);gap:2px;background:var(--bg2);border-top:1px solid var(--gb)}
+ .kmb a,.kmb button{min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:52px;border:0;border-radius:var(--r);background:transparent;color:var(--s);font:inherit;font-size:11px;font-weight:700;text-decoration:none;cursor:pointer}
+ .kmb span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .kmb a.on,.kmb button.on{color:var(--t);background:color-mix(in srgb,var(--a) 13%,transparent)}
+ .kmb a.on svg,.kmb button.on svg{color:var(--a)}
+}
+@media(max-width:619px){
+ .segl.ksh-lang,.kacct span.ltr{display:none}
+ .kam-lang{display:flex}
+ .kacct{padding:0 4px!important;width:auto}
+ .kam{position:fixed;top:calc(var(--head-h) + 4px);inset-inline:var(--sp3);width:auto}
+ .ksh-brand b{font-size:14px}
+}
+@media(max-width:899px){
+ .kam-lay{display:none}
+}
+/* ---- the core bar: Overview, then eight cores side by side in one row ---- */
+.tdot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--off)}
+.tdot.g{background:var(--ok)}
+.tdot.y{background:var(--warn)}
+.tdot.r{background:var(--bad)}
+.tdot.n{background:transparent;box-shadow:inset 0 0 0 1.5px var(--off)}
+/* ---- page header: the same everywhere (icon, title, one line, the page's own actions) ---- */
+body.kg #pg .ph{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--sp2) var(--sp3);min-height:40px;margin:0 0 var(--sp4);padding:0;border:0}
+body.kg #pg .ph>div:first-child{display:flex;align-items:center;gap:var(--sp3);min-width:0;flex:1 1 280px}
+body.kg #pg .ph>div:first-child>div{min-width:0}
+body.kg #pg .ph h2{margin:0;font-size:var(--fs-title);line-height:1.25;font-weight:800;letter-spacing:0}
+body.kg #pg .ph p{margin:0;font-size:12.5px;line-height:1.6;color:var(--s)}
+body.kg #pg .ph .phi{width:36px;height:36px;border-radius:var(--r-ctl)}
+body.kg #pg .ph>.row{flex:0 1 auto;gap:var(--sp2);flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:619px){
+ body.kg #pg .ph{margin-bottom:var(--sp3)}
+ body.kg #pg .ph h2{font-size:18px}
+ body.kg #pg .ph>div:first-child{flex-basis:200px}
+}
+/* ---- the parts (3.41): one card, one number tile, one badge, one set of buttons, one field ---- */
+.card{border-radius:var(--r-card);padding:var(--sp5);margin:0 0 var(--sp5);min-width:0}
+@media(max-width:619px){
+ .card{padding:var(--sp4);margin-bottom:var(--sp4)}
+}
+.card h3{margin:0;font-size:var(--fs-h);line-height:1.35;font-weight:800}
+.card .sub{font-size:13px;line-height:1.55}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* buttons: one height; gold for the one main action, glass for the rest, red only for danger */
+body.kg #pg .btn,body.kg #pg .b2,body.kg .mbox .btn,body.kg .mbox .b2{min-height:var(--h-ctl);display:inline-flex;align-items:center;justify-content:center;gap:var(--sp2);padding:0 var(--sp4);border-radius:var(--r-ctl);font-size:13px;line-height:1.2}
+body.kg #pg .btn.sm,body.kg #pg .b2.sm,body.kg .mbox .btn.sm,body.kg .mbox .b2.sm{min-height:36px;padding:0 var(--sp3)}
+body.kg .btn:disabled,body.kg .b2:disabled{opacity:.45;cursor:not-allowed;transform:none}
+body.kg .b2.danger{color:var(--bad);border-color:var(--line-bad)!important}
+@media(max-width:899px){
+ body.kg #pg .btn,body.kg #pg .b2,body.kg .mbox .btn,body.kg .mbox .b2,.kib{min-height:var(--h-touch)}
+ .kib{width:var(--h-touch);height:var(--h-touch)}
+ body.kg #pg .btn.sm,body.kg #pg .b2.sm{min-height:var(--h-touch)}
+}
+/* a status pill: dot + word (never colour alone), in the flow, wraps with its neighbours */
+.dot{width:8px;height:8px;flex:none}
+.dot.n{background:var(--off)}
+/* loading: a block the size of what comes, so nothing jumps */
+@keyframes kskel{to{background-position:-200% 0}}
+/* ---- dashboard ---- */
+.live{display:inline-flex;align-items:center;gap:var(--sp2);min-height:32px;padding:0 var(--sp3);border-radius:999px;border:1px solid var(--line);font-size:13px;font-weight:600;color:var(--s)}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.live.off i{background:var(--off)}
+.live.bad i{background:var(--bad)}
+.ch{direction:ltr;min-width:0}
+.ch svg{width:100%;height:100%;display:block}
+/* a value you copy: fixed size, the copy mark beside it, a tick for a moment after */
+@media(max-width:619px){
+ body.kg #pg .ph>.row:not(:has(.btn,.b2,k-select,.live)){flex-basis:auto}
+}
+/* ---- local views made of buttons (bot, security): the same line-under tabs as the page tabs ---- */
+[data-sp][hidden],[data-btp][hidden]{display:none}
+/* a link to where something else lives */
+body.kg #pg{scroll-padding-bottom:120px}
+/* links that are navigation keep the text colour in both themes (not the link gold) */
+body.kg .ksn-it,body.kg .kst-it,body.kg .kmb a{color:var(--s)}
+body.kg .ksn-it{color:color-mix(in srgb,var(--t) 84%,transparent)}
+body.kg .ksn-it.on,body.kg .kst-it.on,body.kg .kmb a.on{color:var(--t)}
+body.kg .ksn-it:hover,body.kg .kst-it:hover{color:var(--t)}
+/* spacing on the 4/8 grid (instead of inline styles) */
+.u-m0{margin:0!important}
+.u-g2{gap:var(--sp2)}
+/* ===================================================== 3.48 — dashboard: the panel and only what needs you */
+.dot.b{background:var(--info)}
+/* ===================================================== 3.48 — phones: every section in one bottom bar that scrolls sideways */
+@media(max-width:899px){
+ .kmb.kmb2{display:flex!important}
+}
+.kmb.kmb2{grid-template-columns:none;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.kmb.kmb2::-webkit-scrollbar{display:none}
+.kmb.kmb2 a{flex:0 0 auto;min-width:68px;padding:0 8px;scroll-snap-align:center}
+.kmb.kmb2 a span{white-space:nowrap}
+/* 3.48: the core rail scrolls inside itself; the page never grows sideways because of it */
+#pg{overflow-x:clip}
+/* windows: always a floating glass card in the middle of the screen (phone, tablet, desktop); the head with its
+   close button stays in sight while the body scrolls; dvh keeps it above an open phone keyboard */
+/* 3.57 — a server's card in three parts, the same controls on every server, the steps of a new server */
+.kask{margin:4px 0 12px;font-size:14px;line-height:1.7}
+/* ---- 3.60 — tunnels: every row one shape (line 1 name and state, line 2 the route, line 3 the ports); the
+   server filter one line that slides on a phone, like every tab bar */
+/* ---- 3.64: user tier, one switch per core (user form and servers), centered edit window, Xray users */
+.dot.x{background:#e0a020}
+/* Xray: the four recommended presets (3.65) and the fields a preset leaves for the admin */
+@keyframes xmark{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--warn) 60%,transparent)}100%{box-shadow:0 0 0 8px transparent}}
+/* the settings' save bar never sits on a card: room under the last card for the bar and the phone bar */
+@media(max-width:899px){
+ #pg{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+}
+/* skeleton while a page's data comes (shown only when there is no copy of it yet) */
+.kskel-page{display:grid;gap:12px}
+.kskel-page i{display:block;height:84px;border-radius:var(--r-card,var(--r));background:linear-gradient(90deg,rgba(127,127,127,.08),rgba(127,127,127,.16),rgba(127,127,127,.08));background-size:200% 100%;animation:kskel 1.2s linear infinite}
+@keyframes kskel{to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){
+ .kskel-page i{animation:none}
+}
+/* users list: 🟢 Online · 👥 All · 🟠 Expired in ONE row of three equal columns at every width; protocol + sort below */
+#ust{display:grid!important;grid-template-columns:repeat(3,1fr)!important;gap:6px;width:100%;flex-wrap:nowrap}
+@media(min-width:900px){
+ #ust{flex:1 1 60%}
+}
+/* the edit / create user window */
+#uf_tier{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px}
+/* the three status pills: one line each (a glowing CSS dot, the label, the count), 40 px, never wrapping */
+#ust{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:8px!important}
+/* the cores: chips with whole names (only the user's own until «Other cores» opens them all) */
+#uf_cores{display:flex!important;flex-wrap:wrap;gap:6px}
+/* the servers: a summary line, the grid behind «Change servers» */
+#uf_cores .ni{display:none}
+#uf_cores .sw{width:36px;height:20px}
+#uf_cores .sw span:before{width:14px;height:14px;top:2px}
+html[dir=rtl] #uf_cores .sw input:checked+span:before{transform:translateX(-16px)}
+html[dir=ltr] #uf_cores .sw input:checked+span:before{transform:translateX(16px)}
+/* 3.80 user cards: one row — online dot, the whole name, the tier crown; a tiny account-state dot at the end */
+.ucr{flex:none;display:inline-grid;place-items:center;width:18px;height:18px;line-height:0}
+.ucr .kc{display:block}
+/* (3.85) on the light theme the pale tier colours were unreadable */
+b .kc{vertical-align:-3px}
+/* the update band under the header */
+.updb{display:flex;align-items:center;gap:14px;margin-inline-start:var(--side-w);padding:9px var(--pad);background:color-mix(in srgb,var(--btn) 17%,var(--bg1));border-bottom:1px solid color-mix(in srgb,var(--btn) 45%,transparent)}
+.updb[hidden]{display:none}
+.updb span{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;min-width:0}
+.updb small{color:var(--s)}
+.updb .btn{margin-inline-start:auto;flex:none}
+/* name and value */
+@media(max-width:620px){
+ .updb small{display:none}
+}
+.ksh-id li:empty{display:none}
+.ksh-id li:empty+li:before{content:none}
+.svcs{gap:0}
+.li small{margin-top:5px;line-height:1.6}

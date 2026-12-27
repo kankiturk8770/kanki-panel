@@ -9,26 +9,48 @@ pub(super) fn gzip(b: &[u8]) -> Vec<u8> {
     e.finish().unwrap_or_default()
 }
 
+/// The panel's look: the shell, then the parts every page is built of, then what one page has alone
+pub const PANEL_CSS: &str = concat!(
+    include_str!("../../../assets/panel/css/1-base.css"),
+    include_str!("../../../assets/panel/css/2-parts.css"),
+    include_str!("../../../assets/panel/css/3-pages.css"),
+);
+
 /// The panel's script: the parts in assets/panel/js, joined in the order of their numbers into one file
 /// (each part is a slice of the one script, so a function of a later part may use one of an earlier part)
 pub const PANEL_JS: &str = concat!(
-    include_str!("../../../assets/panel/js/01-vpn-and-user-form.js"),
+    include_str!("../../../assets/panel/js/01-tiers.js"),
     include_str!("../../../assets/panel/js/02-components.js"),
+    include_str!("../../../assets/panel/js/02-controls.js"),
+    include_str!("../../../assets/panel/js/03-xray-inbound.js"),
     include_str!("../../../assets/panel/js/03-xray.js"),
     include_str!("../../../assets/panel/js/04-dashboard.js"),
+    include_str!("../../../assets/panel/js/04-net-chart.js"),
     include_str!("../../../assets/panel/js/05-firewall.js"),
     include_str!("../../../assets/panel/js/06-logs.js"),
     include_str!("../../../assets/panel/js/07-cores.js"),
     include_str!("../../../assets/panel/js/08-translations.js"),
     include_str!("../../../assets/panel/js/09-base-login-shell.js"),
-    include_str!("../../../assets/panel/js/10-dashboard-users-servers-settings.js"),
-    include_str!("../../../assets/panel/js/11-bot-chat-traffic-ports.js"),
+    include_str!("../../../assets/panel/js/10-backup.js"),
+    include_str!("../../../assets/panel/js/10-security.js"),
+    include_str!("../../../assets/panel/js/10-settings.js"),
+    include_str!("../../../assets/panel/js/10-trials.js"),
+    include_str!("../../../assets/panel/js/10-user-form.js"),
+    include_str!("../../../assets/panel/js/10-user-sheet.js"),
+    include_str!("../../../assets/panel/js/10-users.js"),
+    include_str!("../../../assets/panel/js/11-bots.js"),
+    include_str!("../../../assets/panel/js/11-traffic.js"),
+    include_str!("../../../assets/panel/js/12-tunnel-map.js"),
+    include_str!("../../../assets/panel/js/12-tunnel-window.js"),
     include_str!("../../../assets/panel/js/12-tunnels.js"),
     include_str!("../../../assets/panel/js/13-menu.js"),
+    include_str!("../../../assets/panel/js/14-server-window.js"),
     include_str!("../../../assets/panel/js/14-servers.js"),
+    include_str!("../../../assets/panel/js/14-update-all.js"),
     include_str!("../../../assets/panel/js/15-xray-options.js"),
     include_str!("../../../assets/panel/js/16-vpn-services.js"),
-    include_str!("../../../assets/panel/js/17-look-map-menu.js"),
+    include_str!("../../../assets/panel/js/17-removals.js"),
+    include_str!("../../../assets/panel/js/17-shell.js"),
     // the start code stays last
     include_str!("../../../assets/panel/js/18-start.js")
 );

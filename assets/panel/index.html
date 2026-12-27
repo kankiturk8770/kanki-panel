@@ -20,14 +20,14 @@ body{margin:0;background:#0f1720}body.light{background:#eff3f6}
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
 <radialGradient id="gLbg" cx=".3" cy=".22" r=".95"><stop offset="0" stop-color="#2c2213"/><stop offset="1" stop-color="#0b0906"/></radialGradient>
 <linearGradient id="gGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--btn)"/><stop offset="1" style="stop-color:var(--btn)"/></linearGradient>
-<linearGradient id="gFa" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--a);stop-opacity:.42"/><stop offset="1" style="stop-color:var(--a);stop-opacity:0"/></linearGradient>
-<linearGradient id="gFb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--info);stop-opacity:.34"/><stop offset="1" style="stop-color:var(--info);stop-opacity:0"/></linearGradient>
 </defs></svg>
 <script>try{if(localStorage.getItem('kk_theme')=='light')document.body.classList.add('light')}catch(e){}</script>
 <!-- shown until the script and /api/me are in, so a slow phone never sees an empty black page -->
 <div id="app"><div class="kboot" role="status" aria-label="Loading"><i></i></div></div>
 <div class="modal" id="modal"><div class="mbox" id="mbox"></div></div>
-<div id="toast"></div>
+<!-- a question comes over the window that asks it -->
+<div class="modal" id="ask"><div class="mbox" id="askbox"></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <script src="/assets/kanki-panel.js"></script>
 </body>
 </html>

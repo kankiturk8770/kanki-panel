@@ -39,7 +39,8 @@ function live(o,n){if(o===document.activeElement)return;
  if(o.nodeName=='INPUT'&&(o.type=='checkbox'||o.type=='radio')){if(o.checked!==n.checked)o.checked=n.checked}
  else if(o.nodeName=='INPUT'||o.nodeName=='TEXTAREA'){if(o.value!==n.value)o.value=n.value}}
 function node(o,n){if(o.nodeType!=1){if(o.nodeValue!==n.nodeValue)o.nodeValue=n.nodeValue;return}
- attrs(o,n);live(o,n);if(o.nodeName=='CANVAS'||o.nodeName=='TEXTAREA'&&o===document.activeElement)return;kids(o,n)}
+ attrs(o,n);live(o,n);if(o.nodeName=='CANVAS'||o.nodeName=='TEXTAREA'&&o===document.activeElement)return;kids(o,n);
+ if(o.nodeName=='K-SELECT'&&!kPickOpen()){var on=n.querySelector('option[selected]');if(on&&o.value!==on.value)o.value=on.value}}
 function kids(o,n){var nk=Array.prototype.slice.call(n.childNodes),i=0;
  nk.forEach(function(c){while(o.childNodes[i]&&deco(o.childNodes[i]))i++;var cur=o.childNodes[i],m=null;
   if(cur&&same(cur,c))m=cur;
@@ -57,7 +58,8 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){retur
 // (3.50) a value inside a JS string inside an HTML attribute (onclick="f('…')"): the browser turns &#39; back into ',
 // so the quote and the backslash are escaped for JS first, then the whole for HTML
 function jsa(s){return esc(String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'))}
-function toast(m,e){var x=$('#toast');x.textContent=m;x.className=e?'e':'';x.style.display='block';clearTimeout(x._t);x._t=setTimeout(function(){x.style.display='none'},2600)}
+// what just happened: done (green), a fault (e: red), or only a word on the way (e='i')
+function toast(m,e){var x=$('#toast');x.innerHTML=ic(e=='i'?'info':e?'warn':'k310ok',18)+'<span dir="auto"></span>';x.lastChild.textContent=m;x.className=e=='i'?'i':e?'e':'g';x.style.display='flex';clearTimeout(x._t);x._t=setTimeout(function(){x.style.display='none'},e&&e!='i'?5000:2600)}
 // a delete that leaves work on servers shows its progress (kdFollowRemoval)
 var DELRX=/^\/api\/(tunnels\/servers\/[^/?]+|tunnels\/(?!servers|probe|cdntest)[^/?]+|servers\/[^/?]+|nodes\/[^/?]+|xray\/servers\/[^/?]+)(\?.*)?$/;
 // (3.71) a page's own placeholder while its data comes: grey blocks, not a «Loading…» line
@@ -137,10 +139,13 @@ function p2(n){return (n<10?'0':'')+n}
 // (3.71) every date and time of the panel is Tehran time (UTC+3:30, no summer time), the zone the server's schedules
 // (nightly backup, nightly update) run in, whatever zone the browser is set to
 var TZ_TEHRAN=12600;
-function jdate(ts,time){if(!ts)return '∞';var d=new Date((ts+TZ_TEHRAN)*1000),s;
+function jdate(ts,time){if(!ts)return '—';var d=new Date((ts+TZ_TEHRAN)*1000),s;
  if(S.lang=='fa'){var j=g2j(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate());s=j[0]+'/'+p2(j[1])+'/'+p2(j[2])}else s=d.getUTCFullYear()+'-'+p2(d.getUTCMonth()+1)+'-'+p2(d.getUTCDate());
  if(time)s+=' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());return N(s)}
 function fmtDate(ts,withTime){return jdate(ts,withTime)}
+// a date typed by hand, Jalali or not, with its HH:MM (Tehran time): 0 = none, NaN = not a date
+function dateTs(s,hm){s=unN(s).trim();if(!s)return 0;var m=s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/),h=unN(hm).trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);if(!m||!h)return NaN;
+ var y=+m[1],mo=+m[2],d=+m[3];if(mo<1||mo>12||d<1||d>31)return NaN;var g=y<1700?j2g(y,mo,d):[y,mo,d];return Date.UTC(g[0],g[1]-1,g[2],+h[1],+h[2])/1000-TZ_TEHRAN}
 // how long ago, to the minute ("1 hour and 45 minutes ago"); a week or more: the date and time
 // (3.71) the number first and the whole phrase isolated, so it never turns around inside a left-to-right box
 // («2 ثانیه پیش», never «ثانیه پیش 2»); under 5 seconds «just now»
@@ -151,10 +156,31 @@ function ago(ts){if(!ts)return t('never');var s=Math.max(0,Math.floor(Date.now()
  if(s<86400)return bidi(u(h,'hour','hours')+(m?' '+t('and')+' '+u(m,'minute','minutes'):'')+' '+t('ago'));
  if(d<7)return bidi(u(d,'day','days')+(h?' '+t('and')+' '+u(h,'hour','hours'):'')+' '+t('ago'));
  return jdate(ts,true)}
+// the same in one unit, for a card or a table («1 day ago», «5 hours ago»)
+function agoS(ts){if(!ts)return t('never');var s=Math.max(0,Math.floor(Date.now()/1000-ts)),u=s<60?0:s<3600?[60,'minute','minutes']:s<86400?[3600,'hour','hours']:s<30*86400?[86400,'day','days']:null;
+ if(u===0)return t('just now');if(!u)return jdate(ts);var n=Math.floor(s/u[0]);return bidi(N(n)+' '+t(n==1?u[1]:u[2])+' '+t('ago'))}
 function leftTxt(ts){if(!ts)return t('Unlimited');var sec=ts-Date.now()/1000;if(sec<=0)return t('Expired');var d=Math.ceil(sec/86400);return sec<86400?t('less than a day'):N(d)+' '+t('days left')}
 
 // ---------------------------------------------------------------- icons (stroke = currentColor)
-var ICO={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+var ICO={close:'<path d="M6 6l12 12M18 6L6 18"/>',
+ search:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+ info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11.2v5M12 7.8v.01"/>',
+ warn:'<path d="M12 4L2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17v.01"/>',
+ eye:'<path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+ eyeoff:'<path d="M4 4l16 16M9.5 6.1A9.4 9.4 0 0 1 12 5.8c6 0 9.5 6.2 9.5 6.2a17 17 0 0 1-3 3.6M6.3 7.7A16.5 16.5 0 0 0 2.5 12S6 18.2 12 18.2a9.3 9.3 0 0 0 4.2-1"/><path d="M10 10.1a2.8 2.8 0 0 0 3.9 3.9"/>',
+ clean:'<path d="M14.5 3.5l-3 7.5M7 11.5l9.5 3.8M6 13.5l-2.5 6 12 1.5 1.5-4.5z"/><path d="M8.5 20l1-3M12 20.5l.8-2.5"/>',
+ dots:'<circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/>',
+ up:'<path d="M12 19V5M6 11l6-6 6 6"/>',
+ minus:'<path d="M5 12h14"/>',
+ arrow:'<path d="M4 12h16M14 6l6 6-6 6"/>',
+ dice:'<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 8.5v.01M15.5 8.5v.01M12 12v.01M8.5 15.5v.01M15.5 15.5v.01"/>',
+ cloud:'<path d="M7 18.5a4.2 4.2 0 0 1-.6-8.35 6 6 0 0 1 11.5 1.2A3.7 3.7 0 0 1 17.3 18.5z"/>',
+ lock:'<rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+ health:'<path d="M3 12.5h4l2.2-6 4 12 2.3-6H21"/>',
+ sync:'<path d="M4 9.5a8 8 0 0 1 14-3.2L20 8.5M20 4v4.5h-4.5M20 14.5a8 8 0 0 1-14 3.2l-2-2.2M4 20v-4.5h4.5"/>',
+ braces:'<path d="M8.5 4.5c-2.2 0-2.7 1-2.7 2.7v2c0 1.5-.5 2.3-2.3 2.8 1.8.5 2.3 1.3 2.3 2.8v2c0 1.7.5 2.7 2.7 2.7M15.5 4.5c2.2 0 2.7 1 2.7 2.7v2c0 1.5.5 2.3 2.3 2.8-1.8.5-2.3 1.3-2.3 2.8v2c0 1.7-.5 2.7-2.7 2.7"/>',
+ list:'<path d="M8.5 6.5H20M8.5 12H20M8.5 17.5H20M4.5 6.5v.01M4.5 12v.01M4.5 17.5v.01"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
  edit:'<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
  link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
  key:'<circle cx="8" cy="15.5" r="4"/><path d="M11 12.5l8.5-8.5M16 7.5l3 3"/>',
@@ -171,23 +197,16 @@ var ICO={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
  security:'<path d="M12 3.4l7 2.8v5.3c0 4.4-2.9 7.7-7 9-4.1-1.3-7-4.6-7-9V6.2l7-2.8z"/><path d="M8.9 12.1l2.2 2.2 4-4.3"/>',
  settings:'<path d="M4 7h8.5M17.5 7H20M4 17h3M12 17h8"/><circle cx="15" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/>',
  logout:'<path d="M9.5 4H6.5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3"/><path d="M15 8l4 4-4 4M19 12H9.5"/>',
- menu:'<path d="M4 7h16M4 12h16M4 17h10"/>',
  moon:'<path d="M20 14.2A8 8 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2z"/>',
  plus:'<path d="M12 5v14M5 12h14"/>',
  check:'<path d="M5 12.5l4.2 4.2L19 7"/>',
  sel:'<rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M8.5 12.2l2.5 2.5 4.5-5"/>',
- cpu:'<rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
- ram:'<rect x="3" y="7.5" width="18" height="8.5" rx="2"/><path d="M7 7.5v8.5M11 7.5v8.5M15 7.5v8.5M6.5 16v2.5M17.5 16v2.5"/>',
- disk:'<rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M3.5 12h17"/><path d="M8 15.5h.01M11.5 15.5h5"/>',
- swap:'<path d="M6 8h12l-3.2-3.2M18 16H6l3.2 3.2"/>',
  image:'<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 3.5 3 3-2.5 4.5 4"/>',
  chev:'<path d="M6 9l6 6 6-6"/>',
  logs:'<path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M15 3.5V7h3.5M9 11h6M9 14.5h6M9 18h4"/>',
- sos:'<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/><path d="M6 6l3.5 3.5M18 6l-3.5 3.5M6 18l3.5-3.5M18 18l-3.5-3.5"/>',
  bell:'<path d="M6 16.5V11a6 6 0 1 1 12 0v5.5l1.5 2H4.5z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
  globe:'<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.6 3.8 5.4 3.8 8.5S14.6 17.9 12 20.5C9.4 17.9 8.2 15.1 8.2 12S9.4 6.1 12 3.5z"/>',
  shield2:'<path d="M12 3.4l7 2.8v5.3c0 4.4-2.9 7.7-7 9-4.1-1.3-7-4.6-7-9V6.2l7-2.8z"/><path d="M9 12h6M12 9v6"/>',
- brush:'<path d="M14.5 4.5l5 5-8.2 8.2a3 3 0 0 1-4.3 0l-.7-.7a3 3 0 0 1 0-4.3z"/><path d="M6.3 13l4.7 4.7M3.5 20.5c1.8 0 3-1 3-2.5"/>',
  box:'<path d="M4 7.5l8-4 8 4v9l-8 4-8-4z"/><path d="M4 7.5l8 4 8-4M12 11.5v9"/>',
  copy:'<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/>',
  play:'<path d="M8 5.5v13l10.5-6.5z"/>',
@@ -198,21 +217,14 @@ var ICO={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
  send:'<path d="M20.5 3.5L3.5 10.5l7 2.5 2.5 7z"/><path d="M10.5 13l5-5"/>',
  term:'<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M7.5 9.5l3 2.5-3 2.5M12.5 15h4"/>',
  gift:'<rect x="4" y="9" width="16" height="11" rx="2"/><path d="M4 13h16M12 9v11"/><path d="M12 9c-2.5 0-4.5-1-4.5-2.7S9.6 3.8 12 9zM12 9c2.5 0 4.5-1 4.5-2.7S14.4 3.8 12 9z"/>',
- card:'<rect x="3" y="6" width="18" height="12.5" rx="2.5"/><path d="M3 10.5h18M7 15h3.5"/>',
  move:'<path d="M4 8h13.5l-3.5-3.5M20 16H6.5l3.5 3.5"/>',
  tunnel:'<path d="M3 19v-7a9 9 0 0 1 18 0v7"/><path d="M7.5 19v-6.5a4.5 4.5 0 0 1 9 0V19"/><path d="M1.5 19h21"/>',
- srv:'<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M12 6.5h5M12 17.5h5"/>',
  dns:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
  xray:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
  game:'<path d="M6 11h4M8 9v4"/><circle cx="15.5" cy="12.5" r=".6"/><circle cx="17.5" cy="10.5" r=".6"/><path d="M7.5 6h9a5 5 0 0 1 4.8 6.3l-1 3.6a2.6 2.6 0 0 1-4.6.9L14.5 15h-5l-1.2 1.8a2.6 2.6 0 0 1-4.6-.9l-1-3.6A5 5 0 0 1 7.5 6z"/>',
- more38:'<circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>',
  sun38:'<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/>',
  k310sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/>',
- k310online:'<path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.5 15.8a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1.2"/>',
  k310ok:'<circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.3l2.4 2.4 4.6-4.9"/>',
- k310warn:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.2l3 1.8"/>',
- k310off:'<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
- k310traffic:'<path d="M7 4v14M3.5 14.5L7 18l3.5-3.5"/><path d="M17 20V6M13.5 9.5L17 6l3.5 3.5"/>',
  pc:'<rect x="3.5" y="4.5" width="17" height="11" rx="2"/><path d="M8 19.5h8M12 15.5v4"/>',
  phone:'<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
  cores:'<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>'
@@ -220,60 +232,27 @@ var ICO={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 function ic(n,sz){sz=sz||18;return '<svg viewBox="0 0 24 24" width="'+sz+'" height="'+sz+'" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICO[n]+'</svg>'}
 // logo: the uploaded image (Settings > Logo) or the first letter; cached so the login page can show it too
 function logoOk(s){return /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+\/=]+$/.test(s||'')}
+// the built-in logo: a K made of one stem and two links that end in nodes
+function kLogo(){return '<svg class="klogo" viewBox="0 0 64 64" aria-hidden="true"><rect x="2.5" y="2.5" width="59" height="59" rx="17" fill="url(#gLbg)" stroke="url(#gGold)" stroke-width="2.2"/>'+
+ '<path d="M23 17v30M42 17.5L25.5 32.5 42.5 47" fill="none" stroke="url(#gGold)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>'+
+ '<circle cx="43" cy="16.5" r="4.4" style="fill:var(--btn)"/><circle cx="43.5" cy="47.5" r="4.4" style="fill:var(--btn)"/></svg>'}
 function curLogo(){var l=(S.me&&S.me.logo)||(S.me?'':lsGet('kk_logo'))||'';return logoOk(l)?l:''}
 function logoCls(){return 'logo'+(curLogo()?' has-img':' svgl')}
 function logoInner(letter){var l=curLogo();return l?'<img src="'+l+'" alt="">':kLogo()}
 
-// ---------------------------------------------------------------- tiny live-chart renderer (SVG, newest point on the right edge)
-function smoothPath(pts){var i,d;if(pts.length<3){d='';for(i=0;i<pts.length;i++)d+=(i?'L':'M')+pts[i][0].toFixed(1)+' '+pts[i][1].toFixed(1);return d}
- d='M'+pts[0][0].toFixed(1)+' '+pts[0][1].toFixed(1);
- for(i=1;i<pts.length-1;i++)d+='Q'+pts[i][0].toFixed(1)+' '+pts[i][1].toFixed(1)+' '+((pts[i][0]+pts[i+1][0])/2).toFixed(1)+' '+((pts[i][1]+pts[i+1][1])/2).toFixed(1);
- var l=pts[pts.length-1];return d+'L'+l[0].toFixed(1)+' '+l[1].toFixed(1)}
-// series: [{v:[numbers],c:'a'|'b'}]  o:{h,max,cap}
-function areaChart(series,o){var W=300,H=o.h||100,cap=o.cap||60,mx=o.max||0,i,j,s;
- if(!o.max){for(i=0;i<series.length;i++)for(j=0;j<series[i].v.length;j++)if(series[i].v[j]>mx)mx=series[i].v[j];mx=mx>0?mx*1.2:1}
- var out='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-hidden="true">',step=W/(cap-1);
- for(i=1;i<4;i++)out+='<path class="gridl" d="M0 '+(H*i/4).toFixed(1)+'H'+W+'"/>';
- for(i=0;i<series.length;i++){s=series[i];if(!s.v.length)continue;var pts=[],n=s.v.length;
-  for(j=0;j<n;j++)pts.push([W-(n-1-j)*step,H-2-Math.min(1,s.v[j]/mx)*(H-6)]);
-  var line=smoothPath(pts),first=pts[0][0];
-  out+='<path class="ar-'+s.c+'" d="'+line+'L'+W+' '+H+'L'+first.toFixed(1)+' '+H+'Z"/><path class="ln-'+s.c+'" d="'+line+'"/>'}
- return out+'</svg>'}
-
+// the look and the language have one place: the button in the header, the sign-in page and Settings all go through these
+function setTheme(v){S.theme=v=='light'?'light':'dark';lsSet('kk_theme',S.theme);applyLook()}
+function setLang(v){S.lang=v=='en'?'en':'fa';lsSet('kk_lang',S.lang);applyLook()}
 function applyLook(){document.documentElement.lang=S.lang;document.documentElement.dir=S.lang=='fa'?'rtl':'ltr';
  var b=document.body.classList;b.toggle('light',S.theme=='light');
  // (3.40) Kanki Glass: one gold, dark or light; the old colour variants are gone
  Array.prototype.slice.call(b).forEach(function(c){if(c.indexOf('c-')==0)b.remove(c)});
  b.add('kg');if($('#side'))b.add('ks');V37.drawLooks()}
-var PROTOS=[['wg','WireGuard'],['awg','AmneziaWG'],['hy2','Hysteria2'],['xray','Xray']];
-function pname(p){for(var i=0;i<PROTOS.length;i++)if(PROTOS[i][0]==p)return PROTOS[i][1];return p}
-// a window: it takes the keyboard (Tab stays inside, Esc closes) and gives it back to what opened it
-var MF=null;
-function modal(html,cls){var b=$('#mbox'),was=$('#modal').classList.contains('on');b.className='mbox'+(cls?' '+cls:'');b.innerHTML=html;b.scrollTop=0;
- b.setAttribute('role','dialog');b.setAttribute('aria-modal','true');var h=b.querySelector('.mh b,.us-h b,h3');if(h){h.id=h.id||'mbox_t';b.setAttribute('aria-labelledby',h.id)}
- if(!was)MF=document.activeElement;$('#modal').classList.add('on');document.body.style.overflow='hidden';
- setTimeout(function(){if(!$('#modal').classList.contains('on')||b.contains(document.activeElement))return;b.tabIndex=-1;var f=matchMedia('(pointer:coarse)').matches?b:(b.querySelector('input:not([type=hidden]):not([disabled]),select,textarea,button:not(.ib):not([disabled])')||b.querySelector('button'));
-  if(f)try{f.focus({preventScroll:true})}catch(e){}},60)}
-function closeModal(){$('#modal').classList.remove('on');document.body.style.overflow='';var f=MF;MF=null;if(f&&f.isConnected&&f.focus)try{f.focus({preventScroll:true})}catch(e){}}
-document.addEventListener('keydown',function(e){if(e.key!='Tab'||!$('#modal').classList.contains('on'))return;
- var f=$$('a[href],button:not([disabled]),input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',$('#mbox')).filter(function(x){return x.offsetParent!==null});
- if(!f.length)return;var a=f[0],z=f[f.length-1];if(e.shiftKey&&document.activeElement==a){e.preventDefault();z.focus()}else if(!e.shiftKey&&document.activeElement==z){e.preventDefault();a.focus()}
- else if(!$('#mbox').contains(document.activeElement)){e.preventDefault();a.focus()}});
-document.addEventListener('keydown',function(e){if(e.key=='Escape'&&$('#modal').classList.contains('on'))closeModal()});
-$('#modal').addEventListener('click',function(e){if(e.target.id=='modal')closeModal()});
-function mhead(title,sub){return '<div class="mh"><div><b style="font-size:17px">'+esc(title)+'</b>'+(sub?'<small class="ltr">'+esc(sub)+'</small>':'')+'</div><button class="ib" onclick="closeModal()">✕</button></div>'}
-function sw(id,on,cb){return '<label class="sw"><input type="checkbox" '+(on?'checked':'')+' onchange="'+cb+'"><span></span></label>'}
-function confirmDo(fn){kAsk(t('Are you sure?')).then(function(ok){if(ok)fn()})}
-// A question in the window in the middle of the screen (instead of the browser's confirm): resolves true / false
-function kAsk(text,title,ok,danger){return new Promise(function(res){var done=false,end=function(v){if(done)return;done=true;res(v)};
- modal(mhead(title||t('Are you sure?'))+'<p class="kask">'+esc(text)+'</p><div class="kxsave"><button class="b2" id="ka_no">'+t('Cancel')+'</button><button class="btn'+(danger?' bd':'')+'" id="ka_ok">'+esc(ok||t('Yes'))+'</button></div>');
- $('#ka_no').onclick=function(){closeModal();end(false)};$('#ka_ok').onclick=function(){closeModal();end(true)};
- var m=$('#modal'),ob=new MutationObserver(function(){if(!m.classList.contains('on')){ob.disconnect();end(false)}});ob.observe(m,{attributes:true,attributeFilter:['class']})})}
 function dl(blobRes){var a=document.createElement('a');a.href=URL.createObjectURL(blobRes.blob);a.download=blobRes.name||'download';document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},2000)}
 
 // ---------------------------------------------------------------- login
 // nothing of a signed-in session outlives it: its timers, the copies of its pages' data, who was signed in
-function endSession(){clearPageTimers();SWR={};S.me=null}
+function endSession(){clearPageTimers();saveOff();SWR={};S.me=null}
 function loginView(otp){endSession();$('#app').innerHTML='';document.body.className='';applyLook();
  var sun=function(){return ic(document.body.classList.contains('light')?'moon':'k310sun',17)};
  $('#app').innerHTML='<div class="login k310login"><i class="k310orb a"></i><i class="k310orb b"></i><div class="'+logoCls()+'">'+logoInner('K')+'</div><div class="k310brand">'+t('VPN management panel')+'</div>'+
@@ -285,25 +264,28 @@ function loginView(otp){endSession();$('#app').innerHTML='';document.body.classN
  '<div class="row" style="justify-content:center;margin-top:10px"><button class="ib" id="ll" title="'+t('Language')+'" aria-label="'+t('Language')+'">'+(S.lang=='fa'?'EN':'FA')+'</button><button class="ib" id="lt" title="'+t('Light / dark')+'" aria-label="'+t('Light / dark')+'">'+sun()+'</button></div></div></div>';
  function go(){api('POST','/api/login',{username:$('#lu').value,password:$('#lp').value,otp:$('#lo').value}).then(function(){S.token='cookie';boot()}).catch(function(e){if(e.data&&e.data.need_otp){$('#otpw').classList.remove('hide');$('#lo').focus()}fail(e)})}
  $('#lb').onclick=go;$$('#lu,#lp,#lo').forEach(function(i){i.onkeydown=function(e){if(e.key=='Enter')go()}});
- $('#ll').onclick=function(){S.lang=S.lang=='fa'?'en':'fa';lsSet('kk_lang',S.lang);loginView(!$('#otpw').classList.contains('hide'))};
- $('#lt').onclick=function(){S.theme=S.theme=='light'?'dark':'light';lsSet('kk_theme',S.theme);applyLook();this.innerHTML=sun()};
+ $('#ll').onclick=function(){setLang(S.lang=='fa'?'en':'fa');loginView(!$('#otpw').classList.contains('hide'))};
+ $('#lt').onclick=function(){setTheme(S.theme=='light'?'dark':'light');this.innerHTML=sun()};
 }
 function logout(silent){if(!silent&&S.token)api('POST','/api/logout').catch(function(){});S.token='';endSession();loginView()}
 
 // ---------------------------------------------------------------- shell
-var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['vpn','VPN services','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['firewall','Firewall','shield2'],['bots','Bots','bot'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
+var PAGES=[['dash','Dashboard','dash'],['users','Users','users'],['trials','Trials','users'],['vpn','VPN services','shield2'],['wg','WireGuard','shield2'],['awg','AmneziaWG','shield2'],['hy2','Hysteria2','shield2'],['nodes','Servers','nodes'],['xray','Xray','xray'],['tunnels','Tunnels','tunnel'],['traffic','Traffic & stats','traffic'],['firewall','Firewall','shield2'],['bots','Bots','bot'],['backup','Backup','backup'],['security','Security','security'],['settings','Settings','settings']];
 function pgOf(k){for(var i=0;i<PAGES.length;i++)if(PAGES[i][0]==k)return PAGES[i];return PAGES[0]}
 function decoratePh(){var ph=$('#pg .ph');if(!ph||ph.querySelector('.phi'))return;var d=ph.firstElementChild;if(!d||d.tagName!='DIV')return;
  var inner=document.createElement('div');while(d.firstChild)inner.appendChild(d.firstChild);
  var i=document.createElement('span');i.className='phi';i.innerHTML=ic(pgOf(S.page)[2],22);d.appendChild(i);d.appendChild(inner)}
-window.addEventListener('hashchange',function(){if(!S.token||!S.me)return;var h=(location.hash||'#dash').slice(1).split('/');
+window.addEventListener('hashchange',function(){if(!S.token||!S.me)return;
+ // something here is not saved: stay, and ask first
+ if(saveDirty()&&S.at&&location.hash!=S.at){var to=location.hash;history.replaceState(null,'',S.at);saveLeave(function(){location.hash=to});return}
+ var h=(location.hash||'#dash').slice(1).split('/');S.at=location.hash;
  // moving between the tabs of the page already open: only the tab changes
- if(h[0]==S.page&&window['tab_'+S.page]&&$('#pg .ptabs')){S.sub=h[1]||'';navMark(S.page,S.sub);window['tab_'+S.page](S.sub);return}route()});
+ if(h[0]==S.page&&window['tab_'+S.page]&&$('#pg .ptabs')){S.sub=h[1]||'';saveOff();navMark(S.page,S.sub);window['tab_'+S.page](S.sub);return}route()});
 // every refresh timer of a page; route() stops them all when another page opens
 function clearPageTimers(){clearInterval(S.timer);clearInterval(S.timer2);clearInterval(S.timer3);clearInterval(S.timer4);clearInterval(S.timer5);if(window.TS&&TS.timer){clearInterval(TS.timer);TS.timer=0}}
 // (3.71) how often a page reads its data again: the admin's choice, 15 s by default (the panel often runs on 1 GB of RAM)
 function refreshMs(){return Math.max(5,(S.me&&+S.me.refresh)||15)*1000}
-function autoRefresh(fn){clearInterval(S.timer);var sec=refreshMs()/1000;S.timer=setInterval(function(){if(!$('#modal').classList.contains('on')&&document.visibilityState=='visible')fn()},sec*1000)}
+function autoRefresh(fn){clearInterval(S.timer);var sec=refreshMs()/1000;S.timer=setInterval(function(){if(!uiBusy()&&document.visibilityState=='visible')fn()},sec*1000)}
 function boot(){api('GET','/api/me').then(function(me){S.token='cookie';S.me=me;lsSet('kk_logo',me.logo||'');if(me.panel_name)document.title=me.panel_name;
   if(!lsGet('kk_color')&&me.color)S.color=me.color;if(!lsGet('kk_lang')&&me.lang)S.lang=me.lang;if(!lsGet('kk_theme')&&me.theme)S.theme=me.theme;
   applyLook();shell();route()}).catch(function(e){if(e.message!='unauthorized')loginView()})}

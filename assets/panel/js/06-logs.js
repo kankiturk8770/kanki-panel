@@ -36,7 +36,7 @@ function evText(e){var a=e.args||{};
  return {h:evFill(d[0],e),w:w}}
 // a program's own words: short, and left to right when they are English
 function evError(m){m=String(m).trim();if(m.length>260)m=m.slice(0,257)+'…';return m}
-function evWhen(ts){var d=new Date(ts*1000),x=new Date();return d.toDateString()==x.toDateString()?p2(d.getHours())+':'+p2(d.getMinutes()):ago(ts)}
+function evWhen(ts){return jdate(ts)==jdate(Date.now()/1000)?jdate(ts,true).split(' ')[1]:agoS(ts)}
 var EV_LV={1:'i',2:'y',3:'r'};
 function evRow(e){var x=evText(e),last=e.closed&&!e.open?t('Over after {x}').replace('{x}',dur(e.closed-e.ts)):e.n>1?N(e.n)+'×':'';
  return '<li class="evr '+(EV_LV[e.level]||'i')+(e.open?' open':'')+'"><time title="'+esc(jdate(e.ts,true))+'">'+N(evWhen(e.ts))+'</time><div><b>'+esc(x.h)+'</b>'+x.w.map(function(w){return '<span>'+(w.raw!=null?'<bdi>'+esc(w.raw)+'</bdi>':esc(w))+'</span>'}).join('')+'</div>'+(last?'<small>'+esc(last)+'</small>':'')+'</li>'}
@@ -44,24 +44,27 @@ function dur(s){s=Math.max(0,Math.round(s));return s<90?N(s)+' '+t('seconds'):s<
 function evList(l){return '<ul class="evl">'+l.map(evRow).join('')+'</ul>'}
 // the problems that last, for the top of the dashboard
 function evOpen(l){l=l.filter(function(x){return x.open});if(!l.length)return '';
- return '<section class="pnl att"><div class="pnl-h"><h3>'+t('Needs a look')+'</h3><small>'+N(l.length)+'</small></div>'+evList(l)+'</section>'}
+ return kPanel(t('Needs a look'),evList(l),{open:1,cls:'att',act:kBadge(N(l.length),l.some(function(x){return x.level==3})?'r':'y')})}
 
 // ---------------------------------------------------------------- the panel at the bottom of the dashboard
+// Two lists with the same tools: what to look at on one line, how much of it and the buttons on the next.
 var EVP={lv:'1',sid:'',k:'events'};
-window.logsPanel=function(){return '<section class="pnl dlog" id="dlogs"><div class="pnl-h evf"><h3>'+t('Logs')+'</h3><div class="seg" id="lg_t" role="group" aria-label="'+esc(t('Logs'))+'">'+
- [['events','What happened'],['lines','Program logs']].map(function(x){return '<button type="button" data-lk="'+x[0]+'">'+t(x[1])+'</button>'}).join('')+'</div><span class="sp"></span><span class="evf-r" id="lg_f"></span></div><div id="lg">'+skel()+'</div></section>'};
-window.logsWire=function(){$('#lg_t').onclick=function(e){var b=e.target.closest('[data-lk]');if(b&&b.dataset.lk!=EVP.k){EVP.k=b.dataset.lk;logsShow()}};logsShow()};
-function logsShow(){clearInterval(S.timer3);$$('#lg_t [data-lk]').forEach(function(b){b.classList.toggle('on',b.dataset.lk==EVP.k)});
- if(EVP.k=='lines'){$('#lg_f').innerHTML='';$('#lg').innerHTML=logCard();logWire();return}
- $('#lg_f').innerHTML='<select id="ev_v" aria-label="'+esc(t('Level'))+'">'+[['1','Everything'],['2','Faults'],['3','Serious faults']].map(function(x){return '<option value="'+x[0]+'"'+(EVP.lv==x[0]?' selected':'')+'>'+t(x[1])+'</option>'}).join('')+'</select>'+
-  '<select id="ev_s" aria-label="'+esc(t('Server'))+'"><option value="">'+t('Every server')+'</option></select><button type="button" class="kib" id="ev_c" title="'+esc(t('Clear the list'))+'" aria-label="'+esc(t('Clear the list'))+'">'+ic('trash',15)+'</button>';
- $('#lg').innerHTML='<div id="ev_l" class="evbox">'+skel()+'</div>';
- $('#ev_v').onchange=function(){EVP.lv=this.value;evLoad()};$('#ev_s').onchange=function(){EVP.sid=this.value;evLoad()};
- $('#ev_c').onclick=function(){kAsk(t('Clear the list? Faults that still last stay.'),t('Logs')).then(function(ok){if(ok)api('DELETE','/api/events').then(function(){toast(t('Done'));evLoad()}).catch(fail)})};
- api('GET','/api/servers').then(function(d){var s=$('#ev_s');if(!s)return;(d.servers||[]).forEach(function(x){var o=document.createElement('option');o.value=x.agent?x.agent.id:x.key;o.textContent=x.name;if(o.value==EVP.sid)o.selected=true;s.appendChild(o)})}).catch(function(){});
- evLoad()}
-function evLoad(){api('GET','/api/events?limit=200&level='+EVP.lv+(EVP.sid?'&sid='+encodeURIComponent(EVP.sid):'')).then(function(r){var el=$('#ev_l');if(!el)return;var l=r.events||[];
-  el.innerHTML=l.length?evList(l):'<p class="muted pnl-e">'+t('Nothing here: no fault and no change yet')+'</p>'}).catch(function(e){var el=$('#ev_l');if(el)el.innerHTML='<p class="muted pnl-e">'+esc(t(e.message||'Could not load'))+'</p>'})}
+function logsPanel(){return '<section class="pnl dlog" id="dlogs"><div class="pnl-h"><h3>'+t('Events and logs')+'</h3></div><k-tabs class="ftabs" id="lg_t" role="tablist">'+
+ [['events','Panel events'],['lines','Logs of the services']].map(function(x){return '<button type="button" role="tab" data-lk="'+x[0]+'">'+t(x[1])+'</button>'}).join('')+'</k-tabs><div id="lg"></div></section>'}
+function logsWire(){$('#lg_t').onclick=function(e){var b=e.target.closest('[data-lk]');if(b&&b.dataset.lk!=EVP.k){EVP.k=b.dataset.lk;logsShow()}};logsShow()}
+function logBtn(id,icon,label,more){return '<button type="button" class="ib" id="'+id+'" title="'+esc(t(label))+'" aria-label="'+esc(t(label))+'"'+(more||'')+'>'+ic(icon,16)+'</button>'}
+function logLv(l,on){return '<div class="lglv" role="group" aria-label="'+esc(t('Level'))+'">'+l.map(function(x){return '<button type="button" data-lv="'+x[0]+'" aria-pressed="'+(on==x[0])+'"'+(on==x[0]?' class="on"':'')+'>'+t(x[1])+(x[2]==null?'':' <b>'+N(x[2])+'</b>')+'</button>'}).join('')+'</div>'}
+// the servers as choices of a list; val gives what is sent for one
+function logSrvs(sel,cur,val){api('GET','/api/servers').then(function(d){var s=$(sel);if(!s)return;(d.servers||[]).slice().sort(srvOrder).forEach(function(x){var v=val(x);if(v==null)return;var o=document.createElement('option');o.value=v;o.textContent=x.name;if(x.cc)o.dataset.cc=x.cc;if(v==cur)o.setAttribute('selected','');s.appendChild(o)})}).catch(function(e){console.warn(e)})}
+function logsShow(){clearInterval(S.timer3);$$('#lg_t [data-lk]').forEach(function(b){var on=b.dataset.lk==EVP.k;b.classList.toggle('on',on);b.setAttribute('aria-selected',on)});
+ if(EVP.k=='lines'){$('#lg').innerHTML=logCard();logWire();return}
+ $('#lg').innerHTML='<div class="lgtl"><div class="lgtl-1"><k-select id="ev_s" aria-label="'+esc(t('Server'))+'"><option value="">'+t('Every server')+'</option></k-select></div><div class="lgtl-2"><span id="ev_v"></span>'+logBtn('ev_r','refresh','Refresh')+logBtn('ev_c','trash','Clear the list')+'</div></div><div id="ev_l" class="evbox">'+skel()+'</div>';
+ var lv=function(){$('#ev_v').innerHTML=logLv([['1','All'],['2','Faults'],['3','Serious']],EVP.lv)};lv();
+ $('#ev_v').onclick=function(e){var b=e.target.closest('[data-lv]');if(b){EVP.lv=b.dataset.lv;lv();evLoad()}};$('#ev_s').onchange=function(){EVP.sid=this.value;evLoad()};$('#ev_r').onclick=evLoad;
+ $('#ev_c').onclick=function(){kAsk(t('Faults that still last stay in the list.'),t('Clear the list of events?'),t('Clear'),1).then(function(ok){if(ok)return api('DELETE','/api/events').then(function(){toast(t('Done'));return evLoad()})}).catch(fail)};
+ logSrvs('#ev_s',EVP.sid,function(x){return x.agent?x.agent.id:x.key});evLoad()}
+function evLoad(){return api('GET','/api/events?limit=200&level='+EVP.lv+(EVP.sid?'&sid='+encodeURIComponent(EVP.sid):'')).then(function(r){var el=$('#ev_l');if(!el)return;var l=r.events||[];
+  el.innerHTML=l.length?evList(l):kEmpty('check',t('Nothing here: no fault and no change yet'))}).catch(function(e){var el=$('#ev_l');if(el)el.innerHTML=kEmpty('warn',t('Could not load'),esc(t(e.message||'')))})}
 
 // ---------------------------------------------------------------- the programs' own lines (All / Errors / Debug)
 var LG={src:lsGet('kk_lsrc')||'all',lv:'all',paused:false,lines:[],err:''};
@@ -75,43 +78,35 @@ function lgLevel(x){var m=x.m||'';
  if(x.restart)return 'i';
  if(x.p<=3||/\b(error|err|fatal|panic|fail(ed|ure)?|critical|denied|refused)\b|"level":"(error|fatal)"/i.test(m))return 'e';
  if(x.p>=7||/\b(debug|dbg|trace)\b|"level":"debug"/i.test(m))return 'd';return 'i'}
-function logCard(){return '<div class="klog" id="lgc">'+
- '<div class="klog-tools"><label class="klog-q"><span class="vh">'+t('Search')+'</span><input id="lg_q" type="search" placeholder="'+esc(t('Search'))+'" value="'+esc(LG.q||'')+'"></label>'+
- '<label><span class="vh">'+t('Server')+'</span><select id="lg_srv"><option value="">'+t('Panel server')+'</option></select></label>'+
- '<label><span class="vh">'+t('Source')+'</span><select id="lg_src">'+LSRC.map(function(s){return '<option value="'+s[0]+'"'+(s[0]==LG.src?' selected':'')+'>'+t(s[1])+'</option>'}).join('')+'</select></label>'+
- '<button type="button" class="kib" id="lg_pause" aria-pressed="'+LG.paused+'" aria-label="'+esc(t(LG.paused?'Resume':'Pause'))+'" title="'+esc(t(LG.paused?'Resume':'Pause'))+'">'+ic(LG.paused?'play':'pause',16)+'</button>'+
- '<button type="button" class="kib" id="lg_copy" aria-label="'+esc(t('Copy'))+'" title="'+esc(t('Copy'))+'">'+ic('copy',16)+'</button>'+
- '<button type="button" class="kib" id="lg_rf" aria-label="'+esc(t('Refresh'))+'" title="'+esc(t('Refresh'))+'">'+ic('refresh',16)+'</button>'+
- '<button type="button" class="kib" id="lg_del" aria-label="'+esc(t('Clear the logs'))+'" title="'+esc(t('Clear the logs'))+'">'+ic('trash',16)+'</button></div>'+
- '<div class="lgt" id="lg_tabs" role="group" aria-label="'+esc(t('Level'))+'"></div><div class="klog-wrap"><div class="lgb" id="lg_box" role="log" aria-live="off" tabindex="0"><span class="muted">'+t('Loading…')+'</span></div>'+
- '<button type="button" class="b2 sm klog-latest" id="lg_latest" hidden>'+t('Return to latest')+' ↓</button></div></div>'}
-function logWire(){if(!$('#lgc'))return;
- $('#lg_src').onchange=function(){LG.src=this.value;lsSet('kk_lsrc',LG.src);logLoad()};
- // another server: the warnings and errors its agent sends once a minute
- LG.srv=LG.srv||'';api('GET','/api/servers').then(function(r){var sel=$('#lg_srv');if(!sel)return;
-  (r.servers||[]).filter(function(x){return !x.local}).forEach(function(x){var o=document.createElement('option');o.value=x.key;o.textContent=x.name;if(x.key==LG.srv)o.selected=true;sel.appendChild(o)})}).catch(function(){});
- $('#lg_srv').onchange=function(){LG.srv=this.value;$('#lg_src').disabled=!!LG.srv;logLoad()};
- $('#lg_pause').onclick=function(){LG.paused=!LG.paused;var l=t(LG.paused?'Resume':'Pause');this.innerHTML=ic(LG.paused?'play':'pause',16);this.title=l;this.setAttribute('aria-label',l);this.setAttribute('aria-pressed',LG.paused)};
- $('#lg_rf').onclick=logLoad;$('#lg_del').onclick=logClear;
- $('#lg_copy').onclick=function(){copy(logRows().map(function(x){return logTime(x.ts)+' '+x.u+' '+x.m}).join('\n'))};
- $('#lg_q').oninput=function(){LG.q=this.value;logDraw()};
- $('#lg_tabs').onclick=function(e){var b=e.target.closest('[data-lv]');if(!b)return;LG.lv=b.dataset.lv;logDraw()};
+function logCard(){return '<div class="lgtl" id="lgc"><div class="lgtl-1"><div class="srch">'+ic('search',16)+'<label class="vh" for="lg_q">'+t('Search')+'</label><input id="lg_q" type="search" autocomplete="off" placeholder="'+esc(t('Search in the lines'))+'" value="'+esc(LG.q||'')+'"></div>'+
+  '<k-select id="lg_srv" aria-label="'+esc(t('Server'))+'"><option value="">'+t('Panel server')+'</option></k-select>'+
+  '<k-select id="lg_src" aria-label="'+esc(t('Service'))+'">'+LSRC.map(function(s){return '<option value="'+s[0]+'"'+(s[0]==LG.src?' selected':'')+'>'+t(s[1])+'</option>'}).join('')+'</k-select></div>'+
+ '<div class="lgtl-2"><span id="lg_tabs"></span>'+logBtn('lg_pause',LG.paused?'play':'pause',LG.paused?'Resume':'Pause',' aria-pressed="'+LG.paused+'"')+logBtn('lg_rf','refresh','Refresh')+logBtn('lg_copy','copy','Copy')+logBtn('lg_del','trash','Clear the logs',' aria-haspopup="menu"')+'</div></div>'+
+ '<div class="klog-wrap"><div class="lgb" id="lg_box" role="log" aria-live="off" tabindex="0"><span class="muted">'+t('Loading…')+'</span></div><button type="button" class="b2 sm klog-latest" id="lg_latest" hidden>'+ic('chev',14)+'<span>'+t('Return to latest')+'</span></button></div>'}
+function logWire(){LG.srv=LG.srv||'';LG.away=false;
+ // another server: the warnings and errors its agent sends once a minute, of all its services together
+ var src=function(){$('#lg_src').disabled=!!LG.srv};src();logSrvs('#lg_srv',LG.srv,function(x){return x.local?null:x.key});
+ $('#lg_src').onchange=function(){LG.src=this.value;lsSet('kk_lsrc',LG.src);logLoad()};$('#lg_srv').onchange=function(){LG.srv=this.value;src();logLoad()};
+ $('#lg_pause').onclick=function(){LG.paused=!LG.paused;var l=t(LG.paused?'Resume':'Pause');this.innerHTML=ic(LG.paused?'play':'pause',16);this.title=l;this.setAttribute('aria-label',l);this.setAttribute('aria-pressed',LG.paused);this.classList.toggle('on',LG.paused)};
+ $('#lg_rf').onclick=logLoad;$('#lg_del').onclick=logClear;$('#lg_copy').onclick=function(){copy(logRows().map(function(x){return logTime(x.ts)+' '+x.u+' '+x.m}).join('\n'))};
+ $('#lg_q').oninput=function(){LG.q=this.value;logDraw()};$('#lg_tabs').onclick=function(e){var b=e.target.closest('[data-lv]');if(b){LG.lv=b.dataset.lv;logDraw()}};
  var bx=$('#lg_box');bx.onscroll=function(){LG.away=bx.scrollHeight-bx.scrollTop-bx.clientHeight>40;$('#lg_latest').hidden=!LG.away};
  $('#lg_latest').onclick=function(){LG.away=false;bx.scrollTop=bx.scrollHeight;this.hidden=true};
- LG.away=false;logLoad();clearInterval(S.timer3);S.timer3=setInterval(function(){if($('#lgc')&&!LG.paused&&document.visibilityState=='visible')logLoad()},5000)}
+ logLoad();S.timer3=setInterval(function(){if($('#lgc')&&!LG.paused&&document.visibilityState=='visible')logLoad()},5000)}
 function logLoad(){return api('GET','/api/logs?src='+encodeURIComponent(LG.src)+'&n=300'+(LG.srv?'&server='+encodeURIComponent(LG.srv):'')).then(function(r){LG.lines=r.lines||[];LG.err='';logDraw()}).catch(function(e){LG.err=e.message||'error';logDraw()})}
 // empties the logs themselves, not only the list: of the server that is shown, or of every one
-function logClear(){var sel=$('#lg_srv'),name=sel.options[sel.selectedIndex].textContent;
- kuMenu(t('Clear the logs'),t('The files on the server are emptied too. New lines keep coming.'),[[t('Of this server')+': '+esc(name),"logClearGo('"+jsa(LG.srv||'local')+"')",'danger'],[t('Of every server'),"logClearGo('all')",'danger']])}
-function logClearGo(id){LG.lines=[];logDraw();api('POST','/api/logs/clear',{server:id}).then(function(r){toast(t(r&&r.later&&id!='local'?'Done. The other servers do it within a minute.':'Done'));logLoad()}).catch(fail)}
+function logClear(){var sel=$('#lg_srv'),name=sel.options[sel.selectedIndex].textContent,id=LG.srv||'local';
+ kMenu(this,t('Clear the logs'),[[t('Of this server')+': <bdi>'+esc(name)+'</bdi>',function(){logClearGo(id,name)},'danger','trash'],[t('Of every server'),function(){logClearGo('all','')},'danger','trash']])}
+function logClearGo(id,name){kAsk(t('The files on the server are emptied too. New lines keep coming.'),id=='all'?t('Clear the logs of every server?'):t('Clear the logs of {n}?').replace('{n}',name),t('Clear'),1).then(function(ok){if(!ok)return;
+ return api('POST','/api/logs/clear',{server:id}).then(function(r){LG.lines=[];logDraw();toast(t(r&&r.later&&id!='local'?'Done. The other servers do it within a minute.':'Done'));return logLoad()})}).catch(fail)}
 function logRows(){var q=String(LG.q||'').trim().toLowerCase();return LG.lines.filter(function(x){return (LG.lv=='all'||lgLevel(x)==LG.lv)&&(!q||(String(x.m)+' '+String(x.u)).toLowerCase().indexOf(q)>=0)})}
-function logTime(ts){var d=new Date(ts*1000);return p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds())}
+function logTime(ts){return new Date((ts+TZ_TEHRAN)*1000).toISOString().slice(11,19)}
 function logDraw(){var tb=$('#lg_tabs'),bx=$('#lg_box');if(!tb||!bx)return;
  var c={all:LG.lines.length,e:0,d:0};LG.lines.forEach(function(x){var l=lgLevel(x);if(l!='i')c[l]++});
- tb.innerHTML=[['all','All'],['e','Errors'],['d','Debug']].map(function(x){return '<button type="button" data-lv="'+x[0]+'" aria-pressed="'+(LG.lv==x[0])+'" class="lv-'+x[0]+(LG.lv==x[0]?' on':'')+'">'+t(x[1])+' <b>'+N(c[x[0]])+'</b></button>'}).join('');
- if(LG.err){bx.innerHTML='<span class="bad2">'+t('Logs are not available')+' ('+esc(LG.err)+')</span>';return}
+ tb.innerHTML=logLv([['all','All',c.all],['e','Errors',c.e],['d','Debug',c.d]],LG.lv);
+ if(LG.err){bx.innerHTML='<span class="ferr">'+t('Logs are not available')+' ('+esc(LG.err)+')</span>';return}
  var rows=logRows(),top=bx.scrollTop;
- bx.innerHTML=rows.length?rows.map(function(x){var l=lgLevel(x);return '<div class="lr '+l+'"><time class="lt">'+logTime(x.ts)+'</time><span class="lv" aria-label="'+esc(t(l=='e'?'Error':l=='d'?'Debug':'Info'))+'">'+(l=='e'?'ERR':l=='d'?'DBG':'INF')+'</span><span class="lu">'+esc(String(x.u||'').replace(/\.service$/,''))+'</span><span class="lm">'+esc(lgText(x))+'</span></div>'}).join(''):
+ bx.innerHTML=rows.length?rows.map(function(x){var l=lgLevel(x);return '<div class="lr '+l+'"><time>'+logTime(x.ts)+'</time><span class="lv" aria-label="'+esc(t(l=='e'?'Error':l=='d'?'Debug':'Info'))+'">'+(l=='e'?'ERR':l=='d'?'DBG':'INF')+'</span><span class="lu">'+esc(String(x.u||'').replace(/\.service$/,''))+'</span><span class="lm">'+esc(lgText(x))+'</span></div>'}).join(''):
   '<span class="muted">'+t(LG.lv=='e'?'No errors':LG.lv=='d'?'No debug lines':'No log lines yet')+'</span>';
  // follow the newest line, unless you have scrolled back to read
  if(LG.away)bx.scrollTop=top;else bx.scrollTop=bx.scrollHeight}

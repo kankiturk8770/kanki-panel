@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 // The panel's and the account page's layout gate (3.79): headless Chromium at 360, 430 and 1280 px with a recorded API.
-// Users: the three status pills (● Online · All · ● Expired) on ONE line each (≤ 48 px, CSS dots, no emoji) in one
-// row of three equal columns, protocol + sort below in two columns, every name whole on its own row with the tier
-// badge (V2Ray / PRO / VIP) and the status below. The user's sheet: a two-row sticky head with nothing overlapping,
-// the latest device only until «+N دستگاه دیگر» opens up to five. Edit / New user: an opaque sticky head (nothing
-// scrolled shows through), core fields two by two, the quick adds four in a row (English digits), the tier as three
-// cards, only the user's own cores (whole names) until «سایر هسته‌ها (+N)», the servers as a summary until «تغییر
-// سرورها», the save button pinned in view. Plans: three tier tabs in one row. The browser's account page (sub.html,
+// Users: the three states (Online · All · Finished) on ONE line each in one row of three equal columns, sort + protocol
+// below in two columns, every name whole on its card with its tier crown and one word on the time left. The user's
+// window: a head and a foot that stay, the tier only shown, the devices once each behind one line. Edit / New user: the
+// same head and foot whatever is scrolled, the quick adds, the tier as three cards that set the cores, the servers by
+// tier or by hand, one save button and no other. The browser's account page (sub.html,
 // served with the panel's own CSP): the ring and the facts, the tabs a tier has, a link or a config asked for only when it
 // is tapped, the QR window, both languages and themes, nothing that plays or draws by itself, no CSP or console error. Everywhere: no
 // horizontal overflow, no clipped button text, no script error.
@@ -20,7 +18,7 @@ const ROOT = path.join(__dirname, '..');
 // the very order the program serves them in
 const JS_ORDER = [...fs.readFileSync(path.join(ROOT, 'src/panel/api/page.rs'), 'utf8').matchAll(/include_str!\("[./]*\/assets\/panel\/js\/([\w-]+\.js)"\)/g)].map((m) => m[1]);
 const PANEL_JS = JS_ORDER.map((f) => fs.readFileSync(path.join(ROOT, 'assets/panel/js', f), 'utf8')).join('');
-const PANEL_CSS = fs.readFileSync(path.join(ROOT, 'assets/panel/panel.css'), 'utf8');
+const PANEL_CSS = [...fs.readFileSync(path.join(ROOT, 'src/panel/api/page.rs'), 'utf8').matchAll(/include_str!\("[./]*\/(assets\/panel\/css\/[\w-]+\.css)"\)/g)].map((m) => fs.readFileSync(path.join(ROOT, m[1]), 'utf8')).join('');
 const INDEX = fs.readFileSync(path.join(ROOT, 'assets/panel/index.html'), 'utf8');
 const SUB = fs.readFileSync(path.join(ROOT, 'assets/sub/sub.html'), 'utf8');
 // the policy and the media exactly as the binary sends them
@@ -88,7 +86,7 @@ async function panel(browser, vp) {
     return r.fulfill({ status: 404, body: '' });
   });
   await p.goto('https://panel.kanki.test/#users');
-  await p.waitForSelector('#ust .uf', { timeout: 15000 });
+  await p.waitForSelector('#ust .uf-b', { timeout: 15000 });
   await p.evaluate(() => document.fonts && document.fonts.ready);
   return { p, ctx, errors, posts };
 }
@@ -100,7 +98,7 @@ async function clean(p, where, root) {
     if (de.scrollWidth > window.innerWidth + 1) out.push(`page overflow ${de.scrollWidth} > ${window.innerWidth}`);
     const scope = document.querySelector(root) || document;
     if (scope.scrollWidth > scope.clientWidth + 1 && root !== 'body') out.push(`${root} overflows ${scope.scrollWidth} > ${scope.clientWidth}`);
-    for (const b of scope.querySelectorAll('button, label.uf-core, label.uf-srv, .tb')) {
+    for (const b of scope.querySelectorAll('button, k-select, label.uf-core, label.uf-srv, .tb')) {
       if (!b.offsetParent) continue;
       if (b.scrollWidth > b.clientWidth + 2) out.push(`clipped «${b.textContent.trim().slice(0, 30)}» ${b.scrollWidth}>${b.clientWidth}`);
       const r = b.getBoundingClientRect();
@@ -124,69 +122,55 @@ async function grid(p, where, sel, cols, count) {
   if (Math.max(...ws) - Math.min(...ws) > 2 && cols > 1) fail(where, `${sel}: unequal widths ${JSON.stringify(ws)}`);
 }
 
+// a window: its head and its foot do not move when what is between them scrolls, and nothing scrolled shows through
+async function frame(p, where, button) {
+  const seen = [];
+  for (const y of [0, 260, 1e6]) {
+    await p.$eval('#mbox .mbody', (e, y) => { e.scrollTop = y; }, y);
+    await p.waitForTimeout(60);
+    seen.push(await p.evaluate((sel) => {
+      const m = document.getElementById('mbox').getBoundingClientRect(), h = document.querySelector('#mbox > .mh'), r = h.getBoundingClientRect(), b = document.querySelector(sel).getBoundingClientRect(), x = document.querySelector('#mbox > .mh .mx').getBoundingClientRect();
+      const hits = [0.15, 0.5, 0.85].map((f) => { const e = document.elementFromPoint(r.left + r.width * f, r.top + r.height * 0.75); return !!(e && h.contains(e)); });
+      return { top: Math.round(r.top), foot: Math.round(b.top), hits, ok: r.top >= m.top - 1 && b.height > 30 && b.bottom <= Math.min(m.bottom, window.innerHeight) + 1 && x.height > 30 && x.bottom <= r.bottom + 1 };
+    }, button));
+  }
+  if (seen.some((x) => !x.ok || x.hits.includes(false) || x.top !== seen[0].top || x.foot !== seen[0].foot)) fail(where, 'the head or the foot moves: ' + JSON.stringify(seen));
+  await p.$eval('#mbox .mbody', (e) => { e.scrollTop = 0; });
+}
+
 async function form(p, where, isNew) {
   await p.waitForSelector('#f_save', { timeout: 5000 });
   await p.waitForTimeout(250);
-  const n = isNew ? 5 : 4; // name, status, quota, users, (count) — the expiry spans the row
-  const top2 = await p.$$eval('.uf-g2 > div:not(.full)', es => es.map(e => Math.round(e.getBoundingClientRect().top)));
-  if (top2.length !== n) fail(where, `core fields: ${top2.length}`);
-  if (top2[0] !== top2[1] || top2[2] !== top2[3] || top2[1] === top2[2]) fail(where, 'core fields are not two by two: ' + JSON.stringify(top2));
-  await grid(p, where, '#qg button', 4, 4);
-  await grid(p, where, '#qd button', 4, 4);
-  const q = await p.$$eval('#qg button, #qd button', es => es.map(e => e.textContent.trim()));
-  if (q.join('|') !== '+20 GB|+50 GB|+100 GB|نامحدود|+30 روز|+60 روز|+90 روز|+365 روز') fail(where, 'quick adds: ' + q.join('|'));
+  const ids = ['f_name', 'f_conn', 'f_en', 'f_gb', 'f_date', 'f_time', 'f_note'].concat(isNew ? ['f_count'] : ['s_rg']);
+  for (const id of ids) if (!(await p.$('#' + id))) fail(where, 'missing #' + id);
+  const q = await p.$$eval('#qg button, #qd button', (es) => es.map((e) => e.textContent.trim()));
+  if (q.join('|') !== '+20|+50|+100|نامحدود|+30|+60|+90|+365|نامحدود') fail(where, 'quick adds: ' + q.join('|'));
   await grid(p, where, '#uf_tier button', 3, 3);
-  // the head stays opaque and on top: whatever is scrolled under it never shows through
-  await p.$eval('#mbox', (e) => { e.scrollTop = 220; });
-  await p.waitForTimeout(80);
-  const head = await p.evaluate(() => {
-    const h = document.querySelector('#mbox > .mh'), r = h.getBoundingClientRect(), cs = getComputedStyle(h);
-    const bg = cs.backgroundColor.match(/[\d.]+/g) || [];
-    const hits = [0.15, 0.5, 0.85].map(f => { const e = document.elementFromPoint(r.left + r.width * f, r.top + r.height * 0.75); return !!(e && h.contains(e)); });
-    return { opaque: bg.length === 3 || +bg[3] === 1, z: +cs.zIndex, hits, top: r.top };
-  });
-  if (!head.opaque || head.z < 5 || head.hits.includes(false)) fail(where, 'the sticky head lets scrolled content through: ' + JSON.stringify(head));
-  await p.$eval('#mbox', (e) => { e.scrollTop = 0; });
-  // the cores: only the user's own until «سایر هسته‌ها (+N)»; whole names
-  const want0 = await p.$$eval('.f_pr', es => es.filter(e => e.checked).length);
-  const shown0 = await p.$$eval('.uf-core', es => es.filter(e => e.offsetParent).map(e => e.querySelector('.nm b').textContent));
-  if (shown0.length !== want0) fail(where, `cores: ${shown0.length} chips shown, the user has ${want0}`);
-  for (const nm of shown0) if (!['Xray', 'Hysteria2', 'AmneziaWG', 'WireGuard'].includes(nm)) fail(where, 'core label: ' + nm);
-  const clipped = await p.$$eval('.uf-core .nm b', es => es.filter(e => e.offsetParent && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent));
-  if (clipped.length) fail(where, 'clipped core names ' + JSON.stringify(clipped));
-  if (want0 < 4) {
-    const lbl = await p.$eval('#uf_cmore', e => e.offsetParent ? e.textContent.trim() : '');
-    if (lbl.replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0)) !== `سایر هسته‌ها (+${4 - want0}) ▾`) fail(where, 'other cores toggle: ' + JSON.stringify(lbl));
-    await p.click('#uf_cmore');
-    await p.waitForTimeout(60);
-    if ((await p.$$eval('.uf-core', es => es.filter(e => e.offsetParent).length)) !== 4) fail(where, 'other cores did not open');
-    await clean(p, where + ' cores open', '#mbox');
-    await p.click('#uf_cmore');
-  }
-  // the servers: a summary until «تغییر سرورها»
-  if (await p.$eval('#uf_sbox', e => !!e.offsetParent)) fail(where, 'the server grid is open before «تغییر سرورها»');
-  const sum = await p.$eval('#uf_ssum', e => e.innerText.replace(/\s+/g, ' ').trim());
-  if (!/خودکار \(بر اساس سطح\)/.test(sum) || !/🇩🇪/.test(sum)) fail(where, 'server summary: ' + JSON.stringify(sum));
-  await p.click('#uf_smore');
-  await p.waitForTimeout(60);
-  await grid(p, where, '.uf-srv', p.viewportSize().width >= 900 ? 3 : 2, 4);
-  if (!(await p.$('label[for="f_note"]')) || (await p.$eval('label[for="f_note"]', e => e.textContent.trim())) !== 'یادداشت') fail(where, 'the note has no «یادداشت» label');
-  // the save button stays in view at the top and at the bottom of the window's content
-  for (const y of [0, 1e6]) {
-    await p.$eval('#mbox', (e, y) => { e.scrollTop = y; }, y);
-    await p.waitForTimeout(80);
-    const ok = await p.evaluate(() => { const b = document.getElementById('f_save').getBoundingClientRect(), m = document.getElementById('mbox').getBoundingClientRect(); return b.height > 30 && b.top >= m.top - 1 && b.bottom <= Math.min(m.bottom, window.innerHeight) + 1; });
-    if (!ok) fail(where, 'save button not in view at scroll ' + y);
-  }
+  await frame(p, where, '#f_save');
+  // one way to save: the window's own button
+  if ((await p.$$('#mbox .btn[id]')).length !== 1 || (await p.$('#ksave'))) fail(where, 'more than one save button');
+  // a quick add goes on top of what is there, and the date follows
+  const at = await p.evaluate(() => [document.getElementById('f_gb').value, document.getElementById('f_date').value]);
+  await p.click('#qg [data-qg="20"]');
+  await p.click('#qd [data-qd="30"]');
+  const to = await p.evaluate(() => [document.getElementById('f_gb').value, document.getElementById('f_date').value, document.getElementById('f_prev').textContent]);
+  if (+to[0] !== +at[0] + 20 || to[1] === at[1] || !/\d/.test(to[2])) fail(where, 'quick add: ' + JSON.stringify([at, to]));
+  await p.evaluate((v) => { for (const [id, x] of [['f_gb', v[0]], ['f_date', v[1]]]) { const e = document.getElementById(id); e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); } }, at);
+  // the cores: all four with their whole names, the ones outside the tier locked
+  const cores = await p.$$eval('.uf-core', (es) => es.filter((e) => e.offsetParent).map((e) => { const b = e.querySelector('.nm b'); return b.textContent + (b.scrollWidth > b.clientWidth + 1 ? ' (cut)' : ''); }));
+  if (cores.join() !== 'Xray,Hysteria2,AmneziaWG,WireGuard') fail(where, 'cores: ' + cores.join());
+  // the servers: by the tier until the admin chooses by hand
+  if ((await p.$eval('#uf_srvs', (e) => e.dataset.auto)) !== '1') fail(where, 'the servers are not on «Auto»');
+  if ((await p.$$('.uf-srv')).length !== 4) fail(where, 'servers: an Iran entry is offered, or one is missing');
   await clean(p, where, '#mbox');
-  // PRO: AmneziaWG and WireGuard on; the VIP-only server dimmed in «Auto»
+  // PRO: AmneziaWG and WireGuard on; the VIP-only server left out in «Auto»
   await p.click('#uf_tier [data-tier="pro"]');
   await p.waitForTimeout(80);
-  const st = await p.$$eval('.f_pr', es => es.map(e => e.value + ':' + (e.checked ? 1 : 0) + (e.disabled ? 'x' : '')).join(' '));
+  const st = await p.$$eval('.f_pr', (es) => es.map((e) => e.value + ':' + (e.checked ? 1 : 0) + (e.disabled ? 'x' : '')).join(' '));
   // 3.82: a new PRO account is AmneziaWG + WireGuard only; an account from before keeps its V2Ray on its own tier
-  const wantPro = /new/.test(where) ? 'xray:0x hy2:0x awg:1 wg:1' : 'xray:1 hy2:1 awg:1 wg:1';
+  const wantPro = isNew ? 'xray:0x hy2:0x awg:1 wg:1' : 'xray:1 hy2:1 awg:1 wg:1';
   if (st !== wantPro) fail(where, 'PRO cores: ' + st);
-  if (!(await p.$eval('.uf-srv[data-tiers="vip"]', e => e.classList.contains('dim') && !e.querySelector('input').checked))) fail(where, 'the VIP-only server is not left out for PRO');
+  if (!(await p.$eval('.uf-srv[data-tiers="vip"]', (e) => e.classList.contains('dim') && !e.querySelector('input').checked))) fail(where, 'the VIP-only server is not left out for PRO');
 }
 
 // 4.2: the browser's account page, by tier: one card (who, how much is left, six facts), then tabs of rows. The V2Ray
@@ -323,62 +307,63 @@ async function accountPages(browser, vp, w) {
     const w = `${vp.width}`;
     const { p, ctx, errors, posts } = await panel(browser, vp);
     // the users list
-    const tabs = await p.$$eval('#ust .uf', es => es.map(e => {
-      const r = e.getBoundingClientRect(), d = e.querySelector('.ufd'), l = e.querySelector('.ufl').getBoundingClientRect(), b = e.querySelector('b').getBoundingClientRect();
+    const tabs = await p.$$eval('#ust .uf-b', es => es.map(e => {
+      const r = e.getBoundingClientRect(), d = e.querySelector('.dot'), l = e.querySelector('span:not(.dot)').getBoundingClientRect(), b = e.querySelector('b').getBoundingClientRect();
       return { t: e.innerText.replace(/\s+/g, ' ').trim(), h: r.height, dot: d ? d.className : '', one: Math.abs((l.top + l.bottom) / 2 - (b.top + b.bottom) / 2) < 3 && (!d || Math.abs(d.getBoundingClientRect().top + 4 - (l.top + l.bottom) / 2) < 4),
         emoji: /\p{Extended_Pictographic}/u.test(e.textContent) };
     }));
-    if (tabs.length !== 3 || !/^آنلاین/.test(tabs[0].t) || !/^همه/.test(tabs[1].t) || !/^منقضی/.test(tabs[2].t)) fail(w, 'status pills: ' + JSON.stringify(tabs));
-    if (tabs.length === 3 && (tabs[0].dot !== 'ufd g' || tabs[1].dot !== '' || tabs[2].dot !== 'ufd y')) fail(w, 'status dots: ' + JSON.stringify(tabs.map(x => x.dot)));
+    if (tabs.length !== 3 || !/^آنلاین/.test(tabs[0].t) || !/^همه/.test(tabs[1].t) || !/^پایان‌یافته/.test(tabs[2].t)) fail(w, 'status pills: ' + JSON.stringify(tabs));
+    if (tabs.length === 3 && (tabs[0].dot !== 'dot g' || tabs[1].dot !== '' || tabs[2].dot !== 'dot y')) fail(w, 'status dots: ' + JSON.stringify(tabs.map(x => x.dot)));
     for (const x of tabs) if (x.h > 48 || x.h < 36 || !x.one || x.emoji) fail(w, 'status pill not one compact line: ' + JSON.stringify(x));
-    await grid(p, w + ' users', '#ust .uf', 3, 3);
-    await grid(p, w + ' users', '.usel select', 2, 2);
-    if (!(await p.$eval('#ust .uf.act', e => e.dataset.f === 'online'))) fail(w, 'the list does not open on «Online»');
+    await grid(p, w + ' users', '#ust .uf-b', 3, 3);
+    await grid(p, w + ' users', '.usel k-select', 2, 2);
+    if (!(await p.$eval('#ust .uf-b.on', e => e.dataset.f === 'online'))) fail(w, 'the list does not open on «Online»');
     await p.click('#ust [data-f="all"]');
     await p.waitForTimeout(150);
-    // (3.80) one row a card: online dot, the whole name, the tier crown; a 7 px state dot at the end; no text pill
-    const rows = await p.$$eval('#ul .uchip', es => es.map(e => { const h = e.querySelector('.uc-h'), n = h.querySelector('.nm'), c = h.querySelector('.ucr .kc'), d = h.querySelector('.uc-sd'),
-      hr = h.getBoundingClientRect(), r = n.getBoundingClientRect(), card = e.getBoundingClientRect(), cr = c && c.getBoundingClientRect(), dr = d && d.getBoundingClientRect();
-      return { t: n.textContent, crown: c ? c.getAttribute('class') : 'none', tip: c ? (c.querySelector('title') || {}).textContent : '', state: d ? d.className : 'none', dw: dr ? Math.round(dr.width) : 0,
-        cut: n.scrollWidth > n.clientWidth + 1 || getComputedStyle(n).textOverflow === 'ellipsis', pills: e.querySelectorAll('.uc-h2,.u-st,.tb').length,
-        one: !!cr && Math.abs((cr.top + cr.bottom) / 2 - (dr.top + dr.bottom) / 2) < 12 && cr.top >= hr.top - 1 && cr.bottom <= hr.bottom + 1, inside: !!cr && cr.left >= card.left - 1 && cr.right <= card.right + 1 && dr.left >= card.left - 1 }; }));
-    for (const n of rows) if (n.cut || !n.one || !n.inside || n.pills || n.dw !== 7 || !/^uc-sd (g|y|r)$/.test(n.state)) fail(w, 'user card row: ' + JSON.stringify(n));
-    const want = ['Kanki VPN', 'آمنزیا و وایرگارد', 'V2Ray', 'V2Ray', 'آمنزیا و وایرگارد', 'V2Ray', 'Kanki VPN'];
+    // a card: the online dot, the whole name, the tier crown; at the end the time left, or the state when it is not active
+    const rows = await p.$$eval('#ul .uchip', es => es.map(e => { const h = e.querySelector('.uc-h'), n = h.querySelector('.nm'), c = h.querySelector('.ucr .kc'), d = h.querySelector('.dot'), end = h.lastElementChild,
+      hr = h.getBoundingClientRect(), card = e.getBoundingClientRect(), cr = c && c.getBoundingClientRect(), er = end.getBoundingClientRect();
+      return { t: n.textContent, crown: c ? c.getAttribute('class') : 'none', tip: c ? (c.querySelector('title') || {}).textContent : '', dot: d ? d.className.trim() : 'none', end: end.textContent.trim(), state: end.className.trim(),
+        cut: n.scrollWidth > n.clientWidth + 1 || getComputedStyle(n).textOverflow === 'ellipsis', small: [...e.querySelectorAll('[data-q]')].some(b => { const r = b.getBoundingClientRect(); return r.width < 36 || r.height < 36; }),
+        one: !!cr && cr.top >= hr.top - 1 && cr.bottom <= hr.bottom + 1, inside: !!cr && cr.left >= card.left - 1 && cr.right <= card.right + 1 && er.left >= card.left - 1 && er.right <= card.right + 1 }; }));
+    for (const n of rows) if (n.cut || !n.one || !n.inside || n.small || !n.end) fail(w, 'user card row: ' + JSON.stringify(n));
+    const want = ['Kanki VPN', 'آمنزیا و وایرگارد', 'Xray', 'Xray', 'آمنزیا و وایرگارد', 'Xray', 'Kanki VPN'];
     if (rows.map(n => n.tip).sort().join() !== want.slice().sort().join()) fail(w, 'tier crowns: ' + JSON.stringify(rows.map(n => n.tip)));
     if (!rows.some(n => n.crown === 'kc kc-vip') || !rows.some(n => n.crown === 'kc kc-pro') || !rows.some(n => n.crown === 'kc kc-basic')) fail(w, 'crown colours');
-    if (rows.find(n => n.t === 'nima').state !== 'uc-sd y' || rows.find(n => n.t === 'mahtab87').state !== 'uc-sd g') fail(w, 'state dots: ' + JSON.stringify(rows.map(n => n.t + ':' + n.state)));
+    const row = (name) => rows.find(n => n.t === name) || {};
+    if (row('nima').state !== 'kbdg y' || row('mahtab87').state !== 'uc-left' || row('mahtab87').dot !== 'dot g' || row('nima').dot !== 'dot') fail(w, 'states: ' + JSON.stringify(rows.map(n => n.t + ':' + n.dot + ':' + n.state)));
     if (rows.map(n => n.t).sort().join() !== USERS.map(u => u.username).sort().join()) fail(w, 'names on the cards: ' + JSON.stringify(rows.map(n => n.t)));
+    if (/∞/.test(await p.$eval('#pg', e => e.innerText))) fail(w, '«∞» in place of a word');
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/panel-users-${w}.png` });
     await clean(p, w + ' users', 'body');
-    // edit a user, then a new one
-    // the user's sheet: its tier badge and the in-place raise to the tiers above (PRO → VIP only)
-    await p.click('#ul .uchip[data-id="2"] [data-q="edit"]');
-    await p.waitForSelector('#us_q', { timeout: 5000 });
-    const up = await p.$$eval('[data-upg]', es => es.map(e => e.dataset.upg));
-    if (up.join() !== 'vip' || !(await p.$('.us-upg .tb-pro'))) fail(w, 'user sheet: raise buttons ' + JSON.stringify(up));
-    await clean(p, w + ' sheet', '#mbox');
-    // the head: two rows, nothing overlapping (dot, name, switch, ✕ / status, tier, time left)
+    // the user's window: everything about them, the tier only shown (it is changed in the form)
+    await p.click('#ul .uchip[data-id="2"] .uc-h');
+    await p.waitForSelector('#mbox .us-f', { timeout: 5000 });
+    await p.waitForTimeout(250);
+    if (!(await p.$('#mbox .us-info .tb-pro')) || (await p.$('#mbox [data-tier], #mbox [data-upg]'))) fail(w, 'user window: the tier is not only shown');
+    await clean(p, w + ' window', '#mbox');
+    await frame(p, w + ' window', '#mbox .us-f [data-t=edit]');
+    // the head: nothing overlapping (dot, name, state, switch, ✕)
     const ov = await p.evaluate(() => {
-      const out = [], els = Array.from(document.querySelectorAll('.us-h1 > *, .us-h2 > *')).filter(e => e.offsetParent);
+      const out = [], els = Array.from(document.querySelectorAll('#mbox > .mh > *')).filter(e => e.offsetParent && !e.classList.contains('sp'));
       for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) {
         const a = els[i].getBoundingClientRect(), b = els[j].getBoundingClientRect();
         if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(els[i].className + ' / ' + els[j].className);
       }
       return out;
     });
-    if (ov.length) fail(w, 'sheet head overlaps: ' + JSON.stringify(ov));
-    // devices: the latest one alone, «+4 دستگاه دیگر» opens the rest (5 distinct, the repeat dropped)
-    const dv0 = await p.$$eval('.us-dev', es => es.filter(e => e.offsetParent).map(e => e.innerText.replace(/\s+/g, ' ').trim()));
-    if (dv0.length !== 1 || !/v2rayNG/.test(dv0[0]) || !/5\.1\.1\.1/.test(dv0[0])) fail(w, 'devices before the toggle: ' + JSON.stringify(dv0));
-    const dmb = await p.$eval('#us_dmb', e => e.textContent.replace(/\s+/g, ' ').trim()).catch(() => '');
-    if (!/^\+[4۴] دستگاه دیگر ▾$/.test(dmb)) fail(w, 'devices toggle: ' + JSON.stringify(dmb));
-    await p.click('#us_dmb');
-    await p.waitForTimeout(60);
-    const dv1 = await p.$$eval('.us-dev', es => es.filter(e => e.offsetParent).length);
-    if (dv1 !== 5) fail(w, 'devices after the toggle: ' + dv1);
-    await clean(p, w + ' sheet devices', '#mbox');
+    if (ov.length) fail(w, 'window head overlaps: ' + JSON.stringify(ov));
+    // devices: one line with their number, each device once when it is opened (the repeat dropped)
+    const dev = await p.$$('#mbox .mbody > details.secc');
+    if (dev.length !== 1 || (await dev[0].evaluate(e => e.open)) || !/\(6\)/.test(await dev[0].$eval('summary', e => e.textContent))) fail(w, 'devices before they are opened');
+    else {
+      await (await dev[0].$('summary')).click();
+      const n = await dev[0].$$eval('.krow', es => es.filter(e => e.offsetParent).map(e => e.innerText.replace(/\s+/g, ' ').trim()));
+      if (n.length !== 6 || !/v2rayNG/.test(n[0]) || !/5\.1\.1\.1/.test(n[0])) fail(w, 'devices: ' + JSON.stringify(n));
+      await clean(p, w + ' window devices', '#mbox');
+    }
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/panel-sheet-${w}.png` });
-    await p.click('#us_q [data-t="edit"]');
+    await p.click('#mbox .us-f [data-t="edit"]');
     await form(p, w + ' edit', false);
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/panel-edit-${w}.png` });
     await p.click('#f_save');
