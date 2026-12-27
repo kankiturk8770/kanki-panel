@@ -271,8 +271,8 @@ enum Reply {
     Answer(Value),
     /// the panel removed this server (a checked 410)
     Gone,
-    /// another status from the panel
-    Refused(u16),
+    /// another status from the panel, and the refusal in words (`sign::refusal_words`)
+    Refused(u16, String),
     /// no answer, or one that is not the panel's
     Unreachable(String),
 }
@@ -282,7 +282,7 @@ async fn read_reply(res: reqwest::Result<reqwest::Response>, token: &str, nonce:
         Ok(r) => r,
         Err(e) => return Reply::Unreachable(crate::pin::error_text(&e)),
     };
-    let (status, h) = (r.status().as_u16(), r.headers().clone());
+    let (status, h) = (r.status(), r.headers().clone());
     match r.bytes().await {
         Ok(b) => classify(token, nonce, status, &h, &b),
         Err(e) => Reply::Unreachable(crate::pin::error_text(&e)),
@@ -292,12 +292,13 @@ async fn read_reply(res: reqwest::Result<reqwest::Response>, token: &str, nonce:
 fn classify(
     token: &str,
     nonce: &str,
-    status: u16,
+    code: reqwest::StatusCode,
     h: &reqwest::header::HeaderMap,
     body: &[u8],
 ) -> Reply {
-    if status != 410 && !(200..300).contains(&status) {
-        return Reply::Refused(status);
+    let status = code.as_u16();
+    if status != 410 && !code.is_success() {
+        return Reply::Refused(status, crate::sign::refusal_words(code, body));
     }
     if let Err(e) = check_reply(token, nonce, h, status, body) {
         return Reply::Unreachable(e);
@@ -761,7 +762,7 @@ pub async fn run(version: &str) {
         // minutes, then a signed report alone is tried again. Once a signed report alone was taken, or the panel
         // was seen signing, the token never goes again.
         match &reply {
-            Reply::Refused(403)
+            Reply::Refused(403, _)
                 if panel_old.is_none() && !signed_ok && !sig_state().panel_signs =>
             {
                 eprintln!("the panel did not take the signed report: it is older, the token goes along for now");
@@ -810,10 +811,10 @@ pub async fn run(version: &str) {
                 gone = 0;
                 Some(v)
             }
-            Reply::Refused(code) => {
+            Reply::Refused(_, why) => {
                 fails += 1;
                 if fails % 12 == 1 {
-                    eprintln!("panel answered {}", code);
+                    eprintln!("the panel answered {}", why);
                 }
                 None
             }
@@ -1004,6 +1005,10 @@ pub async fn run(version: &str) {
 mod reply_tests {
     use super::*;
 
+    fn code(n: u16) -> reqwest::StatusCode {
+        reqwest::StatusCode::from_u16(n).unwrap()
+    }
+
     fn h(pairs: &[(&'static str, &str)]) -> reqwest::header::HeaderMap {
         let mut m = reqwest::header::HeaderMap::new();
         for (k, v) in pairs {
@@ -1016,26 +1021,26 @@ mod reply_tests {
     fn only_an_answer_that_checks_out_is_the_panels() {
         let tok = "0123456789abcdef0123456789abcdef";
         assert!(matches!(
-            classify(tok, "n1", 200, &h(&[]), br#"{"tunnels":[]}"#),
+            classify(tok, "n1", code(200), &h(&[]), br#"{"tunnels":[]}"#),
             Reply::Answer(_)
         ));
         // a CDN's or proxy's own page with 200: not the panel, so the next address is tried
         assert!(matches!(
-            classify(tok, "n1", 200, &h(&[]), b"<html>blocked</html>"),
+            classify(tok, "n1", code(200), &h(&[]), b"<html>blocked</html>"),
             Reply::Unreachable(_)
         ));
         assert!(matches!(
-            classify(tok, "n1", 200, &h(&[]), b"[1,2]"),
+            classify(tok, "n1", code(200), &h(&[]), b"[1,2]"),
             Reply::Unreachable(_)
         ));
         // a forged or replayed signature is refused, for an answer and for «removed» alike
         let forged = h(&[(crate::sign::RTS, "1"), (crate::sign::RSIG, "AAAA")]);
         assert!(matches!(
-            classify(tok, "n1", 200, &forged, br#"{"restart":true}"#),
+            classify(tok, "n1", code(200), &forged, br#"{"restart":true}"#),
             Reply::Unreachable(_)
         ));
         assert!(matches!(
-            classify(tok, "n1", 410, &forged, b""),
+            classify(tok, "n1", code(410), &forged, b""),
             Reply::Unreachable(_)
         ));
         assert!(
@@ -1043,16 +1048,22 @@ mod reply_tests {
             "a failed check never teaches the agent anything"
         );
         assert!(matches!(
-            classify(tok, "n1", 410, &h(&[]), b""),
+            classify(tok, "n1", code(410), &h(&[]), b""),
             Reply::Gone
         ));
         assert!(matches!(
-            classify(tok, "n1", 403, &h(&[]), b""),
-            Reply::Refused(403)
+            classify(tok, "n1", code(403), &h(&[]), b""),
+            Reply::Refused(403, _)
         ));
         assert!(matches!(
-            classify(tok, "n1", 502, &h(&[]), b"{}"),
-            Reply::Refused(502)
+            classify(tok, "n1", code(502), &h(&[]), b"{}"),
+            Reply::Refused(502, _)
+        ));
+        // a refusal over the time names the clock, not only a number (the server looked deleted, or cut off)
+        let expired = json!({ "error": crate::sign::Refusal::Expired.text() }).to_string();
+        assert!(matches!(
+            classify(tok, "n1", code(401), &h(&[]), expired.as_bytes()),
+            Reply::Refused(401, why) if why.contains("clock")
         ));
     }
 

@@ -190,8 +190,6 @@ pub struct App {
     pub bot_alive: AtomicI64,
     /// strict TLS client
     pub http: reqwest::Client,
-    /// for nodes explicitly marked "self-signed certificate"
-    pub http_insecure: reqwest::Client,
     /// pinned (TOFU) clients for nodes with self-signed certificates, one per node
     pub pin_clients: Mutex<HashMap<String, Arc<reqwest::Client>>>,
 }
@@ -237,19 +235,11 @@ pub(crate) fn test_app_on(
         sync_lock: tokio::sync::Mutex::new(()),
         bot_alive: AtomicI64::new(0),
         http: reqwest::Client::new(),
-        http_insecure: reqwest::Client::new(),
         pin_clients: Mutex::new(Default::default()),
     })
 }
 
 impl App {
-    pub fn client(&self, insecure: bool) -> &reqwest::Client {
-        if insecure {
-            &self.http_insecure
-        } else {
-            &self.http
-        }
-    }
     /// HTTP client for one node: CA-checked, or certificate-pinned (TOFU) when the node has a
     /// self-signed certificate. The pin lives in {data_dir}/nodepins/<key>.pin: the first
     /// certificate seen is kept and any later change is refused (a MITM cannot keep
@@ -592,19 +582,16 @@ async fn main() {
         if cmd == "node" { "node" } else { "panel" }
     ));
 
-    let mk = |insecure: bool| {
-        let c = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .connect_timeout(crate::pin::CONNECT_TIMEOUT)
-            .pool_idle_timeout(crate::pin::POOL_IDLE)
-            .tcp_keepalive(crate::pin::TCP_KEEPALIVE)
-            .danger_accept_invalid_certs(insecure)
-            .build();
-        c.unwrap_or_else(|e| {
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(crate::pin::CONNECT_TIMEOUT)
+        .pool_idle_timeout(crate::pin::POOL_IDLE)
+        .tcp_keepalive(crate::pin::TCP_KEEPALIVE)
+        .build()
+        .unwrap_or_else(|e| {
             eprintln!("http client: {}", e);
             std::process::exit(1);
-        })
-    };
+        });
     let app = Arc::new(App {
         db,
         env,
@@ -612,8 +599,7 @@ async fn main() {
         login_fails: Mutex::new(HashMap::new()),
         sync_lock: tokio::sync::Mutex::new(()),
         bot_alive: AtomicI64::new(0),
-        http: mk(false),
-        http_insecure: mk(true),
+        http,
         pin_clients: Mutex::new(HashMap::new()),
     });
 

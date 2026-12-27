@@ -1,5 +1,10 @@
 # STATE
 
+## 4.6.1 — what the servers say to the panel
+- `nodecall.rs`: a node's answer is read up to `NODE_ANSWER_MAX` (64 MiB, what an agent signs at most) and dropped there; before, a server that was taken over could fill the panel's memory within the time limit of a sync.
+- `sign::refusal_words`: a refusal is told with its reason on both sides (the panel's events and log, the agent's journal). A clock more than 5 minutes off is named; it read «the answer is not signed», or only «401». The reason is for reading: an unsigned refusal still counts for nothing.
+- `App::http_insecure` (a client that checked no certificate, used by nothing since the pins) is gone.
+
 ## 4.6.0 — the panel in one design, phone first
 - One of each control, in `02-controls.js`: `k-select`, `k-tabs`, `saveBar` (shown only while something is not saved), windows (`modal` = `.mh` · `.mbody` · `.mfoot`; `#ask` is a layer of its own), `kAsk`/`kPrompt`, `kMenu`, `kBadge`, `kTech`/`kCopy`. No native `<select>`, no second save button, no browser question: `panel-pages.js` fails on each.
 - Look: `assets/panel/css/{1-base,2-parts,3-pages}.css` (`PANEL_CSS` in `api/page.rs`), script: `assets/panel/js` in name order (`PANEL_JS`), a page or a window a file. A page adds only what no other has; the rest is `kPanel`, `kRow`, `kFold`, `setf`/`inField`/`swField`.

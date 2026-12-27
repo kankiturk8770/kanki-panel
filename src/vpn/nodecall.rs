@@ -133,6 +133,17 @@ pub fn forget_node_sig(app: &App, keys: &[&str]) {
     }
 }
 
+/// The largest answer of a node that is read: what an agent signs at most, and what sealing adds to it. A server that was
+/// taken over and sends without end does not fill the panel's memory
+pub(crate) const NODE_ANSWER_MAX: usize = crate::api::NODE_REPLY_MAX + 1024;
+
+async fn node_body(addr: &str, r: reqwest::Response) -> Result<bytes::Bytes, String> {
+    crate::util::body_capped(r, NODE_ANSWER_MAX)
+        .await
+        .map(bytes::Bytes::from)
+        .map_err(|e| format!("{}: {}", addr, e))
+}
+
 /// A node's answer, read whole and checked (3.69): (status, body)
 pub struct NodeAnswer {
     pub status: reqwest::StatusCode,
@@ -142,6 +153,12 @@ pub struct NodeAnswer {
 impl NodeAnswer {
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
         serde_json::from_slice(&self.body).map_err(|e| e.to_string())
+    }
+
+    /// An answer that is not a success, in words
+    pub fn refused(&self) -> String {
+        let why = crate::sign::refusal_words(self.status, &self.body);
+        format!("the node answered {}", why)
     }
 }
 
@@ -204,12 +221,12 @@ pub(crate) async fn node_call(
         let (rb, _) = build(true)?;
         let r = rb.send().await.map_err(|e| node_err(addr, &e))?;
         let status = r.status();
-        let body = r.bytes().await.map_err(|e| node_err(addr, &e))?;
+        let body = node_body(addr, r).await?;
         return Ok(NodeAnswer { status, body });
     }
     let status = r.status();
     let h = r.headers().clone();
-    let body = r.bytes().await.map_err(|e| node_err(addr, &e))?;
+    let body = node_body(addr, r).await?;
     // 3.69: the node's answer, signed and bound to this request (a node from 3.69 on): a changed or replayed one is
     // refused; once a node signed, an unsigned answer is refused too
     if crate::sign::reply_signed(&h) {
@@ -242,9 +259,15 @@ pub(crate) async fn node_call(
             addr
         ));
     } else if keys.iter().any(|k| node_sig(app, k).replies) {
+        // an agent refuses a request it cannot trust before it signs anything: what it says is told along
+        let said = if status.is_success() {
+            String::new()
+        } else {
+            format!(" ({})", crate::sign::refusal_words(status, &body))
+        };
         return Err(format!(
-            "{}: the answer is not signed (this node signed before): refused",
-            addr
+            "{}: the answer{} is not signed (this node signed before): refused",
+            addr, said
         ));
     } else if status.is_success() {
         // a node of 3.65 – 3.68: it took the signed request; the bare token never goes to it again
@@ -315,7 +338,7 @@ pub async fn probe_info(
     )
     .await?;
     if !r.status.is_success() {
-        return Err(format!("the node answered {}", r.status));
+        return Err(r.refused());
     }
     r.json::<Value>().map(|v| clean_info(v, 0))
 }
@@ -404,7 +427,7 @@ pub async fn remote_call_quiet(
     .await
     .map_err(|e| e.to_string())?;
     if !r.status.is_success() {
-        return Err(format!("the node answered {}", r.status));
+        return Err(r.refused());
     }
     r.json::<Value>().map_err(|e| e.to_string())
 }
@@ -414,7 +437,7 @@ pub async fn remote_call_quiet(
 fn answer_of(n: &Node, path: &str, r: Result<NodeAnswer, String>) -> Option<Value> {
     match r {
         Ok(r) if !r.status.is_success() => {
-            eprintln!("node {}: {} answered {}", n.name, path, r.status);
+            eprintln!("node {}: {}: {}", n.name, path, r.refused());
             None
         }
         Ok(r) => r
@@ -456,6 +479,10 @@ pub async fn remote_post_json_in(
     .await;
     answer_of(n, path, r)
 }
+
+#[cfg(test)]
+#[path = "nodecall_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 mod clean_info_tests {

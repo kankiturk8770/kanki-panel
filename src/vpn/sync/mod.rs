@@ -552,7 +552,7 @@ async fn remote_sync(app: &App, n: &Node, req: &SyncReq) -> Result<SyncResp, Str
     )
     .await?;
     if !r.status.is_success() {
-        return Err(format!("the node answered {}", r.status));
+        return Err(r.refused());
     }
     r.json::<SyncResp>()
 }

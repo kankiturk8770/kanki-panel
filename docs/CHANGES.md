@@ -1,3 +1,12 @@
+# v4.6.1 — what the servers say to the panel
+
+A review of every connection: panel and servers, tunnels, subscription links, and what goes out to the internet.
+
+- A server whose clock is wrong is called that, in the events of the panel and in the server's own log. Before, it only looked
+  switched off, or the message read as if somebody sat in the middle.
+- A server that was taken over can no longer fill the panel's memory with an answer that never ends.
+- A leftover that could connect without checking certificates is removed; nothing used it.
+
 # v4.6.0 — the panel in one design, phone first
 
 The server side is the same: every address, every field and every service works as before. What changed is the panel's pages.

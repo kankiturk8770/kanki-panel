@@ -125,7 +125,7 @@ pub(super) async fn node_signed(
 }
 
 /// The largest answer of a node's agent route that is signed (a sync answer is a few KB to a few MB)
-pub(super) const NODE_REPLY_MAX: usize = 64 << 20;
+pub(crate) const NODE_REPLY_MAX: usize = 64 << 20;
 
 pub(super) async fn hy2_auth(
     State(app): St,

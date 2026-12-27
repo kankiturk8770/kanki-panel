@@ -35,7 +35,7 @@ function evText(e){var a=e.args||{};
  if(a.error)w.push({raw:evError(a.error)});else if(!w.length&&d[1])w.push(evFill(d[1],e));
  return {h:evFill(d[0],e),w:w}}
 // a program's own words: short, and left to right when they are English
-function evError(m){m=String(m).trim();if(m.length>260)m=m.slice(0,257)+'…';return m}
+function evError(m){m=t(String(m).trim());if(m.length>260)m=m.slice(0,257)+'…';return m}
 function evWhen(ts){return jdate(ts)==jdate(Date.now()/1000)?jdate(ts,true).split(' ')[1]:agoS(ts)}
 var EV_LV={1:'i',2:'y',3:'r'};
 function evRow(e){var x=evText(e),last=e.closed&&!e.open?t('Over after {x}').replace('{x}',dur(e.closed-e.ts)):e.n>1?N(e.n)+'×':'';

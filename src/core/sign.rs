@@ -320,6 +320,34 @@ pub fn verify(
     Ok(())
 }
 
+/// The longest reason of a refusal that is shown
+const REASON_MAX: usize = 200;
+
+/// A refusal of the other side in words: its status and the reason its JSON names (`{"error": …}`), cleaned and cut. Its
+/// word only: good to read, never to act on. A refused time says what is wrong: the clock of one of the two servers.
+pub fn refusal_words(status: reqwest::StatusCode, body: &[u8]) -> String {
+    let why = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let why: String = why
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>'))
+        .take(REASON_MAX)
+        .collect();
+    if why == Refusal::Expired.text() {
+        return format!(
+            "{}: the clocks of this server and the panel differ by more than {} s: set the time on both",
+            status, MAX_SKEW
+        );
+    }
+    if why.is_empty() {
+        status.to_string()
+    } else {
+        format!("{}: {}", status, why)
+    }
+}
+
 /// `ts` is within `MAX_SKEW` of `now` (any two times, without overflow)
 pub fn in_window(ts: i64, now: i64) -> bool {
     now.abs_diff(ts) <= MAX_SKEW as u64

@@ -13,6 +13,7 @@ var WFA=[
  [/^(UDP|TCP) port (\d+) is used twice in this tunnel$/,'پورت $1 $2 در این تانل دو بار آمده'],
  [/^UDP port ([\d, ]+) is busy$/,'پورت UDP $1 اشغال است'],
  [/^the clocks of the two servers differ by (\d+) s \(more than (\d+) s\): set the time on both$/,'ساعت دو سرور $1 ثانیه با هم فرق دارد (بیش از $2 ثانیه): ساعت هر دو را درست کن'],
+ [/the clocks of this server and the panel differ by more than (\d+) s: set the time on both/,'ساعت این سرور و پنل بیش از $1 ثانیه فرق دارد: ساعت هر دو را درست کن'],
  [/^(.+): the link closed$/,'$1: اتصال بسته شد'],
  [/سرورهای تانل/g,'سرورها'],[/سرور تانل/g,'سرور'],[/Nodeها/g,'سرورها'],[/نودهای/g,'سرورهای'],[/نودها/g,'سرورها'],[/نودی/g,'سروری'],[/نود/g,'سرور']],
  WEN=[[/\bTunnel servers\b/g,'Servers'],[/\btunnel servers\b/g,'servers'],[/\bTunnel server\b/g,'Server'],[/\btunnel server\b/g,'server'],[/\bNodes\b/g,'Servers'],[/\bnodes\b/g,'servers'],[/\bNode\b/g,'Server'],[/\bnode\b/g,'server']];
