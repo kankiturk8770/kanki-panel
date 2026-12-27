@@ -89,6 +89,7 @@ Mandatory and non-negotiable for every repo. When rules conflict, priority is:
 
 ## 10. GIT
 - Small, focused commits with clear messages (what + why). Never commit secrets, build outputs, or local config. Never force-push shared branches or rewrite others' history.
+- **Version Numbers:** Every release raises only the last number, by exactly one: 4.6.0 → 4.6.1 → 4.6.2 → 4.6.3 … → 4.6.9 → 4.6.10. Never skip a number, reuse one, or raise the first or second number unless the owner asks for it, however big the change is. The number is raised once per release (not per commit), in the same change everywhere it is written: `Cargo.toml`, `Cargo.lock`, `STATE.md` and `docs/CHANGES.md` where the repo has it. Each repo counts its own number.
 
 ## 11. FINAL REPORT (COMPACT)
 - **Root Cause:** 1 line (for fixes)
