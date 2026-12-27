@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "kanki-panel"
-version = "4.5.3"
+version = "4.6.0"
 dependencies = [
  "aes-gcm",
  "axum",

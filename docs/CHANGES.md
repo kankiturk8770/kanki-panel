@@ -1,3 +1,31 @@
+# v4.6.0 — the panel in one design, phone first
+
+The server side is the same: every address, every field and every service works as before. What changed is the panel's pages.
+
+**Everywhere**
+- One save button at a time: a bar at the bottom while something is not saved, and nothing when all is saved. Things that
+  happen at once (taking SSL, making a command) look different from a form.
+- Every window keeps its name, its state and ✕ at the top and its buttons at the bottom, whatever is scrolled or whichever tab
+  is open.
+- Lists are the panel's own: a sheet from the bottom on a phone, with a search when they are long. Amber = a restart or a new
+  link, red = something is lost, and red always asks first.
+- Addresses, ports, versions and sizes read left to right with English digits, never turned around by the Persian beside them.
+- The strip of tabs scrolls by itself to the open one and fades where there is more. The top bar covers what goes under it.
+
+**Pages**
+- Dashboard and traffic: the live chart has a scale, a grid and the numbers under the finger; a server opens from its row; logs
+  in two short rows of tools and a console.
+- Users: one card a user on a phone; the window of a user shows everything and changes nothing but on/off; the tier is changed in
+  the edit form only. A new link asks twice.
+- Servers: a restart, an update and a server that is away all count under «needs a look»; «Control» has the harmless, the
+  restarts and the dangerous apart. With the VPN off, what depends on it is off too, and says why.
+- Tunnels: one filter for the map and the list, the way in and out on one line, the rarer actions behind ⋮.
+- Cores: servers × cores in one table; the MTU of each config in a table; a field shows only where it does something.
+- Xray: eight tabs, the same names everywhere; ready-made inbounds only for a new one.
+- Firewall: ports in three groups, and what will stay open is shown before it is turned on for every server.
+- Settings, bots, security, backup: the report bot can be paused like the sales bot and keeps its token; two-step login and the
+  IP rules in one card of states.
+
 # v4.5.3 — a reboot opens nothing, and nobody is shut out for another's port
 
 **Security**

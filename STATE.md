@@ -1,5 +1,11 @@
 # STATE
 
+## 4.6.0 — the panel in one design, phone first
+- One of each control, in `02-controls.js`: `k-select`, `k-tabs`, `saveBar` (shown only while something is not saved), windows (`modal` = `.mh` · `.mbody` · `.mfoot`; `#ask` is a layer of its own), `kAsk`/`kPrompt`, `kMenu`, `kBadge`, `kTech`/`kCopy`. No native `<select>`, no second save button, no browser question: `panel-pages.js` fails on each.
+- Look: `assets/panel/css/{1-base,2-parts,3-pages}.css` (`PANEL_CSS` in `api/page.rs`), script: `assets/panel/js` in name order (`PANEL_JS`), a page or a window a file. A page adds only what no other has; the rest is `kPanel`, `kRow`, `kFold`, `setf`/`inField`/`swField`.
+- One place for each thing: a user's tier in the edit form, the direct domains in Settings ← Addresses, inbounds in their own tab, cores on/off in «همه‌ی هسته‌ها».
+- Bots: `POST /api/bot/pause?bot=mon` stops the report bot and keeps its token (`mon_paused`, `bot/monitor.rs` `awake()`); `/api/overview` has `trial_protocols` (why a core has more accounts than users).
+
 ## 4.5.3 — a reboot opens nothing, and nobody is shut out for another's port
 - `vpn/kept.rs` = what a server keeps of the last sync (`last-sync.json`) and how it comes back without the panel: isolation → block list → hop ports → per interface MTU, then keys. `xray::heal_guards` puts both Xray guards back (`guard::heal`, one mutex), at the start and with every `status()`.
 - Device limit: an endpoint that is a tunnel's (private, or an address of ours: `agents::own_ips`) is one device and never in the block list (`connlimit::own_address`). `hy2meter::Door` = one `/online` list for all logins (1 s fresh, 30 s as a fallback).
@@ -50,7 +56,7 @@
 - `tunnelapi`: `strays` (agents whose server is gone), `sweep` (24 h, without tunnels), `health_in` = the panel's servers only.
 - Xray: `vless_enc` + `enc_private`/`enc_public` (`mlkem768x25519plus`); encrypted links stay out of the AmneziaVPN backup; `relay_of` compares the target.
 - Bot, against cheating: `Wait::Receipt` carries its `Quoted` (plan, price, deal); `orders.proof` = one order a receipt, `proof_look` = the same picture again (only told to the admin); `shop::custom_good` in `plan_on_sale`; `users.gift_gb`/`gift_days` (`txn::gift`, `renew_plan`) and `orders.pct` keep gifts and discounts out of `upgrade::basis`.
-- Pages: `#bots` (Settings), logs = `logsPanel` on the dashboard (`#dash/logs`; `#logs`, `#bot`, `#plans` lead there), core pages open on their servers. `N()` no longer changes digits. `panel.css`: `.redline`, `.warnbox`, slim `.ku-stats`, `.kcb` as wide as its words.
+- Pages: `#bots` (Settings), logs = `logsPanel` on the dashboard (`#dash/logs`; `#logs`, `#bot`, `#plans` lead there), core pages open on their servers. `N()` no longer changes digits.
 - Account files: `WgRoute.awg` → `Amz.[Iran.]<CODE>`; `sections.wg` = a plain WireGuard file exists.
 - Needs kanki-tunnel 4.1.0 for the healing part; any 4.x agent works with it.
 
@@ -61,6 +67,6 @@
 - Core settings: `vpn/corecfg.rs` (keys in `api::SETTING_KEYS`), Hysteria2's go out as `SyncReq.hy2_conf` → `hy2::settle` (restart only on change, rolled back when refused).
 - `core/events.rs` = the log (looks every 20 s, 3 bad looks open a fault, `after` = what was done before); texts in `06-logs.js` `EV`. `core/selfup.rs` = previous program kept and taken back. `agents/upkeep.rs` = OS updates, restart, deps.
 - Plans: `core/plans.rs` (`GONE` = 3 until the last open purchase is over; `plan_was` on orders keeps what upgrades and lists need). Report bot owns faults and the daily backup (`bot/monitor.rs`).
-- Pages: `assets/panel/js` in name order (list in `api.rs`), tokens at the top of `panel.css`. Tests: `live.yml` = `panel-pages.js`, `panel-audit.js`, `miniapp-audit.js`, `cores_live.py` (real cores on a throwaway machine).
+- Tests: `live.yml` = `panel-pages.js`, `panel-audit.js`, `miniapp-audit.js`, `cores_live.py` (real cores on a throwaway machine).
 
 Older versions: `docs/CHANGES.md`.
