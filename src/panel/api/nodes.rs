@@ -257,6 +257,10 @@ pub(super) fn leftovers(app: &App) -> Vec<Leftover> {
 }
 
 pub(super) fn save_leftovers(app: &App, v: &[Leftover]) {
+    if v.is_empty() {
+        app.db.del("nodes_leftover");
+        return;
+    }
     app.db.set(
         "nodes_leftover",
         &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()),
@@ -322,7 +326,7 @@ pub(super) fn leftover_expired(x: &Leftover, t: i64) -> bool {
 
 /// How long a deleted node that does not answer is asked again: 3.77.1 15 minutes (3.68 had 72 hours; a deleted server
 /// has nothing to do with the panel any more, and one that is gone was asked and logged every 30 minutes for days)
-pub(super) const LEFTOVER_TTL: i64 = 15 * 60;
+pub(super) const LEFTOVER_TTL: i64 = crate::agents::REMOVED_SECS;
 
 /// The deleted nodes that did not answer are asked again, quietly, to remove themselves: every minute until
 /// `LEFTOVER_TTL`, then forgotten; one whose address belongs to a node added again is left alone
@@ -331,6 +335,7 @@ pub async fn leftover_loop(app: Arc<App>) {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         if !crate::migrate::frozen() {
             leftover_round(&app).await;
+            crate::agents::drop_old_removed(&app);
         }
         crate::agents::drop_old_removals();
     }

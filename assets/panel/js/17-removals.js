@@ -1,12 +1,12 @@
 // ==================================================================== what a delete left to do
 // 3.13: a small card at the bottom lists every server's part of a delete, live: turning, done when that server confirmed
-// it, or «off» (it is done when the server comes back). It asks for three minutes; the rest goes on without it.
+// it, or «off» (it does not answer: it is asked for 15 minutes more). It asks for three minutes; the rest goes on without it.
 (function(){
 'use strict';
 var RM={},timer=0,started=0,LATE=180000;
 var WHAT={tunnel:'Stop the tunnel and free its ports',server:'Remove everything and the server itself',node:'Remove the VPN services and close their ports',xray:'Remove Xray and close its ports'};
 var KIND={tunnel:'Tunnel',server:'Server',node:'Server',xray:'Xray'};
-var TAIL={done:'removed',off:'off: removed when it is back',wait:'removing…'};
+var TAIL={done:'Removed',off:'Removed from the panel. The server itself does not answer: it is asked for 15 minutes to clean itself.',wait:'Removing…'};
 function box(){var b=$('#kdrm');if(!b){b=document.createElement('div');b.id='kdrm';b.setAttribute('role','status');b.setAttribute('aria-live','polite');document.body.appendChild(b);b.onclick=function(e){if(e.target.closest('.kdrm-x'))close()}}return b}
 function close(){var b=$('#kdrm');if(b){b.classList.remove('on');setTimeout(function(){if(!b.classList.contains('on'))b.remove()},350)}RM={};clearTimeout(timer);timer=0}
 // draws the card; true when nothing is left to ask about

@@ -1753,6 +1753,7 @@ var FA={
 "Stop the tunnel and free its ports":"توقف تانل و آزادسازی پورت‌های آن",
 "Remove everything and the server itself":"حذف همه‌ی اجزا و خود سرور",
 "Remove the VPN services and close their ports":"حذف سرویس‌های VPN و بستن پورت‌های آن‌ها",
+"Removed from the panel. The server itself does not answer: it is asked for 15 minutes to clean itself.":"از پنل حذف شد. خود سرور پاسخ نمی‌دهد: تا ۱۵ دقیقه از آن خواسته می‌شود خودش را پاک کند.",
 "Remove Xray and close its ports":"حذف Xray و بستن پورت‌های آن",
 "Tier":"سطح اشتراک",
 };

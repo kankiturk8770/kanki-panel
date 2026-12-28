@@ -1,5 +1,9 @@
 # STATE
 
+## 4.6.3 — a deletion is over after 15 minutes
+- `agents::REMOVED_SECS` is the one time for both parts of a server: the agent's tombstone (`tun_removed`, `tun_removed_tok`) and the node's `nodes_leftover`. `leftover_loop` ends both each minute; an answer to the agent starts its time again (first and third «gone»). A tombstone also waits while the tunnel controller may still have the server (`tunnelapi::may_have`), since `tunnelapi::sweep` works by it. After that a report of the server gets 404 and removes nothing there.
+- `auth::forget_servers` (called by `cleanup::forget_gone`): the audit names no server that is not in the panel (`SERVER_PATHS`), nor the address a deleted one joined from; the chain is built again, a break stays a break. `cleanup::unnamed` does it for the request that deletes. A new route that names a server belongs in `SERVER_PATHS`.
+
 ## 4.6.2 — what is deleted is gone, from 0 to 100
 - `panel/cleanup.rs`: `forget_gone` = the one list of what the panel keeps by a server's id (settings, users' lists, Xray entry / inbounds / rules / WARP accounts, subscription relay, orders, counters, history, pins, events). Every way of deleting ends in `forget_server(app, &Gone)` (`Gone::of` is read before), a deleted part (Xray, an inbound) in `tidy`, and `sweep` runs the same at start and daily. `Live::read` fails instead of taking a list that cannot be read for «no server». A new per-server store belongs in `forget_gone`.
 - `leave_addresses`: an endpoint, the default address or an inbound's link address that led to nothing but the deleted server goes back to the server's own (event `own_address`); one that another server still uses or that resolves to one stays.

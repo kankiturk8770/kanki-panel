@@ -109,14 +109,14 @@ pub(super) fn note_report(server: &str, xray_on: bool) {
     }
 }
 
-/// How long a deleted server is remembered: it may be off when it is deleted, and has to be told once it is back
-const REMOVED_SECS: i64 = 60 * 86400;
-/// … and once it was told often enough to have uninstalled itself (an uninstall that failed halfway asks again)
-const TOLD_SECS: i64 = 86400;
+/// How long a deletion is under way, for the server's agent and for its VPN part: long enough for a line that was cut
+/// for a moment. Then nothing of the server is kept: deleted is deleted, also when it was off (4.6.3; it was
+/// remembered for 60 days, in case it came back)
+pub(crate) const REMOVED_SECS: i64 = 15 * 60;
 /// After this many «gone» answers in a row its agent removes everything and uninstalls
 const TOLD: u32 = 3;
 
-/// The servers deleted in this panel (id -> when), kept `REMOVED_SECS`. Only these are told "gone" (and so
+/// The servers whose deletion is under way (id -> when, `REMOVED_SECS`). Only these are told "gone" (and so
 /// uninstall themselves): a server this panel simply does not know (a fresh install in the middle of a
 /// move, a restore of an older backup, another panel) is left running.
 pub(super) fn removed_ids(app: &App) -> std::collections::HashMap<String, i64> {
@@ -138,6 +138,11 @@ fn save_removed(
     m: &std::collections::HashMap<String, i64>,
     mut tokens: std::collections::HashMap<String, String>,
 ) {
+    if m.is_empty() {
+        app.db.del("tun_removed");
+        app.db.del("tun_removed_tok");
+        return;
+    }
     tokens.retain(|k, _| m.contains_key(k));
     app.db.set(
         "tun_removed",
@@ -160,30 +165,29 @@ pub(super) fn mark_removed(app: &App, id: &str, token: &str) {
     save_removed(app, &m, t);
 }
 
-/// The deleted servers whose time is over are forgotten for good; how many
-pub(crate) fn drop_old_removed(app: &App) -> usize {
+/// The deleted servers whose time is over are forgotten for good. One the tunnel controller still has waits until that
+/// is done (`tunnelapi::sweep`, as soon as the controller answers): its tunnels would stay there otherwise
+pub(crate) fn drop_old_removed(app: &App) {
     let _one = removed_edit();
     let mut m = removed_ids(app);
     let before = m.len();
-    m.retain(|_, at| now() - *at < REMOVED_SECS);
-    let n = before - m.len();
+    m.retain(|id, at| now() - *at < REMOVED_SECS || crate::tunnelapi::may_have(app, id));
     gone_told()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|id, _| m.contains_key(id));
-    if n > 0 {
+    if m.len() < before {
         save_removed(app, &m, removed_tokens(app));
     }
-    n
 }
 
-/// Server `id` was told that it is gone and uninstalls itself: it is remembered for a day more, not for two months
-fn told(app: &App, id: &str) {
+/// Server `id` hears that it is gone: its time begins again, so the removal is not cut off halfway (an uninstall that
+/// failed asks again)
+fn heard(app: &App, id: &str) {
     let _one = removed_edit();
     let mut m = removed_ids(app);
-    let last = now() - REMOVED_SECS + TOLD_SECS;
-    if let Some(at) = m.get_mut(id).filter(|at| **at > last) {
-        *at = last;
+    if let Some(at) = m.get_mut(id) {
+        *at = now();
         save_removed(app, &m, removed_tokens(app));
     }
 }
@@ -211,21 +215,24 @@ pub(crate) fn was_removed(app: &App, id: &str) -> bool {
 /// A removed server asked again: after `TOLD` answers its agent removes everything and uninstalls. What a report of it
 /// that was still on its way put back into the memory goes too then
 pub(super) fn note_gone(app: &App, server: &str) {
-    if step_gone(server) {
-        told(app, server);
+    let n = step_gone(server);
+    if n == 1 || n == TOLD {
+        heard(app, server);
+    }
+    if n == TOLD {
         crate::cleanup::forget_server(app, &crate::cleanup::Gone::agent(server));
     }
 }
 
-/// How often each removed server was told «gone» since the panel started. Not kept in the removal the page follows: that
-/// one is in memory for an hour, and a server that was off when it was deleted may come back weeks later
+/// How often each removed server was told «gone» since the panel started. Not kept in the removal the page follows: a
+/// panel that started again meanwhile follows none
 fn gone_told() -> &'static Mutex<HashMap<String, u32>> {
     static G: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
     G.get_or_init(Default::default)
 }
 
-/// Counts one «gone» answer to `server`; true with the one that ends its removal
-pub(super) fn step_gone(server: &str) -> bool {
+/// Counts one «gone» answer to `server`: how many it had now. The one that is `TOLD` ends its removal
+pub(super) fn step_gone(server: &str) -> u32 {
     let n = {
         let mut g = gone_told().lock().unwrap_or_else(|e| e.into_inner());
         let n = g.entry(server.to_string()).or_default();
@@ -243,7 +250,7 @@ pub(super) fn step_gone(server: &str) -> bool {
             s.state = "done".into();
         }
     }
-    n == TOLD
+    n
 }
 
 /// Sets the state of a node's step in every removal that waits on it
@@ -263,7 +270,7 @@ pub(crate) fn note_node(id: &str, state: &str) {
 }
 
 /// How far a removal got; a step whose server was not heard from for 30 seconds is "off" (it is done
-/// when the server comes back: the tunnel is not in its list any more, a removed server is told so)
+/// when the server answers again within `REMOVED_SECS`)
 pub(crate) fn removal(id: &str) -> Option<Removal> {
     let mut x = removals()
         .lock()

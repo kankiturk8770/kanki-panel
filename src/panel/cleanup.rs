@@ -191,10 +191,6 @@ pub fn sweep(app: &App) -> Vec<String> {
         Ok(n) => gone.push(format!("{} deleted plans", n)),
         Err(e) => eprintln!("cleanup: deleted plans: {}", e),
     }
-    match crate::agents::drop_old_removed(app) {
-        0 => {}
-        n => gone.push(format!("{} servers deleted long ago", n)),
-    }
     for g in &gone {
         eprintln!("cleanup: removed {}", g);
     }
@@ -213,8 +209,9 @@ fn say(gone: &[String]) {
 }
 
 /// Everything the panel keeps by a server's id: what belongs to none of the servers in `live` goes; says what went.
-/// The one list of these places: the daily sweep and every way of deleting a server use it
-fn forget_gone(app: &App, live: &Live) -> Vec<String> {
+/// The one list of these places: the daily sweep and every way of deleting a server use it. `ips`: the addresses only the
+/// server that is being deleted had
+fn forget_gone(app: &App, live: &Live, ips: &HashSet<String>) -> Vec<String> {
     let mut gone: Vec<String> = vec![];
     // per node settings
     for id in crate::cores::load(app)
@@ -313,7 +310,35 @@ fn forget_gone(app: &App, live: &Live) -> Vec<String> {
         Ok(n) => gone.push(format!("{} events", n)),
         Err(e) => eprintln!("cleanup: the events of deleted servers stay: {}", e),
     }
+    match app.db.immediate(|c| {
+        crate::auth::forget_servers(c, |k| live.key(k), |ip| ips.contains(ip))
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(0) => {}
+        Ok(n) => gone.push(format!("the server in {} rows of the history", n)),
+        Err(e) => eprintln!(
+            "cleanup: deleted servers are still named in the history: {}",
+            e
+        ),
+    }
     gone
+}
+
+/// The path of a request as the history keeps it: without the id of a server that is not in the panel (any more)
+pub fn unnamed(app: &App, path: String) -> String {
+    let id_there = crate::auth::unnamed(&path, |_| false).is_some();
+    match id_there.then(|| Live::read(app)) {
+        Some(Ok(live)) => crate::auth::unnamed(&path, |k| live.key(k)).unwrap_or(path),
+        // the lists cannot be read now: the daily sweep does it
+        Some(Err(e)) => {
+            eprintln!(
+                "cleanup: the history names the server as it was asked: {}",
+                e
+            );
+            path
+        }
+        None => path,
+    }
 }
 
 /// Settings kept for one agent server: this name, then its id
@@ -356,7 +381,7 @@ fn forget_keys(app: &App, live: &Live) -> Vec<String> {
 pub fn tidy(app: &App) -> Vec<String> {
     match Live::read(app) {
         Ok(live) => {
-            let gone = forget_gone(app, &live);
+            let gone = forget_gone(app, &live, &HashSet::new());
             say(&gone);
             gone
         }
@@ -388,24 +413,25 @@ pub fn forget_server(app: &App, gone: &Gone) {
     if !gone.node.is_empty() && !live.node(&gone.node) {
         crate::live::forget(&gone.node);
     }
-    let mut out = forget_gone(app, &live);
+    let here = live.hosts(app);
+    let ips = gone.hosts.difference(&here).cloned().collect();
+    let mut out = forget_gone(app, &live, &ips);
     for name in gone.names.iter().filter(|n| !live.name(n)) {
         if crate::sync::forget_after_limit(app, name) {
             out.push(format!("traffic after the limit on {}", name));
         }
     }
     say(&out);
-    leave_addresses(app, gone, &live);
+    leave_addresses(app, gone, &live, &here);
 }
 
 /// The addresses users dial must not lead to a server that is gone (its domain ends sooner or later: every config with it
 /// is dead, and looking it up says «no such name» for ever). What pointed at it points at the server itself again. An
 /// address a server that is still here uses, or that resolves to one, is left alone
-fn leave_addresses(app: &App, gone: &Gone, live: &Live) {
+fn leave_addresses(app: &App, gone: &Gone, live: &Live, here: &HashSet<String>) {
     if gone.hosts.is_empty() {
         return;
     }
-    let here = live.hosts(app);
     let dead = |address: &str| {
         let host = clean_host(address);
         if host.is_empty() || here.contains(&host) {

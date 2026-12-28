@@ -29,6 +29,67 @@ fn the_audit_chain_shows_a_changed_row() {
     assert_eq!(audit_broken(&app), Ok(Some(mid)));
 }
 
+/// 4.6.3: a deleted server is named nowhere in the history, neither by its id nor by the address it joined from. Who did
+/// what stays, the chain is whole after it, and a row somebody changed by hand still shows
+#[test]
+fn a_deleted_server_leaves_the_history_and_the_chain_holds() {
+    let app = crate::test_app();
+    let row = |who: &str, path: &str, ip: &str| audit(&app, who, "POST", path, 200, ip, "");
+    let me = "203.0.113.1";
+    row("admin", "/api/servers", me);
+    row("anonymous", "/join/register", "198.51.100.20");
+    row("anonymous", "/join/register", "198.51.100.30");
+    row("admin", "/api/servers/gone1234/update", me);
+    row("admin", "/api/servers/node%3Anode-gone", me);
+    row("admin", "/api/servers/live5678/update", me);
+    row("admin", "/api/tunnels/agents/gone1234/join", me);
+    row("admin", "/api/servers/fix-ports", me);
+    row("admin", "/api/users/gone1234", me);
+    let forget = || {
+        app.db.with(|c| {
+            forget_servers(
+                c,
+                |k| ["live5678", "local"].contains(&k),
+                |ip| ip == "198.51.100.20",
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(forget(), 4);
+    assert_eq!(audit_broken(&app), Ok(None));
+    let now: Vec<(String, String)> = app
+        .db
+        .rows("SELECT path,ip FROM audit ORDER BY id", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let now: Vec<(&str, &str)> = now.iter().map(|x| (x.0.as_str(), x.1.as_str())).collect();
+    assert_eq!(
+        now,
+        [
+            ("/api/servers", me),
+            ("/join/register", ""),
+            ("/join/register", "198.51.100.30"),
+            ("/api/servers/…/update", me),
+            ("/api/servers/…", me),
+            ("/api/servers/live5678/update", me),
+            ("/api/tunnels/agents/…/join", me),
+            ("/api/servers/fix-ports", me),
+            ("/api/users/gone1234", me),
+        ]
+    );
+    assert_eq!(forget(), 0);
+    // a row changed by hand is not made good by the next deletion
+    row("admin", "/api/servers/gone9999/update", me);
+    row("admin", "/api/users/2", me);
+    app.db
+        .exec("UPDATE audit SET actor='someone-else' WHERE id=6", &[])
+        .unwrap();
+    assert_eq!(audit_broken(&app), Ok(Some(6)));
+    assert_eq!(forget(), 1);
+    assert_eq!(audit_broken(&app), Ok(Some(6)));
+}
+
 /// Refused calls of strangers are not written (a flood cannot evict the real audit rows); a signed-in change is
 #[tokio::test]
 async fn strangers_cannot_fill_the_audit() {

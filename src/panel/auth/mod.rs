@@ -267,6 +267,8 @@ pub async fn middleware(State(app): St, mut req: Request, next: Next) -> Respons
     }
     if audited {
         let st = res.status().as_u16() as i64;
+        // a server this very request deleted is not named
+        let path = crate::cleanup::unnamed(&app, path);
         match actor {
             Some(a) => audit(&app, &a, method.as_str(), &path, st, &ip, ""),
             // 3.68: refused calls of someone not signed in are counted, not written: a flood of them cannot push

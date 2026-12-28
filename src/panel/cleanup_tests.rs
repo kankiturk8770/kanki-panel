@@ -213,6 +213,14 @@ async fn a_deleted_server_is_nowhere_in_the_panel() {
         .filter(|(t, r)| !(t == "settings" && known.iter().any(|k| r.contains(k))))
         .collect();
     assert!(left.is_empty(), "{:#?}", left);
+    // … and that is a quarter of an hour, also for a server that never answers
+    app.db.set("tun_removed", &json!({ &sid: 1 }).to_string());
+    crate::agents::drop_old_removed(&app);
+    let after: Vec<_> = found(&app, &words)
+        .into_iter()
+        .filter(|(_, r)| !r.contains("nodes_leftover"))
+        .collect();
+    assert!(after.is_empty(), "{:#?}", after);
     // the memory
     assert!(crate::agents::agent_state(&sid).is_none());
     assert!(!crate::xray::panel::watched(&app).iter().any(|x| x.0 == sid));

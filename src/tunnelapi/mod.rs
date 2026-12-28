@@ -9,9 +9,9 @@ pub mod client;
 mod copy;
 pub mod routes;
 
-#[cfg(test)]
-pub use copy::test_set;
 pub use copy::{snapshot, Snapshot};
+#[cfg(test)]
+pub use copy::{test_set, test_set_agents};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -271,6 +271,14 @@ fn to_forget(app: &crate::App, s: &Snapshot, now: i64) -> Vec<String> {
         })
         .map(|(a, _)| a.id.clone())
         .collect()
+}
+
+/// The controller may still have the agent (and the tunnels) of server `sid`: its copy has it, or it was not read yet
+/// since the panel started
+pub(crate) fn may_have(app: &crate::App, sid: &str) -> bool {
+    let s = snapshot();
+    let id = agent_id(sid);
+    client::settings(app).is_set() && (s.at == 0 || s.agents.iter().any(|a| a.id == id))
 }
 
 /// Takes the strays nothing uses off the controller, a day after they were last heard: each was reported as an

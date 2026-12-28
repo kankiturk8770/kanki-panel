@@ -258,17 +258,12 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
     let id = b["id"].as_str().unwrap_or("").to_string();
     let token = b["token"].as_str().unwrap_or("").to_string();
     let Some(s) = servers(&app).into_iter().find(|s| s.id == id) else {
-        // removed here: the agent stops its tunnels and uninstalls. Unknown (never added here): it is
-        // told nothing that makes it remove anything
-        if was_removed(&app, &id) {
+        // its deletion is under way: the agent stops its tunnels and uninstalls. Unknown (never added here, or
+        // deleted for good): it is told nothing that makes it remove anything
+        if let Some(tok) = removed_token(&app, &id) {
             // 3.85: only the removed server itself moves its removal on (anyone who knew its id could mark it
             // done, and the panel stopped waiting for a server that never uninstalled): signed with its old
-            // token, or the old token sent. Removals from before the panel kept tokens have none to check
-            let Some(tok) = removed_token(&app, &id) else {
-                note_gone(&app, &id);
-                return (StatusCode::GONE, "this server is not in the panel any more")
-                    .into_response();
-            };
+            // token, or the old token sent
             if crate::sign::is_signed(&h) {
                 if let Err(r) = crate::sign::verify(&tok, &h, "POST", REPORT_PATH, &raw, now()) {
                     return err(StatusCode::UNAUTHORIZED, r.text());

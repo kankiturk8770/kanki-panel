@@ -1789,6 +1789,48 @@ async fn the_audit_tab_reads_the_chain_the_changes_and_the_sign_ins() {
     assert_eq!(v["audit_intact"], false);
 }
 
+/// 4.6.3: the history of the panel names a server only while it is in the panel: neither what was done with it before, nor
+/// the request that deletes it (or a second press of the button) leaves its id
+#[tokio::test]
+async fn the_history_forgets_a_server_with_the_request_that_deletes_it() {
+    let app = crate::test_app();
+    let id = crate::util::rand_token(10);
+    let mut l = crate::agents::servers(&app);
+    l.push(crate::agents::TServer {
+        id: id.clone(),
+        name: "Turkey".into(),
+        token: "t".repeat(40),
+        ..Default::default()
+    });
+    crate::agents::save_servers(&app, &l);
+    let admin = token(&app, "admin");
+    let paths = || -> Vec<String> {
+        app.db
+            .rows("SELECT path FROM audit ORDER BY id", [], |r| r.get(0))
+            .unwrap()
+    };
+    let one = format!("/api/servers/{}", id);
+    let role = format!("{}/role", one);
+    call(
+        &app,
+        Method::POST,
+        &role,
+        Some(&admin),
+        Some(json!({"role": "x"})),
+    )
+    .await;
+    assert_eq!(paths(), [role]);
+    for want in [StatusCode::OK, StatusCode::NOT_FOUND] {
+        let (st, v) = call(&app, Method::DELETE, &one, Some(&admin), None).await;
+        assert_eq!(st, want, "{}", v);
+    }
+    assert_eq!(
+        paths(),
+        ["/api/servers/…/role", "/api/servers/…", "/api/servers/…"]
+    );
+    assert_eq!(crate::auth::audit_broken(&app), Ok(None));
+}
+
 /// 3.78: what each tier is delivered, and which servers it lands on. BASIC: the V2Ray link only (no AmneziaVPN
 /// backup, no WireGuard / AmneziaWG file); PRO: + AmneziaVPN and the WireGuard / AmneziaWG files;
 /// VIP: everything. A server tagged VIP-only takes only VIP accounts, unless the admin put an

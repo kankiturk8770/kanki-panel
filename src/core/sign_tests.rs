@@ -365,6 +365,15 @@ async fn the_panel_signs_its_answers_to_the_agents() {
         (st, crate::sign::reply_signed(&h)),
         (StatusCode::UNAUTHORIZED, false)
     );
+    // 4.6.3: its time is over: a server like any other this panel never had, told nothing that removes anything
+    app.db.set("tun_removed", "{\"sr1\":1}");
+    crate::agents::drop_old_removed(&app);
+    let (r, _) = signed_req(crate::agents::REPORT_PATH, &json!({"id": "sr1"}), tok);
+    let (st, h, _) = send_h(router(), r).await;
+    assert_eq!(
+        (st, crate::sign::reply_signed(&h)),
+        (StatusCode::NOT_FOUND, false)
+    );
 }
 
 /// 3.69: the downloads of a server agent (program, Xray): signed, or the body token only until that server signed

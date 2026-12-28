@@ -1,3 +1,16 @@
+# v4.6.3 — deleted is deleted, also when the server was off
+
+- A server that was off when it was deleted was remembered for 60 days (its id and its old key), in case it came back and had to
+  be told. Now the panel asks it for 15 minutes to clean itself, long enough for a line that was cut for a moment, and then keeps
+  nothing of it. What older versions still remember goes with the update.
+- A server that only lost its connection is not a deleted one: it stays in the panel, as before, until it is back.
+- A deleted server that is switched on again after that is a stranger to the panel. It does not clean itself any more: whoever
+  still has the machine removes Kanki there (`kanki`, 7).
+- The history of what admins did names no deleted server either: who did what, and when, stays; the server's id and the address
+  it joined from are taken out. This is also done for servers that were deleted before.
+- The tunnels of a deleted server still leave the tunnel program when that program was off for longer than that.
+- The card that follows a deletion speaks Persian to the end, and says what happens when the server does not answer.
+
 # v4.6.2 — what is deleted is gone
 
 Deleting a server, its VPN part, its agent, a tunnel, an Xray or an inbound now removes everything the panel kept of it, at once.

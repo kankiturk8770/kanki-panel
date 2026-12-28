@@ -76,6 +76,26 @@ pub fn snapshot() -> Arc<Snapshot> {
     TEST_SNAP.with(|s| s.borrow().clone())
 }
 
+/// Tests: the agents the controller has, by the panel's server ids
+#[cfg(test)]
+pub fn test_set_agents(ids: &[&str]) {
+    let agents = ids
+        .iter()
+        .map(|id| Agent {
+            id: super::agent_id(id),
+            ..Default::default()
+        })
+        .collect();
+    put(
+        begin(),
+        Snapshot {
+            agents,
+            at: 1,
+            ..Default::default()
+        },
+    );
+}
+
 /// Tests: the controller's state as this test thread sees it
 #[cfg(test)]
 pub fn test_set(tunnels: Vec<Tunnel>) {
