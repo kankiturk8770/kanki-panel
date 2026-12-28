@@ -328,6 +328,41 @@ pub fn forget_unused() {
     }
 }
 
+/// The certificates `user` took through a relay's port 80 (`ensure_webroot`) for a domain other than `keep` are let go
+/// of: the relay is gone or has another domain now. Blocking.
+pub fn forget_relayed(user: &str, keep: &str) {
+    let marked = std::fs::read_dir(STATE_DIR)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let d = name.strip_suffix(".units")?.to_string();
+            let u = units(&d);
+            Some((d, u))
+        });
+    for d in relayed_left(marked, user, keep) {
+        mark_ours(&d);
+        forget(&d, user);
+    }
+}
+
+/// Of the certificates (domain, who uses it), the domains `user` took through a relay that are not `keep`
+fn relayed_left(
+    all: impl Iterator<Item = (String, Vec<String>)>,
+    user: &str,
+    keep: &str,
+) -> Vec<String> {
+    all.filter(|(d, u)| {
+        valid_domain(d)
+            && !d.eq_ignore_ascii_case(keep.trim())
+            && u.iter().any(|x| x == WEBROOT_MARK)
+            && u.iter().any(|x| x == user)
+    })
+    .map(|(d, _)| d)
+    .collect()
+}
+
 /// A certificate certbot renews through Kanki's own webroot was taken by Kanki, by a version that did not mark it yet
 fn mark_ours(domain: &str) {
     let conf = std::fs::read_to_string(format!("/etc/letsencrypt/renewal/{}.conf", domain))

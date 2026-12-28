@@ -34,7 +34,7 @@ fn id_ok(s: &str) -> bool {
 }
 
 /// The panel servers a tunnel may start or end at: the panel itself and every server
-fn known_server(app: &App, sid: &str) -> bool {
+pub(super) fn known_server(app: &App, sid: &str) -> bool {
     sid == "local" || crate::agents::server_names(app).contains_key(sid)
 }
 
@@ -415,15 +415,10 @@ async fn agent_del(State(app): St, h: HeaderMap, Path(sid): Path<String>) -> Res
         Ok(c) => c,
         Err(r) => return r,
     };
-    let with = if known_server(&app, &sid) {
-        ""
-    } else {
-        "?tunnels=1"
-    };
     let r = c
         .call(
             reqwest::Method::DELETE,
-            &format!("/v1/agents/{}{}", agent_id(&sid), with),
+            &super::agent_path(&app, &sid),
             None,
         )
         .await;

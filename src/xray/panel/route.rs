@@ -80,6 +80,15 @@ pub(super) fn geo_file(url: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The rule as a server with the inbounds `own` needs it: the inbounds of other servers are not named there, so deleting
+/// one of those changes nothing on this server (its Xray is not started again). None = it is about others' alone
+pub(super) fn rule_on(r: &XRule, own: &HashSet<&str>) -> Option<XRule> {
+    let mut r = r.clone();
+    let any = !r.inbound.is_empty();
+    r.inbound.retain(|id| own.contains(id.as_str()));
+    (!any || !r.inbound.is_empty()).then_some(r)
+}
+
 /// A rule of the panel's as Xray has it (None = it is off, matches nothing, or its outbound is not there).
 /// `tags` = the outbounds, `balancers` = the balancers' tags.
 pub(super) fn rule_json(r: &XRule, tags: &[String], balancers: &[String]) -> Option<Value> {
@@ -399,6 +408,20 @@ pub(super) fn check_dns(d: &XDns, outs: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server hears only of its own inbounds: deleting another server's changes nothing in its config
+    #[test]
+    fn a_rule_names_the_inbounds_of_the_server_it_goes_to() {
+        let own = HashSet::from(["a"]);
+        let r = |l: &[&str]| XRule {
+            inbound: l.iter().map(|x| x.to_string()).collect(),
+            domain: "example.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(rule_on(&r(&["a", "b"]), &own).unwrap().inbound, ["a"]);
+        assert!(rule_on(&r(&["b"]), &own).is_none());
+        assert!(rule_on(&r(&[]), &own).unwrap().inbound.is_empty());
+    }
 
     fn tags(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

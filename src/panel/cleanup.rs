@@ -1,19 +1,159 @@
 //! Keeping the panel clean of servers that are gone: a sweep of what removed servers left behind (at
 //! start and once a day). A server is removed only by the admin, never by itself (4.0).
+use crate::agents::TServer;
+use crate::db::Node;
 use crate::App;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// Every key that is a live server: VPN node ids, agent server ids and "local"
-fn live_ids(app: &App) -> (HashSet<String>, HashSet<String>) {
-    let nodes: HashSet<String> = app.db.nodes().into_iter().map(|n| n.id).collect();
-    let mut agents: HashSet<String> = crate::agents::servers(app)
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
-    agents.insert("local".into());
-    (nodes, agents)
+/// The servers the panel has now. Read whole or not at all: a list that cannot be read must never look like «no
+/// server», or everything of every server would go
+struct Live {
+    nodes: Vec<Node>,
+    agents: Vec<TServer>,
+}
+
+impl Live {
+    fn read(app: &App) -> Result<Live, String> {
+        Ok(Live {
+            nodes: app.db.read_nodes()?,
+            agents: crate::agents::read_servers(app)?,
+        })
+    }
+
+    fn node(&self, id: &str) -> bool {
+        id == "local" || self.nodes.iter().any(|n| n.id == id)
+    }
+
+    fn agent(&self, id: &str) -> bool {
+        id == "local" || self.agents.iter().any(|s| s.id == id)
+    }
+
+    /// A key of the Servers page: an agent server's id, or "node:<id>" (a node's bare id is taken too)
+    fn key(&self, key: &str) -> bool {
+        match key.strip_prefix("node:") {
+            Some(id) => self.node(id),
+            None => self.agent(key) || self.node(key),
+        }
+    }
+
+    /// Does the server `key` have its VPN part?
+    fn vpn(&self, key: &str) -> bool {
+        self.agents
+            .iter()
+            .find(|s| s.id == key)
+            .is_none_or(|s| !s.node.is_empty() && self.node(&s.node))
+    }
+
+    fn name(&self, name: &str) -> bool {
+        self.nodes.iter().any(|n| n.name == name) || self.agents.iter().any(|s| s.name == name)
+    }
+
+    /// Every address that leads to one of these servers or to the panel
+    fn hosts(&self, app: &App) -> HashSet<String> {
+        let env = |k: &str| app.env.get(k).cloned().unwrap_or_default();
+        let mut v = vec![
+            env("DOMAIN"),
+            env("ENDPOINT"),
+            app.db.get("sub_domain"),
+            crate::agents::host_of(app, "local"),
+            crate::agents::cdn_of(app, "local"),
+            crate::xray::panel::typed_address(app, "local"),
+            exit_ip(app, "local"),
+        ];
+        for n in &self.nodes {
+            v.extend(node_hosts(app, n));
+        }
+        for s in &self.agents {
+            v.extend(agent_hosts(app, s));
+        }
+        clean_hosts(v)
+    }
+}
+
+fn exit_ip(app: &App, key: &str) -> String {
+    crate::exitgeo::fields(app, key)["exit_ip"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+fn node_hosts(app: &App, n: &Node) -> Vec<String> {
+    vec![n.address.clone(), exit_ip(app, &n.id)]
+}
+
+fn agent_hosts(app: &App, s: &TServer) -> Vec<String> {
+    vec![
+        s.addr.clone(),
+        s.domain.clone(),
+        s.cdn.clone(),
+        crate::agents::seen_ip(&s.id).unwrap_or_default(),
+        crate::xray::panel::typed_address(app, &s.id),
+        exit_ip(app, &crate::exitgeo::srv_key(&s.id)),
+        exit_ip(app, &crate::exitgeo::xray_key(&s.id)),
+    ]
+}
+
+/// A name or IP as it is compared: no scheme, no port, no last dot, lower case
+fn clean_host(h: &str) -> String {
+    crate::api::host_part(h)
+        .trim_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn clean_hosts(v: Vec<String>) -> HashSet<String> {
+    v.iter()
+        .map(|h| clean_host(h))
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// A server that leaves the panel, as it was known: read before it is taken out of the lists (`Gone::of`), handed to
+/// `forget_server` after
+#[derive(Default)]
+pub struct Gone {
+    /// its agent's id and its node's id ("" = it had none)
+    agent: String,
+    node: String,
+    names: Vec<String>,
+    /// every address that led to it
+    hosts: HashSet<String>,
+}
+
+impl Gone {
+    /// The server `key` of the Servers page (an agent server's id, or "node:<id>")
+    pub fn of(app: &App, key: &str) -> Gone {
+        let mut g = Gone::default();
+        let mut hosts = vec![];
+        if let Some(nid) = key.strip_prefix("node:") {
+            g.node = nid.to_string();
+        } else {
+            g.agent = key.to_string();
+            if let Some(s) = crate::agents::servers(app)
+                .into_iter()
+                .find(|s| s.id == key)
+            {
+                hosts.extend(agent_hosts(app, &s));
+                g.names.push(s.name);
+                g.node = s.node;
+            }
+        }
+        if let Some(n) = app.db.node(&g.node) {
+            hosts.extend(node_hosts(app, &n));
+            g.names.push(n.name);
+        }
+        g.hosts = clean_hosts(hosts);
+        g
+    }
+
+    /// An agent server that is out of the lists already, by its id alone
+    pub fn agent(id: &str) -> Gone {
+        Gone {
+            agent: id.to_string(),
+            ..Default::default()
+        }
+    }
 }
 
 /// How long a copy of the database made by an update is kept
@@ -22,7 +162,6 @@ const UPDATE_COPY_DAYS: u64 = 14;
 /// Removes every setting that names a server that no longer exists (left by deletes of older versions
 /// or by a delete that did not reach every part) and says what it removed. Cheap; run at start and daily.
 pub fn sweep(app: &App) -> Vec<String> {
-    let (nodes, agents) = live_ids(app);
     let mut gone: Vec<String> = vec![];
     // apps of users that stopped using them (a bound device stays, see devices.rs)
     crate::devices::prune(app);
@@ -52,24 +191,43 @@ pub fn sweep(app: &App) -> Vec<String> {
         Ok(n) => gone.push(format!("{} deleted plans", n)),
         Err(e) => eprintln!("cleanup: deleted plans: {}", e),
     }
+    match crate::agents::drop_old_removed(app) {
+        0 => {}
+        n => gone.push(format!("{} servers deleted long ago", n)),
+    }
+    for g in &gone {
+        eprintln!("cleanup: removed {}", g);
+    }
+    gone.extend(tidy(app));
+    gone
+}
+
+/// The log says how much went, not what: a deleted server is not named there again
+fn say(gone: &[String]) {
+    if !gone.is_empty() {
+        eprintln!(
+            "cleanup: {} entries of what was deleted removed",
+            gone.len()
+        );
+    }
+}
+
+/// Everything the panel keeps by a server's id: what belongs to none of the servers in `live` goes; says what went.
+/// The one list of these places: the daily sweep and every way of deleting a server use it
+fn forget_gone(app: &App, live: &Live) -> Vec<String> {
+    let mut gone: Vec<String> = vec![];
     // per node settings
     for id in crate::cores::load(app)
         .into_keys()
-        .filter(|id| !nodes.contains(id))
+        .filter(|id| !live.node(id))
     {
         crate::cores::forget(app, &id);
         gone.push(format!("core switches {}", id));
     }
     // the second config of servers ("node:<id>", an agent server id or "local")
-    for key in crate::twin::all(app).into_keys() {
-        let live = match key.strip_prefix("node:") {
-            Some(nid) => nodes.contains(nid),
-            None => agents.contains(&key),
-        };
-        if !live {
-            crate::twin::forget(app, &key);
-            gone.push(format!("tunnel domain {}", key));
-        }
+    for key in crate::twin::all(app).into_keys().filter(|k| !live.key(k)) {
+        crate::twin::forget(app, &key);
+        gone.push(format!("tunnel name {}", key));
     }
     // the exit country of servers ("<node id>", "srv:<id>", "xray:<id>")
     let geo: Vec<String> = serde_json::from_str::<HashMap<String, Value>>(&app.db.get("exit_geo"))
@@ -78,9 +236,9 @@ pub fn sweep(app: &App) -> Vec<String> {
     let dead_geo: Vec<String> = geo
         .into_iter()
         .filter(|k| match k.split_once(':') {
-            Some(("srv", id)) | Some(("xray", id)) => !agents.contains(id),
+            Some(("srv", id)) | Some(("xray", id)) => !live.agent(id),
             Some(_) => false,
-            None => !nodes.contains(k) && k != "local",
+            None => !live.node(k),
         })
         .collect();
     if !dead_geo.is_empty() {
@@ -96,11 +254,7 @@ pub fn sweep(app: &App) -> Vec<String> {
             .map(|x| x.trim())
             .filter(|x| !x.is_empty())
             .collect();
-        let keep: Vec<&str> = list
-            .iter()
-            .copied()
-            .filter(|x| *x == "local" || nodes.contains(*x))
-            .collect();
+        let keep: Vec<&str> = list.iter().copied().filter(|x| live.node(x)).collect();
         if keep.len() != list.len() {
             let v = if keep.is_empty() {
                 "local".to_string()
@@ -123,42 +277,73 @@ pub fn sweep(app: &App) -> Vec<String> {
     // the agent cores switched off on servers that are gone
     for sid in crate::access::agent_off_ids(app)
         .into_iter()
-        .filter(|id| !agents.contains(id))
+        .filter(|id| !live.agent(id))
     {
         crate::access::forget_agent(app, &sid);
         gone.push(format!("agent switches {}", sid));
     }
-    gone.extend(forget_keys(app, &nodes, &agents));
-    for g in &gone {
-        eprintln!("cleanup: removed {}", g);
+    gone.extend(
+        crate::direct::keep(app, |id| live.node(id))
+            .into_iter()
+            .map(|l| format!("the direct name {}", l)),
+    );
+    gone.extend(crate::xray::panel::keep_servers(app, |id| live.agent(id)));
+    if let Some(id) = crate::subiran::keep_server(app, |id| live.agent(id)) {
+        gone.push(format!("the subscription link through {}", id));
+    }
+    for id in crate::agents::upkeep::keep_orders(app, |id| live.key(id))
+        .into_iter()
+        .chain(crate::agents::keep_update_orders(app, |id| live.key(id)))
+    {
+        gone.push(format!("the orders for {}", id));
+    }
+    gone.extend(forget_keys(app, live));
+    // certificates and signing state are kept by a node's id and address; a node that was just deleted and is still
+    // being asked to remove itself needs its own a little longer
+    let mut known: HashSet<String> = crate::api::leftover_keys(app);
+    for n in &live.nodes {
+        known.extend([n.id.clone(), n.address.clone()]);
+    }
+    match crate::pin::keep_nodes(app, &known) {
+        0 => {}
+        n => gone.push(format!("{} certificate pins", n)),
+    }
+    match crate::events::keep_only(app, |key| live.key(key), |key| live.vpn(key)) {
+        Ok(0) => {}
+        Ok(n) => gone.push(format!("{} events", n)),
+        Err(e) => eprintln!("cleanup: the events of deleted servers stay: {}", e),
     }
     gone
 }
 
 /// Settings kept for one agent server: this name, then its id
 const SERVER_KEYS: &[&str] = &["xray_prev_", "xray_ibprev_", "fw_guard_note_"];
+/// … and for one node
+const NODE_KEYS: &[&str] = &["core_ports_", "hy2_prev_", "drain_keep:"];
 
 /// Drops every setting named after a server that is not in the panel, its traffic history and the totals of Xray
 /// inbounds that are gone; says what went
-fn forget_keys(app: &App, nodes: &HashSet<String>, agents: &HashSet<String>) -> Vec<String> {
+fn forget_keys(app: &App, live: &Live) -> Vec<String> {
     let mut gone = vec![];
     for prefix in SERVER_KEYS {
         for k in app.db.keys_with(prefix) {
-            if !agents.contains(&k[prefix.len()..]) {
+            if !live.agent(&k[prefix.len()..]) {
                 app.db.del(&k);
                 gone.push(format!("setting {}", k));
             }
         }
     }
-    for k in app.db.keys_with("core_ports_") {
-        if !nodes.contains(&k["core_ports_".len()..]) {
-            app.db.del(&k);
-            gone.push(format!("setting {}", k));
+    for prefix in NODE_KEYS {
+        for k in app.db.keys_with(prefix) {
+            if !live.node(&k[prefix.len()..]) {
+                app.db.del(&k);
+                gone.push(format!("setting {}", k));
+            }
         }
     }
     let history = crate::srvtraffic::forget(app, |src| match src.split_once(':') {
-        Some(("a", id)) => !agents.contains(id),
-        Some(("n", id)) => !nodes.contains(id),
+        Some(("a", id)) => !live.agent(id),
+        Some(("n", id)) => !live.node(id),
         _ => false,
     });
     gone.extend(history.into_iter().map(|k| format!("traffic of {}", k)));
@@ -166,17 +351,100 @@ fn forget_keys(app: &App, nodes: &HashSet<String>, agents: &HashSet<String>) -> 
     gone
 }
 
-/// What is left of server `id`, called `name`, in the settings and events
-/// once it was taken out of the lists: called by every way of removing a server, so nothing waits for the daily sweep
-pub fn forget_server(app: &App, id: &str, name: &str) {
-    crate::events::forget_server(app, id);
-    let (nodes, agents) = live_ids(app);
-    let mut gone = forget_keys(app, &nodes, &agents);
-    if crate::sync::forget_after_limit(app, name) {
-        gone.push(format!("traffic after the limit on {}", name));
+/// What is kept for servers, or parts of them (an Xray, an inbound), that are not in the panel any more goes now; says
+/// what went
+pub fn tidy(app: &App) -> Vec<String> {
+    match Live::read(app) {
+        Ok(live) => {
+            let gone = forget_gone(app, &live);
+            say(&gone);
+            gone
+        }
+        Err(e) => {
+            eprintln!("cleanup: nothing of deleted servers is removed now: {}", e);
+            vec![]
+        }
     }
-    for g in &gone {
-        eprintln!("cleanup: removed {}", g);
+}
+
+/// A server was taken out of the lists: nothing of it stays, not in the settings, the memory, the events or the addresses
+/// others were given. Every way of deleting a server ends here, so nothing waits for the daily sweep
+pub fn forget_server(app: &App, gone: &Gone) {
+    let live = match Live::read(app) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!(
+                "cleanup: what a deleted server left goes with the next sweep: {}",
+                e
+            );
+            return;
+        }
+    };
+    if !gone.agent.is_empty() && !live.agent(&gone.agent) {
+        crate::agents::forget_memory(&gone.agent);
+        crate::xray::panel::forget_reports(&gone.agent);
+        crate::subiran::forget_status(&gone.agent);
+    }
+    if !gone.node.is_empty() && !live.node(&gone.node) {
+        crate::live::forget(&gone.node);
+    }
+    let mut out = forget_gone(app, &live);
+    for name in gone.names.iter().filter(|n| !live.name(n)) {
+        if crate::sync::forget_after_limit(app, name) {
+            out.push(format!("traffic after the limit on {}", name));
+        }
+    }
+    say(&out);
+    leave_addresses(app, gone, &live);
+}
+
+/// The addresses users dial must not lead to a server that is gone (its domain ends sooner or later: every config with it
+/// is dead, and looking it up says «no such name» for ever). What pointed at it points at the server itself again. An
+/// address a server that is still here uses, or that resolves to one, is left alone
+fn leave_addresses(app: &App, gone: &Gone, live: &Live) {
+    if gone.hosts.is_empty() {
+        return;
+    }
+    let here = live.hosts(app);
+    let dead = |address: &str| {
+        let host = clean_host(address);
+        if host.is_empty() || here.contains(&host) {
+            return false;
+        }
+        let ips = crate::direct::addrs_of(&address.trim().to_ascii_lowercase()).unwrap_or_default();
+        !ips.iter().any(|ip| here.contains(ip))
+            && (gone.hosts.contains(&host) || ips.iter().any(|ip| gone.hosts.contains(ip)))
+    };
+    // the servers whose configs changed by this: the admin reads it in the panel's events
+    let mut changed: std::collections::BTreeSet<String> = Default::default();
+    for n in live
+        .nodes
+        .iter()
+        .filter(|n| n.endpoint_mode != "panel" && dead(&n.endpoint))
+    {
+        // the panel server follows the panel's own address, another one is reached where the panel reaches it
+        let (own, mode) = if n.id == "local" {
+            (String::new(), "panel")
+        } else {
+            (crate::exitgeo::host_of_url(&n.address), "custom")
+        };
+        match app.db.exec(
+            "UPDATE nodes SET endpoint=?1, endpoint_mode=?2 WHERE id=?3",
+            &[&own, &mode, &n.id],
+        ) {
+            Ok(_) => {
+                changed.insert(crate::twin::key_of_node(app, &n.id));
+            }
+            Err(e) => eprintln!("cleanup: the address of {} not changed: {}", n.name, e),
+        }
+    }
+    if dead(&app.db.get("endpoint")) {
+        app.db.del("endpoint");
+        changed.insert("local".into());
+    }
+    changed.extend(crate::xray::panel::leave_hosts(app, dead));
+    for sid in &changed {
+        crate::events::did(app, sid, "own_address");
     }
 }
 
@@ -190,59 +458,5 @@ pub async fn sweep_loop(app: Arc<App>) {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn a_sweep_leaves_nothing_of_a_gone_server() {
-        let app = crate::test_app();
-        app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode) VALUES('live','Live','a','','t',1,'panel')", &[]).unwrap();
-        app.db.exec("INSERT INTO users(username,code,nodes) VALUES('u1','c1','node-dead,live'),('u2','c2','node-dead')", &[]).unwrap();
-        crate::cores::all_off(&app, "node-dead");
-        app.db.set("exit_geo", r#"{"node-dead":{"cc":"DE"},"live":{"cc":"TR"},"srv:gone":{"cc":"IR"},"local":{"cc":"FI"}}"#);
-        let gone = super::sweep(&app);
-        assert!(!gone.is_empty());
-        for k in ["core_off", "exit_geo"] {
-            assert!(
-                !app.db.get(k).contains("node-dead"),
-                "{} still names the gone node",
-                k
-            );
-        }
-        assert!(!app.db.get("exit_geo").contains("srv:gone"));
-        assert!(
-            app.db.get("exit_geo").contains("live") && app.db.get("exit_geo").contains("local")
-        );
-        let users = app.db.users();
-        assert_eq!(
-            users.iter().find(|u| u.username == "u1").unwrap().nodes,
-            "live"
-        );
-        assert_eq!(
-            users.iter().find(|u| u.username == "u2").unwrap().nodes,
-            "local"
-        );
-        // a second sweep finds nothing
-        assert!(super::sweep(&app).is_empty());
-        // the agent switches, the counters and the notes named after a gone server go
-        crate::access::set_agent_off(&app, "gone-agent", "xray", true).unwrap();
-        for k in [
-            "xray_prev_gone-agent",
-            "xray_ibprev_gone-agent",
-            "fw_guard_note_gone-agent",
-            "xray_prev_local",
-        ] {
-            app.db.set(k, "x");
-        }
-        app.db
-            .set("after_limit", r#"{"1":{"last":5,"src":{"Dead · hy2":7,"Dead2 · wg":3}},"2":{"last":5,"src":{"Dead · awg":1}}}"#);
-        assert!(!super::sweep(&app).is_empty());
-        assert!(crate::access::agent_off(&app, "gone-agent").is_empty());
-        assert_eq!(app.db.keys_with("xray_prev_"), vec!["xray_prev_local"]);
-        assert!(app.db.keys_with("xray_ibprev_").is_empty());
-        assert!(app.db.keys_with("fw_guard_note_").is_empty());
-        super::forget_server(&app, "gone", "Dead");
-        assert_eq!(
-            app.db.get("after_limit"),
-            r#"{"1":{"last":5,"src":{"Dead2 · wg":3}}}"#
-        );
-    }
-}
+#[path = "cleanup_tests.rs"]
+mod tests;

@@ -110,15 +110,8 @@ pub(super) async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
         .to_string();
     // empty = off
     if server.is_empty() || domain.is_empty() {
-        save(
-            &app,
-            &SubIran {
-                token: s.token,
-                tunnel_port: s.tunnel_port,
-                tunnel_id: s.tunnel_id,
-                ..Default::default()
-            },
-        );
+        save(&app, &switched_off(s));
+        app.db.del(CERT_WARNED);
         crate::tunnelapi::wake();
         return Json(json!({ "ok": true })).into_response();
     }

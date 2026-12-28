@@ -274,3 +274,28 @@ fn the_responder_answers_on_both_families_and_drops_slow_clients() {
     drop(held);
     assert!(Busy::take().is_some());
 }
+
+/// The subscription relay moved to another domain, or its server was deleted: only the certificates the panel took through
+/// a relay for that service are let go of, never the relay's own one now, nor one the agent took on the server itself
+#[test]
+fn the_certificate_of_a_relay_that_is_gone_is_let_go() {
+    let all = || {
+        [
+            ("old.example.com", vec!["kanki-subsrv", WEBROOT_MARK]),
+            ("now.example.com", vec!["kanki-subsrv", WEBROOT_MARK]),
+            ("agent.example.com", vec!["kanki-subsrv"]),
+            ("xray.example.com", vec!["kanki-xray.service", WEBROOT_MARK]),
+            ("../etc", vec!["kanki-subsrv", WEBROOT_MARK]),
+        ]
+        .into_iter()
+        .map(|(d, u)| (d.to_string(), u.into_iter().map(String::from).collect()))
+    };
+    assert_eq!(
+        relayed_left(all(), "kanki-subsrv", " Now.example.com"),
+        ["old.example.com"]
+    );
+    assert_eq!(
+        relayed_left(all(), "kanki-subsrv", ""),
+        ["old.example.com", "now.example.com"]
+    );
+}

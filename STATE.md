@@ -1,5 +1,11 @@
 # STATE
 
+## 4.6.2 — what is deleted is gone, from 0 to 100
+- `panel/cleanup.rs`: `forget_gone` = the one list of what the panel keeps by a server's id (settings, users' lists, Xray entry / inbounds / rules / WARP accounts, subscription relay, orders, counters, history, pins, events). Every way of deleting ends in `forget_server(app, &Gone)` (`Gone::of` is read before), a deleted part (Xray, an inbound) in `tidy`, and `sweep` runs the same at start and daily. `Live::read` fails instead of taking a list that cannot be read for «no server». A new per-server store belongs in `forget_gone`.
+- `leave_addresses`: an endpoint, the default address or an inbound's link address that led to nothing but the deleted server goes back to the server's own (event `own_address`); one that another server still uses or that resolves to one stays.
+- Events: `events::keep_only`; a deleted tunnel's rows go when the controller's list no longer has it (`tunnelapi::forget_tunnels`). `tunnelapi::sweep` takes the agent of a server deleted here off at once, with its tunnels. Report bot: `monitor_gone.rs` ends the alert of what was deleted.
+- Names: `util::addrs_of` (direct, exitgeo, auto_link) says a failure once per change, not every round. `certbot::forget_relayed`: the panel's certificate of a former relay domain goes. `xray::panel::rule_on`: a server's config names its own inbounds only, so deleting another server's restarts nothing here.
+
 ## 4.6.1 — what the servers and the panel say to each other
 - `nodecall.rs`: a node's answer is read up to `NODE_ANSWER_MAX` (64 MiB, what an agent signs at most) and dropped there; before, a server that was taken over could fill the panel's memory within the time limit of a sync.
 - `sign::refusal_words`: a refusal is told with its reason on both sides (the panel's events and log, the agent's journal). A clock more than 5 minutes off is named; it read «the answer is not signed», or only «401». The reason is for reading: an unsigned refusal still counts for nothing.

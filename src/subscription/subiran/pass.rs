@@ -427,6 +427,19 @@ pub async fn panel_loop(app: Arc<App>) {
         if crate::migrate::frozen() {
             continue;
         }
+        // the link moved to another domain, or it is off (its server was deleted): the panel's certificate of the old
+        // domain goes. It was renewed for ever, and each time failed and said so
+        let keep = if on(&s) {
+            s.domain.clone()
+        } else {
+            String::new()
+        };
+        if let Err(e) =
+            tokio::task::spawn_blocking(move || crate::certbot::forget_relayed(SSL_USER, &keep))
+                .await
+        {
+            eprintln!("subscription relay: the old certificate: {}", e);
+        }
         if m == "terminate" {
             if let Some(t) = listening.take() {
                 t.abort();

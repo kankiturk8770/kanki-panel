@@ -242,6 +242,7 @@ pub async fn refresh(app: &crate::App) -> Result<(), String> {
     .await;
     match got {
         Ok(s) => {
+            forget_tunnels(app, &snapshot(), &s);
             store(s);
             Ok(())
         }
@@ -252,6 +253,23 @@ pub async fn refresh(app: &crate::App) -> Result<(), String> {
             store(s);
             Err(e)
         }
+    }
+}
+
+/// Tunnels that were deleted, here or at the controller, take what the panel logged of them along
+fn forget_tunnels(app: &crate::App, was: &Snapshot, is: &Snapshot) {
+    let ids =
+        |s: &Snapshot| -> HashSet<String> { s.tunnels.iter().map(|t| t.id.clone()).collect() };
+    let now = ids(is);
+    // the first reading after a start looks at all of them
+    if was.at != 0 && ids(was).is_subset(&now) {
+        return;
+    }
+    if let Err(e) = crate::events::keep_tunnels(app, &now) {
+        eprintln!(
+            "tunnel controller: the events of deleted tunnels stay: {}",
+            e
+        );
     }
 }
 
@@ -291,20 +309,25 @@ fn strays<'a>(s: &'a Snapshot, known: &HashSet<String>) -> Vec<(&'a Agent, Vec<&
         .collect()
 }
 
+/// The agents to take off the controller: the one of a server this panel deleted goes at once, with its tunnels (the
+/// controller did not answer when it was deleted); any other stray only when it carries nothing and was not heard from
+/// for a day
+fn to_forget(app: &crate::App, s: &Snapshot, now: i64) -> Vec<String> {
+    strays(s, &known_servers(app))
+        .into_iter()
+        .filter(|(a, on)| {
+            crate::agents::was_removed(app, &server_id(&a.id))
+                || (on.is_empty() && !a.online(now) && now - a.seen_at.max(a.created) > STRAY_SECS)
+        })
+        .map(|(a, _)| a.id.clone())
+        .collect()
+}
+
 /// Takes the strays nothing uses off the controller, a day after they were last heard: each was reported as an
 /// offline tunnel agent for ever. One that still has tunnels stays for the admin to decide (the tunnels page shows
 /// it): a panel put back from an older backup may not know a server that is in use.
 async fn sweep(app: &crate::App) -> Result<(), String> {
-    let s = snapshot();
-    let now = crate::util::now();
-    let known = known_servers(app);
-    let gone: Vec<String> = strays(&s, &known)
-        .into_iter()
-        .filter(|(a, on)| {
-            on.is_empty() && !a.online(now) && now - a.seen_at.max(a.created) > STRAY_SECS
-        })
-        .map(|(a, _)| a.id.clone())
-        .collect();
+    let gone = to_forget(app, &snapshot(), crate::util::now());
     if gone.is_empty() {
         return Ok(());
     }
@@ -492,6 +515,17 @@ pub async fn follow_address(
     Ok(list.len())
 }
 
+/// Where server `sid`'s agent is deleted at the controller. The agent of a server the panel no longer has goes with its
+/// tunnels (nothing else in the panel can reach them any more); any other must have none
+fn agent_path(app: &crate::App, sid: &str) -> String {
+    let with = if routes::known_server(app, sid) {
+        ""
+    } else {
+        "?tunnels=1"
+    };
+    format!("/v1/agents/{}{}", agent_id(sid), with)
+}
+
 /// Takes server `sid`'s agent off the controller (one it does not know counts as gone); nothing to do without a
 /// controller
 pub async fn forget_agent(app: &crate::App, sid: &str) -> Result<(), String> {
@@ -503,11 +537,7 @@ pub async fn forget_agent(app: &crate::App, sid: &str) -> Result<(), String> {
         return Ok(());
     }
     let (code, v) = c
-        .call(
-            reqwest::Method::DELETE,
-            &format!("/v1/agents/{}", agent_id(sid)),
-            None,
-        )
+        .call(reqwest::Method::DELETE, &agent_path(app, sid), None)
         .await?;
     if code != 200 && code != 204 && code != 404 {
         return Err(client::error_of(code, &v));

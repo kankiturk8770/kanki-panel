@@ -196,21 +196,38 @@ fn save(app: &App, s: &SubIran) {
         .set("sub_iran", &serde_json::to_string(s).unwrap_or_default());
 }
 
-/// The server was removed from the panel: the subscription is no longer served from it.
-pub(crate) fn forget_server(app: &App, id: &str) {
+/// The link is switched off: what is left are the token and the tunnel (`reconcile_tunnel` deletes it by its id)
+fn switched_off(s: SubIran) -> SubIran {
+    SubIran {
+        token: s.token,
+        tunnel_port: s.tunnel_port,
+        tunnel_id: s.tunnel_id,
+        ..Default::default()
+    }
+}
+
+/// When the admin was last told that the certificate of the link ends
+const CERT_WARNED: &str = "subiran_cert_warned";
+
+/// The link is served from a server `live` does not know: it goes off, with its domain; that server
+pub(crate) fn keep_server(app: &App, live: impl Fn(&str) -> bool) -> Option<String> {
     let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let s = settings(app);
-    if s.server == id {
-        save(
-            app,
-            &SubIran {
-                token: s.token,
-                tunnel_port: s.tunnel_port,
-                tunnel_id: s.tunnel_id,
-                ..Default::default()
-            },
-        );
+    if s.server.is_empty() || live(&s.server) {
+        return None;
     }
+    let gone = s.server.clone();
+    save(app, &switched_off(s));
+    app.db.del(CERT_WARNED);
+    Some(gone)
+}
+
+/// What server `sid` reported about the listener goes with it
+pub(crate) fn forget_status(sid: &str) {
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid);
 }
 
 fn on(s: &SubIran) -> bool {
@@ -438,10 +455,8 @@ pub fn ingest(app: &Arc<App>, sid: &str, st: &Value) {
         .unwrap_or_else(|e| e.into_inner())
         .insert(sid.to_string(), st.clone());
     if on(&s) && s.server == sid {
-        if let Some(text) = cert_warning(st, crate::util::now(), &app.db.get("subiran_cert_warned"))
-        {
-            app.db
-                .set("subiran_cert_warned", &crate::util::now().to_string());
+        if let Some(text) = cert_warning(st, crate::util::now(), &app.db.get(CERT_WARNED)) {
+            app.db.set(CERT_WARNED, &crate::util::now().to_string());
             tokio::spawn(async move { crate::monitor::notify(&text).await });
         }
     }

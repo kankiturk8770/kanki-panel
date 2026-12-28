@@ -125,22 +125,9 @@ async fn resolve_v4(host: &str) -> Option<String> {
         return crate::util::public_ip(ip).then(|| ip.to_string());
     }
     // a name server that does not answer must not hold the loop (and every server after this one)
-    let it =
-        match tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((host, 443)))
-            .await
-        {
-            Ok(Ok(it)) => it,
-            Ok(Err(e)) => {
-                eprintln!("exitgeo: {}: {}", host, e);
-                return None;
-            }
-            Err(_) => {
-                eprintln!("exitgeo: {}: no answer in 8s", host);
-                return None;
-            }
-        };
-    let all: Vec<std::net::IpAddr> = it
-        .map(|a| a.ip())
+    let all: Vec<std::net::IpAddr> = crate::util::addrs_of("exitgeo", host, 8)
+        .await
+        .into_iter()
         .filter(|ip| crate::util::public_ip(*ip))
         .collect();
     all.iter()

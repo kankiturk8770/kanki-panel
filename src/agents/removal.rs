@@ -80,9 +80,8 @@ pub(crate) fn node_step(id: &str, name: &str) -> Step {
 /// Starts following a removal; the id is given to the admin page, which asks how far it got
 pub(crate) fn track(kind: &str, name: &str, steps: Vec<Step>) -> String {
     let id = rand_token(12);
+    drop_old_removals();
     let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
-    // an hour is long enough to look at it
-    r.retain(|_, x| now() - x.at < 3600);
     r.insert(
         id.clone(),
         Removal {
@@ -113,46 +112,113 @@ pub(super) fn note_report(server: &str, xray_on: bool) {
     }
 }
 
-/// The servers deleted in this panel (id -> when), kept 60 days. Only these are told "gone" (and so
+/// How long a deleted server is remembered: it may be off when it is deleted, and has to be told once it is back
+const REMOVED_SECS: i64 = 60 * 86400;
+/// … and once it was told often enough to have uninstalled itself (an uninstall that failed halfway asks again)
+const TOLD_SECS: i64 = 86400;
+/// After this many «gone» answers in a row its agent removes everything and uninstalls
+const TOLD: u32 = 3;
+
+/// The servers deleted in this panel (id -> when), kept `REMOVED_SECS`. Only these are told "gone" (and so
 /// uninstall themselves): a server this panel simply does not know (a fresh install in the middle of a
 /// move, a restore of an older backup, another panel) is left running.
 pub(super) fn removed_ids(app: &App) -> std::collections::HashMap<String, i64> {
     serde_json::from_str(&app.db.get("tun_removed")).unwrap_or_default()
 }
 
-pub(super) fn mark_removed(app: &App, id: &str, token: &str) {
-    let mut m = removed_ids(app);
-    m.retain(|_, t| now() - *t < 60 * 86400);
-    m.insert(id.to_string(), now());
+/// Held around every read-change-write of the two settings below
+fn removed_edit() -> std::sync::MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn removed_tokens(app: &App) -> std::collections::HashMap<String, String> {
+    serde_json::from_str(&app.db.get("tun_removed_tok")).unwrap_or_default()
+}
+
+fn save_removed(
+    app: &App,
+    m: &std::collections::HashMap<String, i64>,
+    mut tokens: std::collections::HashMap<String, String>,
+) {
+    tokens.retain(|k, _| m.contains_key(k));
     app.db.set(
         "tun_removed",
-        &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
+        &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()),
     );
-    // 3.69: its token is kept as long (sealed at rest), so the «gone» answer can be signed: an agent that knows the
-    // panel signs uninstalls itself only on a signed one, never on one a man in the middle made up
-    let mut t: std::collections::HashMap<String, String> =
-        serde_json::from_str(&app.db.get("tun_removed_tok")).unwrap_or_default();
-    t.retain(|k, _| m.contains_key(k));
-    t.insert(id.to_string(), token.to_string());
     app.db.set(
         "tun_removed_tok",
-        &serde_json::to_string(&t).unwrap_or_else(|_| "{}".into()),
+        &serde_json::to_string(&tokens).unwrap_or_else(|_| "{}".into()),
     );
+}
+
+pub(super) fn mark_removed(app: &App, id: &str, token: &str) {
+    let _one = removed_edit();
+    let mut m = removed_ids(app);
+    m.insert(id.to_string(), now());
+    // 3.69: its token is kept as long (sealed at rest), so the «gone» answer can be signed: an agent that knows the
+    // panel signs uninstalls itself only on a signed one, never on one a man in the middle made up
+    let mut t = removed_tokens(app);
+    t.insert(id.to_string(), token.to_string());
+    save_removed(app, &m, t);
+}
+
+/// The deleted servers whose time is over are forgotten for good; how many
+pub(crate) fn drop_old_removed(app: &App) -> usize {
+    let _one = removed_edit();
+    let mut m = removed_ids(app);
+    let before = m.len();
+    m.retain(|_, at| now() - *at < REMOVED_SECS);
+    let n = before - m.len();
+    if n > 0 {
+        save_removed(app, &m, removed_tokens(app));
+    }
+    n
+}
+
+/// Server `id` was told that it is gone and uninstalls itself: it is remembered for a day more, not for two months
+fn told(app: &App, id: &str) {
+    let _one = removed_edit();
+    let mut m = removed_ids(app);
+    let last = now() - REMOVED_SECS + TOLD_SECS;
+    if let Some(at) = m.get_mut(id).filter(|at| **at > last) {
+        *at = last;
+        save_removed(app, &m, removed_tokens(app));
+    }
+}
+
+/// A removal can be followed on the page for this long
+const FOLLOW_SECS: i64 = 3600;
+
+/// Removals nobody follows any more leave the memory (they hold the name of what was deleted)
+pub(crate) fn drop_old_removals() {
+    removals()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, x| now() - x.at < FOLLOW_SECS);
 }
 
 /// The token a removed server had (to sign the «gone» answer with)
 pub(super) fn removed_token(app: &App, id: &str) -> Option<String> {
-    let t: std::collections::HashMap<String, String> =
-        serde_json::from_str(&app.db.get("tun_removed_tok")).unwrap_or_default();
-    t.get(id).cloned().filter(|x| !x.is_empty())
+    removed_tokens(app).remove(id).filter(|x| !x.is_empty())
 }
 
 pub(crate) fn was_removed(app: &App, id: &str) -> bool {
     removed_ids(app).contains_key(id)
 }
 
-/// A removed server asked again: after three answers its agent removes everything and uninstalls
-pub(super) fn note_gone(server: &str) {
+/// A removed server asked again: after `TOLD` answers its agent removes everything and uninstalls. What a report of it
+/// that was still on its way put back into the memory goes too then
+pub(super) fn note_gone(app: &App, server: &str) {
+    if step_gone(server) {
+        told(app, server);
+        crate::cleanup::forget_server(app, &crate::cleanup::Gone::agent(server));
+    }
+}
+
+/// Counts one «gone» answer to `server`; true with the one that ends its removal
+pub(super) fn step_gone(server: &str) -> bool {
+    let mut ended = false;
     let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
     for x in r.values_mut() {
         for s in x
@@ -162,11 +228,13 @@ pub(super) fn note_gone(server: &str) {
         {
             s.ping = now();
             s.gone += 1;
-            if s.gone >= 3 {
+            if s.gone >= TOLD && s.state != "done" {
                 s.state = "done".into();
+                ended = true;
             }
         }
     }
+    ended
 }
 
 /// Sets the state of a node's step in every removal that waits on it

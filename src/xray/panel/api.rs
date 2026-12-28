@@ -467,7 +467,7 @@ pub(super) async fn put_server(State(app): St, h: HeaderMap, Json(b): Json<Value
 
 pub(super) async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     guard!(app, h, "nodes");
-    let (_cfg, mut s) = edit(&app);
+    let (cfg, mut s) = edit(&app);
     if s.inbounds.iter().any(|ib| ib.server == id) {
         return err(
             StatusCode::BAD_REQUEST,
@@ -476,6 +476,9 @@ pub(super) async fn del_server(State(app): St, h: HeaderMap, Path(id): Path<Stri
     }
     s.servers.retain(|x| x.server != id);
     save(&app, &s);
+    drop(cfg);
+    forget_reports(&id);
+    crate::cleanup::tidy(&app);
     let st = crate::agents::step(&app, &id, "xray", "");
     let rid = crate::agents::track("xray", &st.name.clone(), vec![st]);
     Json(json!({ "ok": true, "removal": rid })).into_response()
@@ -556,16 +559,84 @@ pub(crate) fn has_server(app: &App, sid: &str) -> bool {
     settings(app).servers.iter().any(|x| x.server == sid)
 }
 
-/// The server was removed from the panel: its Xray inbounds and its Xray entry go (its agent removes
-/// Xray and closes the inbound ports).
-pub(crate) fn forget_server(app: &App, id: &str) {
+/// The inbounds `stays` refuses go, and the rules stop naming them: a rule for them alone could never match again, and with
+/// an empty list it would match everything. Gives their (id, server)
+pub(super) fn keep_inbounds(
+    s: &mut XraySettings,
+    stays: impl Fn(&Inbound) -> bool,
+) -> Vec<(String, String)> {
+    let gone: Vec<(String, String)> = s
+        .inbounds
+        .iter()
+        .filter(|ib| !stays(ib))
+        .map(|ib| (ib.id.clone(), ib.server.clone()))
+        .collect();
+    let is_gone = |id: &str| gone.iter().any(|(g, _)| g == id);
+    s.inbounds.retain(|ib| !is_gone(&ib.id));
+    s.rule_list.retain_mut(|r| {
+        let had = r.inbound.len();
+        r.inbound.retain(|id| !is_gone(id));
+        had == 0 || !r.inbound.is_empty()
+    });
+    gone
+}
+
+/// The Xray entries, the inbounds and the WARP accounts of the servers `live` does not know go (the agent of a removed
+/// server takes Xray off and closes the inbound ports); says what went
+pub(crate) fn keep_servers(app: &App, live: impl Fn(&str) -> bool) -> Vec<String> {
     let (_cfg, mut s) = edit(app);
-    let (a, b) = (s.inbounds.len(), s.servers.len());
-    s.inbounds.retain(|ib| ib.server != id);
-    s.servers.retain(|x| x.server != id);
-    if s.inbounds.len() != a || s.servers.len() != b {
+    let mut gone: Vec<String> = keep_inbounds(&mut s, |ib| live(&ib.server))
+        .into_iter()
+        .map(|(id, sid)| format!("the inbound {} of {}", id, sid))
+        .collect();
+    s.servers.retain(|x| {
+        let stays = live(&x.server);
+        if !stays {
+            gone.push(format!("the Xray of {}", x.server));
+        }
+        stays
+    });
+    for o in s.outs.iter_mut() {
+        o.more.warp.retain(|sid, _| {
+            let stays = live(sid);
+            if !stays {
+                gone.push(format!("the WARP account of {} in {}", sid, o.tag));
+            }
+            stays
+        });
+    }
+    if !gone.is_empty() {
         save(app, &s);
     }
+    gone
+}
+
+/// The typed link address of the inbounds whose users were sent through an address that is gone (`gone`): their links
+/// say the server's own address again. Gives the servers of those inbounds
+pub(crate) fn leave_hosts(app: &App, gone: impl Fn(&str) -> bool) -> Vec<String> {
+    let (_cfg, mut s) = edit(app);
+    let mut out = vec![];
+    for ib in s.inbounds.iter_mut().filter(|ib| gone(&ib.link_host)) {
+        ib.link_host.clear();
+        ib.link_port = 0;
+        ib.link_tls = false;
+        ib.link_sni.clear();
+        out.push(ib.server.clone());
+    }
+    if !out.is_empty() {
+        save(app, &s);
+    }
+    out
+}
+
+/// The address the links of server `sid` say ("" = none was typed)
+pub(crate) fn typed_address(app: &App, sid: &str) -> String {
+    settings(app)
+        .servers
+        .into_iter()
+        .find(|x| x.server == sid)
+        .map(|x| x.address)
+        .unwrap_or_default()
 }
 
 /// A PEM certificate chain and its private key that rustls takes as a server identity

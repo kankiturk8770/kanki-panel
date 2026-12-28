@@ -97,6 +97,9 @@ fn backup_caption(app: &App) -> String {
     )
 }
 
+#[path = "monitor_gone.rs"]
+mod gone;
+
 /// Starts the watcher (always) and the report bot (when it has a token)
 pub fn start(app: Arc<App>) {
     if let Some(m) = Mon::new(app.clone()) {
@@ -134,6 +137,7 @@ async fn watch(app: Arc<App>) {
                 m.incident(&mut live, &ev, t).await;
             }
         }
+        gone::drop_gone(&app, running().as_deref(), &mut live, t).await;
         // a problem that is over and quiet for a day is forgotten
         live.retain(|_, x| x.over == 0 || t - x.over < 86400);
     }
@@ -142,6 +146,8 @@ async fn watch(app: Arc<App>) {
 /// One change the watcher saw: a problem that started, one that is over, or the latest numbers of one that lasts
 pub(crate) struct Ev {
     key: String,
+    /// what it is about («نود DE», «تانل IR → DE»)
+    name: String,
     text: String,
     state: u8,
 }
@@ -155,6 +161,7 @@ impl Ev {
 /// The message of one problem in each owner's chat: where it is, since when, when it was last edited, when it ended
 #[derive(Default)]
 pub(crate) struct Incident {
+    name: String,
     msgs: Vec<(i64, i64)>,
     since: i64,
     edited: i64,
@@ -306,6 +313,7 @@ fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
             if e.1 {
                 out.push(Ev {
                     key: key.clone(),
+                    name: name.clone(),
                     text: format!("{}{}", alert_text(&key, &name, true, &detail), more(&key)),
                     state: Ev::UP,
                 });
@@ -318,12 +326,14 @@ fn check(app: &App, st: &mut HashMap<String, (u32, bool)>) -> Vec<Ev> {
                 e.1 = true;
                 out.push(Ev {
                     key: key.clone(),
+                    name: name.clone(),
                     text,
                     state: Ev::DOWN,
                 });
             } else if e.1 {
                 out.push(Ev {
                     key: key.clone(),
+                    name: name.clone(),
                     text,
                     state: Ev::STILL,
                 });
@@ -432,6 +442,7 @@ impl Mon {
     /// in when it ends. Nothing new is sent for a change of the same problem.
     async fn incident(&self, live: &mut HashMap<String, Incident>, ev: &Ev, t: i64) {
         let x = live.entry(ev.key.clone()).or_default();
+        x.name = ev.name.clone();
         let text = match ev.state {
             Ev::UP => {
                 if x.msgs.is_empty() {
@@ -450,6 +461,7 @@ impl Mon {
                 // back again soon after it was over: the same message, not a new one
                 if x.msgs.is_empty() || x.over == 0 || t - x.over > 900 {
                     *x = Incident {
+                        name: ev.name.clone(),
                         since: t,
                         ..Default::default()
                     };
@@ -499,17 +511,22 @@ impl Mon {
                 return;
             }
         } else {
-            for (chat, mid) in x.msgs.clone() {
-                let body = json!({"chat_id": chat, "message_id": mid, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
-                if let Err(e) = self.call("editMessageText", body).await {
-                    if !e.contains("not modified") {
-                        eprintln!("report bot: an alert was not updated: {}", e);
-                    }
-                }
-            }
+            self.edit(&x.msgs, &text).await;
         }
         x.edited = t;
         x.shown = text;
+    }
+
+    /// Puts `text` into messages that were sent before
+    async fn edit(&self, msgs: &[(i64, i64)], text: &str) {
+        for (chat, mid) in msgs {
+            let body = json!({"chat_id": chat, "message_id": mid, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
+            if let Err(e) = self.call("editMessageText", body).await {
+                if !e.contains("not modified") {
+                    eprintln!("report bot: an alert was not updated: {}", e);
+                }
+            }
+        }
     }
 
     /// The same message to every owner; true when at least one got it

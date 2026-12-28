@@ -314,3 +314,46 @@ fn the_servers_hear_who_goes_on_and_who_does_not() {
         (true, Some((1, 0)), Some(1), Some(vec!["1".to_string()]))
     );
 }
+
+/// A server deleted while it was being asked: its late answer writes nothing about it again (its traffic history came
+/// back, and the next daily sweep had to find it)
+#[tokio::test]
+async fn a_server_deleted_during_a_round_stays_deleted() {
+    use axum::routing::{get, post};
+    let app = crate::test_app();
+    let id = format!("n-{}", crate::util::rand_token(8));
+    let (a, i) = (app.clone(), id.clone());
+    let r = axum::Router::new()
+        .route(
+            "/agent/sync",
+            post(|| async { axum::Json(serde_json::json!({ "wg": {}, "awg": {} })) }),
+        )
+        .route(
+            "/agent/info",
+            get(move || {
+                let (a, i) = (a.clone(), i.clone());
+                async move {
+                    a.db.delete_node(&i).unwrap();
+                    axum::Json(serde_json::json!({ "version": "4.6.1", "stats": { "net": { "if": "eth0", "rx": 1, "tx": 1, "boot": "b" } } }))
+                }
+            }),
+        );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", l.local_addr().unwrap());
+    let srv = tokio::spawn(async move { axum::serve(l, r).await });
+    // its VPN is switched off: the round takes its users off and reads its counters
+    app.db
+        .exec(
+            "INSERT INTO nodes(id,name,address,endpoint,token,online,enabled) VALUES(?1,'DE',?2,'','t',1,0)",
+            &[&id, &addr],
+        )
+        .unwrap();
+    sync_all(&app).await;
+    srv.abort();
+    assert!(
+        app.db.node(&id).is_none(),
+        "the round did not ask the server"
+    );
+    let back = crate::srvtraffic::forget(&app, |k| k.contains(&id));
+    assert!(back.is_empty(), "{:?}", back);
+}

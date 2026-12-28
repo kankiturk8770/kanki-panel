@@ -1,5 +1,6 @@
 //! A server as a whole: the list, a new one, new hardware, its removal with everything of it
 use super::*;
+use crate::cleanup::Gone;
 
 /// The agent server id of node `nid` ("local" for the panel server)
 pub(super) fn agent_of(app: &App, nid: &str) -> Option<String> {
@@ -509,9 +510,11 @@ pub(crate) fn node_of_key(app: &App, id: &str) -> Result<String, Response> {
 /// panel and the server stops and removes WireGuard, AmneziaWG and Hysteria2, closes their
 /// ports and frees them (the same as deleting a node; the server agent stays)
 pub(super) fn drop_node(app: &Arc<App>, nid: &str) -> Option<String> {
+    let gone = Gone::of(app, &format!("node:{}", nid));
     let n = crate::api::delete_node(app, nid)?;
     let rid = tp::track("node", &n.name, vec![tp::node_step(&n.id, &n.name)]);
     crate::api::spawn_node_removal(app, n);
+    crate::cleanup::forget_server(app, &gone);
     Some(rid)
 }
 
@@ -564,7 +567,7 @@ pub(super) async fn remove(
     match purge_server(&app, &id) {
         Ok(rid) => {
             // the tunnel program's own registration of this server goes too; the server itself is out of the panel
-            // already, so a controller that does not answer is only said
+            // already: a controller that does not answer now is asked again by itself (`tunnelapi::sweep`)
             if let Err(e) = crate::tunnelapi::forget_agent(&app, &id).await {
                 eprintln!("server {}: its tunnel agent is still registered: {}", id, e);
             }
@@ -600,19 +603,10 @@ pub fn purge_server(app: &Arc<App>, id: &str) -> Result<String, (StatusCode, Str
         if app.db.node(nid).is_none() {
             return Err((StatusCode::NOT_FOUND, "unknown server".into()));
         }
-        let n = crate::api::delete_node(app, nid);
-        crate::twin::forget(app, id);
-        let name = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
-        let rid = tp::track(
-            "node",
-            &name,
-            n.iter().map(|n| tp::node_step(&n.id, &n.name)).collect(),
-        );
-        if let Some(n) = n {
-            crate::api::spawn_node_removal(app, n);
-        }
-        crate::cleanup::forget_server(app, id, &name);
-        return Ok(rid);
+        return drop_node(app, nid).ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the server was not removed (the program log says why)".into(),
+        ));
     }
     let node = tp::servers(app)
         .into_iter()
@@ -622,6 +616,7 @@ pub fn purge_server(app: &Arc<App>, id: &str) -> Result<String, (StatusCode, Str
     // what the server has to do: remove everything Kanki installed and itself (its tunnels are the controller's)
     let mut steps = vec![tp::step(app, id, "server", "")];
     let name = steps[0].name.clone();
+    let gone = Gone::of(app, id);
     tp::delete_server(app, id)?;
     let n = if node.is_empty() {
         None
@@ -635,7 +630,6 @@ pub fn purge_server(app: &Arc<App>, id: &str) -> Result<String, (StatusCode, Str
     if let Some(n) = n {
         crate::api::spawn_node_removal(app, n);
     }
-    crate::twin::forget(app, id);
-    crate::cleanup::forget_server(app, id, &name);
+    crate::cleanup::forget_server(app, &gone);
     Ok(rid)
 }

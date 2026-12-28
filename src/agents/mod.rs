@@ -87,6 +87,15 @@ pub(crate) fn servers(app: &App) -> Vec<TServer> {
     load(app, "tun_servers")
 }
 
+/// `servers` for a caller that must not take a list that cannot be read for «no server»
+pub(crate) fn read_servers(app: &App) -> Result<Vec<TServer>, String> {
+    let key = "tun_servers";
+    if app.db.stored(key)?.is_none() {
+        return Ok(vec![]);
+    }
+    serde_json::from_str(&app.db.get(key)).map_err(|e| format!("the server list: {}", e))
+}
+
 pub(crate) fn save_servers(app: &App, v: &[TServer]) {
     // 3.85: a list that cannot be written is not replaced by an empty one (that dropped every server)
     match serde_json::to_string(v) {

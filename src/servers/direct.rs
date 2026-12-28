@@ -13,7 +13,7 @@
 use crate::db::Node;
 use crate::App;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -23,16 +23,28 @@ pub const BASE_KEY: &str = "direct_base";
 /// setting: node id -> label ("fr", "fr2", "g"), kept so a server's name never moves
 const NAMES_KEY: &str = "direct_names";
 
-/// A removed server's direct name is freed (another server may take it)
-pub fn forget(app: &App, node_id: &str) {
-    let mut m: HashMap<String, String> =
-        serde_json::from_str(&app.db.get(NAMES_KEY)).unwrap_or_default();
-    if m.remove(node_id).is_some() {
-        app.db.set(
-            NAMES_KEY,
-            &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
-        );
+/// The direct names of the nodes `live` does not know are freed (another server may take them); which they were
+pub fn keep(app: &App, live: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut m = labels_ro(app);
+    let mut gone = vec![];
+    m.retain(|id, label| {
+        let stays = live(id);
+        if !stays {
+            gone.push(label.clone());
+        }
+        stays
+    });
+    if !gone.is_empty() {
+        save_labels(app, &m);
     }
+    gone
+}
+
+fn save_labels(app: &App, m: &HashMap<String, String>) {
+    app.db.set(
+        NAMES_KEY,
+        &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()),
+    );
 }
 
 /// The domain under which the direct names live
@@ -88,11 +100,10 @@ fn servers(app: &App) -> Vec<(Node, String, String)> {
 /// node id -> label, giving a label to every server whose country is known (and a new one when a
 /// server moved to another country). Saved only when something changed.
 fn labels(app: &App) -> HashMap<String, String> {
-    let mut m: HashMap<String, String> =
-        serde_json::from_str(&app.db.get(NAMES_KEY)).unwrap_or_default();
+    let mut m = labels_ro(app);
     let list = servers(app);
     let mut changed = false;
-    let ids: std::collections::HashSet<&str> = list.iter().map(|(n, _, _)| n.id.as_str()).collect();
+    let ids: HashSet<&str> = list.iter().map(|(n, _, _)| n.id.as_str()).collect();
     let before = m.len();
     m.retain(|id, _| ids.contains(id.as_str()));
     changed |= m.len() != before;
@@ -124,16 +135,13 @@ fn labels(app: &App) -> HashMap<String, String> {
         changed = true;
     }
     if changed {
-        app.db.set(
-            NAMES_KEY,
-            &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
-        );
+        save_labels(app, &m);
     }
     m
 }
 
-/// name -> (its addresses, when looked up)
-type Lookups = HashMap<String, (Vec<String>, i64)>;
+/// name -> its addresses
+type Lookups = HashMap<String, Vec<String>>;
 
 /// filled by `run`, read without waiting
 fn resolved() -> &'static Mutex<Lookups> {
@@ -141,7 +149,8 @@ fn resolved() -> &'static Mutex<Lookups> {
     R.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn addrs_of(host: &str) -> Option<Vec<String>> {
+/// The addresses of `host` as the last round found them (None = it was not looked up yet)
+pub(crate) fn addrs_of(host: &str) -> Option<Vec<String>> {
     if host.parse::<IpAddr>().is_ok() {
         return Some(vec![host.to_string()]);
     }
@@ -149,7 +158,7 @@ fn addrs_of(host: &str) -> Option<Vec<String>> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(host)
-        .map(|x| x.0.clone())
+        .cloned()
 }
 
 /// The server's own public address: the panel domain for the panel server, the agent address for others
@@ -245,6 +254,52 @@ pub fn table(app: &App) -> Value {
     json!({ "base": base(app), "servers": rows })
 }
 
+/// How long one name may take to resolve
+const LOOKUP_SECS: u64 = 5;
+
+/// The names to look up now: the planned one of every server, and what the configs of every server point at
+fn names_now(app: &App) -> (HashSet<String>, HashSet<String>) {
+    let b = base(app);
+    let planned = if b.is_empty() {
+        HashSet::new()
+    } else {
+        labels(app)
+            .values()
+            .map(|v| format!("{}.{}", v, b))
+            .collect()
+    };
+    let mut points: HashSet<String> = app
+        .db
+        .nodes()
+        .iter()
+        .map(|n| crate::api::endpoint(app, n).trim().to_ascii_lowercase())
+        .collect();
+    points.retain(|h| !h.is_empty() && h.parse::<IpAddr>().is_err() && !planned.contains(h));
+    (planned, points)
+}
+
+/// Looks every name up once and forgets the ones no server has any more
+async fn look_up(app: &App) {
+    let (planned, points) = names_now(app);
+    let mut found = Lookups::new();
+    let texts = |v: Vec<IpAddr>| v.iter().map(IpAddr::to_string).collect::<Vec<_>>();
+    // a planned name is a proposal: most admins never make it in DNS. That it leads nowhere is shown on the Servers
+    // page and is no fault, so the log does not say it
+    for h in planned {
+        let ips = crate::util::lookup(&h, LOOKUP_SECS)
+            .await
+            .unwrap_or_default();
+        found.insert(h, texts(ips));
+    }
+    for h in points {
+        // an endpoint may carry a port
+        let name = crate::api::host_of_endpoint(&h);
+        let ips = crate::util::addrs_of("direct", &name, LOOKUP_SECS).await;
+        found.insert(h, texts(ips));
+    }
+    *resolved().lock().unwrap_or_else(|e| e.into_inner()) = found;
+}
+
 /// Gives labels to new servers and looks every name (and every endpoint) up again every 5 minutes
 pub async fn run(app: Arc<App>) {
     tokio::time::sleep(Duration::from_secs(15)).await;
@@ -254,40 +309,7 @@ pub async fn run(app: Arc<App>) {
             tokio::time::sleep(Duration::from_secs(30)).await;
             continue;
         }
-        let l = labels(&app);
-        let b = base(&app);
-        let mut hosts: Vec<String> = vec![];
-        if !b.is_empty() {
-            hosts.extend(l.values().map(|v| format!("{}.{}", v, b)));
-        }
-        for n in app.db.nodes() {
-            hosts.push(crate::api::endpoint(&app, &n).trim().to_ascii_lowercase());
-        }
-        hosts.retain(|h| !h.is_empty() && h.parse::<IpAddr>().is_err());
-        hosts.sort();
-        hosts.dedup();
-        for h in hosts {
-            let ips: Vec<String> = match tokio::time::timeout(
-                Duration::from_secs(5),
-                tokio::net::lookup_host((h.as_str(), 443)),
-            )
-            .await
-            {
-                Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
-                Ok(Err(e)) => {
-                    eprintln!("direct: {}: {}", h, e);
-                    vec![]
-                }
-                Err(_) => {
-                    eprintln!("direct: {}: no answer in 5s", h);
-                    vec![]
-                }
-            };
-            resolved()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(h, (ips, crate::util::now()));
-        }
+        look_up(&app).await;
         tokio::time::sleep(Duration::from_secs(300)).await;
     }
 }
@@ -374,14 +396,14 @@ mod tests {
         resolved()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(fr1.clone(), (vec!["5.5.5.1".into()], 0));
+            .insert(fr1.clone(), vec!["5.5.5.1".into()]);
         assert_eq!(awg(&a, &n1), ("tunnel", fr1.clone()));
         // a name that points at another server is never given
         let n2 = a.db.node("n-fr2").unwrap();
         resolved()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(host("n-fr2"), (vec!["5.5.5.1".into()], 0));
+            .insert(host("n-fr2"), vec!["5.5.5.1".into()]);
         assert_eq!(awg(&a, &n2), ("tunnel", "5.5.5.2".to_string()));
         // a server whose endpoint is the server itself has no second, direct config
         let de = a.db.node("n-de").unwrap();

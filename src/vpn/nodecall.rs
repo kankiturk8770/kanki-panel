@@ -117,20 +117,30 @@ fn raise_node_sig(app: &App, key: &str, signed: bool, replies: bool) {
 
 /// A node was deleted or re-joined (a reinstall starts from nothing): its ratchet goes with it
 pub fn forget_node_sig(app: &App, keys: &[&str]) {
+    keep_sigs(app, |k| !keys.contains(&k));
+}
+
+/// The ratchets of nodes that are not in `known` (ids and addresses) go; how many
+pub fn keep_node_sigs(app: &App, known: &std::collections::HashSet<String>) -> usize {
+    keep_sigs(app, |k| known.contains(k))
+}
+
+fn keep_sigs(app: &App, stays: impl Fn(&str) -> bool) -> usize {
     let _g = NODE_SIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut m = match node_sigs(app) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{}: not changed", e);
-            return;
+            return 0;
         }
     };
     let before = m.len();
-    m.retain(|k, _| !keys.contains(&k.as_str()));
+    m.retain(|k, _| stays(k));
     if m.len() != before {
         app.db
             .set("node_sig", &serde_json::to_string(&m).unwrap_or_default());
     }
+    before - m.len()
 }
 
 /// The largest answer of a node that is read: what an agent signs at most, and what sealing adds to it. A server that was
@@ -398,7 +408,7 @@ pub async fn remote_post(app: &App, n: &Node, path: &str) -> Option<Value> {
         node_legacy(app, n),
     )
     .await;
-    answer_of(n, path, r)
+    answer_of(app, n, path, r)
 }
 
 /// `remote_post` / `remote_post_json` for a server that was deleted from the panel: the same call, but a server that is
@@ -435,19 +445,21 @@ pub async fn remote_call_quiet(
 }
 
 /// 3.85: a node's answer counts only with a success status (an error page that happened to be JSON was taken as
-/// the result)
-fn answer_of(n: &Node, path: &str, r: Result<NodeAnswer, String>) -> Option<Value> {
-    match r {
-        Ok(r) if !r.status.is_success() => {
-            eprintln!("node {}: {}: {}", n.name, path, r.refused());
-            None
+/// the result). A server that was deleted while it was being asked says nothing into the log
+fn answer_of(app: &App, n: &Node, path: &str, r: Result<NodeAnswer, String>) -> Option<Value> {
+    let got = r.and_then(|r| {
+        if r.status.is_success() {
+            r.json::<Value>().map_err(|e| format!("answered: {}", e))
+        } else {
+            Err(r.refused())
         }
-        Ok(r) => r
-            .json::<Value>()
-            .map_err(|e| eprintln!("node {}: {} answered: {}", n.name, path, e))
-            .ok(),
+    });
+    match got {
+        Ok(v) => Some(v),
         Err(e) => {
-            eprintln!("node {}: {}: {}", n.name, path, e);
+            if app.db.node(&n.id).is_some() {
+                eprintln!("node {}: {}: {}", n.name, path, e);
+            }
             None
         }
     }
@@ -479,7 +491,7 @@ pub async fn remote_post_json_in(
         node_legacy(app, n),
     )
     .await;
-    answer_of(n, path, r)
+    answer_of(app, n, path, r)
 }
 
 #[cfg(test)]

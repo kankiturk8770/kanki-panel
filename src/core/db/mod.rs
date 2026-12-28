@@ -356,18 +356,23 @@ impl Db {
 
     // ---------------- نودها
     pub fn nodes(&self) -> Vec<Node> {
-        let r = self.with(|c| -> rusqlite::Result<Vec<Node>> {
+        self.read_nodes().unwrap_or_else(|e| {
+            eprintln!("db: reading servers: {}", e);
+            vec![]
+        })
+    }
+
+    /// `nodes` for a caller that must not take a database that cannot be read for «no server»
+    pub fn read_nodes(&self) -> Result<Vec<Node>, String> {
+        self.with(|c| -> rusqlite::Result<Vec<Node>> {
             let mut s = c.prepare(&format!(
                 "SELECT {} FROM nodes ORDER BY id='local' DESC, name",
                 NODE_COLS
             ))?;
             let v = s.query_map([], Node::from_row)?.collect();
             v
-        });
-        r.unwrap_or_else(|e| {
-            eprintln!("db: reading servers: {}", e);
-            vec![]
         })
+        .map_err(|e| e.to_string())
     }
 
     pub fn node(&self, id: &str) -> Option<Node> {

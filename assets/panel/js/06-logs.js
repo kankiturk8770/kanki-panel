@@ -24,7 +24,7 @@ var EV={
  bot_offline:['The sales bot is offline',''],
  bot_shared:['Another program uses the token of the sales bot','Stop the old copy, or make a new token in @BotFather'],
  updated:['{s} went from version {from} to {to}','']};
-var EV_ACT={update:'Update started on {s}',reboot:'Restart of {s} from the panel',cores:'The cores of {s} were changed',ports:'The ports of {s} were changed',domain:'The domain of {s} was changed',os_update:'Operating system update started on {s}',tunnel:'A tunnel of {s} was changed',replace:'{s} moves to a new machine',deps:'Update of Caddy and Hysteria2 on {s}',logs:'The logs of {s} were cleared',logs_all:'The logs of every server were cleared'};
+var EV_ACT={update:'Update started on {s}',reboot:'Restart of {s} from the panel',cores:'The cores of {s} were changed',ports:'The ports of {s} were changed',domain:'The domain of {s} was changed',os_update:'Operating system update started on {s}',tunnel:'A tunnel of {s} was changed',replace:'{s} moves to a new machine',deps:'Update of Caddy and Hysteria2 on {s}',logs:'The logs of {s} were cleared',logs_all:'The logs of every server were cleared',own_address:'The configs of {s} give its own address again: the one they had led to a server that was deleted'};
 function evFill(k,e){var a=e.args||{};return t(k).replace(/\{(\w+)\}/g,function(_,x){var v=x=='s'?(e.server||t('the panel')):x=='core'?(EV_CORE[a.core]||a.core):a[x];return '⁨'+(typeof v=='number'?N(v):String(v==null?'?':v))+'⁩'})}
 function evText(e){var a=e.args||{};
  if(e.kind=='action')return {h:evFill(EV_ACT[a.what]||'{s}',e),w:[]};

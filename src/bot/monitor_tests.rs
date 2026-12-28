@@ -104,6 +104,7 @@ async fn a_lost_first_alert_is_sent_again_and_strangers_are_answered_once() {
     let m = Mon::with_api(app.clone(), &api).unwrap();
     let mut live = HashMap::new();
     let ev = |state: u8| Ev {
+        name: "نود DE".into(),
         key: "node:x".into(),
         text: "🔴 نود X آفلاین است".into(),
         state,
@@ -140,6 +141,7 @@ async fn one_message_per_problem_edited_until_it_is_over() {
     let m = Mon::with_api(app.clone(), &api).unwrap();
     let mut live = HashMap::new();
     let ev = |state: u8, text: &str| Ev {
+        name: "مسیر IRAN3 ↔ TURKEY".into(),
         key: "pq:a|b".into(),
         text: text.into(),
         state,
@@ -239,4 +241,42 @@ async fn a_paused_report_bot_sends_nothing() {
     assert!(why.contains("paused"), "{}", why);
     app.db.set(PAUSED, "0");
     assert!(awake(m).is_some());
+}
+
+/// A server that was down is deleted: its alert says so and is over (it said «still going on» for ever); the alert of one
+/// that is only switched off, and of a tunnel while the controller does not answer, stay as they are
+#[tokio::test]
+async fn the_alert_of_a_deleted_server_ends() {
+    let app = crate::test_app();
+    app.db.set("mon_token", "222:report");
+    app.db.set("mon_admins", "20");
+    app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,enabled,online) VALUES('n1','DE','1.2.3.4','','s',1,0),('n2','FI','1.2.3.5','','s',1,0)", &[]).unwrap();
+    let (api, log) = fake().await;
+    let m = Mon::with_api(app.clone(), &api).unwrap();
+    let mut live = HashMap::new();
+    let t = 1_800_000_000;
+    for (key, name) in [
+        ("node:n1", "نود DE"),
+        ("node:n2", "نود FI"),
+        ("tu:t1", "تانل X"),
+    ] {
+        let ev = Ev {
+            key: key.into(),
+            name: name.into(),
+            text: format!("🔴 <b>{}</b> آفلاین است", name),
+            state: Ev::DOWN,
+        };
+        m.incident(&mut live, &ev, t).await;
+    }
+    gone::drop_gone(&app, Some(&m), &mut live, t + 60).await;
+    assert_eq!(live.len(), 3);
+    app.db.delete_node("n1").unwrap();
+    app.db.exec("UPDATE nodes SET enabled=0", &[]).unwrap();
+    log.lock().unwrap().clear();
+    gone::drop_gone(&app, Some(&m), &mut live, t + 90).await;
+    let l = log.lock().unwrap().clone();
+    assert_eq!(l.len(), 1, "{:?}", l);
+    let text = l[0].1["text"].as_str().unwrap();
+    assert!(l[0].0 == "editMessageText" && text.contains("نود DE") && text.contains("حذف شد"));
+    assert!(!live.contains_key("node:n1") && live.len() == 2);
 }

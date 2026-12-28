@@ -22,26 +22,43 @@ pub(crate) fn versions(app: &App) -> Vec<(String, String)> {
     out
 }
 
+/// setting: server id -> until when it may take the panel's program
+const UPDATE_ONE: &str = "tun_update_one";
+
+fn update_orders(app: &App) -> HashMap<String, i64> {
+    serde_json::from_str(&app.db.get(UPDATE_ONE)).unwrap_or_default()
+}
+
+fn save_update_orders(app: &App, m: &HashMap<String, i64>) {
+    app.db.set(
+        UPDATE_ONE,
+        &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()),
+    );
+}
+
 /// One server asked to update (Servers > ⋯ > Update): until when it may take the panel's program
 pub(super) fn update_one_until(app: &App, sid: &str) -> i64 {
-    serde_json::from_str::<HashMap<String, i64>>(&app.db.get("tun_update_one"))
-        .unwrap_or_default()
-        .get(sid)
-        .copied()
-        .unwrap_or(0)
+    update_orders(app).get(sid).copied().unwrap_or(0)
 }
 
 /// Lets one tunnel server (an Iran server too) take the panel's program in the next 15 minutes
 pub(crate) fn ask_update_one(app: &App, sid: &str) {
     let t = now();
-    let mut m: HashMap<String, i64> =
-        serde_json::from_str(&app.db.get("tun_update_one")).unwrap_or_default();
+    let mut m = update_orders(app);
     m.retain(|_, until| *until > t);
     m.insert(sid.to_string(), t + 900);
-    app.db.set(
-        "tun_update_one",
-        &serde_json::to_string(&m).unwrap_or_else(|_| "{}".into()),
-    );
+    save_update_orders(app, &m);
+}
+
+/// The updates asked for servers `live` does not know are dropped; whose they were
+pub(crate) fn keep_update_orders(app: &App, live: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut m = update_orders(app);
+    let gone: Vec<String> = m.keys().filter(|k| !live(k)).cloned().collect();
+    if !gone.is_empty() {
+        m.retain(|k, _| live(k));
+        save_update_orders(app, &m);
+    }
+    gone
 }
 
 /// 3.69: a server agent's download request (`/tunnel/binary`, `/tunnel/hy2bin`, `/tunnel/xraybin`): signed with
@@ -201,22 +218,10 @@ pub(super) fn addr_host(address: &str) -> String {
 
 /// the addresses of a node's host, looked up in at most 5 s (an IP is itself)
 pub(super) async fn host_ips(host: &str) -> Vec<String> {
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return vec![ip.to_string()];
-    }
-    match tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::net::lookup_host((host, 443u16)),
-    )
-    .await
-    {
-        Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
-        Ok(Err(e)) => {
+    match crate::util::lookup(host, 5).await {
+        Ok(v) => v.iter().map(|ip| ip.to_string()).collect(),
+        Err(e) => {
             eprintln!("update all: {}: {}", host, e);
-            vec![]
-        }
-        Err(_) => {
-            eprintln!("update all: {}: no answer from DNS in 5 s", host);
             vec![]
         }
     }

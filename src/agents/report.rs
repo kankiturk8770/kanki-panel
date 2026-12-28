@@ -260,7 +260,7 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
             // done, and the panel stopped waiting for a server that never uninstalled): signed with its old
             // token, or the old token sent. Removals from before the panel kept tokens have none to check
             let Some(tok) = removed_token(&app, &id) else {
-                note_gone(&id);
+                note_gone(&app, &id);
                 return (StatusCode::GONE, "this server is not in the panel any more")
                     .into_response();
             };
@@ -268,7 +268,7 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
                 if let Err(r) = crate::sign::verify(&tok, &h, "POST", REPORT_PATH, &raw, now()) {
                     return err(StatusCode::UNAUTHORIZED, r.text());
                 }
-                note_gone(&id);
+                note_gone(&app, &id);
                 // 3.69: signed with its old token (the agent only trusts a signed «gone» then)
                 return signed_answer(
                     &tok,
@@ -281,7 +281,7 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
             if token.is_empty() || !util::ct_eq(&token, &tok) {
                 return err(StatusCode::FORBIDDEN, "wrong token");
             }
-            note_gone(&id);
+            note_gone(&app, &id);
             return (StatusCode::GONE, "this server is not in the panel any more").into_response();
         }
         return (

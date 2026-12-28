@@ -540,16 +540,74 @@ fn trim(app: &App, t: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// A server left the panel: nothing about it stays here
-pub fn forget_server(app: &App, sid: &str) {
+/// The kinds of rows about the VPN part of a server, and about one tunnel (its key ends with the tunnel's id)
+const VPN_KINDS: [&str; 3] = ["core_down", "core_install_failed", "vpn_unreachable"];
+const TUNNEL_KINDS: [&str; 2] = ["tunnel_down", "tunnel_bad"];
+
+/// Deletes the rows `gone` picks by (server, kind, what its key names); how many
+fn drop_rows(app: &App, gone: impl Fn(&str, &str, &str) -> bool) -> Result<usize, String> {
+    let ids: Vec<i64> = app
+        .db
+        .rows("SELECT id,sid,kind,key FROM events", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .into_iter()
+        .filter(|(_, sid, kind, key)| {
+            let of = key
+                .strip_prefix(kind.as_str())
+                .and_then(|k| k.strip_prefix(':'))
+                .unwrap_or("");
+            gone(sid, kind, of)
+        })
+        .map(|x| x.0)
+        .collect();
+    if !ids.is_empty() {
+        app.db.immediate(|c| {
+            for id in &ids {
+                c.execute("DELETE FROM events WHERE id=?1", [id])
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(ids.len())
+}
+
+/// What left the panel leaves nothing here: the rows of servers `server` does not know, of the VPN part a server has no
+/// more (`vpn`), of an Xray that was taken off and of inbounds that were deleted; how many rows went
+pub fn keep_only(
+    app: &App,
+    server: impl Fn(&str) -> bool,
+    vpn: impl Fn(&str) -> bool,
+) -> Result<usize, String> {
     {
         let mut m = mem();
-        m.acts.remove(sid);
-        m.node_err.remove(sid);
+        m.acts.retain(|sid, _| sid.is_empty() || server(sid));
+        m.node_err.retain(|id, _| server(id));
     }
-    if let Err(e) = app.db.exec("DELETE FROM events WHERE sid=?1", &[&sid]) {
-        eprintln!("events: those of server {} stay: {}", sid, e);
-    }
+    let x = crate::xray::panel::settings(app);
+    drop_rows(app, |sid, kind, of| {
+        if !sid.is_empty() && !server(sid) {
+            return true;
+        }
+        match kind {
+            "xray_down" => !x.servers.iter().any(|s| s.server == sid),
+            "open_relay" => !x.inbounds.iter().any(|ib| ib.id == of),
+            k => VPN_KINDS.contains(&k) && !vpn(sid),
+        }
+    })
+}
+
+/// … and of the tunnels that are not among `ids` any more
+pub fn keep_tunnels(app: &App, ids: &HashSet<String>) -> Result<usize, String> {
+    drop_rows(app, |_, kind, of| {
+        TUNNEL_KINDS.contains(&kind) && !ids.contains(of)
+    })
 }
 
 pub async fn watch(app: Arc<App>) {
@@ -651,149 +709,5 @@ async fn clear(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rows(app: &App) -> Vec<(String, i64, i64, String)> {
-        app.db
-            .rows("SELECT kind,open,n,args FROM events ORDER BY id", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
-            .unwrap()
-    }
-
-    fn down(sid: &str, ok: bool) -> Vec<Look> {
-        vec![Look::new(
-            "server_offline",
-            sid,
-            sid,
-            ERROR,
-            ok,
-            json!({ "last": 5 }),
-        )]
-    }
-
-    /// A problem opens after some bad looks, names what was done to the server just before, and closes by itself
-    #[test]
-    fn a_problem_opens_with_its_cause_and_closes_when_it_is_over() {
-        let app = crate::test_app();
-        let sid = crate::util::rand_token(8);
-        acted(&app, &sid, "update");
-        let t = now() + 60;
-        for i in 0..2 {
-            round(&app, down(&sid, false), t + i * 20).unwrap();
-        }
-        assert!(rows(&app).iter().all(|r| r.0 != "server_offline"));
-        round(&app, down(&sid, false), t + 40).unwrap();
-        let r = rows(&app);
-        let e = r.iter().find(|r| r.0 == "server_offline").unwrap();
-        assert_eq!(e.1, 1);
-        let a: Value = serde_json::from_str(&e.3).unwrap();
-        assert_eq!(a["after"]["what"], "update");
-        assert!(a["after"]["secs"].as_i64().unwrap() <= 61);
-        // it lasts: still one row, and its cause stays
-        round(&app, down(&sid, false), t + 200).unwrap();
-        assert_eq!(rows(&app).len(), r.len());
-        assert!(rows(&app).last().unwrap().3.contains("update"));
-        round(&app, down(&sid, true), t + 220).unwrap();
-        assert_eq!(rows(&app).last().unwrap().1, 0);
-        // a hiccup of one look is no problem
-        round(&app, down(&sid, false), t + 240).unwrap();
-        round(&app, down(&sid, true), t + 260).unwrap();
-        assert_eq!(rows(&app).len(), r.len());
-    }
-
-    /// The server was deleted: its open problem closes even though nobody looks at it any more, then nothing is left
-    #[test]
-    fn a_gone_server_leaves_no_event() {
-        let app = crate::test_app();
-        let sid = crate::util::rand_token(8);
-        let t = now();
-        for i in 0..3 {
-            round(&app, down(&sid, false), t + i * 20).unwrap();
-        }
-        assert_eq!(rows(&app).last().unwrap().1, 1);
-        round(&app, vec![], t + 60).unwrap();
-        assert_eq!(rows(&app).last().unwrap().1, 0);
-        note(&app, INFO, &sid, "action", json!({ "what": "reboot" }));
-        forget_server(&app, &sid);
-        assert!(rows(&app).is_empty());
-    }
-
-    #[test]
-    fn the_same_note_counts_up_and_the_table_stays_small() {
-        let app = crate::test_app();
-        for _ in 0..5 {
-            note(&app, INFO, "s", "action", json!({ "what": "cores" }));
-        }
-        note(&app, INFO, "s", "action", json!({ "what": "ports" }));
-        let r = rows(&app);
-        assert_eq!((r.len(), r[0].2, r[1].2), (2, 5, 1));
-        app.db
-            .immediate(|c| {
-                for i in 0..KEEP + 50 {
-                    c.execute(
-                        "INSERT INTO events(ts,last,level,kind,key) VALUES(?1,?1,1,'x',?2)",
-                        rusqlite::params![now(), i.to_string()],
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-                // an old one that is over, and an old problem that still lasts
-                c.execute("INSERT INTO events(ts,last,level,kind,key,open) VALUES(1,1,3,'old','o1',0),(1,1,3,'lasts','o2',1)", [])
-                    .map_err(|e| e.to_string())?;
-                Ok(())
-            })
-            .unwrap();
-        trim(&app, now()).unwrap();
-        assert!(app.db.count("SELECT COUNT(*) FROM events") <= KEEP + 1);
-        assert_eq!(
-            app.db.count("SELECT COUNT(*) FROM events WHERE kind='old'"),
-            0
-        );
-        assert_eq!(
-            app.db
-                .count("SELECT COUNT(*) FROM events WHERE kind='lasts'"),
-            1
-        );
-    }
-
-    /// Only an admin reads or clears the events; clearing keeps what is still wrong
-    #[tokio::test]
-    async fn the_events_are_the_admins_and_clearing_keeps_open_problems() {
-        use tower::ServiceExt;
-        let app = crate::test_app();
-        let t = now();
-        for i in 0..3 {
-            round(&app, down("s1", false), t + i * 20).unwrap();
-        }
-        note(&app, INFO, "s1", "action", json!({ "what": "cores" }));
-        let call = |method: &str, auth: String| {
-            let r = axum::http::Request::builder()
-                .method(method)
-                .uri("/api/events?limit=10")
-                .header("authorization", auth)
-                .header("x-forwarded-for", "203.0.113.99")
-                .body(axum::body::Body::empty())
-                .unwrap();
-            let app = app.clone();
-            async move {
-                let res = crate::api::master_router(app).oneshot(r).await.unwrap();
-                let st = res.status().as_u16();
-                let b = axum::body::to_bytes(res.into_body(), 1 << 20)
-                    .await
-                    .unwrap();
-                (st, serde_json::from_slice::<Value>(&b).unwrap_or(json!({})))
-            }
-        };
-        assert_eq!(call("GET", "Bearer nope".into()).await.0, 401);
-        assert_eq!(call("DELETE", "Bearer nope".into()).await.0, 401);
-        let me = format!("Bearer {}", crate::auth::test_session(&app));
-        let (st, v) = call("GET", me.clone()).await;
-        assert_eq!((st, v["open"].as_i64()), (200, Some(1)), "{}", v);
-        // what is still wrong comes first
-        assert_eq!(v["events"][0]["kind"], "server_offline");
-        assert_eq!(call("DELETE", me.clone()).await.0, 200);
-        let (_, v) = call("GET", me).await;
-        assert_eq!(v["events"].as_array().unwrap().len(), 1);
-    }
-}
+#[path = "events_tests.rs"]
+mod tests;

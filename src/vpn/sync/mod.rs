@@ -236,6 +236,10 @@ pub async fn sync_all(app: &Arc<App>) {
         .filter(|n| n.enabled)
         .map(|n| n.id.clone())
         .collect();
+    off_checked()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|id, _| all_nodes.iter().any(|n| n.id == *id));
     // a node whose VPN is switched off serves nobody: its users are taken off (an empty sync), so a
     // relay server keeps its ports free and an old peer cannot keep using it. These run beside the
     // enabled ones, with a short timeout: an unreachable one must not hold the round.
@@ -321,7 +325,16 @@ pub async fn sync_all(app: &Arc<App>) {
         futures_util::future::join_all(jobs),
     )
     .await;
+    // a server that was deleted while the round ran: what its users moved still counts, nothing else of it is noted (it
+    // came back as a server that does not answer, and its traffic history was written again)
+    let deleted = |id: &str| id != "local" && app.db.node(id).is_none();
     for (n, resp, info) in offs {
+        if deleted(&n.id) {
+            if let Some(resp) = resp {
+                tally.count(app, &n, &resp, &[], &by_name);
+            }
+            continue;
+        }
         // "off" only once it really took the empty list
         let ok = resp.is_some();
         let state = if ok { "off" } else { "offline" };
@@ -346,6 +359,12 @@ pub async fn sync_all(app: &Arc<App>) {
     // the servers in this round, by id
     let mut names: Vec<(String, String)> = vec![];
     for (n, map, want, resp) in results {
+        if deleted(&n.id) {
+            if let Ok(resp) = resp {
+                tally.count(app, &n, &resp, &map, &by_name);
+            }
+            continue;
+        }
         let local = n.id == "local";
         let ok = resp.is_ok();
         names.push((n.id.clone(), n.name.clone()));
@@ -395,6 +414,9 @@ pub async fn sync_all(app: &Arc<App>) {
                     // the mark goes when the task ends, however it ends
                     let _reading = reading;
                     if let Some(info) = remote_info(&a, &n2.address, &n2.token, n2.insecure).await {
+                        if a.db.node(&n2.id).is_none() {
+                            return;
+                        }
                         crate::srvtraffic::note(&a, &format!("n:{}", n2.id), &info["stats"]["net"]);
                         db_log(
                             &a,

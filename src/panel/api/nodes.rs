@@ -232,20 +232,10 @@ pub(super) async fn nodes_delete(State(app): St, h: HeaderMap, Path(id): Path<St
     if id == "local" {
         return err(StatusCode::BAD_REQUEST, "the main server cannot be deleted");
     }
-    if app.db.node(&id).is_none() {
-        return err(StatusCode::NOT_FOUND, "not found");
+    match crate::servers::purge_server(&app, &format!("node:{}", id)) {
+        Ok(rid) => Json(json!({ "ok": true, "removal": rid })).into_response(),
+        Err((code, e)) => err(code, &e),
     }
-    let n = delete_node(&app, &id);
-    let name = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
-    let steps = n
-        .iter()
-        .map(|n| crate::agents::node_step(&n.id, &n.name))
-        .collect();
-    let rid = crate::agents::track("node", &name, steps);
-    if let Some(n) = n {
-        spawn_node_removal(&app, n);
-    }
-    Json(json!({ "ok": true, "removal": rid })).into_response()
 }
 
 /// A node that was deleted while it did not answer: it is asked again until it removes itself
@@ -271,6 +261,14 @@ pub(super) fn save_leftovers(app: &App, v: &[Leftover]) {
         "nodes_leftover",
         &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()),
     );
+}
+
+/// What is kept for the deleted nodes that are still being asked: their ids and addresses
+pub(crate) fn leftover_keys(app: &App) -> std::collections::HashSet<String> {
+    leftovers(app)
+        .into_iter()
+        .flat_map(|x| [x.id, x.address])
+        .collect()
 }
 
 /// Asks the node to cut its users off, remove its VPN services, close their ports and
@@ -300,8 +298,8 @@ pub(crate) fn spawn_node_removal(app: &Arc<App>, n: Node) {
             crate::agents::note_node(&n.id, "done");
             return;
         }
+        // the page that follows the removal says so; the log does not (nothing is wrong with the panel)
         crate::agents::note_node(&n.id, "off");
-        eprintln!("server {} was deleted but did not answer; it is asked to clean itself for {} minutes, then forgotten", n.name, LEFTOVER_TTL / 60);
         let _g = LEFTOVER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = leftovers(&app);
         l.retain(|x| x.id != n.id);
@@ -334,6 +332,7 @@ pub async fn leftover_loop(app: Arc<App>) {
         if !crate::migrate::frozen() {
             leftover_round(&app).await;
         }
+        crate::agents::drop_old_removals();
     }
 }
 
@@ -379,49 +378,14 @@ pub(super) async fn leftover_round(app: &Arc<App>) {
     save_leftovers(app, &now_list);
 }
 
-/// Removes a VPN node from the panel right away (its users, direct name …) and
-/// gives it back, so its server can be told to remove itself (`spawn_node_removal`).
-pub(crate) fn delete_node(app: &Arc<App>, id: &str) -> Option<Node> {
+/// Takes a VPN node out of the panel's lists and gives it back, so its server can be told to remove itself
+/// (`spawn_node_removal`). What else the panel kept of it goes with `cleanup::forget_server`
+pub(crate) fn delete_node(app: &App, id: &str) -> Option<Node> {
     let n = app.db.node(id);
     if let Err(e) = app.db.delete_node(id) {
         eprintln!("{}: not removed from the database: {}", id, e);
         return None;
     }
-    // nothing of it stays in the panel: users' server lists, its direct name,
-    // where its traffic left to
-    for u in app
-        .db
-        .users()
-        .into_iter()
-        .filter(|u| u.nodes.split(',').any(|x| x.trim() == id))
-    {
-        let left: Vec<&str> = u
-            .nodes
-            .split(',')
-            .map(|x| x.trim())
-            .filter(|x| !x.is_empty() && *x != id)
-            .collect();
-        // a user who had only this server moves to the panel server (an empty list would mean "every server")
-        let list = if left.is_empty() {
-            "local".to_string()
-        } else {
-            left.join(",")
-        };
-        if let Err(e) = app
-            .db
-            .exec("UPDATE users SET nodes=?1 WHERE id=?2", &[&list, &u.id])
-        {
-            eprintln!(
-                "{}: the server list of user {} still names it: {}",
-                id, u.id, e
-            );
-        }
-    }
-    crate::twin::forget(app, &format!("node:{}", id));
-    crate::cores::forget(app, id);
-    crate::direct::forget(app, id);
-    crate::exitgeo::forget(app, &[id.to_string()]);
-    crate::live::forget(id);
     crate::servers::node_gone(app, id);
     n
 }

@@ -1313,6 +1313,7 @@ var FA={
 "The whole system":"کل سیستم",
 "some logs could not be cleared (the program log says which)":"بعضی لاگ‌ها پاک نشد (جزئیات در لاگ پنل)",
 "The logs of every server were cleared":"لاگ‌های همه‌ی سرورها پاک شد",
+"The configs of {s} give its own address again: the one they had led to a server that was deleted":"کانفیگ‌های {s} دوباره آدرس خودش را می‌دهند: آدرس قبلی به سروری می‌رفت که حذف شد",
 "A code of the phone is asked at every login":"در هر ورود، کد گوشی هم پرسیده می‌شود",
 "Off: whoever has the password can sign in":"غیرفعال: هر کس رمز را داشته باشد می‌تواند وارد شود",
 "Turn on":"فعال کردن",

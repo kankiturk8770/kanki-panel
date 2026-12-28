@@ -400,9 +400,12 @@ fn save_inbound(app: &App, b: &Value) -> Response {
 
 pub(super) async fn del_inbound(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     guard!(app, h, "nodes");
-    let (_cfg, mut s) = edit(&app);
-    s.inbounds.retain(|x| x.id != id);
+    let (cfg, mut s) = edit(&app);
+    keep_inbounds(&mut s, |x| x.id != id);
     save(&app, &s);
+    drop(cfg);
+    // its traffic counter and what the log said of it
+    crate::cleanup::tidy(&app);
     Json(json!({ "ok": true })).into_response()
 }
 

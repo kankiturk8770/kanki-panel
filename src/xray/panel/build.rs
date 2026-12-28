@@ -441,10 +441,16 @@ pub fn build_config(s: &XraySettings, sid: &str, users: &[User]) -> Value {
         rules.push(json!({ "type": "field", "domain": ["domain:ir", "geosite:category-ir"], "outboundTag": "block" }));
         rules.push(json!({ "type": "field", "ip": ["geoip:ir"], "outboundTag": "block" }));
     }
+    let own: HashSet<&str> = s
+        .inbounds
+        .iter()
+        .filter(|ib| ib.server == sid)
+        .map(|ib| ib.id.as_str())
+        .collect();
     rules.extend(
         s.rule_list
             .iter()
-            .filter_map(|r| rule_json(r, &tags, &shared)),
+            .filter_map(|r| rule_json(&rule_on(r, &own)?, &tags, &shared)),
     );
     if let Ok(Value::Array(extra)) = serde_json::from_str::<Value>(&s.rules) {
         rules.extend(extra);

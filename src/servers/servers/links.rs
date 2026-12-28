@@ -61,22 +61,11 @@ pub async fn auto_link(app: &App) {
             continue;
         }
         // a resolver that does not answer must not hold the loop (each name gets 5 s)
-        let ips: Vec<String> = match tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            tokio::net::lookup_host((host.as_str(), 443u16)),
-        )
-        .await
-        {
-            Ok(Ok(it)) => it.map(|a| a.ip().to_string()).collect(),
-            Ok(Err(e)) => {
-                eprintln!("servers: {} does not resolve: {}", host, e);
-                vec![]
-            }
-            Err(_) => {
-                eprintln!("servers: {} did not resolve in time", host);
-                vec![]
-            }
-        };
+        let ips: Vec<String> = crate::util::addrs_of("servers", &host, 5)
+            .await
+            .iter()
+            .map(|ip| ip.to_string())
+            .collect();
         let hit = list.iter_mut().find(|s| {
             if !s.node.is_empty() || !s.join.is_empty() {
                 return false;

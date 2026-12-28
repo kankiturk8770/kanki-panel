@@ -356,6 +356,23 @@ pub async fn local_loop(app: Arc<App>) {
 
 // ------------------------------------------------------------------ repair (asked in the panel)
 
+/// Server `sid` runs no Xray any more, or is gone: nothing it reported is kept
+pub(crate) fn forget_reports(sid: &str) {
+    last_status()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(sid);
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(s, _), _| s != sid);
+    ip_seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(s, ..), _| s != sid);
+    take_repair(sid);
+}
+
 pub(super) fn repairs() -> &'static Mutex<std::collections::HashSet<String>> {
     static S: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))

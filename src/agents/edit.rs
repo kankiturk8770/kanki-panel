@@ -291,8 +291,12 @@ pub(super) async fn server_free_ports(
 pub(super) async fn server_del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     guard!(app, h, "nodes");
     let st = step(&app, &id, "server", "");
+    let gone = crate::cleanup::Gone::of(&app, &id);
     match delete_server(&app, &id) {
         Ok(()) => {
+            crate::cleanup::forget_server(&app, &gone);
+            // its tunnel agent leaves the controller with the next reading
+            crate::tunnelapi::wake();
             Json(json!({ "ok": true, "removal": track("server", &st.name.clone(), vec![st]) }))
                 .into_response()
         }
@@ -300,7 +304,8 @@ pub(super) async fn server_del(State(app): St, h: HeaderMap, Path(id): Path<Stri
     }
 }
 
-/// Removes an agent server from the panel. Its agent sees it is gone, removes what Kanki installed
+/// Takes an agent server out of the panel's list (what else is kept of it goes with `cleanup::forget_server`). Its agent
+/// sees it is gone, removes what Kanki installed
 /// (Xray, subscription listener), closes the firewall ports it opened and uninstalls itself. Refused while
 /// tunnels of the controller still use it (`servers::remove` deletes them first).
 pub(crate) fn delete_server(app: &App, id: &str) -> Result<(), (StatusCode, String)> {
@@ -330,35 +335,21 @@ pub(crate) fn delete_server(app: &App, id: &str) -> Result<(), (StatusCode, Stri
     save_servers(app, &list);
     drop(s_edit);
     mark_removed(app, id, &token);
-    // what the panel kept in memory about it goes too
-    let gone = |m: &Mutex<HashMap<String, Vec<String>>>| {
-        m.lock().unwrap_or_else(|e| e.into_inner()).remove(id)
-    };
-    gone(frees());
-    gone(firewall::fw_closes());
-    agent_logs()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(id);
-    ssl_retries()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(id);
+    Ok(())
+}
+
+/// What the panel keeps in memory about agent server `id` goes: it is not in the panel any more
+pub(crate) fn forget_memory(id: &str) {
+    for m in [frees(), firewall::fw_closes()] {
+        m.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+    for m in [ssl_retries(), firewall::guard_fresh()] {
+        m.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+    forget_logs(id);
     firewall::guard_watch()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(id);
-    firewall::guard_fresh()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(id);
-    crate::xray::panel::forget_server(app, id);
-    crate::access::forget_agent(app, id);
-    crate::subiran::forget_server(app, id);
-    crate::exitgeo::forget(
-        app,
-        &[crate::exitgeo::srv_key(id), crate::exitgeo::xray_key(id)],
-    );
     seen().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-    Ok(())
 }

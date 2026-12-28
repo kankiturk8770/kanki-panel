@@ -304,3 +304,55 @@ fn the_controller_settings_are_checked_before_they_are_kept() {
         .join(":");
     assert_eq!(clean_pin(&colons), Ok(pin));
 }
+
+/// The controller did not answer when the server was deleted: its agent goes with the next reading, tunnels and all, also
+/// while it still reports; a stray this panel did not delete is judged as before
+#[test]
+fn the_agent_of_a_server_deleted_here_goes_at_once() {
+    let app = crate::test_app();
+    server(&app, "ir");
+    server(&app, "bye");
+    let now = 1_000_000;
+    let agent = |id: &str| Agent {
+        id: id.into(),
+        reference: id.into(),
+        enrolled: true,
+        seen_at: now - 5,
+        ..Default::default()
+    };
+    let mut s = snap(vec![tun("a", "ir", "bye", &[(443, 443)], &[])]);
+    s.agents = vec![agent("ir"), agent("bye"), agent("unknown")];
+    assert!(to_forget(&app, &s, now).is_empty());
+    crate::agents::delete_server(&app, "bye").unwrap();
+    assert_eq!(to_forget(&app, &s, now), ["bye"]);
+    assert_eq!(agent_path(&app, "bye"), "/v1/agents/bye?tunnels=1");
+    assert_eq!(agent_path(&app, "ir"), "/v1/agents/ir");
+}
+
+/// A tunnel that is deleted, here or at the controller, takes its lines of the log along
+#[test]
+fn a_deleted_tunnel_leaves_no_event() {
+    let app = crate::test_app();
+    let row = |id: &str| {
+        app.db
+            .exec(
+                "INSERT INTO events(ts,last,level,sid,kind,key,args,open) VALUES(1,1,3,'ir','tunnel_down',?1,'{}',1)",
+                &[&format!("tunnel_down:{}", id)],
+            )
+            .unwrap();
+    };
+    let count = || app.db.count("SELECT COUNT(*) FROM events");
+    let two = snap(vec![
+        tun("a", "ir", "de", &[], &[]),
+        tun("b", "ir", "de", &[], &[]),
+    ]);
+    let one = snap(vec![tun("a", "ir", "de", &[], &[])]);
+    ["a", "b", "old"].iter().for_each(|id| row(id));
+    // the first reading after a start: one that was deleted while the panel was off
+    forget_tunnels(&app, &Snapshot::default(), &two);
+    assert_eq!(count(), 2);
+    forget_tunnels(&app, &two, &two);
+    assert_eq!(count(), 2);
+    forget_tunnels(&app, &two, &one);
+    assert_eq!(count(), 1);
+}

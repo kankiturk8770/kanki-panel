@@ -55,6 +55,18 @@ pub fn order(app: &App, sids: &[String], what: &str, now_ms: i64) {
     app.db.set(KEY, &json!(m).to_string());
 }
 
+/// The orders of the servers `live` does not know are dropped; whose they were
+pub fn keep_orders(app: &App, live: impl Fn(&str) -> bool) -> Vec<String> {
+    let _g = edit();
+    let mut m = load(app);
+    let gone: Vec<String> = m.keys().filter(|k| !live(k)).cloned().collect();
+    if !gone.is_empty() {
+        m.retain(|k, _| live(k));
+        app.db.set(KEY, &json!(m).to_string());
+    }
+    gone
+}
+
 /// The orders for server `sid` that are still valid: {what: number}
 pub fn orders_for(app: &App, sid: &str, now_ms: i64) -> Value {
     let o = load(app).remove(sid).unwrap_or_default();

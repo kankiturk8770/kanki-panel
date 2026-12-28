@@ -1,3 +1,21 @@
+# v4.6.2 — what is deleted is gone
+
+Deleting a server, its VPN part, its agent, a tunnel, an Xray or an inbound now removes everything the panel kept of it, at once.
+
+- Nothing stays: its settings, its counters and traffic history, its events, its orders, its place in the users' server lists,
+  its Xray inbounds with the rules and the WARP account made for them, the subscription link through it, its certificate pins.
+  Before, some of it waited for the daily cleaning and some stayed for good.
+- No address leads to it any more: configs of another server that went through the domain or the IP of the deleted one give that
+  server's own address again, and so does the default address. The events of the panel say which. An address that another server
+  still uses is left as it is.
+- No false warnings: a deleted server is not reported as one that does not answer, not even when it was deleted while the panel
+  was asking it. A domain that does not exist is said once in the log, not every minute. The certificate of a subscription domain
+  that is not used any more is no longer renewed, and no longer fails.
+- The alert of the report bot about something that was deleted ends with «deleted» instead of «still going on».
+- The tunnel agent of a deleted server leaves the tunnel program by itself, also when that program did not answer at that moment.
+- A list of servers that cannot be read (a damaged database) is never taken for «no servers»: nothing is cleaned then.
+- What users used, sales, and the record of what admins did stay as they were.
+
 # v4.6.1 — what the servers and the panel say to each other
 
 A review of every connection: panel and servers, tunnels, subscription links, and what goes out to the internet.

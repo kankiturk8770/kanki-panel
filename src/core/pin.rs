@@ -520,3 +520,45 @@ pub fn mismatch_of(e: &(dyn std::error::Error + 'static)) -> Option<String> {
 #[cfg(test)]
 #[path = "pin_tests.rs"]
 mod tests;
+/// A pin file younger than this may be the first contact of a server that is being added now
+const FIRST_CONTACT: std::time::Duration = std::time::Duration::from_secs(86400);
+
+/// The pins and the signing state kept under a key that is not in `known` (the ids and addresses of the panel's nodes)
+/// belong to nodes that are gone: they go too; how many
+pub fn keep_nodes(app: &crate::App, known: &std::collections::HashSet<String>) -> usize {
+    let keys: std::collections::HashSet<String> = known.iter().map(|k| crate::pin_key(k)).collect();
+    let dir = PathBuf::from(app.data_dir()).join("nodepins");
+    let files = match std::fs::read_dir(&dir) {
+        Ok(f) => f,
+        // no node was ever pinned
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return crate::nodecall::keep_node_sigs(app, known)
+        }
+        Err(e) => {
+            eprintln!("pins: {}: {}", dir.display(), e);
+            return crate::nodecall::keep_node_sigs(app, known);
+        }
+    };
+    let mut gone = 0;
+    for f in files.flatten() {
+        let name = f.file_name().to_string_lossy().to_string();
+        let Some(key) = name.strip_suffix(".pin").filter(|k| !keys.contains(*k)) else {
+            continue;
+        };
+        let old = f
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > FIRST_CONTACT);
+        if old {
+            crate::sys::remove(&f.path());
+            app.pin_clients
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(key);
+            gone += 1;
+        }
+    }
+    gone + crate::nodecall::keep_node_sigs(app, known)
+}

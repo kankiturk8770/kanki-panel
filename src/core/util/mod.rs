@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod dates;
 mod files;
+mod names;
 mod net;
 mod password;
 mod program;
@@ -19,6 +20,7 @@ mod text;
 
 pub use dates::*;
 pub use files::*;
+pub use names::*;
 pub use net::*;
 pub use password::*;
 pub use program::*;
