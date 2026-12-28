@@ -39,10 +39,9 @@ pub const SEALED_SETTINGS: &[&str] = &[
     // relay (the relay key's source)
     "tun_list",
     "sub_iran",
-    // the move command (its passphrase decrypts the full backup) and the tokens of deleted servers kept for cleanup
+    // the move command (its passphrase decrypts the full backup)
     "mig_pass",
     "mig_cmd",
-    "nodes_leftover",
     // 4.0: the kanki-tunnel controller's address, admin API key and certificate pin
     "tunnel_api",
 ];

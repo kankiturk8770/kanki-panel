@@ -319,3 +319,38 @@ fn the_certificate_of_a_relay_that_is_gone_is_let_go() {
         ["old.example.com", "now.example.com"]
     );
 }
+
+/// 4.6.3: the certificate of a deleted server's domain goes at once, whether certbot is there or not; the one of another
+/// domain is not touched, and a name that is no domain reaches no file
+#[test]
+fn a_certificate_is_deleted_without_certbot() {
+    let root = std::env::temp_dir().join(format!("kanki-le-{}", crate::util::rand_token(8)));
+    let put = |f: &str| {
+        let f = root.join(f);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "x").unwrap();
+    };
+    for d in ["gone.example.com", "stays.example.com"] {
+        put(&format!("renewal/{d}.conf"));
+        put(&format!("archive/{d}/privkey1.pem"));
+        put(&format!("live/{d}/README"));
+        std::os::unix::fs::symlink(
+            format!("../../archive/{d}/privkey1.pem"),
+            root.join(format!("live/{d}/privkey.pem")),
+        )
+        .unwrap();
+    }
+    delete_files(&root, "gone.example.com").unwrap();
+    // asked again: nothing is there, which is no error
+    delete_files(&root, "gone.example.com").unwrap();
+    for bad in ["../live", "", "..", "stays.example.com/.."] {
+        assert!(delete_files(&root, bad).is_err(), "{bad}");
+    }
+    let there = |f: &str| root.join(f).exists();
+    for f in ["renewal/{}.conf", "archive/{}", "live/{}"] {
+        assert!(!there(&f.replace("{}", "gone.example.com")), "{f}");
+        assert!(there(&f.replace("{}", "stays.example.com")), "{f}");
+    }
+    assert!(there("live/stays.example.com/privkey.pem"));
+    std::fs::remove_dir_all(&root).unwrap();
+}

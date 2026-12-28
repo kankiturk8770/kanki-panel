@@ -567,7 +567,7 @@ async fn a_refused_edit_changes_nothing() {
 fn removing_a_missing_node_is_not_found() {
     let app = crate::test_app();
     let before = tp::servers(&app).len();
-    match purge_server(&app, "node:n-missing") {
+    match purge_server(&app, "node:n-missing", 0) {
         Err((code, _)) => assert_eq!(code, StatusCode::NOT_FOUND),
         Ok(r) => panic!("a missing node was removed: {}", r),
     }

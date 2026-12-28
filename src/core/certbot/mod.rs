@@ -605,6 +605,26 @@ fn explain(domain: &str, why: &str, out: &str) -> String {
     }
 }
 
+const LETSENCRYPT: &str = "/etc/letsencrypt";
+
+/// Deletes the certificate of `domain`, its keys and what renews it (the same files `certbot delete` removes): at once,
+/// also when certbot is not there or busy
+fn delete_files(root: &Path, domain: &str) -> std::io::Result<()> {
+    if !valid_domain(domain) {
+        return Err(std::io::Error::other("not a domain"));
+    }
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    // the renewal first: a certificate without its files must not be renewed
+    gone(std::fs::remove_file(
+        root.join("renewal").join(format!("{}.conf", domain)),
+    ))?;
+    gone(std::fs::remove_dir_all(root.join("live").join(domain)))?;
+    gone(std::fs::remove_dir_all(root.join("archive").join(domain)))
+}
+
 fn ours_file(domain: &str) -> String {
     format!("{}/{}.ours", STATE_DIR, domain)
 }
@@ -646,18 +666,12 @@ pub fn forget(domain: &str, unit: &str) {
         }
     };
     if ours && !served {
-        if crate::sys::have("certbot")
-            && crate::sys::logged(
-                "certbot",
-                "certbot",
-                &["delete", "--cert-name", domain, "--non-interactive"],
-                60,
-            )
-        {
-            eprintln!(
+        match delete_files(Path::new(LETSENCRYPT), domain) {
+            Ok(()) => eprintln!(
                 "certbot: certificate of {} deleted (nothing uses it any more)",
                 domain
-            );
+            ),
+            Err(e) => eprintln!("certbot: the certificate of {} stays: {}", domain, e),
         }
         crate::sys::remove(Path::new(&ours_file(domain)));
     }

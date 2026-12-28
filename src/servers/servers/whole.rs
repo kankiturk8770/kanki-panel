@@ -1,6 +1,6 @@
 //! A server as a whole: the list, a new one, new hardware, its removal with everything of it
 use super::*;
-use crate::cleanup::Gone;
+use crate::cleanup::{Gone, Part};
 
 /// The agent server id of node `nid` ("local" for the panel server)
 pub(super) fn agent_of(app: &App, nid: &str) -> Option<String> {
@@ -512,7 +512,11 @@ pub(crate) fn node_of_key(app: &App, id: &str) -> Result<String, Response> {
 pub(super) fn drop_node(app: &Arc<App>, nid: &str) -> Option<String> {
     let gone = Gone::of(app, &format!("node:{}", nid));
     let n = crate::api::delete_node(app, nid)?;
-    let rid = tp::track("node", &n.name, vec![tp::node_step(&n.id, &n.name)]);
+    let rid = tp::track(
+        "node",
+        &n.name,
+        vec![tp::node_step(&n.id, &n.name, n.online)],
+    );
     crate::api::spawn_node_removal(app, n);
     crate::cleanup::forget_server(app, &gone);
     Some(rid)
@@ -564,7 +568,7 @@ pub(super) async fn remove(
             return err(StatusCode::BAD_GATEWAY, &e);
         }
     }
-    match purge_server(&app, &id) {
+    match purge_server(&app, &id, used.len()) {
         Ok(rid) => {
             // the tunnel program's own registration of this server goes too; the server itself is out of the panel
             // already: a controller that does not answer now is asked again by itself (`tunnelapi::sweep`)
@@ -590,8 +594,31 @@ pub(super) fn tunnels_of(id: &str) -> Vec<Value> {
 /// subscription link), its VPN node (users' server lists,
 /// core switches, the second config, direct name, exit country, live sessions, pins) and its reserved
 /// ports; the server itself is told to remove everything. Every way of deleting a server ends here.
-/// Gives the id of the removal to follow.
-pub fn purge_server(app: &Arc<App>, id: &str) -> Result<String, (StatusCode, String)> {
+/// Gives the id of the removal to follow, which also says what left the panel (`tunnels`: how many went just before).
+pub fn purge_server(
+    app: &Arc<App>,
+    id: &str,
+    tunnels: usize,
+) -> Result<String, (StatusCode, String)> {
+    let gone = Gone::of(app, id);
+    let before = gone.parts(app);
+    let rid = drop_server(app, id)?;
+    let left = gone.parts(app);
+    let mut out: Vec<Part> = before
+        .into_iter()
+        .filter(|p| !left.iter().any(|l| l.what == p.what))
+        .collect();
+    if tunnels > 0 {
+        out.push(Part {
+            what: "tunnels",
+            n: tunnels,
+        });
+    }
+    tp::set_removed(&rid, out);
+    Ok(rid)
+}
+
+fn drop_server(app: &Arc<App>, id: &str) -> Result<String, (StatusCode, String)> {
     if id == "local" {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -624,7 +651,7 @@ pub fn purge_server(app: &Arc<App>, id: &str) -> Result<String, (StatusCode, Str
         crate::api::delete_node(app, &node)
     };
     if let Some(n) = &n {
-        steps.push(tp::node_step(&n.id, &n.name));
+        steps.push(tp::node_step(&n.id, &n.name, n.online));
     }
     let rid = tp::track("server", &name, steps);
     if let Some(n) = n {

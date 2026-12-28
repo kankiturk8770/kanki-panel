@@ -701,8 +701,8 @@ async fn main() {
     // 3.61: the typed Iran addresses of the second config go once (the tunnels give them)
     agents::forget_old_tunnels(&app);
     tokio::spawn(sync::run(app.clone()));
-    // deleted nodes that were off at the time are asked again to remove themselves
-    tokio::spawn(api::leftover_loop(app.clone()));
+    // the deletions of servers that are over leave nothing behind
+    tokio::spawn(agents::removal_loop(app.clone()));
     // where each VPN server's traffic leaves (country and city for the app's map)
     tokio::spawn(exitgeo::run(app.clone()));
     // what every server's network card moved (the traffic table of the servers)

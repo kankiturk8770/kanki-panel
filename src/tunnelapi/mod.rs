@@ -500,7 +500,9 @@ pub async fn forget_agent(app: &crate::App, sid: &str) -> Result<(), String> {
     if code != 200 && code != 204 && code != 404 {
         return Err(client::error_of(code, &v));
     }
-    refresh(app).await
+    refresh(app).await?;
+    crate::agents::drop_old_removed(app);
+    Ok(())
 }
 
 // ------------------------------------------------------------------ what the rest of the panel reads

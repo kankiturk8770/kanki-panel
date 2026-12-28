@@ -22,6 +22,8 @@ pub(crate) struct Removal {
     pub name: String,
     pub at: i64,
     pub steps: Vec<Step>,
+    /// what left the panel with a deleted server (`cleanup::Gone::parts`; empty for anything smaller)
+    pub removed: Vec<crate::cleanup::Part>,
 }
 
 pub(super) fn removals() -> &'static Mutex<HashMap<String, Removal>> {
@@ -62,14 +64,15 @@ pub(crate) fn step(app: &App, server: &str, what: &str, tunnel: &str) -> Step {
     }
 }
 
-/// A step whose server is not a tunnel server (a VPN node): the caller sets its state
-pub(crate) fn node_step(id: &str, name: &str) -> Step {
+/// A step whose server is not a tunnel server (a VPN node): the caller sets its state. One that did not answer lately is
+/// "off" from the start (it is asked all the same)
+pub(crate) fn node_step(id: &str, name: &str, online: bool) -> Step {
     Step {
         server: format!("node:{}", id),
         name: name.into(),
         what: "node".into(),
         tunnel: String::new(),
-        state: "wait".into(),
+        state: if online { "wait" } else { "off" }.into(),
         ping: now(),
     }
 }
@@ -87,9 +90,18 @@ pub(crate) fn track(kind: &str, name: &str, steps: Vec<Step>) -> String {
             name: name.into(),
             at: now(),
             steps,
+            removed: vec![],
         },
     );
     id
+}
+
+/// What left the panel with removal `id`, for the page that follows it
+pub(crate) fn set_removed(id: &str, parts: Vec<crate::cleanup::Part>) {
+    let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(x) = r.get_mut(id) {
+        x.removed = parts;
+    }
 }
 
 /// A server reported what it runs: Xray, when it stopped, is done
@@ -109,14 +121,15 @@ pub(super) fn note_report(server: &str, xray_on: bool) {
     }
 }
 
-/// How long a deletion is under way, for the server's agent and for its VPN part: long enough for a line that was cut
-/// for a moment. Then nothing of the server is kept: deleted is deleted, also when it was off (4.6.3; it was
-/// remembered for 60 days, in case it came back)
-pub(crate) const REMOVED_SECS: i64 = 15 * 60;
+/// A server heard from this lately is connected: it is told that it was deleted, and removes everything itself
+pub(super) const CONNECTED_SECS: i64 = 30;
+/// A connected server is known this much longer after it was heard from last, to hear that it was deleted (4.6.3: it was
+/// remembered for 60 days). One that is off is not waited for at all: deleted is deleted
+pub(super) const REMOVED_SECS: i64 = 120;
 /// After this many «gone» answers in a row its agent removes everything and uninstalls
 const TOLD: u32 = 3;
 
-/// The servers whose deletion is under way (id -> when, `REMOVED_SECS`). Only these are told "gone" (and so
+/// The connected servers whose deletion is under way (id -> heard from last). Only these are told "gone" (and so
 /// uninstall themselves): a server this panel simply does not know (a fresh install in the middle of a
 /// move, a restore of an older backup, another panel) is left running.
 pub(super) fn removed_ids(app: &App) -> std::collections::HashMap<String, i64> {
@@ -154,14 +167,32 @@ fn save_removed(
     );
 }
 
+/// Server `id` reported just now
+pub(crate) fn connected(id: &str) -> bool {
+    let at = seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .map_or(0, |x| x.at);
+    at > 0 && now() - at <= CONNECTED_SECS
+}
+
+/// Server `id` is deleted. Of one that is off nothing is kept, but its bare id while the tunnel controller still has it
+/// (`drop_old_removed`)
 pub(super) fn mark_removed(app: &App, id: &str, token: &str) {
+    let here = connected(id);
+    if !here && !crate::tunnelapi::may_have(app, id) {
+        return;
+    }
     let _one = removed_edit();
     let mut m = removed_ids(app);
-    m.insert(id.to_string(), now());
+    m.insert(id.to_string(), if here { now() } else { 0 });
     // 3.69: its token is kept as long (sealed at rest), so the «gone» answer can be signed: an agent that knows the
     // panel signs uninstalls itself only on a signed one, never on one a man in the middle made up
     let mut t = removed_tokens(app);
-    t.insert(id.to_string(), token.to_string());
+    if here {
+        t.insert(id.to_string(), token.to_string());
+    }
     save_removed(app, &m, t);
 }
 
@@ -181,14 +212,25 @@ pub(crate) fn drop_old_removed(app: &App) {
     }
 }
 
-/// Server `id` hears that it is gone: its time begins again, so the removal is not cut off halfway (an uninstall that
-/// failed asks again)
+/// Server `id` asked: it is known `REMOVED_SECS` from now, so its uninstall is not cut off halfway (one that failed asks
+/// again). Written at most every `CONNECTED_SECS`
 fn heard(app: &App, id: &str) {
     let _one = removed_edit();
     let mut m = removed_ids(app);
-    if let Some(at) = m.get_mut(id) {
+    if let Some(at) = m.get_mut(id).filter(|at| now() - **at >= CONNECTED_SECS) {
         *at = now();
         save_removed(app, &m, removed_tokens(app));
+    }
+}
+
+/// Every minute: the deletions that are over are forgotten
+pub async fn removal_loop(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        if !crate::migrate::frozen() {
+            drop_old_removed(&app);
+        }
+        drop_old_removals();
     }
 }
 
@@ -215,11 +257,8 @@ pub(crate) fn was_removed(app: &App, id: &str) -> bool {
 /// A removed server asked again: after `TOLD` answers its agent removes everything and uninstalls. What a report of it
 /// that was still on its way put back into the memory goes too then
 pub(super) fn note_gone(app: &App, server: &str) {
-    let n = step_gone(server);
-    if n == 1 || n == TOLD {
-        heard(app, server);
-    }
-    if n == TOLD {
+    heard(app, server);
+    if step_gone(server) {
         crate::cleanup::forget_server(app, &crate::cleanup::Gone::agent(server));
     }
 }
@@ -231,8 +270,8 @@ fn gone_told() -> &'static Mutex<HashMap<String, u32>> {
     G.get_or_init(Default::default)
 }
 
-/// Counts one «gone» answer to `server`: how many it had now. The one that is `TOLD` ends its removal
-pub(super) fn step_gone(server: &str) -> u32 {
+/// Counts one «gone» answer to `server`; true with the one that ends its removal
+pub(super) fn step_gone(server: &str) -> bool {
     let n = {
         let mut g = gone_told().lock().unwrap_or_else(|e| e.into_inner());
         let n = g.entry(server.to_string()).or_default();
@@ -250,7 +289,7 @@ pub(super) fn step_gone(server: &str) -> u32 {
             s.state = "done".into();
         }
     }
-    n
+    n == TOLD
 }
 
 /// Sets the state of a node's step in every removal that waits on it
@@ -269,8 +308,7 @@ pub(crate) fn note_node(id: &str, state: &str) {
     }
 }
 
-/// How far a removal got; a step whose server was not heard from for 30 seconds is "off" (it is done
-/// when the server answers again within `REMOVED_SECS`)
+/// How far a removal got; a step whose server was not heard from for `CONNECTED_SECS` is "off"
 pub(crate) fn removal(id: &str) -> Option<Removal> {
     let mut x = removals()
         .lock()
@@ -278,7 +316,7 @@ pub(crate) fn removal(id: &str) -> Option<Removal> {
         .get(id)
         .cloned()?;
     for s in x.steps.iter_mut() {
-        if s.state != "done" && s.what != "node" && now() - s.ping > 30 {
+        if s.state != "done" && s.what != "node" && now() - s.ping > CONNECTED_SECS {
             s.state = "off".into();
         }
     }

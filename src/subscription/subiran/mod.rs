@@ -225,6 +225,7 @@ pub(crate) fn keep_server(app: &App, live: impl Fn(&str) -> bool) -> Option<Stri
     let gone = s.server.clone();
     save(app, &switched_off(s));
     app.db.del(CERT_WARNED);
+    pass::relay_gone().notify_one();
     Some(gone)
 }
 

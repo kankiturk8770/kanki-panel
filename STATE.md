@@ -1,7 +1,9 @@
 # STATE
 
-## 4.6.3 — a deletion is over after 15 minutes
-- `agents::REMOVED_SECS` is the one time for both parts of a server: the agent's tombstone (`tun_removed`, `tun_removed_tok`) and the node's `nodes_leftover`. `leftover_loop` ends both each minute; an answer to the agent starts its time again (first and third «gone»). A tombstone also waits while the tunnel controller may still have the server (`tunnelapi::may_have`), since `tunnelapi::sweep` works by it. After that a report of the server gets 404 and removes nothing there.
+## 4.6.3 — deleted is deleted, at once
+- `agents/removal.rs`: only a connected server (heard from within `CONNECTED_SECS`) gets a tombstone (`tun_removed`, `tun_removed_tok`), so its agent can be told a signed «gone»; it goes `REMOVED_SECS` after the agent was last heard (`removal_loop`). Of one that is off nothing is kept, but its bare id while the tunnel controller may still have it (`tunnelapi::may_have`; `tunnelapi::sweep` works by it). After that a report of the server gets 404 and removes nothing there. The VPN part is asked once (`spawn_node_removal`); `nodes_leftover` is no more.
+- `servers::purge_server` puts what left the panel (`cleanup::Gone::parts` before and after) into the removal; `17-removals.js` shows it in a window when the server is off. A new kind of thing kept by server belongs in `parts` and in `PART` there.
+- `certbot::delete_files` deletes a certificate without certbot; `subiran::pass::relay_gone` has the panel let the relay's go at once.
 - `auth::forget_servers` (called by `cleanup::forget_gone`): the audit names no server that is not in the panel (`SERVER_PATHS`), nor the address a deleted one joined from; the chain is built again, a break stays a break. `cleanup::unnamed` does it for the request that deletes. A new route that names a server belongs in `SERVER_PATHS`.
 
 ## 4.6.2 — what is deleted is gone, from 0 to 100

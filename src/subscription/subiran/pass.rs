@@ -411,6 +411,12 @@ pub(super) async fn panel_tls_one(
     .await
 }
 
+/// Rings when the relay's server was deleted: its certificate and its listener go now, not with the next look
+pub(super) fn relay_gone() -> &'static tokio::sync::Notify {
+    static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
 /// Runs on the panel: takes the certificate of the subscription domain through the relay's port 80, and listens for
 /// the relay's encrypted connections while the relay is in passthrough (or about to be). Checked every minute.
 pub async fn panel_loop(app: Arc<App>) {
@@ -420,7 +426,10 @@ pub async fn panel_loop(app: Arc<App>) {
     let mut stamp: Option<(String, Option<std::time::SystemTime>)> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = relay_gone().notified() => {}
+        }
         // the panel is moving to another server: no certificate is taken here meanwhile
         if crate::migrate::frozen() {
             continue;

@@ -5,7 +5,6 @@ mod account_page;
 mod amnezia_name;
 mod conf_name;
 mod host;
-mod leftover;
 mod media;
 mod node_route;
 mod panel_js;

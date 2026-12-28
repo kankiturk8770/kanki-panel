@@ -323,6 +323,15 @@ fn the_agent_of_a_server_deleted_here_goes_at_once() {
     let mut s = snap(vec![tun("a", "ir", "bye", &[(443, 443)], &[])]);
     s.agents = vec![agent("ir"), agent("bye"), agent("unknown")];
     assert!(to_forget(&app, &s, now).is_empty());
+    client::save(
+        &app,
+        &client::ApiCfg {
+            url: "https://192.0.2.1:7443".into(),
+            key: "k".repeat(40),
+            pin: "ab".repeat(32),
+        },
+    )
+    .unwrap();
     crate::agents::delete_server(&app, "bye").unwrap();
     assert_eq!(to_forget(&app, &s, now), ["bye"]);
     assert_eq!(agent_path(&app, "bye"), "/v1/agents/bye?tunnels=1");

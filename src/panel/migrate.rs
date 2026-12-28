@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn the_move_passphrase_and_command_are_sealed() {
-        for k in ["mig_pass", "mig_cmd", "nodes_leftover"] {
+        for k in ["mig_pass", "mig_cmd"] {
             assert!(crate::secrets::sealed_setting(k), "{}", k);
         }
     }

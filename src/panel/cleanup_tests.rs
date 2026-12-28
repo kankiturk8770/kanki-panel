@@ -188,7 +188,7 @@ async fn a_deleted_server_is_nowhere_in_the_panel() {
         crate::events::acted(&app, &s, "reboot");
     }
     crate::events::did(&app, &live, "cores");
-    crate::agents::test_seen(&sid, "4.6.1");
+    crate::agents::test_seen_ago(&sid, "4.6.1", 60);
     crate::xray::panel::ingest(&app, &sid, &json!({ "active": true }));
 
     let words = [sid.as_str(), nid.as_str(), tag.as_str()];
@@ -203,24 +203,44 @@ async fn a_deleted_server_is_nowhere_in_the_panel() {
         before
     );
 
-    crate::servers::purge_server(&app, &sid).unwrap();
+    let rid = crate::servers::purge_server(&app, &sid, 2).unwrap();
 
+    // the server is off: nothing at all is left of it in the same moment, but what the one call to its VPN part needs …
     let left = found(&app, &words);
-    // the only places: what tells the server itself to uninstall, for as long as that takes
-    let known = ["tun_removed", "tun_removed_tok", "nodes_leftover"];
     let left: Vec<_> = left
-        .into_iter()
-        .filter(|(t, r)| !(t == "settings" && known.iter().any(|k| r.contains(k))))
+        .iter()
+        .filter(|x| !x.1.starts_with("node_sig|"))
         .collect();
     assert!(left.is_empty(), "{:#?}", left);
-    // … and that is a quarter of an hour, also for a server that never answers
-    app.db.set("tun_removed", &json!({ &sid: 1 }).to_string());
-    crate::agents::drop_old_removed(&app);
-    let after: Vec<_> = found(&app, &words)
-        .into_iter()
-        .filter(|(_, r)| !r.contains("nodes_leftover"))
-        .collect();
-    assert!(after.is_empty(), "{:#?}", after);
+    // … and that goes when nobody answered it
+    let answered = async {
+        while crate::api::leaving_keys().contains(&nid) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), answered)
+        .await
+        .unwrap();
+    assert!(found(&app, &words).is_empty());
+    // … and the admin is told that it is off, and what went
+    let r = json!(crate::agents::removal(&rid).unwrap());
+    let n = |what: &str| {
+        let all = r["removed"].as_array().unwrap();
+        all.iter()
+            .find(|p| p["what"] == what)
+            .map(|p| p["n"].clone())
+    };
+    assert_eq!(r["steps"][0]["state"], "off");
+    for (what, many) in [
+        ("agent", 1),
+        ("vpn", 1),
+        ("tunnels", 2),
+        ("xray", 1),
+        ("users", 1),
+        ("relay", 1),
+    ] {
+        assert_eq!(n(what), Some(json!(many)), "{}: {:#}", what, r);
+    }
     // the memory
     assert!(crate::agents::agent_state(&sid).is_none());
     assert!(!crate::xray::panel::watched(&app).iter().any(|x| x.0 == sid));

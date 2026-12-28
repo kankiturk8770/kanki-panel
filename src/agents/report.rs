@@ -65,10 +65,16 @@ pub(crate) fn agent_state(sid: &str) -> Option<(i64, String, String, Value)> {
 /// Tests: agent `sid` reported just now with `version`
 #[cfg(test)]
 pub(crate) fn test_seen(sid: &str, version: &str) {
+    test_seen_ago(sid, version, 0);
+}
+
+/// Tests: agent `sid` reported `ago` seconds ago and is silent since
+#[cfg(test)]
+pub(crate) fn test_seen_ago(sid: &str, version: &str, ago: i64) {
     seen().lock().unwrap_or_else(|e| e.into_inner()).insert(
         sid.to_string(),
         Seen {
-            at: now(),
+            at: now() - ago,
             version: version.to_string(),
             ..Default::default()
         },

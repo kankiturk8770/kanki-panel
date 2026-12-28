@@ -121,7 +121,51 @@ pub struct Gone {
     hosts: HashSet<String>,
 }
 
+/// One thing the panel kept of a server, and how many of it
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct Part {
+    pub what: &'static str,
+    pub n: usize,
+}
+
 impl Gone {
+    /// What the panel has of this server now. Read before and after a deletion, the difference is what the admin is told
+    pub fn parts(&self, app: &App) -> Vec<Part> {
+        let agent = |id: &str| !id.is_empty() && id == self.agent;
+        let count = |yes: bool| usize::from(yes);
+        let on_it = |nodes: &str| nodes.split(',').any(|n| n.trim() == self.node);
+        let users = if self.node.is_empty() {
+            0
+        } else {
+            let all = app.db.users();
+            all.iter().filter(|u| on_it(&u.nodes)).count()
+        };
+        [
+            (
+                "agent",
+                count(crate::agents::servers(app).iter().any(|s| agent(&s.id))),
+            ),
+            (
+                "vpn",
+                count(!self.node.is_empty() && app.db.node(&self.node).is_some()),
+            ),
+            (
+                "xray",
+                crate::xray::panel::settings(app)
+                    .inbounds
+                    .iter()
+                    .filter(|i| agent(&i.server))
+                    .count(),
+            ),
+            ("users", users),
+            ("relay", count(agent(&crate::subiran::settings(app).server))),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(what, n)| Part { what, n })
+        .collect()
+    }
+
     /// The server `key` of the Servers page (an agent server's id, or "node:<id>")
     pub fn of(app: &App, key: &str) -> Gone {
         let mut g = Gone::default();
@@ -163,6 +207,8 @@ const UPDATE_COPY_DAYS: u64 = 14;
 /// or by a delete that did not reach every part) and says what it removed. Cheap; run at start and daily.
 pub fn sweep(app: &App) -> Vec<String> {
     let mut gone: Vec<String> = vec![];
+    // versions before 4.6.3 kept the address and the key of a deleted server that was off, to ask it again
+    app.db.del("nodes_leftover");
     // apps of users that stopped using them (a bound device stays, see devices.rs)
     crate::devices::prune(app);
     // hidden plan rows (upgrade invoices, custom purchases) nothing bought: an old quote is never paid
@@ -297,7 +343,7 @@ fn forget_gone(app: &App, live: &Live, ips: &HashSet<String>) -> Vec<String> {
     gone.extend(forget_keys(app, live));
     // certificates and signing state are kept by a node's id and address; a node that was just deleted and is still
     // being asked to remove itself needs its own a little longer
-    let mut known: HashSet<String> = crate::api::leftover_keys(app);
+    let mut known: HashSet<String> = crate::api::leaving_keys();
     for n in &live.nodes {
         known.extend([n.id.clone(), n.address.clone()]);
     }

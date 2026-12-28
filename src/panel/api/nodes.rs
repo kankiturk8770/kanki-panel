@@ -232,47 +232,22 @@ pub(super) async fn nodes_delete(State(app): St, h: HeaderMap, Path(id): Path<St
     if id == "local" {
         return err(StatusCode::BAD_REQUEST, "the main server cannot be deleted");
     }
-    match crate::servers::purge_server(&app, &format!("node:{}", id)) {
+    match crate::servers::purge_server(&app, &format!("node:{}", id), 0) {
         Ok(rid) => Json(json!({ "ok": true, "removal": rid })).into_response(),
         Err((code, e)) => err(code, &e),
     }
 }
 
-/// A node that was deleted while it did not answer: it is asked again until it removes itself
-#[derive(Serialize, Deserialize, Clone)]
-pub(super) struct Leftover {
-    pub(super) id: String,
-    pub(super) name: String,
-    pub(super) address: String,
-    pub(super) token: String,
-    pub(super) insecure: bool,
-    pub(super) at: i64,
+/// The deleted nodes that are being asked to remove themselves right now, by id and address: their certificate pins are
+/// needed until they answered
+fn leaving() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static L: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    L.get_or_init(Default::default)
 }
 
-/// Held around every read-change-write of `nodes_leftover` (a node deleted while the loop saves is not lost)
-pub(super) static LEFTOVER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(super) fn leftovers(app: &App) -> Vec<Leftover> {
-    serde_json::from_str(&app.db.get("nodes_leftover")).unwrap_or_default()
-}
-
-pub(super) fn save_leftovers(app: &App, v: &[Leftover]) {
-    if v.is_empty() {
-        app.db.del("nodes_leftover");
-        return;
-    }
-    app.db.set(
-        "nodes_leftover",
-        &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()),
-    );
-}
-
-/// What is kept for the deleted nodes that are still being asked: their ids and addresses
-pub(crate) fn leftover_keys(app: &App) -> std::collections::HashSet<String> {
-    leftovers(app)
-        .into_iter()
-        .flat_map(|x| [x.id, x.address])
-        .collect()
+pub(crate) fn leaving_keys() -> std::collections::HashSet<String> {
+    leaving().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Asks the node to cut its users off, remove its VPN services, close their ports and
@@ -292,95 +267,26 @@ pub(super) async fn remove_remote(app: &Arc<App>, n: &Node) -> bool {
     matches!(crate::nodecall::remote_call_quiet(app, n, "/agent/remove", None).await, Ok(v) if v["ok"].as_bool() == Some(true))
 }
 
-/// Removes a deleted node from its server in the background; when it does not answer it is kept
-/// and asked again (see `leftover_loop`)
+/// Removes a deleted node from its server in the background. One that does not answer is off: nothing of it is kept to
+/// ask it again (4.6.3); the page that follows the deletion says so
 pub(crate) fn spawn_node_removal(app: &Arc<App>, n: Node) {
+    let keys = [n.id.clone(), n.address.clone()];
+    leaving()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(keys.clone());
     let app = app.clone();
     tokio::spawn(async move {
-        if remove_remote(&app, &n).await {
-            app.forget_node_pins(&n.id, &n.address);
-            crate::agents::note_node(&n.id, "done");
-            return;
-        }
-        // the page that follows the removal says so; the log does not (nothing is wrong with the panel)
-        crate::agents::note_node(&n.id, "off");
-        let _g = LEFTOVER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut l = leftovers(&app);
-        l.retain(|x| x.id != n.id);
-        l.push(Leftover {
-            id: n.id.clone(),
-            name: n.name.clone(),
-            address: n.address.clone(),
-            token: n.token.clone(),
-            insecure: n.insecure,
-            at: now(),
-        });
-        save_leftovers(&app, &l);
+        let done = remove_remote(&app, &n).await;
+        // the pin of an address a node added again uses is that node's now, only the old id's goes
+        let again = app.db.nodes().iter().any(|x| x.address == n.address);
+        app.forget_node_pins(&n.id, if again { &n.id } else { &n.address });
+        leaving()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k| !keys.contains(k));
+        crate::agents::note_node(&n.id, if done { "done" } else { "off" });
     });
-}
-
-/// Whether a deleted node that never answered is past the time it is asked again
-pub(super) fn leftover_expired(x: &Leftover, t: i64) -> bool {
-    t - x.at > LEFTOVER_TTL
-}
-
-/// How long a deleted node that does not answer is asked again: 3.77.1 15 minutes (3.68 had 72 hours; a deleted server
-/// has nothing to do with the panel any more, and one that is gone was asked and logged every 30 minutes for days)
-pub(super) const LEFTOVER_TTL: i64 = crate::agents::REMOVED_SECS;
-
-/// The deleted nodes that did not answer are asked again, quietly, to remove themselves: every minute until
-/// `LEFTOVER_TTL`, then forgotten; one whose address belongs to a node added again is left alone
-pub async fn leftover_loop(app: Arc<App>) {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        if !crate::migrate::frozen() {
-            leftover_round(&app).await;
-            crate::agents::drop_old_removed(&app);
-        }
-        crate::agents::drop_old_removals();
-    }
-}
-
-/// One round of `leftover_loop`
-pub(super) async fn leftover_round(app: &Arc<App>) {
-    let list = leftovers(app);
-    if list.is_empty() {
-        return;
-    }
-    let used: Vec<String> = app.db.nodes().into_iter().map(|n| n.address).collect();
-    let tried: Vec<String> = list.iter().map(|x| x.id.clone()).collect();
-    let mut keep = vec![];
-    for x in list {
-        // 3.85: given up on, its certificate pins and signing state go too (they stayed for good before); the pins
-        // of an address a node added again uses are that node's now, only the old id's go
-        if used.contains(&x.address) {
-            app.forget_node_pins(&x.id, &x.id);
-            continue;
-        }
-        if leftover_expired(&x, now()) {
-            app.forget_node_pins(&x.id, &x.address);
-            continue;
-        }
-        let n = Node {
-            id: x.id.clone(),
-            name: x.name.clone(),
-            address: x.address.clone(),
-            token: x.token.clone(),
-            insecure: x.insecure,
-            ..Default::default()
-        };
-        if remove_remote(app, &n).await {
-            app.forget_node_pins(&n.id, &n.address);
-            crate::agents::note_node(&n.id, "done");
-        } else {
-            keep.push(x);
-        }
-    }
-    // a node deleted while this ran is not lost
-    let _g = LEFTOVER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut now_list = leftovers(app);
-    now_list.retain(|x| keep.iter().any(|k| k.id == x.id) || !tried.contains(&x.id));
-    save_leftovers(app, &now_list);
 }
 
 /// Takes a VPN node out of the panel's lists and gives it back, so its server can be told to remove itself
