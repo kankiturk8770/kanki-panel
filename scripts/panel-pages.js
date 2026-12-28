@@ -132,7 +132,7 @@ const PAGES = [
   ['settings', '#settings'], ['setnet', '#settings/net'], ['setnew', '#settings/newu'], ['setupd', '#settings/upd'],
   ['security', '#security'], ['seclogin', '#security/login'], ['secsess', '#security/sess'], ['secacc', '#security/acc'], ['backup', '#backup'], ['menuk', '#dash', 'kAcct(1)'],
   ['netchart', '#dash', "clearInterval(S.timer);NET.rx=[];NET.tx=[];NET.at=[];for(var i=0;i<30;i++){NET.rx.push(2e6*(1+Math.sin(i/3))+3e5);NET.tx.push(8e5*(1+Math.cos(i/4))+1e5);NET.at.push(1.7e12+i*2000)}NET.pt=.6;netDraw()"],
-  ['pickmenu', '#tunnels', "var b=$('[onclick*=tunMenu]');b.scrollIntoView({block:'center'});setTimeout(function(){b.click()},120)"], ['picklong', '#xray/inbounds', "xrInbound('i1').then(function(){$('#xi_tabs [data-ft=sec]').click();$$('#mbox k-select').filter(function(x){return x.offsetParent}).sort(function(a,b){return b.options.length-a.options.length})[0]._b.click()})"],
+  ['pickmenu', '#tunnels', "var b=$('[onclick*=tunMenu]');b.scrollIntoView({block:'center'});new Promise(function(go){requestAnimationFrame(function(){requestAnimationFrame(function(){b.click();go()})})})"], ['picklong', '#xray/inbounds', "xrInbound('i1').then(function(){$('#xi_tabs [data-ft=sec]').click();$$('#mbox k-select').filter(function(x){return x.offsetParent}).sort(function(a,b){return b.options.length-a.options.length})[0]._b.click()})"],
   ['picker', '#users', "$('#srt')._b.click()"], ['dirty', '#settings', "var e=$('#pg input:not([type=file])');e.value='Panel 2';e.dispatchEvent(new Event('input',{bubbles:true}))"],
 ];
 const VIEWS = [
@@ -246,7 +246,6 @@ async function check(v, cx, [name, hash, act]) {
     const ask = document.querySelector('#ask.on #askbox'), win = ask || document.querySelector('#modal.on #mbox'), root = win || document.querySelector('#pg');
     if (document.querySelector('select')) out.push('a native <select>');
     if (list && !document.querySelector('#kpick .kp-o')) out.push('the list did not open');
-    if (list && !document.querySelector('#kpick .kp-o')) out.push('the list did not open');
     // a window: its head (with the close button) and its foot are in view, and only the middle scrolls
     if (win) {
       const H = window.innerHeight, x = win.querySelector('.mx'), f = win.querySelector('.mfoot'), b = win.querySelector('.mbody');
@@ -261,6 +260,9 @@ async function check(v, cx, [name, hash, act]) {
       }
       if (mid) b.scrollTop = 0;
       if (win.scrollHeight > win.clientHeight + 2) out.push('the window itself is cut');
+      // what is placed absolutely in the middle belongs to the middle: held by something outside, it does not scroll along
+      const loose = b && [...b.querySelectorAll('*')].find((e) => e.offsetParent && !b.contains(e.offsetParent) && getComputedStyle(e).position === 'absolute');
+      if (loose) out.push(`${loose.tagName}.${loose.className} does not scroll with the window`);
     }
     // one way to save at a time: the bar, or the button of the window
     if (win && document.querySelector('#ksave:not([hidden])')) out.push('the save bar is under a window');

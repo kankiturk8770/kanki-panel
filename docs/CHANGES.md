@@ -10,6 +10,7 @@
   it joined from are taken out. This is also done for servers that were deleted before.
 - What older versions still remember of deleted servers goes with the update.
 - The card that follows a deletion speaks Persian to the end.
+- The window of a user no longer has something sticking out of it for the moment it opens.
 
 # v4.6.2 — what is deleted is gone
 

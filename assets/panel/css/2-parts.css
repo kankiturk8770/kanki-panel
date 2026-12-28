@@ -80,7 +80,7 @@ body.light .modal{background:rgba(15,21,36,.4)}
 .mbox.wide{width:min(640px,100%)}
 .mbox.uedit{width:min(700px,100%)}
 .mbox.ask{width:min(430px,100%)}
-.mbody{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 18px}
+.mbody{position:relative;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 18px}
 .mbody>:first-child{margin-top:0}
 .mh{flex:none;padding:12px 16px;border-bottom:1px solid var(--ln);background:var(--c1)}
 .mh{display:flex;align-items:center;gap:10px}
