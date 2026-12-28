@@ -79,29 +79,21 @@ pub struct TServer {
     pub signed_dl: bool,
 }
 
-fn load<T: for<'de> Deserialize<'de>>(app: &App, key: &str) -> Vec<T> {
-    serde_json::from_str(&app.db.get(key)).unwrap_or_default()
-}
+/// The setting that keeps the list of servers with an agent
+const SERVERS: &str = "tun_servers";
 
 pub(crate) fn servers(app: &App) -> Vec<TServer> {
-    load(app, "tun_servers")
+    app.db.json(SERVERS)
 }
 
 /// `servers` for a caller that must not take a list that cannot be read for «no server»
 pub(crate) fn read_servers(app: &App) -> Result<Vec<TServer>, String> {
-    let key = "tun_servers";
-    if app.db.stored(key)?.is_none() {
-        return Ok(vec![]);
-    }
-    serde_json::from_str(&app.db.get(key)).map_err(|e| format!("the server list: {}", e))
+    Ok(app.db.read_json(SERVERS)?.unwrap_or_default())
 }
 
+/// A list that cannot be written, or was read from one that cannot be read, replaces nothing (`Db::save_json`)
 pub(crate) fn save_servers(app: &App, v: &[TServer]) {
-    // 3.85: a list that cannot be written is not replaced by an empty one (that dropped every server)
-    match serde_json::to_string(v) {
-        Ok(j) => app.db.set("tun_servers", &j),
-        Err(e) => eprintln!("tunnel servers not saved: {e}"),
-    }
+    app.db.save_json(SERVERS, &v.to_vec());
 }
 
 /// 3.85: one read-modify-write of the server list at a time: take this before `servers()` and keep it until

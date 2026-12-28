@@ -19,7 +19,7 @@ pub fn exe_path() -> std::io::Result<std::path::PathBuf> {
 /// settings (`/etc/kanki/*.env`, the saved tunnels) stay as they are.
 pub fn swap_program(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     // the program that runs now stays next to it: without a way back nothing is replaced
-    crate::selfup::keep_prev(path)?;
+    crate::selfup::keep_prev(path, bytes)?;
     swap_program_as(path, bytes, "kanki-panel")?;
     crate::selfup::swapped();
     Ok(())

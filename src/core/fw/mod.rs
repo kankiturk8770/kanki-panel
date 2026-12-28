@@ -32,6 +32,9 @@ const STATE: &str = "/var/lib/kanki/fw.json";
 /// how often the rules an owner still wants are allowed again (ufw may have been reset or turned on since)
 const RECHECK_SECS: u64 = 600;
 
+/// … and how soon after ufw did not take one of them, or did not answer
+const AGAIN_SECS: u64 = 60;
+
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
 #[serde(default)]
 struct State {
@@ -68,8 +71,11 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-fn lock() -> &'static Mutex<HashMap<String, Instant>> {
-    static L: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+/// owner -> when its rules were last looked at, and for how many seconds that holds
+type Seen = HashMap<String, (Instant, u64)>;
+
+fn lock() -> &'static Mutex<Seen> {
+    static L: OnceLock<Mutex<Seen>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -229,7 +235,7 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
     let old = st.owners.get(owner).cloned().unwrap_or_default();
     let recheck = seen
         .get(owner)
-        .map(|t| t.elapsed().as_secs() >= RECHECK_SECS)
+        .map(|(t, holds)| t.elapsed().as_secs() >= *holds)
         .unwrap_or(true);
     if old == want && !recheck {
         return;
@@ -241,7 +247,7 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
             st.owners.insert(owner.to_string(), want);
         }
         save(&st);
-        seen.insert(owner.to_string(), Instant::now());
+        seen.insert(owner.to_string(), (Instant::now(), RECHECK_SECS));
         return;
     }
     // a broken state (this one, or the one that names the tunnels' ports) forgot who else needs what: open what is wanted,
@@ -250,13 +256,26 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
         Some(tunnels) => to_close(&st, owner, &old, &want, &tunnels),
         None => vec![],
     };
-    if ufw_active() {
-        // only the rules ufw does not have yet (one status read, not one command per port)
-        let present = status_rules(&ufw_status());
-        for r in want.iter().filter(|r| !present.contains(*r)) {
-            ufw_allow(r);
+    let mut holds = RECHECK_SECS;
+    match ufw_status() {
+        Ok(status) if is_active(&status) => {
+            // only the rules ufw does not have yet (one status read, not one command per port)
+            let present = status_rules(&status);
+            for r in want.iter().filter(|r| !present.contains(*r)) {
+                if !ufw_allow(r) {
+                    holds = AGAIN_SECS;
+                }
+            }
+            st.opened.extend(want.iter().cloned());
         }
-        st.opened.extend(want.iter().cloned());
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!(
+                "firewall: the ports of {} are looked at again in a minute: {}",
+                owner, e
+            );
+            holds = AGAIN_SECS;
+        }
     }
     for r in &close {
         let single = r.split('/').next().and_then(|p| p.parse::<u16>().ok());
@@ -266,14 +285,21 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
                 continue;
             }
         }
-        if ufw_delete(r) {
-            eprintln!("firewall: closed {} (no longer used by {})", r, owner);
-        } else {
-            eprintln!(
-                "firewall: {} could not be closed; it is left as it is (reported as unused)",
-                r
-            );
-            st.gave_up.insert(r.clone(), unix_now());
+        match ufw_delete(r) {
+            Ok(true) => eprintln!("firewall: closed {} (no longer used by {})", r, owner),
+            Ok(false) => {
+                eprintln!(
+                    "firewall: {} could not be closed; it is left as it is (reported as unused)",
+                    r
+                );
+                st.gave_up.insert(r.clone(), unix_now());
+            }
+            Err(e) => {
+                // still noted as Kanki's own: if it is open, it is closed once it was unused for a while
+                eprintln!("firewall: is {} closed? {}", r, e);
+                st.opened.insert(r.clone());
+                continue;
+            }
         }
         st.opened.remove(r);
     }
@@ -283,7 +309,7 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
         st.owners.insert(owner.to_string(), want);
     }
     save(&st);
-    seen.insert(owner.to_string(), Instant::now());
+    seen.insert(owner.to_string(), (Instant::now(), holds));
 }
 
 /// Close every port of `owner` (it was removed from this server). Blocking.
@@ -360,15 +386,27 @@ fn report_cache() -> &'static Mutex<Option<(Instant, serde_json::Value)>> {
 /// most once a minute. Blocking.
 pub fn report() -> serde_json::Value {
     let c = report_cache();
-    if let Some((at, v)) = c.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    let last = c.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some((at, v)) = &last {
         if at.elapsed().as_secs() < 60 {
             return v.clone();
         }
     }
-    let status = if ufw_here() {
+    let status = match if ufw_here() {
         ufw_status()
     } else {
-        String::new()
+        Ok(String::new())
+    } {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("firewall: {}", e);
+            // what was known a minute ago is nearer to the truth than «off»
+            if let Some((_, v)) = last {
+                *c.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone()));
+                return v;
+            }
+            String::new()
+        }
     };
     let active = is_active(&status);
     let (mut unused, manual) = if active {
@@ -413,19 +451,30 @@ pub fn close_unused(rules: &[String]) {
     let _file = file_lock();
     let Some(mut st) = load_checked() else { return };
     // checked again now: something may have started to use one since the list was made
-    let still = unused_of(&ufw_status(), &st);
+    let still = match ufw_status() {
+        Ok(status) => unused_of(&status, &st),
+        Err(e) => {
+            eprintln!("firewall: no unused port is closed now: {}", e);
+            return;
+        }
+    };
     let mut closed = vec![];
     let mut stuck = vec![];
     for r in rules.iter().filter(|r| valid_rule(r) && still.contains(r)) {
-        if ufw_delete(r) {
-            eprintln!("firewall: closed unused {}", r);
-            closed.push(r.clone());
-        } else {
-            eprintln!(
-                "firewall: unused {} could not be closed; not retried for a day",
-                r
-            );
-            stuck.push(r.clone());
+        match ufw_delete(r) {
+            Ok(true) => {
+                eprintln!("firewall: closed unused {}", r);
+                closed.push(r.clone());
+            }
+            Ok(false) => {
+                eprintln!(
+                    "firewall: unused {} could not be closed; not retried for a day",
+                    r
+                );
+                stuck.push(r.clone());
+            }
+            // the next look finds it, if it is still open
+            Err(e) => eprintln!("firewall: is unused {} closed? {}", r, e),
         }
     }
     if !closed.is_empty() || !stuck.is_empty() {
@@ -444,6 +493,44 @@ pub fn close_unused(rules: &[String]) {
     }
     // the next report shows the new state
     *report_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// ufw answers nothing for a moment (part of `guard_live`): the guard stays on and nothing opens to all, and the port that
+/// was asked for meanwhile opens a minute later, not ten
+#[cfg(test)]
+fn ufw_without_an_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("kanki-ufw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let fake = dir.join("ufw");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho 'ERROR: Another app is currently holding the xtables lock'\nexit 1\n",
+    )
+    .expect("a ufw without an answer");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = std::env::var("PATH").expect("PATH");
+    std::env::set_var("PATH", format!("{}:{}", dir.display(), path));
+    assert!(ufw_active().is_err(), "the real ufw answered");
+    let on = guard_tick(Some(true), false);
+    sync("late", vec!["9555/tcp".to_string()]);
+    std::env::set_var("PATH", path);
+    std::fs::remove_dir_all(&dir).expect("the folder goes");
+    assert!(on.on, "one question without an answer: {:?}", on);
+    assert_eq!(read_policies().map(|p| p.incoming), Ok("deny".to_string()));
+    assert!(!added_rules().contains("9555/tcp"));
+    let holds = lock().lock().unwrap_or_else(|e| e.into_inner())["late"].1;
+    assert_eq!(holds, AGAIN_SECS);
+    lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut("late")
+        .expect("seen")
+        .1 = 0;
+    sync("late", vec!["9555/tcp".to_string()]);
+    assert!(added_rules().contains("9555/tcp"));
+    close("late");
+    assert!(!added_rules().contains("9555/tcp"));
 }
 
 /// The guard for real, with ufw and iptables, in a network namespace made for it (root; run by
@@ -485,7 +572,7 @@ fn guard_live() {
     );
     let g = guard_tick(Some(true), false);
     assert!(g.on && g.by_kanki && !g.confirmed, "{:?}", g);
-    assert!(ufw_active());
+    assert_eq!(ufw_active(), Ok(true));
     let added = added_rules();
     for r in ["22/tcp", "8443/tcp", "24300/udp"] {
         assert!(added.contains(r), "{} not open: {:?}", r, added);
@@ -556,7 +643,7 @@ fn guard_live() {
     // the panel is not reachable (the agent ticks with None): rolled back all the same
     let g = guard_tick(None, false);
     assert!(!g.on && g.note.starts_with("rolled back"), "{:?}", g);
-    assert!(!ufw_active(), "still on after the roll back");
+    assert_eq!(ufw_active(), Ok(false), "still on after the roll back");
     // asked again without a new press: stays off; a new press turns it on, the panel confirms
     assert!(!guard_tick(Some(true), false).on);
     guard_reset_note();
@@ -570,10 +657,11 @@ fn guard_live() {
         st.guard.since -= 10_000;
         save(&st);
     }
-    assert!(guard_tick(Some(true), false).on && ufw_active());
+    assert!(guard_tick(Some(true), false).on && ufw_active() == Ok(true));
+    ufw_without_an_answer();
     // turned off in the panel: ufw off again, as it was before Kanki
     let g = guard_tick(Some(false), false);
-    assert!(!g.on && !ufw_active());
+    assert!(!g.on && ufw_active() == Ok(false));
     let (_, fwd) = run("iptables", &["-S", "FORWARD"]);
     assert!(fwd.contains("-i kt0 -j ACCEPT"), "{}", fwd);
     // ufw already on and open to all (the admin's): the guard closes it, turning it off opens it again
@@ -584,7 +672,7 @@ fn guard_live() {
     assert!(g.on && !g.by_kanki, "{:?}", g);
     assert_eq!(read_policies().map(|p| p.incoming), Ok("deny".to_string()));
     let g = guard_tick(Some(false), false);
-    assert!(!g.on && ufw_active(), "{:?}", g);
+    assert!(!g.on && ufw_active() == Ok(true), "{:?}", g);
     assert_eq!(
         read_policies().map(|p| p.incoming),
         Ok("allow".to_string()),

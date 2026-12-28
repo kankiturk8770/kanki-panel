@@ -397,7 +397,8 @@ pub(super) async fn refuse<S: tokio::io::AsyncWrite + Unpin>(
     }
 }
 
-/// A connection that ends before it asked for anything (a scanner, a browser's spare connection): not a fault, never logged
+/// A connection that ends before it asked for anything, or never spoke TLS (a scanner, a browser's spare connection): not
+/// a fault, never logged
 pub(crate) const HUNG_UP: &str = "closed before a request";
 
 /// One request of an app or browser, already past TLS: its head (paths and headers checked by `proxy_head`,

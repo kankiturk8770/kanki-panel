@@ -70,11 +70,7 @@ static NODE_SIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Every node's ratchet. A setting that does not read is an error, never «nothing learned yet».
 fn node_sigs(app: &App) -> Result<HashMap<String, NodeSig>, String> {
-    let raw = app.db.get("node_sig");
-    if raw.trim().is_empty() {
-        return Ok(HashMap::new());
-    }
-    serde_json::from_str(&raw).map_err(|e| format!("the node_sig setting does not read: {}", e))
+    app.db.read_json("node_sig").map(Option::unwrap_or_default)
 }
 
 /// A node's ratchet. 3.85: when the setting does not read, every node counts as signing both ways (no bare

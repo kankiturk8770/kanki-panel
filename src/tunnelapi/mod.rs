@@ -6,14 +6,17 @@
 //! An agent is linked to a panel server by its id: the server's own id, and `panel` for the panel's machine
 //! ("local" in the panel).
 pub mod client;
+mod copy;
 pub mod routes;
+
+#[cfg(test)]
+pub use copy::test_set;
+pub use copy::{snapshot, Snapshot};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-#[cfg(not(test))]
-use std::sync::RwLock;
 use std::time::Duration;
 
 /// The controller agent id of the panel's own machine
@@ -151,62 +154,6 @@ pub struct Window {
     pub max: u64,
 }
 
-/// What the panel last heard from the controller
-#[derive(Clone, Debug, Default)]
-pub struct Snapshot {
-    pub tunnels: Vec<Tunnel>,
-    pub agents: Vec<Agent>,
-    pub routes: Vec<Route>,
-    /// when it was taken (0 = never)
-    pub at: i64,
-    /// why the last refresh failed ("" = it worked)
-    pub error: String,
-}
-
-#[cfg(not(test))]
-fn snap() -> &'static RwLock<Arc<Snapshot>> {
-    static S: std::sync::OnceLock<RwLock<Arc<Snapshot>>> = std::sync::OnceLock::new();
-    S.get_or_init(|| RwLock::new(Arc::new(Snapshot::default())))
-}
-
-/// The panel's copy of the controller's state
-#[cfg(not(test))]
-pub fn snapshot() -> Arc<Snapshot> {
-    snap().read().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-#[cfg(not(test))]
-fn store(s: Snapshot) {
-    *snap().write().unwrap_or_else(|e| e.into_inner()) = Arc::new(s);
-}
-
-// Tests: each test thread has its own copy (the controller is the boundary that is faked), so tests that set one
-// never see another's
-#[cfg(test)]
-thread_local! {
-    static TEST_SNAP: std::cell::RefCell<Arc<Snapshot>> = std::cell::RefCell::new(Arc::new(Snapshot::default()));
-}
-
-#[cfg(test)]
-pub fn snapshot() -> Arc<Snapshot> {
-    TEST_SNAP.with(|s| s.borrow().clone())
-}
-
-#[cfg(test)]
-fn store(s: Snapshot) {
-    TEST_SNAP.with(|x| *x.borrow_mut() = Arc::new(s));
-}
-
-/// Tests: the controller's state as this test thread sees it
-#[cfg(test)]
-pub fn test_set(tunnels: Vec<Tunnel>) {
-    store(Snapshot {
-        tunnels,
-        at: 1,
-        ..Default::default()
-    });
-}
-
 /// Translates the controller's agent ids to panel server ids
 fn to_panel(mut t: Tunnel) -> Tunnel {
     t.entry = server_id(&t.entry);
@@ -219,41 +166,44 @@ fn to_panel(mut t: Tunnel) -> Tunnel {
 
 /// Reads everything once; the copy is replaced only by a complete answer
 pub async fn refresh(app: &crate::App) -> Result<(), String> {
-    let Some(c) = client::Client::of(app)? else {
-        store(Snapshot::default());
-        return Ok(());
-    };
-    let got = async {
-        let tunnels: Vec<Tunnel> = c.get("/v1/tunnels").await?;
-        let agents: Vec<Agent> = c.get("/v1/agents").await?;
-        let mut routes: Vec<Route> = c.get("/v1/routes").await?;
-        for r in routes.iter_mut() {
-            r.entry = server_id(&r.entry);
-            r.exit = server_id(&r.exit);
+    let seq = copy::begin();
+    match read_all(app).await {
+        Ok(Some(found)) => {
+            if let Some(was) = copy::put(seq, found) {
+                forget_tunnels(app, &was, &snapshot());
+            }
+            Ok(())
         }
-        Ok::<_, String>(Snapshot {
-            tunnels: tunnels.into_iter().map(to_panel).collect(),
-            agents,
-            routes,
-            at: crate::util::now(),
-            error: String::new(),
-        })
-    }
-    .await;
-    match got {
-        Ok(s) => {
-            forget_tunnels(app, &snapshot(), &s);
-            store(s);
+        Ok(None) => {
+            copy::put(seq, Snapshot::default());
             Ok(())
         }
         Err(e) => {
-            // the last good copy stays (a controller restart must not empty the subscription's tunnel copies)
-            let mut s = (*snapshot()).clone();
-            s.error = e.clone();
-            store(s);
+            copy::failed(seq, &e);
             Err(e)
         }
     }
+}
+
+/// What the controller says now (None = no controller is set)
+async fn read_all(app: &crate::App) -> Result<Option<Snapshot>, String> {
+    let Some(c) = client::Client::of(app)? else {
+        return Ok(None);
+    };
+    let tunnels: Vec<Tunnel> = c.get("/v1/tunnels").await?;
+    let agents: Vec<Agent> = c.get("/v1/agents").await?;
+    let mut routes: Vec<Route> = c.get("/v1/routes").await?;
+    for r in routes.iter_mut() {
+        r.entry = server_id(&r.entry);
+        r.exit = server_id(&r.exit);
+    }
+    Ok(Some(Snapshot {
+        tunnels: tunnels.into_iter().map(to_panel).collect(),
+        agents,
+        routes,
+        at: crate::util::now(),
+        ..Default::default()
+    }))
 }
 
 /// Tunnels that were deleted, here or at the controller, take what the panel logged of them along

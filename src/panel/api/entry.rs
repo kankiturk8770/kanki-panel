@@ -298,11 +298,7 @@ pub(crate) fn country_fa(cc: &str) -> String {
 /// The account's one link (4.2: one for everything): a V2Ray app gets the subscription from it and keeps it up to date,
 /// a browser the account's page. Hashed (3.65): the code itself never goes into a URL a proxy or CDN may log.
 pub fn account_link(app: &App, u: &User) -> String {
-    format!(
-        "{}/sub/h/{}",
-        sub_origin(app),
-        crate::sublink::hash_of(app, u)
-    )
+    format!("{}/sub/h/{}", sub_origin(app), crate::sublink::hash_of(u))
 }
 
 /// Every standard link of a user for other apps (Xray and Hysteria2, then the WireGuard URIs)

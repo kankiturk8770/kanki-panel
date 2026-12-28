@@ -8,7 +8,6 @@ fn st(server: &str, what: &str, tunnel: &str) -> Step {
         tunnel: tunnel.into(),
         state: "wait".into(),
         ping: now(),
-        gone: 0,
     }
 }
 
@@ -46,7 +45,7 @@ fn a_deleted_server_is_forgotten_once_it_uninstalled() {
     let (told_id, off) = (util::rand_token(8), util::rand_token(8));
     mark_removed(&app, &told_id, "t1");
     mark_removed(&app, &off, "t2");
-    track("server", "x", vec![st(&told_id, "server", "")]);
+    // it was off for weeks: nobody follows its removal any more when it comes back
     for _ in 0..3 {
         note_gone(&app, &told_id);
     }

@@ -1,7 +1,6 @@
 //! The panel's side of its VPN servers: every round each of them gets its users and answers with what they moved. One round
 //! at a time (`sync_lock`), so traffic is never counted twice.
 use crate::apply::{local_info_async, SyncReq, SyncResp};
-use crate::counted::Counted;
 use crate::db::{Node, User};
 use crate::nodecall::{node_call, node_legacy, remote_info, OFF_TIMEOUT, SYNC_TIMEOUT};
 use crate::places::{self, Places, Round, Seen};
@@ -221,7 +220,14 @@ fn hy2_devices(node: &str, resp: &SyncResp, by_name: &HashMap<String, i64>, now:
 /// One sync round over every enabled node
 pub async fn sync_all(app: &Arc<App>) {
     let _round = app.sync_lock.lock().await;
-    let users = app.db.users();
+    // the accounts or the servers cannot be read: every server keeps the users it has until they can
+    let (users, all_nodes) = match (app.db.read_users(), app.db.read_nodes()) {
+        (Ok(u), Ok(n)) => (u, n),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("sync: no server is asked in this round: {}", e);
+            return;
+        }
+    };
     let by_name: HashMap<String, i64> = users.iter().map(|u| (u.username.clone(), u.id)).collect();
     let mut tally = Tally::default();
     // every device of this round
@@ -230,7 +236,6 @@ pub async fn sync_all(app: &Arc<App>) {
     // the servers whose Hysteria2 names every open login
     let mut lists: HashSet<(String, String)> = HashSet::new();
 
-    let all_nodes = app.db.nodes();
     let enabled: HashSet<String> = all_nodes
         .iter()
         .filter(|n| n.enabled)
@@ -506,23 +511,7 @@ pub async fn sync_all(app: &Arc<App>) {
     if ran_out {
         crate::api::spawn_sync(app);
     }
-    // a user who has data and time again (renewed, reset) starts with a clean «after the limit»
-    {
-        let _one = after_limit_lock();
-        let al = app.db.get("after_limit");
-        if al.len() > 2 {
-            if let Ok(serde_json::Value::Object(mut m)) =
-                serde_json::from_str::<serde_json::Value>(&al)
-            {
-                let n = m.len();
-                m.retain(|k, _| users.iter().any(|u| u.id.to_string() == *k && !u.active()));
-                if m.len() != n {
-                    app.db
-                        .set("after_limit", &serde_json::Value::Object(m).to_string());
-                }
-            }
-        }
-    }
+    keep_after_limit(app, &users);
     let mut online: HashMap<i64, i64> = HashMap::new();
     for (uid, _, _, c) in &shown {
         *online.entry(*uid).or_default() += c;

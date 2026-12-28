@@ -99,8 +99,10 @@ pub fn count_report(app: &App, key: &str, st: &Value) {
     let Some(cur) = read(st) else {
         return;
     };
-    let prev: Counted = serde_json::from_str(&app.db.get(key)).unwrap_or_default();
-    let mut new = moved(&prev, read(&st["before"]).as_ref(), &cur);
+    let prev = crate::counted::cursor(app, key);
+    let mut new = prev
+        .as_ref()
+        .map_or_else(Vec::new, |p| moved(p, read(&st["before"]).as_ref(), &cur));
     // accounts made since this server's last report: what it has counted by their number until now is not theirs
     let mut fresh = Fresh::load(app);
     let named = fresh.first_report(key);
@@ -109,7 +111,7 @@ pub fn count_report(app: &App, key: &str, st: &Value) {
         .into_iter()
         .filter_map(|(id, b)| Some((id.parse().ok()?, b)))
         .collect();
-    if adds.is_empty() && named.is_empty() && prev.run == cur.run {
+    if adds.is_empty() && named.is_empty() && prev.is_some_and(|p| p.run == cur.run) {
         return;
     }
     let cursor = match serde_json::to_string(&cur) {
@@ -227,5 +229,19 @@ mod tests {
         now["users"][u.id.to_string()] = json!([6]);
         report(now);
         assert_eq!(used(), 136);
+        // how much was counted cannot be read any more: nothing counts twice, and it goes on from here
+        app.db.set("xray_prev_de1", "{\"cut");
+        app.db.set("xray_ibprev_de1", "{\"cut");
+        let inbound = crate::xray::panel::ib_traffic(&app)["x"];
+        report(one("p2", 5_000));
+        assert_eq!(
+            (used(), crate::xray::panel::ib_traffic(&app)["x"]),
+            (136, inbound)
+        );
+        report(one("p2", 5_010));
+        assert_eq!(
+            (used(), crate::xray::panel::ib_traffic(&app)["x"]),
+            (146, inbound + 10)
+        );
     }
 }

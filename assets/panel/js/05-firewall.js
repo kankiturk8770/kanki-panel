@@ -41,7 +41,7 @@ function fwDraw(){var el=$('#fw'),b=$('#fw_all');if(!el||!FW.d)return;var on=fwA
   // each row opens on its own: nothing above it moves, so the page never jumps
   if(o){FW.open[o.dataset.op]=!FW.open[o.dataset.op];fwDraw()}else if(c)fwClose(c.dataset.cl)};
  el.onchange=function(e){var i=e.target.closest('[data-fw]');if(i)fwSet(i.dataset.fw,i.checked,i)}}
-function fwPort(r,cls){var p=String(r).split('/');return '<span class="prt '+(cls||p[1]||'')+'"><small>'+esc(String(p[1]||'').toUpperCase())+'</small><b>'+esc(p[0].replace(':','–'))+'</b></span>'}
+function fwPort(r,cls){var p=String(r).split('/');return '<span class="prt '+(cls||(p[1]=='tcp'||p[1]=='udp'?p[1]:''))+'"><small>'+esc(String(p[1]||'').toUpperCase())+'</small><b>'+esc(p[0].replace(':','–'))+'</b></span>'}
 function fwNum(r){return parseInt(r,10)||0}
 // the open ports of a server by what they are for: {sys: [[name, page, [rules]]], vpn: …, tun: …}
 function fwGroups(x){var g={sys:[],vpn:[],tun:[]};

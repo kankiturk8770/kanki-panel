@@ -1,4 +1,5 @@
 use super::*;
+use crate::counted::Counted;
 use crate::hy2meter::Login;
 use crate::wg::Ep;
 use std::collections::BTreeMap;
@@ -232,6 +233,44 @@ fn hysterias_running_totals_count_once_also_after_a_lost_answer_and_a_restart() 
     assert_eq!(round(c("p2", 5), c("p1", 300)), 305);
     // a node from before 4.3 says what is new
     assert_eq!(round(None, None), 319);
+    // how much was counted cannot be read any more: nothing counts twice, and it goes on from here
+    app.db.set("hy2_prev_n1", "{\"run\":\"p2\",\"use");
+    assert_eq!(round(c("p2", 5_000), None), 319);
+    assert_eq!(round(c("p2", 5_010), None), 329);
+}
+
+/// One damaged account made the whole list read as empty: every server was given «nobody» and threw everyone out
+#[tokio::test]
+async fn servers_keep_their_users_while_the_accounts_cannot_be_read() {
+    let app = crate::test_app();
+    app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,sync_state,endpoint_mode,accept_all) VALUES('n1','DE','http://127.0.0.1:1','','t',1,'synced','panel',1)", &[]).unwrap();
+    let u = app
+        .db
+        .create_user("ok", 50.0, 30, 1, "wg,xray", "", "", 0)
+        .unwrap();
+    let state = || app.db.node("n1").unwrap().sync_state;
+    app.db
+        .exec("UPDATE users SET max_conn='two' WHERE id=?1", &[&u.id])
+        .unwrap();
+    sync_all(&app).await;
+    assert_eq!(state(), "synced", "it was not asked");
+    let mut x = crate::xray::panel::settings(&app);
+    x.on = true;
+    x.servers.push(crate::xray::panel::XServer {
+        server: "local".into(),
+        ..Default::default()
+    });
+    app.db.save_json("xray_cfg", &x);
+    assert!(crate::xray::panel::cfg_for(&app, "local").is_err());
+    // it can be read again: asked again (nothing answers there)
+    app.db
+        .exec("UPDATE users SET max_conn=2 WHERE id=?1", &[&u.id])
+        .unwrap();
+    sync_all(&app).await;
+    assert_eq!(state(), "offline");
+    assert!(crate::xray::panel::cfg_for(&app, "local")
+        .unwrap()
+        .is_some());
 }
 
 #[test]

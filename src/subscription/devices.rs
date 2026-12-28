@@ -152,22 +152,29 @@ pub fn note(app: &App, u: &User, h: &HeaderMap) {
         ),
     };
     let (ip, t) = (client_ip(h), now());
-    app.db.with(|c| {
+    let kept = app.db.with(|c| -> rusqlite::Result<()> {
         // a new row past the cap pushes out the ones seen longest ago, so a link cannot grow the list without end
         let known = c.query_row("SELECT 1 FROM devices WHERE user_id=?1 AND id=?2", rusqlite::params![u.id, id], |_| Ok(())).is_ok();
         if !known {
-            let _ = c.execute(
+            c.execute(
                 "DELETE FROM devices WHERE user_id=?1 AND id IN (SELECT id FROM devices WHERE user_id=?1
                  ORDER BY last_seen DESC LIMIT -1 OFFSET ?2)",
                 rusqlite::params![u.id, MAX_DEVICES - 1],
-            );
+            )?;
         }
-        let _ = c.execute(
+        c.execute(
             "INSERT INTO devices(user_id,id,bound,kind,app,ip,first_seen,last_seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
              ON CONFLICT(user_id,id) DO UPDATE SET kind=?4, app=?5, ip=?6, last_seen=?7",
             rusqlite::params![u.id, id, kanki as i64, kind, name, ip, t],
-        );
+        )?;
+        Ok(())
     });
+    if let Err(e) = kept {
+        eprintln!(
+            "devices: account {}: a device is not in its list: {}",
+            u.id, e
+        );
+    }
 }
 
 /// The most devices kept (and shown) for one user

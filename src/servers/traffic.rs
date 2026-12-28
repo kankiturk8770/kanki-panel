@@ -26,7 +26,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const KEY: &str = "srv_traffic";
 /// after the card's name in the store: its counter is without the network's own noise (`nic`)
@@ -146,19 +146,40 @@ impl Src {
     }
 }
 
+/// The counts of every server in memory (`App::traffic`): read from the database with the first sample, written back once
+/// a minute
+#[derive(Default)]
+pub struct Memory(Mutex<Store>);
+
+#[derive(Default)]
 struct Store {
-    m: HashMap<String, Src>,
+    /// None = not read yet
+    m: Option<HashMap<String, Src>>,
     dirty: bool,
+    /// why it was not read, as the log has it
+    why: String,
 }
 
-fn store(app: &App) -> &'static Mutex<Store> {
-    static S: OnceLock<Mutex<Store>> = OnceLock::new();
-    S.get_or_init(|| {
-        Mutex::new(Store {
-            m: serde_json::from_str(&app.db.get(KEY)).unwrap_or_default(),
-            dirty: false,
-        })
-    })
+impl Store {
+    /// The counts. None: what is stored cannot be read. Nothing is counted then: written back, a list that began empty
+    /// would take the place of every server's history
+    fn counts(&mut self, app: &App) -> Option<&mut HashMap<String, Src>> {
+        if self.m.is_none() {
+            match app.db.read_json(KEY) {
+                Ok(v) => self.m = Some(v.unwrap_or_default()),
+                Err(e) if e != self.why => {
+                    eprintln!("traffic: nothing is counted: {}", e);
+                    self.why = e;
+                }
+                Err(_) => {}
+            }
+        }
+        self.m.as_mut()
+    }
+}
+
+fn store(app: &App) -> MutexGuard<'_, Store> {
+    app.traffic.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// One sample from a server: `net` is `admin::nic_sample` ({if, rx, tx, boot}; Null from an
@@ -179,14 +200,15 @@ pub fn note(app: &App, src: &str, net: &Value) {
         card.to_string()
     };
     let boot = net["boot"].as_str().unwrap_or("");
-    let mut g = store(app).lock().unwrap_or_else(|e| e.into_inner());
-    if g.m
+    let mut g = store(app);
+    let Some(m) = g.counts(app) else {
+        return;
+    };
+    let new = m
         .entry(src.to_string())
         .or_default()
-        .note(nic, boot, rx, tx, now())
-    {
-        g.dirty = true;
-    }
+        .note(nic, boot, rx, tx, now());
+    g.dirty |= new;
 }
 
 /// Written to the database once a minute (a report comes every few seconds); the panel server's own
@@ -209,14 +231,18 @@ pub async fn run(app: Arc<App>) {
 }
 
 fn save(app: &App) {
-    let mut g = store(app).lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = store(app);
+    let dirty = g.dirty;
+    let Some(m) = g.counts(app) else {
+        return;
+    };
     let t = now();
-    let before = g.m.len();
-    g.m.retain(|_, s| t - s.at < FORGET);
-    if !g.dirty && g.m.len() == before {
+    let before = m.len();
+    m.retain(|_, s| t - s.at < FORGET);
+    if !dirty && m.len() == before {
         return;
     }
-    let v = match serde_json::to_string(&g.m) {
+    let v = match serde_json::to_string(m) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("traffic: not saved: {}", e);
@@ -232,12 +258,15 @@ fn save(app: &App) {
 /// back what went
 pub fn forget(app: &App, gone: impl Fn(&str) -> bool) -> Vec<String> {
     let out: Vec<String> = {
-        let mut g = store(app).lock().unwrap_or_else(|e| e.into_inner());
-        let l: Vec<String> = g.m.keys().filter(|k| gone(k)).cloned().collect();
+        let mut g = store(app);
+        let Some(m) = g.counts(app) else {
+            return vec![];
+        };
+        let l: Vec<String> = m.keys().filter(|k| gone(k)).cloned().collect();
         for k in &l {
-            g.m.remove(k);
+            m.remove(k);
         }
-        g.dirty = g.dirty || !l.is_empty();
+        g.dirty |= !l.is_empty();
         l
     };
     if !out.is_empty() {
@@ -304,12 +333,18 @@ async fn table(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
     guard!(app, h, "nodes");
     let list = crate::servers::list_json(&app);
     let t = now();
-    let g = store(&app).lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = store(&app);
+    let Some(m) = g.counts(&app) else {
+        return crate::api::err(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "the traffic history cannot be read (see the panel's log)",
+        );
+    };
     let rows: Vec<Value> = list["servers"].as_array().cloned().unwrap_or_default().iter().map(|s| {
         let a = &s["agent"];
         let online = s["local"].as_bool() == Some(true) || a["online"].as_bool() == Some(true) || s["node"]["online"].as_bool() == Some(true);
         let mut r = json!({ "key": s["key"], "name": s["name"], "cc": s["cc"], "loc": s["loc"], "online": online });
-        match pick(&g.m, &sources_of(s), t) {
+        match pick(m, &sources_of(s), t) {
             Some(x) => {
                 if let (Some(o), Some(v)) = (r.as_object_mut(), row(x, t).as_object()) {
                     o.extend(v.clone());
@@ -328,6 +363,34 @@ mod tests {
     use super::*;
 
     const G: u64 = 1 << 30;
+
+    /// A history that cannot be read (a damaged value, a database that is busy) stays as it is; once it reads, the
+    /// counting goes on from it
+    #[test]
+    fn a_history_that_cannot_be_read_is_not_written_over() {
+        let app = crate::test_app();
+        let net = |rx: u64| json!({ "if": "eth0", "rx": rx, "tx": 0, "boot": "b1" });
+        let of = |app: &App| -> u64 {
+            let kept: HashMap<String, Src> = app.db.json(KEY);
+            kept["a:s1"].trx
+        };
+        note(&app, "a:s1", &net(G));
+        note(&app, "a:s1", &net(3 * G));
+        save(&app);
+        let good = app.db.get(KEY);
+        // the panel starts again, and the value is cut off
+        let cut = &good[..good.len() - 9];
+        app.db.set(KEY, cut);
+        *store(&app) = Store::default();
+        note(&app, "a:s1", &net(4 * G));
+        assert!(forget(&app, |_| true).is_empty());
+        save(&app);
+        assert_eq!(app.db.get(KEY), cut);
+        app.db.set(KEY, &good);
+        note(&app, "a:s1", &net(5 * G));
+        save(&app);
+        assert_eq!(of(&app), 4 * G);
+    }
 
     #[test]
     fn counts_the_difference_and_never_the_first_sample() {

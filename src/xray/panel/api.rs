@@ -507,7 +507,10 @@ pub(crate) fn ensure_server(app: &App, sid: &str) {
 /// on, it is installed and runs at once, before it has an inbound (an inbound added later only changes its
 /// config); before, a server without an inbound and without a domain got no Xray at all.
 pub(crate) fn runs_on(app: &App, sid: &str) -> bool {
-    let s = settings(app);
+    runs(app, &settings(app), sid)
+}
+
+pub(super) fn runs(app: &App, s: &XraySettings, sid: &str) -> bool {
     s.on && s.servers.iter().any(|x| x.server == sid)
         && crate::access::server_runs(app, sid, "xray")
 }

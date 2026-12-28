@@ -559,6 +559,8 @@ mod tests {
 
     #[test]
     fn a_signed_request_passes_once() {
+        // (the start comes before any request: see `test_app_on`)
+        floor();
         let h = hm(&headers(
             "secret-1",
             "POST",

@@ -355,20 +355,34 @@ pub fn settings(app: &App) -> XraySettings {
     edit(app).1
 }
 
+/// The setting that keeps them
+const SETTING: &str = "xray_cfg";
+
 pub(super) fn load(app: &App) -> XraySettings {
-    let mut s: XraySettings =
-        serde_json::from_str(&app.db.get("xray_cfg")).unwrap_or_else(|_| XraySettings {
-            block_private: true,
-            block_bt: false,
-            ..Default::default()
-        });
+    read(app).unwrap_or_else(|e| {
+        eprintln!("xray: the settings are not read: {}", e);
+        first_settings()
+    })
+}
+
+/// What a panel that never had any starts with
+fn first_settings() -> XraySettings {
+    XraySettings {
+        block_private: true,
+        ..Default::default()
+    }
+}
+
+/// `load` for a caller that must not take settings that cannot be read for «no Xray»
+pub(crate) fn read(app: &App) -> Result<XraySettings, String> {
+    let mut s: XraySettings = app.db.read_json(SETTING)?.unwrap_or_else(first_settings);
     // the CDN domain is the server's (4.0): kept with the server, read here; what stands in this setting is a copy
     if app.db.get(CDN_MOVED) == "1" {
         for x in s.servers.iter_mut() {
             x.cdn = crate::agents::cdn_of(app, &x.server);
         }
     }
-    s
+    Ok(s)
 }
 
 /// The Xray settings are read, changed and written back by many requests: one at a time
@@ -410,8 +424,7 @@ pub fn cdn_moves_once(app: &App) {
 }
 
 pub(super) fn save(app: &App, s: &XraySettings) {
-    app.db
-        .set("xray_cfg", &serde_json::to_string(s).unwrap_or_default());
+    app.db.save_json(SETTING, s);
 }
 
 /// A deleted user leaves the "only these users" lists of the inbounds. Its number goes to the next new

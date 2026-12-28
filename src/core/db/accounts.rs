@@ -7,20 +7,34 @@ impl Db {
         self.users_where("1", &[])
     }
 
+    /// `users` for a caller that must not take accounts that cannot be read for «nobody» (every server would lose its
+    /// users)
+    pub fn read_users(&self) -> Result<Vec<User>, String> {
+        self.read_users_where("1", &[])
+            .map_err(|e| format!("the accounts: {}", e))
+    }
+
     /// The accounts matching `cond` (a fixed SQL condition with `?` parameters), newest first; an error is logged
     /// and reads as none
     pub(super) fn users_where(&self, cond: &str, p: &[&dyn rusqlite::ToSql]) -> Vec<User> {
-        let r = self.with(|c| -> rusqlite::Result<Vec<User>> {
+        self.read_users_where(cond, p).unwrap_or_else(|e| {
+            eprintln!("db: reading users: {}", e);
+            vec![]
+        })
+    }
+
+    fn read_users_where(
+        &self,
+        cond: &str,
+        p: &[&dyn rusqlite::ToSql],
+    ) -> rusqlite::Result<Vec<User>> {
+        self.with(|c| {
             let mut s = c.prepare(&format!(
                 "SELECT {} FROM users WHERE {} ORDER BY id DESC",
                 USER_COLS, cond
             ))?;
             let v = s.query_map(p, User::from_row)?.collect();
             v
-        });
-        r.unwrap_or_else(|e| {
-            eprintln!("db: reading users: {}", e);
-            vec![]
         })
     }
 

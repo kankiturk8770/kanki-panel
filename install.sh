@@ -233,7 +233,7 @@ download_bin(){
     || die "Could not download kanki-panel.sha256, aborting (the binary was not verified)"
   (cd "$d" && sha256sum -c kanki-panel.sha256 >/dev/null) || die "Checksum mismatch, aborting"
   keep_sig "$d" "$base/kanki-panel.minisig" || die "Signature mismatch, aborting"
-  keep_prev
+  keep_prev "$d/kanki-panel"
   install -m 755 "$d/kanki-panel" "$BIN"
   rm -rf "$d"
   install_menu
@@ -241,7 +241,10 @@ download_bin(){
 }
 
 # the program that ran until now stays next to the new one (`kanki` › Go back to the previous version)
-keep_prev(){ if [ -x "$BIN" ] && "$BIN" version >/dev/null 2>&1; then cp -pf "$BIN" "$BIN.prev"; fi; }
+# keep_prev <the new program>: the same one installed once more changes nothing about the way back
+keep_prev(){
+  if [ -x "$BIN" ] && ! cmp -s "$BIN" "$1" && "$BIN" version >/dev/null 2>&1; then cp -pf "$BIN" "$BIN.prev"; fi
+}
 
 # only what the program itself needs; each core brings its own packages when it is installed
 base_packages(){

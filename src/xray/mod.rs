@@ -122,11 +122,16 @@ pub fn applied_ver() -> String {
         .unwrap_or_default()
 }
 
+/// The next deploy restarts Xray whatever it finds, until one did
+fn restart_due() -> Result<(), String> {
+    std::fs::write(FORCE_FILE, "1").map_err(|e| format!("cannot write {}: {}", FORCE_FILE, e))
+}
+
 /// The panel asked for a repair: the next deploy checks the Xray binary again (and reinstalls a
 /// missing or broken one right away), writes the service again and restarts Xray.
 pub fn repair_prep() -> Result<(), String> {
     state_dir()?;
-    std::fs::write(FORCE_FILE, "1").map_err(|e| format!("cannot write {}: {}", FORCE_FILE, e))?;
+    restart_due()?;
     install::forget_failure();
     if !run(BIN, &["version"], QUICK).0 {
         remove_file(BIN_VER_FILE)?;
@@ -205,9 +210,11 @@ pub fn deploy(
     cfg: Option<(&XrayCfg, &str)>,
     panel: Option<(&str, &str, &str)>,
 ) -> Result<(), String> {
-    let _api = live::api_lock();
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let old_domains = cert_domains_on_disk();
     let Some((c, ver)) = cfg else {
+        let _api = live::api_lock();
         return remove_all(old_domains);
     };
     // domains no inbound uses any more: their certificates are no longer renewed
@@ -243,6 +250,9 @@ pub fn deploy(
             return Err(format!("Xray refused the config: {}", last_line(&out)));
         }
     }
+    // only from here on: a download or a certificate may take minutes, and this server's reports ask the running Xray
+    // through the same lock (the panel showed the server as offline until it was done)
+    let _api = live::api_lock();
     let forced = std::path::Path::new(FORCE_FILE).exists();
     // what can change without a restart does (3.72: users; 4.3: inbounds, outbounds and rules too): a restart drops
     // everyone's connections. What stops half way is put right by one
@@ -261,6 +271,11 @@ pub fn deploy(
         }
     }
     if changed {
+        // stopped between here and the restart (an update of this program, a failed command): the next deploy must not
+        // take the file for what Xray runs
+        if !done {
+            restart_due()?;
+        }
         let tmp = format!("{}/config.new.json", CONF_DIR);
         std::fs::rename(&tmp, CONF_FILE)
             .map_err(|e| format!("cannot put {} in place: {}", CONF_FILE, e))?;

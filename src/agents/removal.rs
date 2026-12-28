@@ -13,7 +13,6 @@ pub(crate) struct Step {
     pub state: String,
     /// the last time the server was heard from (0 = never)
     pub(super) ping: i64,
-    pub(super) gone: u32,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -60,7 +59,6 @@ pub(crate) fn step(app: &App, server: &str, what: &str, tunnel: &str) -> Step {
         tunnel: tunnel.into(),
         state: state.into(),
         ping,
-        gone: 0,
     }
 }
 
@@ -73,7 +71,6 @@ pub(crate) fn node_step(id: &str, name: &str) -> Step {
         tunnel: String::new(),
         state: "wait".into(),
         ping: now(),
-        gone: 0,
     }
 }
 
@@ -170,6 +167,10 @@ pub(crate) fn drop_old_removed(app: &App) -> usize {
     let before = m.len();
     m.retain(|_, at| now() - *at < REMOVED_SECS);
     let n = before - m.len();
+    gone_told()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|id, _| m.contains_key(id));
     if n > 0 {
         save_removed(app, &m, removed_tokens(app));
     }
@@ -216,25 +217,33 @@ pub(super) fn note_gone(app: &App, server: &str) {
     }
 }
 
+/// How often each removed server was told «gone» since the panel started. Not kept in the removal the page follows: that
+/// one is in memory for an hour, and a server that was off when it was deleted may come back weeks later
+fn gone_told() -> &'static Mutex<HashMap<String, u32>> {
+    static G: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    G.get_or_init(Default::default)
+}
+
 /// Counts one «gone» answer to `server`; true with the one that ends its removal
 pub(super) fn step_gone(server: &str) -> bool {
-    let mut ended = false;
+    let n = {
+        let mut g = gone_told().lock().unwrap_or_else(|e| e.into_inner());
+        let n = g.entry(server.to_string()).or_default();
+        *n = n.saturating_add(1);
+        *n
+    };
     let mut r = removals().lock().unwrap_or_else(|e| e.into_inner());
-    for x in r.values_mut() {
-        for s in x
-            .steps
-            .iter_mut()
-            .filter(|s| s.server == server && s.what == "server")
-        {
-            s.ping = now();
-            s.gone += 1;
-            if s.gone >= TOLD && s.state != "done" {
-                s.state = "done".into();
-                ended = true;
-            }
+    for s in r
+        .values_mut()
+        .flat_map(|x| x.steps.iter_mut())
+        .filter(|s| s.server == server && s.what == "server")
+    {
+        s.ping = now();
+        if n >= TOLD {
+            s.state = "done".into();
         }
     }
-    ended
+    n == TOLD
 }
 
 /// Sets the state of a node's step in every removal that waits on it

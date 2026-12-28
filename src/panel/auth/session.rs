@@ -86,10 +86,12 @@ pub(super) fn identify_with(
     });
     if let Some((id, user)) = sess {
         if touch {
-            let _ = app.db.exec(
+            if let Err(e) = app.db.exec(
                 "UPDATE sessions SET last_seen=?1 WHERE id=?2",
                 &[&now(), &id],
-            );
+            ) {
+                eprintln!("auth: when a session was last used is not saved: {}", e);
+            }
         }
         return Some((user, vec!["admin".into()]));
     }
@@ -103,10 +105,12 @@ pub(super) fn identify_with(
     });
     if let Some((id, name, scopes)) = tok {
         if touch {
-            let _ = app.db.exec(
+            if let Err(e) = app.db.exec(
                 "UPDATE api_tokens SET last_used=?1 WHERE id=?2",
                 &[&now(), &id],
-            );
+            ) {
+                eprintln!("auth: when an API key was last used is not saved: {}", e);
+            }
         }
         return Some((
             format!("token:{}", name),
@@ -223,8 +227,7 @@ pub(super) async fn revoke_others(State(app): St, h: HeaderMap) -> Response {
         return r;
     }
     let cur = current_session_id(&app, &h);
-    let _ = app.db.exec("DELETE FROM sessions WHERE id<>?1", &[&cur]);
-    Json(json!({"ok": true})).into_response()
+    ended(app.db.exec("DELETE FROM sessions WHERE id<>?1", &[&cur]))
 }
 
 pub(super) async fn revoke_session(
@@ -235,6 +238,19 @@ pub(super) async fn revoke_session(
     if let Err(r) = check_session(&app, &h) {
         return r;
     }
-    let _ = app.db.exec("DELETE FROM sessions WHERE id=?1", &[&id]);
-    Json(json!({"ok": true})).into_response()
+    ended(app.db.exec("DELETE FROM sessions WHERE id=?1", &[&id]))
+}
+
+/// The answer after sign-ins or API keys were ended. One that could not be ended still works: that is never «done»
+pub(super) fn ended(r: Result<usize, String>) -> Response {
+    match r {
+        Ok(_) => Json(json!({"ok": true})).into_response(),
+        Err(e) => {
+            eprintln!("auth: not ended: {}", e);
+            crate::api::err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the database could not be written: nothing was ended, try again",
+            )
+        }
+    }
 }

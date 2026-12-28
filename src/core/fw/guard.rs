@@ -28,7 +28,7 @@ pub(super) fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies, Vec<Str
     }
     // what a roll back restores: without it the guard is not turned on
     let prior = read_policies()?;
-    let was = ufw_active();
+    let was = ufw_active()?;
     let have = added_rules();
     let mut added = vec![];
     for r in want.iter().filter(|r| !have.contains(*r)) {
@@ -72,7 +72,7 @@ pub(super) fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies, Vec<Str
             // ufw keeps its rules in its own chains; ours (VPN NAT and forwarding) stay as they were
             crate::sys::logged("firewall", "ufw", &["reload"], UFW_SECS);
         }
-        if !ufw_active() {
+        if !ufw_active()? {
             return Err("ufw did not turn on".into());
         }
         Ok(())
@@ -147,7 +147,16 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
         // on, and asked for still or not asked at all: the agent ticks with `None` while it cannot reach the
         // panel, so the deadline below runs on this server's own clock whether the panel answers or not
         Some(true) | None if st.guard.on => {
-            if !ufw_active() {
+            // ufw that does not answer for a moment is still on: taken for off, the server would open to all, and what the
+            // panel confirms or never confirmed would be passed over
+            let off = ufw_active().map_or_else(
+                |e| {
+                    eprintln!("firewall: taken as still on: {}", e);
+                    false
+                },
+                |on| !on,
+            );
+            if off {
                 // turned off by hand on the server: not turned on again behind the admin's back; the default
                 // policies are put back as they were before the guard (ufw keeps them for its next start)
                 if let Err(e) = undo(false, st.prior.as_ref()) {

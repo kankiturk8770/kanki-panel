@@ -302,7 +302,13 @@ pub async fn local_loop(app: Arc<App>) {
         if crate::migrate::frozen() {
             continue;
         }
-        let cfg = cfg_for(&app, "local");
+        let cfg = match cfg_for(&app, "local") {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("xray: this server's Xray is left as it is: {}", e);
+                continue;
+            }
+        };
         if cfg.is_none() && !std::path::Path::new(crate::xray::UNIT).exists() {
             continue;
         }
@@ -405,11 +411,15 @@ pub(super) async fn repair_server(
     if !s.servers.iter().any(|x| x.server == id) {
         return err(StatusCode::NOT_FOUND, "this server is not an Xray server");
     }
-    if cfg_for(&app, &id).is_none() {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "nothing runs on this server: Xray is off, or the server has no inbound that is on",
-        );
+    match cfg_for(&app, &id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "nothing runs on this server: Xray is off, or the server has no inbound that is on",
+            )
+        }
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
     repairs()
         .lock()

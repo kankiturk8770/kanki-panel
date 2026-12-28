@@ -3,7 +3,7 @@ use super::*;
 
 /// Traffic of each inbound (id -> bytes), kept across restarts until the admin resets it.
 pub fn ib_traffic(app: &App) -> HashMap<String, i64> {
-    serde_json::from_str(&app.db.get("xray_ibt")).unwrap_or_default()
+    app.db.json("xray_ibt")
 }
 
 /// Add what each inbound moved since the server's last report (its running totals by tag).
@@ -23,15 +23,27 @@ pub(super) fn count_inbounds(app: &App, sid: &str, st: &Value) {
     };
     let _one = ibt_lock();
     let key = format!("xray_ibprev_{}", sid);
-    let prev = serde_json::from_str::<Value>(&app.db.get(&key))
-        .ok()
-        .and_then(|v| read(&v))
-        .unwrap_or_default();
-    let new = crate::counted::moved(&prev, read(&st["before"]).as_ref(), &cur);
-    if new.is_empty() && prev.run == cur.run {
+    // (what cannot be read is not nothing: see `counted::cursor`)
+    let prev = match app.db.read_json::<Value>(&key) {
+        Ok(v) => Some(v.and_then(|v| read(&v)).unwrap_or_default()),
+        Err(e) => {
+            eprintln!("traffic of the inbounds: counted from here on again: {}", e);
+            None
+        }
+    };
+    let new = prev.as_ref().map_or_else(Vec::new, |p| {
+        crate::counted::moved(p, read(&st["before"]).as_ref(), &cur)
+    });
+    if new.is_empty() && prev.is_some_and(|p| p.run == cur.run) {
         return;
     }
-    let mut totals = ib_traffic(app);
+    let mut totals: HashMap<String, i64> = match app.db.read_json("xray_ibt") {
+        Ok(t) => t.unwrap_or_default(),
+        Err(e) => {
+            eprintln!("traffic of the inbounds: not counted: {}", e);
+            return;
+        }
+    };
     for (tag, bytes) in &new {
         if let Some(id) = tag.strip_prefix("in-") {
             let e = totals.entry(id.to_string()).or_default();
@@ -92,8 +104,13 @@ pub(super) fn start_again(app: &App, now: i64) {
 
 /// The totals of inbounds that no longer exist go; says which
 pub fn forget_inbound_totals(app: &App) -> Vec<String> {
-    let live: std::collections::HashSet<String> =
-        settings(app).inbounds.into_iter().map(|i| i.id).collect();
+    let live: std::collections::HashSet<String> = match read(app) {
+        Ok(s) => s.inbounds.into_iter().map(|i| i.id).collect(),
+        Err(e) => {
+            eprintln!("xray: the inbounds' traffic is left as it is: {}", e);
+            return vec![];
+        }
+    };
     let _one = ibt_lock();
     let mut totals = ib_traffic(app);
     let gone: Vec<String> = totals
@@ -133,7 +150,10 @@ pub fn ib_state(ib: &Inbound, used: i64) -> &'static str {
 
 /// The settings with only the inbounds that may run now.
 pub(super) fn runnable(app: &App) -> XraySettings {
-    let mut s = settings(app);
+    runnable_of(app, settings(app))
+}
+
+fn runnable_of(app: &App, mut s: XraySettings) -> XraySettings {
     let t = ib_traffic(app);
     // an inbound on a server whose role (gaming) does not run Xray neither runs nor gives links
     let mut allowed: HashMap<String, bool> = HashMap::new();
@@ -146,15 +166,17 @@ pub(super) fn runnable(app: &App) -> XraySettings {
     s
 }
 
-/// The Xray config of server `sid` and its version, or None when it runs no Xray.
-pub fn cfg_for(app: &App, sid: &str) -> Option<(XrayCfg, String)> {
-    if !runs_on(app, sid) {
-        return None;
+/// The Xray config of server `sid` and its version, or None when it runs no Xray. An Err says nothing about it: a
+/// server must never lose its Xray because the panel could not read what it should run
+pub fn cfg_for(app: &App, sid: &str) -> Result<Option<(XrayCfg, String)>, String> {
+    let s = read(app)?;
+    if !runs(app, &s, sid) {
+        return Ok(None);
     }
-    let s = runnable(app);
+    let s = runnable_of(app, s);
     let domain = server_domain(&s, sid);
     let c = XrayCfg {
-        config: build_config(&s, sid, &users_on(app, sid)),
+        config: build_config(&s, sid, &users_on(app, sid)?),
         version: s.version.clone(),
         certs: if domain.is_empty() {
             vec![]
@@ -163,5 +185,5 @@ pub fn cfg_for(app: &App, sid: &str) -> Option<(XrayCfg, String)> {
         },
     };
     let ver = sha256_hex(&serde_json::to_string(&c).unwrap_or_default())[..16].to_string();
-    Some((c, ver))
+    Ok(Some((c, ver)))
 }

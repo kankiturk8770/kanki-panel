@@ -231,7 +231,7 @@ async fn one_link_answers_every_app() {
         )
         .unwrap();
     let u = app.db.user(u.id).unwrap();
-    let path = format!("/sub/h/{}", crate::sublink::hash_of(&app, &u));
+    let path = format!("/sub/h/{}", crate::sublink::hash_of(&u));
     let get = |q: &str, ua: &str| {
         let r = axum::http::Request::get(format!("{}{}", path, q))
             .header("user-agent", ua)

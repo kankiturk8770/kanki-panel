@@ -310,7 +310,7 @@ fn a_list_that_cannot_be_read_removes_nothing() {
     assert!(app.db.get("exit_geo").contains("srv:s1"));
     assert_eq!(app.db.keys_with("xray_prev_"), ["xray_prev_s1"]);
     app.db.set("tun_servers", &good);
-    assert!(sweep(&app).is_empty());
+    assert_eq!(sweep(&app), Vec::<String>::new());
     assert!(!crate::access::agent_off(&app, "s1").is_empty());
 }
 

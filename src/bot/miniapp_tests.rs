@@ -215,7 +215,7 @@ fn a_link_is_one_the_apps_read() {
         page,
         format!(
             "https://panel.example.com/sub/h/{}",
-            crate::sublink::hash_of(&app, &u)
+            crate::sublink::hash_of(&u)
         )
     );
     assert!(!page.contains(&u.code));

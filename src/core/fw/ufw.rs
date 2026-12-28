@@ -106,17 +106,17 @@ pub(super) fn numbered(status: &str, r: &str) -> Vec<u32> {
     v
 }
 
-/// Deletes the allow rule `r` and says whether ufw really no longer has it. `ufw delete allow X` exits 0 even
-/// for a rule it does not find (one added as `proto udp to any port X`, with a comment, …): then the rule is
-/// deleted by its numbers.
-pub(super) fn ufw_delete(r: &str) -> bool {
+/// Deletes the allow rule `r` and says whether ufw really no longer has it (an error: ufw does not say). `ufw delete
+/// allow X` exits 0 even for a rule it does not find (one added as `proto udp to any port X`, with a comment, …): then the
+/// rule is deleted by its numbers.
+pub(super) fn ufw_delete(r: &str) -> Result<bool, String> {
     if !valid_rule(r) {
-        return false;
+        return Ok(false);
     }
     // its exit status says nothing (see above): what ufw lists afterwards does
     let (_, out) = ufw(&["--force", "delete", "allow", r]);
-    if !status_rules(&ufw_status()).contains(r) {
-        return true;
+    if !status_rules(&ufw_status()?).contains(r) {
+        return Ok(true);
     }
     eprintln!(
         "firewall: {} is still listed after deleting it ({}); deleting it by number",
@@ -132,7 +132,7 @@ pub(super) fn ufw_delete(r: &str) -> bool {
             UFW_SECS,
         );
     }
-    !status_rules(&ufw_status()).contains(r)
+    Ok(!status_rules(&ufw_status()?).contains(r))
 }
 
 /// The port ranges the panel gives Kanki's cores (WireGuard/AmneziaWG, Hysteria2) and the system's outgoing range (an
@@ -160,18 +160,16 @@ pub(super) fn ufw(args: &[&str]) -> (bool, String) {
     crate::sys::run("ufw", args, UFW_SECS)
 }
 
-/// `ufw status` (empty when ufw cannot be asked)
-pub(super) fn ufw_status() -> String {
+/// `ufw status`. An error when ufw does not answer (another program holds its lock, out of time): that is not «off»
+pub(super) fn ufw_status() -> Result<String, String> {
     let (ok, out) = ufw(&["status"]);
     if ok {
-        out
-    } else {
-        eprintln!(
-            "firewall: ufw status failed: {}",
-            crate::sys::last_line(&out)
-        );
-        String::new()
+        return Ok(out);
     }
+    Err(format!(
+        "ufw status failed: {}",
+        crate::sys::last_line(&out)
+    ))
 }
 
 /// Allow `r` ("443/tcp") in ufw: false (and logged) when ufw refused it
@@ -189,11 +187,17 @@ pub fn delete_rule(r: &str) -> bool {
         eprintln!("firewall: {} is SSH: it stays open", r);
         return false;
     }
-    let gone = ufw_delete(r);
-    if !gone {
-        eprintln!("firewall: {} could not be deleted from ufw", r);
+    match ufw_delete(r) {
+        Ok(true) => true,
+        Ok(false) => {
+            eprintln!("firewall: {} could not be deleted from ufw", r);
+            false
+        }
+        Err(e) => {
+            eprintln!("firewall: is {} deleted? {}", r, e);
+            false
+        }
     }
-    gone
 }
 
 /// Allow `r` when ufw is installed and on (a moved port of a core): with ufw off nothing is closed anyway
@@ -202,15 +206,16 @@ pub fn allow_if_active(r: &str) -> bool {
         eprintln!("firewall: {:?} is not a rule", r);
         return false;
     }
-    !ufw_here() || !ufw_active() || ufw_allow(r)
+    // (ufw notes a rule while it is off as well)
+    !ufw_here() || ufw_active() == Ok(false) || ufw_allow(r)
 }
 
 pub(super) fn ufw_here() -> bool {
     crate::sys::have("ufw")
 }
 
-pub(super) fn ufw_active() -> bool {
-    is_active(&ufw_status())
+pub(super) fn ufw_active() -> Result<bool, String> {
+    ufw_status().map(|s| is_active(&s))
 }
 
 /// `ufw status` says it is on

@@ -182,7 +182,7 @@ function kPrompt(title,o){o=o||{};if(ASK)askEnd(null);return new Promise(functio
 
 // ---------------------------------------------------------------- a state, a technical value
 // g good, y needs a look, r broken, b for information, '' neutral
-function kBadge(text,c){return '<span class="kbdg '+(c||'')+'"><i></i>'+text+'</span>'}
+function kBadge(text,c){return '<span class="kbdg '+(c||'')+'"><i></i>'+esc(text)+'</span>'}
 // an address, a port, a version, a size: left to right, in the technical face, never turned around by the Persian around it
 function kTech(v){return '<bdi class="tech">'+esc(v==null||v===''?'—':v)+'</bdi>'}
 // a value with its copy button; k = what is copied when it is not the text itself

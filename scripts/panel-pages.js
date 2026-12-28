@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Every page and every form of the panel, opened in a headless Chromium against a recorded API (sample data, no
-// server): Persian and English, night and day, a phone and a desktop. It fails on a script error, a request the sample
+// server): Persian and English, night and day, a phone and a desktop; and once more with a text in every field that tries
+// to become HTML or script (a server someone broke into can report any text). It fails on a script error, a request the sample
 // API does not know, a page wider than its screen, text cut off in a button, a digit that is not an English one, and a
 // text without its Persian.
 // Usage: node scripts/panel-pages.js [page …]    SHOTS=<dir> keeps a picture of each.
@@ -22,7 +23,7 @@ const FONT = fs.readFileSync(path.join(ROOT, 'assets/fonts/vazirmatn.woff'));
 const SHOTS = process.env.SHOTS || '';
 const NOW = Math.floor(Date.now() / 1000);
 const GB = 2 ** 30;
-const TABS = Math.min(8, Math.max(2, require('os').cpus().length + 2));
+const TABS = Math.min(12, require('os').cpus().length * 3);
 const bad = [];
 const fail = (where, what) => { bad.push(`${where}: ${what}`); };
 
@@ -140,7 +141,31 @@ const VIEWS = [
   { name: 'd', width: 1366, height: 850, lang: 'fa', theme: 'dark' },
   { name: 'l', width: 1280, height: 800, lang: 'fa', theme: 'light' },
   { name: 'e', width: 1366, height: 850, lang: 'en', theme: 'light' },
+  { name: 'x', width: 390, height: 844, lang: 'fa', theme: 'dark', hostile: () => false, otherIds: true },
+  // (the ids too, so what a view opens by its id may not be there: `otherIds`)
+  // the same with the fields that pick what is drawn left as they are: the other branches are drawn too
+  { name: 'y', width: 1366, height: 850, lang: 'en', theme: 'dark', hostile: (k) => PICKS.has(k) },
 ];
+
+// ------------------------------------------------------------------ a text that tries to get in
+const HOSTILE = `x"'><img class=got-in src=x>');gotIn('`;
+const PICKS = new Set(('id key kind state tier service transport mode network security protocol status lang theme color level what unit core via role loc cc entry exit node '
+  + 'sid server outbound inbound members default_out tag how code current_session proto').split(' '));
+function hostile(v, keep, k) {
+  if (typeof v === 'string') return keep(k) ? v : v + HOSTILE;
+  if (Array.isArray(v)) return v.map((x) => hostile(x, keep, k));
+  return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([n, x]) => [n, hostile(x, keep, n)])) : v;
+}
+// in the page: an element made of it, or a handler or an address it got out of its text in
+function gotIn() {
+  const out = [], e = document.querySelector('.got-in');
+  if (e) out.push(`a text of a server or a user became HTML in ${e.parentElement.tagName}.${e.parentElement.className}`);
+  for (const el of document.querySelectorAll('*')) for (const a of el.attributes) {
+    if (/^on/.test(a.name) && /(^|[^\\])'\);gotIn\(/.test(a.value)) out.push(`a text got out into the script of ${a.name}: ${a.value.slice(0, 90)}`);
+    if (/^(href|src)$/.test(a.name) && /^\s*javascript:/i.test(a.value)) out.push(`a javascript: address in ${a.name}`);
+  }
+  return [...new Set(out)];
+}
 
 // the page script with one more line in t(): it notes every text asked for in Persian that has none (whatever builds its key);
 // names stay as they are
@@ -199,14 +224,19 @@ async function check(v, cx, [name, hash, act]) {
     if (u.pathname === '/api/qr') return send('image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><path d="M1 1h7v7H1zM21 1h7v7h-7zM1 21h7v7H1zM11 11h8v8h-8z"/></svg>');
     const a = r.request().method() === 'GET' ? answer(u) : { ok: true };
     if (a === undefined) { fail(where, `unknown request ${r.request().method()} ${u.pathname}`); return r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }); }
-    return send('application/json', JSON.stringify(a));
+    return send('application/json', JSON.stringify(v.hostile ? hostile(a, v.hostile) : a));
   });
   await p.goto('https://panel.example.com/admin' + hash);
   try {
     await p.waitForSelector('#pg > *', { timeout: 8000 });
     await p.waitForTimeout(350);
     if (act) { await p.evaluate(act); await p.waitForTimeout(350); }
-  } catch (e) { fail(where, `did not open: ${e.message.split('\n')[0]}`); }
+  } catch (e) { if (!v.otherIds) fail(where, `did not open: ${e.message.split('\n')[0]}`); }
+  if (v.hostile) {
+    if (!(await p.$('#pg > *'))) fail(where, 'the page is empty');
+    (await p.evaluate(gotIn)).forEach((x) => fail(where, x));
+    return p.close();
+  }
   const r = await p.evaluate((list) => {
     const w = document.documentElement.clientWidth, out = [];
     if (document.documentElement.scrollWidth > w + 1) {

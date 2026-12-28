@@ -165,15 +165,19 @@ pub(super) fn le_restore(tgz: &str, le_dir: &str) -> Result<usize, String> {
             let ld = dst.join("live").join(&d);
             std::fs::create_dir_all(&ld).map_err(|e| e.to_string())?;
             for (name, t) in links {
-                let _ = std::os::unix::fs::symlink(&t, ld.join(&name));
+                let at = ld.join(&name);
+                std::os::unix::fs::symlink(&t, &at)
+                    .map_err(|e| format!("{}: {}", at.display(), e))?;
             }
             let conf = src.join("renewal").join(format!("{}.conf", d));
             if std::fs::symlink_metadata(&conf)
                 .map(|m| m.is_file())
                 .unwrap_or(false)
             {
-                let _ = std::fs::create_dir_all(dst.join("renewal"));
-                let _ = std::fs::copy(&conf, dst.join("renewal").join(format!("{}.conf", d)));
+                let at = dst.join("renewal").join(format!("{}.conf", d));
+                std::fs::create_dir_all(dst.join("renewal"))
+                    .and_then(|_| std::fs::copy(&conf, &at))
+                    .map_err(|e| format!("{}: {}", at.display(), e))?;
             }
             n += 1;
         }
@@ -182,14 +186,19 @@ pub(super) fn le_restore(tgz: &str, le_dir: &str) -> Result<usize, String> {
             copy_tree(&acc, &dst.join("accounts"), 0).map_err(|e| e.to_string())?;
         }
         // the private keys stay readable by root only
-        let _ = Command::new("chmod")
-            .args([
-                "-R",
-                "go-rwx",
-                &format!("{}/archive", le_dir),
-                &format!("{}/accounts", le_dir),
-            ])
-            .output();
+        for d in ["archive", "accounts"].map(|d| dst.join(d)) {
+            if d.exists() {
+                let o = Command::new("chmod")
+                    .args(["-R", "go-rwx"])
+                    .arg(&d)
+                    .output()
+                    .map_err(|e| format!("chmod: {}", e))?;
+                if !o.status.success() {
+                    let why = String::from_utf8_lossy(&o.stderr);
+                    return Err(format!("{}: {}", d.display(), why.trim()));
+                }
+            }
+        }
         Ok(n)
     })();
     let _ = std::fs::remove_dir_all(&tmp);

@@ -30,23 +30,15 @@ const MAX_CODE: usize = 128;
 /// The kinds a hashed or header link may ask for
 pub const KINDS: &[&str] = &["raw", "json", "xray", "xjson", "v2", "v2qr"];
 
-/// This panel's link key, read (or made, the first time) once per process: every link hashed here uses
-/// the same key, and a request reads no setting for it. A restore starts the panel again, so a key from a
-/// backup is read then.
-fn link_key(app: &App) -> &'static str {
-    static K: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    K.get_or_init(|| {
-        let k = app.db.get(KEY_SETTING);
-        if k.len() >= 32 {
-            return k;
-        }
-        let k = crate::util::rand_token(48);
-        app.db.set(KEY_SETTING, &k);
-        if app.db.get(KEY_SETTING) != k {
-            eprintln!("sublink: the new link key was not saved: links change at the next start");
-        }
-        k
-    })
+static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// This panel's link key, read (or made, the first time) at its start: every link hashed here uses the same key, and a
+/// request reads no setting for it. A restore starts the panel again, so a key from a backup is read then. One that is
+/// there and cannot be read stops the start: with a new one every link the users have would be dead.
+pub fn init(db: &crate::db::Db) -> Result<(), String> {
+    let k = crate::creds::kept_key(db, KEY_SETTING)?;
+    KEY.get_or_init(|| k);
+    Ok(())
 }
 
 fn hash_with(key: &str, code: &str) -> String {
@@ -59,8 +51,10 @@ fn hash_with(key: &str, code: &str) -> String {
 }
 
 /// The hashed form of an account's code
-pub fn hash_of(app: &App, u: &User) -> String {
-    hash_with(link_key(app), &u.sub_code())
+pub fn hash_of(u: &User) -> String {
+    KEY.get()
+        .map(|k| hash_with(k, &u.sub_code()))
+        .unwrap_or_default()
 }
 
 /// Whether `h` has the form of a hashed link (anything else is refused before any lookup)
@@ -111,7 +105,7 @@ pub fn user_by_hash(app: &App, h: &str) -> Option<User> {
     if !valid_hash(h) {
         return None;
     }
-    let key = link_key(app);
+    let key = KEY.get()?;
     let db = std::ptr::from_ref(&app.db) as usize;
     let mut g = index().lock().unwrap_or_else(|e| e.into_inner());
     let id = match g.ids.get(h).copied().filter(|_| g.db == db) {
@@ -177,7 +171,7 @@ mod tests {
             .create_user("hash-b", 0.0, 0, 1, "xray,hy2", "", "", 0)
             .unwrap();
         let (a, b) = (ua.id, ub.id);
-        let (ha, hb) = (hash_of(&app, &ua), hash_of(&app, &ub));
+        let (ha, hb) = (hash_of(&ua), hash_of(&ub));
         assert!(valid_hash(&ha) && ha != hb && !ha.contains(&ua.code));
         assert_eq!(user_by_hash(&app, &ha).map(|u| u.id), Some(a));
         assert_eq!(user_by_hash(&app, &hb).map(|u| u.id), Some(b));
@@ -189,7 +183,7 @@ mod tests {
             )
             .unwrap();
         assert!(user_by_hash(&app, &ha).is_none());
-        let fresh = hash_of(&app, &app.db.user(a).unwrap());
+        let fresh = hash_of(&app.db.user(a).unwrap());
         std::thread::sleep(std::time::Duration::from_millis(10));
         // (a rebuild waits a few seconds after the last one: the hash of an account made just now is
         // found once the index is rebuilt)

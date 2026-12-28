@@ -111,7 +111,7 @@ async fn the_pages_take_their_own_media_and_say_kanki_vpn() {
         .db
         .create_user("vpn1", 10.0, 30, 1, "xray,hy2", "", "", 0)
         .unwrap();
-    let path = format!("/sub/h/{}", crate::sublink::hash_of(&app, &u));
+    let path = format!("/sub/h/{}", crate::sublink::hash_of(&u));
     let (st, h, b) = get(
         &app,
         &path,

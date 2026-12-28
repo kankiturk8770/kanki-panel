@@ -117,7 +117,7 @@ function siState(r){if(!r.server)return '';var st=r.status||{},cdays=st.cert_end
   ok=r.ready&&st.active!==false&&!cbad,rows=[];
  if(ok)rows.push(kBadge(t('Working'),'g')+(cdays!==null?' <span class="muted">'+t('SSL ends in {n} days').replace('{n}',cdays)+'</span>':''));
  else rows.push(err?kBadge(t('SSL problem'),'r')+' <span class="ferr">'+esc(t(err))+'</span>':kBadge(t('Waiting'),'y')+' '+t('Waiting for the server: getting SSL and starting the listener…'));
- if(r.mode)rows.push(t('Relay mode')+': '+t({passthrough:'TLS passthrough (the Iran server sees nothing)',acme:'Taking the certificate on the panel…',terminate:'TLS on the Iran server (update its agent for passthrough)'}[r.mode]||r.mode));
+ if(r.mode)rows.push(t('Relay mode')+': '+t({passthrough:'TLS passthrough (the Iran server sees nothing)',acme:'Taking the certificate on the panel…',terminate:'TLS on the Iran server (update its agent for passthrough)'}[r.mode]||'Waiting'));
  if(r.tunnel=='down'||r.tunnel=='missing')rows.push(t('Tunnel to the panel')+': '+kBadge(t(r.tunnel=='missing'?'not made yet':'down'),'r')+siWhy(r));
  return '<div class="si-st">'+rows.map(function(x){return '<div>'+x+'</div>'}).join('')+'</div>'+(err?kFold(t('Why SSL is not taken'),'<ul class="klist">'+
    ['The domain\'s A record must point to this Iran server\'s IP, without a CDN.','Port 80 of the server must be open from abroad, in the data center\'s firewall too.','Port 80 busy: the error names the program. If a tunnel carries port 80, take it out of it.','It tries again by itself; after fixing the cause press «Try SSL again».'].map(function(x){return '<li>'+esc(t(x))+'</li>'}).join('')+

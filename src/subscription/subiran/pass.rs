@@ -146,7 +146,7 @@ pub(crate) async fn pass_one(
     let peer = tcp.peer_addr().map_err(|e| e.to_string())?;
     let local = tcp.local_addr().map_err(|e| e.to_string())?;
     let Some((hello, name)) = read_hello(&mut tcp).await else {
-        return Err("no TLS hello".into());
+        return Err(HUNG_UP.into());
     };
     if name != domain.trim().to_ascii_lowercase() {
         return Err("another server name".into());
@@ -365,7 +365,7 @@ pub(super) async fn serve_pass(c: SubCfg, status: Arc<Mutex<Value>>) {
             let (d, up) = (c.domain.clone(), c.passthrough.clone());
             tokio::spawn(async move {
                 if let Err(e) = pass_one(tcp, &d, &up).await {
-                    if e != "another server name" {
+                    if e != HUNG_UP && e != "another server name" {
                         eprintln!("subscription: {}", e);
                     }
                 }
@@ -421,12 +421,18 @@ pub async fn panel_loop(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     loop {
         tick.tick().await;
-        let s = settings(&app);
-        let m = mode(&s);
         // the panel is moving to another server: no certificate is taken here meanwhile
         if crate::migrate::frozen() {
             continue;
         }
+        let s = match read(&app) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("subscription relay: left as it is: {}", e);
+                continue;
+            }
+        };
+        let m = mode(&s);
         // the link moved to another domain, or it is off (its server was deleted): the panel's certificate of the old
         // domain goes. It was renewed for ever, and each time failed and said so
         let keep = if on(&s) {

@@ -371,7 +371,7 @@ async fn the_one_link_serves_v2ray_clients_and_browsers() {
         .db
         .create_user("one1", 10.0, 30, 2, "xray,hy2", "", "", 0)
         .unwrap();
-    let path = format!("/sub/h/{}", crate::sublink::hash_of(&app, &u));
+    let path = format!("/sub/h/{}", crate::sublink::hash_of(&u));
     let get = |ua: &'static str| {
         let (app, path) = (app.clone(), path.clone());
         async move {

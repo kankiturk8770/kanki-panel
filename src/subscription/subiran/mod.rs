@@ -187,13 +187,19 @@ pub fn verified_client(
     crate::sign::remember_relay(&nonce.to_ascii_lowercase(), ts, now).then_some(client)
 }
 
+const SETTING: &str = "sub_iran";
+
 pub fn settings(app: &App) -> SubIran {
-    serde_json::from_str(&app.db.get("sub_iran")).unwrap_or_default()
+    app.db.json(SETTING)
+}
+
+/// `settings` for a caller that must not take settings that cannot be read for «switched off»
+pub(crate) fn read(app: &App) -> Result<SubIran, String> {
+    Ok(app.db.read_json(SETTING)?.unwrap_or_default())
 }
 
 fn save(app: &App, s: &SubIran) {
-    app.db
-        .set("sub_iran", &serde_json::to_string(s).unwrap_or_default());
+    app.db.save_json(SETTING, s);
 }
 
 /// The link is switched off: what is left are the token and the tunnel (`reconcile_tunnel` deletes it by its id)
@@ -411,14 +417,14 @@ pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
     }
 }
 
-/// The listener config for the agent of server `sid` (Null = none there).
-pub fn cfg_for(app: &App, sid: &str) -> Value {
-    let s = settings(app);
+/// The listener config for the agent of server `sid` (Null = none there). An Err says nothing about it.
+pub fn cfg_for(app: &App, sid: &str) -> Result<Value, String> {
+    let s = read(app)?;
     if !on(&s) || s.server != sid {
-        return Value::Null;
+        return Ok(Value::Null);
     }
     let m = mode(&s);
-    json!(SubCfg {
+    Ok(json!(SubCfg {
         domain: s.domain.clone(),
         port: s.port,
         upstream: format!("127.0.0.1:{}", LOCAL_PORT),
@@ -429,7 +435,7 @@ pub fn cfg_for(app: &App, sid: &str) -> Value {
         } else {
             String::new()
         },
-    })
+    }))
 }
 
 fn last_status() -> &'static Mutex<HashMap<String, Value>> {

@@ -1,6 +1,9 @@
 //! The panel's Xray page: inbounds, and what is shown and tested of them.
 use super::*;
 
+/// The largest zip of Xray-core the panel takes from GitHub to hand to its servers
+const XRAY_ZIP_MAX: usize = 128 << 20;
+
 /// `base`, or `base-2`, `base-3` … so no two inbounds (other than `id` itself) share a name
 pub(super) fn unique_remark(list: &[Inbound], id: &str, base: &str) -> String {
     let taken = |n: &str| {
@@ -505,7 +508,11 @@ pub(super) async fn inbound_preview(
     let Some(ib) = s.inbounds.iter().find(|x| x.id == id) else {
         return err(StatusCode::NOT_FOUND, "no such inbound");
     };
-    let mut v = inbound_json(ib, &users_on(&app, &ib.server));
+    let users = match users_on(&app, &ib.server) {
+        Ok(l) => l,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let mut v = inbound_json(ib, &users);
     mask_private(&mut v);
     Json(v).into_response()
 }
@@ -749,7 +756,11 @@ pub(super) async fn preview(State(app): St, h: HeaderMap, Path(id): Path<String>
     guard!(app, h, "nodes");
     // what the server really gets (no stopped inbounds, certificates filled in)
     let s = runnable(&app);
-    let mut v = build_config(&s, &id, &users_on(&app, &id));
+    let users = match users_on(&app, &id) {
+        Ok(l) => l,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let mut v = build_config(&s, &id, &users);
     mask_private(&mut v);
     Json(v).into_response()
 }
@@ -828,14 +839,17 @@ pub(super) async fn agent_xraybin(
                         Ok(h) => h,
                         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
                     };
-                    let got = match http
-                        .get(crate::xray::release_url(crate::release::XRAY_VERSION, zip))
-                        .send()
-                        .await
-                    {
-                        Ok(r) if r.status().is_success() => r.bytes().await.ok(),
-                        _ => None,
+                    let url = crate::xray::release_url(crate::release::XRAY_VERSION, zip);
+                    let got = match http.get(url).send().await {
+                        Ok(r) if r.status().is_success() => {
+                            crate::util::body_capped(r, XRAY_ZIP_MAX).await
+                        }
+                        Ok(r) => Err(format!("GitHub answered {}", r.status())),
+                        Err(e) => Err(e.to_string()),
                     };
+                    let got = got
+                        .inspect_err(|e| eprintln!("xray: {} for a server: {}", zip, e))
+                        .ok();
                     let Some(got) = got.filter(|b| crate::release::matches(b, want)) else {
                         return err(
                             StatusCode::BAD_GATEWAY,
@@ -854,7 +868,7 @@ pub(super) async fn agent_xraybin(
                         Ok(Err(e)) => eprintln!("xray: {}: {}", cache, e),
                         Err(e) => eprintln!("xray: {}: the write task failed: {}", cache, e),
                     }
-                    got.to_vec()
+                    got
                 }
             }
         }

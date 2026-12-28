@@ -74,9 +74,11 @@ impl Tally {
         let new: Vec<(String, i64)> = match &resp.hy2_count {
             Some(cur) => {
                 let key = format!("hy2_prev_{}", node);
-                let prev: Counted = serde_json::from_str(&app.db.get(&key)).unwrap_or_default();
-                let new = crate::counted::moved(&prev, resp.hy2_before.as_ref(), cur);
-                if !new.is_empty() || prev.run != cur.run {
+                let prev = crate::counted::cursor(app, &key);
+                let new = prev.as_ref().map_or_else(Vec::new, |p| {
+                    crate::counted::moved(p, resp.hy2_before.as_ref(), cur)
+                });
+                if !new.is_empty() || prev.is_none_or(|p| p.run != cur.run) {
                     match serde_json::to_string(cur) {
                         Ok(v) => self.cursors.push((key, v)),
                         Err(e) => {

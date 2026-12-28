@@ -467,8 +467,10 @@ impl Db {
                 },
             )
             .optional()
-            .ok()
-            .flatten()
+        })
+        .unwrap_or_else(|e| {
+            eprintln!("db: the {} keys of user {} on {}: {}", proto, user_id, node, e);
+            None
         })
     }
 

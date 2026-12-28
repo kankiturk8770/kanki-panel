@@ -16,6 +16,21 @@ Deleting a server, its VPN part, its agent, a tunnel, an Xray or an inbound now 
 - A list of servers that cannot be read (a damaged database) is never taken for «no servers»: nothing is cleaned then.
 - What users used, sales, and the record of what admins did stay as they were.
 
+A second look at the panel, the agents, the cores and the connections found these, and they are fixed:
+
+- Something that cannot be read for a moment (a damaged value, a busy database) is no longer taken for «nothing». Before, one
+  damaged account could throw every user off every server, and a damaged setting could be overwritten by an empty one. Now the
+  servers keep what they have, nothing is overwritten, and the panel says what it is; after an update it goes back to the
+  previous version by itself.
+- The firewall guard stays on when ufw does not answer for a moment; before, the panel took it for switched off and opened the
+  server. A port ufw did not take is asked for again a minute later.
+- A tunnel just made or changed no longer disappears from the page for some seconds.
+- While Xray is being installed or gets a certificate, its server no longer looks switched off.
+- «Go back to the previous version» works also after the same version was installed twice (a server with both the VPN part and
+  the agent did that with every update).
+- Signing out other sessions, or deleting an API key, is called done only when it is.
+- A server that was taken over can no longer put its own script into the firewall page of the panel.
+
 # v4.6.1 — what the servers and the panel say to each other
 
 A review of every connection: panel and servers, tunnels, subscription links, and what goes out to the internet.

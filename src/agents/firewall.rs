@@ -64,6 +64,41 @@ async fn list(State(app): St, h: HeaderMap) -> Response {
     Json(json!({ "servers": out })).into_response()
 }
 
+/// At most this many ports and rules of one server are kept, and this much of a rule's text
+const MAX_RULES: usize = 400;
+const MAX_RULE_TEXT: usize = 200;
+
+/// The firewall as a server reported it, with only what the panel knows: a port is a port. A server someone broke into
+/// must not reach the admin's page through a text it made up
+pub(super) fn clean(fw: &Value) -> Value {
+    let text = |v: &Value| -> Option<String> {
+        v.as_str().map(|s| s.chars().take(MAX_RULE_TEXT).collect())
+    };
+    let list = |k: &str| fw[k].as_array().into_iter().flatten().take(MAX_RULES);
+    let ports: Vec<Value> = list("ports")
+        .filter_map(|p| {
+            let rule = p[0].as_str().filter(|r| crate::fw::valid_rule(r))?;
+            let of = p[1].as_array().into_iter().flatten().take(MAX_RULES);
+            Some(json!([rule, of.filter_map(text).collect::<Vec<_>>()]))
+        })
+        .collect();
+    let unused: Vec<&str> = list("unused")
+        .filter_map(|r| r.as_str().filter(|r| crate::fw::valid_rule(r)))
+        .collect();
+    json!({
+        "active": fw["active"] == true,
+        "ufw": fw["ufw"] == true,
+        "guard": {
+            "on": fw["guard"]["on"] == true,
+            "confirmed": fw["guard"]["confirmed"] == true,
+            "note": text(&fw["guard"]["note"]).unwrap_or_default(),
+        },
+        "ports": ports,
+        "unused": unused,
+        "manual": list("manual").filter_map(text).collect::<Vec<_>>(),
+    })
+}
+
 /// What the panel saw just before it asked a server for the guard: the tunnels up then (they must stay
 /// up) and when; the server's node must sync after that too
 #[derive(Clone)]

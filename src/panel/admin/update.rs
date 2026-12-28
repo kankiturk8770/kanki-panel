@@ -98,7 +98,7 @@ pub(super) async fn update_check(
 }
 
 /// The largest program an update downloads
-pub(super) const UPDATE_MAX: usize = 256 << 20;
+pub(crate) const UPDATE_MAX: usize = 256 << 20;
 
 /// Download, verify the minisign signature (3.69: with the key built into this program, before the file is ever
 /// started), verify sha256, swap binary, restart

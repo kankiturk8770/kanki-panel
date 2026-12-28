@@ -20,14 +20,22 @@ pub fn prev_of(program: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Before a new program takes the place of `program`: the running one is kept
-pub fn keep_prev(program: &Path) -> Result<(), String> {
-    if !program.exists() {
+/// Before `next` takes the place of `program`: the one that is there is kept. The same one put in once more (the node and
+/// the agent of one server both bring an update, or one is asked for twice) leaves the way back as it is: kept too, it
+/// would be a way back to itself
+pub fn keep_prev(program: &Path, next: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let now = match std::fs::read(program) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {}", program.display(), e)),
+    };
+    if now == next {
         return Ok(());
     }
     let prev = prev_of(program);
-    std::fs::copy(program, &prev)
-        .map(|_| ())
+    std::fs::write(&prev, now)
+        .and_then(|()| std::fs::set_permissions(&prev, std::fs::Permissions::from_mode(0o755)))
         .map_err(|e| format!("{}: {}", prev.display(), e))
 }
 
@@ -143,7 +151,7 @@ mod tests {
         std::fs::write(&bin, "old").unwrap();
         // no update: nothing is counted
         assert_eq!(count_start(&pending, &bin), Ok(Start::Usual));
-        keep_prev(&bin).unwrap();
+        keep_prev(&bin, b"the next one").unwrap();
         std::fs::write(&bin, "new").unwrap();
         std::fs::write(&pending, r#"{"from":"1.0.0","starts":0}"#).unwrap();
         for i in 1..=MAX_STARTS {

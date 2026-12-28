@@ -29,6 +29,18 @@ impl Counted {
     }
 }
 
+/// The cursor kept in setting `key`, for what a report adds to it. None = it is there and cannot be read: how much of
+/// `now` was counted before is not known, so nothing of it counts and the cursor starts again at `now`
+pub fn cursor(app: &crate::App, key: &str) -> Option<Counted> {
+    match app.db.read_json(key) {
+        Ok(c) => Some(c.unwrap_or_default()),
+        Err(e) => {
+            eprintln!("traffic: counted from here on again: {}", e);
+            None
+        }
+    }
+}
+
 /// What moved since the cursor `prev`: the rest of the process `before` this one, when the cursor still stands in it, and
 /// what this one counted
 pub fn moved(prev: &Counted, before: Option<&Counted>, now: &Counted) -> Vec<(String, i64)> {

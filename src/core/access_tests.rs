@@ -232,14 +232,18 @@ async fn xray_follows_the_role_of_its_machine() {
         .db
         .user(user(&app, "xr", "xray,hy2", Tier::Basic))
         .unwrap();
-    assert!(crate::xray::panel::cfg_for(&app, "local").is_some());
+    assert!(crate::xray::panel::cfg_for(&app, "local")
+        .unwrap()
+        .is_some());
     assert_eq!(crate::api::xray_confs(&app, &u).len(), 1);
 
     app.db
         .exec("UPDATE nodes SET role='gaming' WHERE id='local'", &[])
         .unwrap();
     // a gaming machine runs no Xray: no config, no links, no new Xray server or inbound on it
-    assert!(crate::xray::panel::cfg_for(&app, "local").is_none());
+    assert!(crate::xray::panel::cfg_for(&app, "local")
+        .unwrap()
+        .is_none());
     assert!(crate::api::xray_confs(&app, &u).is_empty());
     let (st, _) = call(
         &app,
@@ -884,7 +888,7 @@ async fn one_switch_per_core_on_each_server() {
         ..Default::default()
     });
     app.db.set("xray_cfg", &serde_json::to_string(&xs).unwrap());
-    assert!(crate::xray::panel::cfg_for(&app, "a2").is_some());
+    assert!(crate::xray::panel::cfg_for(&app, "a2").unwrap().is_some());
     let (st, v) = set("a2", json!({"xray": false, "hy2": false})).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
@@ -894,12 +898,12 @@ async fn one_switch_per_core_on_each_server() {
         ),
         (Some(false), Some(false))
     );
-    assert!(crate::xray::panel::cfg_for(&app, "a2").is_none());
+    assert!(crate::xray::panel::cfg_for(&app, "a2").unwrap().is_none());
     assert_eq!(crate::xray::panel::settings(&app).inbounds.len(), 1);
     assert!(crate::cores::is_off(&app, "n2", "hy2"));
     let (_, v) = set("a2", json!({"xray": true})).await;
     assert_eq!(v["state"]["cores"]["xray"]["on"], true);
-    assert!(crate::xray::panel::cfg_for(&app, "a2").is_some());
+    assert!(crate::xray::panel::cfg_for(&app, "a2").unwrap().is_some());
     // a role still has the last word: nothing changes when one asked core is not allowed
     app.db
         .exec("UPDATE nodes SET role='gaming' WHERE id='n2'", &[])
@@ -1149,7 +1153,7 @@ async fn the_subscription_works_without_its_code_in_the_url() {
     // the hash of one account never opens another; a guessed hash, a wrong code, no header, an unknown kind:
     // the same plain 404
     let o = app.db.user(other).unwrap();
-    let oh = crate::sublink::hash_of(&app, &o);
+    let oh = crate::sublink::hash_of(&o);
     let (_, _, ob) = get_raw(&app, &format!("/sub/h/{}/v2", oh)).await;
     assert_ne!(lines_of(&ob), lines_of(&by_code));
     let wrong_code = format!("kanki-{}-0000000000000000000", u.id);

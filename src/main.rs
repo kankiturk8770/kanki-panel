@@ -73,6 +73,8 @@ mod cleanup;
 mod limit;
 #[path = "panel/migrate.rs"]
 mod migrate;
+#[path = "panel/stored.rs"]
+mod stored;
 
 // servers: VPN servers (add, edit, remove), cores on/off per server, the second config through a tunnel, exit country (src/servers)
 #[path = "servers/awgset.rs"]
@@ -192,6 +194,8 @@ pub struct App {
     pub http: reqwest::Client,
     /// pinned (TOFU) clients for nodes with self-signed certificates, one per node
     pub pin_clients: Mutex<HashMap<String, Arc<reqwest::Client>>>,
+    /// what every server's network card counted
+    pub traffic: srvtraffic::Memory,
 }
 
 /// A panel with an empty database of its own, for the tests
@@ -212,6 +216,9 @@ pub(crate) fn test_app_on(
     extra: &[(&str, &str)],
     before: impl FnOnce(&std::path::Path),
 ) -> std::sync::Arc<App> {
+    // the start comes before any request, as in `main`: set by the first one that is checked, it was a second after that one
+    // was signed when the clock moved on in between
+    sign::floor();
     let dir = std::env::temp_dir().join(format!("kanki-test-{}", util::rand_token(8)));
     std::fs::create_dir_all(&dir).unwrap();
     // DATA_DIR in the test's own directory: a test never writes to the real /var/lib/kanki (nor needs root for it)
@@ -227,6 +234,7 @@ pub(crate) fn test_app_on(
     before(&dir.join("kanki.db"));
     let db = db::Db::open(dir.join("kanki.db").to_str().unwrap());
     creds::init(&db).unwrap();
+    sublink::init(&db).unwrap();
     std::sync::Arc::new(App {
         db,
         env,
@@ -236,6 +244,7 @@ pub(crate) fn test_app_on(
         bot_alive: AtomicI64::new(0),
         http: reqwest::Client::new(),
         pin_clients: Mutex::new(Default::default()),
+        traffic: Default::default(),
     })
 }
 
@@ -523,9 +532,10 @@ async fn main() {
     if sealed {
         db.migrate_secrets();
     }
-    // 3.69: the key of the keyed account credentials (made once; one stored but unreadable stops the start)
-    if let Err(e) = creds::init(&db) {
-        eprintln!("credential key: {}", e);
+    // 3.69: the keys of the accounts' credentials and of their links (made once; one stored but unreadable stops the
+    // start)
+    if let Err(e) = creds::init(&db).and_then(|()| sublink::init(&db)) {
+        eprintln!("the panel does not start: a key cannot be read: {}", e);
         std::process::exit(1);
     }
 
@@ -601,6 +611,7 @@ async fn main() {
         bot_alive: AtomicI64::new(0),
         http,
         pin_clients: Mutex::new(HashMap::new()),
+        traffic: Default::default(),
     });
 
     // short, fair network queues (games): panel and VPN node alike
@@ -648,6 +659,11 @@ async fn main() {
         });
         serve_on("kanki node agent", &bind, &port, api::node_router(app)).await;
         return;
+    }
+
+    if let Err(e) = stored::check(&app) {
+        eprintln!("the panel does not start: {}. Nothing was changed. Put a backup back, or go back to the previous version (the `kanki` menu)", e);
+        std::process::exit(1);
     }
 
     // the panel server itself

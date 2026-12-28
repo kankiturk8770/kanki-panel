@@ -35,25 +35,36 @@ fn sig_cell() -> &'static Mutex<Option<SigState>> {
     &S
 }
 
+/// What is kept at `path`: nothing learned yet when there is no file. One that does not read is no reason to trust more
+/// than before: the panel is held to signing, and the token stays here.
+fn kept_sig(path: &str) -> SigState {
+    let e = match std::fs::read_to_string(path) {
+        Ok(t) => match serde_json::from_str(&t) {
+            Ok(s) => return s,
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SigState::default(),
+        Err(e) => e.to_string(),
+    };
+    eprintln!(
+        "agent: {} does not read ({}): only signed answers are taken",
+        path, e
+    );
+    SigState {
+        signed_ok: true,
+        panel_signs: true,
+    }
+}
+
 pub fn sig_state() -> SigState {
     let mut g = sig_cell().lock().unwrap_or_else(|e| e.into_inner());
-    *g.get_or_insert_with(|| {
-        std::fs::read_to_string(SIG_STATE)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
-    })
+    *g.get_or_insert_with(|| kept_sig(SIG_STATE))
 }
 
 /// Moves the ratchet forward (never back) and keeps it on disk
 fn raise_sig_state(f: impl Fn(&mut SigState)) {
     let mut g = sig_cell().lock().unwrap_or_else(|e| e.into_inner());
-    let mut st = g.unwrap_or_else(|| {
-        std::fs::read_to_string(SIG_STATE)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
-    });
+    let mut st = g.unwrap_or_else(|| kept_sig(SIG_STATE));
     let before = st;
     f(&mut st);
     st.signed_ok |= before.signed_ok;
@@ -485,7 +496,7 @@ async fn update_from_panel(
     // 3.69: the release signature of the program, checked with the key built into this agent before the file is ever
     // started; a panel without one (installed by hand, an older one) is refused
     let sig = sent_signature(&rh);
-    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = crate::util::body_capped(r, crate::admin::UPDATE_MAX).await?;
     check_reply(token, &nonce, &rh, status, &bytes)?;
     if want.is_empty() || !crate::release::matches(&bytes, &want) {
         return Err("checksum mismatch, update aborted".into());
@@ -1097,6 +1108,24 @@ mod reply_tests {
             classify(tok, "n1", code(401), &h(&[]), expired.as_bytes()),
             Reply::Refused(401, why) if why.contains("clock")
         ));
+    }
+
+    /// What it learned about signing and cannot read any more does not open the way back to unsigned answers
+    #[test]
+    fn a_broken_signing_file_trusts_nobody_more_than_before() {
+        let f = std::env::temp_dir().join(format!("kanki-sig-{}", crate::util::rand_token(8)));
+        let at = f.to_str().unwrap();
+        assert_eq!(kept_sig(at), SigState::default());
+        for (text, signs) in [
+            ("{\"signed_ok\":true,\"panel_signs\":false}", false),
+            ("{\"signed_ok\":true,\"pan", true),
+            ("", true),
+        ] {
+            std::fs::write(&f, text).unwrap();
+            let s = kept_sig(at);
+            assert_eq!((s.signed_ok, s.panel_signs), (true, signs), "{:?}", text);
+        }
+        std::fs::remove_file(&f).unwrap();
     }
 
     /// 4.6.1: a report's answer (it holds the users' keys) cannot be read on the way, by the CDN of the panel's reserve

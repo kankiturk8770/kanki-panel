@@ -8,6 +8,8 @@ fn a_program_is_swapped_whole() {
     let new = b"#!/bin/sh\necho kanki-panel 9.9.9\n";
     super::swap_program(&f, new).unwrap();
     assert_eq!(std::fs::read(&f).unwrap(), new);
+    // once more, as when the node and the agent of one server both bring the update
+    super::swap_program(&f, new).unwrap();
     // the program before it stays next to it (the rollback), and nothing else
     assert_eq!(
         std::fs::read(d.join("kanki-panel.prev")).unwrap(),

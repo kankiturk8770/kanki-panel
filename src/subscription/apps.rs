@@ -228,7 +228,7 @@ fn path(app: &App, abi: &str) -> String {
 
 /// The uploaded files whose file is there, the one most phones need first.
 pub fn list(app: &App) -> Vec<AppFile> {
-    let mut v: Vec<AppFile> = serde_json::from_str(&app.db.get(KEY)).unwrap_or_default();
+    let mut v: Vec<AppFile> = app.db.json(KEY);
     v.retain(|f| {
         ABIS.contains(&f.abi.as_str())
             && ((f.tg_only && !f.tg.is_empty())
@@ -239,10 +239,7 @@ pub fn list(app: &App) -> Vec<AppFile> {
 }
 
 fn save(app: &App, v: &[AppFile]) {
-    app.db.set(
-        KEY,
-        &serde_json::to_string(v).unwrap_or_else(|_| "[]".into()),
-    );
+    app.db.save_json(KEY, &v.to_vec());
 }
 
 pub fn get_file(app: &App, abi: &str) -> Option<AppFile> {
@@ -294,7 +291,7 @@ pub fn put_tg(
         tg_only: true,
         name: clean_name(name),
     };
-    let mut v: Vec<AppFile> = serde_json::from_str(&app.db.get(KEY)).unwrap_or_default();
+    let mut v: Vec<AppFile> = app.db.json(KEY);
     v.retain(|x| x.abi != abi);
     v.push(f.clone());
     save(app, &v);
@@ -305,7 +302,7 @@ pub fn put_tg(
 pub fn drop_type(app: &App, abi: &str) {
     let _g = files_edit();
     crate::sys::remove(std::path::Path::new(&path(app, abi)));
-    let mut v: Vec<AppFile> = serde_json::from_str(&app.db.get(KEY)).unwrap_or_default();
+    let mut v: Vec<AppFile> = app.db.json(KEY);
     v.retain(|x| x.abi != abi);
     save(app, &v);
 }

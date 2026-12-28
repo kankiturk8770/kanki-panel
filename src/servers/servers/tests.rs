@@ -227,6 +227,11 @@ fn a_core_switched_on_that_is_not_there_gets_a_port_and_keeps_it() {
     assert!(missing_cores(&app, &n, &crate::api::node_info(&n)).is_empty());
     // a server from before 4.0 names none: it is not asked to install anything
     assert!(missing_cores(&app, &n, &json!({})).is_empty());
+    // kept ports that cannot be read are not taken for "none yet": no other port is asked for, or kept over them
+    app.db.set("core_ports_n1", "[51820,");
+    let n = node(json!(["wg"]));
+    assert!(missing_cores(&app, &n, &crate::api::node_info(&n)).is_empty());
+    assert_eq!(app.db.get("core_ports_n1"), "[51820,");
 }
 
 #[test]
@@ -495,7 +500,7 @@ async fn xray_ticked_when_adding_runs_at_once() {
         .unwrap();
     let v: Value = serde_json::from_slice(&body).unwrap();
     let id = v["id"].as_str().unwrap().to_string();
-    assert!(crate::xray::panel::cfg_for(&app, &id).is_some());
+    assert!(crate::xray::panel::cfg_for(&app, &id).unwrap().is_some());
     assert_eq!(
         cores_state(&app, &id)["cores"]["xray"]["on"],
         true,
@@ -503,7 +508,7 @@ async fn xray_ticked_when_adding_runs_at_once() {
     );
     // switched off from the server: no config, the switch shows off
     crate::access::set_agent_off(&app, &id, "xray", true).unwrap();
-    assert!(crate::xray::panel::cfg_for(&app, &id).is_none());
+    assert!(crate::xray::panel::cfg_for(&app, &id).unwrap().is_none());
     assert_eq!(cores_state(&app, &id)["cores"]["xray"]["on"], false);
 }
 

@@ -89,13 +89,17 @@ pub fn clean_pin(pin: &str) -> Result<String, String> {
 }
 
 pub fn settings(app: &crate::App) -> ApiCfg {
-    serde_json::from_str(&app.db.get(SETTING)).unwrap_or_default()
+    app.db.json(SETTING)
+}
+
+/// `settings` for a caller that must not take settings that cannot be read for «not connected»
+pub(crate) fn read(app: &crate::App) -> Result<ApiCfg, String> {
+    Ok(app.db.read_json(SETTING)?.unwrap_or_default())
 }
 
 pub fn save(app: &crate::App, c: &ApiCfg) -> Result<(), String> {
     c.check()?;
-    let v = serde_json::to_string(c).map_err(|e| e.to_string())?;
-    app.db.set(SETTING, &v);
+    app.db.save_json(SETTING, c);
     Ok(())
 }
 
@@ -173,9 +177,10 @@ pub struct Client {
 }
 
 impl Client {
-    /// The client of the configured controller (None = no controller set: the panel has no tunnels)
+    /// The client of the configured controller (None = no controller set: the panel has no tunnels). Settings that
+    /// cannot be read are an error: taken for none, every tunnel left the panel's copy and the subscription
     pub fn of(app: &crate::App) -> Result<Option<Client>, String> {
-        let c = settings(app);
+        let c = read(app)?;
         if !c.is_set() {
             return Ok(None);
         }

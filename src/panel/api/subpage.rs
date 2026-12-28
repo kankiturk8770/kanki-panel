@@ -68,7 +68,7 @@ pub(super) fn sub_data(app: &App, u: &User) -> Value {
         // 3.71: the account's plan, so the page shows only that plan's sections
         "tier": u.tier().as_str(), "tier_name": u.tier().label(),
         // the hashed form of the code (3.65): the links to copy into other apps carry this, not the code
-        "sub_hash": crate::sublink::hash_of(app, u), "status": u.status(), "active": u.active(),
+        "sub_hash": crate::sublink::hash_of(u), "status": u.status(), "active": u.active(),
         "limit_gb": u.limit_gb, "used_gb": u.used_gb(), "expires_ts": u.expires_at, "created_ts": u.created_at,
         "online": u.online, "max_conn": u.max_conn, "last_seen_ts": u.last_seen,
         "panel_name": app.db.get("panel_name"), "version": crate::VERSION, "nodes": nodes,

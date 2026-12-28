@@ -21,7 +21,18 @@ pub fn missing_cores(app: &App, n: &Node, info: &Value) -> HashMap<String, u16> 
         return HashMap::new();
     }
     let key = format!("core_ports_{}", n.id);
-    let mut ports: Vec<u16> = serde_json::from_str(&app.db.get(&key)).unwrap_or_default();
+    let kept = match app.db.read_json::<Vec<u16>>(&key) {
+        Ok(v) => v,
+        // other ports than the ones it was given would be new ones: nothing is installed this round
+        Err(e) => {
+            eprintln!(
+                "server {}: the ports of its cores are not read: {}",
+                n.name, e
+            );
+            return HashMap::new();
+        }
+    };
+    let mut ports = kept.clone().unwrap_or_default();
     if ports.is_empty() {
         ports = tp::servers(app)
             .into_iter()
@@ -38,9 +49,8 @@ pub fn missing_cores(app: &App, n: &Node, info: &Value) -> HashMap<String, u16> 
             }
         }
     }
-    let text = json!(ports).to_string();
-    if app.db.get(&key) != text {
-        app.db.set(&key, &text);
+    if kept.as_ref() != Some(&ports) {
+        app.db.save_json(&key, &ports);
     }
     need.into_iter()
         .map(|i| (PROTOS[i].to_string(), ports[i]))
@@ -60,7 +70,11 @@ pub fn install_cores(app: &App) {
     let chosen = clean_cores(&json!(list.split(',').collect::<Vec<_>>()));
     let has = |c: &str| chosen.iter().any(|x| x == c);
     for c in ["wg", "awg", "hy2"] {
-        let _ = crate::cores::set(app, "local", c, !has(c));
+        // not marked as done: the next start tries again
+        if let Err(e) = crate::cores::set(app, "local", c, !has(c)) {
+            eprintln!("cores of this server from the installer: {}: {}", c, e);
+            return;
+        }
     }
     app.db.set("install_cores_done", "1");
     eprintln!(
@@ -521,10 +535,12 @@ pub(super) async fn vpn_switch(
     if app.db.node(&nid).is_none() {
         return err(StatusCode::NOT_FOUND, "unknown server");
     }
-    let _ = app.db.exec(
+    if let Err(e) = app.db.exec(
         "UPDATE nodes SET enabled=?1 WHERE id=?2",
         &[&(on as i64), &nid],
-    );
+    ) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
     {
         let _edit = tp::servers_edit();
         let mut list = tp::servers(&app);

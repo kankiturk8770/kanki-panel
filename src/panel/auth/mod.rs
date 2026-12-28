@@ -560,6 +560,5 @@ async fn token_delete(State(app): St, h: HeaderMap, Path(id): Path<i64>) -> Resp
     if let Err(r) = check_session(&app, &h) {
         return r;
     }
-    let _ = app.db.exec("DELETE FROM api_tokens WHERE id=?1", &[&id]);
-    Json(json!({"ok": true})).into_response()
+    session::ended(app.db.exec("DELETE FROM api_tokens WHERE id=?1", &[&id]))
 }

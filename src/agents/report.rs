@@ -234,10 +234,15 @@ pub(super) fn node_unknown(app: &App, s: &TServer, digest: &str) -> bool {
     if digest.is_empty() || (!s.join.is_empty() && s.join_exp > now()) {
         return false;
     }
-    !app.db
-        .nodes()
-        .iter()
-        .any(|n| !n.token.is_empty() && util::ct_eq(&node_key_digest(&n.token), digest))
+    match app.db.read_nodes() {
+        Ok(l) => !l
+            .iter()
+            .any(|n| !n.token.is_empty() && util::ct_eq(&node_key_digest(&n.token), digest)),
+        Err(e) => {
+            eprintln!("server {}: its VPN part is left as it is: {}", s.name, e);
+            false
+        }
+    }
 }
 
 /// The path a server agent signs its report for (the same behind any proxy or CDN)
@@ -334,7 +339,7 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
                 at: now(),
                 version: b["version"].as_str().unwrap_or("").to_string(),
                 ip,
-                fw: b["fw"].clone(),
+                fw: firewall::clean(&b["fw"]),
                 listen: b["listen"].clone(),
                 setup: b["setup"].clone(),
                 stats: b["stats"].clone(),
@@ -351,8 +356,22 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
     let update = now() < until && !ver.is_empty() && ver != crate::VERSION;
     crate::subiran::ingest(&app, &id, &b["subsrv"]);
     crate::xray::panel::ingest(&app, &id, &b["xray"]);
+    // what this server should run cannot be read now: it gets no answer and keeps what it runs (told "off" instead, it
+    // removed its Xray or its subscription listener)
+    let (xray, subsrv) = match crate::xray::panel::cfg_for(&app, &id)
+        .and_then(|x| Ok((x, crate::subiran::cfg_for(&app, &id)?)))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("server {}: its report is not answered: {}", s.name, e);
+            return err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the panel cannot read its settings now",
+            );
+        }
+    };
     let xray_force = crate::xray::panel::take_repair(&id);
-    let xray = match crate::xray::panel::cfg_for(&app, &id) {
+    let xray = match xray {
         Some((_, v))
             if !xray_force
                 && b["xray_ver"].as_str() == Some(v.as_str())
@@ -363,7 +382,6 @@ pub(super) async fn agent_report(State(app): St, h: HeaderMap, raw: axum::body::
         Some((c, v)) => json!({ "mode": "set", "ver": v, "cfg": c, "force": xray_force }),
         None => json!({ "mode": "off" }),
     };
-    let subsrv = crate::subiran::cfg_for(&app, &id);
     // services to stop for our ports (asked in Health)
     let free = frees()
         .lock()

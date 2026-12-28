@@ -153,3 +153,22 @@ fn data_after_the_end_is_kept_by_source_and_goes_when_renewed() {
     }
     assert!(super::after_limit_of(&app, ok.id).is_null());
 }
+
+#[test]
+fn what_was_noted_after_the_end_is_not_wiped_when_it_cannot_be_read() {
+    let app = crate::test_app();
+    let u = app
+        .db
+        .create_user("cut", 0.5, 1, 1, "wg", "", "", 0)
+        .unwrap();
+    app.db.set("after_limit", r#"{"7":{"src":{"DE"#);
+    super::note_after_limit(&app, &u, "DE · wg", 5);
+    super::keep_after_limit(&app, &[]);
+    assert!(!super::forget_after_limit(&app, "DE"));
+    assert_eq!(app.db.get("after_limit"), r#"{"7":{"src":{"DE"#);
+    // a list that can be read: a user with data again, and one that is gone, leave it
+    app.db.set("after_limit", "{}");
+    super::note_after_limit(&app, &u, "DE · wg", 5);
+    super::keep_after_limit(&app, std::slice::from_ref(&u));
+    assert!(super::after_limit_of(&app, u.id).is_null());
+}

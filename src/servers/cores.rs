@@ -18,8 +18,16 @@ pub const CORES: [(&str, &str, &str); 3] = [
 
 /// node id -> the cores switched off there
 pub fn load(app: &App) -> HashMap<String, Vec<String>> {
-    serde_json::from_str(&app.db.get("core_off")).unwrap_or_default()
+    app.db.json(OFF)
 }
+
+/// `load` for a caller that must not take a list that cannot be read for «none is off»
+pub fn read(app: &App) -> Result<HashMap<String, Vec<String>>, String> {
+    Ok(app.db.read_json(OFF)?.unwrap_or_default())
+}
+
+/// The setting that keeps them
+const OFF: &str = "core_off";
 
 /// Held across every read-change-write of `core_off` (two switches pressed at once both stay)
 fn edit() -> MutexGuard<'static, ()> {
@@ -28,10 +36,7 @@ fn edit() -> MutexGuard<'static, ()> {
 }
 
 fn save(app: &App, m: &HashMap<String, Vec<String>>) {
-    app.db.set(
-        "core_off",
-        &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()),
-    );
+    app.db.save_json(OFF, m);
 }
 
 /// The cores off on node `nid`: the ones switched off, and the ones its role does not run

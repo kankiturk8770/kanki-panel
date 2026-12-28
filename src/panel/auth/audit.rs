@@ -113,9 +113,11 @@ pub fn audit_broken(app: &App) -> Result<Option<i64>, String> {
 }
 
 pub(super) fn log_login(app: &App, user: &str, ip: &str, method: &str, ok: bool) {
-    let _ = app.db.exec(
+    if let Err(e) = app.db.exec(
         "INSERT INTO login_log(ts,username,ip,method,ok) VALUES(?1,?2,?3,?4,?5)",
         &[&now(), &user, &ip, &method, &(ok as i64)],
-    );
+    ) {
+        eprintln!("auth: a sign-in is not in the list of sign-ins: {}", e);
+    }
     app.db.note_log_row();
 }

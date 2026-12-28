@@ -27,13 +27,12 @@ pub(super) fn node_beside(app: &App, sid: &str) -> Option<crate::db::Node> {
     app.db.node(&node)
 }
 
-/// Xray's users on server `sid`
-pub(super) fn users_on(app: &App, sid: &str) -> Vec<User> {
+/// Xray's users on server `sid`. An Err is never «nobody»: its config would throw everyone out
+pub(super) fn users_on(app: &App, sid: &str) -> Result<Vec<User>, String> {
     let node = node_beside(app, sid);
-    xray_users(app)
-        .into_iter()
-        .filter(|u| on_server(node.as_ref(), u))
-        .collect()
+    let mut l = app.db.read_users()?;
+    l.retain(|u| u.active() && u.has_proto("xray") && on_server(node.as_ref(), u));
+    Ok(l)
 }
 
 /// Once (4.0): an account with its own list of servers had Xray everywhere, whatever the list said. The servers that

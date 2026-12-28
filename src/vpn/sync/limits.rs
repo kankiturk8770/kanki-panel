@@ -27,8 +27,44 @@ impl Drop for Reading {
     }
 }
 
+/// The setting that keeps, per user, what moved after the limit ...
+const AFTER_LIMIT: &str = "after_limit";
+/// ... of this many users at most (the latest)
+const MAX_AFTER_LIMIT: usize = 500;
+type Kept = serde_json::Map<String, serde_json::Value>;
+
+/// What is kept now. None: it cannot be read (logged), and what a change would write back is not all of it
+fn after_limit_kept(app: &App) -> Option<Kept> {
+    match app.db.read_json(AFTER_LIMIT) {
+        Ok(v) => Some(v.unwrap_or_default()),
+        Err(e) => {
+            eprintln!("traffic after the limit: not read, nothing noted: {}", e);
+            None
+        }
+    }
+}
+
+/// A user who has data and time again (renewed, reset) starts with a clean «after the limit», one who was deleted
+/// leaves nothing: only those of `users` stay who are at their end now
+pub(super) fn keep_after_limit(app: &App, users: &[User]) {
+    let _one = after_limit_lock();
+    let Some(mut all) = after_limit_kept(app).filter(|a| !a.is_empty()) else {
+        return;
+    };
+    let had = all.len();
+    let ended: HashSet<String> = users
+        .iter()
+        .filter(|u| !u.active())
+        .map(|u| u.id.to_string())
+        .collect();
+    all.retain(|k, _| ended.contains(k));
+    if all.len() != had {
+        app.db.save_json(AFTER_LIMIT, &all);
+    }
+}
+
 /// `after_limit` is read, changed and written back by the round, the DNS counters and the panel: one at a time
-pub(super) fn after_limit_lock() -> std::sync::MutexGuard<'static, ()> {
+fn after_limit_lock() -> std::sync::MutexGuard<'static, ()> {
     static L: Mutex<()> = Mutex::new(());
     L.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -42,37 +78,33 @@ pub fn note_after_limit(app: &App, u: &User, src: &str, bytes: i64) {
         return;
     }
     let _one = after_limit_lock();
-    let mut all: serde_json::Value =
-        serde_json::from_str(&app.db.get("after_limit")).unwrap_or(serde_json::json!({}));
-    if !all.is_object() {
-        all = serde_json::json!({});
-    }
-    let k = u.id.to_string();
-    let e = &mut all[&k];
+    eprintln!(
+        "traffic after the limit: user {} ({}) moved {} bytes on {}",
+        u.id, u.username, bytes, src
+    );
+    let Some(mut all) = after_limit_kept(app) else {
+        return;
+    };
+    let e = all
+        .entry(u.id.to_string())
+        .or_insert(serde_json::Value::Null);
     if !e.is_object() {
         *e = serde_json::json!({ "src": {} });
     }
     let was = e["src"][src].as_i64().unwrap_or(0);
     e["src"][src] = serde_json::json!(was.saturating_add(bytes));
     e["last"] = serde_json::json!(now());
-    // only the users that still exist, at most 500
-    if let Some(m) = all.as_object_mut() {
-        if m.len() > 500 {
-            let mut v: Vec<(String, i64)> = m
-                .iter()
-                .map(|(k, v)| (k.clone(), v["last"].as_i64().unwrap_or(0)))
-                .collect();
-            v.sort_by_key(|x| x.1);
-            for (k, _) in v.iter().take(m.len() - 500) {
-                m.remove(k);
-            }
+    if all.len() > MAX_AFTER_LIMIT {
+        let mut v: Vec<(String, i64)> = all
+            .iter()
+            .map(|(k, v)| (k.clone(), v["last"].as_i64().unwrap_or(0)))
+            .collect();
+        v.sort_by_key(|x| x.1);
+        for (k, _) in v.iter().take(all.len() - MAX_AFTER_LIMIT) {
+            all.remove(k);
         }
     }
-    app.db.set("after_limit", &all.to_string());
-    eprintln!(
-        "traffic after the limit: user {} ({}) moved {} bytes on {}",
-        u.id, u.username, bytes, src
-    );
+    app.db.save_json(AFTER_LIMIT, &all);
 }
 
 /// Server `name` left the panel: what users moved on it after their limit is forgotten. True when something went
@@ -81,8 +113,7 @@ pub fn forget_after_limit(app: &App, name: &str) -> bool {
         return false;
     }
     let _one = after_limit_lock();
-    let raw = app.db.get("after_limit");
-    let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str(&raw) else {
+    let Some(mut all) = after_limit_kept(app) else {
         return false;
     };
     let on_it = format!("{} · ", name);
@@ -97,15 +128,15 @@ pub fn forget_after_limit(app: &App, name: &str) -> bool {
         !(had > 0 && src.is_empty())
     });
     if any {
-        app.db
-            .set("after_limit", &serde_json::Value::Object(all).to_string());
+        app.db.save_json(AFTER_LIMIT, &all);
     }
     any
 }
 
 /// What a user moved after the limit, by source: { "src": { "<server · protocol>": bytes }, "last": time }
 pub fn after_limit_of(app: &App, uid: i64) -> serde_json::Value {
-    let all: serde_json::Value =
-        serde_json::from_str(&app.db.get("after_limit")).unwrap_or(serde_json::json!({}));
-    all[uid.to_string()].clone()
+    app.db
+        .json::<Kept>(AFTER_LIMIT)
+        .remove(&uid.to_string())
+        .unwrap_or_default()
 }

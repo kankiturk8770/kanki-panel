@@ -29,13 +29,11 @@ impl Db {
     }
 
     pub fn get(&self, k: &str) -> String {
-        self.with(|c| {
-            c.query_row("SELECT v FROM settings WHERE k=?1", params![k], |r| {
-                r.get::<_, String>(0)
+        self.stored(k)
+            .unwrap_or_else(|e| {
+                eprintln!("db: setting {} not read: {}", k, e);
+                None
             })
-            .optional()
-            .ok()
-            .flatten()
             .map(|v| {
                 if crate::secrets::sealed_setting(k) {
                     crate::secrets::opened(k, &v)
@@ -44,7 +42,50 @@ impl Db {
                 }
             })
             .unwrap_or_else(|| default_setting(k).to_string())
-        })
+    }
+
+    /// The JSON kept under `k`. None = nothing is stored; an Err is a value that is there and cannot be read, which is
+    /// never the same as nothing
+    pub fn read_json<T: serde::de::DeserializeOwned>(&self, k: &str) -> Result<Option<T>, String> {
+        let Some(v) = self.stored(k)? else {
+            return Ok(None);
+        };
+        let v = if crate::secrets::sealed_setting(k) {
+            crate::secrets::open(k, &v)?
+        } else {
+            v
+        };
+        if v.trim().is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str(&v)
+            .map(Some)
+            .map_err(|e| format!("setting {}: {}", k, e))
+    }
+
+    /// `read_json` for a caller that goes on with the default; the reason is logged
+    pub fn json<T: serde::de::DeserializeOwned + Default>(&self, k: &str) -> T {
+        self.read_json(k)
+            .unwrap_or_else(|e| {
+                eprintln!("db: not read: {}", e);
+                None
+            })
+            .unwrap_or_default()
+    }
+
+    /// Keeps `v` under `k`. A stored value that cannot be read is not replaced (and that is logged): what is saved then
+    /// was made from the default, and would wipe everything that is there
+    pub fn save_json<T>(&self, k: &str, v: &T)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let text = self
+            .read_json::<T>(k)
+            .and_then(|_| serde_json::to_string(v).map_err(|e| format!("setting {}: {}", k, e)));
+        match text {
+            Ok(t) => self.set(k, &t),
+            Err(e) => eprintln!("db: not saved, what is stored stays: {}", e),
+        }
     }
 
     /// See `vacuum_into`
