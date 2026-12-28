@@ -413,6 +413,14 @@ fn set_mss(iface: &str, mtu: u16) -> bool {
     ok
 }
 
+/// Our TCP MSS rules go from this server (its VPN part was removed). Blocking.
+pub fn clear() -> Result<(), String> {
+    match IFACES.iter().filter(|i| !set_mss(i, 0)).count() {
+        0 => Ok(()),
+        n => Err(format!("the TCP MSS rules of {} interfaces stayed", n)),
+    }
+}
+
 // ------------------------------------------------------------------ the panel's report
 
 /// Bytes each layer adds (for the report): (name, bytes, what it is)
@@ -680,5 +688,8 @@ mod tests {
                 .trim(),
             "1300"
         );
+        apply_ifaces(&HashMap::from([("wg0".to_string(), 1300)]));
+        clear().expect("clear");
+        assert!(!rules().contains("kanki-mtu"), "{}", rules());
     }
 }

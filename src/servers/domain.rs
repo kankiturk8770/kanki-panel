@@ -29,7 +29,9 @@ const CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 const ENV_FILE: &str = "/etc/kanki/kanki.env";
 pub(crate) const TLS_DIR: &str = "/etc/kanki/tls";
 /// The renewal hook install.sh writes (`get_cert`): it copies the renewed certificate to `TLS_DIR`
-const TLS_HOOK: &str = "/etc/letsencrypt/renewal-hooks/deploy/kanki.sh";
+pub(crate) const TLS_HOOK: &str = "/etc/letsencrypt/renewal-hooks/deploy/kanki.sh";
+/// The group that may read the TLS files (made by install.sh)
+pub(crate) const TLS_GROUP: &str = "kankitls";
 /// The services that read the TLS files (restarted on every renewal)
 const TLS_UNITS: [&str; 2] = ["caddy.service", "hysteria-server.service"];
 
@@ -344,10 +346,40 @@ pub async fn agent_domain(Json(b): Json<Value>) -> Response {
 /// Caddy is told to read them, Hysteria2 sees them by itself (4.3: it was restarted, and everyone on it disconnected).
 pub(crate) fn tls_hook(domain: &str) -> String {
     format!(
-        "#!/bin/sh\nset -e\nfor f in privkey fullchain; do\n  cp -L /etc/letsencrypt/live/{d}/$f.pem {t}/$f.pem.new\n  chgrp kankitls {t}/$f.pem.new; chmod 640 {t}/$f.pem.new\ndone\nfor f in privkey fullchain; do mv -f {t}/$f.pem.new {t}/$f.pem; done\nsystemctl reload caddy || true\n",
+        "#!/bin/sh\nset -e\nfor f in privkey fullchain; do\n  cp -L /etc/letsencrypt/live/{d}/$f.pem {t}/$f.pem.new\n  chgrp {g} {t}/$f.pem.new; chmod 640 {t}/$f.pem.new\ndone\nfor f in privkey fullchain; do mv -f {t}/$f.pem.new {t}/$f.pem; done\nsystemctl reload caddy || true\n",
         d = domain,
+        g = TLS_GROUP,
         t = TLS_DIR
     )
+}
+
+/// The domain a renewal hook copies the certificate of
+fn hook_domain(hook: &str) -> Option<String> {
+    let after = hook.split_once("/etc/letsencrypt/live/")?.1;
+    clean(after.split_once('/')?.0)
+}
+
+/// The domains whose certificate this server's own web server and Hysteria2 show: the one the renewal hook copies and the
+/// one of the settings. Err: not known (nothing may be deleted then). Blocking.
+pub(crate) fn served() -> Result<Vec<String>, String> {
+    let text = |p: &str| match std::fs::read_to_string(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| format!("{}: {}", p, e)),
+    };
+    let mut v: Vec<String> = hook_domain(&text(TLS_HOOK)?)
+        .into_iter()
+        .chain(env_domain(&text(ENV_FILE)?))
+        .collect();
+    v.dedup();
+    Ok(v)
+}
+
+/// This server's web server and Hysteria2 no longer show the certificate of `domain`: it is deleted when nothing else here
+/// uses it. Blocking.
+pub(crate) fn let_go(domain: &str) {
+    for u in TLS_UNITS {
+        crate::certbot::forget(domain, u);
+    }
 }
 
 /// The hook of a server installed before 4.3 restarts Hysteria2 at every renewal: written anew. Blocking.
@@ -369,12 +401,7 @@ pub fn mend_hook() {
 
 /// An old hook as it should be (None = it is, or it is not ours)
 fn mended(hook: &str) -> Option<String> {
-    let name = hook
-        .split_once("/etc/letsencrypt/live/")?
-        .1
-        .split_once('/')?
-        .0;
-    let name = clean(name)?;
+    let name = hook_domain(hook)?;
     hook.contains("restart hysteria-server")
         .then(|| tls_hook(&name))
 }
@@ -408,15 +435,19 @@ fn write_shared(path: &str, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("{}: {}", path, e))
 }
 
+/// The domain in this server's settings
+fn env_domain(env: &str) -> Option<String> {
+    env.lines()
+        .find_map(|l| l.strip_prefix("DOMAIN="))
+        .and_then(clean)
+}
+
 fn on_server(domain: &str) -> Result<(), String> {
     let env = std::fs::read_to_string(ENV_FILE).map_err(|e| format!("{}: {}", ENV_FILE, e))?;
     if !env.lines().any(|l| l.trim() == "MODE=node") {
         return Err("only a VPN server's domain changes this way".into());
     }
-    let old = env
-        .lines()
-        .find_map(|l| l.strip_prefix("DOMAIN="))
-        .and_then(clean);
+    let old = env_domain(&env);
     // the certificate first: when Let's Encrypt refuses, nothing on this server has changed
     crate::certbot::ensure(domain, &TLS_UNITS)?;
     let (cert, key) = crate::certbot::files(domain);
@@ -447,9 +478,7 @@ fn on_server(domain: &str) -> Result<(), String> {
     }
     // the old name's certificate is no longer used by these services (deleted when nothing else uses it)
     if let Some(old) = old.filter(|o| o != domain) {
-        for u in TLS_UNITS {
-            crate::certbot::forget(&old, u);
-        }
+        let_go(&old);
     }
     Ok(())
 }
@@ -686,6 +715,23 @@ mod tests {
     }
 
     /// The real script with the paths of a test folder: the pair changes whole, and nothing is restarted
+    #[test]
+    fn the_domain_a_server_shows_is_read_from_its_hook_and_settings() {
+        assert_eq!(
+            hook_domain(&tls_hook("node.example.com")).as_deref(),
+            Some("node.example.com")
+        );
+        assert_eq!(hook_domain("#!/bin/sh\nexit 0\n"), None);
+        assert_eq!(
+            env_domain("MODE=node\nDOMAIN=Node.Example.com\nHY2_PORT=8443\n").as_deref(),
+            Some("node.example.com")
+        );
+        // a server with an address only has no certificate of a domain
+        for env in ["MODE=node\nDOMAIN=\n", "MODE=node\nDOMAIN=9.9.9.9\n", ""] {
+            assert_eq!(env_domain(env), None, "{:?}", env);
+        }
+    }
+
     #[test]
     fn a_renewed_certificate_takes_the_place_of_the_old_one_and_restarts_nobody() {
         let d = std::env::temp_dir().join(format!("kanki-hook-{}", crate::util::rand_token(8)));

@@ -251,7 +251,7 @@ base_packages(){
   say "Installing base packages ..."
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq curl wget iptables ipset openssl ca-certificates tar >/dev/null
+  apt-get install -y -qq curl iptables ipset openssl ca-certificates tar >/dev/null
   tune_net
   getent group kankitls >/dev/null || groupadd kankitls
 }
@@ -1185,7 +1185,7 @@ uninstall(){
   local k
   for k in kanki-panel kanki-node kanki-tunnel kanki-emergency kanki-dns kanki-xray; do
     systemctl disable --now "$k" 2>/dev/null || true
-    rm -f "/etc/systemd/system/$k.service"
+    rm -f "/etc/systemd/system/$k.service"; rm -rf "/etc/systemd/system/$k.service.d"
   done
   # Hysteria2 tunnels made by the agent: stop them so their ports are free
   for u in /etc/systemd/system/kanki-hy2-*.service; do [ -e "$u" ] || continue; n=$(basename "$u" .service)

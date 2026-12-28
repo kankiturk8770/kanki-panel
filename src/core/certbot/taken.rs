@@ -190,7 +190,7 @@ pub(super) fn sites_of(unit: &str) -> Vec<String> {
 }
 
 /// "dl.example.com {" at the top level of a Caddyfile (not the global options block or a snippet)
-pub(super) fn caddy_sites(text: &str) -> Vec<String> {
+pub fn caddy_sites(text: &str) -> Vec<String> {
     let mut depth = 0i32;
     let mut v = vec![];
     for l in text.lines() {

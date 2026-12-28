@@ -1,7 +1,7 @@
 //! The timer and the hook of the system
 use super::*;
 
-pub(super) const DEPLOY_HOOK: &str = "/etc/letsencrypt/renewal-hooks/deploy/kanki-restart.sh";
+pub const DEPLOY_HOOK: &str = "/etc/letsencrypt/renewal-hooks/deploy/kanki-restart.sh";
 
 pub(super) fn write_units(domain: &str, u: &[String]) {
     if let Err(e) = std::fs::write(units_file(domain), u.join("\n") + "\n") {

@@ -59,7 +59,7 @@ pub(super) fn renews_on_80(conf: &str) -> bool {
 /// 4.2.1: port 80 stays open in the firewall while a certificate here renews over it. Nothing listens there between
 /// renewals, so it counted as unused and was closed: the certificate the installer took (certbot's own timer renews it)
 /// could not be renewed behind a firewall, and the server went off the panel when it ended. Blocking.
-pub(super) fn keep_port80() {
+pub fn keep_port80() {
     let files = match std::fs::read_dir(RENEWAL_DIR) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -393,16 +393,25 @@ fn clean_leftovers() {
 
 /// Units installed before 3.68 get the hardening of new installs as a drop-in (PrivateTmp, NoNewPrivileges);
 /// it takes effect at their next restart
+const HARDENED: [&str; 3] = ["kanki-panel", "kanki-node", "kanki-tunnel"];
+
+fn hardening_file(unit: &str) -> String {
+    format!(
+        "/etc/systemd/system/{}.service.d/10-kanki-hardening.conf",
+        unit
+    )
+}
+
 fn harden_units() {
     const DROP: &str =
         "# written by kanki-panel 3.68\n[Service]\nPrivateTmp=true\nNoNewPrivileges=true\n";
     let mut wrote = false;
-    for unit in ["kanki-panel", "kanki-node", "kanki-tunnel"] {
+    for unit in HARDENED {
         if !std::path::Path::new(&format!("/etc/systemd/system/{}.service", unit)).exists() {
             continue;
         }
-        let dir = format!("/etc/systemd/system/{}.service.d", unit);
-        let f = format!("{}/10-kanki-hardening.conf", dir);
+        let f = hardening_file(unit);
+        let dir = std::path::Path::new(&f).with_file_name("");
         if std::fs::read_to_string(&f)
             .map(|t| t == DROP)
             .unwrap_or(false)

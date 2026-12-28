@@ -12,6 +12,8 @@ const CHAIN: &str = "KANKI-LIMIT";
 /// accepts the VPN port first would let a dropped device through
 const JUMPS: [crate::isolate::Jump<'static>; 1] = [&["-p", "udp"]];
 const PROTOS: [&str; 2] = ["wg", "awg"];
+/// How the name of every set of the limit begins
+const SETS: &str = "kanki-lim-";
 /// Most addresses one set holds (ipset's own default); a longer list fails loudly instead of being cut
 const MAX_BLOCKED: usize = 65_536;
 
@@ -76,8 +78,35 @@ fn apply(want: &[String], same: bool) -> Result<(), String> {
     }
 }
 
+/// The chain and every set of the limit go from this server (its VPN part was removed). Blocking.
+pub fn clear() -> Result<(), String> {
+    for t in ["iptables", "ip6tables"] {
+        if crate::isolate::tool_here(t) {
+            crate::isolate::remove_chain(t, "INPUT", CHAIN, &JUMPS)?;
+        }
+    }
+    if !crate::sys::have("ipset") {
+        return Ok(());
+    }
+    let (ok, out) = crate::sys::run("ipset", &["list", "-n"], 30);
+    if !ok {
+        return Err(format!("ipset list: {}", crate::sys::last_line(&out)));
+    }
+    for name in out.lines().map(str::trim).filter(|n| n.starts_with(SETS)) {
+        let (ok, out) = crate::sys::run("ipset", &["destroy", name], 30);
+        if !ok {
+            return Err(format!(
+                "ipset destroy {}: {}",
+                name,
+                crate::sys::last_line(&out)
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn set_name(proto: &str, v6: bool) -> String {
-    format!("kanki-lim-{}{}", proto, if v6 { 6 } else { 4 })
+    format!("{}{}{}", SETS, proto, if v6 { 6 } else { 4 })
 }
 
 /// The address of a device of its own ("1.2.3.4:5678"): on the internet. None: loopback, a private or a carrier-grade NAT
@@ -296,5 +325,11 @@ mod tests {
         // the chain still names the set, so destroying it is refused while the rule is there
         let (gone, _) = crate::sys::run_env("ipset", &["destroy", "kanki-lim-wg4"], &[], 10);
         assert!(!gone);
+        // the server was deleted in the panel: the rule, the chain and the sets go together
+        clear().expect("clear");
+        let (_, out) = crate::sys::run_env("ipset", &["list", "-n"], &[], 10);
+        assert!(!out.contains(SETS), "{}", out);
+        assert_eq!(crate::isolate::listed("iptables", CHAIN), None);
+        clear().expect("nothing to do");
     }
 }

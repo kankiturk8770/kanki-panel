@@ -18,15 +18,10 @@ fn a_node_never_gets_the_account_code() {
     );
     let wire = serde_json::to_string(&req).unwrap();
     assert!(!wire.contains(&u.code), "the account code went to the node");
+    let name = |auth: &str| crate::hy2::allowed_login(&req.hy2, auth).map(|(_, user)| user);
     let pass = crate::creds::hy2_pass(&u);
-    assert_eq!(
-        crate::hy2::allowed_name(&req.hy2, &pass).as_deref(),
-        Some("ali")
-    );
-    assert_eq!(
-        crate::hy2::allowed_name(&req.hy2, &u.code).as_deref(),
-        Some("ali")
-    );
+    assert_eq!(name(&pass).as_deref(), Some("ali"));
+    assert_eq!(name(&u.code).as_deref(), Some("ali"));
     let digest = crate::hy2::code_key(&u.code);
     assert!(req.hy2.contains_key(&digest));
     for wrong in [
@@ -34,6 +29,6 @@ fn a_node_never_gets_the_account_code() {
         "",
         "123456789012345678901234567890123456789",
     ] {
-        assert_eq!(crate::hy2::allowed_name(&req.hy2, wrong), None, "{}", wrong);
+        assert_eq!(name(wrong), None, "{}", wrong);
     }
 }

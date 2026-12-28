@@ -176,13 +176,13 @@ pub(super) async fn hy2_auth(
     ) {
         return Json(json!({ "ok": false })).into_response();
     }
-    let name = crate::hy2::allowed_name(
+    let who = crate::hy2::allowed_login(
         &app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner()),
         b["auth"].as_str().unwrap_or(""),
     );
     // Hysteria knows this login by the id it gets here from now on
-    let id = match name {
-        Some(n) => crate::hy2meter::login(&app, &n).await,
+    let id = match who {
+        Some((pass, name)) => crate::hy2meter::login(&app, &name, pass).await,
         None => None,
     };
     match id {

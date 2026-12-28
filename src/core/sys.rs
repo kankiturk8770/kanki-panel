@@ -46,19 +46,41 @@ pub fn last_line(out: &str) -> String {
 
 /// The number of the process a service runs now. 4.3: read from the kernel (a running service has its control group, a
 /// stopped one has none), not asked of systemctl: that is a start of a program every few seconds.
+/// Where the kernel does not say it, systemctl does: a running core taken for a stopped one is started again, and
+/// everybody on it is thrown off.
 pub fn service_pid(unit: &str) -> Option<u32> {
-    for slice in [
+    let slice = [
         "/sys/fs/cgroup/system.slice",
         "/sys/fs/cgroup/systemd/system.slice",
-    ] {
-        if std::path::Path::new(slice).is_dir() {
-            return std::fs::read_to_string(format!("{}/{}/cgroup.procs", slice, unit))
-                .ok()
-                .and_then(|procs| first_pid(&procs));
+    ]
+    .into_iter()
+    .find(|s| std::path::Path::new(s).is_dir());
+    if let Some(slice) = slice {
+        match group_pid(slice, unit) {
+            Ok(pid) => return pid,
+            Err(e) => eprintln!("{}: {} (systemctl is asked)", unit, e),
         }
     }
     let (ok, out) = run("systemctl", &["show", "-p", "MainPID", "--value", unit], 15);
     first_pid(&out).filter(|_| ok)
+}
+
+/// The first process in the control group of `unit` under `slice`: None = it has none (stopped), an error = the kernel does
+/// not say
+fn group_pid(slice: &str, unit: &str) -> Result<Option<u32>, String> {
+    let path = format!("{}/{}/cgroup.procs", slice, unit);
+    let procs = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {}", path, e)),
+    };
+    if procs.trim().is_empty() {
+        return Ok(None);
+    }
+    // (0: a process this container does not see)
+    first_pid(&procs)
+        .map(Some)
+        .ok_or_else(|| format!("{} names no process", path))
 }
 
 /// … and that process by a name no other one has: this boot, its number and when it started ("" = none runs)
@@ -75,7 +97,10 @@ pub fn service_run(unit: &str) -> String {
 }
 
 fn first_pid(procs: &str) -> Option<u32> {
-    procs.lines().next()?.trim().parse().ok().filter(|p| *p > 0)
+    procs
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .find(|p| *p > 0)
 }
 
 /// `stat` is /proc/<pid>/stat: the name in brackets may hold anything, the 20th value after it is the start time
@@ -171,6 +196,31 @@ mod tests {
     }
 
     #[test]
+    fn a_service_is_stopped_only_when_the_kernel_says_so() {
+        let dir = std::env::temp_dir().join(format!("kanki-cg-{}", std::process::id()));
+        let slice = dir.to_str().unwrap();
+        for (unit, procs) in [
+            ("runs", "4711\n4712\n"),
+            ("seen", "0\n4711\n"),
+            ("over", ""),
+        ] {
+            std::fs::create_dir_all(dir.join(unit)).unwrap();
+            std::fs::write(dir.join(unit).join("cgroup.procs"), procs).unwrap();
+        }
+        assert_eq!(group_pid(slice, "runs"), Ok(Some(4711)));
+        assert_eq!(group_pid(slice, "seen"), Ok(Some(4711)));
+        assert_eq!(group_pid(slice, "over"), Ok(None));
+        assert_eq!(group_pid(slice, "never-started"), Ok(None));
+        // it cannot be read, or names nobody this machine sees: that is not «stopped»
+        std::fs::create_dir_all(dir.join("broken/cgroup.procs")).unwrap();
+        assert!(group_pid(slice, "broken").is_err());
+        std::fs::create_dir_all(dir.join("hidden")).unwrap();
+        std::fs::write(dir.join("hidden/cgroup.procs"), "0\n0\n").unwrap();
+        assert!(group_pid(slice, "hidden").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_running_process_has_a_name_of_its_own() {
         let stat =
             "4711 (xray (x) 9) S 1 4711 4711 0 -1 4194560 9 0 0 0 1 2 0 0 20 0 8 0 88123 126 5";
@@ -179,7 +229,6 @@ mod tests {
             "abcdef01-4711-88123"
         );
         assert_eq!(run_name("abcdef01", 4711, ""), "");
-        assert_eq!(first_pid("4711\n4712\n"), Some(4711));
         assert_eq!((first_pid("0\n"), first_pid("")), (None, None));
         assert_eq!(service_run("no-such-service-here.service"), "");
         // the kernel's own words about this very process

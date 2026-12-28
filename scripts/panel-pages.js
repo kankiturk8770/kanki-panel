@@ -68,7 +68,7 @@ const XRAY = {
   inbounds: [inbound('i1', 'Sweden-Reality'), inbound('i2', 'Sweden-CDN', { port: 2087, network: 'ws', security: 'tls', dest: '', cdn: true, cdn_live: true, relay: '' }), inbound('i3', 'Old', { enabled: false, port: 2083, relay: 'www.example.org:443' }),
     inbound('i4', 'Sweden-XHTTP', { port: 8443, network: 'xhttp', security: 'none', refused: 'apps with a new Xray refuse VLESS without TLS, REALITY or its own encryption', more: inMore({ xhttp: { scMaxEachPostBytes: 1000000, xmux: { maxConcurrency: '16-32' } }, headers: { 'X-Powered-By': 'PHP/8.3' }, sock: { tcpCongestion: 'bbr' }, ext: [{ name: 'Relay', host: 'relay.example.com', port: 443, tls: 'tls', sni: '', fp: '', alpn: '' }], reset: 'month' }) }),
     inbound('i5', 'Home-proxy', { port: 1080, protocol: 'mixed', security: 'none', more: inMore({ user: 'admin', pass: 'set' }) }), inbound('i6', 'To-panel', { port: 2443, protocol: 'tunnel', security: 'none', more: inMore({ to: 'example.com', to_port: 443, nets: 'tcp' }) })],
-  servers: [{ server: 'se1', name: 'Sweden', address: 'se1.example.com', effective: 'se1.example.com', domain: 'se1.example.com', cdn: 'cdn.example.com', ssl: true, status_at: NOW - 4, status: { active: true, core: '26.12.22', certs: ['se1.example.com'], cert_errors: {}, inbounds: 2, online: [], users: 27, taken: [] } }],
+  servers: [{ server: 'se1', name: 'Sweden', address: 'se1.example.com', effective: 'se1.example.com', domain: 'se1.example.com', cdn: 'cdn.example.com', ssl: true, status_at: NOW - 4, status: { active: true, core: 'v26.12.22', certs: ['se1.example.com'], cert_errors: {}, inbounds: 2, online: [], users: 27, taken: [] } }],
 };
 const user = (id, username, tier, o) => Object.assign({ id, username, subscription_id: 'c' + id, code: 'kanki-' + id, link: 'https://sub.example.com/sub/kanki-' + id, traffic_limit_gb: 50, traffic_used_gb: 12.5, used_bytes: 12.5 * GB, expires_at: '', expires_ts: NOW + 20 * 86400, max_connections: 2, online_connections: 0, enabled: true, status: 'Active', protocols: tier === 'pro' ? 'awg,wg' : 'xray,hy2,awg,wg', nodes: '', notes: '', tier, strict: true, tg_id: 0, created_at: '', last_seen_at: '', last_seen_ts: NOW - 300, live: [], after_limit: {}, devices: [] }, o || {});
 const USERS = [user(1, 'mahtab87', 'vip', { online_connections: 1, live: [{ p: 'wg', s: 'SE', cc: 'SE', t: 1 }] }), user(2, 'sara', 'pro'), user(3, 'nima', 'basic', { status: 'Expired', expires_ts: NOW - 86400 }), user(4, 'olduser_with_long_name', 'basic', { traffic_limit_gb: 0, status: 'Disabled', enabled: false })];
@@ -278,6 +278,7 @@ async function check(v, cx, [name, hash, act]) {
     const far = root.innerText.match(/.{0,20}[۰-۹٠-٩].{0,20}/);
     if (far) out.push('digits that are not English: ' + far[0]);
     if (/\bundefined\b|\bNaN\b|\[object /.test(root.innerText)) out.push('a broken value in the text: ' + (root.innerText.match(/.{0,30}(undefined|NaN|\[object ).{0,20}/) || [''])[0]);
+    if (/\bvv\d/.test(root.innerText)) out.push('a version with its v twice: ' + root.innerText.match(/.{0,20}\bvv\d.{0,12}/)[0]);
     if (document.documentElement.lang === 'fa' || localStorage.getItem('kk_lang') === 'fa') {
       const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let n; (n = tw.nextNode());) {

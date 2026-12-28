@@ -182,7 +182,10 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
             eprintln!("hysteria2: {}", e);
         }
     }
-    *app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner()) = req.hy2.clone();
+    let was = {
+        let mut allowed = app.hy2_allowed.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *allowed, req.hy2.clone())
+    };
     let block = req.block.clone();
     off_thread("wg: the block list", move || {
         crate::connlimit::set_blocked(&block)
@@ -219,7 +222,7 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     .unwrap_or_default();
     // Hysteria2's users that may not be here any more (expired, over quota, disabled), and devices without a place, are
     // cut off at once (3.68)
-    let hy2 = crate::hy2meter::sync(app, &req.hy2, req.hy2_cap, &req.hy2_out).await;
+    let hy2 = crate::hy2meter::sync(app, &was, &req.hy2, req.hy2_cap, &req.hy2_out).await;
     SyncResp {
         wg: w,
         awg: a,

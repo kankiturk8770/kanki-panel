@@ -15,6 +15,26 @@ fn a_certificate_renewed_over_http_keeps_port_80_open() {
         }
 }
 
+/// A certificate the installer took for a server has no mark of its own: it stayed on a deleted server, and certbot went on
+/// renewing a domain that no longer led there. Somebody's own certificate is never one of ours
+#[test]
+fn a_certificate_the_installer_took_is_known_as_ours() {
+    let install = include_str!("../../../install.sh");
+    assert!(
+        install.contains(&format!("--pre-hook \"{}\"", INSTALLER_HOOK)),
+        "install.sh gives certbot another hook"
+    );
+    for (conf, ours) in [
+        ("[renewalparams]\nauthenticator = standalone\npre_hook = systemctl stop caddy 2>/dev/null || true\npost_hook = systemctl start caddy 2>/dev/null || true\n", true),
+        ("[renewalparams]\nauthenticator = webroot\nwebroot_path = /var/lib/kanki/acme-webroot,\n", true),
+        ("[renewalparams]\nauthenticator = standalone\npre_hook = systemctl stop nginx\n", false),
+        ("[renewalparams]\nauthenticator = nginx\n", false),
+        ("", false),
+    ] {
+        assert_eq!(taken_by_kanki(conf), ours, "{:?}", conf);
+    }
+}
+
 #[test]
 fn openssl_end_dates_are_read_and_junk_is_not() {
     assert_eq!(

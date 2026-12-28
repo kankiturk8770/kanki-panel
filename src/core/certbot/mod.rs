@@ -321,7 +321,6 @@ pub fn forget_unused() {
         for u in units(d) {
             let ours = u.starts_with("kanki-") && u.ends_with(".service");
             if ours && !Path::new(&format!("/etc/systemd/system/{}", u)).exists() {
-                mark_ours(d);
                 forget(d, &u);
             }
         }
@@ -342,7 +341,6 @@ pub fn forget_relayed(user: &str, keep: &str) {
             Some((d, u))
         });
     for d in relayed_left(marked, user, keep) {
-        mark_ours(&d);
         forget(&d, user);
     }
 }
@@ -363,15 +361,12 @@ fn relayed_left(
     .collect()
 }
 
-/// A certificate certbot renews through Kanki's own webroot was taken by Kanki, by a version that did not mark it yet
-fn mark_ours(domain: &str) {
-    let conf = std::fs::read_to_string(format!("/etc/letsencrypt/renewal/{}.conf", domain))
-        .unwrap_or_default();
-    if conf.contains(WEBROOT) && !Path::new(&ours_file(domain)).exists() {
-        if let Err(e) = std::fs::write(ours_file(domain), "1") {
-            eprintln!("certbot: {}: {}", ours_file(domain), e);
-        }
-    }
+/// What `get_cert` of install.sh has certbot run before a renewal (certbot keeps it in the renewal file)
+const INSTALLER_HOOK: &str = "systemctl stop caddy 2>/dev/null || true";
+
+/// Was the certificate with this renewal file taken by Kanki? (the installer and older versions left no mark of their own)
+fn taken_by_kanki(renewal: &str) -> bool {
+    renewal.contains(WEBROOT) || renewal.contains(INSTALLER_HOOK)
 }
 
 /// Get the certificate of `domain` if it is not there yet; `users` = services that use it (told when it is
@@ -616,7 +611,7 @@ fn ours_file(domain: &str) -> String {
 
 /// The service `unit` no longer uses the certificate of `domain` (it was removed from this server). When
 /// nothing uses it any more, a certificate Kanki got is deleted (no renewals for nothing) and port 80 is
-/// closed when no certificate is left. Blocking.
+/// closed when no certificate is left. The one this server's own web server shows stays. Blocking.
 pub fn forget(domain: &str, unit: &str) {
     if !valid_domain(domain) {
         return;
@@ -640,7 +635,17 @@ pub fn forget(domain: &str, unit: &str) {
     }
     crate::sys::remove(Path::new(&units_file(domain)));
     crate::sys::remove(Path::new(&format!("{}/{}.fail", STATE_DIR, domain)));
-    if Path::new(&ours_file(domain)).exists() {
+    let renewal =
+        std::fs::read_to_string(format!("{}/{}.conf", RENEWAL_DIR, domain)).unwrap_or_default();
+    let ours = Path::new(&ours_file(domain)).exists() || taken_by_kanki(&renewal);
+    let served = match crate::domain::served() {
+        Ok(v) => v.iter().any(|d| d.eq_ignore_ascii_case(domain)),
+        Err(e) => {
+            eprintln!("certbot: {} stays: {}", domain, e);
+            true
+        }
+    };
+    if ours && !served {
         if crate::sys::have("certbot")
             && crate::sys::logged(
                 "certbot",

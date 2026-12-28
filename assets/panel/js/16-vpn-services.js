@@ -98,13 +98,13 @@ function awgHand(key){var s=srvFind(key),i=s&&s.node&&s.node.info;if(!i)return;
 function xrSrvList(d){return d.servers.map(function(x){return {x:x,s:xrSv(x.server)||{key:x.server,name:x.name||x.server,local:x.server=='local'}}}).sort(function(a,b){return srvOrder(a.s,b.s)})}
 function xrServers(d){if(!d.servers.length)return kEmpty('nodes',t('No Xray server yet: add one in Servers'),'','<a class="btn" href="#vpn">'+t('Add Xray to a server')+'</a>');
  return '<div class="kxl">'+xrSrvList(d).map(function(r){var x=r.x,st=x.status||{},n=xrIbsOf(d,x.server).length;
-  return accRow('xr',x.server,coreHead(r.s,[st.core?kTech('v'+st.core):'',N(n)+' '+t('inbounds')],xrSrvBadge(x)),function(){return xrSrvBody(d,x)})}).join('')+'</div>'}
+  return accRow('xr',x.server,coreHead(r.s,[st.core?kTech(st.core):'',N(n)+' '+t('inbounds')],xrSrvBadge(x)),function(){return xrSrvBody(d,x)})}).join('')+'</div>'}
 function xrIbsOf(d,sid){return d.inbounds.filter(function(i){return i.server==sid})}
 function xrSrvBadge(x){return !x.status_at?kBadge(t('Waiting for the server…'),'y'):(x.status||{}).active?kBadge(t('Running'),'g'):kBadge(t('Not running'),'r')}
 function xrSrvBody(d,x){var st=x.status||{},id=jsa(x.server),errs=[st.deploy_error,st.error,xrCertErr(x)].filter(Boolean),ibs=xrIbsOf(d,x.server),on=ibs.filter(function(i){return i.enabled}).length,cell=function(k,v){return '<div><small>'+t(k)+'</small><b>'+v+'</b></div>'},
   bt=function(js,icon,label,c){return '<button type="button" class="b2 '+(c||'')+'" onclick="'+js+'(\''+id+'\')">'+ic(icon,16)+'<span>'+t(label)+'</span></button>'};
  return (errs.length?'<div class="warnbox">'+errs.map(function(e){return '<p>'+kTech(e)+'</p>'}).join('')+'</div>':'')+
-  '<div class="us-info">'+cell('Address',kCopy(x.effective||x.address))+cell('CDN address',x.cdn?kCopy(x.cdn):t('Not set'))+cell('Version',st.core?kTech('Xray v'+st.core):'—')+cell('SSL',xrCertBadge(x))+cell('Inbounds',kTech(N(on)+' / '+N(ibs.length)))+cell('Online now',N((st.online||[]).length))+'</div>'+
+  '<div class="us-info">'+cell('Address',kCopy(x.effective||x.address))+cell('CDN address',x.cdn?kCopy(x.cdn):t('Not set'))+cell('Version',st.core?kTech('Xray '+st.core):'—')+cell('SSL',xrCertBadge(x))+cell('Inbounds',kTech(N(on)+' / '+N(ibs.length)))+cell('Online now',N((st.online||[]).length))+'</div>'+
   '<div class="kbtns">'+bt('xrIbGo','list','Manage the inbounds','on')+bt('xrSrvEdit','lock','Address and SSL')+bt('xrHealth','health','Health')+bt('xrPreview','braces','Config')+'</div>'+
   '<div class="kbtns end">'+bt('xrSrvDel','trash','Remove Xray from this server','bd')+'</div>'}
 // the inbounds of one server, on their own tab

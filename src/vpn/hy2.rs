@@ -323,7 +323,7 @@ fn write_conf(path: &str, text: &str) -> std::io::Result<()> {
 }
 
 /// What Kanki adds to the service the official installer makes, in a file of its own
-const DROP_IN: &str = "/etc/systemd/system/hysteria-server.service.d/kanki.conf";
+pub const DROP_IN: &str = "/etc/systemd/system/hysteria-server.service.d/kanki.conf";
 /// 4.3: the official service is not started again after a crash, and its program may read and write whatever its user
 /// may. Its log names the sites its users failed to reach: errors only. (install.sh, `hy2_more`, writes the same.)
 pub(crate) const UNIT_MORE: &str = "# written by Kanki
@@ -611,7 +611,7 @@ fn apply_auth_key(
 
 /// 3.85.2: what a node gets instead of an account's code, for Hysteria2 links from before 3.51 that carry the code as
 /// their password. The code opens the whole account (subscription, app, every config), so it never leaves the panel:
-/// the node keeps this one-way digest and checks a login's password against it (`allowed_name`).
+/// the node keeps this one-way digest and checks a login's password against it (`allowed_login`).
 pub fn code_key(code: &str) -> String {
     use sha2::{Digest, Sha256};
     format!(
@@ -622,16 +622,17 @@ pub fn code_key(code: &str) -> String {
     )
 }
 
-/// The user a Hysteria2 login's password names on this server: a derived password as it is, or a code from a
-/// link made before 3.51 through its digest. A password that is itself in the digest form is never taken.
-pub fn allowed_name(allowed: &HashMap<String, String>, auth: &str) -> Option<String> {
+/// The user a Hysteria2 login's password names on this server, after the name `allowed` has for that password: a derived
+/// password as it is, or a code from a link made before 3.51 through its digest. A password that is itself in the digest
+/// form is never taken.
+pub fn allowed_login(allowed: &HashMap<String, String>, auth: &str) -> Option<(String, String)> {
     if auth.is_empty() || auth.starts_with("c:") {
         return None;
     }
     allowed
-        .get(auth)
-        .or_else(|| allowed.get(&code_key(auth)))
-        .cloned()
+        .get_key_value(auth)
+        .or_else(|| allowed.get_key_value(&code_key(auth)))
+        .map(|(pass, user)| (pass.clone(), user.clone()))
 }
 
 /// The Hysteria2 password of an account: made from its subscription code but not the code itself, so a shared

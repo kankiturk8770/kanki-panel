@@ -15,6 +15,9 @@ Deleting a server, its VPN part, its agent, a tunnel, an Xray or an inbound now 
 - The tunnel agent of a deleted server leaves the tunnel program by itself, also when that program did not answer at that moment.
 - A list of servers that cannot be read (a damaged database) is never taken for «no servers»: nothing is cleaned then.
 - What users used, sales, and the record of what admins did stay as they were.
+- On the server itself nothing stays either: the firewall rules and address lists of the cores, the additions to its services,
+  the web server and its settings, the users and the group made for them, and the certificate of its domain (certbot went on
+  renewing it for a domain that no longer led there). A web server that also serves somebody's own page keeps running.
 
 A second look at the panel, the agents, the cores and the connections found these, and they are fixed:
 
@@ -30,6 +33,16 @@ A second look at the panel, the agents, the cores and the connections found thes
   the agent did that with every update).
 - Signing out other sessions, or deleting an API key, is called done only when it is.
 - A server that was taken over can no longer put its own script into the firewall page of the panel.
+
+A third look, with a panel, three servers, tunnels and customers running side by side and broken on purpose (power cuts, killed
+programs, cut lines, a full disk, a new address, a restored backup), found these:
+
+- A new link ends what the old one let in on Hysteria2 too, within a second. Before, a device that was connected stayed until it
+  left by itself (Xray, WireGuard and AmneziaWG already did this).
+- The link of a new account, or a new link, works from its first second. Before, it could answer «not found» for up to five
+  seconds when somebody had just asked for a dead link.
+- Xray is not started again, and nobody is disconnected, because its state could not be read for a moment.
+- The version of Xray is shown once («v26…», not «vv26…»). The installer no longer needs `wget`.
 
 # v4.6.1 — what the servers and the panel say to each other
 

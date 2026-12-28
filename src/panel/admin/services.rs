@@ -328,11 +328,9 @@ pub fn strip_vpn() -> bool {
         .get("NODE_PUBLIC_PORT")
         .and_then(|p| p.trim().parse::<u16>().ok());
     if let Some(pp) = public {
-        let cf = std::fs::read_to_string("/etc/caddy/Caddyfile").unwrap_or_default();
-        let ours =
-            cf.contains(&format!("https://:{} {{", pp)) && cf.matches("reverse_proxy").count() == 1;
+        let ours = leftover::serves_only_node(&read(leftover::CADDYFILE), pp);
         if ours {
-            unit_off("caddy");
+            leftover::web_server();
         }
         if ours || !crate::certbot::listening(pp, false) {
             close.push(crate::fw::rule(pp, false));
@@ -342,8 +340,18 @@ pub fn strip_vpn() -> bool {
         crate::fw::delete_rule(r);
     }
     eprintln!("deleted in the panel: VPN services stopped, the node agent removes itself");
+    leftover::kernel_rules();
+    let domains = crate::domain::served().unwrap_or_else(|e| {
+        eprintln!("wipe: its certificate stays: {}", e);
+        vec![]
+    });
     crate::sys::remove(std::path::Path::new(ENVF));
     wipe_vpn_files();
+    // its certificate last: nothing on this server names the domain any more
+    for d in &domains {
+        crate::domain::let_go(d);
+    }
+    crate::certbot::keep_port80();
     // stopped by the caller when it is the node itself (`stop` would end this very process here)
     let own = std::env::args().nth(1).as_deref() == Some("node");
     let off: &[&str] = if own {
@@ -367,8 +375,7 @@ pub fn wipe_vpn_files() {
     for f in [
         "/etc/wireguard/wg0.conf",
         "/etc/amnezia/amneziawg/awg0.conf",
-        "/etc/hysteria/config.yaml",
-        "/etc/letsencrypt/renewal-hooks/deploy/kanki.sh",
+        crate::domain::TLS_HOOK,
         "/etc/kanki/kanki.env",
         "/etc/systemd/system/hysteria-server.service",
         "/etc/systemd/system/hysteria-server@.service",
@@ -380,15 +387,14 @@ pub fn wipe_vpn_files() {
             }
         }
     }
+    leftover::file_and_empty_dir("/etc/hysteria/config.yaml");
+    leftover::file_and_empty_dir(crate::hy2::DROP_IN);
+    leftover::user_gone("hysteria", "/var/lib/hysteria");
     // the runs that added single cores
     for (c, _, _) in crate::cores::CORES {
         crate::cores::setup_job(c).clear();
     }
-    if let Err(e) = std::fs::remove_dir_all("/etc/kanki/tls") {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("wipe: /etc/kanki/tls: {}", e);
-        }
-    }
+    leftover::dir_gone(crate::domain::TLS_DIR);
     crate::sys::logged("wipe", "systemctl", &["daemon-reload"], 60);
 }
 
@@ -406,7 +412,12 @@ pub fn wipe_all_if_last() {
         unit_gone(u);
     }
     wipe_tunnel_agent();
+    for u in crate::HARDENED {
+        leftover::file_and_empty_dir(&crate::hardening_file(u));
+    }
     crate::sys::logged("wipe", "systemctl", &["daemon-reload"], 60);
+    crate::certbot::forget_unused();
+    leftover::cert_group_gone();
     match crate::util::exe_path() {
         Ok(exe) => crate::sys::remove(&exe),
         Err(e) => eprintln!("wipe: this program's path is unknown: {}", e),
@@ -417,6 +428,8 @@ pub fn wipe_all_if_last() {
         "/usr/local/bin/kanki-xray",
         "/etc/sysctl.d/90-kanki-tunnel.conf",
         crate::netq::CONF,
+        crate::netq::JOURNAL_CONF,
+        crate::certbot::DEPLOY_HOOK,
     ] {
         crate::sys::remove(std::path::Path::new(f));
     }
@@ -425,11 +438,7 @@ pub fn wipe_all_if_last() {
         "/var/lib/kanki",
         "/usr/local/share/kanki-xray",
     ] {
-        if let Err(e) = std::fs::remove_dir_all(d) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("wipe: {}: {}", d, e);
-            }
-        }
+        leftover::dir_gone(d);
     }
     eprintln!("nothing of Kanki is left on this server: its files are removed");
 }
@@ -453,11 +462,7 @@ pub(super) fn wipe_tunnel_agent() {
         crate::sys::remove(std::path::Path::new(&f));
     }
     for d in ["/etc/kanki-tunnel", "/var/lib/kanki-tunnel"] {
-        if let Err(e) = std::fs::remove_dir_all(d) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("wipe: {}: {}", d, e);
-            }
-        }
+        leftover::dir_gone(d);
     }
 }
 

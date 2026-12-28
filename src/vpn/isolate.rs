@@ -289,6 +289,17 @@ pub fn apply(env: &HashMap<String, String>) -> Result<(), String> {
     }
 }
 
+/// Both chains and their jumps go from this server (its VPN part was removed). Blocking.
+pub fn clear() -> Result<(), String> {
+    for t in ["iptables", "ip6tables"] {
+        if tool_here(t) {
+            remove_chain(t, "INPUT", IN_CHAIN, &IFACE_JUMPS)?;
+            remove_chain(t, "FORWARD", FWD_CHAIN, &IFACE_JUMPS)?;
+        }
+    }
+    Ok(())
+}
+
 /// The IPv4 rules (the only addresses the VPN's users have) are whole and stand where nothing goes past them. Blocking.
 pub fn stands(env: &HashMap<String, String>) -> bool {
     let (inp, fwd) = rules(false, &public_https_ports(env));
@@ -386,6 +397,23 @@ mod tests {
         assert!(!stands(&env));
         apply(&env).expect("whole again");
         assert!(stands(&env));
+        // the server was deleted in the panel: only the rule of someone else is left
+        clear().expect("clear");
+        let left: Vec<String> = ["INPUT", "FORWARD"]
+            .iter()
+            .flat_map(|c| listed("iptables", c).unwrap_or_default())
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "-P INPUT ACCEPT",
+                "-P FORWARD ACCEPT",
+                "-A FORWARD -j ACCEPT"
+            ]
+        );
+        assert_eq!(listed("iptables", IN_CHAIN), None);
+        assert_eq!(listed("iptables", FWD_CHAIN), None);
+        clear().expect("nothing to do");
     }
 
     #[test]

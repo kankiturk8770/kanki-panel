@@ -64,75 +64,90 @@ pub fn valid_hash(h: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// hash -> user id of every account, as of the last rebuild
+/// hash -> user id of every account, as they were read last
 #[derive(Default)]
 struct Index {
-    ids: std::sync::Arc<HashMap<String, i64>>,
-    /// the database the ids were read from (a panel has one; tests open many)
+    ids: HashMap<String, i64>,
+    /// the database they were read from (a panel has one; tests open many)
     db: usize,
-    /// the number of the rebuild these ids came from (rebuilds started later replace them, older ones never do)
-    gen: u64,
-    /// the number given to the last rebuild started, and when
-    started: u64,
-    last: Option<std::time::Instant>,
+    /// how many codes had been made by then (`txn::codes_made`), and when it was
+    codes: u64,
+    read: Option<std::time::Instant>,
 }
 
 impl Index {
-    /// The ids read by rebuild number `mine` of database `db`, unless a rebuild started later is in already
-    fn install(&mut self, mine: u64, db: usize, ids: HashMap<String, i64>) {
-        if mine > self.gen {
-            self.ids = std::sync::Arc::new(ids);
-            self.db = db;
-            self.gen = mine;
-        }
+    fn get(&self, db: usize, h: &str) -> Option<i64> {
+        self.ids.get(h).copied().filter(|_| self.db == db)
+    }
+
+    /// Reading the accounts again would find nothing new: no code was made since, and it was a moment ago (for the codes
+    /// another program made in the same database)
+    fn fresh(&self, db: usize, codes: u64) -> bool {
+        self.db == db && self.codes == codes && self.read.is_some_and(|t| t.elapsed() < REBUILD_GAP)
     }
 }
 
-fn index() -> &'static Mutex<Index> {
+fn index() -> std::sync::MutexGuard<'static, Index> {
     static I: std::sync::OnceLock<Mutex<Index>> = std::sync::OnceLock::new();
-    I.get_or_init(|| Mutex::new(Index::default()))
+    I.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
-/// The time between two rebuilds a missed hash may start
+/// The time between two readings of all accounts that hashes nobody has may start
 const REBUILD_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The account a hashed link names. The hashes of every account are kept in memory; a hash not found
-/// there rebuilds them (a new account, a new code), at most once every few seconds, so guessed hashes
-/// cannot keep the panel busy. The accounts are read with the index unlocked (a lookup never waits for a
-/// rebuild), and a rebuild started earlier never replaces one started later. A found account is checked
-/// again against its code of now.
+/// The number of the account a hash names. The hashes of every account are kept in memory; one that is not there reads the
+/// accounts again when a code was made since (a new account or a new link works from its first second on), otherwise at
+/// most once every few seconds, so guessed hashes cannot keep the panel busy. One reads them, the others wait for it; a
+/// hash that is known never waits.
+fn id_of(app: &App, key: &str, h: &str) -> Option<i64> {
+    static READING: Mutex<()> = Mutex::new(());
+    let db = std::ptr::from_ref(&app.db) as usize;
+    if let Some(id) = index().get(db, h) {
+        return Some(id);
+    }
+    let _one = READING.lock().unwrap_or_else(|e| e.into_inner());
+    // (counted before the accounts are read: a code made meanwhile makes the next miss read again)
+    let codes = crate::db::txn::codes_made();
+    {
+        let i = index();
+        if let Some(id) = i.get(db, h) {
+            return Some(id);
+        }
+        if i.fresh(db, codes) {
+            return None;
+        }
+    }
+    let users = match app.db.read_users() {
+        Ok(v) => v,
+        // the links that are known stay known
+        Err(e) => {
+            eprintln!("subscription links: {}", e);
+            return None;
+        }
+    };
+    let ids: HashMap<String, i64> = users
+        .iter()
+        .map(|u| (hash_with(key, &u.sub_code()), u.id))
+        .collect();
+    let id = ids.get(h).copied();
+    *index() = Index {
+        ids,
+        db,
+        codes,
+        read: Some(std::time::Instant::now()),
+    };
+    id
+}
+
+/// The account a hashed link names, checked against its code of now
 pub fn user_by_hash(app: &App, h: &str) -> Option<User> {
     if !valid_hash(h) {
         return None;
     }
     let key = KEY.get()?;
-    let db = std::ptr::from_ref(&app.db) as usize;
-    let mut g = index().lock().unwrap_or_else(|e| e.into_inner());
-    let id = match g.ids.get(h).copied().filter(|_| g.db == db) {
-        Some(id) => id,
-        None => {
-            if g.db == db && g.last.is_some_and(|t| t.elapsed() < REBUILD_GAP) {
-                return None;
-            }
-            g.started += 1;
-            let mine = g.started;
-            g.last = Some(std::time::Instant::now());
-            drop(g);
-            let ids: HashMap<String, i64> = app
-                .db
-                .users()
-                .into_iter()
-                .map(|u| (hash_with(key, &u.sub_code()), u.id))
-                .collect();
-            let id = ids.get(h).copied();
-            index()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .install(mine, db, ids);
-            id?
-        }
-    };
-    let u = app.db.user(id)?;
+    let u = app.db.user(id_of(app, key, h)?)?;
     // the code may have changed since the index was made: the link must name the code of now
     crate::util::ct_eq(&hash_with(key, &u.sub_code()), h).then_some(u)
 }
@@ -175,20 +190,20 @@ mod tests {
         assert!(valid_hash(&ha) && ha != hb && !ha.contains(&ua.code));
         assert_eq!(user_by_hash(&app, &ha).map(|u| u.id), Some(a));
         assert_eq!(user_by_hash(&app, &hb).map(|u| u.id), Some(b));
-        // a new code: the old link stops, the new one works
-        app.db
-            .exec(
-                "UPDATE users SET code='renewedcode0123456789' WHERE id=?1",
-                &[&a],
-            )
+        // a new code: the old link stops, the new one works. At once, also when somebody asked for a dead link a moment ago
+        for _ in 0..3 {
+            let old = hash_of(&app.db.user(a).unwrap());
+            app.db.immediate(|c| crate::db::txn::regen(c, a)).unwrap();
+            assert!(user_by_hash(&app, &old).is_none());
+            let fresh = hash_of(&app.db.user(a).unwrap());
+            assert_eq!(user_by_hash(&app, &fresh).map(|u| u.id), Some(a));
+            assert!(user_by_hash(&app, &ha).is_none());
+        }
+        let uc = app
+            .db
+            .create_user("hash-c", 0.0, 0, 1, "xray,hy2", "", "", 0)
             .unwrap();
-        assert!(user_by_hash(&app, &ha).is_none());
-        let fresh = hash_of(&app.db.user(a).unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        // (a rebuild waits a few seconds after the last one: the hash of an account made just now is
-        // found once the index is rebuilt)
-        index().lock().unwrap().last = None;
-        assert_eq!(user_by_hash(&app, &fresh).map(|u| u.id), Some(a));
+        assert_eq!(user_by_hash(&app, &hash_of(&uc)).map(|u| u.id), Some(uc.id));
         // not a hash at all, or of another panel's key: nothing
         for bad in [
             "",
@@ -205,24 +220,23 @@ mod tests {
         );
     }
 
-    /// a rebuild that started earlier but ended later never puts back the older accounts
     #[test]
-    fn an_older_rebuild_never_replaces_a_newer_one() {
-        let mut i = Index::default();
-        let newer = HashMap::from([("h-new".to_string(), 2)]);
-        let older = HashMap::from([("h-old".to_string(), 1)]);
-        i.install(2, 7, newer);
-        i.install(1, 7, older);
+    fn guessed_hashes_do_not_read_the_accounts_over_and_over() {
+        let mut i = Index {
+            ids: HashMap::from([("h".to_string(), 2)]),
+            db: 7,
+            codes: 4,
+            read: Some(std::time::Instant::now()),
+        };
         assert_eq!(
-            (
-                i.gen,
-                i.ids.get("h-new").copied(),
-                i.ids.get("h-old").copied()
-            ),
-            (2, Some(2), None)
+            (i.get(7, "h"), i.get(8, "h"), i.get(7, "x")),
+            (Some(2), None, None)
         );
-        i.install(3, 8, HashMap::new());
-        assert_eq!((i.gen, i.db, i.ids.len()), (3, 8, 0));
+        assert!(i.fresh(7, 4));
+        assert!(!i.fresh(7, 5), "a code was made since");
+        assert!(!i.fresh(8, 4), "another database");
+        i.read = std::time::Instant::now().checked_sub(REBUILD_GAP);
+        assert!(!i.fresh(7, 4));
     }
 
     #[test]

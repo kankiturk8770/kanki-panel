@@ -91,6 +91,19 @@ pub fn free_name(c: &Connection, base: &str) -> String {
     )
 }
 
+/// How often an account got a new code since this program started
+static CODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `CODES` now: who read the accounts after asking for this number has every code counted in it. (The number goes up while
+/// the change still holds the database, so a reader that sees it waits for the change.)
+pub fn codes_made() -> u64 {
+    CODES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn code_made() {
+    CODES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// See `Db::create_user`. The tier is the one the protocols make (the caller sets another one when it sells one).
 #[allow(clippy::too_many_arguments)]
 pub fn create_user(
@@ -106,6 +119,7 @@ pub fn create_user(
 ) -> Result<User, String> {
     // 3.69: 39 digits = more than 128 bits (19 gave 63)
     let code = crate::util::rand_digits(CODE_DIGITS);
+    code_made();
     let (days, limit_gb, max_conn) = (clamp_days(days), clamp_gb(limit_gb), max_conn.max(0));
     let exp = if days > 0 { now() + days * 86400 } else { 0 };
     let n = next_slot(c);
@@ -167,6 +181,7 @@ pub fn extend(c: &Connection, id: i64, days: i64, add_gb: f64) -> Result<(), Str
 /// A new link for the account: a new code (keyed credentials from now on), its WireGuard keys and its device
 /// list start again, and the app shows the old code to nobody any more
 pub fn regen(c: &Connection, id: i64) -> Result<(), String> {
+    code_made();
     let n = c
         .execute(
             "UPDATE users SET code=?1, cred=?2 WHERE id=?3",
