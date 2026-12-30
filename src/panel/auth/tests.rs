@@ -424,6 +424,62 @@ async fn the_session_cookie_needs_the_admin_header_and_ends_when_idle() {
     assert_eq!(me(true).await, StatusCode::UNAUTHORIZED, "idle too long");
 }
 
+/// An open page asks many times a minute: its session is written down once a minute, and ends as before when it is idle
+#[test]
+fn a_use_is_written_down_once_a_minute() {
+    let app = crate::test_app();
+    let tok = test_session(&app);
+    app.db.exec("INSERT INTO api_tokens(name,hash,prefix,scopes,created,expires) VALUES('t',?1,'kk','admin',0,?2)", &[&sha256_hex("kk_live"), &(now() + 600)]).unwrap();
+    let ask = |t: &str| {
+        let mut h = HeaderMap::new();
+        h.insert("authorization", format!("Bearer {}", t).parse().unwrap());
+        identify(&app, &h).is_some()
+    };
+    let changes = || app.db.count("SELECT total_changes()");
+    for (t, table, col) in [
+        (tok.as_str(), "sessions", "last_seen"),
+        ("kk_live", "api_tokens", "last_used"),
+    ] {
+        let at = || app.db.count(&format!("SELECT {} FROM {}", col, table));
+        let set = |v: i64| {
+            app.db
+                .exec(&format!("UPDATE {} SET {}=?1", table, col), &[&v])
+                .unwrap();
+        };
+        // used a moment ago: many more uses write nothing
+        let was = now() - TOUCH_EVERY + 20;
+        set(was);
+        let before = changes();
+        for _ in 0..50 {
+            assert!(ask(t));
+        }
+        assert_eq!((at(), changes()), (was, before), "{}", table);
+        // a minute later: once
+        set(now() - TOUCH_EVERY);
+        let before = changes();
+        for _ in 0..50 {
+            assert!(ask(t));
+        }
+        assert!(now() - at() < 20, "{}", table);
+        assert_eq!(changes(), before + 1, "{}", table);
+        // the clock was set back: it does not stay in the future
+        set(now() + 5_000);
+        assert!(ask(t));
+        assert!(at() <= now(), "{}", table);
+    }
+    // the shortest idle limit there is
+    app.db.set("session_idle_min", "1");
+    let idle = |s: i64| {
+        app.db
+            .exec("UPDATE sessions SET last_seen=?1", &[&(now() - s)])
+            .unwrap();
+        ask(&tok)
+    };
+    assert!(idle(5 * 60 - 20));
+    assert!(app.db.count("SELECT last_seen FROM sessions") > now() - 20);
+    assert!(!idle(5 * 60 + 5));
+}
+
 #[test]
 fn an_api_token_stops_at_its_end() {
     let app = crate::test_app();

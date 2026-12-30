@@ -11,6 +11,15 @@ pub const ADMIN_HEADER: &str = "x-kanki-admin";
 /// A login session that was not used for this long ends (3.68; `session_idle_min` changes it)
 pub(super) const SESSION_IDLE_MIN: i64 = 120;
 
+/// When a session or an API key was used is written down once in this many seconds: every request of an open page took the
+/// database's write lock for it
+pub(super) const TOUCH_EVERY: i64 = 60;
+
+/// A use noted at `at` is to be noted anew (also one of the future: the clock was set back since)
+fn touch_due(at: i64) -> bool {
+    !(0..TOUCH_EVERY).contains(&(now() - at))
+}
+
 pub(super) fn bearer(h: &HeaderMap) -> String {
     let t = h
         .get(header::AUTHORIZATION)
@@ -76,16 +85,16 @@ pub(super) fn identify_with(
     let hash = sha256_hex(&t);
     // 3.68: a session also ends after `idle_limit` without a request (read before the database lock is taken)
     let idle_from = now() - idle_limit(app);
-    let sess: Option<(String, String)> = app.db.with(|c| {
+    let sess: Option<(String, String, i64)> = app.db.with(|c| {
         c.query_row(
-            "SELECT id, username FROM sessions WHERE hash=?1 AND expires>?2 AND last_seen>?3",
+            "SELECT id, username, last_seen FROM sessions WHERE hash=?1 AND expires>?2 AND last_seen>?3",
             rusqlite::params![hash, now(), idle_from],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok()
     });
-    if let Some((id, user)) = sess {
-        if touch {
+    if let Some((id, user, seen)) = sess {
+        if touch && touch_due(seen) {
             if let Err(e) = app.db.exec(
                 "UPDATE sessions SET last_seen=?1 WHERE id=?2",
                 &[&now(), &id],
@@ -95,16 +104,16 @@ pub(super) fn identify_with(
         }
         return Some((user, vec!["admin".into()]));
     }
-    let tok: Option<(i64, String, String)> = app.db.with(|c| {
+    let tok: Option<(i64, String, String, i64)> = app.db.with(|c| {
         c.query_row(
-            "SELECT id, name, scopes FROM api_tokens WHERE hash=?1 AND expires>?2",
+            "SELECT id, name, scopes, COALESCE(last_used,0) FROM api_tokens WHERE hash=?1 AND expires>?2",
             rusqlite::params![hash, now()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .ok()
     });
-    if let Some((id, name, scopes)) = tok {
-        if touch {
+    if let Some((id, name, scopes, used)) = tok {
+        if touch && touch_due(used) {
             if let Err(e) = app.db.exec(
                 "UPDATE api_tokens SET last_used=?1 WHERE id=?2",
                 &[&now(), &id],
