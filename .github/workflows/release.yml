@@ -27,6 +27,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: No dependency with a known hole
+        run: cargo audit
+
       # The tests must be able to stop a release: the binary updates every server by itself, so a
       # broken tunnel would spread. Compile them first (a compile error is never "flaky"), then run
       # them; a failed run gets one more try on a single thread because the tests use real sockets.
@@ -35,14 +41,14 @@ jobs:
         run: cat assets/panel/js/*.js > /tmp/kanki-panel.js && node --check /tmp/kanki-panel.js
 
       - name: Compile the tests
-        run: cargo test --no-run
+        run: cargo test --no-run --locked
 
       - name: Tests (a real entry and exit on this machine, TCP and UDP)
-        run: cargo test -- --nocapture --test-threads=4 || cargo test -- --nocapture --test-threads=1
+        run: cargo test --locked -- --nocapture --test-threads=4 || cargo test --locked -- --nocapture --test-threads=1
 
       # every main way through the sales bot in one go; the messages can be looked at with scripts/bot_tour.js
       - name: A tour of the sales bot
-        run: TOUR_OUT="$RUNNER_TEMP/tour.json" cargo test bot_tour -- --ignored
+        run: TOUR_OUT="$RUNNER_TEMP/tour.json" cargo test --locked bot_tour -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: bot-tour
@@ -53,7 +59,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ufw ipset >/dev/null
-          bin=$(cargo test --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test).executable')
+          bin=$(cargo test --no-run --locked --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test).executable')
           sudo scripts/kernel_tests.sh "$bin"
 
       # the programs our configs are for say whether they take them: Xray (the panel's own copy, fetched as root),
@@ -73,8 +79,8 @@ jobs:
           done
           cd "$GITHUB_WORKSPACE"
           export MIHOMO="$d/mihomo" SINGBOX="$list"
-          cargo test real_apps_take -- --ignored --nocapture
-          cargo test xray_itself -- --ignored --nocapture
+          cargo test --locked real_apps_take -- --ignored --nocapture
+          cargo test --locked xray_itself -- --ignored --nocapture
 
       # 3.69: the release signing public key goes into the program: it checks every update with it before running
       # it. 3.72: it is the public half of the secret MINISIGN_SECRET_KEY itself (so the two can never disagree);
@@ -96,7 +102,7 @@ jobs:
           echo "update key: ${k:-none}"
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Package
         if: github.ref == 'refs/heads/main'
