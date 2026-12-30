@@ -287,6 +287,31 @@ pub struct Peer {
     pub tx: i64,
 }
 
+/// What a sync round needs of a peer: everything but its private key
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncPeer {
+    pub pubkey: String,
+    pub psk: String,
+    pub ip: String,
+    pub rx: i64,
+    pub tx: i64,
+}
+
+impl From<Peer> for SyncPeer {
+    fn from(p: Peer) -> SyncPeer {
+        SyncPeer {
+            pubkey: p.pubkey,
+            psk: p.psk,
+            ip: p.ip,
+            rx: p.rx,
+            tx: p.tx,
+        }
+    }
+}
+
+/// The peers of one server, by (user, protocol)
+pub type NodePeers = std::collections::HashMap<(i64, String), SyncPeer>;
+
 pub const CODE_DIGITS: usize = 39;
 
 /// The protocol list with `p` added or removed; None when it is already that way.

@@ -1,13 +1,13 @@
 //! The panel's side of its VPN servers: every round each of them gets its users and answers with what they moved. One round
 //! at a time (`sync_lock`), so traffic is never counted twice.
 use crate::apply::{local_info_async, SyncReq, SyncResp};
-use crate::db::{Node, User};
+use crate::db::{Node, NodePeers, SyncPeer, User};
 use crate::nodecall::{node_call, node_legacy, remote_info, OFF_TIMEOUT, SYNC_TIMEOUT};
 use crate::places::{self, Places, Round, Seen};
 use crate::util::now;
 use crate::wg::{PeerSpec, PeerStat};
 use crate::App;
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
@@ -26,14 +26,16 @@ fn through_tunnel(at: &str, own: &HashSet<IpAddr>) -> bool {
 }
 
 /// What server `n` should have: its users on each of its cores, and what the places of their accounts allow there. With
-/// it the keys it gets: (user, protocol, public key)
+/// it the keys it gets, (user, protocol, public key), and every peer of the server as the panel has it now: the round
+/// counts by these and reads none of them again (only a round changes their counters)
 fn desired_for(
     app: &App,
     places: &Places,
     users: &[User],
     n: &Node,
     own: &HashSet<IpAddr>,
-) -> (SyncReq, Vec<(i64, String, String)>) {
+) -> (SyncReq, Vec<(i64, String, String)>, NodePeers) {
+    let mut peers = app.db.node_peers(&n.id);
     let info = crate::api::node_info(n);
     let has = |k: &str| info[k].as_str().map(|s| !s.is_empty()).unwrap_or(false);
     let off = crate::cores::off_list(app, &n.id);
@@ -79,7 +81,15 @@ fn desired_for(
             if !on || !u.has_proto(proto) || closed(u, proto) {
                 continue;
             }
-            if let Some(p) = app.db.ensure_peer(u.id, &n.id, proto) {
+            let p = match peers.entry((u.id, proto.to_string())) {
+                Entry::Occupied(p) => Some(p.into_mut()),
+                // new on this server: its keys are made now
+                Entry::Vacant(e) => app
+                    .db
+                    .ensure_peer(u.id, &n.id, proto)
+                    .map(|p| e.insert(SyncPeer::from(p))),
+            };
+            if let Some(p) = p {
                 let spec = PeerSpec {
                     pubkey: p.pubkey.clone(),
                     psk: p.psk.clone(),
@@ -90,7 +100,7 @@ fn desired_for(
                 } else {
                     req.awg.push(spec)
                 }
-                map.push((u.id, proto.to_string(), p.pubkey));
+                map.push((u.id, proto.to_string(), p.pubkey.clone()));
             }
         }
         if !u.has_proto("hy2") || is_off("hy2") || closed(u, "hy2") {
@@ -112,7 +122,7 @@ fn desired_for(
             }
         }
     }
-    (req, map)
+    (req, map, peers)
 }
 
 /// The devices of one WireGuard / AmneziaWG key in a round. `rx` = what came from it since the last one. What comes through
@@ -314,7 +324,7 @@ pub async fn sync_all(app: &Arc<App>) {
             db_log(app, "UPDATE nodes SET info=?1 WHERE id='local'", &[&info]);
             n.info = info;
         }
-        let (req, map) = desired_for(app, &places::all(), &users, &n, &own);
+        let (req, map, peers) = desired_for(app, &places::all(), &users, &n, &own);
         jobs.push(async move {
             let want = req.wg.len() + req.awg.len();
             let resp: Result<SyncResp, String> = if local {
@@ -322,7 +332,7 @@ pub async fn sync_all(app: &Arc<App>) {
             } else {
                 remote_sync(app, &n, &req).await
             };
-            (n, map, want, resp)
+            (n, map, peers, want, resp)
         });
     }
     let (offs, results) = futures_util::future::join(
@@ -336,7 +346,7 @@ pub async fn sync_all(app: &Arc<App>) {
     for (n, resp, info) in offs {
         if deleted(&n.id) {
             if let Some(resp) = resp {
-                tally.count(app, &n, &resp, &[], &by_name);
+                tally.count_off(app, &n, &resp, &by_name);
             }
             continue;
         }
@@ -357,16 +367,16 @@ pub async fn sync_all(app: &Arc<App>) {
             );
         }
         if let Some(resp) = resp {
-            tally.count(app, &n, &resp, &[], &by_name);
+            tally.count_off(app, &n, &resp, &by_name);
         }
         crate::live::set_vpn(&n.id, &n.name, vec![]);
     }
     // the servers in this round, by id
     let mut names: Vec<(String, String)> = vec![];
-    for (n, map, want, resp) in results {
+    for (n, map, peers, want, resp) in results {
         if deleted(&n.id) {
             if let Ok(resp) = resp {
-                tally.count(app, &n, &resp, &map, &by_name);
+                tally.count(app, &n, &resp, &map, &by_name, &peers);
             }
             continue;
         }
@@ -435,7 +445,7 @@ pub async fn sync_all(app: &Arc<App>) {
         let Ok(resp) = resp else {
             continue;
         };
-        let came = tally.count(app, &n, &resp, &map, &by_name);
+        let came = tally.count(app, &n, &resp, &map, &by_name, &peers);
         // the node's own clock: its handshake and address times are by it (an older node sends none)
         let node_now = if resp.now > 0 { resp.now } else { now() };
         for (uid, proto, key) in &map {

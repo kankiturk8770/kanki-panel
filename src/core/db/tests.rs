@@ -647,3 +647,66 @@ fn the_plan_label_of_4_5_1_is_taken_back_once() {
     assert_eq!(label(&Db::open(path), "l2"), "⭐ به‌صرفه‌ترین", "only once");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A server's peers for a round: as `peer` has them, without their private keys
+#[test]
+fn the_peers_of_a_server_are_read_without_their_private_keys() {
+    crate::secrets::init_for_tests();
+    let app = crate::test_app();
+    let db = &app.db;
+    for (uid, node, proto) in [
+        (1, "a", "wg"),
+        (1, "a", "awg"),
+        (2, "a", "wg"),
+        (1, "b", "wg"),
+        (3, "a", "wg"),
+    ] {
+        db.ensure_peer(uid, node, proto).unwrap();
+    }
+    db.exec(
+        "UPDATE peers SET rx=user_id*10, tx=user_id*7 WHERE proto='wg'",
+        &[],
+    )
+    .unwrap();
+    let one = |uid: i64, proto: &str| {
+        (
+            (uid, proto.to_string()),
+            SyncPeer::from(db.peer(uid, "a", proto).unwrap()),
+        )
+    };
+    let want = NodePeers::from([one(1, "wg"), one(1, "awg"), one(2, "wg"), one(3, "wg")]);
+    assert_eq!(
+        (want[&(2, "wg".into())].rx, want[&(2, "wg".into())].tx),
+        (20, 14)
+    );
+    assert!(want.values().all(|p| p.psk.len() == 44), "opened");
+    assert_eq!(db.node_peers("a"), want);
+    // private keys that are not even text: `peer` cannot read them, a round does not ask for them
+    db.exec("UPDATE peers SET privkey=X'00ff'", &[]).unwrap();
+    assert!(db.peer(1, "a", "wg").is_none());
+    assert_eq!(db.node_peers("a"), want);
+    // one that cannot be read costs the others nothing
+    db.exec(
+        "UPDATE peers SET ip=NULL WHERE user_id=2 AND node_id='a'",
+        &[],
+    )
+    .unwrap();
+    let left = db.node_peers("a");
+    assert_eq!(left.len(), 3);
+    assert!(!left.contains_key(&(2, "wg".to_string())));
+    assert!(db.node_peers("nobody").is_empty());
+}
+
+/// Written ahead, and to the disk with the checkpoints
+#[test]
+fn the_database_syncs_as_wal_needs_it() {
+    let app = crate::test_app();
+    let mode: String = app
+        .db
+        .with(|c| c.query_row("PRAGMA journal_mode", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(
+        (mode.as_str(), app.db.count("PRAGMA synchronous")),
+        ("wal", 1)
+    );
+}

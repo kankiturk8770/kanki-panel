@@ -4,6 +4,9 @@
 - `util::SharedLock` (`LOCK_SH | LOCK_NB`): `fw::tunnel_wants` takes kanki-tunnel's `fw.json.lock` before its state, as the tunnel does with ours, and whoever closes ports or turns the guard on (`sync`, `close_unused`, `guard_tick`) holds it to the end. Neither side waits for the other's lock, so they cannot block each other. Lock busy = the ports are unknown = nothing is closed and the guard is not turned on this round.
 - `labeled_with`, `needed_with`, `unused_with` are handed the tunnels' ports. They read them again by themselves: when that second read failed, every tunnel port counted as needed by nobody. `report` and `udp_in_use` only look: one read, no lock (`tunnel_ports`).
 - `awgconf::check_set` refuses `RandomTrailers = on` with a range in H1 to H4 (3 to 8 % loss in amneziawg-go). `fresh` never makes it.
+- Lists: `users_json` reads what is not in a user's row once (`UserViewCtx`: `sub_origin`, `after_limit_all`, `devices::all_by_user`); `GET /api/users` runs off the async workers. Something new in `user_json_with` that asks the database per user belongs in `UserViewCtx`.
+- Round: `Db::node_peers` = a server's peers in one query, private keys not read. `desired_for` hands them on, `Tally::count` counts by them; only a user who is new on the server goes through `ensure_peer`.
+- `PRAGMA synchronous=NORMAL` (WAL): a crash of the panel loses nothing; a power cut may take back the last seconds, never half a change. `TOUCH_EVERY` (60 s): `sessions.last_seen` and `api_tokens.last_used` are written once a minute, so a session ends up to a minute earlier than its idle limit after its last request.
 - `release.yml`: every cargo command with `--locked`, and `cargo audit` before the tests.
 
 ## 4.6.4 — an app's ping is no device

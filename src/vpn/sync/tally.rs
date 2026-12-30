@@ -16,8 +16,25 @@ pub(super) struct Tally {
 }
 
 impl Tally {
-    /// Counts a server's answer: its keys (`mine` = the ones it was given), the ones it took off, and Hysteria2. Says
-    /// what came from each of its keys since the last round.
+    /// Counts the answer of a server that was given nobody: the last bytes of the keys it took off
+    pub(super) fn count_off(
+        &mut self,
+        app: &App,
+        n: &Node,
+        resp: &SyncResp,
+        by_name: &HashMap<String, i64>,
+    ) {
+        // (most have none left)
+        let peers = if resp.wg.is_empty() && resp.awg.is_empty() {
+            NodePeers::default()
+        } else {
+            app.db.node_peers(&n.id)
+        };
+        self.count(app, n, resp, &[], by_name, &peers);
+    }
+
+    /// Counts a server's answer: its keys (`mine` = the ones it was given), the ones it took off, and Hysteria2. `peers` =
+    /// the server's peers with their counters of the last round. Says what came from each of its keys since then.
     pub(super) fn count(
         &mut self,
         app: &App,
@@ -25,17 +42,18 @@ impl Tally {
         resp: &SyncResp,
         mine: &[(i64, String, String)],
         by_name: &HashMap<String, i64>,
+        peers: &NodePeers,
     ) -> HashMap<String, i64> {
         let before = self.add.clone();
         let keys: HashSet<&str> = mine.iter().map(|x| x.2.as_str()).collect();
         // keys taken off this round: their last traffic still counts
-        count_taken_off(app, &n.id, resp, &keys, &mut self.add, &mut self.peers);
+        count_taken_off(&n.id, peers, resp, &keys, &mut self.add, &mut self.peers);
         let mut came: HashMap<String, i64> = HashMap::new();
         let mut protos: Vec<(i64, String)> = vec![];
         for (uid, proto, key) in mine {
             let stats = if proto == "wg" { &resp.wg } else { &resp.awg };
             let Some(st) = stats.get(key) else { continue };
-            let Some(p) = app.db.peer(*uid, &n.id, proto) else {
+            let Some(p) = peers.get(&(*uid, proto.clone())) else {
                 continue;
             };
             let moved = peer_delta(st.rx, st.tx, p.rx, p.tx);
@@ -187,31 +205,31 @@ pub(super) fn add_to(m: &mut HashMap<i64, i64>, uid: i64, b: i64) {
 /// Traffic of the keys a node reports that are not (or no longer) given to it: taken off this round, their last
 /// counters still count
 pub(super) fn count_taken_off(
-    app: &App,
     node: &str,
+    peers: &NodePeers,
     resp: &SyncResp,
     mine: &HashSet<&str>,
     add: &mut HashMap<i64, i64>,
     writes: &mut Vec<PeerWrite>,
 ) {
     for (proto, stats) in [("wg", &resp.wg), ("awg", &resp.awg)] {
-        for (pk, st) in stats.iter().filter(|(k, _)| !mine.contains(k.as_str())) {
-            let row: Result<Option<(i64, i64, i64)>, rusqlite::Error> = app.db.with(|c| {
-                rusqlite::OptionalExtension::optional(c.query_row(
-                    "SELECT user_id,rx,tx FROM peers WHERE node_id=?1 AND proto=?2 AND pubkey=?3",
-                    rusqlite::params![node, proto, pk],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                ))
-            });
-            let (uid, prx, ptx) = match row {
-                Ok(Some(x)) => x,
-                Ok(None) => continue,
-                Err(e) => {
-                    eprintln!("sync: a peer of {} could not be read: {}", node, e);
-                    continue;
-                }
+        let off: Vec<_> = stats
+            .iter()
+            .filter(|(k, _)| !mine.contains(k.as_str()))
+            .collect();
+        if off.is_empty() {
+            continue;
+        }
+        let by_key: HashMap<&str, (i64, &SyncPeer)> = peers
+            .iter()
+            .filter(|((_, p), _)| p == proto)
+            .map(|((uid, _), p)| (p.pubkey.as_str(), (*uid, p)))
+            .collect();
+        for (pk, st) in off {
+            let Some((uid, p)) = by_key.get(pk.as_str()).copied() else {
+                continue;
             };
-            let delta = peer_delta(st.rx, st.tx, prx, ptx);
+            let delta = peer_delta(st.rx, st.tx, p.rx, p.tx);
             if delta > 0 {
                 add_to(add, uid, delta);
                 writes.push(PeerWrite {

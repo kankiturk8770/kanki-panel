@@ -5,6 +5,9 @@
   be taken for unused at that moment and be closed.
 - AmneziaWG: random trailers together with ranges in H1 to H4 lose 3 to 8 % of the packets. The panel now refuses the two together
   and says why; with single values in H1 to H4 random trailers work as before.
+- The list of users opens much faster on a panel with many accounts, and nothing else waits for it. A round over the servers reads
+  every server's keys once instead of several times per user, and an open page no longer writes to the database with every request.
+- «Last seen» of a login and «last used» of an API key are now exact to the minute.
 - A release is built from exactly the listed versions of its libraries, and not at all when one of them has a known hole.
 
 # v4.6.4 — a ping is not a device

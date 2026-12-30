@@ -28,7 +28,7 @@ fn a_drained_server_takes_no_new_user() {
     assert!(crate::api::user_nodes(&app, &old)
         .iter()
         .any(|x| x.id == "n1"));
-    let (req, _) = super::desired_for(
+    let (req, ..) = super::desired_for(
         &app,
         &Default::default(),
         &app.db.users(),
@@ -58,7 +58,7 @@ fn a_drained_server_takes_no_new_user() {
         .unwrap();
     let n = app.db.node("n1").unwrap();
     app.db.drain_changed(&n);
-    let (req, _) = super::desired_for(
+    let (req, ..) = super::desired_for(
         &app,
         &Default::default(),
         &app.db.users(),

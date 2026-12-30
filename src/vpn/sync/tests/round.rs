@@ -222,7 +222,7 @@ fn hysterias_running_totals_count_once_also_after_a_lost_answer_and_a_restart() 
             ..Default::default()
         };
         let mut t = Tally::default();
-        t.count(&app, &n, &resp, &[], &by_name);
+        t.count_off(&app, &n, &resp, &by_name);
         let users: Vec<_> = t.add.iter().map(|(id, b)| (*id, *b, 0, 0)).collect();
         save_round(&app, &t.peers, &t.cursors, &users).unwrap();
         app.db.user(u.id).unwrap().used_bytes
@@ -298,7 +298,8 @@ fn a_server_that_was_restarted_counts_from_zero() {
             ..Default::default()
         };
         let mut t = Tally::default();
-        let came = t.count(&app, &n, &resp, &mine, &HashMap::new());
+        let peers = app.db.node_peers(&n.id);
+        let came = t.count(&app, &n, &resp, &mine, &HashMap::new(), &peers);
         let users: Vec<_> = t.add.iter().map(|(id, b)| (*id, *b, 0, 0)).collect();
         save_round(&app, &t.peers, &t.cursors, &users).unwrap();
         (came["PUBA"], app.db.user(u.id).unwrap().used_bytes)
@@ -319,7 +320,7 @@ fn the_servers_hear_who_goes_on_and_who_does_not() {
         .create_user("full", 0.0, 30, 1, "hy2", "", "", 0)
         .unwrap();
     let ask = |p: &Places| {
-        let (req, _) = desired_for(&app, p, &app.db.users(), &n, &HashSet::new());
+        let (req, ..) = desired_for(&app, p, &app.db.users(), &n, &HashSet::new());
         (
             req.hy2.values().any(|x| x == "full"),
             req.limits.get("full").copied(),
@@ -397,4 +398,93 @@ async fn a_server_deleted_during_a_round_stays_deleted() {
     );
     let back = crate::srvtraffic::forget(&app, |k| k.contains(&id));
     assert!(back.is_empty(), "{:?}", back);
+}
+
+/// A round reads a server's peers once, before it is asked, and counts by them: what is asked again meanwhile, or opened
+/// a second time, is nothing. A user who is new there gets keys, and is counted by them in the same round
+#[test]
+fn a_round_reads_the_peers_of_a_server_once() {
+    crate::secrets::init_for_tests();
+    let app = crate::test_app();
+    app.db.exec("INSERT INTO nodes(id,name,address,endpoint,token,online,endpoint_mode,accept_all,info) VALUES('n1','DE','https://a','','t',1,'panel',1,'{\"wg_pub\":\"W\",\"awg_pub\":\"A\"}')", &[]).unwrap();
+    let n = app.db.node("n1").unwrap();
+    let make = |name: &str| {
+        app.db
+            .create_user(name, 50.0, 30, 1, "wg,awg", "", "", 0)
+            .unwrap()
+    };
+    let (old, new) = (make("old"), make("new"));
+    let had = app.db.ensure_peer(old.id, "n1", "wg").unwrap();
+    app.db
+        .exec(
+            "UPDATE peers SET rx=1000, tx=500 WHERE user_id=?1",
+            &[&old.id],
+        )
+        .unwrap();
+    let gone = make("gone");
+    let off = app.db.ensure_peer(gone.id, "n1", "awg").unwrap();
+    app.db
+        .exec("UPDATE users SET enabled=0 WHERE id=?1", &[&gone.id])
+        .unwrap();
+
+    let (req, map, peers) = desired_for(
+        &app,
+        &Places::default(),
+        &app.db.users(),
+        &n,
+        &HashSet::new(),
+    );
+    assert_eq!((req.wg.len(), req.awg.len(), map.len()), (2, 2, 4));
+    assert!(req
+        .wg
+        .iter()
+        .any(|p| (&p.pubkey, &p.psk, &p.ip) == (&had.pubkey, &had.psk, &had.ip)));
+    let made = app.db.peer(new.id, "n1", "wg").unwrap();
+    assert!(req
+        .wg
+        .iter()
+        .any(|p| p.pubkey == made.pubkey && p.psk == made.psk));
+    assert_eq!(peers.len(), 5, "also the one that is switched off");
+    assert_eq!(peers, app.db.node_peers("n1"));
+
+    // from here on nothing of them can be read
+    app.db.exec("DROP TABLE peers", &[]).unwrap();
+    let st = |rx: i64, tx: i64| PeerStat {
+        rx,
+        tx,
+        ..Default::default()
+    };
+    let resp = SyncResp {
+        wg: HashMap::from([
+            (had.pubkey.clone(), st(1_600, 900)),
+            (made.pubkey.clone(), st(30, 4)),
+            ("nobodys".to_string(), st(9, 9)),
+        ]),
+        awg: HashMap::from([(off.pubkey.clone(), st(70, 7))]),
+        ..Default::default()
+    };
+    let mut t = Tally::default();
+    let came = t.count(&app, &n, &resp, &map, &HashMap::new(), &peers);
+    assert_eq!(
+        t.add,
+        HashMap::from([(old.id, 1_000), (new.id, 34), (gone.id, 77)])
+    );
+    assert_eq!(
+        came,
+        HashMap::from([(had.pubkey, 600), (made.pubkey, 30)]),
+        "what came from each key it was given"
+    );
+    let mut w: Vec<_> = t
+        .peers
+        .iter()
+        .map(|p| (p.uid, p.proto.as_str(), p.rx, p.tx))
+        .collect();
+    w.sort();
+    let mut want = vec![
+        (old.id, "wg", 1_600, 900),
+        (new.id, "wg", 30, 4),
+        (gone.id, "awg", 70, 7),
+    ];
+    want.sort();
+    assert_eq!(w, want);
 }

@@ -116,6 +116,7 @@ impl Db {
         };
         let tables = c.execute_batch(
             "PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, code TEXT,
                 limit_gb REAL DEFAULT 0, used_bytes INTEGER DEFAULT 0, expires_at INTEGER DEFAULT 0, max_conn INTEGER DEFAULT 1,
                 enabled INTEGER DEFAULT 1, protocols TEXT DEFAULT 'wg,awg,hy2', nodes TEXT DEFAULT '', notes TEXT DEFAULT '',
@@ -472,6 +473,48 @@ impl Db {
             eprintln!("db: the {} keys of user {} on {}: {}", proto, user_id, node, e);
             None
         })
+    }
+
+    /// Every peer of a server, in one query: a round asked for each of them by itself, twice, and opened both of its keys
+    /// each time. The private keys are not even read. A peer that cannot be read is logged and is not in here, so it is
+    /// asked for by itself (`ensure_peer`), and so are all of them when the query fails.
+    pub fn node_peers(&self, node: &str) -> NodePeers {
+        let rows = self.rows(
+            "SELECT user_id, proto, pubkey, psk, ip, rx, tx FROM peers WHERE node_id=?1",
+            [node],
+            |r| {
+                let read = || -> rusqlite::Result<((i64, String), SyncPeer)> {
+                    Ok((
+                        (r.get(0)?, r.get(1)?),
+                        SyncPeer {
+                            pubkey: r.get(2)?,
+                            psk: r.get(3)?,
+                            ip: r.get(4)?,
+                            rx: r.get(5)?,
+                            tx: r.get(6)?,
+                        },
+                    ))
+                };
+                Ok(read())
+            },
+        );
+        let rows = rows.unwrap_or_else(|e| {
+            eprintln!("db: the keys on {}: {}", node, e);
+            vec![]
+        });
+        // (opened here, where the database is free for others again)
+        let label = crate::secrets::peer_label("psk");
+        let mut all = NodePeers::with_capacity(rows.len());
+        for r in rows {
+            match r {
+                Ok((of, mut p)) => {
+                    p.psk = crate::secrets::opened(&label, &p.psk);
+                    all.insert(of, p);
+                }
+                Err(e) => eprintln!("db: a key on {}: {}", node, e),
+            }
+        }
+        all
     }
 
     /// پیر کاربر روی یک نود (اگر نبود، کلید ساخته می‌شود)
