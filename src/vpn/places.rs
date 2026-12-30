@@ -125,7 +125,7 @@ impl Places {
             self.heard.insert(n.clone(), now);
         }
         self.heard.retain(|_, t| now - *t < 86_400);
-        self.real.known.retain(|_, v| now - v.0 < NEW_AFTER);
+        self.real.known.retain(|_, v| now - v.last < NEW_AFTER);
         // an account that is gone takes everything it had with it
         self.accounts.retain(|u, _| r.max.contains_key(u));
         for a in self.accounts.values_mut() {
@@ -401,13 +401,44 @@ fn is_there(k: &Key, d: &Dev, r: &Round, heard: &HashMap<String, i64>) -> bool {
     !closed && r.now - d.last < LIVE_FOR
 }
 
-/// A key or a login in use, or just an app's ping? The apps "ping" a server with a real handshake (about 240 bytes) or a
-/// login, then nothing: that is no device. It is one once it moved 1 KB, or a little in two rounds (an idle phone's
-/// keepalives), and stays one while anything moves.
+/// This much from a key or a login: somebody is there. An app's ping is a series of handshakes: 20 of them, 40 where the
+/// direct way and the tunnel have one key, 3 to 12 KB with their padding, and it may come again half a minute later
+const IN_USE: i64 = 24_576;
+/// Data this long after the last that was noted is noted again (seconds): a phone's keepalives come every 25 s, and a quick
+/// extra round is not the next one
+const NEXT_AFTER: i64 = 20;
+/// Noted this often, it is an idle phone's keepalives
+const NOTED: u32 = 3;
+
+/// A key or a login in use, or just an app's ping? The apps "ping" a server with real handshakes or a login, then nothing:
+/// that is no device. It is one once it moved `IN_USE`, at once or bit by bit, or a little `NOTED` times (an idle phone's
+/// keepalives, for about a minute), and stays one while anything moves.
 #[derive(Default)]
 pub struct Real {
-    /// (account, server, protocol) → (last data, in use)
-    known: HashMap<(i64, String, String), (i64, bool)>,
+    /// by (account, server, protocol)
+    known: HashMap<(i64, String, String), Use>,
+}
+
+/// What came from one key or login without a pause of `NEW_AFTER`
+struct Use {
+    /// when data last came, and when that was last noted
+    last: i64,
+    noted: i64,
+    times: u32,
+    bytes: i64,
+    real: bool,
+}
+
+impl Use {
+    fn new(now: i64) -> Use {
+        Use {
+            last: now,
+            noted: now,
+            times: 1,
+            bytes: 0,
+            real: false,
+        }
+    }
 }
 
 impl Real {
@@ -418,18 +449,19 @@ impl Real {
         let e = self
             .known
             .entry((user, node.to_string(), proto.to_string()))
-            .or_insert((now, false));
+            .or_insert_with(|| Use::new(now));
         // quiet for long: new again
-        if now - e.0 >= NEW_AFTER {
-            *e = (now, false);
+        if now - e.last >= NEW_AFTER {
+            *e = Use::new(now);
         }
-        // a quick extra round is not the second one
-        let again = now - e.0 >= 20;
-        if e.1 || bytes >= 1024 || again {
-            *e = (now, true);
-            return true;
+        e.last = now;
+        e.bytes = e.bytes.saturating_add(bytes);
+        if now - e.noted >= NEXT_AFTER {
+            e.noted = now;
+            e.times += 1;
         }
-        false
+        e.real |= e.bytes >= IN_USE || e.times >= NOTED;
+        e.real
     }
 }
 
@@ -767,8 +799,32 @@ mod tests {
         // an idle phone after the panel started: keepalives round after round; a quick extra round changes nothing
         assert!(!r.moved(3, "n", "wg", 96, 1000));
         assert!(!r.moved(3, "n", "wg", 32, 1001));
-        assert!(r.moved(3, "n", "wg", 96, 1031));
-        // quiet for long: new again
+        assert!(!r.moved(3, "n", "wg", 96, 1031));
+        assert!(!r.moved(3, "n", "wg", 32, 1040));
+        assert!(r.moved(3, "n", "wg", 96, 1060));
+        // quiet for long: new again, with nothing left of what it had moved
         assert!(!r.moved(3, "n", "wg", 96, 1200));
+        assert!(!r.moved(3, "n", "wg", 24_000, 1231));
+    }
+
+    /// The app measures a server with 20 handshakes, 40 where the direct way and the tunnel have one key, each padded
+    #[test]
+    fn a_series_of_handshakes_is_no_device() {
+        let mut r = Real::default();
+        const SERIES: [i64; 3] = [20 * 148, 40 * 148, 40 * (148 + 150)];
+        for (user, bytes) in (1..).zip(SERIES) {
+            for proto in ["wg", "awg"] {
+                // the list is measured again 25 seconds later, and again after a few minutes
+                for t in [1000, 1025, 1300, 1325] {
+                    assert!(!r.moved(user, "n", proto, bytes, t), "{} at {}", bytes, t);
+                }
+            }
+        }
+        // somebody who loads a page is one at once, also when the rounds come quickly and each has a part of it
+        assert!(r.moved(8, "n", "wg", 24_576, 1000));
+        assert!(!r.moved(9, "n", "awg", 10_000, 1000));
+        assert!(!r.moved(9, "n", "awg", 10_000, 1010));
+        assert!(r.moved(9, "n", "awg", 10_000, 1020));
+        assert!(r.moved(9, "n", "awg", 32, 1050));
     }
 }

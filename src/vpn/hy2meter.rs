@@ -35,8 +35,13 @@ const FRESH: Duration = Duration::from_secs(1);
 const STALE: Duration = Duration::from_secs(30);
 /// How long a login waits for a new list when there is one that will do
 const PATIENCE: Duration = Duration::from_secs(1);
-/// Moved less than this: an app's ping, no device
-const PING: i64 = 1024;
+/// Moved less than this: an app's ping (one page or two), no device
+const PING: i64 = 16_384;
+/// A connection that was in use for less than this, moved less than `BRIEF_BYTES` and has been quiet for `BRIEF_QUIET` was a
+/// ping too: the app is gone, and QUIC keeps the connection open for up to a minute without it
+const BRIEF: i64 = 5;
+const BRIEF_BYTES: i64 = 65_536;
+const BRIEF_QUIET: i64 = 30;
 
 /// The user a login id belongs to
 fn owner(id: &str) -> &str {
@@ -82,6 +87,13 @@ struct Device {
 impl Device {
     fn total(&self) -> i64 {
         self.bytes.0.saturating_add(self.bytes.1)
+    }
+
+    /// Somebody is there: it is open, and not just what an app's ping left open
+    fn in_use(&self, t: i64) -> bool {
+        let moved = self.total() - self.base;
+        let brief = moved < BRIEF_BYTES && self.last - self.first < BRIEF;
+        self.open && moved >= PING && !(brief && t - self.last >= BRIEF_QUIET)
     }
 }
 
@@ -186,7 +198,7 @@ impl Meter {
     fn logins(&self, t: i64) -> HashMap<String, Vec<Login>> {
         let mut m: HashMap<String, Vec<Login>> = HashMap::new();
         for (id, d) in &self.devices {
-            if d.open && d.total() - d.base >= PING {
+            if d.in_use(t) {
                 m.entry(owner(id).to_string()).or_default().push(Login {
                     no: number(id).to_string(),
                     age: (t - d.first).max(0),

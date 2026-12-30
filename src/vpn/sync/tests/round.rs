@@ -29,16 +29,16 @@ fn a_key_is_one_device_unless_two_take_it_from_each_other() {
         idle: Some(7),
         ..Default::default()
     };
-    assert_eq!(at(-101, 5_000, &st), [("".to_string(), 0, 9_993)]);
+    assert_eq!(at(-101, 50_000, &st), [("".to_string(), 0, 9_993)]);
     // nothing came: it is there and quiet
     assert_eq!(at(-101, 0, &st), [("".to_string(), 0, 0)]);
     // a phone that changed its network: still one
     st.eps = vec![ep("1.1.1.1:1", 9_000, 9_890), ep("2.2.2.2:2", 9_892, 9_899)];
     st.flips = 1;
-    assert_eq!(at(-101, 5_000, &st).len(), 1);
+    assert_eq!(at(-101, 50_000, &st).len(), 1);
     st.flips = 4;
     assert_eq!(
-        at(-101, 5_000, &st),
+        at(-101, 50_000, &st),
         [
             ("1.1.1.1".to_string(), 9_100, 9_990),
             ("2.2.2.2".to_string(), 9_992, 9_999)
@@ -46,7 +46,7 @@ fn a_key_is_one_device_unless_two_take_it_from_each_other() {
     );
     // the second one's app was started again: the same device from another port, and both ports are its addresses
     st.eps.push(ep("2.2.2.2:3", 9_895, 9_900));
-    let d = key_devices((-101, "kd", "wg"), &st, 5_000, (9_900, 100), &none);
+    let d = key_devices((-101, "kd", "wg"), &st, 50_000, (9_900, 100), &none);
     assert_eq!((d.len(), d[1].since, d[1].last), (2, 9_992, 10_000));
     assert_eq!(d[1].addrs, ["2.2.2.2:2", "2.2.2.2:3"]);
     // two phones in one home: only the port tells them apart
@@ -54,13 +54,15 @@ fn a_key_is_one_device_unless_two_take_it_from_each_other() {
         ep("[2001:db8::1]:1", 9_000, 9_890),
         ep("[2001:db8::1]:2", 9_892, 9_899),
     ];
-    let d = key_devices((-101, "kd", "wg"), &st, 5_000, (9_900, 100), &none);
+    let d = key_devices((-101, "kd", "wg"), &st, 50_000, (9_900, 100), &none);
     assert_eq!((d.len(), d[1].dev.as_str()), (2, "[2001:db8::1]:2"));
     // an app's ping: a handshake and nothing else
     assert_eq!(at(-102, 180, &st)[0].2, 0);
+    // … or 20 of them, on both ways of one key: there and quiet, and no two devices either
+    assert_eq!(at(-103, 11_920, &st), [("".to_string(), 0, 0)]);
     // a session that is over
     st.handshake = 9_700;
-    assert!(at(-101, 5_000, &st).is_empty());
+    assert!(at(-101, 50_000, &st).is_empty());
 }
 
 /// Through a tunnel the server sees the tunnel: one key's packets come from port after port of it, and the next user's come
@@ -192,7 +194,7 @@ fn the_logins_of_hysteria_are_its_devices() {
         ..Default::default()
     };
     assert_eq!(hy2_devices("n1", &old(300), &by_name, 10_000)[0].last, 0);
-    let d = hy2_devices("n1", &old(9_000), &by_name, 10_001);
+    let d = hy2_devices("n1", &old(90_000), &by_name, 10_001);
     assert_eq!((d.len(), d[0].last), (1, 10_001));
 }
 

@@ -1,5 +1,11 @@
 # STATE
 
+## 4.6.4 — an app's ping is no device
+- `places::Real` (WireGuard, AmneziaWG, and Hysteria2 of a node from before 4.3): a key is in use after `IN_USE` (24 KB) without a pause of `NEW_AFTER`, or when data was noted `NOTED` (3) times at least `NEXT_AFTER` (20 s) apart, which is an idle phone's keepalives. The app's series is 20 to 40 handshakes, up to 12 KB.
+- `hy2meter::Device::in_use`: `PING` = 16 KB since the login; a login that was over within `BRIEF` seconds, moved less than 64 KB and has been quiet for 30 s is not reported any more. This runs on the node: a server counts right once it runs 4.6.4 itself.
+- `xray/panel/status.rs`: `Flow` = a user's traffic on a server in one stretch (bytes, reports). `Flow::real` = 16 KB, or 3 reports over 25 s; the tunnel's device (`UNLISTED`) needs it, and an address needs it once (`Addr::real`, set in `note_ips`) together with being used again `GOES_ON` seconds after it came or being the only network listed. It lasts until the address was not listed for `IP_FRESH`.
+- `Db::conn_limit_on` and `User::places` = how many devices an account may have now: the round (`sync`), the app's and the page's `max_conn` and the bot's account card all ask them (0 = no limit, also while the switch is off). `users.max_conn` is what was sold, for the admin.
+
 ## 4.6.3 — deleted is deleted, at once
 - `agents/removal.rs`: only a connected server (heard from within `CONNECTED_SECS`) gets a tombstone (`tun_removed`, `tun_removed_tok`), so its agent can be told a signed «gone»; it goes `REMOVED_SECS` after the agent was last heard (`removal_loop`). Of one that is off nothing is kept, but its bare id while the tunnel controller may still have it (`tunnelapi::may_have`; `tunnelapi::sweep` works by it). After that a report of the server gets 404 and removes nothing there. The VPN part is asked once (`spawn_node_removal`); `nodes_leftover` is no more.
 - `servers::purge_server` puts what left the panel (`cleanup::Gone::parts` before and after) into the removal; `17-removals.js` shows it in a window when the server is off. A new kind of thing kept by server belongs in `parts` and in `PART` there.

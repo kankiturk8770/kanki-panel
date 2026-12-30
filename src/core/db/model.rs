@@ -63,6 +63,16 @@ impl User {
             .unwrap_or_else(|| tier_of_protocols(&self.protocols))
     }
 
+    /// How many devices it may have at once now, as it is counted and as its owner is told (0 = as many as come).
+    /// `limit_on` = `Db::conn_limit_on`; `max_conn` is what was sold, and stays
+    pub fn places(&self, limit_on: bool) -> i64 {
+        if limit_on {
+            self.max_conn
+        } else {
+            0
+        }
+    }
+
     pub fn sub_code(&self) -> String {
         format!("kanki-{}-{}", self.id, self.code)
     }

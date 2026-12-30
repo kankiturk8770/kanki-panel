@@ -443,3 +443,29 @@ async fn the_v2_qr_is_only_for_v2ray_accounts() {
         axum::http::StatusCode::OK
     );
 }
+
+/// The limit on devices is switched off for everyone: the app and the page say «no limit», not «6 of 3». What was sold is
+/// kept, and is back with the switch
+#[tokio::test]
+async fn a_limit_that_is_switched_off_is_not_shown() {
+    let app = crate::test_app();
+    let mut u = app
+        .db
+        .create_user("three", 10.0, 30, 3, "xray,hy2", "", "", 0)
+        .unwrap();
+    u.online = 6;
+    let shown = |app: &crate::App| {
+        let app_page = super::sub_data(app, &u);
+        let web = super::web_data(app, &u);
+        assert_eq!(app_page["online"], 6);
+        (app_page["max_conn"].clone(), web["max_conn"].clone())
+    };
+    // (never set: the limit is on)
+    assert_eq!(shown(&app), (3.into(), 3.into()));
+    app.db.set("conn_limit_on", "0");
+    assert_eq!(shown(&app), (0.into(), 0.into()));
+    assert_eq!(app.db.user(u.id).unwrap().max_conn, 3);
+    assert_eq!(super::users::user_json(&app, &u)["max_connections"], 3);
+    app.db.set("conn_limit_on", "1");
+    assert_eq!(shown(&app), (3.into(), 3.into()));
+}

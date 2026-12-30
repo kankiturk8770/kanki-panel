@@ -1,3 +1,13 @@
+# v4.6.4 — a ping is not a device
+
+- Measuring the server list in the Kanki app no longer counts as connected devices. One phone that did it was shown as up to «6 of 3»,
+  and with the limit switched on it could lose its place. This is so on WireGuard, AmneziaWG, Hysteria2 and Xray, straight and
+  through the tunnel, also when the list is measured twice in a row.
+- A phone that is really connected is counted as before: at once when it is used, within a minute when it lies idle.
+- While the limit on simultaneous connections is switched off in the settings, the app, the account page and the bot's account card say
+  «no limit» instead of the number that was sold. The number itself is kept and the panel shows it.
+- Hysteria2 is counted on each server: a server that still runs an older version counts the old way until it is updated.
+
 # v4.6.3 — deleted is deleted
 
 - When a server is deleted, everything the panel keeps of it goes in the same moment: its agent, its place in the tunnel program,

@@ -28,6 +28,11 @@ impl Db {
         .map_err(|e| e.to_string())
     }
 
+    /// Whether accounts are held to their number of devices (one switch for everyone, on until it is switched off)
+    pub fn conn_limit_on(&self) -> bool {
+        self.get("conn_limit_on") != "0"
+    }
+
     pub fn get(&self, k: &str) -> String {
         self.stored(k)
             .unwrap_or_else(|e| {

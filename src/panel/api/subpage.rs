@@ -70,7 +70,7 @@ pub(super) fn sub_data(app: &App, u: &User) -> Value {
         // the hashed form of the code (3.65): the links to copy into other apps carry this, not the code
         "sub_hash": crate::sublink::hash_of(u), "status": u.status(), "active": u.active(),
         "limit_gb": u.limit_gb, "used_gb": u.used_gb(), "expires_ts": u.expires_at, "created_ts": u.created_at,
-        "online": u.online, "max_conn": u.max_conn, "last_seen_ts": u.last_seen,
+        "online": u.online, "max_conn": u.places(app.db.conn_limit_on()), "last_seen_ts": u.last_seen,
         "panel_name": app.db.get("panel_name"), "version": crate::VERSION, "nodes": nodes,
         "support": app.db.get("support"), "app_link": app.db.get("app_link"),
         // the app's install files uploaded in the panel (download addresses for this subscriber)
@@ -346,7 +346,8 @@ pub(crate) fn web_data(app: &App, u: &User) -> Value {
         "sub": sub, "username": u.username, "status": u.status(), "active": u.active(),
         "tier": u.tier().as_str(), "tier_name": u.tier().label(), "strict": u.strict,
         "sections": { "v2ray": show_v2, "amnezia": backup, "wg": wg.iter().any(|x| x["proto"] == "WG") },
-        "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at, "max_conn": u.max_conn,
+        "limit_gb": u.limit_gb, "used_gb": (u.used_gb() * 100.0).round() / 100.0, "expires_ts": u.expires_at,
+        "max_conn": u.places(app.db.conn_limit_on()),
         "last_seen": u.last_seen, "support": app.db.get("support"),
         // the link to copy: the hashed one (never the code in a URL), on the Iran host when one serves it
         "link": account_link(app, u),

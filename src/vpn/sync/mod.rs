@@ -461,13 +461,10 @@ pub async fn sync_all(app: &Arc<App>) {
     devices.extend(xray);
     answered.extend(servers);
 
-    let limit_on = app.db.get("conn_limit_on") != "0";
+    let limit_on = app.db.conn_limit_on();
     let max: HashMap<i64, i64> = users
         .iter()
-        .map(|u| {
-            let limited = limit_on && u.active();
-            (u.id, if limited { u.max_conn } else { 0 })
-        })
+        .map(|u| (u.id, u.places(limit_on && u.active())))
         .collect();
     let (changed, shown) = {
         let mut p = places::all();

@@ -2,6 +2,10 @@ use super::*;
 
 impl Bot {
     pub(super) fn account_text(&self, u: &User) -> String {
+        let places = match u.places(self.app.db.conn_limit_on()) {
+            n if n > 0 => n.to_string(),
+            _ => "∞".into(),
+        };
         let facts = [
             fact(
                 "وضعیت",
@@ -16,7 +20,7 @@ impl Bot {
             fact("مصرف‌شده", &gb_fa(u.used_gb())),
             fact("زمان باقی‌مانده", &left_text(u)),
             fact("انقضا", &expiry_text(u)),
-            fact("دستگاه متصل", &ltr(&format!("{}/{}", u.online, u.max_conn))),
+            fact("دستگاه متصل", &ltr(&format!("{}/{}", u.online, places))),
         ];
         page(
             &format!("👤 {}", esc(&u.username)),

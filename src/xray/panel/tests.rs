@@ -87,8 +87,8 @@ fn a_connection_through_the_iran_tunnel_is_online_and_counted() {
         sid,
         &[
             (t - 40, json!({ "7": [0], "9": [0] }), ip(0)),
-            (t - 20, json!({ "7": [1000], "9": [5000] }), ip(3)),
-            (t, json!({ "7": [1000], "9": [10_000] }), ip(20)),
+            (t - 20, json!({ "7": [20_000], "9": [20_000] }), ip(3)),
+            (t, json!({ "7": [20_000], "9": [40_000] }), ip(20)),
         ],
     );
     let both = vec![(7, "5.120".to_string(), 20), (9, "?".to_string(), 0)];
@@ -191,7 +191,7 @@ fn a_held_out_phones_tries_are_not_the_other_ones() {
     for i in 0..5 {
         let at = t + i * 30;
         let both = json!({ "5.120.1.1": 0, "78.38.4.4": 0 });
-        reports(sid, &[(at, user(1000 * (i + 1)), ip(both))]);
+        reports(sid, &[(at, user(20_000 * (i + 1)), ip(both))]);
         judge(&mut p, at);
     }
     let node = format!("x:{}", sid);
@@ -203,13 +203,123 @@ fn a_held_out_phones_tries_are_not_the_other_ones() {
     let mut open = None;
     for i in 5..12 {
         let at = t + i * 30;
-        reports(sid, &[(at, user(1000 * (i + 1)), json!({}))]);
+        reports(sid, &[(at, user(20_000 * (i + 1)), json!({}))]);
         if judge(&mut p, at) {
             open = Some(i - 4);
             break;
         }
     }
     assert!(open.is_some_and(|n| n <= 4), "{:?} rounds", open);
+    ingest(&crate::test_app(), sid, &Value::Null);
+}
+
+/// The app measures every server of its list with one or two small requests, and the connections of a whole batch stay open
+/// until the last of it has answered
+#[test]
+fn an_apps_ping_is_no_device_on_either_way() {
+    let sid = "test-ping";
+    let t = now();
+    let none = || json!({});
+    let ip = |idle: i64| json!({ "7": { "5.120.1.1": idle } });
+    let u = |direct: u64, tunnel: u64| json!({ "7": [direct], "9": [tunnel] });
+    let quiet = |list: &[(i64, Value, Value)]| {
+        for one in list {
+            reports(sid, std::slice::from_ref(one));
+            assert!(devices_of(sid, one.0).is_empty(), "at {}", one.0 - t);
+        }
+    };
+    quiet(&[
+        (t, u(0, 0), none()),
+        // the first ping: its connection is listed for 12 seconds and does nothing in them
+        (t + 5, u(900, 900), ip(1)),
+        (t + 10, u(900, 900), ip(6)),
+        (t + 17, u(900, 900), ip(13)),
+        (t + 20, u(900, 900), none()),
+        // once more, seconds later (the tunnel's 15 s after its first), as somebody does who looks for a better server
+        (t + 30, u(1800, 1800), ip(0)),
+        (t + 35, u(1800, 1800), ip(5)),
+        (t + 42, u(1800, 1800), ip(12)),
+        (t + 45, u(1800, 1800), none()),
+        // … and once more a minute later
+        (t + 95, u(2700, 2700), ip(0)),
+        (t + 106, u(2700, 2700), ip(11)),
+    ]);
+    ingest(&crate::test_app(), sid, &Value::Null);
+}
+
+/// What the ping of one phone leaves open is not taken for the data of the other one, which uses that server
+#[test]
+fn a_ping_beside_a_phone_in_use_is_no_second_device() {
+    let sid = "test-ping-beside";
+    let t = now();
+    let u = |b: u64| json!({ "7": [b] });
+    let both = |a: i64, b: i64| json!({ "7": { "5.120.1.1": a, "78.38.4.4": b } });
+    reports(
+        sid,
+        &[
+            (t, u(0), json!({ "7": { "5.120.1.1": 0 } })),
+            (t + 15, u(300_000), json!({ "7": { "5.120.1.1": 1 } })),
+            (t + 30, u(600_000), both(0, 1)),
+            (t + 45, u(900_000), both(2, 16)),
+        ],
+    );
+    assert_eq!(devices_of(sid, t + 45), vec![(7, "5.120".to_string(), 0)]);
+    // the other one connects there too: two devices
+    reports(
+        sid,
+        &[
+            (t + 60, u(1_200_000), both(1, 3)),
+            (t + 75, u(1_500_000), both(0, 2)),
+        ],
+    );
+    assert_eq!(
+        devices_of(sid, t + 75),
+        vec![(7, "5.120".to_string(), 0), (7, "78.38".to_string(), 2)]
+    );
+    // it disconnects, and measures its list from there 40 seconds later: a new connection, not the one it had
+    reports(
+        sid,
+        &[
+            (t + 90, u(1_800_000), json!({ "7": { "5.120.1.1": 0 } })),
+            (t + 115, u(2_100_000), both(0, 1)),
+            (t + 127, u(2_400_000), both(1, 13)),
+        ],
+    );
+    assert_eq!(devices_of(sid, t + 127), vec![(7, "5.120".to_string(), 0)]);
+    ingest(&crate::test_app(), sid, &Value::Null);
+}
+
+/// Who really is connected is seen, straight and through the tunnel, also when hardly anything moves
+#[test]
+fn a_quiet_phone_is_still_a_device() {
+    let sid = "test-quiet-phone";
+    let t = now();
+    let u = |direct: u64, tunnel: u64| json!({ "7": [direct], "9": [tunnel] });
+    let ip = |idle: i64| json!({ "7": { "5.120.1.1": idle } });
+    // a few hundred bytes now and then: seen by the third time
+    reports(
+        sid,
+        &[
+            (t, u(0, 0), ip(0)),
+            (t + 15, u(300, 300), ip(2)),
+            (t + 30, u(600, 600), ip(1)),
+        ],
+    );
+    assert!(devices_of(sid, t + 30).is_empty());
+    reports(sid, &[(t + 45, u(900, 900), ip(3))]);
+    assert_eq!(
+        devices_of(sid, t + 45),
+        vec![(7, "5.120".to_string(), 0), (9, "?".to_string(), 0)]
+    );
+    // nothing for two minutes with its connections open, then one message: the phone that is listed is still the same one
+    reports(
+        sid,
+        &(4..12)
+            .map(|i| (t + i * 15, u(900, 900), ip(i * 15 - 42)))
+            .collect::<Vec<_>>(),
+    );
+    reports(sid, &[(t + 180, u(1200, 900), ip(1))]);
+    assert_eq!(devices_of(sid, t + 180), vec![(7, "5.120".to_string(), 0)]);
     ingest(&crate::test_app(), sid, &Value::Null);
 }
 

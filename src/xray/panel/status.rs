@@ -36,8 +36,38 @@ pub fn ingest(app: &App, sid: &str, st: &Value) {
     }
 }
 
-/// Per (server, user): Xray's traffic counter, when it first and last moved, and the counter's run
-pub(super) type Traffic = HashMap<(String, i64), (u64, i64, i64, String)>;
+/// This much in one stretch is more than an app's ping (a small request or two through every config of the server)
+const XRAY_PING_BYTES: u64 = 16_384;
+/// … and so is a little that comes again and again: in this many reports, over this many seconds
+const AGAIN: u32 = 3;
+const AGAIN_FOR: i64 = 25;
+/// A stretch of traffic ends when nothing moved for this long
+const STRETCH_ENDS: i64 = 60;
+
+/// A user's traffic on a server
+#[derive(Default)]
+pub(super) struct Flow {
+    /// Xray's counter, and the process it belongs to
+    total: u64,
+    run: String,
+    /// when this stretch of traffic began, and when the counter last moved (0 = never)
+    first: i64,
+    last: i64,
+    /// what moved in the stretch, and in how many reports
+    stretch_bytes: u64,
+    hits: u32,
+}
+
+impl Flow {
+    /// More than what an app's ping leaves: somebody uses the server
+    fn real(&self) -> bool {
+        self.stretch_bytes >= XRAY_PING_BYTES
+            || (self.hits >= AGAIN && self.last - self.first >= AGAIN_FOR)
+    }
+}
+
+/// Per (server, user)
+pub(super) type Traffic = HashMap<(String, i64), Flow>;
 
 pub(super) fn seen() -> &'static Mutex<Traffic> {
     static S: OnceLock<Mutex<Traffic>> = OnceLock::new();
@@ -55,23 +85,26 @@ pub(super) fn note_traffic(sid: &str, st: &Value, now: i64) {
             .and_then(|a| a.first())
             .and_then(|x| x.as_u64())
             .unwrap_or(0);
-        let e = s
-            .entry((sid.to_string(), id))
-            .or_insert((total, 0, 0, run.clone()));
-        let moved = if e.3 != run || total < e.0 {
+        let e = s.entry((sid.to_string(), id)).or_insert_with(|| Flow {
+            total,
+            run: run.clone(),
+            ..Default::default()
+        });
+        let moved = if e.run != run || total < e.total {
             total
         } else {
-            total - e.0
+            total - e.total
         };
         if moved > 0 {
-            // a new stretch of traffic after a quiet minute starts again
-            if now - e.2 >= 60 {
-                e.1 = now;
+            if now - e.last >= STRETCH_ENDS {
+                (e.first, e.stretch_bytes, e.hits) = (now, 0, 0);
             }
-            e.2 = now;
+            e.last = now;
+            e.stretch_bytes = e.stretch_bytes.saturating_add(moved);
+            e.hits = e.hits.saturating_add(1);
         }
-        e.0 = total;
-        e.3 = run.clone();
+        e.total = total;
+        e.run = run.clone();
     }
     // 3.85: users this server no longer reports (deleted, taken off) go once quiet for 10 minutes
     let reported: std::collections::HashSet<i64> = st["users"]
@@ -80,7 +113,7 @@ pub(super) fn note_traffic(sid: &str, st: &Value, now: i64) {
         .flatten()
         .filter_map(|(id, _)| id.parse().ok())
         .collect();
-    s.retain(|(s2, id), e| s2 != sid || reported.contains(id) || now - e.2 < 600);
+    s.retain(|(s2, id), e| s2 != sid || reported.contains(id) || now - e.last < 600);
 }
 
 /// How long a server's last report counts as current (3.85: reports come every 15 s plus the time a deploy takes;
@@ -90,6 +123,9 @@ pub(super) const STATUS_FRESH: i64 = 45;
 /// two reports, so devices kept falling out of the count between reports)
 pub(super) const IP_FRESH: i64 = 35;
 
+/// Used again this long after it was first listed: the address goes on, it did not only open a connection and leave it
+const GOES_ON: i64 = 5;
+
 /// An address a user has open connections from
 #[derive(Clone, Copy)]
 pub(super) struct Addr {
@@ -98,6 +134,9 @@ pub(super) struct Addr {
     listed: i64,
     /// when its last connection was opened or answered (0 = the server is from before 4.3 and does not say)
     used: i64,
+    /// it was more than an app's ping, whose idle connection stays listed until the whole batch is through; it is the same
+    /// device for as long as it is listed
+    real: bool,
 }
 
 /// Per (server, user, address)
@@ -113,15 +152,26 @@ pub(super) fn note_ips(sid: &str, st: &Value, now: i64) {
     let Some(o) = st["online_ips"].as_object() else {
         return;
     };
+    // whose traffic here is more than a ping's (`note_traffic` has had this report)
+    let busy: std::collections::HashSet<i64> = seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|((s, _), f)| s == sid && now - f.last < STRETCH_ENDS && f.real())
+        .map(|((_, id), _)| *id)
+        .collect();
     let mut s = ip_seen().lock().unwrap_or_else(|e| e.into_inner());
     for (key, ips) in o {
         let Ok(id) = key.parse::<i64>() else { continue };
-        for ip in ips
+        let ips: Vec<&str> = ips
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|x| x.as_str())
-        {
+            .collect();
+        // the only network listed is the one the traffic belongs to
+        let alone = ips.windows(2).all(|w| ip_net(w[0]) == ip_net(w[1]));
+        for ip in ips {
             let used = st["online_idle"][key][ip]
                 .as_i64()
                 .map_or(0, |idle| now - idle.max(0));
@@ -131,13 +181,15 @@ pub(super) fn note_ips(sid: &str, st: &Value, now: i64) {
                     first: now,
                     listed: now,
                     used,
+                    real: false,
                 });
-            // gone for a minute: a new connection starts again
-            if now - e.listed >= 60 {
-                e.first = now;
+            // gone for longer than it counts: whoever comes from there now is new
+            if now - e.listed >= IP_FRESH {
+                (e.first, e.real) = (now, false);
             }
             e.listed = now;
             e.used = e.used.max(used);
+            e.real |= busy.contains(&id) && (alone || e.used >= e.first + GOES_ON);
         }
     }
     s.retain(|_, e| now - e.listed < 600);
@@ -151,6 +203,8 @@ pub(super) fn note_ips(sid: &str, st: &Value, now: i64) {
 /// list: traffic that moves without a listed address is one device.
 /// 4.3: a listed address is no proof that somebody is there (a phone that changed its network is listed for minutes):
 /// what counts is when its connections were last used.
+/// 4.6.4: nor is one that an app's ping left open (`Addr::real`), and two pings through the tunnel are no device either
+/// (`Flow::real`).
 pub fn devices(now: i64) -> (Vec<Seen>, std::collections::HashSet<String>) {
     // server → (its list tells the addresses, … and when each was last used)
     let fresh: HashMap<String, (bool, bool)> = last_status()
@@ -184,7 +238,7 @@ pub fn devices(now: i64) -> (Vec<Seen>, std::collections::HashSet<String>) {
             continue;
         }
         listed.insert((sid.clone(), *id));
-        if a.listed - a.first < 10 {
+        if a.listed - a.first < 10 || (*idle_known && !a.real) {
             continue;
         }
         // a server from before 4.3 cannot tell a phone's old network from a second phone: one device
@@ -210,7 +264,7 @@ pub fn devices(now: i64) -> (Vec<Seen>, std::collections::HashSet<String>) {
         d.last = d.last.max(used);
     }
     let mut s = seen().lock().unwrap_or_else(|e| e.into_inner());
-    s.retain(|(sid, _), e| now - e.2 < 600 || fresh.contains_key(sid));
+    s.retain(|(sid, _), e| now - e.last < 600 || fresh.contains_key(sid));
     let mut alone: HashMap<(String, i64), usize> = HashMap::new();
     for (id, sid, _) in nets.keys() {
         *alone.entry((sid.clone(), *id)).or_default() += 1;
@@ -222,7 +276,7 @@ pub fn devices(now: i64) -> (Vec<Seen>, std::collections::HashSet<String>) {
             // new connection)
             let at = (sid, id);
             if alone.get(&at) == Some(&1) && !held.contains(&at) {
-                d.last = d.last.max(s.get(&at).map_or(0, |e| e.2));
+                d.last = d.last.max(s.get(&at).map_or(0, |e| e.last));
             }
             d.addrs.sort();
             d
@@ -233,17 +287,17 @@ pub fn devices(now: i64) -> (Vec<Seen>, std::collections::HashSet<String>) {
             .filter(|(k, e)| {
                 fresh.contains_key(&k.0)
                     && !listed.contains(*k)
-                    && e.2 > 0
-                    && now - e.2 < 60
-                    && e.2 - e.1 >= 10
+                    && now - e.last < STRETCH_ENDS
+                    && e.last - e.first >= 10
+                    && e.real()
             })
             .map(|((sid, id), e)| Seen {
                 user: *id,
                 node: format!("x:{}", sid),
                 proto: "xray".into(),
                 dev: crate::places::UNLISTED.into(),
-                since: e.1,
-                last: e.2,
+                since: e.first,
+                last: e.last,
                 ..Default::default()
             }),
     );

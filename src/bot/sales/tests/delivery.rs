@@ -285,6 +285,13 @@ async fn a_delivery_has_only_what_its_tier_gives() {
         assert!(!all
             .iter()
             .any(|b| b.contains("/sub/") && b.contains(&u.code)));
+        // the devices: as many as were sold, and no limit while it is switched off for everyone
+        assert!(bot
+            .account_text(&u)
+            .contains(&format!("0/{}\u{2069}", u.max_conn)));
+        db.set("conn_limit_on", "0");
+        assert!(bot.account_text(&u).contains("0/∞\u{2069}"));
+        db.set("conn_limit_on", "1");
         let page = bot.account_text(&u);
         assert_eq!(
             (page.contains("لینک اشتراک"), page.contains(&u.sub_code())),

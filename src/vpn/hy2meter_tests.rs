@@ -215,6 +215,36 @@ fn an_apps_ping_is_no_device() {
     assert_eq!(m.logins(140)["ali"], vec![l(35, 30)]);
 }
 
+/// The app's ping asks for one or two pages, and its connection stays open for up to a minute after its program is gone
+#[test]
+fn a_ping_that_leaves_its_connection_open_is_no_device() {
+    let mut m = Meter::default();
+    m.take("p1", &traffic(&[]), &open(&[]), 100);
+    let all = open(&["one", "two", "few", "page", "long", "film"]);
+    let at = |m: &mut Meter, t: i64, v: [i64; 6]| {
+        let ids = ["one", "two", "few", "page", "long", "film"];
+        let moved: Vec<(&str, i64)> = ids.into_iter().zip(v).collect();
+        m.take("p1", &traffic(&moved), &all, t);
+        let mut who: Vec<String> = m.logins(t).into_keys().collect();
+        who.sort();
+        who
+    };
+    // a ping of one page and of two, one a byte short of a device, a page and a film: all within the first seconds
+    let first = [1_500, 4_000, 16_383, 30_000, 5_000, 65_536];
+    assert_eq!(at(&mut m, 105, first), ["film", "page"]);
+    assert_eq!(at(&mut m, 110, first), ["film", "page"]);
+    // somebody who goes on is a device as soon as it is more than a ping
+    let more = [1_500, 4_000, 16_383, 30_000, 16_384, 65_536];
+    assert_eq!(at(&mut m, 115, more), ["film", "long", "page"]);
+    // half a minute without a byte: what was over within seconds and small is not somebody who is there
+    assert_eq!(at(&mut m, 134, more), ["film", "long", "page"]);
+    assert_eq!(at(&mut m, 135, more), ["film", "long"]);
+    assert_eq!(at(&mut m, 165, more), ["film", "long"]);
+    // … until it moves data again
+    let back = [1_500, 4_000, 16_383, 31_000, 16_384, 65_536];
+    assert_eq!(at(&mut m, 170, back), ["film", "long", "page"]);
+}
+
 fn allow(cap: &[(&str, i64)]) -> Allowed {
     Allowed {
         cap: cap.iter().map(|(u, n)| (u.to_string(), *n)).collect(),
