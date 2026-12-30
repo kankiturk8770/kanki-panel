@@ -191,6 +191,14 @@ pub fn check_set(s: &Set) -> Result<(), String> {
     if !hs.is_empty() && hs.len() != 4 {
         return Err("H1 to H4: all four or none".into());
     }
+    // amneziawg-go loses 3 to 8 % of the packets with the two together; none with single values
+    if s.get("RandomTrailers").map(String::as_str) == Some("on")
+        && hs.iter().any(|(_, h)| h.0 < h.1)
+    {
+        return Err(
+            "RandomTrailers: requires single H1 to H4 values (ranges cause packet loss)".into(),
+        );
+    }
     if s.contains_key("HeaderProtectionKey") && ["S1", "S2", "S3", "S4"].iter().any(|k| num(k) < 12)
     {
         return Err("HeaderProtectionKey: S1 to S4 must each be 12 or more".into());
@@ -495,6 +503,34 @@ mod tests {
         let mut s = fresh(3);
         s.insert("S4".into(), "11".into());
         assert!(check_set(&s).unwrap_err().contains("12 or more"));
+    }
+
+    /// Together they lose 3 to 8 % of the packets
+    #[test]
+    fn random_trailers_only_stand_with_single_headers() {
+        let with = |trailers: &str, h: [&str; 4]| {
+            let mut s = set(&[("S1", "15"), ("S2", "80"), ("RandomTrailers", trailers)]);
+            for (i, v) in h.iter().enumerate() {
+                s.insert(format!("H{}", i + 1), v.to_string());
+            }
+            check_set(&s)
+        };
+        for i in 0..4 {
+            let mut h = ["10", "20", "30", "40"];
+            assert_eq!(with("on", h), Ok(()));
+            h[i] = ["10-19", "20-29", "30-39", "40-49"][i];
+            assert_eq!(with("off", h), Ok(()), "{:?}", h);
+            assert!(
+                with("on", h).unwrap_err().starts_with("RandomTrailers:"),
+                "{:?}",
+                h
+            );
+        }
+        assert_eq!(with("on", ["10-10", "20", "30", "40"]), Ok(()), "one value");
+        let mut s = fresh(3);
+        s.insert("RandomTrailers".into(), "on".into());
+        assert!(check_set(&s).is_err(), "its headers are ranges");
+        assert_eq!(check_set(&set(&[("RandomTrailers", "on")])), Ok(()));
     }
 
     const CONF: &str = "[Interface]\nAddress = 10.67.0.1/16\nPrivateKey = k\nJc = 4 # junk\nJmin = 40\nS1 = 20\nH1 = 9\nPostUp = iptables -A x\n\n[Peer]\nPublicKey = p\n";
