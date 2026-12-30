@@ -26,14 +26,47 @@ impl ExLock {
 
 impl Drop for ExLock {
     fn drop(&mut self) {
+        unlock(&self.0);
+    }
+}
+
+/// A shared `flock` on the lock file of another program (kanki-tunnel), held until dropped: that program changes nothing
+/// of what the file guards meanwhile
+#[derive(Debug)]
+pub struct SharedLock(std::fs::File);
+
+impl SharedLock {
+    /// Never waits: the other program may be asking for this one's lock at the same moment. `WouldBlock` = it is changing
+    /// things right now, None = there is no such file
+    pub fn try_take(path: &str) -> std::io::Result<Option<SharedLock>> {
         use std::os::unix::io::AsRawFd;
-        // SAFETY: the file is open; closing it right after would drop the lock as well
-        if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) } != 0 {
-            eprintln!(
-                "a file lock could not be released: {}",
-                std::io::Error::last_os_error()
-            );
+        let f = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: the descriptor belongs to `f`, which the guard keeps open until it unlocks it
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error());
         }
+        Ok(Some(SharedLock(f)))
+    }
+}
+
+impl Drop for SharedLock {
+    fn drop(&mut self) {
+        unlock(&self.0);
+    }
+}
+
+fn unlock(f: &std::fs::File) {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: the file is open; a child that is just being started may still hold a copy, so it is unlocked by name
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) } != 0 {
+        eprintln!(
+            "a file lock could not be released: {}",
+            std::io::Error::last_os_error()
+        );
     }
 }
 

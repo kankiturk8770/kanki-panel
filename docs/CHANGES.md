@@ -1,3 +1,12 @@
+# v4.6.5 — the firewall and the tunnel no longer get in each other's way
+
+- The panel and the tunnel program on the same server change the firewall one after the other. While the tunnel program works on
+  its ports, the panel closes none and does not turn the firewall guard on; it does so a moment later. Before, a tunnel's port could
+  be taken for unused at that moment and be closed.
+- AmneziaWG: random trailers together with ranges in H1 to H4 lose 3 to 8 % of the packets. The panel now refuses the two together
+  and says why; with single values in H1 to H4 random trailers work as before.
+- A release is built from exactly the listed versions of its libraries, and not at all when one of them has a known hole.
+
 # v4.6.4 — a ping is not a device
 
 - Measuring the server list in the Kanki app no longer counts as connected devices. One phone that did it was shown as up to «6 of 3»,

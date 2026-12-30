@@ -26,23 +26,81 @@ fn a_damaged_tunnel_state_closes_nothing() {
     let bak = format!("{}.bak", f);
     let good = r#"{"want":["8443/tcp"]}"#;
     let one = Some(BTreeSet::from(["8443/tcp".to_string()]));
-    assert_eq!(
-        tunnel_wants_at(&f),
-        Some(BTreeSet::new()),
-        "no tunnels here"
-    );
+    assert_eq!(tunnel_ports(&f), Some(BTreeSet::new()), "no tunnels here");
     std::fs::write(&f, good).unwrap();
-    assert_eq!(tunnel_wants_at(&f), one);
+    assert_eq!(tunnel_ports(&f), one);
     for broken in ["", r#"{"want":["8443/"#] {
         std::fs::write(&f, broken).unwrap();
         crate::sys::remove(std::path::Path::new(&bak));
-        assert_eq!(tunnel_wants_at(&f), None);
+        assert_eq!(tunnel_ports(&f), None);
         std::fs::write(&bak, broken).unwrap();
-        assert_eq!(tunnel_wants_at(&f), None);
+        assert_eq!(tunnel_ports(&f), None);
         std::fs::write(&bak, good).unwrap();
-        assert_eq!(tunnel_wants_at(&f), one);
+        assert_eq!(tunnel_ports(&f), one);
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// While the tunnel's agent works on its ports nobody knows them, and nobody waits for it; whoever knows them keeps the
+/// agent from changing them
+#[test]
+fn the_tunnels_ports_are_read_under_their_agents_lock() {
+    let dir = std::env::temp_dir().join(format!("kanki-fw-test-{}", crate::util::rand_token(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("fw.json").to_string_lossy().to_string();
+    let lock = format!("{}.lock", f);
+    let ports = || tunnel_wants_at(&f).map(|(w, _)| w);
+    std::fs::write(&f, r#"{"want":["8443/tcp"]}"#).unwrap();
+    let one = Some(BTreeSet::from(["8443/tcp".to_string()]));
+    let (w, held) = tunnel_wants_at(&f).unwrap();
+    assert_eq!(Some(w), one);
+    assert!(held.is_none(), "an agent from before 4.3.1 has no lock");
+
+    let agent = crate::util::ExLock::take(&lock).unwrap();
+    assert_eq!(ports(), None);
+    assert_eq!(tunnel_ports(&f), one, "a look without the lock");
+    drop(agent);
+    assert_eq!(ports(), one);
+
+    let (_, held) = tunnel_wants_at(&f).unwrap();
+    assert!(held.is_some());
+    let file = std::fs::File::open(&lock).unwrap();
+    // what the agent does, without waiting for it
+    let agent_can = || {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: the descriptor belongs to `file`, which lives as long as this closure
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+    };
+    assert!(!agent_can(), "its ports are in use here");
+    assert_eq!(ports(), one, "two may look at once");
+    drop(held);
+    assert!(agent_can());
+    drop(file);
+
+    // a lock that cannot be opened is no permission either
+    std::fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(&lock, &lock).unwrap();
+    assert_eq!(ports(), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The tunnels' ports are the ones handed over, never read a second time: that read can fail while the first did not
+#[test]
+fn a_port_counts_as_the_tunnels_only_from_the_one_read() {
+    let st = State::default();
+    let tunnels = BTreeSet::from(["24511/tcp".to_string(), "24512/udp".to_string()]);
+    let l = labeled_with(&st, &tunnels, &[], &BTreeSet::new());
+    for r in &tunnels {
+        assert_eq!(l[r], BTreeSet::from(["tunnel".to_string()]), "{}", r);
+        assert!(needed_with(&st, &tunnels).contains(r));
+    }
+    let nobody = BTreeSet::new();
+    let l = labeled_with(&st, &nobody, &[], &BTreeSet::new());
+    assert!(!l.values().any(|w| w.contains("tunnel")), "{:?}", l);
+
+    let status = "Status: active\n\nTo                         Action      From\n--                         ------      ----\n24511/tcp                  ALLOW       Anywhere\n24512/udp                  ALLOW       Anywhere\n24513/udp                  ALLOW       Anywhere\n";
+    assert_eq!(unused_with(status, &st, &tunnels), ["24513/udp"]);
+    assert_eq!(unused_with(status, &st, &nobody).len(), 3);
 }
 
 /// What a NAT rule leads elsewhere is in use, ranges too: Hysteria2's hopping was closed as unused or never counted
@@ -77,7 +135,12 @@ fn nat_rules_name_the_ports_and_the_ranges_they_use() {
     // an open rule in it is used; the guard does not open the range itself: ufw sees the port the packets go to
     let need: Vec<(u16, u16, bool)> = all.iter().filter_map(|r| span(r)).collect();
     assert!(used("20000:50000/udp", &need, &HashSet::new()));
-    let l = labeled_with(&State::default(), &[], &nat_ports(nat, ""));
+    let l = labeled_with(
+        &State::default(),
+        &BTreeSet::new(),
+        &[],
+        &nat_ports(nat, ""),
+    );
     assert!(l.contains_key("4000/udp") && l.contains_key("8443/udp"));
     assert!(!l.contains_key("20000:50000/udp") && !l.contains_key("22000:22010/udp"));
 }
@@ -97,7 +160,7 @@ fn every_open_rule_says_what_it_is_for() {
             .into_iter()
             .collect(),
     );
-    let l = labeled(&st);
+    let l = labeled(&st, &BTreeSet::new());
     assert!(
         l["22/tcp"].contains("ssh") && l["22/tcp"].contains("tunnels"),
         "{:?}",
@@ -107,7 +170,10 @@ fn every_open_rule_says_what_it_is_for() {
     assert!(l["53/udp"].contains("dns"));
     assert!(!l.contains_key("bad rule"));
     // the guard opens exactly what the table shows
-    assert_eq!(needed(&st), l.keys().cloned().collect::<BTreeSet<_>>());
+    assert_eq!(
+        needed_with(&st, &BTreeSet::new()),
+        l.keys().cloned().collect::<BTreeSet<_>>()
+    );
 }
 
 #[test]

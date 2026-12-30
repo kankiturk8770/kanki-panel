@@ -1,5 +1,11 @@
 # STATE
 
+## 4.6.5 — the tunnel's ports are read once, under its lock
+- `util::SharedLock` (`LOCK_SH | LOCK_NB`): `fw::tunnel_wants` takes kanki-tunnel's `fw.json.lock` before its state, as the tunnel does with ours, and whoever closes ports or turns the guard on (`sync`, `close_unused`, `guard_tick`) holds it to the end. Neither side waits for the other's lock, so they cannot block each other. Lock busy = the ports are unknown = nothing is closed and the guard is not turned on this round.
+- `labeled_with`, `needed_with`, `unused_with` are handed the tunnels' ports. They read them again by themselves: when that second read failed, every tunnel port counted as needed by nobody. `report` and `udp_in_use` only look: one read, no lock (`tunnel_ports`).
+- `awgconf::check_set` refuses `RandomTrailers = on` with a range in H1 to H4 (3 to 8 % loss in amneziawg-go). `fresh` never makes it.
+- `release.yml`: every cargo command with `--locked`, and `cargo audit` before the tests.
+
 ## 4.6.4 — an app's ping is no device
 - `places::Real` (WireGuard, AmneziaWG, and Hysteria2 of a node from before 4.3): a key is in use after `IN_USE` (24 KB) without a pause of `NEW_AFTER`, or when data was noted `NOTED` (3) times at least `NEXT_AFTER` (20 s) apart, which is an idle phone's keepalives. The app's series is 20 to 40 handshakes, up to 12 KB.
 - `hy2meter::Device::in_use`: `PING` = 16 KB since the login; a login that was over within `BRIEF` seconds, moved less than 64 KB and has been quiet for 30 s is not reported any more. This runs on the node: a server counts right once it runs 4.6.4 itself.

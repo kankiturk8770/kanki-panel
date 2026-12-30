@@ -252,9 +252,10 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
     }
     // a broken state (this one, or the one that names the tunnels' ports) forgot who else needs what: open what is wanted,
     // close nothing this time. What stays is still noted as Kanki's own: it is closed once it was unused for a while
-    let close = match tunnel_wants().filter(|_| known) {
-        Some(tunnels) => to_close(&st, owner, &old, &want, &tunnels),
-        None => vec![],
+    let tunnels = if known { tunnel_wants() } else { None };
+    let (close, _tlock) = match tunnels {
+        Some((tunnels, lock)) => (to_close(&st, owner, &old, &want, &tunnels), lock),
+        None => (vec![], None),
     };
     let mut holds = RECHECK_SECS;
     match ufw_status() {
@@ -409,10 +410,16 @@ pub fn report() -> serde_json::Value {
         }
     };
     let active = is_active(&status);
-    let (mut unused, manual) = if active {
-        (unused_of(&status, &load()), manual_rules(&status))
+    // read once for the whole report, and without the tunnel's lock: `close_unused` asks again under it
+    let tunnels = tunnel_ports(TUNNEL_STATE);
+    let mut unused = match &tunnels {
+        Some(t) if active => unused_with(&status, &load(), t),
+        _ => vec![],
+    };
+    let manual = if active {
+        manual_rules(&status)
     } else {
-        (vec![], vec![])
+        vec![]
     };
     // 3.58.1: what Kanki opened and nothing uses any more is closed by itself (a removed tunnel, a moved port, an older
     // version); with the guard on, every unused rule is. The rest is only reported
@@ -436,7 +443,7 @@ pub fn report() -> serde_json::Value {
     }
     let st = load();
     // what is open (or would be with the guard on) and what for: the panel's port table of each server
-    let ports: Vec<(String, Vec<String>)> = labeled(&st)
+    let ports: Vec<(String, Vec<String>)> = labeled(&st, &tunnels.unwrap_or_default())
         .into_iter()
         .map(|(r, w)| (r, w.into_iter().collect()))
         .collect();
@@ -450,9 +457,14 @@ pub fn report() -> serde_json::Value {
 pub fn close_unused(rules: &[String]) {
     let _file = file_lock();
     let Some(mut st) = load_checked() else { return };
+    // the tunnel's agent wants no other port until the last rule is gone
+    let Some((tunnels, _tlock)) = tunnel_wants() else {
+        eprintln!("firewall: no unused port is closed now: the tunnels' ports are not known");
+        return;
+    };
     // checked again now: something may have started to use one since the list was made
     let still = match ufw_status() {
-        Ok(status) => unused_of(&status, &st),
+        Ok(status) => unused_with(&status, &st, &tunnels),
         Err(e) => {
             eprintln!("firewall: no unused port is closed now: {}", e);
             return;

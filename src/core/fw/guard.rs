@@ -119,9 +119,15 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
         Some(true) if !st.guard.on => {
             // asked again after it was rolled back or turned off by hand: only when the panel asks anew. Not while the ports of
             // the tunnels here are unknown: it would cut them (tried again on the next round)
-            if st.guard.note.is_empty() && tunnel_wants().is_some() {
+            let tunnels = if st.guard.note.is_empty() {
+                tunnel_wants()
+            } else {
+                None
+            };
+            // (the tunnel's lock is held until ufw is on: its agent wants no other port meanwhile)
+            if let Some((tunnels, _tlock)) = tunnels {
                 forget_ssh_ports();
-                let need = needed(&st);
+                let need = needed_with(&st, &tunnels);
                 match enable(&need) {
                     Ok((by, prior, added)) => {
                         st.opened.extend(added);
@@ -187,9 +193,12 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
                     ),
                 }
             } else if want == Some(true) {
-                // something new listens or was added since: open it too
+                // something new listens or was added since: open it too (the tunnels' ports on the next round when their
+                // agent is at work on them now)
+                let (tunnels, _tlock) = tunnel_wants().unwrap_or_default();
                 let have = added_rules();
-                for r in needed(&st).into_iter().filter(|r| !have.contains(r)) {
+                let need = needed_with(&st, &tunnels);
+                for r in need.into_iter().filter(|r| !have.contains(r)) {
                     if ufw_allow(&r) {
                         // Kanki's own from now on: closed by itself when what needed it is gone
                         st.opened.insert(r);

@@ -1,5 +1,6 @@
 //! Which open ports something uses, and what
 use super::*;
+use crate::util::SharedLock;
 
 /// Does anything use the open rule `r`: a rule of `need` inside it, or a program that listens there (`live`)
 pub(super) fn used(r: &str, need: &[(u16, u16, bool)], live: &HashSet<(u16, bool)>) -> bool {
@@ -18,14 +19,11 @@ fn flow((p, udp, prog, unit): &Listener) -> bool {
     *udp && OUTGOING.contains(p) && (prog == "kernel" || ours(prog, unit))
 }
 
-/// The open rules nothing uses, from `ufw status`: no owner, no core, no program and not SSH
-pub(super) fn unused_of(status: &str, st: &State) -> Vec<String> {
-    // what the tunnels here need is not known: any of these rules may be one of theirs
-    if tunnel_wants().is_none() {
-        return vec![];
-    }
+/// The open rules nothing uses, from `ufw status`: no owner, no core, no program, not SSH and none of `tunnels` (what
+/// kanki-tunnel's agent wants; while nobody knows that, any rule may be one of its own, and this is not to be asked)
+pub(super) fn unused_with(status: &str, st: &State, tunnels: &BTreeSet<String>) -> Vec<String> {
     let (listeners, hidden) = (crate::certbot::public_listeners(), hidden_users(""));
-    let mut need: Vec<(u16, u16, bool)> = labeled_with(st, &listeners, &hidden)
+    let mut need: Vec<(u16, u16, bool)> = labeled_with(st, tunnels, &listeners, &hidden)
         .keys()
         .chain(&hidden)
         .filter_map(|r| span(r))
@@ -64,13 +62,16 @@ pub(super) fn due(st: &mut State, unused: &[String], t: i64) -> Vec<String> {
 /// tunnels' too, the cores' configs and every port that is wanted here. A core or a tunnel that is not up yet keeps its port.
 pub fn udp_in_use(chain: &str) -> Vec<(u16, u16)> {
     let (listeners, hidden) = (crate::certbot::public_listeners(), hidden_users(chain));
-    // which of them the tunnels want is said by their state; without it every socket counts, also one that may be a flow
-    let sure = tunnel_wants().is_some();
+    // which of them the tunnels want is said by their state; without it every socket counts, also one that may be a flow.
+    // Nothing is closed on its account: it is read without the tunnel's lock, or the ports to hop over would change for a
+    // moment whenever the tunnel's agent works on its own
+    let tunnels = tunnel_ports(TUNNEL_STATE);
+    let sure = tunnels.is_some();
     let live = listeners
         .iter()
         .filter(|l| l.1 && !(sure && flow(l)))
         .map(|l| (l.0, l.0));
-    labeled_with(&load(), &listeners, &hidden)
+    labeled_with(&load(), &tunnels.unwrap_or_default(), &listeners, &hidden)
         .keys()
         .chain(&hidden)
         .filter_map(|r| span(r))
@@ -219,19 +220,30 @@ pub(super) fn conf_listen_port(text: &str) -> Option<u16> {
 }
 
 /// Every port Kanki needs open here, whatever ufw says now: SSH, the cores' configs, the web ports in
-/// kanki.env, what Kanki's programs listen on from outside, NAT redirects and every owner's rules.
-pub(super) fn needed(st: &State) -> BTreeSet<String> {
-    labeled(st).into_keys().collect()
+/// kanki.env, what Kanki's programs listen on from outside, NAT redirects, every owner's rules and `tunnels`.
+pub(super) fn needed_with(st: &State, tunnels: &BTreeSet<String>) -> BTreeSet<String> {
+    labeled(st, tunnels).into_keys().collect()
 }
 
-/// `needed`, each rule with what it is for (the panel's firewall table, 3.62.0): "ssh", "wg", "awg", "hy2",
+/// `needed_with`, each rule with what it is for (the panel's firewall table, 3.62.0): "ssh", "wg", "awg", "hy2",
 /// "panel", "node", an owner ("tunnels", "dns", "xray" …) or the program that listens there
-pub(super) fn labeled(st: &State) -> BTreeMap<String, BTreeSet<String>> {
-    labeled_with(st, &crate::certbot::public_listeners(), &hidden_users(""))
+pub(super) fn labeled(
+    st: &State,
+    tunnels: &BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    labeled_with(
+        st,
+        tunnels,
+        &crate::certbot::public_listeners(),
+        &hidden_users(""),
+    )
 }
 
+/// `tunnels`: the ports kanki-tunnel's agent wants, read once by who asks. Read here again, they could be unknown the
+/// second time (its agent is at work) and would count as needed by nobody
 pub(super) fn labeled_with(
     st: &State,
+    tunnels: &BTreeSet<String>,
     listeners: &[Listener],
     hidden: &BTreeSet<String>,
 ) -> BTreeMap<String, BTreeSet<String>> {
@@ -289,8 +301,8 @@ pub(super) fn labeled_with(
         add(r.clone(), "nat");
     }
     // 4.0: the ports kanki-tunnel's agent on this machine needs (its own `want` list)
-    for r in tunnel_wants().into_iter().flatten() {
-        add(r, "tunnel");
+    for r in tunnels {
+        add(r.clone(), "tunnel");
     }
     for (o, rs) in &st.owners {
         for r in rs {
@@ -324,28 +336,44 @@ pub(super) fn labeled_with(
 /// kanki-tunnel's firewall state on this machine (read only): `{"want": ["443/tcp", …], "opened": […]}`
 pub(super) const TUNNEL_STATE: &str = "/var/lib/kanki-tunnel/fw.json";
 
-/// The rules kanki-tunnel's agent here wants open (an empty set when it is not installed). None: it is, but neither its
-/// state nor the copy beside it reads, so nobody knows them and no port may be closed on its account.
-pub(super) fn tunnel_wants() -> Option<BTreeSet<String>> {
+/// The rules kanki-tunnel's agent here wants open (an empty set when it is not installed), and its lock: until that is
+/// dropped the agent changes none of them. None: nobody knows them now (its state is being changed, or neither it nor the
+/// copy beside it reads), so no port may be closed on its account.
+pub(super) fn tunnel_wants() -> Option<(BTreeSet<String>, Option<SharedLock>)> {
     tunnel_wants_at(TUNNEL_STATE)
 }
 
-pub(super) fn tunnel_wants_at(path: &str) -> Option<BTreeSet<String>> {
+pub(super) fn tunnel_wants_at(path: &str) -> Option<(BTreeSet<String>, Option<SharedLock>)> {
+    let lock = match SharedLock::try_take(&format!("{}.lock", path)) {
+        Ok(l) => l,
+        // the agent is at work on them: over in a moment, and asked again soon
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return None,
+        Err(e) => {
+            tell(format!("{}.lock: {}", path, e));
+            return None;
+        }
+    };
+    Some((tunnel_ports(path)?, lock))
+}
+
+/// A trouble with the tunnels' state ("" = none): they are asked for several times a minute, and each is told once
+fn tell(now: String) {
+    static SAID: Mutex<String> = Mutex::new(String::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if *said != now {
+        if !now.is_empty() {
+            eprintln!("firewall: {}", now);
+        }
+        *said = now;
+    }
+}
+
+/// The rules of `tunnel_wants` without the lock, for who only looks (the file is replaced whole: it never reads half)
+pub(super) fn tunnel_ports(path: &str) -> Option<BTreeSet<String>> {
     let read = |path: &str| match std::fs::read_to_string(path) {
         Ok(t) => tunnel_wants_of(&t).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
-    };
-    // asked several times a minute: each trouble is told once
-    static SAID: Mutex<String> = Mutex::new(String::new());
-    let tell = |now: String| {
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if *said != now {
-            if !now.is_empty() {
-                eprintln!("firewall: {}", now);
-            }
-            *said = now;
-        }
     };
     let e = match read(path) {
         Ok(w) => {
