@@ -133,10 +133,8 @@ pub fn forget_after_limit(app: &App, name: &str) -> bool {
     any
 }
 
-/// What a user moved after the limit, by source: { "src": { "<server · protocol>": bytes }, "last": time }
-pub fn after_limit_of(app: &App, uid: i64) -> serde_json::Value {
-    app.db
-        .json::<Kept>(AFTER_LIMIT)
-        .remove(&uid.to_string())
-        .unwrap_or_default()
+/// What the users moved after the limit, by the user's number and by source:
+/// { "src": { "<server · protocol>": bytes }, "last": time }
+pub fn after_limit_all(app: &App) -> HashMap<String, serde_json::Value> {
+    app.db.json(AFTER_LIMIT)
 }

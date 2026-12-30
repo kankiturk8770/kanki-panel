@@ -17,6 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub const SEAL: &str = "kseal1";
 
@@ -260,11 +261,11 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<(i64, Value)> {
 
 const COLS: &str = "user_id,id,bound,kind,app,ip,first_seen,last_seen";
 
-/// The devices of one user, newest first
+/// The devices of one user, newest first (of one second: by id, as `all_by_user` has them)
 pub fn of(app: &App, uid: i64) -> Vec<Value> {
     app.db.with(|c| {
         let Ok(mut s) = c.prepare(&format!(
-            "SELECT {} FROM devices WHERE user_id=?1 ORDER BY last_seen DESC LIMIT ?2",
+            "SELECT {} FROM devices WHERE user_id=?1 ORDER BY last_seen DESC, id LIMIT ?2",
             COLS
         )) else {
             return vec![];
@@ -275,7 +276,35 @@ pub fn of(app: &App, uid: i64) -> Vec<Value> {
     })
 }
 
-/// Forgets every device of a user (a new subscription link)
+/// `of` for every user at once, in one query (the list of accounts asked once per account)
+pub fn all_by_user(app: &App) -> HashMap<i64, Vec<Value>> {
+    let sql = format!(
+        "SELECT {} FROM devices ORDER BY user_id, last_seen DESC, id",
+        COLS
+    );
+    let rows = app
+        .db
+        .rows(&sql, [], |r| Ok((r.get::<_, i64>(0)?, row(r))))
+        .unwrap_or_else(|e| {
+            eprintln!("devices: the lists were not read: {}", e);
+            vec![]
+        });
+    let mut all: HashMap<i64, Vec<Value>> = HashMap::new();
+    let (mut user, mut n) = (None, 0);
+    for (uid, dev) in rows {
+        n = if user == Some(uid) { n + 1 } else { 1 };
+        user = Some(uid);
+        if n > MAX_DEVICES {
+            continue;
+        }
+        match dev {
+            Ok((_, d)) => all.entry(uid).or_default().push(d),
+            Err(e) => eprintln!("devices: a device of account {} was not read: {}", uid, e),
+        }
+    }
+    all
+}
+
 /// Devices and apps not seen for 60 days leave the list
 pub fn prune(app: &App) {
     if let Err(e) = app.db.exec(

@@ -1,5 +1,5 @@
 //! Admin extras: system stats, services, bot management, bulk actions, self-update, repair
-use crate::api::{err, user_json};
+use crate::api::{err, users_json};
 use crate::guard;
 use crate::App;
 use axum::extract::{Path, Query, State};
@@ -117,10 +117,7 @@ async fn bulk(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if failed.len() < ids.len() {
         crate::api::spawn_sync(&app);
     }
-    let users: Vec<Value> = ids
-        .iter()
-        .filter_map(|i| app.db.user(*i))
-        .map(|u| user_json(&app, &u))
-        .collect();
+    let users: Vec<crate::db::User> = ids.iter().filter_map(|i| app.db.user(*i)).collect();
+    let users = users_json(&app, &users);
     Json(json!({"ok": failed.is_empty(), "count": ids.len() - failed.len(), "failed": failed, "users": users})).into_response()
 }

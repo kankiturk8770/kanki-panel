@@ -1,12 +1,53 @@
 //! Accounts: the list, trials, a new one, a change, an action on one or on many
 use super::*;
 
+/// What an account's JSON needs beside its own row
+pub struct UserViewCtx {
+    /// `sub_origin`
+    origin: String,
+    after_limit: HashMap<String, Value>,
+    devices: HashMap<i64, Vec<Value>>,
+}
+
+impl UserViewCtx {
+    /// For a list: each of them is read once, not once per account
+    pub fn of_all(app: &App) -> UserViewCtx {
+        Self::with_devices(app, crate::devices::all_by_user(app))
+    }
+
+    /// For one account
+    fn of_one(app: &App, uid: i64) -> UserViewCtx {
+        Self::with_devices(app, HashMap::from([(uid, crate::devices::of(app, uid))]))
+    }
+
+    fn with_devices(app: &App, devices: HashMap<i64, Vec<Value>>) -> UserViewCtx {
+        UserViewCtx {
+            origin: sub_origin(app),
+            after_limit: crate::sync::after_limit_all(app),
+            devices,
+        }
+    }
+}
+
 pub fn user_json(app: &App, u: &User) -> Value {
+    user_json_with(app, u, &UserViewCtx::of_one(app, u.id))
+}
+
+/// `user_json` of each of `us`
+pub fn users_json(app: &App, us: &[User]) -> Vec<Value> {
+    if let [u] = us {
+        return vec![user_json(app, u)];
+    }
+    let ctx = UserViewCtx::of_all(app);
+    us.iter().map(|u| user_json_with(app, u, &ctx)).collect()
+}
+
+pub fn user_json_with(app: &App, u: &User, ctx: &UserViewCtx) -> Value {
     json!({
         "id": u.id, "username": u.username, "subscription_id": u.code, "code": u.sub_code(),
         // the account page and subscription (the hashed form, never the code); none for a Kanki VPN account, which has
         // only its activation code
-        "link": if u.shows_v2() || u.shows_wg() { account_link(app, u) } else { String::new() },
+        "link": if u.shows_v2() || u.shows_wg() { account_link_at(&ctx.origin, u) } else { String::new() },
         "traffic_limit_gb": u.limit_gb, "traffic_used_gb": (u.used_gb() * 100.0).round() / 100.0, "used_bytes": u.used_bytes,
         "expires_at": iso(u.expires_at), "expires_ts": u.expires_at,
         "max_connections": u.max_conn, "online_connections": u.online, "enabled": u.enabled,
@@ -14,9 +55,9 @@ pub fn user_json(app: &App, u: &User) -> Value {
         "tg_id": u.tg_id, "created_at": iso(u.created_at), "last_seen_at": iso(u.last_seen), "last_seen_ts": u.last_seen,
         // connected right now: [{ "p": protocol, "s": server }]
         "live": crate::live::of(app, u.id),
-        "after_limit": crate::sync::after_limit_of(app, u.id),
+        "after_limit": ctx.after_limit.get(&u.id.to_string()),
         // devices and apps that read the subscription: [{ id, kanki, kind: pc | mobile, app, ip, first, last }]
-        "devices": crate::devices::of(app, u.id),
+        "devices": ctx.devices.get(&u.id).map_or(&[][..], |d| d),
     })
 }
 
@@ -75,14 +116,20 @@ pub fn is_trial(u: &User) -> bool {
 /// The customers: every account of every core in one list, never a free trial (those are under `/api/trials`)
 pub(super) async fn users_list(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "users:read");
-    let v: Vec<Value> = app
-        .db
-        .users()
-        .iter()
-        .filter(|u| !is_trial(u))
-        .map(|u| user_json(&app, u))
-        .collect();
-    Json(json!(v)).into_response()
+    // off the async workers: thousands of accounts are read and written out in one go, and no other request waits for that
+    let made = tokio::task::spawn_blocking(move || {
+        let mut us = app.db.users();
+        us.retain(|u| !is_trial(u));
+        Json(users_json(&app, &us)).into_response()
+    })
+    .await;
+    made.unwrap_or_else(|e| {
+        eprintln!("users: the list was not made: {}", e);
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the list of users could not be made: try again",
+        )
+    })
 }
 
 /// GET /api/trials: the free trials alone, newest first, with the seconds left
@@ -324,11 +371,8 @@ pub(super) async fn users_create(State(app): St, h: HeaderMap, Json(b): Json<Val
         Ok(ids) => ids,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
-    let out: Vec<Value> = ids
-        .iter()
-        .filter_map(|id| app.db.user(*id))
-        .map(|u| user_json(&app, &u))
-        .collect();
+    let out: Vec<User> = ids.iter().filter_map(|id| app.db.user(*id)).collect();
+    let out = users_json(&app, &out);
     spawn_sync(&app);
     Json(json!(out)).into_response()
 }
