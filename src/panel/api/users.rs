@@ -7,6 +7,7 @@ pub struct UserViewCtx {
     origin: String,
     after_limit: HashMap<String, Value>,
     devices: HashMap<i64, Vec<Value>>,
+    live: crate::live::Snapshot,
 }
 
 impl UserViewCtx {
@@ -25,12 +26,13 @@ impl UserViewCtx {
             origin: sub_origin(app),
             after_limit: crate::sync::after_limit_all(app),
             devices,
+            live: crate::live::snapshot(app),
         }
     }
 }
 
 pub fn user_json(app: &App, u: &User) -> Value {
-    user_json_with(app, u, &UserViewCtx::of_one(app, u.id))
+    user_json_with(u, &UserViewCtx::of_one(app, u.id))
 }
 
 /// `user_json` of each of `us`
@@ -39,10 +41,10 @@ pub fn users_json(app: &App, us: &[User]) -> Vec<Value> {
         return vec![user_json(app, u)];
     }
     let ctx = UserViewCtx::of_all(app);
-    us.iter().map(|u| user_json_with(app, u, &ctx)).collect()
+    us.iter().map(|u| user_json_with(u, &ctx)).collect()
 }
 
-pub fn user_json_with(app: &App, u: &User, ctx: &UserViewCtx) -> Value {
+pub fn user_json_with(u: &User, ctx: &UserViewCtx) -> Value {
     json!({
         "id": u.id, "username": u.username, "subscription_id": u.code, "code": u.sub_code(),
         // the account page and subscription (the hashed form, never the code); none for a Kanki VPN account, which has
@@ -54,7 +56,7 @@ pub fn user_json_with(app: &App, u: &User, ctx: &UserViewCtx) -> Value {
         "status": u.status(), "protocols": u.protocols, "nodes": u.nodes, "notes": u.notes, "tier": u.tier().as_str(), "strict": u.strict,
         "tg_id": u.tg_id, "created_at": iso(u.created_at), "last_seen_at": iso(u.last_seen), "last_seen_ts": u.last_seen,
         // connected right now: [{ "p": protocol, "s": server }]
-        "live": crate::live::of(app, u.id),
+        "live": ctx.live.of(u.id),
         "after_limit": ctx.after_limit.get(&u.id.to_string()),
         // devices and apps that read the subscription: [{ id, kanki, kind: pc | mobile, app, ip, first, last }]
         "devices": ctx.devices.get(&u.id).map_or(&[][..], |d| d),
@@ -63,6 +65,10 @@ pub fn user_json_with(app: &App, u: &User, ctx: &UserViewCtx) -> Value {
 
 pub(super) async fn overview(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "users:read");
+    off_workers("the numbers of the dashboard", move || overview_of(&app)).await
+}
+
+fn overview_of(app: &App) -> Response {
     // 3.77: free trials (bot and app) are never counted with the customers; they have their own number
     let (trials, us): (Vec<User>, Vec<User>) = app.db.users().into_iter().partition(is_trial);
     let nodes = app.db.nodes();
@@ -88,15 +94,8 @@ pub(super) async fn overview(State(app): St, h: HeaderMap) -> Response {
     };
     let (protos, trial_protos) = (by(&us), by(&trials));
     // online: a VPN session, or Xray use right now
-    let online = us
-        .iter()
-        .filter(|u| {
-            u.online > 0
-                || crate::live::of(&app, u.id)
-                    .as_array()
-                    .is_some_and(|a| !a.is_empty())
-        })
-        .count();
+    let live = crate::live::snapshot(app);
+    let online = us.iter().filter(|u| u.online > 0 || live.has(u.id)).count();
     Json(json!({
         "users": us.len(), "active": us.iter().filter(|u| u.active()).count(),
         "online": online, "offline": us.len() - online,
@@ -116,18 +115,27 @@ pub fn is_trial(u: &User) -> bool {
 /// The customers: every account of every core in one list, never a free trial (those are under `/api/trials`)
 pub(super) async fn users_list(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "users:read");
-    // off the async workers: thousands of accounts are read and written out in one go, and no other request waits for that
-    let made = tokio::task::spawn_blocking(move || {
+    off_workers("the list of users", move || {
         let mut us = app.db.users();
         us.retain(|u| !is_trial(u));
         Json(users_json(&app, &us)).into_response()
     })
-    .await;
-    made.unwrap_or_else(|e| {
-        eprintln!("users: the list was not made: {}", e);
+    .await
+}
+
+/// An answer made off the async workers: thousands of accounts are read and written out in one go, and no other request
+/// waits for that
+pub(super) async fn off_workers<F>(what: &'static str, make: F) -> Response
+where
+    F: FnOnce() -> Response + Send + 'static,
+{
+    #[cfg(test)]
+    let make = crate::tunnelapi::test_carried(make);
+    tokio::task::spawn_blocking(make).await.unwrap_or_else(|e| {
+        eprintln!("panel: {}: not made: {}", what, e);
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "the list of users could not be made: try again",
+            &format!("{} could not be made: try again", what),
         )
     })
 }
@@ -135,7 +143,12 @@ pub(super) async fn users_list(State(app): St, h: HeaderMap) -> Response {
 /// GET /api/trials: the free trials alone, newest first, with the seconds left
 pub(super) async fn trials_list(State(app): St, h: HeaderMap) -> Response {
     guard!(app, h, "users:read");
+    off_workers("the list of trials", move || trials_of(&app)).await
+}
+
+fn trials_of(app: &App) -> Response {
     let t = now();
+    let live = crate::live::snapshot(app);
     let all = app.db.users();
     let mut list: Vec<&User> = all.iter().filter(|u| is_trial(u)).collect();
     list.sort_by_key(|u| std::cmp::Reverse(u.id));
@@ -144,7 +157,7 @@ pub(super) async fn trials_list(State(app): St, h: HeaderMap) -> Response {
             "id": u.id, "username": u.username, "source": if u.tg_id != 0 { "bot" } else { "panel" },
             "tg_id": u.tg_id, "quota_mb": (u.limit_gb * 1024.0).round(), "used_mb": (u.used_gb() * 1024.0 * 10.0).round() / 10.0,
             "expires_ts": u.expires_at, "left_s": if u.expires_at > 0 { (u.expires_at - t).max(0) } else { 0 },
-            "status": u.status(), "online": u.online > 0 || crate::live::of(&app, u.id).as_array().is_some_and(|a| !a.is_empty()),
+            "status": u.status(), "online": u.online > 0 || live.has(u.id),
             "created_ts": u.created_at,
         })
     }).collect();
@@ -530,6 +543,7 @@ pub(super) async fn users_update(
 /// given to the next new user)
 pub fn delete_user(app: &App, id: i64) -> Result<(), String> {
     app.db.delete_user(id)?;
+    app.devices.forget(id);
     crate::xray::panel::forget_user(app, id);
     Ok(())
 }
@@ -609,7 +623,10 @@ pub fn user_action(app: &App, id: i64, action: &str, b: &Value) -> Result<(), St
             .map(|_| ()),
         // 3.69: a new code of 39 digits, keyed credentials from now on (`creds`), new keys and device list, in one
         // transaction
-        "regen" => app.db.immediate(|c| crate::db::txn::regen(c, id)),
+        "regen" => app
+            .db
+            .immediate(|c| crate::db::txn::regen(c, id))
+            .map(|()| app.devices.forget(id)),
         "delete" => delete_user(app, id),
         // 3.70: v2ray / gaming -> vip on the same account (same id, code, volume and end date)
         "upgrade" => {

@@ -3,6 +3,7 @@ use crate::counted::{moved, Counted};
 use crate::util::now;
 use crate::App;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 /// One process's counters in a report: { "run": "...", "users": { "<id>": [bytes, ...] } }
@@ -93,11 +94,12 @@ impl Fresh {
 /// Adds what a server's Xray counted since its last report to each user's traffic: the rest of the process before (when
 /// the cursor still stands in it), then the one that runs. One report at a time (3.85: two reports of one server must not
 /// read the same cursor); every user's bytes and the new cursor are written in one transaction, all of them or none.
-pub fn count_report(app: &App, key: &str, st: &Value) {
+/// The users whose traffic was counted, and who were «seen» with it.
+pub fn count_report(app: &App, key: &str, st: &Value) -> HashSet<i64> {
     static L: Mutex<()> = Mutex::new(());
     let _one = L.lock().unwrap_or_else(|e| e.into_inner());
     let Some(cur) = read(st) else {
-        return;
+        return HashSet::new();
     };
     let prev = crate::counted::cursor(app, key);
     let mut new = prev
@@ -112,13 +114,13 @@ pub fn count_report(app: &App, key: &str, st: &Value) {
         .filter_map(|(id, b)| Some((id.parse().ok()?, b)))
         .collect();
     if adds.is_empty() && named.is_empty() && prev.is_some_and(|p| p.run == cur.run) {
-        return;
+        return HashSet::new();
     }
     let cursor = match serde_json::to_string(&cur) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("traffic of {}: {}", key, e);
-            return;
+            return HashSet::new();
         }
     };
     let t = now();
@@ -142,8 +144,9 @@ pub fn count_report(app: &App, key: &str, st: &Value) {
             "traffic of {}: not counted (the next report counts it): {}",
             key, e
         );
-        return;
+        return HashSet::new();
     }
+    let counted = adds.iter().map(|(id, _)| *id).collect();
     // bytes used past a limit are told about once they are counted
     for (id, delta) in adds {
         if let Some(u) = app.db.user(id).filter(|u| !u.active()) {
@@ -164,6 +167,7 @@ pub fn count_report(app: &App, key: &str, st: &Value) {
             crate::sync::note_after_limit(app, &u, &src, delta);
         }
     }
+    counted
 }
 
 #[cfg(test)]
@@ -243,5 +247,38 @@ mod tests {
             (used(), crate::xray::panel::ib_traffic(&app)["x"]),
             (146, inbound + 10)
         );
+    }
+
+    /// `last_seen`: written with the traffic, else for who really uses the server, once a minute; a ping's open
+    /// connection writes nothing (every write also makes the panel compute its lists afresh)
+    #[test]
+    fn who_is_online_is_not_written_one_by_one() {
+        let app = crate::test_app();
+        let new = |n: &str| {
+            let u = app.db.create_user(n, 50.0, 30, 1, "xray", "", "", 0);
+            u.unwrap().id
+        };
+        let (moving, idle, ping) = (new("moving"), new("idle"), new("ping"));
+        let report = |b: [i64; 3]| {
+            let users = json!({ moving.to_string(): [b[0]], idle.to_string(): [b[1]], ping.to_string(): [b[2]] });
+            let st = json!({ "run": "p1", "users": users, "online": [moving, idle, ping, 9_999] });
+            crate::xray::panel::ingest(&app, "seen-1", &st);
+        };
+        let seen = || [moving, idle, ping].map(|id| app.db.user(id).unwrap().last_seen > 0);
+        let forget = || app.db.exec("UPDATE users SET last_seen=0", &[]).unwrap();
+        report([0, 0, 0]);
+        assert_eq!(seen(), [false; 3]);
+        report([50_000, 50_000, 900]);
+        assert_eq!(seen(), [true; 3], "their traffic is counted");
+        forget();
+        // two are still connected, and only one of them did more than a ping
+        report([60_000, 50_000, 900]);
+        assert_eq!(seen(), [true, true, false]);
+        // not again within the minute: nothing at all is written
+        let changes = || app.db.with(|c| c.total_changes());
+        let n = changes();
+        report([60_000, 50_000, 900]);
+        assert_eq!(changes(), n);
+        crate::xray::panel::forget_reports("seen-1");
     }
 }

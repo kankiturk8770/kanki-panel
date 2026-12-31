@@ -196,6 +196,8 @@ pub struct App {
     pub pin_clients: Mutex<HashMap<String, Arc<reqwest::Client>>>,
     /// what every server's network card counted
     pub traffic: srvtraffic::Memory,
+    /// which devices were written to their accounts' lists lately
+    pub devices: devices::Noted,
 }
 
 /// A panel with an empty database of its own, for the tests
@@ -245,6 +247,7 @@ pub(crate) fn test_app_on(
         http: reqwest::Client::new(),
         pin_clients: Mutex::new(Default::default()),
         traffic: Default::default(),
+        devices: Default::default(),
     })
 }
 
@@ -621,6 +624,7 @@ async fn main() {
         http,
         pin_clients: Mutex::new(HashMap::new()),
         traffic: Default::default(),
+        devices: Default::default(),
     });
 
     // short, fair network queues (games): panel and VPN node alike

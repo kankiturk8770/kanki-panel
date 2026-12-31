@@ -1,14 +1,32 @@
 //! The account's page and what it shows
 use super::*;
 
+/// What an account can use, read once for an answer: its servers and its V2Ray configs
+struct Usable {
+    nodes: Vec<Node>,
+    v2: Vec<V2Conf>,
+}
+
+impl Usable {
+    fn of(app: &App, u: &User) -> Usable {
+        let nodes = user_nodes(app, u);
+        let v2 = v2_confs_on(app, u, &nodes);
+        Usable { nodes, v2 }
+    }
+}
+
 pub(super) fn sub_data(app: &App, u: &User) -> Value {
+    sub_data_of(app, u, &Usable::of(app, u))
+}
+
+fn sub_data_of(app: &App, u: &User, usable: &Usable) -> Value {
     let mut nodes: Vec<Value> = vec![];
-    let v2 = v2_confs(app, u);
-    for n in user_nodes(app, u).iter() {
+    let v2 = &usable.v2;
+    for n in &usable.nodes {
         let main = node_protos(app, u, n);
         let mut v = json!({
             "id": n.id, "name": n.name, "main": n.id == "local", "protocols": main,
-            "hy2": hy2_of(&v2, &n.id),
+            "hy2": hy2_of(v2, &n.id),
             // MIX+ is gone: always empty, kept for apps that still read the list
             "kcore": [],
         });
@@ -44,7 +62,7 @@ pub(super) fn sub_data(app: &App, u: &User) -> Value {
             e["name"] = json!(twin_name(app, n));
             e["main"] = json!(false);
             e["protocols"] = json!(tp);
-            e["hy2"] = json!(hy2_of(&v2, &id));
+            e["hy2"] = json!(hy2_of(v2, &id));
             e["via"] = json!("tunnel");
             e["via_proto"] = via_proto(app, n, &tp, true);
             e["parent"] = json!(n.id);
@@ -79,7 +97,7 @@ pub(super) fn sub_data(app: &App, u: &User) -> Value {
         // the subscription link's base when an Iran server serves it (empty = the page's own address)
         "sub_base": crate::subiran::origin(app).unwrap_or_default(),
         // Xray share links of this user (Null = no Xray)
-        "xray": xray_info(app, &v2),
+        "xray": xray_info(app, v2),
     })
 }
 
@@ -144,26 +162,34 @@ pub(super) async fn sub_page(
     h: HeaderMap,
 ) -> Response {
     match sub_user(&app, &code) {
-        Ok(u) => sub_open(&app, u, q.0.get("format"), &h).await,
+        Ok(u) => sub_open(app, u, q.0.get("format").cloned(), h).await,
         Err(r) => r,
     }
 }
 
 /// The account's one address: the page for a browser, the configs for an app in the form it reads (or `format` names)
 pub(super) async fn sub_open(
-    app: &App,
+    app: Arc<App>,
     u: User,
-    format: Option<&String>,
-    h: &HeaderMap,
+    format: Option<String>,
+    h: HeaderMap,
 ) -> Response {
+    let (code, asked) = (u.sub_code(), h.clone());
+    let made = off_workers("the subscription", move || {
+        sub_made(&app, &u, format, &asked)
+    });
+    crate::devices::reply(&h, &code, made.await).await
+}
+
+fn sub_made(app: &App, u: &User, format: Option<String>, h: &HeaderMap) -> Response {
     use crate::formats::Format;
-    crate::devices::note(app, &u, h);
+    crate::devices::note(app, u, h);
     let sealed = crate::devices::wants_seal(h);
     let ua = util::user_agent(h);
     let f = match format.filter(|f| !f.is_empty()) {
         // the Kanki app reads the data block of the page (its direct WireGuard is only there), sealed
         _ if sealed => Format::Page,
-        Some(f) => match Format::named(f) {
+        Some(f) => match Format::named(&f) {
             Some(f) => f,
             None => {
                 return err(
@@ -177,10 +203,9 @@ pub(super) async fn sub_open(
         None => Format::Page,
     };
     if f != Format::Page {
-        return crate::formats::reply(app, &u, f, &ua);
+        return crate::formats::reply(app, u, f, &ua);
     }
-    let r = sub_page_of(app, &u, sealed);
-    crate::devices::reply(h, &u.sub_code(), r).await
+    sub_page_of(app, u, sealed)
 }
 
 pub(super) fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
@@ -194,13 +219,14 @@ pub(super) fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         };
     }
     let sub = u.sub_code();
+    let usable = Usable::of(app, u);
     // server-rendered config links keep the exact URL format the Kanki Android app reads
     let mut nodes_html = String::new();
-    for n in user_nodes(app, u) {
-        let main = node_protos(app, u, &n);
+    for n in &usable.nodes {
+        let main = node_protos(app, u, n);
         let rows: String = main
             .into_iter()
-            .map(|p| proto_row(app, u, &n, p, false))
+            .map(|p| proto_row(app, u, n, p, false))
             .collect();
         if !rows.is_empty() {
             nodes_html.push_str(&format!(
@@ -210,19 +236,19 @@ pub(super) fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
         }
         // the configs through the server's tunnel: its second entry, under its own heading (the app names
         // each config by the last heading before it)
-        let rows: String = twin_protos(app, u, &n)
+        let rows: String = twin_protos(app, u, n)
             .into_iter()
-            .map(|p| proto_row(app, u, &n, p, true))
+            .map(|p| proto_row(app, u, n, p, true))
             .collect();
         if !rows.is_empty() {
             nodes_html.push_str(&format!(
                 "<section class=\"node\" data-node=\"{}{}\" data-via=\"tunnel\"><h3>{}<small data-i18n=\"tunnel\"></small></h3>{}</section>",
-                esc(&n.id), TUNNEL_SUFFIX, esc(&twin_name(app, &n)), rows
+                esc(&n.id), TUNNEL_SUFFIX, esc(&twin_name(app, n)), rows
             ));
         }
     }
     // Xray links (copy / QR)
-    let xl = xray_confs(app, u);
+    let xl: Vec<&V2Conf> = usable.v2.iter().filter(|c| c.core == Core::Xray).collect();
     if !xl.is_empty() {
         let mut rows = String::new();
         for (i, c) in xl.iter().enumerate() {
@@ -237,7 +263,7 @@ pub(super) fn sub_page_of(app: &App, u: &User, sealed: bool) -> Response {
             rows
         ));
     }
-    let data = script_json(&sub_data(app, u));
+    let data = script_json(&sub_data_of(app, u, &usable));
     // one pass over the template: a value that holds «{{…}}» (a server's name) is never filled in again
     let page = fill(
         include_str!("../../../assets/sub/app-page.html"),
@@ -307,12 +333,13 @@ pub(super) fn link_tags(link: &str) -> Vec<String> {
 /// exists
 pub(crate) fn web_data(app: &App, u: &User) -> Value {
     let sub = u.sub_code();
-    let v2: Vec<Value> = v2_confs(app, u)
+    let Usable { nodes, v2 } = Usable::of(app, u);
+    let v2: Vec<Value> = v2
         .iter()
         .map(|c| json!({ "cc": c.cc, "name": c.name, "tags": link_tags(&c.link) }))
         .collect();
     let mut wg: Vec<Value> = vec![];
-    for n in user_nodes(app, u) {
+    for n in nodes {
         let cc = crate::exitgeo::cc(app, &n.id).to_ascii_uppercase();
         for tunnel in [false, true] {
             let has = if tunnel {

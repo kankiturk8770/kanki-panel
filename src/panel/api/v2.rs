@@ -133,6 +133,11 @@ fn place(cc: &str, server: &str) -> String {
 
 /// Every V2Ray config of an account, named and in order; none for an account that is not active
 pub(crate) fn v2_confs(app: &App, u: &User) -> Vec<V2Conf> {
+    v2_confs_on(app, u, &user_nodes(app, u))
+}
+
+/// `v2_confs` for a caller that has read the account's servers (`user_nodes`)
+pub(super) fn v2_confs_on(app: &App, u: &User, nodes: &[Node]) -> Vec<V2Conf> {
     if !u.active() {
         return vec![];
     }
@@ -159,7 +164,7 @@ pub(crate) fn v2_confs(app: &App, u: &User) -> Vec<V2Conf> {
             },
         });
     }
-    for n in user_nodes(app, u) {
+    for n in nodes {
         let cc = crate::exitgeo::cc(app, &n.id).to_ascii_uppercase();
         let server = server_name(&crate::twin::sid_of_node(app, &n.id));
         let place = place(&cc, &server.unwrap_or_else(|| n.name.clone()));
@@ -178,15 +183,15 @@ pub(crate) fn v2_confs(app: &App, u: &User) -> Vec<V2Conf> {
                 },
             }));
         };
-        let own = if crate::direct::through_tunnel(app, &n) {
+        let own = if crate::direct::through_tunnel(app, n) {
             Via::Tunnel
         } else {
             Via::Direct
         };
-        add(n.id.clone(), own, hy2_link(app, u, &n, None));
-        if twin_protos(app, u, &n).contains(&"hysteria2") {
-            if let Some(tw) = crate::twin::of_node_core(app, &n, "hy2") {
-                let link = hy2_link(app, u, &n, Some(&tw));
+        add(n.id.clone(), own, hy2_link(app, u, n, None));
+        if twin_protos(app, u, n).contains(&"hysteria2") {
+            if let Some(tw) = crate::twin::of_node_core(app, n, "hy2") {
+                let link = hy2_link(app, u, n, Some(&tw));
                 add(format!("{}{}", n.id, TUNNEL_SUFFIX), Via::Tunnel, link);
             }
         }

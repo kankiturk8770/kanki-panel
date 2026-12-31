@@ -191,14 +191,17 @@ pub(super) async fn sub_json(State(app): St, Path(code): Path<String>, h: Header
         Ok(u) => u,
         Err(r) => return r,
     };
-    crate::devices::note(&app, &u, &h);
-    let sealed = crate::devices::wants_seal(&h);
-    let mut data = sub_data(&app, &u);
-    // 3.77: anything but the Kanki app gets no link with a secret
-    if !sealed {
-        web_only(&mut data);
-    }
-    crate::devices::reply(&h, &code, Json(data).into_response()).await
+    let asked = h.clone();
+    let made = off_workers("the subscription", move || {
+        crate::devices::note(&app, &u, &asked);
+        let mut data = sub_data(&app, &u);
+        // 3.77: anything but the Kanki app gets no link with a secret
+        if !crate::devices::wants_seal(&asked) {
+            web_only(&mut data);
+        }
+        Json(data).into_response()
+    });
+    crate::devices::reply(&h, &code, made.await).await
 }
 
 /// The user of a base64 subscription for other apps; the app is remembered among the user's devices
@@ -304,7 +307,7 @@ pub(super) async fn sub_kind(
 ) -> Response {
     let code = u.sub_code();
     let mut r = match kind {
-        "" => sub_open(&app, u, q.get("format"), &h).await,
+        "" => sub_open(app, u, q.get("format").cloned(), h).await,
         "raw" => sub_raw(State(app), Path(code), h).await,
         "json" => sub_json(State(app), Path(code), h).await,
         "xray" => sub_xray(State(app), Path(code), h).await,

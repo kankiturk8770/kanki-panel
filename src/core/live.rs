@@ -140,8 +140,26 @@ fn build(app: &App) -> UserServers {
     m
 }
 
-/// The connections of one user right now: [{ "p": protocol, "s": server }]
-pub fn of(app: &App, uid: i64) -> Value {
+/// Who is connected right now, taken once for a request: asked for any number of users, it locks nothing more
+pub struct Snapshot(std::sync::Arc<UserServers>);
+
+impl Snapshot {
+    /// The connections of one user: [{ "p": protocol, "s": server }]
+    pub fn of(&self, uid: i64) -> Value {
+        let conns = self.0.get(&uid).map_or(&[][..], |v| v);
+        conns
+            .iter()
+            .map(|(p, s, cc, tun)| json!({ "p": p, "s": s, "cc": cc, "t": tun }))
+            .collect()
+    }
+
+    /// Whether this user has any connection
+    pub fn has(&self, uid: i64) -> bool {
+        self.0.get(&uid).is_some_and(|v| !v.is_empty())
+    }
+}
+
+pub fn snapshot(app: &App) -> Snapshot {
     let t = now();
     let (at, mut m) = cache().lock().unwrap_or_else(|e| e.into_inner()).clone();
     if t - at >= 3 {
@@ -152,13 +170,7 @@ pub fn of(app: &App, uid: i64) -> Value {
             *c = (t, m.clone());
         }
     }
-    json!(m
-        .get(&uid)
-        .map(|v| v
-            .iter()
-            .map(|(p, s, cc, tun)| json!({ "p": p, "s": s, "cc": cc, "t": tun }))
-            .collect::<Vec<_>>())
-        .unwrap_or_default())
+    Snapshot(m)
 }
 
 #[cfg(test)]

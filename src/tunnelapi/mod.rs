@@ -11,7 +11,7 @@ pub mod routes;
 
 pub use copy::{snapshot, Snapshot};
 #[cfg(test)]
-pub use copy::{test_set, test_set_agents};
+pub use copy::{test_carried, test_set, test_set_agents};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

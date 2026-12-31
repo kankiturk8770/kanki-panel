@@ -76,6 +76,16 @@ pub fn snapshot() -> Arc<Snapshot> {
     TEST_SNAP.with(|s| s.borrow().clone())
 }
 
+/// Tests: `f` for another thread, which then sees the controller's state as this one does
+#[cfg(test)]
+pub fn test_carried<T>(f: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let seen = snapshot();
+    move || {
+        with(|s| *s = seen);
+        f()
+    }
+}
+
 /// Tests: the agents the controller has, by the panel's server ids
 #[cfg(test)]
 pub fn test_set_agents(ids: &[&str]) {

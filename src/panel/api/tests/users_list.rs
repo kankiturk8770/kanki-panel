@@ -49,7 +49,7 @@ async fn the_list_is_each_accounts_own_json() {
     let ctx = UserViewCtx::of_all(&app);
     for u in &us {
         assert_eq!(
-            user_json_with(&app, u, &ctx).to_string(),
+            user_json_with(u, &ctx).to_string(),
             user_json(&app, u).to_string(),
             "{}",
             u.username

@@ -20,20 +20,52 @@ pub fn ingest(app: &App, sid: &str, st: &Value) {
         .insert(sid.to_string(), (now(), st.clone()));
     note_traffic(sid, st, now());
     note_ips(sid, st, now());
-    crate::xray::usage::count_report(app, &format!("xray_prev_{}", sid), st);
+    let counted = crate::xray::usage::count_report(app, &format!("xray_prev_{}", sid), st);
     count_inbounds(app, sid, st);
     periods(app, now());
-    // online now: the users whose traffic moved since the previous read
-    if let Some(on) = st["online"].as_array() {
-        for id in on.iter().filter_map(|x| x.as_i64()) {
-            if let Err(e) = app
-                .db
-                .exec("UPDATE users SET last_seen=?1 WHERE id=?2", &[&now(), &id])
-            {
-                eprintln!("xray: last seen of user {}: {}", id, e);
-            }
-        }
+    note_seen(app, sid, st, &counted, now());
+}
+
+/// `last_seen` of who is online on this server and had no traffic counted with this report (`count_report` has written
+/// the others): in one transaction, none for an app's ping, and none again for `SEEN_EVERY`
+fn note_seen(app: &App, sid: &str, st: &Value, counted: &HashSet<i64>, now: i64) {
+    let busy = busy(sid, now);
+    let on: Vec<i64> = st["online"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_i64())
+        .filter(|id| busy.contains(id) && !counted.contains(id))
+        .collect();
+    if on.is_empty() {
+        return;
     }
+    let written = app.db.immediate(|c| {
+        let e = |e: rusqlite::Error| e.to_string();
+        let sql = "UPDATE users SET last_seen=?1 WHERE id=?2 AND last_seen<=?3";
+        let mut s = c.prepare_cached(sql).map_err(e)?;
+        for id in &on {
+            s.execute([now, *id, now - SEEN_EVERY]).map_err(e)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = written {
+        eprintln!("xray: when the users of {} were last seen: {}", sid, e);
+    }
+}
+
+/// How exact `last_seen` is for a user whose traffic is not counted
+const SEEN_EVERY: i64 = 60;
+
+/// Whose traffic on this server is more than an app's ping right now
+fn busy(sid: &str, now: i64) -> HashSet<i64> {
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|((s, _), f)| s == sid && now - f.last < STRETCH_ENDS && f.real())
+        .map(|((_, id), _)| *id)
+        .collect()
 }
 
 /// This much in one stretch is more than an app's ping (a small request or two through every config of the server)
@@ -153,13 +185,7 @@ pub(super) fn note_ips(sid: &str, st: &Value, now: i64) {
         return;
     };
     // whose traffic here is more than a ping's (`note_traffic` has had this report)
-    let busy: std::collections::HashSet<i64> = seen()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|((s, _), f)| s == sid && now - f.last < STRETCH_ENDS && f.real())
-        .map(|((_, id), _)| *id)
-        .collect();
+    let busy = busy(sid, now);
     let mut s = ip_seen().lock().unwrap_or_else(|e| e.into_inner());
     for (key, ips) in o {
         let Ok(id) = key.parse::<i64>() else { continue };
