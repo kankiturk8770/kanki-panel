@@ -125,12 +125,7 @@ pub(super) fn ufw_delete(r: &str) -> Result<bool, String> {
     );
     let (_, num) = ufw(&["status", "numbered"]);
     for n in numbered(&num, r) {
-        crate::sys::logged(
-            "firewall",
-            "ufw",
-            &["--force", "delete", &n.to_string()],
-            UFW_SECS,
-        );
+        ufw_logged(&["--force", "delete", &n.to_string()]);
     }
     Ok(!status_rules(&ufw_status()?).contains(r))
 }
@@ -155,9 +150,26 @@ pub(super) fn kanki_range(r: &str) -> bool {
 /// how long one ufw command may take (it waits for the xtables lock of another program)
 pub(super) const UFW_SECS: u64 = 60;
 
-/// `ufw args...` as an argument list (never through a shell), with a time limit
+/// `ufw args...` as an argument list (never through a shell), with a time limit. Every command to ufw goes through here
 pub(super) fn ufw(args: &[&str]) -> (bool, String) {
+    #[cfg(test)]
+    if let Some(answer) = tests::fake_ufw(args) {
+        return answer;
+    }
     crate::sys::run("ufw", args, UFW_SECS)
+}
+
+/// The same; a failure is logged. Whether it worked
+pub(super) fn ufw_logged(args: &[&str]) -> bool {
+    let (ok, out) = ufw(args);
+    if !ok {
+        eprintln!(
+            "firewall: ufw {} failed: {}",
+            args.join(" "),
+            crate::sys::last_line(&out)
+        );
+    }
+    ok
 }
 
 /// `ufw status`. An error when ufw does not answer (another program holds its lock, out of time): that is not «off»
@@ -174,7 +186,7 @@ pub(super) fn ufw_status() -> Result<String, String> {
 
 /// Allow `r` ("443/tcp") in ufw: false (and logged) when ufw refused it
 pub(super) fn ufw_allow(r: &str) -> bool {
-    valid_rule(r) && crate::sys::logged("firewall", "ufw", &["allow", r], UFW_SECS)
+    valid_rule(r) && ufw_logged(&["allow", r])
 }
 
 /// Delete the allow rule `r` from ufw (a removed service's port) when ufw is installed; false (and logged) when
@@ -211,6 +223,10 @@ pub fn allow_if_active(r: &str) -> bool {
 }
 
 pub(super) fn ufw_here() -> bool {
+    #[cfg(test)]
+    if tests::fake_ufw(&["version"]).is_some() {
+        return true;
+    }
     crate::sys::have("ufw")
 }
 

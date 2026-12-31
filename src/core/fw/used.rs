@@ -356,16 +356,30 @@ pub(super) fn tunnel_wants_at(path: &str) -> Option<(BTreeSet<String>, Option<Sh
     Some((tunnel_ports(path)?, lock))
 }
 
-/// A trouble with the tunnels' state ("" = none): they are asked for several times a minute, and each is told once
-fn tell(now: String) {
-    static SAID: Mutex<String> = Mutex::new(String::new());
-    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-    if *said != now {
-        if !now.is_empty() {
-            eprintln!("firewall: {}", now);
-        }
-        *said = now;
+/// A trouble that is looked for several times a minute: each is told once
+pub(super) struct Told(Mutex<String>);
+
+impl Told {
+    pub(super) const fn new() -> Told {
+        Told(Mutex::new(String::new()))
     }
+
+    /// What is wrong now ("" = nothing)
+    pub(super) fn tell(&self, now: String) {
+        let mut said = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *said != now {
+            if !now.is_empty() {
+                eprintln!("firewall: {}", now);
+            }
+            *said = now;
+        }
+    }
+}
+
+/// A trouble with the tunnels' state ("" = none)
+fn tell(now: String) {
+    static SAID: Told = Told::new();
+    SAID.tell(now);
 }
 
 /// The rules of `tunnel_wants` without the lock, for who only looks (the file is replaced whole: it never reads half)

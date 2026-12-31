@@ -675,6 +675,7 @@ pub async fn run(version: &str) {
     let mut probe_at = std::time::Instant::now();
     // certificates close to their end are renewed with what holds port 80 at that moment
     crate::certbot::renew_loop();
+    crate::fw::again_loop();
     let mut fails = 0u32;
     // a failed update is tried again after a minute, not on every report (it downloads the whole program)
     let mut update_tried: Option<std::time::Instant> = None;

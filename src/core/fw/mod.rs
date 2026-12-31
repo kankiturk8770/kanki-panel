@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 mod guard;
+mod left;
 mod ssh;
 #[cfg(test)]
 mod tests;
@@ -22,17 +23,34 @@ mod ufw;
 mod used;
 
 pub use guard::*;
+pub use left::again_loop;
+use left::*;
 use ssh::*;
 pub use ufw::*;
 pub use used::udp_in_use;
 use used::*;
 
-const STATE: &str = "/var/lib/kanki/fw.json";
+#[cfg(not(test))]
+fn state_file() -> String {
+    "/var/lib/kanki/fw.json".into()
+}
+
+// Tests: each test thread may have a state of its own; the ones that change the real firewall (`kernel_tests.sh`) use the
+// real one
+#[cfg(test)]
+thread_local! {
+    static TEST_STATE: std::cell::RefCell<String> = std::cell::RefCell::new("/var/lib/kanki/fw.json".into());
+}
+
+#[cfg(test)]
+fn state_file() -> String {
+    TEST_STATE.with(|s| s.borrow().clone())
+}
 
 /// how often the rules an owner still wants are allowed again (ufw may have been reset or turned on since)
 const RECHECK_SECS: u64 = 600;
 
-/// … and how soon after ufw did not take one of them, or did not answer
+/// … and how soon after ufw did not take one of them, or did not answer, or the state could not be locked
 const AGAIN_SECS: u64 = 60;
 
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
@@ -113,7 +131,7 @@ fn protected(r: &str, ssh: &BTreeSet<u16>) -> bool {
 
 /// the last state that was read back fine (kept so a broken fw.json does not forget every owner)
 fn backup() -> String {
-    format!("{}.bak", STATE)
+    format!("{}.bak", state_file())
 }
 
 /// Read a state file: Ok(None) when it does not exist, Err when it is there but cannot be read.
@@ -129,15 +147,18 @@ fn read_state(path: &str) -> Result<Option<State>, ()> {
 /// The saved state. None when fw.json is broken and there is no good backup either: then nobody knows
 /// which owners still need which ports, so nothing may be closed on its account.
 fn load_checked() -> Option<State> {
-    match read_state(STATE) {
+    match read_state(&state_file()) {
         Ok(s) => Some(s.unwrap_or_default()),
         Err(()) => match read_state(&backup()) {
             Ok(Some(s)) => {
-                eprintln!("firewall: {} is broken, using the last good copy", STATE);
+                eprintln!(
+                    "firewall: {} is broken, using the last good copy",
+                    state_file()
+                );
                 Some(s)
             }
             _ => {
-                eprintln!("firewall: {} is broken and has no good copy; no port is closed until the owners are known again", STATE);
+                eprintln!("firewall: {} is broken and has no good copy; no port is closed until the owners are known again", state_file());
                 None
             }
         },
@@ -160,14 +181,7 @@ fn write_atomic(path: &str, text: &str) -> bool {
     }
 }
 
-fn state_dir() {
-    if let Err(e) = std::fs::create_dir_all("/var/lib/kanki") {
-        eprintln!("firewall: /var/lib/kanki cannot be made: {}", e);
-    }
-}
-
 fn save(s: &State) {
-    state_dir();
     let text = match serde_json::to_string(s) {
         Ok(t) => t,
         Err(e) => {
@@ -176,22 +190,32 @@ fn save(s: &State) {
         }
     };
     // the backup is only refreshed from a state that was written whole
-    if write_atomic(STATE, &text) {
+    if write_atomic(&state_file(), &text) {
         write_atomic(&backup(), &text);
     }
 }
 
 /// An exclusive lock on the state for every Kanki process on this server, held while the guard lives
-/// (load, change, save must not interleave between the panel, node and the tunnel agent).
-/// The lock of the state file while held; None = it could not be taken (logged)
+/// (load, change, save must not interleave between the panel, node and the tunnel agent). None = it could not be taken
+/// (said once): then neither the state nor ufw is touched, or another program's change is written over and its port closed
+/// or left open for good. What was asked for waits in `left`. Blocking: the other holder only runs a few ufw commands.
 fn file_lock() -> Option<crate::util::ExLock> {
-    state_dir();
-    // Blocking: the other holder only runs a few ufw commands. A lock that cannot be taken is logged and the change
-    // goes on (the firewall must still be kept)
-    match crate::util::ExLock::take(&format!("{}.lock", STATE)) {
-        Ok(l) => Some(l),
+    static SAID: Told = Told::new();
+    let state = state_file();
+    let dir = std::path::Path::new(&state).parent();
+    let lock = dir
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| crate::util::ExLock::take(&format!("{}.lock", state)));
+    match lock {
+        Ok(l) => {
+            SAID.tell(String::new());
+            Some(l)
+        }
         Err(e) => {
-            eprintln!("firewall: the state lock failed: {}", e);
+            SAID.tell(format!(
+                "{}.lock cannot be taken ({}): no port is opened or closed until it can",
+                state, e
+            ));
             None
         }
     }
@@ -228,7 +252,17 @@ pub fn sync<I: IntoIterator<Item = String>>(owner: &str, want: I) {
         .filter(|r| valid_rule(r) && !protected(r, &ssh))
         .collect();
     let mut seen = lock().lock().unwrap_or_else(|e| e.into_inner());
-    let _file = file_lock();
+    // what was left of it before is older than this
+    left().owners.remove(owner);
+    sync_held(&mut seen, owner, want);
+}
+
+/// `sync` with this program's lock held, for a checked `want`. One owner's rules are set in the order they were asked for.
+fn sync_held(seen: &mut Seen, owner: &str, want: BTreeSet<String>) {
+    let Some(_file) = file_lock() else {
+        left().owners.insert(owner.to_string(), want);
+        return;
+    };
     let loaded = load_checked();
     let known = loaded.is_some();
     let mut st = loaded.unwrap_or_default();
@@ -424,8 +458,8 @@ pub fn report() -> serde_json::Value {
     // 3.58.1: what Kanki opened and nothing uses any more is closed by itself (a removed tunnel, a moved port, an older
     // version); with the guard on, every unused rule is. The rest is only reported
     let old = {
-        let _file = file_lock();
-        match load_checked() {
+        let file = file_lock();
+        match file.as_ref().and_then(|_| load_checked()) {
             Some(mut st) => {
                 let idle = st.idle.clone();
                 let old = due(&mut st, &unused, unix_now());
@@ -455,7 +489,10 @@ pub fn report() -> serde_json::Value {
 /// The admin asked to close these ufw rules: each is closed only if it is still unused (no owner wants
 /// it, not SSH, nothing listens there). Blocking.
 pub fn close_unused(rules: &[String]) {
-    let _file = file_lock();
+    let Some(_file) = file_lock() else {
+        left().close.extend(rules.iter().cloned());
+        return;
+    };
     let Some(mut st) = load_checked() else { return };
     // the tunnel's agent wants no other port until the last rule is gone
     let Some((tunnels, _tlock)) = tunnel_wants() else {
@@ -556,7 +593,7 @@ fn guard_live() {
     let wait = |secs: u64| std::thread::sleep(std::time::Duration::from_secs(secs));
     must("ufw", &["--force", "disable"]);
     must("ufw", &["--force", "reset"]);
-    crate::sys::remove(std::path::Path::new(STATE));
+    crate::sys::remove(std::path::Path::new(&state_file()));
     crate::sys::remove(std::path::Path::new(&backup()));
     // a VPN server forwards; the VPN's own forwarding and NAT (like wg-quick) must survive ufw
     std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").expect("ip_forward");

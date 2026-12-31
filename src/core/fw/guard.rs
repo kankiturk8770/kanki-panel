@@ -70,7 +70,7 @@ pub(super) fn enable(want: &BTreeSet<String>) -> Result<(bool, Policies, Vec<Str
                 ));
             }
             // ufw keeps its rules in its own chains; ours (VPN NAT and forwarding) stay as they were
-            crate::sys::logged("firewall", "ufw", &["reload"], UFW_SECS);
+            ufw_logged(&["reload"]);
         }
         if !ufw_active()? {
             return Err("ufw did not turn on".into());
@@ -96,15 +96,23 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
     // ask anew for: apt ran on every report then)
     if want == Some(true) && !ufw_here() {
         let about_to = {
-            let _file = file_lock();
-            load_checked().is_some_and(|s| !s.guard.on && s.guard.note.is_empty())
+            let file = file_lock();
+            file.as_ref()
+                .and_then(|_| load_checked())
+                .is_some_and(|s| !s.guard.on && s.guard.note.is_empty())
         };
         if about_to {
             install_ufw();
         }
     }
     let mut seen = lock().lock().unwrap_or_else(|e| e.into_inner());
-    let _file = file_lock();
+    // (asked again on every round: nothing is left to do for later)
+    let Some(_file) = file_lock() else {
+        return Guard {
+            note: "the firewall state cannot be locked".into(),
+            ..Default::default()
+        };
+    };
     let Some(mut st) = load_checked() else {
         return Guard {
             note: "the firewall state is broken".into(),
@@ -233,7 +241,10 @@ pub fn guard_tick(want: Option<bool>, confirm: bool) -> Guard {
 
 /// The panel asked for the guard anew (a press of the switch): a note of an earlier failure is forgotten
 pub fn guard_reset_note() {
-    let _file = file_lock();
+    let Some(_file) = file_lock() else {
+        left().guard_anew = true;
+        return;
+    };
     if let Some(mut st) = load_checked() {
         if !st.guard.note.is_empty() {
             st.guard.note.clear();

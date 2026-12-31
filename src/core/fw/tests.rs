@@ -1,5 +1,36 @@
 use super::*;
 
+thread_local! {
+    /// The ufw of this test thread: the ports open in it, and what it was told to change. None = the real one
+    static UFW: std::cell::RefCell<Option<(BTreeSet<String>, Vec<String>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What this thread's ufw answers (`ufw::ufw`; None = there is none, the real one is asked)
+pub(super) fn fake_ufw(args: &[&str]) -> Option<(bool, String)> {
+    UFW.with(|u| {
+        let mut u = u.borrow_mut();
+        let (open, told) = u.as_mut()?;
+        if args != ["status"] && args != ["version"] {
+            told.push(args.join(" "));
+        }
+        match args {
+            ["allow", r] => {
+                open.insert(r.to_string());
+            }
+            ["--force", "delete", "allow", r] => {
+                open.remove(*r);
+            }
+            ["status"] => {
+                let list = open.iter().map(|r| format!("{r}  ALLOW  Anywhere\n"));
+                let list = list.collect::<String>();
+                return Some((true, format!("Status: active\n--  --  --\n{list}")));
+            }
+            _ => {}
+        }
+        Some((true, String::new()))
+    })
+}
+
 #[test]
 fn the_guard_keeps_kanki_tunnels_ports_and_only_real_rules() {
     let w = tunnel_wants_of(
@@ -15,6 +46,65 @@ fn the_guard_keeps_kanki_tunnels_ports_and_only_real_rules() {
     // its programs are Kanki's, also when their unit is not known
     assert!(ours("kanki-tunnel", "") && ours("x", "kanki-tunnel-agent.service"));
     assert!(!ours("nginx", "nginx.service"));
+}
+
+/// Without the lock of the state nothing is read, written or told to ufw: another Kanki program may be at work on the same
+/// file, and its change was written over. What was asked for is done once the lock can be had, the newest first
+#[test]
+fn without_its_lock_the_firewall_is_left_alone() {
+    let dir = std::env::temp_dir().join(format!("kanki-fw-test-{}", crate::util::rand_token(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("fw.json").to_string_lossy().to_string();
+    TEST_STATE.with(|s| *s.borrow_mut() = f.clone());
+    let rules = |r: &[&str]| r.iter().map(|r| r.to_string()).collect::<BTreeSet<_>>();
+    let open = rules(&["8553/udp", "7000/tcp", "22/tcp"]);
+    UFW.with(|u| *u.borrow_mut() = Some((open.clone(), vec![])));
+    let ufw = || UFW.with(|u| u.borrow().clone()).unwrap();
+    let before =
+        r#"{"owners":{"dns-t":["8553/udp"]},"guard":{"note":"rolled back"},"opened":["8553/udp"]}"#;
+    std::fs::write(&f, before).unwrap();
+    // a folder stands where the lock belongs: nobody can open it, not even root
+    let lock = format!("{}.lock", f);
+    std::fs::create_dir(&lock).unwrap();
+    assert!(file_lock().is_none());
+
+    sync("xray-t", rules(&["8443/tcp"]));
+    sync("xray-t", rules(&["9443/tcp"]));
+    close("dns-t");
+    close_unused(&["7000/tcp".to_string()]);
+    guard_reset_note();
+    for want in [Some(true), Some(false), None] {
+        let g = guard_tick(want, true);
+        assert!(!g.on && g.note.contains("cannot be locked"), "{:?}", g);
+    }
+    // (another try finds the same)
+    again();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no new file");
+    let owners = BTreeMap::from([
+        ("dns-t".to_string(), rules(&[])),
+        ("xray-t".to_string(), rules(&["9443/tcp"])),
+    ]);
+    let waiting = left::Left {
+        owners,
+        close: rules(&["7000/tcp"]),
+        guard_anew: true,
+    };
+    assert_eq!(*left(), waiting);
+    assert_eq!(ufw(), (open, vec![]), "ufw is told nothing");
+
+    // the lock can be had again
+    std::fs::remove_dir(&lock).unwrap();
+    again();
+    let st = load();
+    assert_eq!(
+        st.owners,
+        BTreeMap::from([("xray-t".to_string(), rules(&["9443/tcp"]))])
+    );
+    assert_eq!(st.guard.note, "");
+    assert_eq!(ufw().0, rules(&["9443/tcp", "22/tcp"]));
+    assert_eq!(*left(), left::Left::default());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A state of the tunnels that does not read is not «no tunnels»: its last good copy counts, and without one nobody knows

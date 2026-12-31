@@ -648,6 +648,7 @@ async fn main() {
     kept::restore(&app);
     hy2meter::start(app.clone());
     tokio::task::spawn_blocking(domain::mend_hook);
+    fw::again_loop();
 
     if cmd == "node" {
         let port = app
