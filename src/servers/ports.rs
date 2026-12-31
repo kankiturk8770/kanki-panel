@@ -284,11 +284,12 @@ fn tunnel_needs(b: &Value) -> Vec<(String, u16, bool)> {
         "awg" => {
             let a = &b["awg"];
             on_entry(&a["fwd_tcp"], &a["fwd_udp"]);
+            // the interface binds its port on both ends, whichever dials, also with a link beside it
+            v.push((entry.clone(), n(&a["port"]), true));
+            v.push((s("exit"), n(&a["port"]), true));
             if a["wrap"] == true {
                 v.push((side, n(&b["port"]), link_udp));
                 v.push((entry.clone(), n(&a["wrap_port"]), true));
-            } else {
-                v.push((side, n(&a["port"]), true));
             }
         }
         "fwd" => on_entry(&b["tcp"], &b["udp"]),
@@ -306,11 +307,14 @@ fn tunnel_needs(b: &Value) -> Vec<(String, u16, bool)> {
 /// controller's to check. `id`: the tunnel being changed, whose own sockets are not in its way.
 pub fn tunnel_fits(app: &App, b: &Value, id: Option<&str>) -> Result<(), String> {
     let holds = book(app);
-    let old: Vec<(String, u16, bool)> = crate::tunnelapi::tunnels()
-        .into_iter()
-        .filter(|t| Some(t.id.as_str()) == id)
-        .flat_map(|t| t.needs)
-        .collect();
+    let mut old: Vec<(String, u16, bool)> = vec![];
+    for t in crate::tunnelapi::tunnels() {
+        if Some(t.id.as_str()) == id {
+            // (a controller before 4.3.5 names an AmneziaWG port on one end only)
+            old.extend(tunnel_needs(&json!(t)));
+            old.extend(t.needs);
+        }
+    }
     for (server, port, udp) in tunnel_needs(b) {
         // what it had already is not judged again: switching a tunnel off and on never fails on it
         if old
@@ -466,6 +470,31 @@ mod tests {
         assert!(tunnel_fits(&app, &nat, None).is_err());
         let awg = json!({ "kind": "awg", "entry": "ir", "exit": "de", "mode": "direct", "awg": { "port": 51820 } });
         assert!(tunnel_fits(&app, &awg, None).is_err());
+        // its interface binds the port on both ends, whichever dials, and also with a link beside it
+        for (entry, exit, mode) in [("ir", "de", "reverse"), ("de", "ir", "direct")] {
+            for wrap in [false, true] {
+                let mut t = json!({ "kind": "awg", "entry": entry, "exit": exit, "mode": mode, "transport": "wss",
+                    "port": 20000, "awg": { "port": 51820, "wrap": wrap, "wrap_port": 41001 } });
+                let e = tunnel_fits(&app, &t, None).unwrap_err();
+                assert!(e.contains("51820") && e.contains("WireGuard"), "{}", e);
+                t["awg"]["port"] = json!(51900);
+                assert!(tunnel_fits(&app, &t, None).is_ok());
+            }
+        }
+        // one made before that was known: switched off and on, it is not refused what it has (its controller says less)
+        crate::tunnelapi::test_set(vec![crate::tunnelapi::Tunnel {
+            id: "old".into(),
+            kind: "awg".into(),
+            entry: "ir".into(),
+            exit: "de".into(),
+            mode: "reverse".into(),
+            awg: Some(json!({ "port": 51820 })),
+            needs: vec![("ir".into(), 51820, true)],
+            ..Default::default()
+        }]);
+        let same = json!({ "kind": "awg", "entry": "ir", "exit": "de", "mode": "reverse", "awg": { "port": 51820 } });
+        assert!(tunnel_fits(&app, &same, Some("old")).is_ok());
+        assert!(tunnel_fits(&app, &same, None).is_err());
     }
 
     #[test]
@@ -482,6 +511,8 @@ mod tests {
             n,
             vec![
                 ("a".to_string(), 51820, true),
+                ("a".to_string(), 51900, true),
+                ("b".to_string(), 51900, true),
                 ("a".to_string(), 2053, false),
                 ("a".to_string(), 41001, true)
             ]
