@@ -5,6 +5,15 @@ pub(super) const BUY_HEAD: &str = "🛒 <b>انتخاب نوع اشتراک</b>\
 
 const NO_PLANS: &str = "⛔️ <b>الان پلنی برای فروش نیست</b>";
 
+/// What lowers a price, on a line of its own ("" = nothing)
+fn deal_line(d: &Deal) -> String {
+    match d.key.as_str() {
+        "" => String::new(),
+        "offer" => format!("🎁 تخفیف خرید اول: <b>{}</b>", pct_fa(d.pct)),
+        _ => format!("🎟 کد تخفیف: <b>{}</b>", pct_fa(d.pct)),
+    }
+}
+
 impl Bot {
     /// A button into the mini app's shop: with `svc` its custom-plan tab of that tier, without it the whole shop; on
     /// renewing account `renew` when it is not 0. None when the mini app cannot open or custom plans are off.
@@ -25,16 +34,33 @@ impl Bot {
         Some(b(&self.bt(key), &url))
     }
 
-    /// The shop for a new purchase: open, the customer's name known, then the plans
-    pub(super) async fn open_shop(&self, uid: i64, chat: i64, mid: i64) {
+    /// The shop for a new purchase: open, the customer's name known, then the kinds of plans; `Next::Deal`: straight to the
+    /// plans of the code they came with, when it is for one kind
+    pub(super) async fn open_shop(&self, uid: i64, chat: i64, mid: i64, next: Next) {
         if let Some(why) = self.shut(uid) {
             return self.edit(chat, mid, why, self.home_row()).await;
         }
         if self.needs_name(uid) {
-            return self.ask_name(uid, chat, mid, Next::Buy).await;
+            return self.ask_name(uid, chat, mid, next).await;
         }
         self.set_pending(uid, Pending::default());
-        self.plans_menu(chat, mid, 0, "").await
+        let carried = self.carried(uid).filter(|_| next == Next::Deal);
+        let svc = match carried.as_ref().map(|g| &g.new[..]) {
+            Some([one]) => one,
+            _ => "",
+        };
+        self.plans_menu(chat, mid, 0, svc).await
+    }
+
+    /// A purchase for account `id` (0 = a new account). A free trial is not renewed but bought: a first purchase, with its
+    /// offer, and the delivery makes this same account the bought one (`deliver_tx`).
+    fn purchase_for(&self, id: i64) -> Pending {
+        let trial = |u: User| u.notes == "trial";
+        if id > 0 && !self.db().user(id).is_some_and(trial) {
+            Pending::renew(id)
+        } else {
+            Pending::default()
+        }
     }
 
     /// «تمدید» of account `id`, with the win-back code when its owner has one
@@ -42,7 +68,10 @@ impl Bot {
         if self.account(uid, id).is_none() {
             return;
         }
-        let mut pe = Pending::renew(id);
+        let mut pe = self.purchase_for(id);
+        if pe.kind == "new" {
+            return self.open_shop(uid, chat, mid, Next::Buy).await;
+        }
         if code {
             pe.code = self.back_code();
             pe.pct = self.personal_code(uid, &pe.code).unwrap_or(0);
@@ -56,7 +85,7 @@ impl Bot {
 
     /// The plans, for a new account or to renew account `renew` (0 = new). `svc` is the tier chosen first ("" = not yet):
     /// a new customer picks the tier, then sees only its plans; a renewal lists only the plans of its account's tier (a
-    /// trial, which a purchase makes a full account, any).
+    /// trial, which a purchase makes a full account, any). The prices are what this customer pays, a discount taken off.
     pub(super) async fn plans_menu(&self, chat: i64, mid: i64, renew: i64, svc: &str) {
         let mut list: Vec<Plan> = self.plans(true).into_iter().map(|x| x.0).collect();
         let on_sale: Vec<_> = SERVICES
@@ -87,9 +116,11 @@ impl Bot {
                 .collect();
             rows.extend(self.shop_btn(renew, "").map(|x| vec![x]));
             rows.push(vec![b(&back, "home")]);
-            return self
-                .edit(chat, mid, &self.tx("txt_cats"), Some(ik(rows)))
-                .await;
+            let t = match self.carried_line(chat, renew > 0) {
+                line if line.is_empty() => self.tx("txt_cats"),
+                line => format!("{}\n\n{}", line, self.tx("txt_cats")),
+            };
+            return self.edit(chat, mid, &t, Some(ik(rows))).await;
         }
         list.retain(|p| p.service == svc);
         list.sort_by(|x, y| {
@@ -97,11 +128,34 @@ impl Bot {
                 .partial_cmp(&(y.days, y.gb, y.conns, y.toman))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        // what a purchase here is priced with: the code of this renewal or the one they came with, or the first-purchase offer
+        let mut pe = self.purchase_for(renew);
+        let open = self.pending(chat);
+        if pe.kind == "renew" && open.kind == "renew" && open.target == renew {
+            pe = open;
+        }
+        let pe = self.with_carried(chat, pe, svc);
+        let deal = self.deal(chat, svc, &pe);
         // the head says what the service is; the plans are only on their buttons, one a row
         let mut rows: Kb = list
             .iter()
-            .map(|p| vec![b(&plan_button(p), &format!("pl:{}:{}", p.id, renew))])
+            .map(|p| {
+                let t = plan_button(p, deal.off(p.toman));
+                vec![b(&t, &format!("pl:{}:{}", p.id, renew))]
+            })
             .collect();
+        // came with a code that is for renewals too, and has such an account: that way as well
+        let again = pe.kind == "new"
+            && !deal.code().is_empty()
+            && self.carried(chat).is_some_and(|g| g.renew.contains(&svc))
+            && self
+                .db()
+                .users_of_tg(chat)
+                .iter()
+                .any(|u| u.notes != "trial" && u.tier().as_str() == svc);
+        if again {
+            rows.push(vec![b("🔄 تمدید سرویس فعلی با همین تخفیف", "renew")]);
+        }
         let mut shop: Vec<_> = self.shop_btn(renew, svc).into_iter().collect();
         if single.is_some() {
             shop.extend(self.shop_btn(renew, ""));
@@ -113,14 +167,12 @@ impl Bot {
             format!("psv:{}:", renew)
         };
         rows.push(vec![b(&back, &to)]);
-        let offer = if renew == 0 { self.offer(chat).0 } else { 0 };
-        let offer = if offer > 0 {
-            format!("🎁 تخفیف خرید اول: <b>{}</b>", pct_fa(offer))
-        } else {
-            String::new()
-        };
+        let mut off = deal_line(&deal);
+        if !off.is_empty() {
+            off.push_str("\n▫️ قیمت‌ها با تخفیف نوشته شده‌اند.");
+        }
         let head = tier_head(&self.app, svc);
-        let parts = [head.as_str(), &offer, "👇 پلن خود را انتخاب کنید:"];
+        let parts = [head.as_str(), &off, "👇 پلن خود را انتخاب کنید:"];
         let t: Vec<&str> = parts.into_iter().filter(|x| !x.is_empty()).collect();
         self.edit(chat, mid, &t.join("\n\n"), Some(ik(rows))).await;
     }
@@ -132,32 +184,21 @@ impl Bot {
             return;
         }
         let was = self.pending(uid);
+        let mut pe = self.purchase_for(renew);
         // the win-back code of this same renewal stays; anything else from before is dropped
-        let pe = if renew > 0 && was.kind == "renew" && was.target == renew {
-            Pending {
-                plan: pid,
-                at: now(),
-                ..was
-            }
-        } else if renew > 0 {
-            Pending {
-                plan: pid,
-                ..Pending::renew(renew)
-            }
-        } else {
-            Pending {
-                plan: pid,
-                ..Default::default()
-            }
+        if pe.kind == "renew" && was.kind == "renew" && was.target == renew {
+            pe = was;
+        }
+        let pe = Pending {
+            plan: pid,
+            at: now(),
+            ..pe
         };
-        let fits = self
-            .plan_on_sale(pid)
-            .is_some_and(|p| self.plan_fits(&p, &pe));
-        if !fits {
+        let Some(p) = self.plan_on_sale(pid).filter(|p| self.plan_fits(p, &pe)) else {
             let t = "⚠️ <b>این پلن الان ارائه نمی‌شود</b>\n\n▫️ برای سطح بالاتر، «ارتقا» را بزنید.";
             return self.edit(chat, mid, t, self.home_row()).await;
-        }
-        self.set_pending(uid, pe);
+        };
+        self.set_pending(uid, self.with_carried(uid, pe, &p.service));
         self.show_plan(chat, mid, uid).await;
     }
 
@@ -166,12 +207,15 @@ impl Bot {
     /// message the customer.
     pub(crate) async fn start_purchase(&self, uid: i64, pid: i64, renew: i64) -> bool {
         let mine = renew > 0 && self.db().user(renew).is_some_and(|u| u.tg_id == uid);
-        let pe = if mine {
-            Pending::renew(renew)
-        } else {
-            Pending::default()
+        let pe = Pending {
+            plan: pid,
+            ..self.purchase_for(if mine { renew } else { 0 })
         };
-        self.set_pending(uid, Pending { plan: pid, ..pe });
+        let pe = match self.plan_on_sale(pid) {
+            Some(p) => self.with_carried(uid, pe, &p.service),
+            None => pe,
+        };
+        self.set_pending(uid, pe);
         self.show_plan(uid, 0, uid).await
     }
 
@@ -189,8 +233,8 @@ impl Bot {
             .map(|(m, k)| b(&self.bt(k), &format!("pay:{}", m)))
             .collect();
         let mut rows: Kb = grid(methods, 2);
-        // no discount code on an upgrade (its price is an invoice)
-        if pe.code.is_empty() && !upgrade {
+        // no discount code on an upgrade (its price is an invoice); a better one than the code they came with can be typed
+        if !upgrade && (pe.code.is_empty() || self.is_carried(uid, &pe)) {
             rows.push(vec![b(&self.bt("disc"), "disc")]);
         }
         rows.push(vec![b(&self.bt("back"), "home")]);
@@ -223,11 +267,6 @@ impl Bot {
             } else {
                 String::new()
             };
-            let got = match deal.key.as_str() {
-                "" => String::new(),
-                "offer" => format!("🎁 تخفیف خرید اول: <b>{}</b>", pct_fa(deal.pct)),
-                _ => format!("🎟 کد تخفیف: <b>{}</b>", pct_fa(deal.pct)),
-            };
             page(
                 if pe.kind == "renew" {
                     "🧾 فاکتور تمدید"
@@ -237,7 +276,7 @@ impl Bot {
                 &[
                     &facts,
                     &format!("💰 مبلغ: {}<b>{}</b>{}", was, toman(price), also),
-                    &got,
+                    &deal_line(&deal),
                     "👇 روش پرداخت را انتخاب کنید:",
                 ],
             )

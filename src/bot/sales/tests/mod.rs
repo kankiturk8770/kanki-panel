@@ -3,14 +3,17 @@
 use super::*;
 
 mod buying;
+mod carried;
 mod customers;
 mod delivery;
 mod gifts;
 mod look;
 mod owner;
 mod paying;
+mod refresh;
 mod telegram;
 mod tour;
+mod trials;
 
 /// Every call the bot made to Telegram: (method, body)
 type Log = Arc<Mutex<Vec<(String, Value)>>>;

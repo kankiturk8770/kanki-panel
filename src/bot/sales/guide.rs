@@ -305,7 +305,7 @@ impl Bot {
         } else {
             ""
         };
-        let t = format!("🛡️ <b>AmneziaVPN</b>\n\n1️⃣ برنامه را نصب کنید\n2️⃣ فایل پیام بعدی را ذخیره کنید{}\n3️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید\n\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.", save);
+        let t = format!("🛡️ <b>AmneziaVPN</b>\n\n1️⃣ برنامه را نصب کنید\n2️⃣ فایل پیام بعدی را ذخیره کنید{}\n3️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n4️⃣ یک سرور انتخاب کنید و وصل شوید\n\n⚠️ برنامه باید نسخه‌ی 5 یا بالاتر باشد\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.", save);
         (t, vec![get])
     }
 

@@ -79,8 +79,27 @@ impl CodeFacts {
         })
     }
 
+    /// The tiers it is for (none = every one)
+    fn tiers(&self) -> Vec<&str> {
+        self.tiers.split(',').filter(|x| !x.is_empty()).collect()
+    }
+
+    pub(super) fn is_for(&self, service: &str) -> bool {
+        let tiers = self.tiers();
+        tiers.is_empty() || tiers.contains(&service)
+    }
+
+    /// «🎟 دریافت 20% تخفیف Kanki VPN»: the button that brings the code along
+    pub(super) fn button(&self) -> String {
+        let of = match self.tiers()[..] {
+            [one] => format!(" {}", ltr(crate::shop::service_name(one))),
+            _ => String::new(),
+        };
+        format!("🎟 دریافت {} تخفیف{}", pct_fa(self.pct), of)
+    }
+
     pub(super) fn text(&self, code: &str) -> String {
-        let tiers: Vec<&str> = self.tiers.split(',').filter(|x| !x.is_empty()).collect();
+        let tiers = self.tiers();
         let mut v = vec![
             fact("کد", &format!("<code>{}</code>", esc(code))),
             fact("تخفیف", &pct_fa(self.pct)),
@@ -96,6 +115,25 @@ impl CodeFacts {
     }
 }
 
+/// How a code is used: its button does it, or (one that no button can carry) it is typed
+fn how_used(code: &str) -> &'static str {
+    if code_word(code).is_some() {
+        "👇 دکمه‌ی زیر را بزنید؛ تخفیف خودش روی قیمت‌ها حساب می‌شود."
+    } else {
+        "✅ کد را در صفحه‌ی پرداخت وارد کنید."
+    }
+}
+
+/// The channel's post of a code: the owner's own words (without them, what it gives), then what it is good for
+pub(super) fn post(code: &str, f: &CodeFacts, note: &str) -> String {
+    let head = if note.trim().is_empty() {
+        format!("<b>{}</b>", f.button().replace("دریافت ", ""))
+    } else {
+        esc(note)
+    };
+    format!("{}\n\n{}\n\n{}", head, f.text(code), how_used(code))
+}
+
 /// The message of a gift or a code: what it is, then the owner's own words
 pub(super) fn message(
     gb: f64,
@@ -108,7 +146,7 @@ pub(super) fn message(
     match facts.filter(|_| !code.is_empty()) {
         Some(f) => page(
             "🎟 کد تخفیف برای شما",
-            &[&note, &f.text(code), "✅ کد را در صفحه‌ی پرداخت وارد کنید."],
+            &[&note, &f.text(code), how_used(code)],
         ),
         None => page(
             "🎁 یک هدیه برای شما",
@@ -158,10 +196,17 @@ pub(super) fn send_row(to: Option<To>) -> Vec<(String, String)> {
 pub(super) fn code_rows(d: &Draft) -> Kb {
     let mut rows: Kb = vec![];
     if !d.made {
+        const PCTS: [i64; 4] = [10, 20, 30, 50];
+        let own = !PCTS.contains(&d.pct);
+        let own_text = if own {
+            format!("{}%", d.pct)
+        } else {
+            "✏️ دلخواه".into()
+        };
         rows.push(
-            [10, 15, 20, 30, 50]
-                .iter()
+            PCTS.iter()
                 .map(|n| mark(d.pct == *n, &format!("{}%", n), &format!("g:pct:{}", n)))
+                .chain([mark(own, &own_text, "g:opct")])
                 .collect(),
         );
         rows.push(vec![

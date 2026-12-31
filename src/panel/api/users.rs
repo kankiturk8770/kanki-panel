@@ -154,7 +154,7 @@ fn trials_of(app: &App) -> Response {
     list.sort_by_key(|u| std::cmp::Reverse(u.id));
     let v: Vec<Value> = list.into_iter().map(|u| {
         json!({
-            "id": u.id, "username": u.username, "source": if u.tg_id != 0 { "bot" } else { "panel" },
+            "id": u.id, "username": u.username, "source": if u.tg_id != 0 { "bot" } else { "panel" }, "tier": u.tier().as_str(),
             "tg_id": u.tg_id, "quota_mb": (u.limit_gb * 1024.0).round(), "used_mb": (u.used_gb() * 1024.0 * 10.0).round() / 10.0,
             "expires_ts": u.expires_at, "left_s": if u.expires_at > 0 { (u.expires_at - t).max(0) } else { 0 },
             "status": u.status(), "online": u.online > 0 || live.has(u.id),
@@ -482,7 +482,7 @@ pub(super) async fn users_update(
     };
     // 3.82: a strict account (or one moved to another tier, which is a new delivery) has only its strict tier's
     // protocols; an account from before keeps its tier's wider list while it stays in that tier
-    let strict = (u.strict && !u.combo_trial()) || tier != u.tier();
+    let strict = u.strict || tier != u.tier();
     let outside = if strict {
         tier.strict_outside(&protos)
     } else {

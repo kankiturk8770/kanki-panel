@@ -7,6 +7,7 @@ use super::*;
 async fn the_way_of_a_customer() {
     let (bot, log) = bot().await;
     let db = bot.db();
+    server(&bot);
     let p = plan(&bot, "vip", 10.0, 100_000);
     let newcomer = |id: i64, name: &str| {
         bot.touch(
@@ -15,9 +16,11 @@ async fn the_way_of_a_customer() {
             0,
         )
     };
-    // A: only emoji and fancy letters: asked for a name, then the trial
+    // A: only emoji and fancy letters: a kind is chosen, a name asked, then the trial
     newcomer(100, "🌙✨ 𝓜𝓪𝓱");
     tap(&bot, 100, "trial").await;
+    assert!(has(&log, 100, "try:vip") && accounts(&bot, 100).is_empty());
+    tap(&bot, 100, "try:vip").await;
     assert!(last(&log, 100).contains("✏️ <b>نام اشتراک</b>") && accounts(&bot, 100).is_empty());
     say(&bot, 100, "ma tab!").await;
     assert!(last(&log, 100).contains("این نام قبول نشد"));
@@ -28,25 +31,36 @@ async fn the_way_of_a_customer() {
     );
     // B: asked too, with the English letters of the Telegram name as a one-tap answer; a taken name gets a number
     newcomer(200, "Mahtab87 ✨");
-    tap(&bot, 200, "trial").await;
+    tap(&bot, 200, "try:pro").await;
     assert!(accounts(&bot, 200).is_empty());
-    let hint = ("⏭ نام تلگرام: mahtab87", "cfgsk:trial");
+    let hint = ("⏭ نام تلگرام: mahtab87", "cfgsk:pro");
     assert!(buttons(&log, 200)
         .iter()
         .any(|b| (b.0.as_str(), b.1.as_str()) == hint));
-    tap(&bot, 200, "cfgsk:trial").await;
+    tap(&bot, 200, "cfgsk:pro").await;
     assert_eq!(
         accounts(&bot, 200),
         [(2, "mahtab872".into(), "trial".into())]
     );
-    // one trial a person, also when it is over: it is deleted, its owner is told, and its number is free again
+    // one trial a person, also when it is over: its owner is told, two days later it is deleted, and its number is free
     let again = "قبلاً تست خود را گرفته‌اید";
-    tap(&bot, 100, "trial").await;
-    assert!(last(&log, 100).contains(again));
-    db.exec("UPDATE users SET expires_at=?1 WHERE id=1", &[&(now() - 5)])
-        .unwrap();
+    let ended = |secs: i64| {
+        db.exec(
+            "UPDATE users SET expires_at=?1 WHERE id=1",
+            &[&(now() - secs)],
+        )
+        .unwrap()
+    };
+    ended(5);
+    bot.trial_hook().await;
     bot.clean_trials().await;
-    assert!(accounts(&bot, 100).is_empty() && last(&log, 100).contains("تست رایگان شما تمام شد"));
+    assert!(last(&log, 100).contains("تست رایگان شما تمام شد"));
+    assert_eq!(accounts(&bot, 100).len(), 1, "the app still says it ended");
+    tap(&bot, 100, "try:vip").await;
+    assert!(last(&log, 100).contains(again));
+    ended(crate::db::TRIAL_KEEP_SECS + 5);
+    bot.clean_trials().await;
+    assert!(accounts(&bot, 100).is_empty());
     tap(&bot, 100, "trial").await;
     assert!(last(&log, 100).contains(again));
     // C buys: the freed number (it has rested) and the name of their Telegram
@@ -79,108 +93,6 @@ async fn the_way_of_a_customer() {
     assert!(last(&log, 400).contains("✏️ <b>نام اشتراک</b>"));
     say(&bot, 400, "ali2").await;
     assert!(has(&log, 400, &format!("pl:{}:0", p)));
-}
-
-/// What the mini app asks for: the name checked as in the chat, and the trial once
-#[tokio::test]
-async fn the_mini_app_gives_a_name_and_the_trial_once() {
-    let (bot, log) = bot().await;
-    let c = 7101;
-    assert!(bot.needs_name(c));
-    for bad in ["1bad", "a", "sa ra", "سارا"] {
-        assert!(bot.set_name(c, bad).is_err(), "{}", bad);
-    }
-    assert_eq!(bot.set_name(c, " Mahtab87 ").as_deref(), Ok("Mahtab87"));
-    assert!(!bot.needs_name(c) && bot.trial_open(c));
-    assert!(bot.trial(c, c, 0).await, "{}", last(&log, c));
-    let a = accounts(&bot, c);
-    assert_eq!((a.len(), a[0].1.to_lowercase().as_str()), (1, "mahtab87"));
-    assert!(!bot.trial_open(c) && !bot.trial(c, c, 0).await);
-    // switched off: nobody gets one
-    bot.db().set("trial_on", "0");
-    assert!(!bot.trial_open(7102) && !bot.trial(7102, 7102, 0).await);
-}
-
-/// Asked many times at once (the bot and the mini app) it gives one account
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_trial_asked_at_once_many_times_is_given_once() {
-    let (bot, _log) = bot().await;
-    let c = 7831;
-    meet(&bot, c, "Kia");
-    let mut tasks = vec![];
-    for _ in 0..10 {
-        let b = bot.clone();
-        tasks.push(tokio::spawn(async move { b.trial(c, c, 0).await }));
-    }
-    let mut given = 0;
-    for t in tasks {
-        given += i32::from(t.await.unwrap());
-    }
-    assert_eq!((given, accounts(&bot, c).len()), (1, 1));
-}
-
-/// The trial: both services in one small account; its offer comes when the volume is gone or two hours in, once, and its
-/// code works only for that customer
-#[tokio::test]
-async fn the_trial_and_its_offer() {
-    let (bot, log) = bot().await;
-    let db = bot.db();
-    let c = 7951;
-    meet(&bot, c, "Sara");
-    tap(&bot, c, "trial").await;
-    let u = db.users_of_tg(c).remove(0);
-    let size = (
-        (u.limit_gb * 1024.0).round() as i64,
-        u.max_conn,
-        (u.expires_at - now() + 1800) / 3600,
-    );
-    assert_eq!(size, (500, 1, 2));
-    assert!(u.combo_trial() && u.shows_v2() && u.shows_wg() && !u.shows_code());
-    let t = last(&log, c);
-    assert!(
-        t.contains("500 مگابایت") && t.contains("2 ساعت") && t.contains("/sub/h/"),
-        "{}",
-        t
-    );
-    assert!(has(&log, c, &format!("amz:{}", u.id)));
-    // not yet: an hour in, volume left
-    bot.trial_hook().await;
-    assert!(!last(&log, c).contains("TEST15"));
-    db.exec(
-        "UPDATE users SET created_at=?1 WHERE id=?2",
-        &[&(now() - 7300), &u.id],
-    )
-    .unwrap();
-    bot.trial_hook().await;
-    let t = last(&log, c);
-    assert!(
-        t.contains("<code>TEST15</code>") && t.contains("12 ساعت"),
-        "{}",
-        t
-    );
-    let n = log.lock().unwrap().len();
-    bot.trial_hook().await;
-    assert_eq!(log.lock().unwrap().len(), n, "once");
-    assert_eq!(bot.offer(c).0, 15);
-    // the code is theirs alone, and the discount counts by itself on a new purchase
-    let codes =
-        [(c, "TEST15"), (7952, "TEST15"), (c, "BACK20")].map(|(w, x)| bot.personal_code(w, x));
-    assert_eq!(codes, [Some(15), None, None]);
-    let p = bot.plan(plan(&bot, "vip", 10.0, 100_000)).unwrap();
-    assert_eq!(bot.price(c, &p, &Pending::default()).0, 85_000);
-    assert_eq!(bot.price(c, &p, &Pending::renew(u.id)).0, 100_000);
-    // the trial ends: it goes, and no second offer
-    db.exec(
-        "UPDATE users SET expires_at=?1 WHERE id=?2",
-        &[&(now() - 5), &u.id],
-    )
-    .unwrap();
-    let n = count(&log, "sendMessage", c);
-    bot.clean_trials().await;
-    assert_eq!(
-        (accounts(&bot, c).len(), count(&log, "sendMessage", c)),
-        (0, n)
-    );
 }
 
 /// Keeping customers: one reminder a period (with extra volume when renewed now), the end, and five days later the

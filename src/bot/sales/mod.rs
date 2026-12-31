@@ -15,14 +15,17 @@ mod admin_look;
 mod admin_money;
 mod admin_plans;
 mod admin_settings;
+mod admin_trial;
 mod admin_users;
 mod apps;
 mod buy;
 mod callback;
+mod carried;
 mod checkout;
 mod configs;
 mod deliver;
 mod gift;
+mod gift_draft;
 mod gift_words;
 mod guide;
 mod keep;
@@ -34,6 +37,7 @@ mod plan;
 mod price;
 mod receipt;
 mod referral;
+mod refresh;
 mod revenue;
 mod stars;
 mod telegram;
@@ -49,11 +53,13 @@ use admin_guides::*;
 use admin_users::*;
 use apps::*;
 use buy::*;
+pub(crate) use carried::migrate as migrate_carried;
+use carried::*;
 use checkout::*;
 pub(crate) use configs::*;
 use deliver::*;
 pub(crate) use gift::migrate as migrate_gifts;
-use gift::*;
+use gift_draft::*;
 use gift_words::*;
 use guide::*;
 pub(crate) use look::*;
@@ -61,7 +67,10 @@ use order::*;
 pub(crate) use plan::*;
 use price::*;
 use referral::*;
+pub(crate) use refresh::migrate as migrate_notices;
 pub(crate) use revenue::*;
+pub(crate) use trial::migrate as migrate_trials;
+use trial::*;
 use upgrade::*;
 pub(crate) use words::*;
 
@@ -87,6 +96,8 @@ enum Wait {
     Price(String),
     /// a message for every customer (true = pinned)
     Broadcast(bool),
+    /// the owner's words of «🔄 اشتراک را به‌روز کنید» (`refresh.rs`)
+    Refresh,
     Guide(GuideStep),
     /// one of the app's files (`APP_STEPS`)
     AppFile(usize),
@@ -97,7 +108,30 @@ enum Wait {
 #[derive(Clone, Copy, PartialEq)]
 enum Next {
     Buy,
-    Trial,
+    /// the plans of the code the customer came with (`carried.rs`)
+    Deal,
+    /// a free trial of this kind (None: a button from before the kinds, which lead to the choice)
+    Trial(Option<crate::access::Tier>),
+}
+
+impl Next {
+    /// As a button carries it (`cfgsk:<word>`)
+    fn word(self) -> &'static str {
+        match self {
+            Next::Buy => "buy",
+            Next::Deal => "deal",
+            Next::Trial(None) => "trial",
+            Next::Trial(Some(t)) => t.as_str(),
+        }
+    }
+
+    fn read(word: &str) -> Next {
+        match word {
+            "deal" => Next::Deal,
+            "trial" => Next::Trial(None),
+            w => crate::access::Tier::parse(w).map_or(Next::Buy, |t| Next::Trial(Some(t))),
+        }
+    }
 }
 
 /// A started purchase: what is bought, for which account, with which code

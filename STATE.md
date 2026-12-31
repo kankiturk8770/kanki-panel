@@ -1,5 +1,12 @@
 # STATE
 
+## 4.6.7 — AmneziaWG 3.1 by itself, three kinds of trial, the update message
+- `vpn/awgconf.rs`: `fresh(3)` = the official 3.1 set (H1 to H4 = 1 to 4 only together with `HeaderProtectionKey`). `newest()` / `level()` are measured again when another module or `awg` is running. `vpn/awgsign.rs` makes I1 and I2 (`quic`: a real Initial, RFC 9001, coalesced with 0-RTT; `dns`, `stun`), the same ones for the same key and site; `corecfg.rs` `awg_sign` empty = automatic = QUIC from generation 2 on.
+- `servers/awgset.rs` `renew_awg_loop`: a server of level 3 or more with older values gets `fresh(3)` once (`awg_settled`), `take_news` tells the owner once (`awg_news`). `servers/cores.rs` `renew_amneziawg` updates the packages (install.sh with `KANKI_AWG_RENEW`), at most once a day; the module is never taken out while another interface uses it.
+- `bot/sales/trial.rs`: a trial is an account of one tier with `notes = 'trial'`; `bot_users.trial_used` = had one. `mig_467_trials` cleared it once. It goes `TRIAL_KEEP_SECS` after its end. `admin_trial.rs` = the owner's page.
+- `bot/sales/carried.rs`: `/start off_<CODE>` keeps the code with the person (`bot_users`) and every price asks `with_carried`; `deal.rs` stays the one place that says what a code gives.
+- `bot/sales/refresh.rs`: `notices` / `notice_to`; `upd:go:<id>` writes a message once, `tell_notices` marks before it sends. Whoever adds a way to deliver a service adds its steps in `steps` and its button in `upd_message`.
+
 ## 4.6.6 — nobody closes a port alone, nothing is half done, and people in two columns
 - `fw/`: without `fw.json.lock` nothing is changed: `sync`, `close_unused`, `guard_tick` and `report` leave the round and put it into `fw/left.rs` (`Left`); `again_loop` (panel and agent) takes it up every `AGAIN_SECS`. Every ufw call goes through `ufw.rs` `ufw()`.
 - `db/accounts.rs`: whatever reads an account and writes what follows from it (`create_user`, `promote_trial`, `renew_plan`, `gift`) runs in `immediate` (`BEGIN IMMEDIATE`), never in `with`. `finished_trials` reads the open orders once; orders that do not read = no trial is taken.

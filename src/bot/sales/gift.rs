@@ -1,19 +1,12 @@
 //! «🎁 هدیه و کد تخفیف»: the one place where the owner gives something away. A gift is volume and days on accounts that
 //! are in use; a code lowers the price of a purchase. Both are put together on one page, with the owner's own words, and go
-//! to one person, a group, or (a code) the channel.
+//! to one person, a group, or (a code) the channel, where a button brings the code into the bot (`carried.rs`).
 //!
 //! Everything is written in one transaction when the owner says yes: what is given, the code, and who hears of it. The
 //! messages go out after that; what a restart leaves over goes on at the bot's next minute, each person once.
 use super::*;
 use rusqlite::params;
 
-/// The most one gift adds to an account
-const MAX_GB: f64 = 1000.0;
-const MAX_DAYS: i64 = 365;
-const MAX_NOTE: usize = 500;
-/// An account is due for renewal this long before its end, and this long after it
-const DUE_BEFORE: i64 = 5 * 86_400;
-const DUE_AFTER: i64 = 30 * 86_400;
 /// Messages of one round (about 60 ms apart: Telegram allows some 30 a second)
 const PER_ROUND: i64 = 500;
 const PACE: std::time::Duration = std::time::Duration::from_millis(60);
@@ -37,124 +30,6 @@ pub(crate) fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Who gets it
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum To {
-    /// an account (a gift) or its owner (a code)
-    One(i64),
-    /// every account in use / every customer of the bot
-    All,
-    /// those whose owner paid at least once
-    Buyers,
-    /// those whose end is near, whose volume is nearly used, or (a code) that ended lately
-    Due,
-    /// a code, posted in the channel
-    Channel,
-    /// a code that is only made
-    Nobody,
-}
-
-/// What an admin's next message is for
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Ask {
-    Who,
-    Amount,
-    Note,
-    Code,
-}
-
-/// A gift or a code being put together
-#[derive(Clone)]
-pub(super) struct Draft {
-    /// "" = a gift
-    pub(super) code: String,
-    /// the code is in the shop already: only sent again
-    pub(super) made: bool,
-    pub(super) to: To,
-    pub(super) gb: f64,
-    pub(super) days: i64,
-    pub(super) pct: i64,
-    /// 0 = no limit
-    pub(super) uses: i64,
-    /// how many days the code is good (0 = always)
-    pub(super) valid: i64,
-    pub(super) once: bool,
-    /// "all" | "new" | "renew"
-    pub(super) applies: &'static str,
-    /// the tiers a code is for (empty = every one)
-    pub(super) tiers: Vec<&'static str>,
-    pub(super) note: String,
-}
-
-impl Draft {
-    fn gift(to: To) -> Self {
-        Draft {
-            code: String::new(),
-            made: false,
-            to,
-            gb: 0.0,
-            days: 0,
-            pct: 20,
-            uses: 0,
-            valid: 3,
-            once: true,
-            applies: "all",
-            tiers: vec![],
-            note: String::new(),
-        }
-    }
-
-    fn code() -> Self {
-        Draft {
-            code: format!("OFF{}", crate::util::rand_digits(5)),
-            ..Draft::gift(To::Nobody)
-        }
-    }
-
-    fn is_gift(&self) -> bool {
-        self.code.is_empty()
-    }
-}
-
-/// `text` as the days and gigabytes of a gift: «5» or «5 2» = GB and days
-fn read_amount(text: &str) -> Option<(f64, i64)> {
-    let mut it = text.split_whitespace();
-    let gb: f64 = bounded(it.next()?, 0.0, MAX_GB)?;
-    let days = match it.next() {
-        Some(x) => x.parse().ok().filter(|d| (0..=MAX_DAYS).contains(d))?,
-        None => 0,
-    };
-    (it.next().is_none() && (gb > 0.0 || days > 0)).then_some(((gb * 2.0).round() / 2.0, days))
-}
-
-/// A code as an admin types it: `[A-Z0-9_-]`, 3 to 24
-fn read_code(text: &str) -> Option<String> {
-    let t = text.trim().to_ascii_uppercase();
-    ((3..=24).contains(&t.len())
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-    .then_some(t)
-}
-
-/// «10 گیگ و 2 روز»
-pub(super) fn gift_text(days: i64, gb: f64) -> String {
-    let mut v = vec![];
-    if gb > 0.0 {
-        v.push(gb_fa(gb));
-    }
-    if days > 0 {
-        v.push(format!("{} روز", days));
-    }
-    v.join(" و ")
-}
-
-/// Whether an account's renewal is due: near its end, nearly used up, or ended lately
-fn due(u: &User, t: i64) -> bool {
-    let end = u.expires_at > 0 && (t - DUE_AFTER..t + DUE_BEFORE).contains(&u.expires_at);
-    let full = u.limit_gb > 0.0 && u.used_gb() >= u.limit_gb * 0.85;
-    end || (full && !u.expired())
-}
-
 impl Bot {
     fn draft(&self, uid: i64) -> Option<Draft> {
         self.drafts
@@ -176,13 +51,14 @@ impl Bot {
         let t = page(
             "🎁 هدیه و کد تخفیف",
             &[
-                "▫️ هدیه: حجم و روز، روی اشتراک‌های فعال\n▫️ کد تخفیف: برای یک نفر، کانال، کاربران ربات یا موعد تمدید",
+                "▫️ هدیه: حجم و روز، روی اشتراک‌های فعال\n▫️ کد تخفیف: برای یک نفر، کاربران ربات یا موعد تمدید\n▫️ دکمه‌ی تخفیف: پستی در کانال؛ هر کس دکمه‌اش را بزند، با همان تخفیف خرید می‌کند",
                 "👇 چه می‌خواهید بدهید؟",
             ],
         );
         let rows = vec![
             vec![b("🎁 هدیه‌ی حجم و روز", &format!("@{}@g:gift", GREEN))],
             vec![b("🎟 کد تخفیف تازه", &format!("@{}@g:code", GREEN))],
+            vec![b("📢 دکمه‌ی تخفیف در کانال", &format!("@{}@g:post", GREEN))],
             vec![b("📋 کدهای من", &format!("@{}@g:codes", BLUE))],
             vec![b("⬅️ پنل مدیریت", "adm")],
         ];
@@ -201,6 +77,7 @@ impl Bot {
         match what {
             "gift" => self.set_draft(uid, Draft::gift(To::All)),
             "code" => self.set_draft(uid, Draft::code()),
+            "post" => self.set_draft(uid, Draft::post()),
             "codes" => return self.codes_page(chat, mid).await,
             "open" => return self.code_page(uid, chat, mid, v).await,
             "del" => {
@@ -223,6 +100,8 @@ impl Bot {
             "own" => Some((Ask::Amount, "✏️ گیگ و روز را بفرستید، مثل <code>5 2</code>\n▫️ فقط روز: <code>0 3</code>")),
             "note" => Some((Ask::Note, "📝 متن پیام را بفرستید (دلیل هدیه یا توضیح کد).\n▫️ برای برداشتن متن، یک خط تیره - بفرستید.")),
             "name" => Some((Ask::Code, "✏️ کد را بفرستید: حروف انگلیسی و عدد، مثل <code>KANKI20</code>")),
+            "opct" => Some((Ask::Pct, "✏️ درصد تخفیف را بفرستید (1 تا 90):")),
+            "btn" => Some((Ask::Button, "🔘 متن دکمه‌ی زیر پست را بفرستید، مثل <code>دریافت تخفیف کانکی وی‌پی‌ان</code>\n▫️ برای متن پیش‌فرض، یک خط تیره - بفرستید.")),
             _ => None,
         };
         if let Some((ask, text)) = next {
@@ -304,6 +183,24 @@ impl Bot {
                 }
                 None => "⚠️ کد از 3 تا 24 حرف انگلیسی، عدد، _ یا - باشد.",
             },
+            Ask::Pct => match bounded(text.trim_end_matches('%'), 1.0, 90.0) {
+                Some(x) if x.fract() == 0.0 => {
+                    d.pct = x as i64;
+                    ""
+                }
+                _ => "⚠️ یک عدد صحیح از 1 تا 90 بفرستید.",
+            },
+            Ask::Button if text.is_empty() || text.chars().count() > MAX_BUTTON => {
+                "⚠️ متن دکمه از 1 تا 40 حرف باشد."
+            }
+            Ask::Button => {
+                d.button = if text == "-" || text == "—" {
+                    String::new()
+                } else {
+                    text.split_whitespace().collect::<Vec<_>>().join(" ")
+                };
+                ""
+            }
         };
         if bad.is_empty() {
             self.set_draft(uid, d);
@@ -345,6 +242,9 @@ impl Bot {
             ("🎟 کد تخفیف", self.code_facts(&d), code_rows(&d))
         };
         rows.push(vec![b("👤 یک نفر", "g:one"), b("📝 متن پیام", "g:note")]);
+        if d.to == To::Channel {
+            rows.push(vec![b("🔘 متن دکمه‌ی پست", "g:btn")]);
+        }
         rows.push(vec![b("👁 پیش‌نمایش و تأیید", &format!("@{}@g:see", GREEN))]);
         if d.made {
             rows.push(vec![b("🗑 حذف کد", &format!("g:del:{}", d.code))]);
@@ -544,10 +444,7 @@ impl Bot {
             title,
             &[
                 &format!("{}\n{}", facts, fact("گیرنده", &count)),
-                &format!(
-                    "پیام:\n<blockquote>{}</blockquote>",
-                    message(d.gb, d.days, &d.code, self.code_of(d).as_ref(), &d.note)
-                ),
+                &format!("پیام:\n<blockquote>{}</blockquote>", self.draft_message(d)),
             ],
         );
         // (the admin's own page again when the draft is not here any more)
@@ -661,17 +558,43 @@ impl Bot {
         })
     }
 
-    /// The code as a post of the channel, with a button into the bot's shop
-    async fn post_code(&self, d: &Draft) -> Result<(), String> {
-        let me = self.my_username().await;
-        let mut body = json!({"chat_id": self.db().get("channel").trim(), "parse_mode": "HTML", "disable_web_page_preview": true,
-            "text": message(0.0, 0, &d.code, self.code_of(d).as_ref(), &d.note)});
-        if !me.is_empty() {
-            body["reply_markup"] = ik(vec![vec![b(
-                &self.bt("buy"),
-                &format!("url:https://t.me/{}?start=buy", me),
-            )]]);
+    /// What the draft's people (or the channel) read
+    fn draft_message(&self, d: &Draft) -> String {
+        match self.code_of(d) {
+            Some(f) if !d.is_gift() && d.to == To::Channel => {
+                let button = self.post_button(d, &f);
+                format!(
+                    "{}\n\n🔘 دکمه: <b>{}</b>",
+                    post(&d.code, &f, &d.note),
+                    esc(&button)
+                )
+            }
+            f => message(d.gb, d.days, &d.code, f.as_ref(), &d.note),
         }
+    }
+
+    /// The text of the post's button: the owner's, else what the code gives
+    fn post_button(&self, d: &Draft, f: &CodeFacts) -> String {
+        if d.button.is_empty() {
+            f.button()
+        } else {
+            d.button.clone()
+        }
+    }
+
+    /// The code as a post of the channel; its button opens the bot with the code
+    async fn post_code(&self, d: &Draft) -> Result<(), String> {
+        let f = self.code_of(d).ok_or("the code is gone")?;
+        let me = self.my_username().await;
+        if me.is_empty() {
+            // a post without its button would be of no use: nothing is posted
+            return Err("Telegram did not say the bot's username".into());
+        }
+        // (a code from an earlier version that no link carries is typed on the invoice)
+        let word = code_word(&d.code).unwrap_or_else(|| "buy".into());
+        let to = format!("url:https://t.me/{}?start={}", me, word);
+        let body = json!({"chat_id": self.db().get("channel").trim(), "parse_mode": "HTML", "disable_web_page_preview": true,
+            "text": post(&d.code, &f, &d.note), "reply_markup": ik(vec![vec![b(&self.post_button(d, &f), &to)]])});
         self.call_res("sendMessage", body).await.map(|_| ())
     }
 
@@ -720,10 +643,9 @@ impl Bot {
                 text = format!("{}\n\n{}", text, accounts.join("\n\n"));
                 vec![vec![b(&self.bt("my"), "my")]]
             } else {
-                match facts.map(|f| f.applies).as_deref() {
-                    Some("renew") => vec![vec![b(&self.bt("renew"), "renew")]],
-                    Some("new") => vec![vec![b(&self.bt("buy"), "buy")]],
-                    _ => vec![vec![
+                match facts.filter(|_| code_word(&code).is_some()) {
+                    Some(f) => vec![vec![b(&f.button(), &format!("@{}@off:{}", GREEN, code))]],
+                    None => vec![vec![
                         b(&self.bt("buy"), "buy"),
                         b(&self.bt("renew"), "renew"),
                     ]],
@@ -819,41 +741,4 @@ fn tell_later(c: &rusqlite::Connection, gift: i64, tg: i64) -> Result<(), String
         .map_err(sqlerr)?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_amount_and_a_code_are_read_or_refused() {
-        assert_eq!(read_amount("5"), Some((5.0, 0)));
-        assert_eq!(read_amount(" 2.5  7 "), Some((2.5, 7)));
-        assert_eq!(read_amount("0 3"), Some((0.0, 3)));
-        for bad in [
-            "", "0", "0 0", "x", "5 x", "inf", "-1", "2000", "5 400", "5 2 1",
-        ] {
-            assert_eq!(read_amount(bad), None, "{:?}", bad);
-        }
-        assert_eq!(read_code(" kanki-20 ").as_deref(), Some("KANKI-20"));
-        for bad in ["", "ab", "a b c", "کد۱۲", "x;drop", &"A".repeat(25)] {
-            assert_eq!(read_code(bad), None, "{:?}", bad);
-        }
-    }
-
-    #[test]
-    fn a_renewal_is_due_near_the_end_or_nearly_used_up() {
-        let t = now();
-        let u = |ends: i64, used_gb: f64| User {
-            expires_at: ends,
-            limit_gb: 10.0,
-            used_bytes: (used_gb * 1_073_741_824.0) as i64,
-            ..crate::db::test_user()
-        };
-        assert!(due(&u(t + 86_400, 0.0), t));
-        assert!(due(&u(t - 86_400, 0.0), t), "it ended yesterday");
-        assert!(due(&u(t + 20 * 86_400, 9.0), t));
-        assert!(!due(&u(t + 20 * 86_400, 1.0), t));
-        assert!(!due(&u(t - 40 * 86_400, 9.0), t), "gone for long");
-    }
 }

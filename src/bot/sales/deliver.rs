@@ -184,7 +184,8 @@ pub(super) fn deliver_tx(
         )
         .map_err(sqlerr)?;
         txn::promote_trial(c, d.o.target)?;
-        service_tx(c, d.o.target, &p.service, &d.protocols, true)?;
+        // (a trial was given, not bought: its tier is no part of what the plan pays for)
+        service_tx(c, d.o.target, &p.service, &d.protocols, u.notes != "trial")?;
         // renewed after the reminder: the promised extra volume (`renew_bonus_pct` of the plan), once
         let k = format!("rbonus:{}", d.o.target);
         let until: i64 = setting_tx(c, &k)?.parse().unwrap_or(0);

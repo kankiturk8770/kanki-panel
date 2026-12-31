@@ -67,7 +67,7 @@ impl Bot {
         }
         let mut rows: Kb = row.into_iter().map(|x| vec![x]).collect();
         // 3.82: a strict PRO account gets the AmneziaVPN backup; a strict VIP the app's downloads (no link at all)
-        if (u.strict || u.combo_trial()) && u.shows_wg() {
+        if u.strict && u.shows_wg() {
             rows.push(vec![b(&self.bt("amz"), &format!("amz:{}", u.id))]);
         }
         if u.strict && u.shows_code() {
@@ -101,6 +101,12 @@ impl Bot {
         } else {
             None
         }
+    }
+
+    /// «پشتیبانی»: straight to the chat, or the page when there is no link
+    fn support_btn(&self) -> (String, String) {
+        let to = self.support_link().map(|l| format!("url:{}", l));
+        b(&self.bt("support"), &to.unwrap_or_else(|| "support".into()))
     }
 
     /// The message after a purchase or renewal: plan and end date, the code and link in a collapsible box, the
@@ -148,13 +154,7 @@ impl Bot {
         {
             last.push(b(&self.bt("guide_acc"), "guide1"));
         }
-        last.push(b(
-            &self.bt("support"),
-            &self
-                .support_link()
-                .map(|l| format!("url:{}", l))
-                .unwrap_or_else(|| "support".into()),
-        ));
+        last.push(self.support_btn());
         rows.push(last);
         (t, ik(rows))
     }
@@ -176,37 +176,53 @@ impl Bot {
         if mini.starts_with("https://") {
             manage.push(b("👤 مدیریت اشتراک", &format!("webapp:miniapp:{}", mini)));
         }
-        manage.push(b(
-            &self.bt("support"),
-            &self
-                .support_link()
-                .map(|l| format!("url:{}", l))
-                .unwrap_or_else(|| "support".into()),
-        ));
+        manage.push(self.support_btn());
         rows.push(manage);
         rows
     }
 
-    /// The trial's message: what it is, what to copy (as for its tier), the device guide and the account page
-    pub(super) fn trial_delivery(&self, u: &User, mb: i64, hours: i64) -> (String, Value) {
+    /// The trial's message: its size, what its kind connects with, and how. The Kanki app: the login code and three steps;
+    /// V2Ray and Amnezia: each device's button leads straight to the kind's own app.
+    pub(super) fn trial_delivery(&self, u: &User) -> (String, Value) {
         let facts = [
-            fact("حجم", &format!("{} مگابایت", mb)),
-            fact("اعتبار", &format!("{} ساعت", hours)),
+            fact("سرویس", &tier_name(u.tier())),
+            fact("حجم", &left_volume(u)),
+            fact("اعتبار", &left_hours(u)),
             fact("نام اشتراک", &esc(&u.username)),
         ]
         .join("\n");
+        let (how, rows) = if u.shows_code() {
+            (
+                "1️⃣ برنامه را نصب کنید (اندروید یا ویندوز)\n2️⃣ کد را در صفحه‌ی ورود برنامه بزنید\n3️⃣ دکمه‌ی اتصال را بزنید و تمام",
+                self.vip_delivery_kb(u),
+            )
+        } else {
+            let app = tier_apps(u.tier())[0];
+            let mut rows: Kb = self.copy_rows(u);
+            rows.push(
+                self.how_devices_kb(u.id)
+                    .into_iter()
+                    .map(|(t, d)| (t, format!("{}:{}", d, app)))
+                    .collect(),
+            );
+            rows.push(
+                self.account_btn(u)
+                    .into_iter()
+                    .chain([self.support_btn()])
+                    .collect(),
+            );
+            (
+                "👇 دستگاه خود را بزنید؛ برنامه و راهنمای اتصال همان‌جاست:",
+                rows,
+            )
+        };
         let t = [
             self.tx("txt_trial_ready").as_str(),
             &facts,
             &self.keys_text(u),
-            "👇 دستگاه خود را انتخاب کنید:",
+            how,
         ]
         .join("\n\n");
-        let mut rows: Kb = self.copy_rows(u);
-        rows.push(self.how_devices_kb(u.id));
-        if let Some(a) = self.account_btn(u) {
-            rows.push(vec![a]);
-        }
         (t, ik(rows))
     }
 
@@ -246,7 +262,7 @@ impl Bot {
         rows.push(self.how_devices_kb(u.id));
         // every WireGuard / AmneziaWG config and Xray link in one AmneziaVPN restore file (PRO)
         let amz = u.shows_wg()
-            && !(u.strict || u.combo_trial())
+            && !u.strict
             && (have.contains(&"wireguard")
                 || have.contains(&"amneziawg")
                 || crate::xray::panel::links_meta(&self.app, u)

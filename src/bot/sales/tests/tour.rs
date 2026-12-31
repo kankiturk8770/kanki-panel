@@ -37,14 +37,39 @@ async fn bot_tour() {
     say(&bot, c, "/start").await;
     step("🎁 تست رایگان");
     tap(&bot, c, "trial").await;
+    for (title, data) in [
+        ("تست رایگان › Kanki VPN", "try:vip"),
+        ("تست رایگان › دوباره", "trial"),
+        ("تست رایگان › V2Ray", "try:basic"),
+        ("تست رایگان › آمنزیا و وایرگارد", "try:pro"),
+        ("تست رایگان › برگشت به Kanki VPN", "try:vip"),
+    ] {
+        step(title);
+        tap(&bot, c, data).await;
+    }
     let trial = db.users_of_tg(c).remove(0);
-    step("دو ساعت بعد از تست");
+    let volume = |used: i64, left: i64| {
+        db.exec(
+            "UPDATE users SET used_bytes=?1, expires_at=?2 WHERE id=?3",
+            &[&used, &(now() + left), &trial.id],
+        )
+        .unwrap()
+    };
+    step("تست رو به پایان (80٪ حجم)");
+    volume((2 << 30) / 100 * 85, 20 * 3600);
+    bot.trial_hook().await;
+    step("پایان تست");
+    volume((2 << 30) / 100 * 85, -5);
+    bot.trial_hook().await;
+    step("تست، دوباره بعد از پایان");
+    tap(&bot, c, "trial").await;
+    step("دکمه‌ی تخفیف کانال");
     db.exec(
-        "UPDATE users SET created_at=?1 WHERE id=?2",
-        &[&(now() - 7300), &trial.id],
+        "INSERT INTO discounts(code,percent,uses_left,per_user,applies,tiers) VALUES('KANKI20',20,-1,1,'all','vip')",
+        &[],
     )
     .unwrap();
-    bot.trial_hook().await;
+    say(&bot, c, "/start off_KANKI20").await;
     step("🛒 خرید اشتراک");
     tap(&bot, c, "buy").await;
     step("👑 Kanki VPN");
@@ -141,6 +166,36 @@ async fn bot_tour() {
         step(title);
         tap(&bot, ADMIN, data).await;
     }
+    db.set("channel", "@kanki_ch");
+    for (title, data) in [
+        ("مدیر › دکمه‌ی تخفیف کانال", "g:post"),
+        ("مدیر › دکمه‌ی تخفیف کانال › پیش‌نمایش", "g:see"),
+        ("مدیر › دکمه‌ی تخفیف کانال › فرستادن", "g:go"),
+        ("مدیر › تست رایگان", "a:trial"),
+        ("مدیر › تست رایگان › شروع دوباره برای همه", "tq:new"),
+        ("مدیر › پیام به‌روزرسانی اشتراک", "a:upd"),
+        ("مدیر › پیام به‌روزرسانی › متن", "upd:note"),
+    ] {
+        step(title);
+        tap(&bot, ADMIN, data).await;
+    }
+    step("مدیر › پیام به‌روزرسانی › متن شما");
+    let words = "🔥 سرورها قوی‌تر شدند!\n▫️ سرعت و پایداری آمنزیا بهتر شده است\n▫️ لطفاً همین امروز یک بار اشتراک خود را به‌روز کنید";
+    say(&bot, ADMIN, words).await;
+    db.set("channel", "");
+    for service in ["basic", "pro"] {
+        account(&bot, c, service, "order #1");
+    }
+    step("مدیر › پیام به‌روزرسانی › پیش‌نمایش");
+    tap(&bot, ADMIN, "upd:see").await;
+    step("پیام به‌روزرسانی، مشتری با سه سرویس");
+    tap(&bot, ADMIN, "upd:go:1").await;
+    step("مدیر › آمنزیا به‌روز شد");
+    db.save_json(
+        "awg_news",
+        &vec![("DE".to_string(), 1), ("FI".to_string(), 1)],
+    );
+    bot.tell_awg_news().await;
     step("مدیر › یک اشتراک");
     tap(&bot, ADMIN, &format!("u:inf:{}", u.id)).await;
     let out = std::env::var("TOUR_OUT").unwrap_or_else(|_| "/tmp/bot_tour.json".into());

@@ -3,8 +3,29 @@ use super::*;
 
 /// The buttons that change something (a button that starts like this); every other one only opens a page
 const CHANGES: &[&str] = &[
-    "tg:", "rs:", "bix:", "bsc:", "hd:", "u:dly:", "u:rst:", "u:tgl:", "u:rgn:", "p:new", "p:stdy",
-    "p:on:", "p:tier:", "p:dely:", "g:go", "g:del:", "v:first:", "v:dely:", "f:del:",
+    "tg:",
+    "tq:mb:",
+    "tq:hours:",
+    "tq:go",
+    "rs:",
+    "bix:",
+    "bsc:",
+    "hd:",
+    "u:dly:",
+    "u:rst:",
+    "u:tgl:",
+    "u:rgn:",
+    "p:new",
+    "p:stdy",
+    "p:on:",
+    "p:tier:",
+    "p:dely:",
+    "g:go",
+    "upd:go",
+    "g:del:",
+    "v:first:",
+    "v:dely:",
+    "f:del:",
 ];
 
 /// What a typed answer changes, for the audit ("" = nothing by itself)
@@ -77,6 +98,10 @@ impl Bot {
             "plans" => self.plans_page(chat, mid).await,
             "price" => self.price_page(chat, mid).await,
             "say" => self.say_page(chat, mid).await,
+            "upd" => {
+                self.asked(uid);
+                self.upd_page(chat, mid).await
+            }
             "guides" => self.videos_page(chat, mid).await,
             "apps" => self.apps_page(uid, chat, mid).await,
             "looks" => self.looks_page(chat, mid).await,
@@ -110,7 +135,9 @@ impl Bot {
                 self.look_cb(uid, chat, mid, head, rest).await
             }
             "say" => self.say_tap(uid, chat, mid, rest).await,
+            "upd" => self.upd_tap(uid, chat, mid, rest).await,
             "tg" => self.switch_tap(uid, chat, mid, rest).await,
+            "tq" => self.trial_set(chat, mid, rest).await,
             "set" => self.set_tap(uid, chat, mid, rest).await,
             "rs" => self.reset_tap(chat, mid, rest).await,
             _ => self.admin_menu(chat, 0).await,
@@ -133,6 +160,7 @@ impl Bot {
             Wait::PlanField(id, f) => self.plan_typed(uid, chat, id, &f, text).await,
             Wait::Price(k) => self.price_typed(uid, chat, &k, text).await,
             Wait::Broadcast(pin) => self.say_typed(chat, pin, m).await,
+            Wait::Refresh => self.upd_typed(uid, chat, text, m).await,
             Wait::Guide(step) => self.video_typed(uid, chat, step, text, m).await,
             Wait::AppFile(step) => self.app_file_typed(uid, chat, step, m).await,
             Wait::Gift(ask) => self.gift_typed(uid, chat, ask, text).await,
@@ -163,9 +191,10 @@ impl Bot {
                 b("📣 فرستادن", "say:send"),
                 b("📌 فرستادن و سنجاق", "say:pin"),
             ],
+            vec![b("🔄 پیام به‌روزرسانی اشتراک", &format!("@{}@a:upd", GREEN))],
             to_menu(),
         ];
-        let t = "📣 <b>پیام همگانی</b>\n\n▫️ برای همه‌ی کاربران ربات\n▫️ متن، عکس، ویدیو یا فایل\n\n👇 انتخاب کنید:";
+        let t = "📣 <b>پیام همگانی</b>\n\n▫️ برای همه‌ی کاربران ربات\n▫️ متن، عکس، ویدیو یا فایل\n\n🔄 <b>به‌روزرسانی اشتراک</b>\n\n▫️ متن شما با راهنما و دکمه‌ی آماده‌ی هر سرویس\n\n👇 انتخاب کنید:";
         self.edit(chat, mid, t, Some(ik(rows))).await
     }
 

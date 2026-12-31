@@ -202,7 +202,7 @@ async fn a_code_goes_where_it_is_sent() {
     ] {
         assert!(t.contains(x), "{}: {}", x, t);
     }
-    assert!(has(&log, 704, "renew") && !has(&log, 704, "buy"));
+    assert!(has(&log, 704, "off:YALDA-30") && !has(&log, 704, "buy"));
     // the same name again: refused, nobody hears of it
     owner(&bot, &["g:code", "g:name", "YALDA-30", "g:to:all", "g:go"]).await;
     assert!(last(&log, ADMIN).contains("از قبل هست"));
@@ -269,7 +269,7 @@ async fn a_code_goes_where_it_is_sent() {
         .contains("<code>CHAN10</code>"));
     assert_eq!(
         does(&post["reply_markup"]["inline_keyboard"][0][0]),
-        "https://t.me/kanki_test_bot?start=buy"
+        "https://t.me/kanki_test_bot?start=off_CHAN10"
     );
     // only made; then the list: sent again from there, or deleted
     db.set("channel", "");

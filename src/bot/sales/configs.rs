@@ -20,7 +20,7 @@ fn files_help(code: &str) -> &'static str {
     if code == "w" {
         "📥 <b>فایل‌های WireGuard</b>\n\n▫️ برنامه: <b>WireGuard</b>\n▫️ در برنامه: <code>➕ › Import from file</code>"
     } else {
-        "📥 <b>فایل‌های AmneziaWG</b>\n\n▫️ برنامه: <b>AmneziaWG</b> یا <b>AmneziaVPN</b>\n▫️ در برنامه: <code>➕ › Import from file</code>\n⚠️ با برنامه‌ی WireGuard معمولی وصل نمی‌شود"
+        "📥 <b>فایل‌های AmneziaWG</b>\n\n▫️ برنامه: <b>AmneziaWG</b> یا <b>AmneziaVPN</b>\n▫️ در برنامه: <code>➕ › Import from file</code>\n⚠️ آخرین نسخه‌ی برنامه لازم است (AmneziaWG نسخه‌ی 3.1، AmneziaVPN نسخه‌ی 5)\n⚠️ با برنامه‌ی WireGuard معمولی وصل نمی‌شود"
     }
 }
 
@@ -165,7 +165,7 @@ impl Bot {
             list.push_str(&line);
         }
         let cap = format!(
-            "📦 <b>بکاپ AmneziaVPN</b>\n\n{}\n1️⃣ این فایل را ذخیره کنید\n2️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n3️⃣ یک سرور انتخاب کنید و وصل شوید\n\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.",
+            "📦 <b>بکاپ AmneziaVPN</b>\n\n{}\n1️⃣ این فایل را ذخیره کنید\n2️⃣ در برنامه: <code>Settings › Backup › Restore from backup</code>\n3️⃣ یک سرور انتخاب کنید و وصل شوید\n\n⚠️ برنامه باید نسخه‌ی 5 یا بالاتر باشد\n⚠️ سرورهای قبلی برنامه پاک می‌شوند.",
             list
         );
         self.send_doc(

@@ -451,7 +451,8 @@ impl Bot {
         ok
     }
 
-    pub(super) async fn ask_join(&self, chat: i64) {
+    /// The required channel's page; «عضو شدم» goes on to `next` (a button's data)
+    pub(super) async fn ask_join(&self, chat: i64, next: &str) {
         let ch = self.db().get("channel");
         let link = format!("url:https://t.me/{}", ch.trim_start_matches('@'));
         self.send(
@@ -465,7 +466,7 @@ impl Bot {
             ),
             Some(ik(vec![
                 vec![b("📢 عضویت در کانال", &link)],
-                vec![b("✅ عضو شدم", "home")],
+                vec![b("✅ عضو شدم", &format!("@{}@{}", GREEN, next))],
             ])),
         )
         .await;
@@ -504,11 +505,15 @@ impl Bot {
         }
     }
 
-    /// One message of many
-    pub(super) async fn send_or_mark(&self, tg: i64, text: &str, kb: Value) {
+    /// One message of many; false when it did not arrive
+    pub(super) async fn send_or_mark(&self, tg: i64, text: &str, kb: Value) -> bool {
         let body = json!({"chat_id": tg, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true, "reply_markup": kb});
-        if let Err(e) = self.call_res("sendMessage", body).await {
-            self.mark_gone(tg, &e);
+        match self.call_res("sendMessage", body).await {
+            Ok(_) => true,
+            Err(e) => {
+                self.mark_gone(tg, &e);
+                false
+            }
         }
     }
 

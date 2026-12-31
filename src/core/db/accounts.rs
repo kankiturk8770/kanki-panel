@@ -1,6 +1,9 @@
 //! Accounts: found, made, extended, deleted
 use super::*;
 
+/// How long a free trial that is over is kept: the app can say so, and a purchase meanwhile keeps the account and its code
+pub const TRIAL_KEEP_SECS: i64 = 2 * 86_400;
+
 impl Db {
     // ---------------- کاربران
     pub fn users(&self) -> Vec<User> {
@@ -120,14 +123,16 @@ impl Db {
         self.with(|c| txn::free_name(c, base))
     }
 
-    /// Free trials whose time or data is over: they are deleted so their number is given to the next new user.
-    /// A trial whose owner has an order that is not settled yet (a receipt waiting for approval, a payment
+    /// Free trials whose time or data is over and whose end is `keep` seconds ago (0 = every one that is over): they are
+    /// deleted so their number is given to the next new user. A trial whose owner has an order that is not settled yet (a receipt waiting for approval, a payment
     /// being checked) is kept: the order may renew exactly this account.
-    pub fn finished_trials(&self) -> Vec<User> {
+    pub fn finished_trials(&self, keep: i64) -> Vec<User> {
+        let t = now();
         let over: Vec<User> = self
             .users()
             .into_iter()
             .filter(|u| u.notes == "trial" && (u.expired() || u.over_quota()))
+            .filter(|u| keep == 0 || u.expires_at == 0 || u.expires_at + keep <= t)
             .collect();
         if over.is_empty() {
             return over;

@@ -43,7 +43,8 @@ impl Bot {
         }
     }
 
-    /// `/start [what]`: the menu; `ref_<id>` a friend's invite, `buy` the shop, `app` the app's downloads
+    /// `/start [what]`: the menu; `ref_<id>` a friend's invite, `buy` the shop, `trial` the free trial (the Kanki app's own
+    /// button), `app` the app's downloads, `off_<code>` a discount's button
     async fn on_start(&self, uid: i64, chat: i64, what: Option<&str>, m: &Value) {
         let what = what.unwrap_or("");
         let known = |id: &i64| -> bool {
@@ -69,11 +70,24 @@ impl Bot {
             let name = m["from"]["first_name"].as_str().unwrap_or("");
             self.welcome_friend(uid, by, name).await;
         }
+        let code = word_code(what);
         if !self.joined(uid).await {
-            return self.ask_join(chat).await;
+            // the button under it goes on to what they came for
+            let next = match (&code, what) {
+                (Some(c), _) => format!("off:{}", c),
+                (None, "buy" | "trial" | "app") => what.to_string(),
+                _ => "home".into(),
+            };
+            return self.ask_join(chat, &next).await;
+        }
+        if let Some(code) = code {
+            return self.came_with(uid, chat, 0, &code).await;
         }
         match what {
-            "buy" => self.open_shop(uid, chat, 0).await,
+            "buy" => self.open_shop(uid, chat, 0, Next::Buy).await,
+            "trial" => {
+                self.trial_home(uid, chat, 0).await;
+            }
             "app" => {
                 let (t, rows) = self.app_menu(true);
                 self.send(chat, &t, Some(ik(rows))).await;
@@ -109,7 +123,7 @@ impl Bot {
                 self.show_plan(chat, 0, uid).await;
             }
             // a good code before a plan was chosen: the shop, the code is typed on the invoice
-            Ok(_) => self.open_shop(uid, chat, 0).await,
+            Ok(_) => self.open_shop(uid, chat, 0, Next::Buy).await,
             Err(why) => {
                 self.ask(uid, Wait::Code);
                 let back = match (pe.plan, pe.target) {

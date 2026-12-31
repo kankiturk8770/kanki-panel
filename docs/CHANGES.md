@@ -1,3 +1,27 @@
+# v4.6.7 — AmneziaWG 3.1 on every server, three kinds of free trial, and one message that gets every customer updated
+
+**AmneziaWG**
+- Every server whose AmneziaWG can do it moves to generation 3.1 by itself, once: junk packets, equal S1 to S4, a header protection
+  key with H1 to H4, random trailers, ranges for the timings. A server with an older AmneziaWG updates it first; one that also
+  runs a tunnel of its own may ask for one restart («VPN services» says so). What you set by hand afterwards is left alone.
+- The connection starts like the opening of a real website: a complete QUIC greeting (1200 bytes, encrypted as a browser does it)
+  with the site's name in it, new for every user, then a second packet of the same connection. The site is `www.google.com` until
+  another one is set; DNS, STUN, own packets or none can be chosen instead.
+- **The AmneziaWG files customers have now stop working on a server that moved** (through a tunnel too). The bot tells you when it
+  happened, with the message for the customers one tap away. AmneziaVPN has to be version 5 or newer, the Kanki app for Android
+  1.54.1 or newer. The Kanki app for Windows cannot read these configs yet; its other protocols are not affected.
+
+**Sales bot**
+- «Update your subscription» (in «Message to all»): you write the words, each customer gets them with the ready steps and buttons of
+  what they have: refresh in the Kanki app, update in the V2Ray app, or a button that hands over their fresh AmneziaVPN files.
+  Preview first, one message a person, and the result at the end. A restart neither loses nor repeats anybody.
+- The free trial has three kinds: Kanki VPN, V2Ray, Amnezia and WireGuard. 2 GB for 3 days on one device; the kind may be changed
+  while it runs, the volume used and the time stay. Everybody starts from zero once with this update, then it is one trial per
+  person. An ended trial stays two days, so the app can say that it ended. All of it is set in the bot.
+- The link `?start=trial` opens the trial at once.
+- A discount code and its button in the channel: whoever taps it is in the bot with the discount counted already, only on the service
+  the code is for.
+
 # v4.6.6 — faster with many users, and every list of users in two columns
 
 - «Users» has four states now: Online, Offline, All and Finished. A user who was switched off was in none of the lists but «All»;

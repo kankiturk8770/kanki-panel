@@ -182,6 +182,8 @@ impl Bot {
             self.trial_hook().await;
             self.clean_trials().await;
             self.tell_gifts().await;
+            self.tell_awg_news().await;
+            self.tell_notices().await;
             // keeping customers (every 5 minutes): one renewal reminder per period, the end, and the win-back
             if tick.is_multiple_of(5) && self.db().on("warn_on") {
                 self.retention(now()).await;

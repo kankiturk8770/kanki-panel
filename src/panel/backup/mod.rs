@@ -89,8 +89,8 @@ pub fn clean_db(app: &App) -> Value {
     let sessions = n("DELETE FROM sessions WHERE expires<?1", t);
     // only orders that are over: a pending receipt still waits for the admin, an error for a look
     let orders = n("DELETE FROM orders WHERE status IN ('waiting','rejected','expired','failed') AND created<?1", week);
-    // free trials that are over (the bot removes them within a minute; this also covers a paused bot)
-    let trials = app.db.finished_trials();
+    // free trials that ended some days ago (the bot removes them; this also covers a paused bot)
+    let trials = app.db.finished_trials(crate::db::TRIAL_KEEP_SECS);
     for u in &trials {
         if let Err(e) = crate::api::delete_user(app, u.id) {
             eprintln!("cleanup: finished trial {} not removed: {}", u.id, e);

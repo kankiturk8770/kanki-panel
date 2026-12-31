@@ -7,7 +7,7 @@ impl Bot {
         if self.joined(uid).await {
             return true;
         }
-        self.ask_join(uid).await;
+        self.ask_join(uid, "home").await;
         false
     }
 
@@ -36,10 +36,9 @@ impl Bot {
         self.ask(uid, Wait::Name(next));
         let mut rows: Kb = vec![];
         if let Some(h) = self.name_hint(uid) {
-            let to = if next == Next::Trial { "trial" } else { "buy" };
             rows.push(vec![b(
                 &format!("⏭ نام تلگرام: {}", h),
-                &format!("cfgsk:{}", to),
+                &format!("cfgsk:{}", next.word()),
             )]);
         }
         rows.push(vec![b(&self.bt("back"), "home")]);
@@ -47,16 +46,11 @@ impl Bot {
             .await;
     }
 
-    /// `cfgsk:<buy | trial>`: the Telegram name is taken
+    /// `cfgsk:<what goes on>`: the Telegram name is taken
     pub(super) async fn take_name_hint(&self, uid: i64, chat: i64, next: &str) {
         if let Some(h) = self.name_hint(uid) {
             self.asked(uid);
-            let next = if next == "trial" {
-                Next::Trial
-            } else {
-                Next::Buy
-            };
-            self.name_chosen(uid, chat, next, &h).await;
+            self.name_chosen(uid, chat, Next::read(next), &h).await;
         }
     }
 
@@ -80,10 +74,11 @@ impl Bot {
             return;
         }
         match next {
-            Next::Trial => {
-                self.trial(uid, chat, 0).await;
+            Next::Trial(Some(to)) => self.trial_tap(uid, chat, 0, to).await,
+            Next::Trial(None) => {
+                self.trial_home(uid, chat, 0).await;
             }
-            Next::Buy => self.open_shop(uid, chat, 0).await,
+            Next::Buy | Next::Deal => self.open_shop(uid, chat, 0, next).await,
         }
     }
 

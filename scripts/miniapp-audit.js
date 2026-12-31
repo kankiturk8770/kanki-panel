@@ -288,7 +288,7 @@ async function rest(p, where, asked) {
     await p.waitForTimeout(150);
     await p.fill('#name', '');
     await tap(p, 'trial');
-    await toast(p, /تست رایگان در چت/, where);
+    await toast(p, /نوع تست را در چت/, where);
     same(asked, [['/tg/api/buy', { pid: 9, name: 'mahtab' }], ['/tg/api/trial', { name: '' }]], where + ' asked');
   });
   // a receipt is looked at: said on the page, and the panel's refusal in words

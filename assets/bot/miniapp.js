@@ -56,7 +56,7 @@ const WHY = {
   'the bot is off': 'ربات در حال حاضر در دسترس نیست؛ کمی بعد امتحان کنید',
   'sales are off': 'فروش در حال حاضر بسته است',
   'receipt in review': 'رسید قبلی شما در حال بررسی است؛ بعد از نتیجه می‌توانید دوباره خرید کنید',
-  'no trial': 'تست رایگان قبلاً دریافت شده است',
+  'no trial': 'تست رایگان قبلاً دریافت شده است یا الان فعال نیست',
   'not delivered': 'ربات نتوانست در چت پیام بفرستد؛ ربات را در تلگرام استارت کنید و دوباره امتحان کنید',
   'not part of this account': 'برای این سرویس فعال نیست',
   'no WireGuard or AmneziaWG config': 'برای این سرویس فعال نیست',
@@ -273,7 +273,7 @@ const VIEWS = {
     let h = reviewing();
     if (S.me.need_name && !mine) h += `<div class="card"><h2>${icon('user')}نام کانفیگ شما</h2><input class="in" id="name" maxlength="12" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(S.me.name_hint || 'mahtab')}"><p style="margin:8px 0 0">3 تا 12 حرف انگلیسی یا عدد، با یک حرف شروع شود.${S.me.name_hint ? ` برای ${ltr(esc(S.me.name_hint))} خالی بگذارید.` : ''}</p></div>`;
     if (S.me.offer > 0 && !mine) h += `<div class="card line"><span class="ic big">${S.me.offer}%</span>${words('تخفیف خرید اول شما', 'هنگام پرداخت خودکار اعمال می‌شود.')}</div>`;
-    if (S.me.trial && !mine) h += `<div class="card line">${badge('gift')}${words('تست رایگان', 'یک بار برای هر حساب')}${button('دریافت', 'trial', '', '', 'sm pri')}</div>`;
+    if (S.me.trial && !mine) h += `<div class="card line">${badge('gift')}${words('تست رایگان', 'یک بار برای هر نفر؛ نوع آن را در چت ربات انتخاب کنید')}${button('دریافت', 'trial', '', '', 'sm pri')}</div>`;
     if (mine) h += `<div class="card line">${badge('refresh')}${words(`تمدید ${ltr(esc(mine.name))}`, 'حجم و زمان به همین سرویس اضافه می‌شود.')}${button('سرویس جدید', 'fresh', '', '', 'sm')}</div>`;
     if (tiers.length > 1) h += choice('tier', tiers.map((k) => [k, TIERS[k].name, k, TIERS[k].color]), S.tier);
     h += `<div class="strip"><b><span class="cut">${T.title}</span><span title="${esc((locs[S.tier] || []).map((x) => x.fa).join(' · '))}">${(locs[S.tier] || []).slice(0, 6).map((x) => esc(x.flag)).join('')}</span></b><small class="cut">${T.os} — ${ltr(T.apps)}</small></div>`;
@@ -472,7 +472,7 @@ const TAPS = {
   upgradeTo: (v, b) => ask(b, '/tg/api/upgrade', { uid: S.upgrade, plan: Number(v) }, 'فاکتور ارتقا در چت ربات ارسال شد', true),
   plan: (v, b) => buy({ pid: Number(v) }, b),
   build: (v, b) => buy({ svc: S.tier, gb: S.want.gb, days: S.want.days, users: S.want.users }, b),
-  trial: (v, b) => ask(b, '/tg/api/trial', byId('name') ? { name: byId('name').value.trim() } : {}, 'تست رایگان در چت ربات ارسال شد', true),
+  trial: (v, b) => ask(b, '/tg/api/trial', byId('name') ? { name: byId('name').value.trim() } : {}, 'نوع تست را در چت ربات انتخاب کنید', true),
 };
 document.addEventListener('click', (event) => {
   const b = event.target.closest('[data-tap]');

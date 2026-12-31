@@ -14,6 +14,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
+pub use accounts::TRIAL_KEEP_SECS;
 use accounts::*;
 pub use migrate::*;
 pub use model::*;
@@ -173,6 +174,10 @@ impl Db {
             crate::deal::migrate(&c),
         )?;
         step("the gift section (4.4)", crate::bot::migrate_gifts(&c))?;
+        step(
+            "the code a customer came with (4.6.7)",
+            crate::bot::migrate_carried(&c),
+        )?;
         // tables go here for the first time: the whole database is kept as it was before (`clean_db` removes the copy)
         if lean_drops(&c).map_err(|e| format!("database {}: {}", path, e))? {
             vacuum_into(&c, &before_lean(path))
@@ -180,6 +185,14 @@ impl Db {
         }
         step("one shop, one gift section (4.4)", migrate_lean(&c))?;
         step("the plan labels (4.5.2)", migrate_labels_back(&c))?;
+        step(
+            "a new start for the free trials (4.6.7)",
+            crate::bot::migrate_trials(&c),
+        )?;
+        step(
+            "the update messages (4.6.7)",
+            crate::bot::migrate_notices(&c),
+        )?;
         // keep logs bounded
         trim_logs(&c);
         let db = Db(Mutex::new(c), Memo::default(), Kept::default());

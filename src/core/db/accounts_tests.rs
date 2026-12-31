@@ -67,13 +67,16 @@ fn a_finished_trial_with_an_open_order_stays() {
             .unwrap();
         id
     };
-    let over = now() - 5;
+    let keep = crate::db::TRIAL_KEEP_SECS;
+    let over = now() - keep - 5;
     let (free, named, buyer) = (
         trial("a", 0, over),
         trial("b", 0, over),
         trial("c", 7, over),
     );
     let (paid, running) = (trial("d", 8, over), trial("e", 0, now() + 900));
+    // (over since a moment: the app still says so to its owner)
+    let fresh = trial("f", 9, now() - 5);
     let order = |tg: i64, target: i64, st: &str| {
         let sql = "INSERT INTO orders(tg_id,plan_id,kind,target,status,created) VALUES(?1,1,'renew',?2,?3,0)";
         db.exec(sql, &[&tg, &target, &st]).unwrap();
@@ -83,7 +86,7 @@ fn a_finished_trial_with_an_open_order_stays() {
     order(7, 0, "waiting");
     order(8, paid, "done");
     let done = || {
-        let mut v: Vec<i64> = db.finished_trials().iter().map(|u| u.id).collect();
+        let mut v: Vec<i64> = db.finished_trials(keep).iter().map(|u| u.id).collect();
         v.sort();
         v
     };
@@ -91,6 +94,8 @@ fn a_finished_trial_with_an_open_order_stays() {
     db.exec("UPDATE orders SET status='rejected'", &[]).unwrap();
     assert_eq!(done(), [free, named, buyer, paid]);
     assert!(db.user(running).is_some());
+    let now: Vec<i64> = db.finished_trials(0).iter().map(|u| u.id).collect();
+    assert!(now.contains(&fresh) && !now.contains(&running));
     // orders that cannot be read are not «no orders»
     db.exec("ALTER TABLE orders RENAME TO away", &[]).unwrap();
     assert!(done().is_empty());

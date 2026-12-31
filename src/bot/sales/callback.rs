@@ -2,7 +2,7 @@ use super::*;
 
 /// Buttons whose handler may answer the tap with its own alert (a payment check, a missing config, an admin's
 /// decision): only these wait for the handler's answer; every other tap is answered the moment it arrives
-const ALERTS: &[&str] = &["hw", "cfg", "amp", "tchk", "upg", "upq", "ap", "rj"];
+const ALERTS: &[&str] = &["hw", "cfg", "amp", "tchk", "upg", "upq", "ap", "rj", "upx"];
 
 /// Buttons that sell: an old message must not sell while the shop is closed for this customer
 const SELLS: &[&str] = &["psv", "pl", "rpl", "pay", "rnw", "rbk", "upg", "upq"];
@@ -53,7 +53,9 @@ impl Bot {
         };
         self.touch(uid, &q["from"], 0);
         if !self.joined(uid).await {
-            return self.ask_join(chat).await;
+            // what was tapped goes on after it
+            let next = if d.is_empty() { "home" } else { d };
+            return self.ask_join(chat, next).await;
         }
         let qid = q["id"].as_str().unwrap_or("");
         let (head, rest) = d.split_once(':').unwrap_or((d, ""));
@@ -71,7 +73,8 @@ impl Bot {
                     .await
             }
             // ---- buying
-            "buy" => self.open_shop(uid, chat, mid).await,
+            "buy" => self.open_shop(uid, chat, mid, Next::Buy).await,
+            "off" => self.came_with(uid, chat, mid, rest).await,
             "psv" => {
                 let svc = more.first().copied().unwrap_or("");
                 self.plans_menu(chat, mid, n, svc).await
@@ -95,7 +98,14 @@ impl Bot {
             "pay" => self.pay(uid, chat, mid, rest).await,
             "tchk" => self.ton_tap(uid, qid, n).await,
             "cfgsk" => self.take_name_hint(uid, chat, rest).await,
-            "trial" => self.trial_tap(uid, chat, mid).await,
+            "trial" => {
+                self.trial_home(uid, chat, mid).await;
+            }
+            "try" => {
+                if let Some(to) = crate::access::Tier::parse(rest) {
+                    self.trial_tap(uid, chat, mid, to).await
+                }
+            }
             // ---- the customer's services
             "my" | "renew" => self.services_page(uid, chat, mid, head == "renew").await,
             "acc" => {
@@ -165,6 +175,11 @@ impl Bot {
             "support" => self.support_page(chat, mid).await,
             // ---- the owner
             "ap" | "rj" if self.admin(uid) => self.review(q, head == "ap", n).await,
+            // a button inside the owner's own preview (`refresh.rs`)
+            "upx" if self.admin(uid) => {
+                let t = "این دکمه در پیام مشتری، اشتراک خودش را می‌دهد.";
+                self.answer(qid, t, true).await
+            }
             _ if self.admin(uid) => self.admin_tap(uid, chat, mid, head, rest).await,
             // a button of a message from an earlier version: the menu as it is now
             _ => {
@@ -175,7 +190,7 @@ impl Bot {
     }
 
     /// «سرویس‌های من» / «تمدید اشتراک»: the customer's accounts, two a row: «🟢 sara · 👑»
-    async fn services_page(&self, uid: i64, chat: i64, mid: i64, renew: bool) {
+    pub(super) async fn services_page(&self, uid: i64, chat: i64, mid: i64, renew: bool) {
         let accs = self.db().users_of_tg(uid);
         let back = vec![b(&self.bt("back"), "home")];
         if accs.is_empty() {

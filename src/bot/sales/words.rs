@@ -66,6 +66,11 @@ pub(super) const TEXTS: &[(&str, &str, &str)] = &[
     ),
     ("txt_cats", BUY_HEAD, "بالای صفحه‌ی خرید"),
     (
+        "txt_trial",
+        "🎁 <b>تست رایگان</b>\n\nقبل از خرید، سرعت و کیفیت را خودتان ببینید.",
+        "بالای صفحه‌ی تست رایگان",
+    ),
+    (
         "txt_trial_ready",
         "🎁 <b>تست رایگان شما آماده است</b>",
         "بالای پیام اکانت تست",
@@ -258,6 +263,24 @@ pub(crate) fn gb_fa(gb: f64) -> String {
     format!("{} گیگ", fa_amount(gb, 2))
 }
 
+/// A small volume: 500 → «500 مگابایت», from one gigabyte up «2 گیگ»
+pub(super) fn mb_fa(mb: i64) -> String {
+    if mb < 1024 {
+        format!("{} مگابایت", mb)
+    } else {
+        gb_fa(mb as f64 / 1024.0)
+    }
+}
+
+/// A time in days and hours: 72 → «3 روز», 60 → «2 روز و 12 ساعت», 5 → «5 ساعت»
+pub(super) fn hours_fa(h: i64) -> String {
+    match (h / 24, h % 24) {
+        (0, h) => format!("{} ساعت", h),
+        (d, 0) => format!("{} روز", d),
+        (d, h) => format!("{} روز و {} ساعت", d, h),
+    }
+}
+
 /// A price on a plan button: «75,000 ت»
 pub(super) fn fa_price(n: i64) -> String {
     format!("{} ت", crate::pay::grouped(n))
@@ -317,6 +340,16 @@ pub(super) fn left_gb(u: &User) -> String {
     } else {
         "نامحدود".into()
     }
+}
+
+/// What is left of a trial's volume, in megabytes while it is small
+pub(super) fn left_volume(u: &User) -> String {
+    mb_fa(((u.limit_gb - u.used_gb()).max(0.0) * 1024.0).round() as i64)
+}
+
+/// What is left of a trial's time, the hour that runs counted whole (so a new one says all of it)
+pub(super) fn left_hours(u: &User) -> String {
+    hours_fa(((u.expires_at - now()).max(0) + 3599) / 3600)
 }
 
 pub(super) fn state_icon(u: &User) -> &'static str {

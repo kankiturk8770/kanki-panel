@@ -60,7 +60,12 @@ const FIELDS: &[(&str, &str, &str, Kind)] = &[
         "نرخ دستی دلار به تومان (وقتی بازار جواب ندهد)",
         Free,
     ),
-    ("trial_mb", "a:trial", "حجم تست (مگابایت)", Whole(10_240)),
+    (
+        "trial_mb",
+        "a:trial",
+        "حجم تست (مگابایت؛ هر گیگ 1024)",
+        Whole(10_240),
+    ),
     ("trial_hours", "a:trial", "مدت تست (ساعت)", Whole(720)),
     (
         "trial_offer_pct",
@@ -117,6 +122,9 @@ const SWITCHES: &[(&str, &str, &str)] = &[
     ("warn_on", "a:set", "یادآوری تمدید"),
     ("mini_menu", "a:set", "دکمه‌ی مینی‌اپ"),
     ("trial_on", "a:trial", "تست رایگان"),
+    ("trial_vip", "a:trial", "Kanki VPN"),
+    ("trial_basic", "a:trial", "V2Ray"),
+    ("trial_pro", "a:trial", "آمنزیا و وایرگارد"),
     ("card_on", "a:pay", "کارت به کارت"),
     ("ton_on", "a:pay", "TON"),
     ("stars_on", "a:pay", "استارز"),
@@ -210,34 +218,6 @@ impl Bot {
             to_menu(),
         ];
         let t = page("⚙️ تنظیمات", &[&facts.join("\n")]);
-        self.edit(chat, mid, &t, Some(ik(rows))).await
-    }
-
-    pub(super) async fn trial_page(&self, chat: i64, mid: i64) {
-        let n = |k: &str| self.db().get(k);
-        let facts = [
-            fact("حجم", &format!("{} مگابایت", n("trial_mb"))),
-            fact("مدت", &format!("{} ساعت", n("trial_hours"))),
-            fact(
-                "تخفیف بعد از تست",
-                &format!(
-                    "{}% تا {} ساعت ({})",
-                    n("trial_offer_pct"),
-                    n("trial_offer_hours"),
-                    self.test_code()
-                ),
-            ),
-        ];
-        let rows = vec![
-            vec![self.switch("trial_on")],
-            vec![b("✏️ حجم", "set:trial_mb"), b("✏️ مدت", "set:trial_hours")],
-            vec![
-                b("✏️ درصد تخفیف", "set:trial_offer_pct"),
-                b("✏️ مهلت تخفیف", "set:trial_offer_hours"),
-            ],
-            vec![b("⬅️ تنظیمات", "a:set")],
-        ];
-        let t = page("🎁 تست رایگان", &[&facts.join("\n")]);
         self.edit(chat, mid, &t, Some(ik(rows))).await
     }
 

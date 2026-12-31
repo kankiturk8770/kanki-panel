@@ -198,8 +198,8 @@ pub(super) fn tier_head(app: &crate::App, svc: &str) -> String {
 }
 
 /// A plan's button inside its category, one a row, short enough for a phone (≤ 38 characters, never clipped):
-/// «🔥 50 گیگ · 30 روزه · 1 کاربر | 125,000 ت»
-pub(super) fn plan_button(p: &Plan) -> String {
+/// «🔥 50 گیگ · 30 روزه · 1 کاربر | 125,000 ت» (`toman` = what this customer pays)
+pub(super) fn plan_button(p: &Plan, toman: i64) -> String {
     let vol = if p.gb > 0.0 {
         gb_fa(p.gb)
     } else {
@@ -216,7 +216,7 @@ pub(super) fn plan_button(p: &Plan) -> String {
         vol,
         dur,
         p.conns.max(1),
-        fa_price(p.toman)
+        fa_price(toman)
     );
     match mark {
         Some(m) => format!("{}{} {}", RLM, m, t),

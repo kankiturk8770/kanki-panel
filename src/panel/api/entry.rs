@@ -205,19 +205,26 @@ pub(super) fn country_label(cc: &str) -> String {
     }
 }
 
+/// Whether server `n` is one for the users of tier `t`: it takes users, is tagged for the tier, and its role runs at least
+/// one of the tier's cores
+fn serves(n: &crate::db::Node, t: crate::access::Tier) -> bool {
+    let role = n.role();
+    role.serves_users() && n.takes(t) && t.strict_protocols().iter().any(|p| role.allows(p))
+}
+
+/// Whether a new account of tier `t` gets a server now (one that takes everybody, and is not under maintenance)
+pub(crate) fn tier_open(app: &App, t: crate::access::Tier) -> bool {
+    let nodes = app.db.nodes();
+    nodes
+        .iter()
+        .any(|n| n.usable() && n.accept_all && serves(n, t))
+}
+
 /// 3.82: the exit countries of the servers that serve a tier (enabled, taking users, tagged for the tier in
 /// `allowed_tiers` and running at least one of its cores), each once, in the panel's order: (code, flag, Persian name)
 pub(crate) fn tier_locations(app: &App, t: crate::access::Tier) -> Vec<(String, String, String)> {
     let mut out: Vec<(String, String, String)> = vec![];
-    for n in app.db.nodes() {
-        let role = n.role();
-        if !n.enabled
-            || !role.serves_users()
-            || !n.takes(t)
-            || !t.strict_protocols().iter().any(|p| role.allows(p))
-        {
-            continue;
-        }
+    for n in app.db.nodes().iter().filter(|n| n.enabled && serves(n, t)) {
         let cc = crate::exitgeo::cc(app, &n.id).to_ascii_uppercase();
         if cc.len() != 2 || cc == "IR" || out.iter().any(|x| x.0 == cc) {
             continue;

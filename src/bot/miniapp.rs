@@ -481,7 +481,7 @@ fn sent(ok: bool) -> Response {
     }
 }
 
-/// POST /tg/api/trial {name?}: the free trial, delivered in the chat
+/// POST /tg/api/trial {name?}: the free trial: its kinds to choose from, in the chat
 async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Result<Response, Response> {
     let (tg, b) = change(&app, &h, &raw)?;
     let bot = live_bot()?;
@@ -492,7 +492,7 @@ async fn trial(State(app): St, h: HeaderMap, raw: axum::body::Bytes) -> Result<R
         return Err(fail(StatusCode::FORBIDDEN, "join the channel"));
     }
     name_ok(&bot, tg, &b)?;
-    Ok(sent(bot.trial(tg, tg, 0).await))
+    Ok(sent(bot.trial_home(tg, tg, 0).await))
 }
 
 /// POST /tg/api/send {uid, what}: one thing of an account, sent to its customer's chat. `what` is `amz:i|a|w` (the
