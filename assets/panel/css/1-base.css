@@ -282,7 +282,7 @@ body.ks #pg .ph .row{flex-wrap:wrap;gap:8px}
    three widths only: phone < 620, tablet 620-899, desktop >= 900. Spaces 4/8/12/16/24/32, type 12/13/14/16/20.
    A page is: a head, one row of tabs, then groups. A group is one card; its rows are split by hairlines,
    never a card inside a card. */
-.ku{max-width:980px}
+.ku{max-width:1120px;margin-inline:auto}
 /* the rows of a server list inside a group: flat, split by hairlines */
 .ku .card{margin:0 0 16px}
 /* weak connection note: the page keeps the last data while the panel is unreachable */
@@ -325,7 +325,7 @@ body.kg input,body.kg textarea{background:var(--in);border:1px solid var(--gb2)!
 body.kg input:focus,body.kg textarea:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--a) 28%,transparent);outline:none}
 body.kg :focus-visible{outline:2px solid var(--a);outline-offset:2px}
 /* nothing wider than the screen: long names and addresses are cut, not pushed out */
-body.kg #pg,body.kg #pg>*{min-width:0;max-width:100%}
+body.kg #pg,:where(body.kg #pg)>*{min-width:0;max-width:100%}
 body.kg #pg .row>*{min-width:0}
 body.kg .ltr{overflow-wrap:anywhere}
 body.kg pre{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -435,7 +435,7 @@ body.ks-topm .kst{display:flex;position:sticky;top:var(--head-h);z-index:var(--z
 .kst-it{flex:none;display:inline-flex;align-items:center;gap:var(--sp2);height:36px;padding:0 var(--sp3);border-radius:8px;color:var(--s);text-decoration:none;font-size:13px;font-weight:600}
 .kst-it:hover{color:var(--t);background:color-mix(in srgb,var(--t) 4%,transparent)}
 .kst-it.on{color:var(--t);font-weight:800;background:color-mix(in srgb,var(--a) 13%,transparent)}
-main#pg{display:block;min-width:0;margin-inline-start:var(--side-w);padding:var(--pad) max(var(--pad),calc((100% - var(--content-max)) / 2)) 64px;outline:none;transition:margin var(--dur) var(--ease)}
+main#pg{display:block;min-width:0;margin-inline-start:var(--side-w);padding:var(--pad) max(var(--pad),calc((100% - var(--side-w) - var(--content-max)) / 2)) 64px;outline:none;transition:margin var(--dur) var(--ease)}
 /* phones and tablets: no sidebar; the name in the header, the bar at the bottom, «More» for the rest */
 .kmb{display:none}
 @media(max-width:899px){
@@ -558,15 +558,8 @@ body.kg .ksn-it:hover,body.kg .kst-it:hover{color:var(--t)}
 @media(prefers-reduced-motion:reduce){
  .kskel-page i{animation:none}
 }
-/* users list: 🟢 Online · 👥 All · 🟠 Expired in ONE row of three equal columns at every width; protocol + sort below */
-#ust{display:grid!important;grid-template-columns:repeat(3,1fr)!important;gap:6px;width:100%;flex-wrap:nowrap}
-@media(min-width:900px){
- #ust{flex:1 1 60%}
-}
 /* the edit / create user window */
 #uf_tier{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px}
-/* the three status pills: one line each (a glowing CSS dot, the label, the count), 40 px, never wrapping */
-#ust{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:8px!important}
 /* the cores: chips with whole names (only the user's own until «Other cores» opens them all) */
 #uf_cores{display:flex!important;flex-wrap:wrap;gap:6px}
 /* the servers: a summary line, the grid behind «Change servers» */

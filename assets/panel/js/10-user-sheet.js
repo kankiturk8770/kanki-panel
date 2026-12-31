@@ -23,7 +23,7 @@ function editUser(id,tab){var u=findU(id);if(!u)return;var p=usage(u),st=ustateO
  if(tab)userLink(u,true)}
 // the devices that opened the link: the app, the address and when
 function devList(u){var seen={},l=(u.devices||[]).slice().sort(function(a,b){return (+b.last||0)-(+a.last||0)}).filter(function(x){var k=(x.app||x.kind||'')+'|'+(x.kanki?1:0)+'|'+(x.ip||'');if(seen[k])return false;return seen[k]=true});if(!l.length)return '';
- return kFold(t('Devices')+' ('+N(l.length)+')',l.map(function(x){return kRow('<bdi>'+esc(x.app||x.kind||'—')+(x.kanki?' · Kanki':'')+'</bdi>',x.ip?kTech(x.ip):'',x.last?'<small>'+ago(x.last)+'</small>':'')}).join(''))}
+ return kFold(t('Devices')+' ('+N(l.length)+')','<div class="ugrid2">'+l.map(function(x){return kRow('<bdi>'+esc(x.app||x.kind||'—')+(x.kanki?' · Kanki':'')+'</bdi>',x.ip?kTech(x.ip):'',x.last?'<small>'+ago(x.last)+'</small>':'')}).join('')+'</div>')}
 // the QR and the link (a Kanki VPN account has no subscription link, only the code that logs the app in), with every config under it
 function userLink(u,on){var el=$('#us_p'),b=$('.us-f [data-t=link]'),v=u.link||u.code;b.classList.toggle('on',on);b.setAttribute('aria-expanded',on);if(!on){el.innerHTML='';return}
  el.innerHTML='<div class="us-link"><div id="us_qr"></div><small>'+t(u.link?'Subscription link':'Login code of the Kanki app')+'</small>'+kCopy(v)+'</div>'+

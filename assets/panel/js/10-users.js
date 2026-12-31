@@ -16,11 +16,11 @@ function findU(id){for(var i=0;i<S.users.length;i++)if(S.users[i].id==id)return 
 function liveOf(u){return u.live||[]}
 function isOn(u){return u.online_connections>0||liveOf(u).length>0}
 function limTxt(u){return u.traffic_limit_gb>0?N(gbtxt(u.traffic_limit_gb)):t('Unlimited')}
-// how many are connected, of how many may be
-function connTxt(u){var n=N(u.online_connections||0);return u.max_connections?kTech(n+' / '+N(u.max_connections)):kTech(n)+' / '+t('Unlimited')}
+// how many are connected, of how many may be: in this order in both languages
+function connTxt(u){return '<span class="ltr">'+kTech(N(u.online_connections||0))+' / '+(u.max_connections?kTech(N(u.max_connections)):'<bdi>'+t('Unlimited')+'</bdi>')+'</span>'}
 function daysTxt(ts){if(!ts)return t('Unlimited');var s=ts-Date.now()/1000;return s<=0?t('Expired'):s<86400?t('less than a day'):N(Math.ceil(s/86400))+' '+t('days')}
 
-function pUsers(){S.size=+lsGet('kk_size2')||48;S.sort=lsGet('kk_sort')||'new';S.pf=S.pf||'all';S.filter=['online','all','finished'].indexOf(S.goF)>=0?S.goF:'online';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
+function pUsers(){S.size=+lsGet('kk_size2')||48;S.sort=lsGet('kk_sort')||'new';S.pf=S.pf||'all';S.filter=['online','offline','all','finished'].indexOf(S.goF)>=0?S.goF:'online';S.goF='';S.q=S.q||'';S.pg=1;S.sel={};S.selMode=false;
  var opt=function(a,cur){return a.map(function(x){return '<option value="'+x[0]+'"'+(x[0]==cur?' selected':'')+'>'+esc(x[1])+'</option>'}).join('')},tr=function(x){return [x[0],t(x[1])]},ib=function(id,icon,label,on){return '<button type="button" class="kib" id="'+id+'" title="'+esc(t(label))+'" aria-label="'+esc(t(label))+'"'+(on||'')+'>'+ic(icon,18)+'</button>'};
  $('#pg').innerHTML='<div class="ku">'+kuHead('users',t('Users'),'<span id="ucount"></span>',ib('selm','sel','Select',' aria-pressed="false"')+ib('rf','refresh','Refresh')+'<button type="button" class="btn" onclick="newUser()">'+ic('plus',16)+'<span>'+t('New user')+'</span></button>')+
   '<div class="ubar"><div class="srch">'+ic('search',17)+'<label class="vh" for="q">'+t('Search')+'</label><input id="q" type="search" autocomplete="off" placeholder="'+esc(t('Search by name or note…'))+'" value="'+esc(S.q)+'"><button type="button" class="ib" id="qx"'+(S.q?'':' hidden')+' aria-label="'+esc(t('Clear'))+'">'+ic('close',15)+'</button></div>'+
@@ -50,11 +50,12 @@ function pUsers(){S.size=+lsGet('kk_size2')||48;S.sort=lsGet('kk_sort')||'new';S
 function loadUsers(){return api('GET','/api/users').then(function(l){S.users=l;
   var live={};l.forEach(function(u){live[u.id]=1});Object.keys(S.sel).forEach(function(k){if(!live[k])delete S.sel[k]});drawStats();drawUsers()})
  .catch(function(e){var el=$('#ul');if(el&&!el.querySelector('.uchip')){el.className='';el.innerHTML=kEmpty('warn',t('The list of users could not be read'),'','<button type="button" class="b2" data-a="again">'+t('Try again')+'</button>')}fail(e)})}
-// the page opens on who is online; the numbers are of the whole list
-function drawStats(){if(!$('#ust'))return;var l=S.users,c=[['g',l.filter(isOn).length,'Online','online'],['',l.length,'All','all'],['y',l.filter(function(u){return ustate(u)=='finished'}).length,'Finished','finished']];
+// the page opens on who is online; the numbers are of the whole list. Every account is online or offline, and one that
+// cannot connect (expired, out of volume, switched off) is «Finished»
+function drawStats(){if(!$('#ust'))return;var l=S.users,c=[['g',l.filter(isOn).length,'Online','online'],['n',l.filter(function(u){return !isOn(u)}).length,'Offline','offline'],['',l.length,'All','all'],['y',l.filter(function(u){return ustate(u)!='active'}).length,'Finished','finished']];
  $('#ust').innerHTML=c.map(function(x){return '<button type="button" aria-pressed="'+(S.filter==x[3])+'" class="uf-b'+(S.filter==x[3]?' on':'')+'" data-f="'+x[3]+'">'+(x[0]?'<span class="dot '+x[0]+'"></span>':'')+'<span>'+t(x[2])+'</span><b>'+N(x[1])+'</b></button>'}).join('')}
 function filtered(){var q=S.q.trim().toLowerCase(),f=S.filter;
- return S.users.filter(function(u){return !(q&&(u.username+' '+u.notes+' '+(u.tg_id||'')).toLowerCase().indexOf(q)<0)&&!(S.pf!='all'&&!hasP(u,S.pf))&&(f=='online'?isOn(u):f=='all'||ustate(u)==f)}).sort(SORTS[S.sort]||SORTS.new)}
+ return S.users.filter(function(u){return !(q&&(u.username+' '+u.notes+' '+(u.tg_id||'')).toLowerCase().indexOf(q)<0)&&!(S.pf!='all'&&!hasP(u,S.pf))&&(f=='online'?isOn(u):f=='offline'?!isOn(u):f=='all'?true:ustate(u)!='active')}).sort(SORTS[S.sort]||SORTS.new)}
 function pruneSel(){var ok={};filtered().forEach(function(u){ok[u.id]=1});Object.keys(S.sel).forEach(function(k){if(!ok[k])delete S.sel[k]})}
 function drawUsers(){var el=$('#ul');if(!el)return;var list=filtered(),pages=Math.max(1,Math.ceil(list.length/S.size));S.pg=Math.max(1,Math.min(pages,S.pg));
  el.className=list.length?'uchips'+(S.selMode?' selmode':''):'';
@@ -77,7 +78,7 @@ function liveBadges(lv){var by={},order=[];lv.forEach(function(c){if(!by[c.p]){b
 function uchip(u){var st=ustateOf(u),on=isOn(u),lv=liveOf(u),raw=usageVal(u),pct=raw<0?0:Math.min(100,Math.round(raw*100)),nm=esc(u.username),btn=function(q,icon,label){return '<button type="button" class="ib" data-q="'+q+'" title="'+esc(label)+'" aria-label="'+esc(label)+' · '+nm+'">'+ic(icon,17)+'</button>'};
  return '<div class="uchip uc st-'+ustate(u)+(S.sel[u.id]?' sel':'')+'" role="button" tabindex="0" data-id="'+u.id+'" aria-label="'+nm+'">'+
   '<div class="uc-h"><span class="tick">'+ic('check',13)+'</span><span class="dot '+(on?'g':'')+'" title="'+esc(t(on?'Online':'Offline'))+'"></span><b class="nm ltr">'+nm+'</b>'+tierCrown(u.tier)+'<span class="sp"></span>'+(st[0]=='g'?'<span class="uc-left">'+daysTxt(u.expires_ts)+'</span>':kBadge(st[1],st[0]))+'</div>'+
-  '<div class="uc-u"><span class="uc-bar'+(raw>=1?' full':raw>=.8?' warm':'')+'" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+pct+'"><i style="width:'+(raw<0?0:Math.max(2,pct))+'%"></i></span><b class="tech">'+(raw<0?'':N(Math.min(999,Math.round(raw*100)))+'%')+'</b></div>'+
+  '<div class="uc-u"><span class="uc-bar'+(raw>=1?' full':raw>=.8?' warm':'')+'" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+pct+'"><i style="width:'+(raw<0?0:Math.max(2,pct))+'%"></i></span><b class="tech">'+(raw<0?'—':N(Math.min(999,Math.round(raw*100)))+'%')+'</b></div>'+
   '<div class="uc-m"><span>'+kTech(N(gbtxt(u.traffic_used_gb)))+' '+t('of')+' '+(u.traffic_limit_gb>0?kTech(limTxt(u)):limTxt(u))+'</span><span title="'+esc(t('Connections'))+'">'+ic('users',13)+connTxt(u)+'</span></div>'+
   '<div class="uc-f"><span class="uc-p">'+(lv.length?liveBadges(lv):u.last_seen_ts?t('Last online')+' '+agoS(u.last_seen_ts):t('Never connected'))+'</span><span class="uc-a">'+btn('link',u.link?'link':'key',t(u.link?'Copy link':'Copy the login code'))+btn('qr','qr',t('QR code'))+btn('edit','edit',t('Edit'))+'</span></div></div>'}
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The panel's and the account page's layout gate (3.79): headless Chromium at 360, 430 and 1280 px with a recorded API.
-// Users: the three states (Online · All · Finished) on ONE line each in one row of three equal columns, sort + protocol
-// below in two columns, every name whole on its card with its tier crown and one word on the time left. The user's
+// Users: the four states (Online · Offline · All · Finished) on ONE line each, in one row of four equal columns (two by two
+// on a phone), sort + protocol in two columns, every name whole on its card with its tier crown and one word on the time
+// left. Users stand in two equal columns everywhere (the list, the usage in «Traffic», the trials), in one on a phone. The user's
 // window: a head and a foot that stay, the tier only shown, the devices once each behind one line. Edit / New user: the
 // same head and foot whatever is scrolled, the quick adds, the tier as three cards that set the cores, the servers by
 // tier or by hand, one save button and no other. The browser's account page (sub.html,
@@ -50,7 +51,8 @@ const USERS = [
   user(7, 'Wmwmwmwmwmwm', 'vip', 'xray,hy2,awg,wg', { online_connections: 2, live: [{ p: 'xray', s: 'DE', cc: 'DE' }] }),
   user(4, 'nima', 'basic', 'xray,hy2', { status: 'Expired', expires_ts: NOW - 86400 }),
   user(5, 'oldgamer', 'gaming', 'awg,wg'),
-  user(6, 'olduser', 'v2ray', 'xray', { traffic_limit_gb: 0 }),
+  user(6, 'olduser', 'v2ray', 'xray', { traffic_limit_gb: 0, max_connections: 0 }),
+  user(8, 'closed', 'basic', 'xray,hy2', { enabled: false, status: 'Disabled' }),
 ];
 const NODES = [
   { id: 'local', name: 'Main', role: 'hybrid', cc: 'DE', allowed_tiers: ['basic', 'pro', 'vip'], accept_all: true, enabled: true, online: true, info: {} },
@@ -59,6 +61,7 @@ const NODES = [
   { id: 'n4', name: 'Sweden', role: 'gaming', cc: 'SE', allowed_tiers: ['pro', 'vip'], accept_all: true, enabled: true, online: true, info: {} },
   { id: 'ir', name: 'Iran entry', role: 'iran', cc: 'IR', allowed_tiers: ['basic', 'pro', 'vip'], accept_all: true, enabled: true, online: true, info: {} },
 ];
+const TRIALS = [1, 2, 3].map((i) => ({ id: 20 + i, username: 'trial' + i, source: i % 2 ? 'app' : 'bot', device: 'd' + i, tg_id: i % 2 ? 0 : 987654321, left_s: 5000 * i, used_mb: 20 * i, quota_mb: 500, online: i === 1 }));
 const ME = { version: '3.78.0', lang: 'fa', theme: 'dark', color: 'gold', panel_name: 'Kanki', default_tier: 'vip', def_gb: 30, def_days: 30, def_conns: 1, user: 'admin', scopes: ['*'] };
 const OVERVIEW = { users: 7, active: 6, online: 3, expired: 1, trials: 0, traffic_gb: 120 };
 const SETTINGS = Object.assign({}, ME, { upgrade_credit_pct: '85', pricing: JSON.stringify({ services: { basic: { base: 25000, mult: 1 }, pro: { base: 37000, mult: 1.1 }, vip: { base: 50000, mult: 1 } } }) });
@@ -80,7 +83,7 @@ async function panel(browser, vp) {
     if (u.pathname.startsWith('/assets/kanki-panel.js')) return r.fulfill({ status: 200, contentType: 'text/javascript', body: PANEL_JS });
     if (u.pathname.startsWith('/assets/kanki-panel.css')) return r.fulfill({ status: 200, contentType: 'text/css', body: PANEL_CSS });
     if (m !== 'GET') { posts.push([m, u.pathname, r.request().postData()]); return json({ ok: true }); }
-    const map = { '/api/me': ME, '/api/users': USERS, '/api/overview': OVERVIEW, '/api/nodes': NODES, '/api/settings': SETTINGS, '/api/trials': { trials: [], devices_claimed: 0 } };
+    const map = { '/api/me': ME, '/api/users': USERS, '/api/overview': OVERVIEW, '/api/nodes': NODES, '/api/settings': SETTINGS, '/api/trials': { trials: TRIALS, devices_claimed: 0 }, '/api/live': { rx: 1, tx: 1 }, '/api/servers/traffic': { servers: [] } };
     if (map[u.pathname]) return json(map[u.pathname]);
     if (u.pathname.startsWith('/api/')) return json({});
     return r.fulfill({ status: 404, body: '' });
@@ -312,14 +315,20 @@ async function accountPages(browser, vp, w) {
       return { t: e.innerText.replace(/\s+/g, ' ').trim(), h: r.height, dot: d ? d.className : '', one: Math.abs((l.top + l.bottom) / 2 - (b.top + b.bottom) / 2) < 3 && (!d || Math.abs(d.getBoundingClientRect().top + 4 - (l.top + l.bottom) / 2) < 4),
         emoji: /\p{Extended_Pictographic}/u.test(e.textContent) };
     }));
-    if (tabs.length !== 3 || !/^آنلاین/.test(tabs[0].t) || !/^همه/.test(tabs[1].t) || !/^پایان‌یافته/.test(tabs[2].t)) fail(w, 'status pills: ' + JSON.stringify(tabs));
-    if (tabs.length === 3 && (tabs[0].dot !== 'dot g' || tabs[1].dot !== '' || tabs[2].dot !== 'dot y')) fail(w, 'status dots: ' + JSON.stringify(tabs.map(x => x.dot)));
+    if (tabs.length !== 4 || !/^آنلاین 3$/.test(tabs[0].t) || !/^آفلاین 5$/.test(tabs[1].t) || !/^همه 8$/.test(tabs[2].t) || !/^پایان‌یافته 2$/.test(tabs[3].t)) fail(w, 'status pills: ' + JSON.stringify(tabs));
+    if (tabs.map(x => x.dot).join() !== ['dot g', 'dot n', '', 'dot y'].join()) fail(w, 'status dots: ' + JSON.stringify(tabs.map(x => x.dot)));
     for (const x of tabs) if (x.h > 48 || x.h < 36 || !x.one || x.emoji) fail(w, 'status pill not one compact line: ' + JSON.stringify(x));
-    await grid(p, w + ' users', '#ust .uf-b', 3, 3);
+    await grid(p, w + ' users', '#ust .uf-b', vp.width < 620 ? 2 : 4, 4);
     await grid(p, w + ' users', '.usel k-select', 2, 2);
     if (!(await p.$eval('#ust .uf-b.on', e => e.dataset.f === 'online'))) fail(w, 'the list does not open on «Online»');
-    await p.click('#ust [data-f="all"]');
-    await p.waitForTimeout(150);
+    // each state lists its own: an account that is switched off is offline and finished, never in none of them
+    for (const [f, names] of [['offline', 'abcdefghijkl,closed,nima,oldgamer,olduser'], ['finished', 'closed,nima'], ['all', USERS.map(u => u.username).sort().join()]]) {
+      await p.click(`#ust [data-f="${f}"]`);
+      await p.waitForTimeout(150);
+      const got = await p.$$eval('#ul .uchip .nm', es => es.map(e => e.textContent).sort().join());
+      if (got !== names || (await p.$eval('#ust .uf-b.on', e => e.dataset.f)) !== f) fail(w, `«${f}» lists ${got}`);
+    }
+    await grid(p, w + ' users cards', '#ul .uchip', vp.width < 620 ? 1 : 2, USERS.length);
     // a card: the online dot, the whole name, the tier crown; at the end the time left, or the state when it is not active
     const rows = await p.$$eval('#ul .uchip', es => es.map(e => { const h = e.querySelector('.uc-h'), n = h.querySelector('.nm'), c = h.querySelector('.ucr .kc'), d = h.querySelector('.dot'), end = h.lastElementChild,
       hr = h.getBoundingClientRect(), card = e.getBoundingClientRect(), cr = c && c.getBoundingClientRect(), er = end.getBoundingClientRect();
@@ -327,11 +336,11 @@ async function accountPages(browser, vp, w) {
         cut: n.scrollWidth > n.clientWidth + 1 || getComputedStyle(n).textOverflow === 'ellipsis', small: [...e.querySelectorAll('[data-q]')].some(b => { const r = b.getBoundingClientRect(); return r.width < 36 || r.height < 36; }),
         one: !!cr && cr.top >= hr.top - 1 && cr.bottom <= hr.bottom + 1, inside: !!cr && cr.left >= card.left - 1 && cr.right <= card.right + 1 && er.left >= card.left - 1 && er.right <= card.right + 1 }; }));
     for (const n of rows) if (n.cut || !n.one || !n.inside || n.small || !n.end) fail(w, 'user card row: ' + JSON.stringify(n));
-    const want = ['Kanki VPN', 'آمنزیا و وایرگارد', 'Xray', 'Xray', 'آمنزیا و وایرگارد', 'Xray', 'Kanki VPN'];
+    const want = ['Kanki VPN', 'آمنزیا و وایرگارد', 'Xray', 'Xray', 'آمنزیا و وایرگارد', 'Xray', 'Kanki VPN', 'Xray'];
     if (rows.map(n => n.tip).sort().join() !== want.slice().sort().join()) fail(w, 'tier crowns: ' + JSON.stringify(rows.map(n => n.tip)));
     if (!rows.some(n => n.crown === 'kc kc-vip') || !rows.some(n => n.crown === 'kc kc-pro') || !rows.some(n => n.crown === 'kc kc-basic')) fail(w, 'crown colours');
     const row = (name) => rows.find(n => n.t === name) || {};
-    if (row('nima').state !== 'kbdg y' || row('mahtab87').state !== 'uc-left' || row('mahtab87').dot !== 'dot g' || row('nima').dot !== 'dot') fail(w, 'states: ' + JSON.stringify(rows.map(n => n.t + ':' + n.dot + ':' + n.state)));
+    if (row('nima').state !== 'kbdg y' || row('mahtab87').state !== 'uc-left' || row('mahtab87').dot !== 'dot g' || row('nima').dot !== 'dot' || row('closed').state !== 'kbdg r') fail(w, 'states: ' + JSON.stringify(rows.map(n => n.t + ':' + n.dot + ':' + n.state)));
     if (rows.map(n => n.t).sort().join() !== USERS.map(u => u.username).sort().join()) fail(w, 'names on the cards: ' + JSON.stringify(rows.map(n => n.t)));
     if (/∞/.test(await p.$eval('#pg', e => e.innerText))) fail(w, '«∞» in place of a word');
     if (SHOTS) await p.screenshot({ path: `${SHOTS}/panel-users-${w}.png` });
@@ -381,6 +390,14 @@ async function accountPages(browser, vp, w) {
       await p.waitForSelector(see, { timeout: 5000 }).catch(() => fail(w, `${from}: nothing opened`));
       const now = await p.evaluate(() => location.hash);
       if (now !== to) fail(w, `${from} leads to ${now}, not ${to}`);
+    }
+    // the other lists of people stand like the main one
+    for (const [hash, sel, n] of [['#traffic', '#tr_ul .urow', USERS.length], ['#trials', '#trl_l .trl', TRIALS.length]]) {
+      await p.evaluate(h => { location.hash = h; }, hash);
+      await p.waitForSelector(sel, { timeout: 5000 }).catch(() => null);
+      await grid(p, w + ' ' + hash, sel, vp.width < 620 ? 1 : 2, n);
+      await clean(p, w + ' ' + hash, 'body');
+      if (SHOTS) await p.screenshot({ path: `${SHOTS}/panel-${hash.slice(1)}-${w}.png`, fullPage: true });
     }
     errors.forEach(e => fail(w, e));
     await ctx.close();

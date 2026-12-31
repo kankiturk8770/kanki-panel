@@ -113,7 +113,7 @@ body.kg.light .btn.wn{color:#fff}
 body.kg .b2.bd{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent)!important;background:color-mix(in srgb,var(--bad) 8%,var(--c2))!important}
 body.kg .b2.wn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,transparent)!important;background:color-mix(in srgb,var(--warn) 8%,var(--c2))!important}
 /* ---- the save bar: here only while something is not saved ---- */
-#ksave{position:fixed;z-index:var(--z-bar);bottom:16px;inset-inline:calc(var(--side-w) + 16px) 16px;width:auto;max-width:980px;margin-inline:auto;display:flex;align-items:center;gap:8px;padding:10px 12px 10px 14px;border:1px solid color-mix(in srgb,var(--a) 55%,var(--ln));border-radius:14px;background:var(--c1);box-shadow:var(--float);animation:kup .2s var(--ease)}
+#ksave{position:fixed;z-index:var(--z-bar);bottom:16px;inset-inline:calc(var(--side-w) + 16px) 16px;width:auto;max-width:1120px;margin-inline:auto;display:flex;align-items:center;gap:8px;padding:10px 12px 10px 14px;border:1px solid color-mix(in srgb,var(--a) 55%,var(--ln));border-radius:14px;background:var(--c1);box-shadow:var(--float);animation:kup .2s var(--ease)}
 .ks-t{flex:1;min-width:0;display:flex;flex-direction:column}
 .ks-t b{font-size:13.5px}
 .ks-t small{color:var(--s);line-height:1.5}
@@ -174,6 +174,18 @@ body.has-save #toast{bottom:calc(150px + env(safe-area-inset-bottom,0px))}
 .krow-t>small{display:block;color:var(--s);font-size:12.5px;line-height:1.65;overflow-wrap:anywhere}
 .krow-e{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;max-width:100%;margin-inline-start:auto;color:var(--s)}
 .krow>.flg{font-size:18px}
+/* people and their devices: rows in two columns, one on a phone */
+.ugrid2{display:grid;grid-template-columns:minmax(0,1fr);column-gap:24px}
+.ugrid2>.kempty,.ugrid2>.kskel-page{grid-column:1/-1}
+@media(min-width:520px){
+ .usheet .ugrid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .usheet .ugrid2>.krow:nth-child(2){border-top:0}
+ .usheet .ugrid2 .krow-e{margin-inline-start:0}
+}
+@media(min-width:620px){
+ .ugrid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .ugrid2>.krow:nth-child(2){border-top:0}
+}
 .kempty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:30px 20px 32px;text-align:center;color:var(--s)}
 .kempty>svg{width:46px;height:46px;padding:11px;border-radius:50%;color:var(--a);background:color-mix(in srgb,var(--a) 10%,transparent);margin-bottom:4px}
 .kempty b{color:var(--t);font-size:14.5px;line-height:1.6}
@@ -242,6 +254,12 @@ body.kg .segl button.on{color:var(--t);font-weight:800;background:var(--sel)!imp
 .pills button:hover{border-color:var(--a)}
 /* several of a list: here a tick is right, a switch is not */
 .kchips,.ckrow{display:flex;flex-wrap:wrap;gap:6px;margin:0}
+/* the names of users to tick: two columns */
+.ckrow.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.ckrow.two bdi{min-width:0;overflow-wrap:anywhere}
+@media(max-width:419px){
+ .ckrow.two{grid-template-columns:minmax(0,1fr)}
+}
 .chk{display:inline-flex;align-items:center;gap:8px;min-height:38px;margin:0;padding:5px 12px;border:1px solid var(--gb2);border-radius:var(--r-ctl);background:var(--in);font-size:13px;cursor:pointer}
 .chk input{width:17px;height:17px;margin:0}
 .chk:has(input:checked){border-color:color-mix(in srgb,var(--a) 60%,var(--ln));background:var(--sel)}

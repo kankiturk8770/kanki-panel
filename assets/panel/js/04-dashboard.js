@@ -6,7 +6,7 @@ function upt(s){s=Math.floor(+s||0);var d=Math.floor(s/86400),h=Math.floor(s%864
  return d?u(d,'days')+(h?and+u(h,'hours'):''):h?u(h,'hours')+(m?and+u(m,'minutes'):''):u(m,'minutes')}
 // a load bar: name, value, percent; its colour says when it is too much
 function lvOf(p){return p>=90?'r':p>=75?'y':'g'}
-function meter(label,p,val){var no=p==null;p=p||0;return '<div class="mtr '+lvOf(p)+'"><div class="mtr-h"><span class="ltr">'+label+'</span><b class="tech">'+(no?'—':N(Math.round(p))+'%')+'</b></div><i><s style="width:'+Math.round(p)+'%"></s></i><small class="tech">'+(val||'&nbsp;')+'</small></div>'}
+function meter(label,p,val){var no=p==null;p=p||0;return '<div class="mtr '+lvOf(p)+'"><div class="mtr-h"><span class="ltr">'+label+'</span><b class="tech">'+(no?'—':N(Math.round(p))+'%')+'</b></div><i><s style="width:'+Math.round(p)+'%"></s></i><small>'+(val?kTech(val):'&nbsp;')+'</small></div>'}
 function pDash(){DB.last=null;DB.cpu=0;
  $('#pg').innerHTML='<div class="ku">'+kuHead('dash',t('Dashboard'),'<span id="d_sub">&nbsp;</span>','<span class="live" id="d_live"><i></i><span>'+t('Live')+'</span></span>')+'<div id="d_att"></div>'+
   kPanel(t('Panel server'),'<div class="mtrs" id="d_m">'+['CPU','RAM','Disk','Swap'].map(function(x){return meter(x,null)}).join('')+'</div>'+netChart(),{act:'<small id="d_host">&nbsp;</small>'})+

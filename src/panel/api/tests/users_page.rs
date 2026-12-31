@@ -1,16 +1,19 @@
-/// 3.77: one «Users» list for every core that opens on «Online» (then All, Finished), no separate Xray
+/// 3.77: one «Users» list for every core that opens on «Online» (then Offline, All, Finished), no separate Xray
 /// users list, and the free trials on their own page of the same section
 #[test]
 fn one_users_list_opens_on_online_and_trials_live_apart() {
     let js = super::PANEL_JS;
-    // 3.79: three compact one-line pills in one row (Online first, then All and Finished; no Offline tab), CSS dots
-    assert!(js.contains("S.filter=['online','all','finished'].indexOf(S.goF)>=0?S.goF:'online'"));
+    // 4.6.6: four one-line pills with CSS dots. Whoever is not online is offline, and whoever cannot connect (expired,
+    // out of volume or switched off) is finished: no account is left out of both
+    assert!(js.contains(
+        "S.filter=['online','offline','all','finished'].indexOf(S.goF)>=0?S.goF:'online'"
+    ));
     assert!(
-        js.contains("'Online','online'],['',l.length,'All','all'],['y',")
-            && js.contains("'Finished','finished']]")
+        js.contains(
+            "'Online','online'],['n',l.filter(function(u){return !isOn(u)}).length,'Offline','offline'],['',l.length,'All','all'],['y',l.filter(function(u){return ustate(u)!='active'}).length,'Finished','finished']]"
+        ) && js.contains("(f=='online'?isOn(u):f=='offline'?!isOn(u):f=='all'?true:ustate(u)!='active')")
             && js.contains("<span class=\"dot '+x[0]+'\"></span>")
     );
-    assert!(!js.contains("'Offline','offline']"));
     assert!(
         !js.contains("'Xray users','xray'")
             && !js.contains("['users','Xray users']")

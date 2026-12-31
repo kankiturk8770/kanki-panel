@@ -76,7 +76,7 @@ function xiHtml(id,d,ib){
    ck('xi_lt','TLS at the CDN',ib.link_tls,'The CDN has the certificate; the server itself speaks plain WS / gRPC / XHTTP')+xiMore('lk',ib))+
   sec('lim',grid('',inp('xi_tg','Total traffic of the inbound (GB, 0 = unlimited)',ib.total_gb||'','0').replace('<input ','<input inputmode="decimal" ')+inField('xi_ex',t('Stops on (empty = never)'),{val:ib.expire?jdate(ib.expire):'',ph:S.lang=='fa'?'1405/01/01':'2026-01-31'}))+'<p class="hint">'+t('The inbound stops by itself when either is reached.')+'</p>'+xiMore('lim',ib)+
    '<div id="xi_ulw"><span class="f">'+t('Only these users (empty = everyone with Xray)')+'</span>'+((d.user_list||[]).length?'<div class="xi-uq"><input id="xi_uq" type="search" placeholder="'+esc(t('Search'))+'" aria-label="'+esc(t('Search'))+'"><button type="button" class="b2 sm" id="xi_ua">'+t('All')+'</button><button type="button" class="b2 sm" id="xi_un">'+t('None')+'</button></div><div id="xi_ul">'+
-     xrTicks('xi_u',d.user_list.map(function(u){return [String(u.id),u.name,u.name.toLowerCase()]}),(ib.only||[]).map(String))+'</div>':'<p class="muted">'+t('No users with Xray yet: tick Xray in a user\'s form')+'</p>')+'</div>')+
+     xrTicks('xi_u',d.user_list.map(function(u){return [String(u.id),u.name,u.name.toLowerCase()]}),(ib.only||[]).map(String),1)+'</div>':'<p class="muted">'+t('No users with Xray yet: tick Xray in a user\'s form')+'</p>')+'</div>')+
   sec('fb','<p class="hint">'+t('Traffic that is not ours goes to these destinations (VLESS / Trojan over TCP with TLS).')+'</p><div id="xi_fbl"></div><button type="button" class="b2" id="xi_fba">'+ic('plus',15)+'<span>'+t('Add fallback')+'</span></button>')}
 function xrInForm(id,d){
  var ib=d.inbounds.filter(function(x){return x.id==id})[0]||{enabled:true,protocol:'vless',network:'tcp',security:'reality',port:xrFreePort(d.servers[0].server),server:d.servers[0].server,flow:'xtls-rprx-vision',dest:'',names:'',fp:'chrome',sniffing:true,ss_method:'2022-blake3-aes-128-gcm',only:[],fallbacks:[],sniff_dest:[]};
@@ -174,7 +174,7 @@ function xrFreePort(sid,random){if(!random&&!pbHolder(sid,443,false))return 443;
 
 // ---- the users of an inbound with their links
 function xrClients(id){var ib=xrIb(id)||{};
- modal(mhead(t('Users and links'),ib.remark||ib.protocol)+'<label class="srch">'+ic('search',16)+'<input id="xc_q" type="search" autocomplete="off" placeholder="'+esc(t('Search'))+'" aria-label="'+esc(t('Search'))+'"></label><div id="xc_qr"></div><div id="xc_l">'+skel()+'</div>'+mfoot('','',{no:'Close'}),'wide');
+ modal(mhead(t('Users and links'),ib.remark||ib.protocol)+'<label class="srch">'+ic('search',16)+'<input id="xc_q" type="search" autocomplete="off" placeholder="'+esc(t('Search'))+'" aria-label="'+esc(t('Search'))+'"></label><div id="xc_qr"></div><div id="xc_l" class="ugrid2">'+skel()+'</div>'+mfoot('','',{no:'Close'}),'uedit');
  api('GET','/api/xray/inbounds/'+encodeURIComponent(id)+'/clients').then(function(r){var list=r.clients||[],q=$('#xc_q');if(!q)return;
   var draw=function(){var f=q.value.toLowerCase(),l=list.filter(function(c){return !f||c.name.toLowerCase().indexOf(f)>=0});
    $('#xc_l').innerHTML=l.length?l.map(function(c){var b=function(k,icon,label){return '<button type="button" class="ib" data-do="'+k+'" data-u="'+esc(c.id)+'" aria-label="'+esc(t(label)+' · '+c.name)+'" title="'+esc(t(label))+'">'+ic(icon,16)+'</button>'};

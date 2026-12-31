@@ -58,6 +58,6 @@ function trDays(el,ok){if(!ok.length){el.innerHTML=kEmpty('traffic',t('No traffi
 // ---------------------------------------------------------------- the users
 function trUsers(){var el=$('#tr_ul');if(!el)return;var q=TR.q.trim().toLowerCase(),l=(S.users||[]).filter(function(u){return !q||u.username.toLowerCase().indexOf(q)>=0}).sort(function(a,b){return b.traffic_used_gb-a.traffic_used_gb}),max=TR.all?l.length:TR_FIRST;
  el.innerHTML=l.slice(0,max).map(function(u){var p=usage(u),st=ustate(u);
-  return '<button type="button" class="urow" data-u="'+u.id+'"><span class="dot '+(st=='disabled'?'r':st=='finished'?'y':isOn(u)?'g':'')+'"></span><b class="nm"><bdi>'+esc(u.username)+'</bdi></b><span class="up tech">'+(p<0?'—':N(p)+'%')+'</span>'+
-   '<span class="trk"><span class="fil'+(p>85?' hot':'')+'" style="width:'+(p<0?0:Math.max(1,p))+'%"></span></span><span class="uu"><span class="tech">'+N(gbtxt(u.traffic_used_gb))+'</span> '+t('of')+' '+(u.traffic_limit_gb>0?kTech(limTxt(u)):limTxt(u))+'</span></button>'}).join('')+
+  return '<button type="button" class="urow" data-u="'+u.id+'"><span class="dot '+(st=='disabled'?'r':st=='finished'?'y':isOn(u)?'g':'')+'"></span><b class="nm"><bdi>'+esc(u.username)+'</bdi></b><span class="uu"><span class="tech">'+N(gbtxt(u.traffic_used_gb))+'</span> '+t('of')+' '+(u.traffic_limit_gb>0?kTech(limTxt(u)):limTxt(u))+'</span>'+
+   '<span class="trk"><span class="fil'+(p>85?' hot':'')+'" style="width:'+(p<0?0:Math.max(1,p))+'%"></span></span><span class="up tech">'+(p<0?'—':N(p)+'%')+'</span></button>'}).join('')+
   (l.length>max?'<button type="button" class="b2" id="tr_more">'+t('Show all')+' ('+N(l.length)+')</button>':'')+(l.length?'':kEmpty('users',t(q?'No user with this name':'No user yet')))}

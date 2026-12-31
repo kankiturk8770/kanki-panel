@@ -30,7 +30,7 @@ function xrStats(d){var act=d.inbounds.filter(function(x){return x.enabled&&!x.s
 function xrStatus(d,el){var on=d.online||[];
  el.innerHTML=(d.on?'':'<div class="warnbox">'+t('Xray is off: nothing runs on the servers and no links go to the users.')+'</div>')+xrStats(d)+
   kPanel(t('Xray on every server'),kuSwitch(t('Xray is on'),d.on,'xrOn(this.checked,this)',t('Off: Xray stops on every server and the links leave the subscriptions')))+
-  kPanel(t('Online now'),on.length?on.map(function(u){return kRow('<bdi class="ltr">'+esc(u.name)+'</bdi>',esc(u.server),kBadge(t('Online'),'g'))}).join(''):kEmpty('users',t('Nobody is online right now')),{open:1,act:on.length?'<small class="muted">'+N(on.length)+'</small>':''})+
+  kPanel(t('Online now'),on.length?'<div class="ugrid2">'+on.map(function(u){return kRow('<bdi class="ltr">'+esc(u.name)+'</bdi>',esc(u.server),kBadge(t('Online'),'g'))}).join('')+'</div>':kEmpty('users',t('Nobody is online right now')),{open:1,act:on.length?'<small class="muted">'+N(on.length)+'</small>':''})+
   coreAll('xray')+kFold(t('How it works'),'<p>'+t('Add a server, make inbounds on it, then tick Xray for the users.')+'</p>')}
 function xrOn(on,box){(on?Promise.resolve(true):kAsk(t('It stops on every server, the links leave the subscriptions and who is connected with it is cut off.'),t('Turn Xray off?'),t('Turn off'),1)).then(function(ok){if(!ok){box.checked=true;return}
  return api('PUT','/api/xray',{on:on}).then(function(){toast(t('Saved'));return xrLoad()})}).catch(function(e){box.checked=!on;fail(e)})}
@@ -103,8 +103,8 @@ function xrRoutingDraw(){var el=$('#xr_rules');if(!el)return;saveCheck();
 function xrRuleMove(i){if(i<1)return;var x=XR.rules[i];XR.rules[i]=XR.rules[i-1];XR.rules[i-1]=x;xrRoutingDraw()}
 function xrRuleDel(i){XR.rules.splice(i,1);xrRoutingDraw()}
 var RULE_PRESETS={domain:['geosite:openai','geosite:google','geosite:youtube','geosite:netflix','geosite:spotify','geosite:telegram','geosite:category-ir','geosite:category-ads-all','domain:ir','regexp:\\.ir$'],ip:['geoip:ir','geoip:private','geoip:us','geoip:de','geoip:cn']};
-// a list of things to tick; cls: the class of its boxes. rows: [value, label]
-function xrTicks(cls,rows,on){return '<div class="ckrow">'+rows.map(function(x){return '<label class="chk"'+(x[2]?' data-un="'+esc(x[2])+'"':'')+'><input type="checkbox" class="'+cls+'" value="'+esc(x[0])+'"'+(on.indexOf(x[0])>=0?' checked':'')+'><bdi>'+esc(x[1])+'</bdi></label>'}).join('')+'</div>'}
+// a list of things to tick; cls: the class of its boxes. rows: [value, label]; two: names in two columns (the users)
+function xrTicks(cls,rows,on,two){return '<div class="ckrow'+(two?' two':'')+'">'+rows.map(function(x){return '<label class="chk"'+(x[2]?' data-un="'+esc(x[2])+'"':'')+'><input type="checkbox" class="'+cls+'" value="'+esc(x[0])+'"'+(on.indexOf(x[0])>=0?' checked':'')+'><bdi>'+esc(x[1])+'</bdi></label>'}).join('')+'</div>'}
 function xrTicked(cls){return $$('.'+cls).filter(function(c){return c.checked}).map(function(c){return c.value})}
 function xrRuleEdit(i){var d=XR.d,r=i>=0?Object.assign({},XR.rules[i]):{name:'',domain:'',ip:'',port:'',network:'',protocol:'',inbound:[],users:[],outbound:'direct'},
   chips=function(k){return '<div class="chipset">'+RULE_PRESETS[k].map(function(x){return '<button type="button" class="ltr" data-add="'+k+'" data-v="'+esc(x)+'">+ '+esc(x)+'</button>'}).join('')+'</div>'},area=function(id,label,v,ph){return '<label class="f" for="'+id+'">'+t(label)+'</label><textarea id="'+id+'" rows="3" class="ltr" spellcheck="false" placeholder="'+ph+'">'+esc(v)+'</textarea>'};
@@ -113,7 +113,7 @@ function xrRuleEdit(i){var d=XR.d,r=i>=0?Object.assign({},XR.rules[i]):{name:'',
   '<div class="setf in">'+inField('xu_p',t('Ports'),{val:r.port,ph:'443, 1000-2000'})+selField('xu_net',t('Network'),r.network,[['',t('Any')],['tcp','TCP'],['udp','UDP'],['tcp,udp','TCP + UDP']])+'</div>'+
   '<span class="f">'+t('Sniffed protocol')+'</span>'+xrTicks('xu_pr',['http','tls','quic','bittorrent'].map(function(p){return [p,p]}),(r.protocol||'').split(','))+
   (d.inbounds.length?'<span class="f">'+t('Only from these inbounds')+'</span>'+xrTicks('xu_ib',d.inbounds.map(function(ib){return [ib.id,ib.remark||ib.id]}),r.inbound||[]):'')+
-  ((d.user_list||[]).length?kFold(t('Only for these users'),xrTicks('xu_u',d.user_list.map(function(u){return [String(u.id),u.name]}),(r.users||[]).map(String)),{open:(r.users||[]).length}):'')+
+  ((d.user_list||[]).length?kFold(t('Only for these users'),xrTicks('xu_u',d.user_list.map(function(u){return [String(u.id),u.name]}),(r.users||[]).map(String),1),{open:(r.users||[]).length}):'')+
   kFold(t('Only from these addresses'),'<div class="setf in">'+inField('xu_s',t('Networks of the users (comma between them)'),{val:r.source,ph:'1.2.3.0/24'})+inField('xu_sp',t('Their ports'),{val:r.source_port,ph:'1000-2000'})+'</div>',{open:r.source||r.source_port})+
   mfoot('xu_go',t(i>=0?'Apply':'Add rule')));
  $$('#mbox [data-add]').forEach(function(b){b.onclick=function(){var ta=$(b.dataset.add=='domain'?'#xu_d':'#xu_i'),v=ta.value.trim();if(v.split(/\n/).indexOf(b.dataset.v)<0)ta.value=(v?v+'\n':'')+b.dataset.v}});
