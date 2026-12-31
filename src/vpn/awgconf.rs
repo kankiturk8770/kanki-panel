@@ -240,6 +240,9 @@ const THIRD: &[(&str, &str)] = &[
     ("H3", "3"),
     ("H4", "4"),
     ("RandomTrailers", "on"),
+    // the random length of what customers send and get, bounded: with the trailers alone a bare acknowledgement grows to half
+    // a full packet, which came off the customer's volume (25 MB counted as 28.4). The handshake keeps its long trailers.
+    ("ContentPaddingAddition", "0-64"),
     ("DisableCookies", "on"),
     ("RekeyAfterTime", "100-120"),
     ("RekeyTimeout", "3-7"),
@@ -583,6 +586,9 @@ mod tests {
     #[test]
     fn wireguards_own_headers_only_stand_when_they_are_hidden() {
         let s = fresh(3);
+        // trailers never without the bound: every small packet would grow to half a full one, off the customer's volume
+        assert_eq!(s["RandomTrailers"], "on");
+        assert!(range(&s["ContentPaddingAddition"], 0, 64).is_some_and(|(_, most)| most > 0));
         assert_eq!((s["H1"].as_str(), s["H4"].as_str()), ("1", "4"));
         let mut bare = s.clone();
         bare.remove("HeaderProtectionKey");

@@ -2,7 +2,7 @@
 
 **AmneziaWG**
 - Every server whose AmneziaWG can do it moves to generation 3.1 by itself, once: junk packets, equal S1 to S4, a header protection
-  key with H1 to H4, random trailers, ranges for the timings. A server with an older AmneziaWG updates it first; one that also
+  key with H1 to H4, random trailers, a small random padding, ranges for the timings. A server with an older AmneziaWG updates it first; one that also
   runs a tunnel of its own may ask for one restart («VPN services» says so). What you set by hand afterwards is left alone.
 - The connection starts like the opening of a real website: a complete QUIC greeting (1200 bytes, encrypted as a browser does it)
   with the site's name in it, new for every user, then a second packet of the same connection. The site is `www.google.com` until

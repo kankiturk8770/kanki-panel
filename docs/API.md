@@ -107,7 +107,7 @@ owner's chat; there is no API for them. `GET /api/bot` / `PUT /api/bot` (scope `
 ## 4.6.7 changes
 - `GET /api/trials`: each trial has its `tier` (`basic`, `pro`, `vip`); an ended one stays in the list for two days (`left_s` 0).
 - `POST /tg/api/trial` sends the kinds to choose from into the chat; the account is made there.
-- `POST /api/servers/:key/awg` takes `{"renew": true}` = update the server's AmneziaWG; the server's facts have `awg_renew` (`""`, `running`, or what is left to do).
+- `POST /api/servers/:key/awg` takes `{"renew": true}` = update the server's AmneziaWG; the server's facts have `awg_renew` (null = nothing to say, else `{state, code, tail}` of the update that runs or did not help yet).
 
 ## 3.85.0 changes
 - Mini app `POST /tg/api/buy`: a renewal (`renew`: one of the buyer's own accounts; anyone else's is refused) with a plan (`pid`) or a custom plan (`svc`) of another tier gets `409` before anything is made; an upgrade is the way to another tier.

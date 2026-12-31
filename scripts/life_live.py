@@ -502,9 +502,28 @@ def panel_restart(bys: list[Bystander]) -> None:
     api.must("DELETE", f"/api/users/{u['id']}")
 
 
+def awg_values() -> dict[str, str]:
+    """The values every AmneziaWG config of this server shares with it, as they stand in its own config."""
+    t = Path("/etc/amnezia/amneziawg/awg0.conf").read_text(encoding="utf8")
+    return {k: v for k, v in re.findall(r"^(S[1-4]|H[1-4]|HeaderProtectionKey|RandomTrailers|ContentPaddingAddition)\s*=\s*(.+?)\s*$", t.split("[Peer]")[0], re.M)}
+
+
+def moved_to_31(b: Bystander, old: dict[str, str]) -> None:
+    """A server with older values got the 3.1 ones: a config from before is over, the one of now is not."""
+    now = awg_values()
+    check("awg: a server with older values has the 3.1 ones after the update", all(now.get(k) for k in ("HeaderProtectionKey", "RandomTrailers", "ContentPaddingAddition")), f"{sorted(old)} -> {sorted(now)}")
+    check("awg: … a config from before no longer gets in", until(lambda: b.load.poll() is not None, 60) is not None and not b.client.reaches())
+    b.client.close()
+    b.client = Client("awg", user("bystander"), b.client.ns)
+    check("awg: … and the bystander is back with the config of now", until(b.client.reaches, 30) is not None, b.client.said())
+    b.load = b.client.drip()
+
+
 def update(new: str, bys: list[Bystander]) -> None:
-    """The panel of the last release is replaced by this one while customers of every core are connected, as «Update» does."""
+    """The panel of the last release is replaced by this one while customers of every core are connected, as «Update» does.
+    Nobody is cut off, with one exception: the owner has every server with older AmneziaWG values moved to 3.1, once."""
     ways = [b.way for b in bys]
+    old = awg_values()
     u = user("bystander")
     # 4.2 and older took an account made while Xray runs without a word and did not let it in before Xray's next restart
     stuck = make("stuck")
@@ -518,7 +537,11 @@ def update(new: str, bys: list[Bystander]) -> None:
     # everything the new version looks at, repairs and writes at its start and in its first rounds
     time.sleep(150)
     for b in bys:
-        b.still("the update")
+        if b.way == "awg" and "HeaderProtectionKey" not in old:
+            moved_to_31(b, old)
+        else:
+            b.still("the update")
+    shared = awg_values()
     for way in ways:
         check(f"{way}: the core was not restarted by the update", started(way) == runs[way])
         t = connects(way, u, 30)
@@ -535,6 +558,7 @@ def update(new: str, bys: list[Bystander]) -> None:
     check(f"update: the traffic goes on being counted, once ({grown / MB:.0f} MB in about four minutes)", 2 * MB < grown < 60 * MB)
     for b in bys:
         b.still("the first accounts of the new version")
+    check("awg: its values did not change again", awg_values() == shared)
 
 
 PARTS = ("wg", "awg", "hy2", "xray", "devices-kernel", "devices-user", "admin", "update")
