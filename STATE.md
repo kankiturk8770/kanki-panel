@@ -1,5 +1,10 @@
 # STATE
 
+## 4.6.9 — the admin picks how the tunnel of the Iran subscription link goes
+- `subiran/way.rs`: `SubIran::way` = protocol (every one of a Kanki link), `mode` (reverse: the panel server connects; direct: the Iran server does), `via` (main, or cdn: WSS only) and `port` (0 = `port_for` picks one; `tunnel_port` is the one in use, on the side that listens: `listens`). The default is the way of before (reverse, TCP). `want` builds the tunnel from it and `reconcile_tunnel` holds the controller to that, never to a way of its own; what cannot be applied is said on the page (`tunnel_error`).
+- `PUT /api/sub-iran` takes `way` (absent = it stays); a change of it leaves `ready`, and so the customers' links, alone. `GET` adds `way`, `tunnel_port`, `panel`, `loss` (what the running tunnel measured last, `Route::quality`: it can be «up» and lose everything; the controller's verdict is of ten minutes, so also of the way before) and `cdn` of each server.
+- The tunnels page refuses to change or delete this tunnel (`subiran::keeps_tunnel`, 409): it was put back seconds later. `tunnelapi::routes::through_cdn` = what a CDN can carry, for both.
+
 ## 4.6.8 — AmneziaWG: whole packets through a tunnel, and an update that never costs a server its module
 - `vpn/mtu.rs`: a config and an interface never go below 1280 (`MIN`). What a sync says for `wg0` / `awg0` can (`Plan::tcp`, AmneziaWG's random bytes counted): then only TCP is clamped to it, both ways (`mss_rules`), as a packet that may not be cut would not get into a smaller interface. An agent older than this leaves such a size alone.
 - `install.sh`: `renew_amneziawg` = `awg_source` (PPA, headers of the running and the next kernel) → `awg_fits` (builds a copy in a dkms tree of its own; where that fails the package is held back and nothing changes) → `awg_install` → the module is exchanged. `awg_dkms` writes `/etc/dkms/amneziawg.conf` first: Ubuntu's 5.15 kernels before 5.15.0-94 need it, and a package that 4.6.7 left half installed is finished with it by the first apt call. `os_upgrade` goes the same way.

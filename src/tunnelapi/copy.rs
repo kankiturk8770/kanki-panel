@@ -106,6 +106,19 @@ pub fn test_set_agents(ids: &[&str]) {
     );
 }
 
+/// Tests: the live state of the tunnels as this test thread sees it
+#[cfg(test)]
+pub fn test_set_routes(routes: Vec<super::Route>) {
+    put(
+        begin(),
+        Snapshot {
+            routes,
+            at: 1,
+            ..Default::default()
+        },
+    );
+}
+
 /// Tests: the controller's state as this test thread sees it
 #[cfg(test)]
 pub fn test_set(tunnels: Vec<Tunnel>) {

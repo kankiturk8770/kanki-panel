@@ -256,6 +256,11 @@ fn entry_ports(list: &Value) -> Vec<u16> {
     v
 }
 
+/// Whether a link of this protocol listens on UDP (FakeTCP's packets are TCP on the wire)
+pub(crate) fn link_udp(transport: &str) -> bool {
+    matches!(transport, "kcp" | "hq" | "game")
+}
+
 /// The sockets a tunnel takes: (panel server id, port, udp); `b` = the tunnel as the panel's form sends it
 fn tunnel_needs(b: &Value) -> Vec<(String, u16, bool)> {
     let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
@@ -266,7 +271,7 @@ fn tunnel_needs(b: &Value) -> Vec<(String, u16, bool)> {
     } else {
         entry.clone()
     };
-    let link_udp = matches!(s("transport").as_str(), "kcp" | "hq" | "game");
+    let link_udp = link_udp(&s("transport"));
     let mut v = vec![];
     let mut on_entry = |tcp: &Value, udp: &Value| {
         v.extend(

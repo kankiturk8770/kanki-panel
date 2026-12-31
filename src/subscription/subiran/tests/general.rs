@@ -10,9 +10,10 @@ fn the_panel_dials_the_subscription_domain_not_the_server_address() {
         tunnel_port: 8447,
         token: "t".into(),
         ready: true,
-        tunnel_id: String::new(),
+        ..Default::default()
     };
-    let w = want(&s, "127.0.0.1", 8080).unwrap();
+    let app = crate::test_app();
+    let w = wanted(&app, &s).unwrap().unwrap();
     // the Iran server listens, the panel dials it by the subscription domain
     assert_eq!(w["entry"], "ir2");
     assert_eq!(w["exit"], crate::tunnelapi::PANEL_AGENT);
@@ -47,7 +48,7 @@ fn the_panel_dials_the_subscription_domain_not_the_server_address() {
     t.port = 8448;
     assert!(!same(&t, &w));
     // off: no tunnel at all
-    assert!(want(&SubIran::default(), "127.0.0.1", 8080).is_none());
+    assert!(wanted(&app, &SubIran::default()).unwrap().is_none());
 }
 
 #[test]

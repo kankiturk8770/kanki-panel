@@ -5,6 +5,9 @@
 // what each tunnel is good for, from the lab and the field
 var TSUIT={game:['Good for games','Good on lossy lines','Recommended when packets are lost'],kcp:['Good for games','Good on lossy lines'],faketcp:['Good for games','When UDP is cut or slowed'],hq:['Fast downloads','Hard to block'],h2:['Hard to block','Steady'],
  tcp:['Steady'],wss:['Hard to block','Steady'],'k:awg':['Good for games','Lightest, no extra bytes'],'k:fwd':['Good for games','Lightest, no extra bytes']};
+// the choice of the address the other side connects to: [value, name, the address, can be chosen]
+function viaChips(name,cur,opts){return opts.map(function(o){return '<label class="chk'+(o[3]?'':' dis')+'"><input type="radio" name="'+name+'" value="'+o[0]+'"'+(cur==o[0]?' checked':'')+(o[3]?'':' disabled')+'><span><b>'+t(o[1])+'</b>'+(o[2]?'<small>'+kTech(o[2])+'</small>':'')+'</span></label>'}).join('')}
+function viaHint(tr,cdn){return t(!cdn?'This server has no CDN address: write one in Servers to use it here.':tr!='wss'?'Only the WSS transport goes through a CDN.':'A CDN passes only the ports 443, 2053, 2083, 2087, 2096 and 8443.')}
 function tunPorts(v){return unN(v).split(/[\s,،]+/).filter(Boolean)}
 // pre: what a new one starts with (the exit and the port a core's page asks a tunnel for)
 function tunEdit(id,pre){if(!TN.d)return tunLoad().then(function(){tunEdit(id,pre)}).catch(fail);
@@ -42,9 +45,9 @@ function tunEdit(id,pre){if(!TN.d)return tunLoad().then(function(){tunEdit(id,pr
  // the listening server's main address, its CDN address (a CDN passes only WSS), or one typed by hand
  var via=id?(x.via||'own'):'main',viaDraw=function(){var k=$('#tf_kd').value,ls=tunSrv(k!='fwd'&&$('#tf_md').value=='direct'?$('#tf_ex').value:$('#tf_en').value),cdnOk=k=='link'&&$('#tf_tr').value=='wss'&&!!ls.cdn;
   if(via=='cdn'&&!cdnOk)via='main';
-  $('#tf_via').innerHTML=[['main','Main address',ls.main||ls.host||'',true],['cdn','CDN address',ls.cdn||'',cdnOk],['own','Another address','',true]].map(function(o){return '<label class="chk'+(o[3]?'':' dis')+'"><input type="radio" name="tf_v" value="'+o[0]+'"'+(via==o[0]?' checked':'')+(o[3]?'':' disabled')+'><span><b>'+t(o[1])+'</b>'+(o[2]?'<small>'+kTech(o[2])+'</small>':'')+'</span></label>'}).join('');
+  $('#tf_via').innerHTML=viaChips('tf_v',via,[['main','Main address',ls.main||ls.host||'',true],['cdn','CDN address',ls.cdn||'',cdnOk],['own','Another address','',true]]);
   $('#tf_dlw').hidden=via!='own';
-  $('#tf_vh').textContent=cdnOk?t('A CDN passes only the ports 443, 2053, 2083, 2087, 2096 and 8443.'):!ls.cdn?t('This server has no CDN address: write one in Servers to use it here.'):t('Only the WSS transport goes through a CDN.')};
+  $('#tf_vh').textContent=viaHint(k=='link'?$('#tf_tr').value:'',ls.cdn)};
  $('#tf_via').onchange=function(e){via=e.target.value;viaDraw()};
  ['tf_kd','tf_awr','tf_tr'].forEach(function(i){$('#'+i).onchange=function(){show();viaDraw()}});['tf_en','tf_ex','tf_md'].forEach(function(i){$('#'+i).onchange=viaDraw});show();viaDraw();
  $('#tf_go').onclick=function(){var v=function(i){return $('#'+i).value.trim()},n=function(i){return parseInt(v(i),10)||0},on=function(i){return $('#'+i).checked},k=v('tf_kd'),go=this;

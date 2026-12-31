@@ -26,6 +26,7 @@ mod pass;
 mod relay;
 #[cfg(test)]
 mod tests;
+mod way;
 mod web;
 
 pub use pass::*;
@@ -41,9 +42,6 @@ const TUNNEL_NAME: &str = "subiran";
 const LOCAL_PORT: u16 = 10855;
 
 const DEFAULT_PORT: u16 = 2053;
-
-/// the hidden tunnel's port on the Iran server (the next free one is taken)
-const TUNNEL_PORT: u16 = 8447;
 
 /// paths that are served (the same as on the separate subscription domain)
 /// 3.80: the one-tap client downloads (`clientdl`): their own paths (`clientdl::is_app`), never the
@@ -66,10 +64,15 @@ pub struct SubIran {
     pub server: String,
     pub domain: String,
     pub port: u16,
-    /// the hidden tunnel's listening port on that server
+    /// how the hidden tunnel goes, as the admin chose it
+    pub way: way::Way,
+    /// the hidden tunnel's port on the side that listens
     pub tunnel_port: u16,
     /// the id the kanki-tunnel controller gave the hidden tunnel ("" = none made yet)
     pub tunnel_id: String,
+    /// when the tunnel had measured itself last before it was changed here (the Iran server's clock): that measurement
+    /// is of the old way and says nothing about the one that runs now
+    pub measured: i64,
     pub token: String,
     /// the server served HTTPS once: subscription links use it from then on
     pub ready: bool,
@@ -202,10 +205,12 @@ fn save(app: &App, s: &SubIran) {
     app.db.save_json(SETTING, s);
 }
 
-/// The link is switched off: what is left are the token and the tunnel (`reconcile_tunnel` deletes it by its id)
+/// The link is switched off: what is left are the token, the way chosen for the tunnel, and the tunnel
+/// (`reconcile_tunnel` deletes it by its id)
 fn switched_off(s: SubIran) -> SubIran {
     SubIran {
         token: s.token,
+        way: s.way,
         tunnel_port: s.tunnel_port,
         tunnel_id: s.tunnel_id,
         ..Default::default()
@@ -282,32 +287,29 @@ fn panel_target(app: &App) -> (String, u16) {
     (host, port)
 }
 
-/// Where the panel dials the hidden tunnel: the subscription domain itself. Its A record must point to the Iran
-/// server for the SSL certificate, while the address set on the server for other tunnels may be another name
-/// (a CDN, an old domain) the panel cannot reach the tunnel port on.
-fn dial(s: &SubIran) -> String {
-    format!("{}:{}", s.domain.trim(), s.tunnel_port)
-}
-
-/// The hidden tunnel the controller should hold (None = the relay is off): the Iran server (entry) listens on
-/// `tunnel_port`, the panel dials it by the subscription domain, and the two forwarded ports listen on the Iran
-/// server's loopback only (its HTTPS listener is the only way in)
-fn want(s: &SubIran, host: &str, port: u16) -> Option<Value> {
+/// The hidden tunnel the controller should hold (None = the relay is off), from the Iran server (entry) to the panel
+/// server (exit), the way the admin chose: the side that listens is found at `dial` (`way::address`). Whichever way it
+/// goes, the two forwarded ports listen on the Iran server's loopback only (its HTTPS listener is the only way in)
+fn want(s: &SubIran, dial: &str, host: &str, port: u16) -> Option<Value> {
     if !on(s) || s.tunnel_port == 0 {
         return None;
     }
+    // a CDN finds the server by the names in the request
+    let name = if s.way.via == "cdn" { dial } else { "" };
     Some(json!({
         "name": TUNNEL_NAME,
         "entry": crate::tunnelapi::agent_id(&s.server),
         "exit": crate::tunnelapi::PANEL_AGENT,
         "kind": "link",
-        "mode": "reverse",
-        "transport": "tcp",
+        "mode": s.way.mode,
+        "transport": s.way.transport,
         "port": s.tunnel_port,
         "conns": 4,
         "tcp": [format!("{}:{}", LOCAL_PORT, port), format!("{}:{}", LOCAL_TLS_PORT, PANEL_TLS_PORT)],
         "target": host,
-        "dial": s.domain.trim(),
+        "dial": dial,
+        "host": name,
+        "sni": name,
         "bind": "127.0.0.1",
         "enabled": true,
     }))
@@ -336,30 +338,61 @@ fn same(t: &crate::tunnelapi::Tunnel, w: &Value) -> bool {
         && t.udp.is_empty()
         && t.target == st("target")
         && t.dial == st("dial")
+        && t.host == st("host")
+        && t.sni == st("sni")
         && t.bind == st("bind")
         && t.enabled
 }
 
-/// Stores the controller's id of the hidden tunnel, unless the admin changed the relay meanwhile
-fn keep_id(app: &App, was: &SubIran, id: &str) {
+/// Stores the controller's id of the hidden tunnel. What the admin changed meanwhile stays, and the next round puts
+/// this same tunnel in step with it (one whose id was dropped would stay on the controller and hold the ports)
+fn keep_id(app: &App, id: &str) {
     let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let mut s = settings(app);
-    if s.server == was.server && s.tunnel_port == was.tunnel_port && s.domain == was.domain {
-        s.tunnel_id = id.to_string();
-        save(app, &s);
+    s.tunnel_id = id.to_string();
+    save(app, &s);
+}
+
+/// The controller's tunnel `id` is the one these settings keep
+pub(crate) fn keeps_tunnel(app: &App, id: &str) -> bool {
+    let s = settings(app);
+    on(&s) && !s.tunnel_id.is_empty() && s.tunnel_id == id
+}
+
+/// The hidden tunnel the settings ask for now (None = none)
+fn wanted(app: &App, s: &SubIran) -> Result<Option<Value>, String> {
+    if !on(s) {
+        return Ok(None);
     }
+    let (host, port) = panel_target(app);
+    let dial = way::address(app, s)
+        .map_err(|e| format!("the tunnel of the Iran subscription link: {}", e))?;
+    Ok(want(s, &dial, &host, port))
 }
 
 /// Makes the controller hold the hidden tunnel the settings ask for: added, changed or deleted. Called after each
 /// refresh of the controller's state; nothing is sent while the copy already matches.
 pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
+    let r = put_in_step(app).await;
+    *not_applied().lock().unwrap_or_else(|e| e.into_inner()) =
+        r.as_ref().err().cloned().unwrap_or_default();
+    r
+}
+
+/// Why the controller does not hold the tunnel the settings ask for ("" = it does): the page says it, else what the
+/// admin chose would look applied
+fn not_applied() -> &'static Mutex<String> {
+    static E: Mutex<String> = Mutex::new(String::new());
+    &E
+}
+
+async fn put_in_step(app: &App) -> Result<bool, String> {
     let s = settings(app);
-    let (host, port) = panel_target(app);
-    let w = want(&s, &host, port);
     let snap = crate::tunnelapi::snapshot();
     if snap.at == 0 {
         return Ok(false);
     }
+    let w = wanted(app, &s)?;
     let cur = (!s.tunnel_id.is_empty())
         .then(|| snap.tunnels.iter().find(|t| t.id == s.tunnel_id))
         .flatten();
@@ -369,7 +402,7 @@ pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
     match (w, cur) {
         (None, None) => {
             if !s.tunnel_id.is_empty() {
-                keep_id(app, &s, "");
+                keep_id(app, "");
             }
             Ok(false)
         }
@@ -385,7 +418,7 @@ pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
                 return Err(crate::tunnelapi::client::error_of(code, &v));
             }
             eprintln!("subiran: the hidden tunnel {} is deleted", t.id);
-            keep_id(app, &s, "");
+            keep_id(app, "");
             Ok(true)
         }
         (Some(w), Some(t)) if same(t, &w) => Ok(false),
@@ -412,7 +445,7 @@ pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
                 return Err(crate::tunnelapi::client::error_of(code, &v));
             }
             eprintln!("subiran: the hidden tunnel {} is added", id);
-            keep_id(app, &s, id);
+            keep_id(app, id);
             Ok(true)
         }
     }

@@ -11,7 +11,7 @@ pub mod routes;
 
 pub use copy::{snapshot, Snapshot};
 #[cfg(test)]
-pub use copy::{test_carried, test_set, test_set_agents};
+pub use copy::{test_carried, test_set, test_set_agents, test_set_routes};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -134,6 +134,8 @@ pub struct Route {
     pub up: bool,
     pub entry_status: Value,
     pub exit_status: Value,
+    /// what the running tunnel measured last (once a minute): {at, n, loss, ping, jit, max}, null = not measured yet
+    pub quality: Value,
     pub judged: Judged,
 }
 

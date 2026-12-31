@@ -1,3 +1,14 @@
+# v4.6.9 — pick how the tunnel of the Iran subscription link goes
+
+- The panel always made this tunnel the same way: plain TCP, with the panel server connecting to the Iran server, and it put back
+  whatever was changed by hand. On a line that does not carry that, the tunnel was «up» and lost everything, so the link did not open.
+- **Settings › Addresses › «From an Iran server» › «How the tunnel to the panel goes»**: the protocol (TCP, WSS, KCP, HQ-QUIC, H2,
+  Game-FEC, FakeTCP), which server connects, the main address or the CDN one (only with WSS), and the port (empty = the panel picks a
+  free one). The panel keeps what is picked there and never changes it by itself.
+- **The customers' links stay the same**, and so does the tunnel of everybody who picks nothing.
+- The page says when the tunnel is up but loses its data, and why the last change was not applied.
+- The tunnels page no longer lets this tunnel be changed or deleted there, where it was put back a few seconds later: it says where to go.
+
 # v4.6.8 — AmneziaWG: whole packets through a tunnel, and an update that never costs a server its module
 
 - **AmneziaWG through a tunnel that is AmneziaWG itself** (not one of the Kanki links): the new values of 4.6.7 put 12 to 24 bytes in

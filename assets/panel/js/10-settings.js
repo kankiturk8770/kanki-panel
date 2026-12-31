@@ -80,7 +80,7 @@ function stNet(s){var r=ST.iran||{},c=ST.cdn||{},ir=(r.agents||[]).filter(functi
   kPanel(t('Subscription link of the users'),'<div class="kfinal" id="st_final"></div>'+
    prio(1,t('From an Iran server'),t('For ISPs that block the panel: the subscription opens from an Iran server through a tunnel.'),
     r.error&&!r.agents?'<p class="ferr">'+esc(r.error)+'</p>':'<div class="setf in"><div><label class="f" for="si_srv">'+t('Iran server')+'</label><k-select id="si_srv"><option value="">'+t('Off')+'</option>'+ir.map(function(a){return '<option value="'+esc(a.id)+'" data-cc="IR" data-sub="'+esc(a.ip||'')+'"'+(a.id==r.server?' selected':'')+'>'+esc(a.name)+'</option>'}).join('')+'</k-select>'+(ir.length?'':'<small class="hint">'+t('Add a server inside Iran first (Servers).')+'</small>')+'</div>'+
-     '<div class="si-on setf in">'+inField('si_dom',t('Domain'),{val:r.domain,ph:'sub.example.com'})+inField('si_port',t('Port'),{val:r.port||2053,num:1})+'</div></div><small class="hint" id="si_ip"></small>'+siState(r),!!r.server)+
+     '<div class="si-on setf in">'+inField('si_dom',t('Domain'),{val:r.domain,ph:'sub.example.com'})+inField('si_port',t('Port'),{val:r.port||2053,num:1})+'</div></div><small class="hint" id="si_ip"></small>'+siState(r)+siWay(r),!!r.server)+
    prio(2,t('A separate domain'),t('Only the subscription pages open on it; the panel\'s address stays hidden. SSL comes by itself.'),
     '<div class="setf in">'+inField('sd_in',t('Domain'),{val:s.sub_domain,ph:'sub.example.ir'})+'<div class="kbot"><button type="button" class="b2" id="sd_go">'+ic('lock',15)+'<span>'+t('Get SSL and use it')+'</span></button>'+(s.sub_domain?'<button type="button" class="b2 bd" id="sd_rm">'+t('Remove')+'</button>':'')+'</div></div><small class="hint" id="sd_msg" aria-live="polite"></small>',!!s.sub_domain)+
    prio(3,t('Base address of the links'),t('For example a CDN domain in front of the panel.'),'<div class="setf in">'+inField('st_base','URL',{k:'sub_base',val:s.sub_base,ph:'https://sub.example.com',wide:1})+'</div>',!!s.sub_base)+
@@ -97,15 +97,15 @@ function stDir(){var d=ST.dir||{},l=d.servers||[],st=function(r){return !r.host?
   {open:1,id:'st_dir',sub:t('Point each name at the IP of its server (an A record, without a proxy). Until then the app gets the IP.')+' '+t('Base domain')+': '+kTech(d.base),act:'<button type="button" class="b2 sm" onclick="stDirBase()">'+ic('edit',14)+'<span>'+t('Change the base domain')+'</span></button>'})}
 window.stDirBase=function(){kPrompt(t('Change the base domain'),{label:t('Base domain'),value:(ST.dir&&ST.dir.base)||'',ph:'example.com',hint:t('Empty = the panel domain without its first part')}).then(function(v){if(v===null)return;
  return api('PUT','/api/servers/direct',{base:v}).then(function(d){ST.dir=d;$('#st_dir').outerHTML=stDir();toast(t('Saved'))})}).catch(fail)};
-function stNetWire(s){var sv=$('#si_srv'),on=function(){if(!sv)return;$('.si-on').hidden=!sv.value;var a=((ST.iran||{}).agents||[]).filter(function(x){return x.id==sv.value})[0];$('#si_ip').innerHTML=a?t('The domain\'s A record must point to this server\'s IP')+(a.ip?': '+kTech(a.ip):''):''};
+function stNetWire(s){var sv=$('#si_srv'),way=sv?siWayWire(ST.iran||{}):null,on=function(){if(!sv)return;$('.si-on').hidden=$('#si_way').hidden=!sv.value;var a=((ST.iran||{}).agents||[]).filter(function(x){return x.id==sv.value})[0];$('#si_ip').innerHTML=a?t('The domain\'s A record must point to this server\'s IP')+(a.ip?': '+kTech(a.ip):''):'';way.draw()};
  if(sv)sv.onchange=on;on();stFinalDraw();$('#st_base').addEventListener('input',stFinalDraw);
  $('#sd_go').onclick=function(){var d=$('#sd_in').value.trim();if(!d)return toast(t('Write the domain first'),1);stSub(d)};if($('#sd_rm'))$('#sd_rm').onclick=function(){confirmDo(function(){stSub('')},t('Links on {d} stop opening.').replace('{d}',s.sub_domain))};
  if($('#si_re'))$('#si_re').onclick=function(){var b=this;b.disabled=true;api('POST','/api/tunnels/servers/'+encodeURIComponent(ST.iran.server)+'/ssl-retry').then(function(){toast(t('Sent: the server tries SSL again within a minute'))}).catch(function(e){b.disabled=false;fail(e)})};
- var si=function(){return sv?[sv.value,sv.value?$('#si_dom').value.trim():'',sv.value?+$('#si_port').value||0:0]:null},pc=function(){var e=$('#pc_dom');return e?e.value.trim():null},si0=JSON.stringify(si()),pc0=pc();
+ var si=function(){return sv?[sv.value,sv.value?$('#si_dom').value.trim():'',sv.value?+$('#si_port').value||0:0,sv.value?way.read():null]:null},pc=function(){var e=$('#pc_dom');return e?e.value.trim():null},si0=JSON.stringify(si()),pc0=pc();
  saveBar({read:function(){return [stRead(),$('#st_all').checked,si(),pc()]},undo:function(){stDraw('net')},
-  save:function(){var v=si(),d=pc();if(v&&v[0]&&!v[1])throw new Error(t('Write the domain of the Iran server'));if(v&&v[0]&&!(v[2]>=1&&v[2]<=65535))throw new Error(t('Port')+': 1-65535');
+  save:function(){var v=si(),d=pc();if(v&&v[0]&&!v[1])throw new Error(t('Write the domain of the Iran server'));if(v&&v[0]&&!(v[2]>=1&&v[2]<=65535))throw new Error(t('Port')+': 1-65535');if(v&&v[3]&&!(v[3].port>=0&&v[3].port<=65535))throw new Error(t('Tunnel port')+': 1-65535');
    return stPut(stDiff()).then(function(){return $('#st_all').checked?api('POST','/api/settings/apply-endpoint'):null})
-    .then(function(){return JSON.stringify(v)!==si0?api('PUT','/api/sub-iran',v[0]?{server:v[0],domain:v[1],port:v[2]}:{server:'',domain:''}):null})
+    .then(function(){return JSON.stringify(v)!==si0?api('PUT','/api/sub-iran',v[0]?{server:v[0],domain:v[1],port:v[2],way:v[3]}:{server:'',domain:''}):null})
     .then(function(){return d!==pc0?api('POST','/api/panel-cdn',{domain:d}):null})
     .then(function(x){toast(t(x&&x.through_cdn===false?'Saved, but it does not answer yet: check the DNS record and SSL «Full» in Cloudflare.':'Saved'),x&&x.through_cdn===false?'i':0);return stAgain()})}})}
 function stSub(d){var g=$('#sd_go'),m=$('#sd_msg');g.disabled=true;m.textContent=d?t('Getting the SSL certificate… this can take up to one minute'):'…';
@@ -118,16 +118,35 @@ function siState(r){if(!r.server)return '';var st=r.status||{},cdays=st.cert_end
  if(ok)rows.push(kBadge(t('Working'),'g')+(cdays!==null?' <span class="muted">'+t('SSL ends in {n} days').replace('{n}',cdays)+'</span>':''));
  else rows.push(err?kBadge(t('SSL problem'),'r')+' <span class="ferr">'+esc(t(err))+'</span>':kBadge(t('Waiting'),'y')+' '+t('Waiting for the server: getting SSL and starting the listener…'));
  if(r.mode)rows.push(t('Relay mode')+': '+t({passthrough:'TLS passthrough (the Iran server sees nothing)',acme:'Taking the certificate on the panel…',terminate:'TLS on the Iran server (update its agent for passthrough)'}[r.mode]||'Waiting'));
- if(r.tunnel=='down'||r.tunnel=='missing')rows.push(t('Tunnel to the panel')+': '+kBadge(t(r.tunnel=='missing'?'not made yet':'down'),'r')+siWhy(r));
+ if(r.tunnel)rows.push(t('Tunnel to the panel')+': '+siTunnel(r));
  return '<div class="si-st">'+rows.map(function(x){return '<div>'+x+'</div>'}).join('')+'</div>'+(err?kFold(t('Why SSL is not taken'),'<ul class="klist">'+
    ['The domain\'s A record must point to this Iran server\'s IP, without a CDN.','Port 80 of the server must be open from abroad, in the data center\'s firewall too.','Port 80 busy: the error names the program. If a tunnel carries port 80, take it out of it.','It tries again by itself; after fixing the cause press «Try SSL again».'].map(function(x){return '<li>'+esc(t(x))+'</li>'}).join('')+
    '</ul><button class="b2 sm" type="button" id="si_re">'+ic('refresh',14)+'<span>'+t('Try SSL again')+'</span></button>',{open:1}):'')}
+// the tunnel the link goes through. «Up» alone says little: on some lines it stands and loses everything it carries
+function siTunnel(r){if(r.tunnel!='up')return kBadge(t(r.tunnel=='missing'?'not made yet':'down'),'r')+siWhy(r);
+ var l=Math.round(r.loss||0),no=l>=50,hint=function(x){return '<small class="hint">'+x+'</small>'};
+ return kBadge(t(no?'up, but data does not get through':'up'),no?'r':l>=3?'y':'g')+(l>=3?' '+t('Loss')+' '+kTech(l+'%'):'')+(no?hint(t('Choose another protocol below, or let the other server connect.')):r.loss==null?hint(t('Whether data gets through is measured within a minute; open this page again then.')):'')+
+  (r.tunnel_error?hint(t('The tunnel controller did not take the last change')+' ('+kTech(r.tunnel_error)+')'):'')}
+// how it goes: what the admin picks here is kept as it is
+function siWay(r){var w=r.way||{};return '<div id="si_way">'+kFold(t('How the tunnel to the panel goes'),'<div class="setf in">'+
+   selField('si_tr',t('Transport'),w.transport,TN_TR.map(function(z){return [z[0],z[1],{sub:t(z[2])}]}))+
+   inField('si_tp',t('Tunnel port'),{num:1,val:w.port||'',ph:t('automatic')+(r.tunnel_port?' ('+r.tunnel_port+')':''),hint:t('Empty = the panel picks a free one')})+
+   selField('si_md',t('Who connects'),w.mode,[['direct',t('The Iran server connects to the panel server'),{sub:t('Direct')}],['reverse',t('The panel server connects to the Iran server'),{sub:t('Reverse')}]],{wide:1})+
+   '<fieldset class="wide via"><legend class="f">'+t('The address the other server connects to')+'</legend><div id="si_via" class="kchips"></div><small class="hint" id="si_vh"></small></fieldset></div><p class="hint">'+t('The links of the users stay the same, whatever you choose here. The link stops for a few seconds while the tunnel changes.')+'</p>',{open:r.tunnel!='up'||r.loss>=50})+'</div>'}
+function siWayWire(r){var via=(r.way||{}).via||'main',draw=function(){var tr=$('#si_tr').value,dir=$('#si_md').value=='direct',a=(r.agents||[]).filter(function(x){return x.id==$('#si_srv').value})[0]||{},p=r.panel||{},cdn=dir?p.cdn:a.cdn,ok=tr=='wss'&&!!cdn;
+   if(via=='cdn'&&!ok)via='main';
+   $('#si_via').innerHTML=viaChips('si_v',via,[['main','Main address',dir?p.main:$('#si_dom').value.trim(),true],['cdn','CDN address',cdn,ok]]);$('#si_vh').textContent=viaHint(tr,cdn)};
+ $('#si_tr').onchange=$('#si_md').onchange=draw;$('#si_dom').addEventListener('input',draw);// a port the CDN does not pass gives way to one the panel picks
+ $('#si_via').onchange=function(e){via=e.target.value;var p=$('#si_tp');if(via=='cdn'&&[443,2053,2083,2087,2096,8443].indexOf(+unN(p.value))<0)p.value=''};
+ return {draw:draw,read:function(){return {transport:$('#si_tr').value,mode:$('#si_md').value,via:via,port:parseInt(unN($('#si_tp').value),10)||0}}}}
 // what keeps the tunnel from working, from the controller's side first, then each end's own report
-function siWhy(r){var td=r.tunnel_detail||{},ir=td.iran||{},pn=td.panel||{},ia=td.iran_agent,pa=td.panel_agent,er=function(x){return x?' ('+kTech(x)+')':''},
-  w=!td.configured?t('Tunnels run on the kanki-tunnel controller. Set its address and key first.'):td.controller?t('The tunnel controller does not answer')+er(td.controller):
+function siWhy(r){var td=r.tunnel_detail||{},w=r.way||{},ia=td.iran_agent,pa=td.panel_agent,er=function(x){return x?' ('+kTech(x)+')':''},dir=w.mode=='direct',
+  // the end that listens and the one that connects to it
+  ls=(dir?td.panel:td.iran)||{},ds=(dir?td.iran:td.panel)||{},fill=function(s){return t(s).replace('{a}',kTech(td.dial)).replace('{p}',kTech(td.port+'/'+(td.udp?'UDP':'TCP')))},
+  why=!td.configured?t('Tunnels run on the kanki-tunnel controller. Set its address and key first.'):td.controller?t('The tunnel controller does not answer')+er(td.controller):r.tunnel_error?t('The tunnel controller did not take the last change')+er(r.tunnel_error):
    !ia||!ia.enrolled?t('Install the kanki-tunnel agent on the Iran server (Tunnels › Tunnel agents).'):!pa||!pa.enrolled?t('Install the kanki-tunnel agent on the panel server (Tunnels › Tunnel agents).'):
    !ia.online?t('The Iran server\'s tunnel agent does not answer.'):!pa.online?t('The panel server\'s tunnel agent is not talking to the controller.'):
    r.tunnel=='missing'?t('The panel is making the tunnel on the controller (a few seconds).'):
-   ir.listening===false?t('The Iran server does not listen on port {p}: another program holds it.').replace('{p}',kTech(td.port))+er(ir.error):
-   !pn.links?t('The panel cannot reach {a}: open port {p}/TCP in the Iran data center\'s firewall.').replace('{a}',kTech(td.dial)).replace('{p}',td.port)+er(pn.error):ir.error?esc(ir.error):'';
- return w?'<small class="hint">'+t('Why')+': '+w+'</small>':''}
+   /^cannot listen/.test(ls.error||'')?fill(dir?'The panel server cannot listen on port {p}: another program holds it.':'The Iran server cannot listen on port {p}: another program holds it.')+er(ls.error):
+   !ds.links?fill(w.via=='cdn'?'{a} is not reached through the CDN: in Cloudflare the proxy (orange cloud) must be on, and SSL on Full.':dir?'The Iran server cannot reach {a}: open port {p} in the firewall of the panel server\'s data center.':'The panel cannot reach {a}: open port {p} in the Iran data center\'s firewall.')+er(ds.error):ls.error?esc(ls.error):'';
+ return why?'<small class="hint">'+t('Why')+': '+why+'</small>':''}

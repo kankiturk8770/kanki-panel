@@ -40,7 +40,7 @@ pub(super) async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
     let locs = crate::agents::server_locs(&app);
     let mut agents: Vec<Value> = names
         .iter()
-        .map(|(k, v)| json!({ "id": k, "name": v, "ip": crate::agents::seen_ip(k).unwrap_or_default(), "loc": locs.get(k).map(|x| x.0.clone()).unwrap_or_default() }))
+        .map(|(k, v)| json!({ "id": k, "name": v, "ip": crate::agents::seen_ip(k).unwrap_or_default(), "loc": locs.get(k).map(|x| x.0.clone()).unwrap_or_default(), "cdn": crate::agents::cdn_of(&app, k) }))
         .collect();
     agents.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let status = last_status()
@@ -72,7 +72,8 @@ pub(super) async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
     let detail = if tunnel == "down" || tunnel == "missing" {
         json!({
             "port": s.tunnel_port,
-            "dial": dial(&s),
+            "udp": s.way.udp(),
+            "dial": way::address(&app, &s).unwrap_or_default(),
             "iran": route.map(|r| r.entry_status.clone()).unwrap_or(Value::Null),
             "panel": route.map(|r| r.exit_status.clone()).unwrap_or(Value::Null),
             "iran_agent": agent(&crate::tunnelapi::agent_id(&s.server)),
@@ -89,6 +90,15 @@ pub(super) async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
         "agents": agents, "status": status, "tunnel": tunnel, "tunnel_detail": detail,
         // 3.72: "passthrough" (zero-knowledge), "acme" (the panel is taking its certificate) or "terminate" (HMAC)
         "mode": mode(&s),
+        // 4.6.9: how the tunnel goes: as it was chosen, the port in use, and the panel server's addresses to choose from
+        "way": s.way, "tunnel_port": s.tunnel_port,
+        "panel": { "main": crate::agents::main_of(&app, "local"), "cdn": crate::agents::cdn_of(&app, "local") },
+        // the share the tunnel lost when it measured itself last, within the minute: it can be «up» and carry nothing. Not
+        // the controller's verdict: that is of the last ten minutes, so it still tells the way before the one just chosen
+        "loss": route
+            .filter(|r| r.up && r.entry == crate::tunnelapi::agent_id(&s.server) && r.quality["at"].as_i64() > Some(s.measured))
+            .and_then(|r| r.quality["loss"].as_f64()),
+        "tunnel_error": *not_applied().lock().unwrap_or_else(|e| e.into_inner()),
     }))
     .into_response()
 }
@@ -97,6 +107,7 @@ pub(super) async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
     guard!(app, h, "settings");
     let _g = edit().lock().unwrap_or_else(|e| e.into_inner());
     let mut s = settings(&app);
+    let was = s.clone();
     let server = b["server"].as_str().unwrap_or("").trim().to_string();
     let raw = b["domain"]
         .as_str()
@@ -139,8 +150,8 @@ pub(super) async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
     if taken.contains(&port) || port == LOCAL_PORT {
         return err(StatusCode::BAD_REQUEST, &format!("port {} is already used on that server (another tunnel or the SSL check on port 80); pick another one", port));
     }
-    // the hidden tunnel to the panel already listens on that server's port (it stays while the server stays)
-    if s.server == server && s.tunnel_port != 0 && port == s.tunnel_port {
+    // the hidden tunnel listens on that server's port now
+    if way::listens(&s) == server && !s.way.udp() && s.tunnel_port != 0 && port == s.tunnel_port {
         return err(
             StatusCode::BAD_REQUEST,
             &format!(
@@ -156,10 +167,12 @@ pub(super) async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
             return err(StatusCode::CONFLICT, &e);
         }
     }
-    if s.server != server || s.tunnel_port == 0 || taken.contains(&s.tunnel_port) {
-        s.tunnel_port = (TUNNEL_PORT..TUNNEL_PORT + 100)
-            .find(|p| !taken.contains(p) && *p != port)
-            .unwrap_or(TUNNEL_PORT);
+    // { way }: how the tunnel to the panel goes (an older page does not send it: it stays)
+    if !b["way"].is_null() {
+        s.way = match way::Way::read(&b["way"]) {
+            Ok(w) => w,
+            Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+        };
     }
     if s.token.is_empty() {
         s.token = sha256_hex(&rand_token(40))[..40].to_string();
@@ -169,6 +182,22 @@ pub(super) async fn put_cfg(State(app): St, h: HeaderMap, Json(b): Json<Value>) 
     s.port = port;
     if changed {
         s.ready = false;
+    }
+    if let Err(e) = way::address(&app, &s) {
+        return err(StatusCode::BAD_REQUEST, &e);
+    }
+    s.tunnel_port = match way::port_for(&app, &s) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::CONFLICT, &e),
+    };
+    if s.server != was.server {
+        s.measured = 0;
+    } else if (&s.way, s.tunnel_port, &s.domain) != (&was.way, was.tunnel_port, &was.domain) {
+        let snap = crate::tunnelapi::snapshot();
+        let last = snap.routes.iter().find(|r| r.id == s.tunnel_id);
+        s.measured = last
+            .and_then(|r| r.quality["at"].as_i64())
+            .unwrap_or(s.measured);
     }
     save(&app, &s);
     crate::tunnelapi::wake();

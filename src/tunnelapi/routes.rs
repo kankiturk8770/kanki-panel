@@ -3,6 +3,7 @@
 use super::client::{self, ApiCfg, Client};
 use super::{agent_id, snapshot, Agent, TUNNEL_FIELDS};
 use crate::api::err;
+use crate::cdn::CDN_PORTS;
 use crate::guard;
 use crate::App;
 use axum::extract::{Path, State};
@@ -143,8 +144,25 @@ fn rows(app: &App, s: &super::Snapshot) -> Vec<Value> {
         .collect()
 }
 
-/// The HTTPS ports Cloudflare passes on: a tunnel through the CDN listens on one of them
-const CDN_PORTS: &[u16] = &[443, 2053, 2083, 2087, 2096, 8443];
+/// The CDN domain a tunnel that listens on server `sid` is dialed at, when a CDN can carry it (`port` 0 = not picked yet)
+pub(crate) fn through_cdn(
+    app: &App,
+    sid: &str,
+    transport: &str,
+    port: u64,
+) -> Result<String, String> {
+    let cdn = crate::agents::cdn_of(app, sid);
+    if cdn.is_empty() {
+        return Err("this server has no CDN address: write one in Servers first".into());
+    }
+    if transport != "wss" {
+        return Err("only the WSS transport goes through a CDN".into());
+    }
+    if port != 0 && !CDN_PORTS.iter().any(|p| u64::from(*p) == port) {
+        return Err("a CDN passes only the ports 443, 2053, 2083, 2087, 2096 and 8443".into());
+    }
+    Ok(cdn)
+}
 
 /// `via` of the tunnel form, which address of the listening server the other side dials: "main" its main address, "cdn"
 /// its CDN domain (kept with the server, `agents::cdn_of`). Turned into the fields the controller knows. A tunnel sent
@@ -179,27 +197,16 @@ fn set_via(app: &App, o: &mut serde_json::Map<String, Value>) -> Result<(), Stri
             o.insert("dial".into(), json!(crate::agents::main_of(app, &sid)));
         }
         Some("cdn") => {
-            let cdn = crate::agents::cdn_of(app, &sid);
-            if cdn.is_empty() {
-                return Err("this server has no CDN address: write one in Servers first".into());
-            }
-            if text(o, "transport") != "wss" {
-                return Err("only the WSS transport goes through a CDN".into());
-            }
-            let mut port = o.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
+            let port = o.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
+            let cdn = through_cdn(app, &sid, &text(o, "transport"), port)?;
             if port == 0 {
                 let holds = crate::ports::book(app);
-                port = CDN_PORTS
+                let port = CDN_PORTS
                     .iter()
                     .find(|p| crate::ports::holder(&holds, &sid, **p, false, |_| false).is_none())
                     .map(|p| u64::from(*p))
                     .ok_or("every port a CDN passes is already used on this server")?;
                 o.insert("port".into(), json!(port));
-            }
-            if !CDN_PORTS.iter().any(|p| u64::from(*p) == port) {
-                return Err(
-                    "a CDN passes only the ports 443, 2053, 2083, 2087, 2096 and 8443".into(),
-                );
             }
             for k in ["dial", "host", "sni"] {
                 o.insert(k.into(), json!(cdn));
@@ -289,6 +296,17 @@ async fn add(State(app): St, h: HeaderMap, Json(b): Json<Value>) -> Response {
     pass(r)
 }
 
+/// The tunnel of the Iran subscription link is kept by its own settings: what is changed here would be put back a few
+/// seconds later, so it is refused and says where to change it
+fn kept_elsewhere(app: &App, id: &str) -> Option<Response> {
+    crate::subiran::keeps_tunnel(app, id).then(|| {
+        err(
+            StatusCode::CONFLICT,
+            "this tunnel belongs to the subscription link of the Iran server: change it in Settings › Addresses",
+        )
+    })
+}
+
 async fn edit(
     State(app): St,
     h: HeaderMap,
@@ -298,6 +316,9 @@ async fn edit(
     guard!(app, h, "nodes");
     if !id_ok(&id) {
         return err(StatusCode::BAD_REQUEST, "bad tunnel id");
+    }
+    if let Some(r) = kept_elsewhere(&app, &id) {
+        return r;
     }
     let body = match to_controller(&app, &b, Some(&id)) {
         Ok(v) => v,
@@ -322,6 +343,9 @@ async fn del(State(app): St, h: HeaderMap, Path(id): Path<String>) -> Response {
     guard!(app, h, "nodes");
     if !id_ok(&id) {
         return err(StatusCode::BAD_REQUEST, "bad tunnel id");
+    }
+    if let Some(r) = kept_elsewhere(&app, &id) {
+        return r;
     }
     let ends: Vec<String> = snapshot()
         .tunnels
