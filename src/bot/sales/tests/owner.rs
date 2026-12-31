@@ -51,6 +51,9 @@ async fn every_page_of_the_owner_opens() {
         "a:looks",
         "a:set",
         "a:trial",
+        "tq:vip",
+        "tq:basic",
+        "tq:pro",
         "a:ref",
         "a:apps",
         "a:price",
@@ -108,7 +111,7 @@ async fn a_setting_is_checked_before_it_is_kept() {
         ("ref_pct", "۱۰.0", "10"),
         ("ref_pct", "1e9", "10"),
         ("support", "@help", "@help"),
-        ("trial_mb", "250", "250"),
+        ("trial_pro_mb", "250", "250"),
         (
             "ton_address",
             "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBJ",

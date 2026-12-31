@@ -48,6 +48,13 @@ async fn bot_tour() {
         tap(&bot, c, data).await;
     }
     let trial = db.users_of_tg(c).remove(0);
+    step("تست رایگان › بیشتر از حجم نوع‌های دیگر مصرف شده");
+    db.exec(
+        "UPDATE users SET used_bytes=?1 WHERE id=?2",
+        &[&(900i64 << 20), &trial.id],
+    )
+    .unwrap();
+    tap(&bot, c, "trial").await;
     let volume = |used: i64, left: i64| {
         db.exec(
             "UPDATE users SET used_bytes=?1, expires_at=?2 WHERE id=?3",
@@ -172,6 +179,9 @@ async fn bot_tour() {
         ("مدیر › دکمه‌ی تخفیف کانال › پیش‌نمایش", "g:see"),
         ("مدیر › دکمه‌ی تخفیف کانال › فرستادن", "g:go"),
         ("مدیر › تست رایگان", "a:trial"),
+        ("مدیر › تست رایگان › Kanki VPN", "tq:vip"),
+        ("مدیر › تست رایگان › V2Ray", "tq:basic"),
+        ("مدیر › تست رایگان › آمنزیا و وایرگارد", "tq:pro"),
         ("مدیر › تست رایگان › شروع دوباره برای همه", "tq:new"),
         ("مدیر › پیام به‌روزرسانی اشتراک", "a:upd"),
         ("مدیر › پیام به‌روزرسانی › متن", "upd:note"),

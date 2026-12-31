@@ -28,7 +28,15 @@ async fn each_kind_gives_what_it_says() {
         meet(&bot, c, ["Sara", "Reza", "Mina"][i]);
         tap(&bot, c, "trial").await;
         let t = plain(&last(&log, c));
-        assert!(t.contains("2 گیگ") && t.contains("3 روز"), "{}", t);
+        assert_eq!(
+            (
+                t.matches("2 گیگ · 3 روز").count(),
+                t.matches("500 مگابایت · 2 ساعت").count()
+            ),
+            (1, 2),
+            "{}",
+            t
+        );
         let shown: Vec<String> = buttons(&log, c).into_iter().map(|b| b.1).collect();
         assert_eq!(shown[..3], WAYS.map(|w| w.1.to_string()), "the app first");
         assert!(
@@ -41,8 +49,13 @@ async fn each_kind_gives_what_it_says() {
             (u.tier(), u.strict, u.notes.as_str()),
             (tier, true, "trial")
         );
-        assert_eq!((u.limit_gb, u.max_conn), (2.0, 1));
-        assert_eq!((u.expires_at - now() + 1800) / 3600, 72);
+        let (gb, hours) = if tier == Tier::Vip {
+            (2.0, 72)
+        } else {
+            (500.0 / 1024.0, 2)
+        };
+        assert_eq!((u.limit_gb, u.max_conn), (gb, 1));
+        assert_eq!((u.expires_at - now() + 1800) / 3600, hours);
         let t = last(&log, c);
         let code = u.sub_code();
         assert_eq!(
@@ -59,45 +72,62 @@ async fn each_kind_gives_what_it_says() {
     }
 }
 
-/// While it runs the kind may be changed: the same account and code, with the volume used and the end it had
+/// While it runs the kind may be changed: the same account and code, in the new kind's size, with what was used and the time
+/// that passed counted. So the app's 2 GB and 3 days never become a V2Ray trial of that size.
 #[tokio::test]
-async fn a_running_trial_changes_its_kind_and_nothing_else() {
+async fn a_running_trial_changes_its_kind_and_takes_that_kinds_size() {
     let (bot, log) = bot().await;
     server(&bot);
     let c = 7120;
     meet(&bot, c, "Nima");
     tap(&bot, c, "try:vip").await;
-    let u = bot.db().users_of_tg(c).remove(0);
-    set_user(&bot, u.id, "used_bytes", 700 << 20);
-    set_user(&bot, u.id, "expires_at", now() + 7000);
-    let was = bot.db().user(u.id).unwrap();
+    let was = bot.db().users_of_tg(c).remove(0);
+    let is = || bot.db().user(was.id).unwrap();
+    // an hour in, with 300 MB used
+    let start = now() - 3600;
+    let at = |start: i64, used: i64| {
+        set_user(&bot, was.id, "created_at", start);
+        set_user(&bot, was.id, "used_bytes", used);
+    };
+    at(start, 300 << 20);
     tap(&bot, c, "trial").await;
-    assert!(last(&log, c).contains("تست شما فعال است") && has(&log, c, "try:basic"));
-    tap(&bot, c, "try:basic").await;
-    let is = bot.db().user(u.id).unwrap();
-    assert_eq!((is.tier(), is.strict), (Tier::Basic, true));
-    assert_eq!(
-        (
-            is.used_bytes,
-            is.expires_at,
-            is.limit_gb,
-            &is.code,
-            &is.username
-        ),
-        (
-            was.used_bytes,
-            was.expires_at,
-            was.limit_gb,
-            &was.code,
-            &was.username
-        )
+    let t = plain(&last(&log, c));
+    assert!(
+        t.contains("تست شما فعال است") && t.contains("500 مگابایت · 2 ساعت"),
+        "{}",
+        t
     );
+    assert!(has(&log, c, "try:basic") && has(&log, c, "try:pro"));
+    tap(&bot, c, "try:basic").await;
+    let u = is();
+    assert_eq!((u.tier(), u.strict), (Tier::Basic, true));
+    assert_eq!(
+        (u.limit_gb, u.used_bytes, u.expires_at),
+        (500.0 / 1024.0, 300 << 20, start + 2 * 3600)
+    );
+    assert_eq!((&u.code, &u.username), (&was.code, &was.username));
     assert!(last(&log, c).contains("/sub/h/"));
     // the same kind again: its message, no other account
     tap(&bot, c, "try:basic").await;
     assert_eq!(accounts(&bot, c).len(), 1);
+    // and back
+    tap(&bot, c, "try:vip").await;
+    let u = is();
+    assert_eq!(
+        (u.tier(), u.limit_gb, u.used_bytes, u.expires_at),
+        (Tier::Vip, 2.0, 300 << 20, start + 72 * 3600)
+    );
+    // more was used, or more time passed, than the small kinds have: they are not offered, and an old button changes nothing
+    for (start, used) in [(start, 500 << 20), (now() - 7201, 300 << 20)] {
+        at(start, used);
+        tap(&bot, c, "try:pro").await;
+        let u = is();
+        assert_eq!((u.tier(), u.limit_gb), (Tier::Vip, 2.0));
+        assert!(last(&log, c).contains("تست شما فعال است"));
+        assert!(!has(&log, c, "try:pro") && !has(&log, c, "try:basic"));
+    }
     // over: no kind brings it back
-    set_user(&bot, u.id, "expires_at", now() - 5);
+    set_user(&bot, was.id, "expires_at", now() - 5);
     for (_, data) in WAYS {
         tap(&bot, c, data).await;
         assert!(
@@ -106,8 +136,28 @@ async fn a_running_trial_changes_its_kind_and_nothing_else() {
             data
         );
     }
-    let is = bot.db().user(u.id).unwrap();
-    assert!(is.tier() == Tier::Basic && !is.active());
+    let u = is();
+    assert!(u.tier() == Tier::Vip && !u.active());
+}
+
+/// An app that could not connect uses up no time: another kind starts with all of its own, but what was moved stays counted
+#[tokio::test]
+async fn a_trial_that_was_not_really_tried_starts_anew_as_another_kind() {
+    let (bot, _log) = bot().await;
+    server(&bot);
+    let c = 7130;
+    meet(&bot, c, "Tina");
+    tap(&bot, c, "try:vip").await;
+    let id = bot.db().users_of_tg(c).remove(0).id;
+    set_user(&bot, id, "created_at", now() - 86_400);
+    set_user(&bot, id, "used_bytes", 9 << 20);
+    tap(&bot, c, "try:pro").await;
+    let u = bot.db().user(id).unwrap();
+    assert_eq!((u.tier(), u.used_bytes), (Tier::Pro, 9 << 20));
+    assert!((u.expires_at - now() - 2 * 3600).abs() <= 5);
+    // the offer is for the end of this one, not for the day that passed
+    bot.trial_hook().await;
+    assert_eq!(bot.db().user(id).unwrap().warned & 16, 0);
 }
 
 /// What the mini app asks for: the name checked as in the chat, and the choice in the chat
@@ -197,7 +247,17 @@ async fn the_offer_of_a_trial() {
     server(&bot);
     for (c, name) in [(7951, "Sara"), (7953, "Tara")] {
         meet(&bot, c, name);
-        tap(&bot, c, "try:basic").await;
+        tap(&bot, c, "try:vip").await;
+    }
+    // (a trial of two hours: in its last twenty minutes)
+    meet(&bot, 7955, "Zara");
+    tap(&bot, 7955, "try:basic").await;
+    let z = db.users_of_tg(7955).remove(0).id;
+    for (gone, told) in [(90 * 60, false), (105 * 60, true)] {
+        set_user(&bot, z, "created_at", now() - gone);
+        set_user(&bot, z, "expires_at", now() - gone + 7200);
+        bot.trial_hook().await;
+        assert_eq!(last(&log, 7955).contains("TEST15"), told, "{}", gone);
     }
     let [u, v] = [7951, 7953].map(|c| db.users_of_tg(c).remove(0));
     // not yet: a day in, half the volume left
@@ -267,21 +327,29 @@ async fn everybody_starts_again_once() {
     used(7960);
     db.exec("DELETE FROM settings WHERE k='mig_467_trials'", &[])
         .unwrap();
-    db.set("trial_mb", "500");
-    db.set("trial_hours", "2");
+    let sizes = || WAYS.map(|w| bot.trial_size(w.0));
+    assert_eq!(sizes(), [(2048, 72), (500, 2), (500, 2)]);
+    db.set("trial_mb", "200");
+    db.set("trial_hours", "3");
     db.set("trial_offer_hours", "12");
     db.with(migrate_trials).unwrap();
     assert!(bot.trial_open(7960));
-    assert_eq!(bot.trial_size(), (2048, 72));
+    // the size the owner had set stays the size of what it was for
+    assert_eq!(sizes(), [(2048, 72), (200, 3), (200, 3)]);
+    assert_eq!(
+        (db.get("trial_mb"), db.get("trial_hours")),
+        Default::default()
+    );
     assert_eq!(bot.num_set("trial_offer_hours", 1, 720), 48);
     // what the owner sets from now on, and who had one, stays at every later start
     used(7960);
-    db.set("trial_mb", "1024");
+    db.set("trial_basic_mb", "1024");
     db.with(migrate_trials).unwrap();
-    assert!(!bot.trial_open(7960) && bot.trial_size().0 == 1024);
+    assert!(!bot.trial_open(7960));
+    assert_eq!(sizes(), [(2048, 72), (1024, 3), (200, 3)]);
 }
 
-/// The owner's page: the switches, the size, and a new start for everybody that a customer cannot ask for
+/// The owner's pages: the switches, each kind's size, and a new start for everybody that a customer cannot ask for
 #[tokio::test]
 async fn the_owner_runs_the_trial_from_the_bot() {
     let (bot, log) = bot().await;
@@ -293,19 +361,30 @@ async fn the_owner_runs_the_trial_from_the_bot() {
     tap(&bot, c, "try:vip").await;
     let u = accounts(&bot, c)[0].0;
     set_user(&bot, u, "expires_at", now() - 5);
-    tap(&bot, c, "tq:mb:5120").await;
+    tap(&bot, c, "tq:vip:mb:5120").await;
     tap(&bot, c, "tq:go").await;
-    assert!(bot.trial_size().0 == 2048 && !bot.trial_open(c));
+    assert!(bot.trial_size(Tier::Vip).0 == 2048 && !bot.trial_open(c));
     tap(&bot, ADMIN, "a:trial").await;
     assert!(has(
         &log,
         ADMIN,
         "copy:https://t.me/kanki_test_bot?start=trial"
     ));
-    for d in ["tq:mb:5120", "tq:hours:168", "tq:mb:99999", "tg:trial_pro"] {
+    for d in [
+        "tq:vip:mb:5120",
+        "tq:vip:hours:168",
+        "tq:vip:mb:99999",
+        "tq:vip:x:200",
+        "tq:basic:mb:200",
+        "tg:trial_pro",
+    ] {
         tap(&bot, ADMIN, d).await;
     }
-    assert_eq!(bot.trial_size(), (5120, 168));
+    assert!(has(&log, ADMIN, "tq:pro:mb:500"), "its own page again");
+    assert_eq!(
+        WAYS.map(|w| bot.trial_size(w.0)),
+        [(5120, 168), (200, 2), (500, 2)]
+    );
     assert_eq!(bot.trial_ways(), [Tier::Vip, Tier::Basic]);
     tap(&bot, ADMIN, "tq:new").await;
     assert!(!bot.trial_open(c), "it is asked first");

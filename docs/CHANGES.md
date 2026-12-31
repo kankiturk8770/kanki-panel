@@ -15,9 +15,10 @@
 - «Update your subscription» (in «Message to all»): you write the words, each customer gets them with the ready steps and buttons of
   what they have: refresh in the Kanki app, update in the V2Ray app, or a button that hands over their fresh AmneziaVPN files.
   Preview first, one message a person, and the result at the end. A restart neither loses nor repeats anybody.
-- The free trial has three kinds: Kanki VPN, V2Ray, Amnezia and WireGuard. 2 GB for 3 days on one device; the kind may be changed
-  while it runs, the volume used and the time stay. Everybody starts from zero once with this update, then it is one trial per
-  person. An ended trial stays two days, so the app can say that it ended. All of it is set in the bot.
+- The free trial has three kinds, each with its own size, for one device: Kanki VPN 2 GB for 3 days; V2Ray, and Amnezia and
+  WireGuard, what your trial had until now (500 MB for 2 hours when nothing else was set). The kind may be changed while it runs:
+  it takes the new kind's size, and what was used stays counted. Everybody starts from zero once with this update, then it is one
+  trial per person. An ended trial stays two days, so the app can say that it ended. All of it is set in the bot.
 - The link `?start=trial` opens the trial at once.
 - A discount code and its button in the channel: whoever taps it is in the bot with the discount counted already, only on the service
   the code is for.

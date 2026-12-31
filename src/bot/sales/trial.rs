@@ -1,6 +1,7 @@
 //! «🎁 تست رایگان»: one trial a person, of the kind they choose: the Kanki app (an account with its login code), V2Ray, or
-//! Amnezia and WireGuard. While it runs its kind may be changed: the same account, with what is left of its volume and
-//! time, so a phone the first kind does not fit costs nobody their trial.
+//! Amnezia and WireGuard, each with a size of its own. While it runs its kind may be changed: the same account in the new
+//! kind's size, what was used and the time that passed counted, so a phone the first kind does not fit costs nobody their
+//! trial and nobody gets the bigger size on the smaller kind.
 use super::*;
 use crate::access::Tier;
 use crate::db::TRIAL_KEEP_SECS;
@@ -24,13 +25,18 @@ pub(super) const TRIAL_WAYS: &[(Tier, &str, &str)] = &[
     ),
 ];
 
+/// A trial that moved less than this was not really tried (an app that could not connect moves a little too): another kind
+/// then starts with all of its time. What was moved stays counted, so this cannot be had again and again.
+const UNTRIED_BYTES: i64 = 10 << 20;
+
 /// The offer comes when this part of the volume is used …
 const OFFER_USED: f64 = 0.8;
 /// … or when the last sixth of the time runs, at most this long before the end
 const OFFER_LAST_SECS: i64 = 12 * 3600;
 
-/// Once (4.6.7): the trial starts again for everybody, those who had one too, in its new size. A trial of the old kind
-/// (V2Ray and WireGuard in one account) that still runs keeps both to its end, as an account from before the strict tiers.
+/// Once (4.6.7): the trial starts again for everybody, those who had one too. The one size there was stays the size of what
+/// that trial was, V2Ray and Amnezia / WireGuard; the Kanki app has its own. A trial of the old kind (both in one account)
+/// that still runs keeps both to its end, as an account from before the strict tiers.
 pub(crate) fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     const DONE: &str = "mig_467_trials";
     let done: bool = c.query_row(
@@ -43,7 +49,14 @@ pub(crate) fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     }
     let tx = c.unchecked_transaction()?;
     tx.execute("UPDATE bot_users SET trial_used=0 WHERE trial_used<>0", [])?;
-    // the size and the offer's time set before go back to the defaults (a longer time for the offer stays)
+    for tier in ["basic", "pro"] {
+        // («trial_mb» → «trial_basic_mb»)
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k,v) SELECT 'trial_' || ?1 || substr(k,6), v FROM settings WHERE k IN ('trial_mb','trial_hours') AND TRIM(v)<>''",
+            [tier],
+        )?;
+    }
+    // (the offer lasts longer now; a longer time that was set stays)
     tx.execute(
         "DELETE FROM settings WHERE k IN ('trial_mb','trial_hours') OR (k='trial_offer_hours' AND CAST(v AS INTEGER)<48)",
         [],
@@ -74,6 +87,25 @@ fn ending(u: &User, t: i64) -> bool {
         || (u.expires_at > 0 && u.expires_at - t <= last)
 }
 
+/// A trial's size: megabytes and hours
+pub(super) type Size = (i64, i64);
+
+/// «📦 500 مگابایت · 2 ساعت»
+fn size_line((mb, hours): Size) -> String {
+    format!("📦 {} · {}", mb_fa(mb), hours_fa(hours))
+}
+
+/// When the running trial `u` started and ends as a kind of this size (None = nothing of that kind is left for it)
+fn as_kind(u: &User, (mb, hours): Size, t: i64) -> Option<(i64, i64)> {
+    let start = if u.used_bytes < UNTRIED_BYTES {
+        t
+    } else {
+        u.created_at
+    };
+    let end = start + hours * 3600;
+    (end > t && u.used_bytes < mb << 20).then_some((start, end))
+}
+
 impl Bot {
     /// The kinds a trial can be now: switched on by the owner, and some server takes new accounts of the tier
     pub(super) fn trial_ways(&self) -> Vec<Tier> {
@@ -84,12 +116,11 @@ impl Bot {
             .collect()
     }
 
-    /// A trial's size: megabytes and hours. Enough to see the speed and the ping for some days, not enough to live on
-    pub(super) fn trial_size(&self) -> (i64, i64) {
-        (
-            self.num_set("trial_mb", 10, 10_240),
-            self.num_set("trial_hours", 1, 720),
-        )
+    /// The size of one kind: enough to see the speed and the ping, not enough to live on
+    pub(super) fn trial_size(&self, of: Tier) -> Size {
+        let n =
+            |what: &str, lo, hi| self.num_set(&format!("trial_{}_{}", of.as_str(), what), lo, hi);
+        (n("mb", 10, 10_240), n("hours", 1, 720))
     }
 
     /// One free trial per Telegram account, for everyone (admins too): a flag in bot_users, or an existing trial account.
@@ -141,20 +172,10 @@ impl Bot {
         let (t, mut rows): (String, Kb) = match self.trial_of(uid) {
             Trial::Open => {
                 let ways = self.trial_ways();
-                let (mb, hours) = self.trial_size();
-                let size = [
-                    fact("حجم", &mb_fa(mb)),
-                    fact("اعتبار", &hours_fa(hours)),
-                    fact("کاربر همزمان", "1"),
-                ]
-                .join("\n");
-                let mut parts = vec![self.tx("txt_trial"), size];
-                for (_, _, what) in TRIAL_WAYS.iter().filter(|w| ways.contains(&w.0)) {
-                    parts.push(what.to_string());
-                }
-                // (each kind's name stands over what it is)
-                for (part, to) in parts.iter_mut().skip(2).zip(&ways) {
-                    *part = format!("<b>{}</b>\n{}", tier_name(*to), part);
+                let mut parts = vec![self.tx("txt_trial"), fact("کاربر همزمان", "1")];
+                for (to, _, what) in TRIAL_WAYS.iter().filter(|w| ways.contains(&w.0)) {
+                    let size = size_line(self.trial_size(*to));
+                    parts.push(format!("<b>{}</b>\n{}\n{}", tier_name(*to), size, what));
                 }
                 parts.push("👇 یکی را انتخاب کنید؛ هر نفر یک تست:".into());
                 let rows = ways
@@ -171,16 +192,21 @@ impl Bot {
                 ]
                 .join("\n");
                 let mut rows: Kb = vec![go(u.tier(), "🔑 مشخصات اتصال من")];
+                let mut change = vec![];
                 for to in self.trial_ways().into_iter().filter(|t| *t != u.tier()) {
-                    rows.push(go(to, &format!("🔄 تغییر به {}", ltr(to.label()))));
+                    let size = self.trial_size(to);
+                    if as_kind(&u, size, now()).is_some() {
+                        rows.push(go(to, &format!("🔄 تغییر به {}", ltr(to.label()))));
+                        change.push(format!("<b>{}</b>\n{}", tier_name(to), size_line(size)));
+                    }
                 }
-                let change = if rows.len() > 1 {
-                    "▫️ نوع تست را می‌توانید عوض کنید؛ حجم و زمان همان می‌ماند."
-                } else {
-                    ""
-                };
+                if !change.is_empty() {
+                    let how = "🔄 نوع تست را می‌توانید عوض کنید. حجم و زمان، مال همان نوع می‌شود و مصرف شما حساب می‌ماند:";
+                    change.insert(0, how.into());
+                }
                 rows.push(buy);
-                (page("🎁 تست شما فعال است", &[&facts, change]), rows)
+                let change = change.join("\n\n");
+                (page("🎁 تست شما فعال است", &[&facts, &change]), rows)
             }
             Trial::Over => {
                 let offer = match self.offer(uid).0 {
@@ -222,15 +248,21 @@ impl Bot {
         }
     }
 
-    /// The running trial `id` of `uid` as another kind: the same account and code, with what is left of it
+    /// The running trial `id` of `uid` as another kind: the same account and code in that kind's size (`as_kind`)
     async fn trial_change(&self, uid: i64, chat: i64, mid: i64, id: i64, to: Tier) {
         let protos = self.db().service_protocols(to.as_str());
+        let size = self.trial_size(to);
         let changed = self.db().immediate(|c| {
             let mine = crate::db::txn::user(c, id)
                 .filter(|u| u.notes == "trial" && u.tg_id == uid && u.active());
-            if mine.is_none() {
+            let Some((start, end)) = mine.and_then(|u| as_kind(&u, size, now())) else {
                 return Ok(None);
-            }
+            };
+            c.execute(
+                "UPDATE users SET limit_gb=?1, created_at=?2, expires_at=?3 WHERE id=?4",
+                rusqlite::params![size.0 as f64 / 1024.0, start, end, id],
+            )
+            .map_err(sqlerr)?;
             service_tx(c, id, to.as_str(), &protos, false)?;
             Ok(crate::db::txn::user(c, id))
         });
@@ -260,7 +292,7 @@ impl Bot {
     /// A new trial of the kind `to`; true when the customer got it in the chat (when the bot cannot message them the trial is
     /// not used up)
     pub(super) async fn trial_new(&self, uid: i64, chat: i64, mid: i64, to: Tier) -> bool {
-        let (mb, hours) = self.trial_size();
+        let (mb, hours) = self.trial_size(to);
         let name = match self.cfg_name_for(uid) {
             Some(n) => format!("pick:{}", n),
             None => "auto-test".to_string(),

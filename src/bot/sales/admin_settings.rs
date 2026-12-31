@@ -11,6 +11,10 @@ enum Kind {
 }
 use Kind::{Free, Whole};
 
+/// (the same words for each kind of trial: the page it is on names the kind)
+const TRIAL_MB: &str = "حجم تست (مگابایت؛ هر گیگ 1024)";
+const TRIAL_HOURS: &str = "مدت تست (ساعت)";
+
 /// (key, its page, its name, what it may be)
 const FIELDS: &[(&str, &str, &str, Kind)] = &[
     ("support", "a:set", "پشتیبانی (@آیدی یا لینک)", Free),
@@ -60,13 +64,12 @@ const FIELDS: &[(&str, &str, &str, Kind)] = &[
         "نرخ دستی دلار به تومان (وقتی بازار جواب ندهد)",
         Free,
     ),
-    (
-        "trial_mb",
-        "a:trial",
-        "حجم تست (مگابایت؛ هر گیگ 1024)",
-        Whole(10_240),
-    ),
-    ("trial_hours", "a:trial", "مدت تست (ساعت)", Whole(720)),
+    ("trial_vip_mb", "tq:vip", TRIAL_MB, Whole(10_240)),
+    ("trial_vip_hours", "tq:vip", TRIAL_HOURS, Whole(720)),
+    ("trial_basic_mb", "tq:basic", TRIAL_MB, Whole(10_240)),
+    ("trial_basic_hours", "tq:basic", TRIAL_HOURS, Whole(720)),
+    ("trial_pro_mb", "tq:pro", TRIAL_MB, Whole(10_240)),
+    ("trial_pro_hours", "tq:pro", TRIAL_HOURS, Whole(720)),
     (
         "trial_offer_pct",
         "a:trial",
@@ -122,9 +125,9 @@ const SWITCHES: &[(&str, &str, &str)] = &[
     ("warn_on", "a:set", "یادآوری تمدید"),
     ("mini_menu", "a:set", "دکمه‌ی مینی‌اپ"),
     ("trial_on", "a:trial", "تست رایگان"),
-    ("trial_vip", "a:trial", "Kanki VPN"),
-    ("trial_basic", "a:trial", "V2Ray"),
-    ("trial_pro", "a:trial", "آمنزیا و وایرگارد"),
+    ("trial_vip", "tq:vip", "Kanki VPN"),
+    ("trial_basic", "tq:basic", "V2Ray"),
+    ("trial_pro", "tq:pro", "آمنزیا و وایرگارد"),
     ("card_on", "a:pay", "کارت به کارت"),
     ("ton_on", "a:pay", "TON"),
     ("stars_on", "a:pay", "استارز"),
@@ -173,10 +176,11 @@ impl Bot {
         self.goto(uid, chat, mid, s.1).await
     }
 
-    /// The page behind a button's data («a:pay», «bv:buy», «tv:welcome»)
+    /// The page behind a button's data («a:pay», «tq:vip», «bv:buy», «tv:welcome»)
     async fn goto(&self, uid: i64, chat: i64, mid: i64, to: &str) {
         match to.split_once(':').unwrap_or((to, "")) {
             ("a", page) => self.admin_page(uid, chat, mid, page).await,
+            ("tq", kind) => self.trial_set(chat, mid, kind).await,
             ("bv", k) => self.button_page(chat, mid, k).await,
             (_, k) => self.text_page(chat, mid, k).await,
         }
@@ -404,7 +408,13 @@ mod tests {
     /// A button's data can carry any key: only the bot's own settings are ever typed, never the panel's
     #[test]
     fn only_the_bots_own_settings_are_typed() {
-        for k in ["support", "ton_address", "welcome", "btn_buy", "trial_mb"] {
+        for k in [
+            "support",
+            "ton_address",
+            "welcome",
+            "btn_buy",
+            "trial_pro_mb",
+        ] {
             assert!(typed(k), "{}", k);
         }
         for k in [
@@ -424,7 +434,10 @@ mod tests {
     /// Every setting's page is one the menu knows
     #[test]
     fn every_setting_has_its_page() {
-        let pages = ["a:set", "a:pay", "a:trial", "a:ref", "a:apps", "a:price"];
+        let pages = [
+            "a:set", "a:pay", "a:trial", "a:ref", "a:apps", "a:price", "tq:vip", "tq:basic",
+            "tq:pro",
+        ];
         let all = FIELDS
             .iter()
             .map(|f| f.1)

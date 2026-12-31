@@ -4,8 +4,9 @@ use super::*;
 /// The buttons that change something (a button that starts like this); every other one only opens a page
 const CHANGES: &[&str] = &[
     "tg:",
-    "tq:mb:",
-    "tq:hours:",
+    "tq:vip:",
+    "tq:basic:",
+    "tq:pro:",
     "tq:go",
     "rs:",
     "bix:",
