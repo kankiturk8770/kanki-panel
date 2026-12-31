@@ -59,7 +59,7 @@ fn the_strict_column_keeps_old_accounts_and_plan_names_are_cleaned_once() {
     assert_eq!(clean_plan_name("30 گیگ · 30 روزه · 1 کاربر"), None);
 }
 
-fn temp_db() -> (std::path::PathBuf, Db) {
+pub(super) fn temp_db() -> (std::path::PathBuf, Db) {
     let dir = std::env::temp_dir().join(format!("kanki-db-test-{}", crate::util::rand_token(8)));
     std::fs::create_dir_all(&dir).unwrap();
     let db = Db::open(dir.join("kanki.db").to_str().unwrap());

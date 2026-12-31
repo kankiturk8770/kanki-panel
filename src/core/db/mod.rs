@@ -2,9 +2,12 @@
 use crate::util::now;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 mod accounts;
+#[cfg(test)]
+mod accounts_tests;
 mod migrate;
 mod model;
 mod settings;

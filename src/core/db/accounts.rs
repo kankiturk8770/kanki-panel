@@ -124,13 +124,30 @@ impl Db {
     /// A trial whose owner has an order that is not settled yet (a receipt waiting for approval, a payment
     /// being checked) is kept: the order may renew exactly this account.
     pub fn finished_trials(&self) -> Vec<User> {
-        self.users().into_iter().filter(|u| u.notes == "trial" && (u.expired() || u.over_quota())).filter(|u| {
-            let open: i64 = self.with(|c| c.query_row(
-                "SELECT (SELECT COUNT(*) FROM orders WHERE status IN ('pending','waiting','error') AND (target=?1 OR (?2<>0 AND tg_id=?2)))
-",
-                params![u.id, u.tg_id], |r| r.get(0)).unwrap_or(1));
-            open == 0
-        }).collect()
+        let over: Vec<User> = self
+            .users()
+            .into_iter()
+            .filter(|u| u.notes == "trial" && (u.expired() || u.over_quota()))
+            .collect();
+        if over.is_empty() {
+            return over;
+        }
+        // read once for all of them; orders that cannot be read are not «no orders»
+        let open = self.rows(
+            "SELECT target, tg_id FROM orders WHERE status IN ('pending','waiting','error')",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        );
+        let (accounts, buyers): (HashSet<i64>, HashSet<i64>) = match open {
+            Ok(v) => v.into_iter().unzip(),
+            Err(e) => {
+                eprintln!("db: the open orders: {}; no finished trial is taken now", e);
+                return vec![];
+            }
+        };
+        over.into_iter()
+            .filter(|u| !accounts.contains(&u.id) && (u.tg_id == 0 || !buyers.contains(&u.tg_id)))
+            .collect()
     }
 
     /// Creates a user. An empty username (or "auto") gives USER<n>; "auto-test" gives USER<n>-TEST
@@ -149,7 +166,9 @@ impl Db {
         tg_id: i64,
     ) -> Result<User, String> {
         let _g = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        self.with(|c| {
+        // the account and the note that its number is new (`fresh_numbers`) together, or neither: without the note it
+        // would inherit what a server's Xray counted for the last one of this number
+        self.immediate(|c| {
             txn::create_user(
                 c, username, limit_gb, days, max_conn, protocols, nodes, notes, tg_id,
             )
@@ -169,7 +188,7 @@ impl Db {
     /// A trial that is bought / renewed / extended becomes a normal account (never deleted as a finished trial);
     /// an old style name USER<n>-TEST becomes USER<n>.
     pub fn promote_trial(&self, id: i64) {
-        if let Err(e) = self.with(|c| txn::promote_trial(c, id)) {
+        if let Err(e) = self.immediate(|c| txn::promote_trial(c, id)) {
             eprintln!("promote trial {}: {}", id, e);
         }
     }
@@ -184,13 +203,14 @@ impl Db {
     /// days 0 = no end date, GB 0 = unlimited volume. An unlimited account renewed with a limited plan
     /// gets the plan's GB on top of what it already used, so it is not cut off right after paying.
     pub fn renew_plan(&self, id: i64, days: i64, gb: f64) -> Result<(), String> {
-        self.with(|c| txn::renew_plan(c, id, days, gb))
+        // (read and written in one transaction, like `extend`)
+        self.immediate(|c| txn::renew_plan(c, id, days, gb))
     }
 
     /// هدیه (جبران قطعی): روز به انقضا و حجم به سقف اضافه می‌شود، ولی زمان یا حجم نامحدود
     /// نامحدود می‌ماند (برخلاف extend که از نامحدود، محدود می‌سازد). true = چیزی عوض شد.
     pub fn gift(&self, id: i64, days: i64, add_gb: f64) -> Result<bool, String> {
-        self.with(|c| txn::gift(c, id, days, add_gb))
+        self.immediate(|c| txn::gift(c, id, days, add_gb))
     }
 
     /// Removes a user completely: account, keys / peers and rejected orders. Every other order stays but
