@@ -1,3 +1,9 @@
+# v4.6.8 — the Iran subscription link goes through the CDN
+
+- When the panel server has a CDN domain (Servers), the hidden tunnel of the Iran subscription link goes through it, and the Iran
+  server is the one that connects. On a line where the old tunnel was «up» but carried nothing, the link opens again. Customers'
+  links stay the same. Without a CDN domain nothing changes.
+
 # v4.6.7 — AmneziaWG 3.1 on every server, three kinds of free trial, and one message that gets every customer updated
 
 **AmneziaWG**

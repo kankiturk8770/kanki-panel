@@ -1,5 +1,8 @@
 # STATE
 
+## 4.6.8 — the subscription link's tunnel through the CDN
+- `subiran::want(.., cdn)`: with a CDN domain on the panel server (`agents::cdn_of("local")`) the hidden tunnel is `direct` over WSS, the Iran server dials the panel through the CDN; without one it is `reverse` over TCP as before. `cdn_port` keeps the port it has, never 443. `reconcile_tunnel` changes it by itself when the domain is set or removed.
+
 ## 4.6.7 — AmneziaWG 3.1 by itself, three kinds of trial, the update message
 - `vpn/awgconf.rs`: `fresh(3)` = the official 3.1 set (H1 to H4 = 1 to 4 only together with `HeaderProtectionKey`). `newest()` / `level()` are measured again when another module or `awg` is running. `vpn/awgsign.rs` makes I1 and I2 (`quic`: a real Initial, RFC 9001, coalesced with 0-RTT; `dns`, `stun`), the same ones for the same key and site; `corecfg.rs` `awg_sign` empty = automatic = QUIC from generation 2 on.
 - `servers/awgset.rs` `renew_awg_loop`: a server of level 3 or more with older values gets `fresh(3)` once (`awg_settled`), `take_news` tells the owner once (`awg_news`). `servers/cores.rs` `renew_amneziawg` updates the packages (install.sh with `KANKI_AWG_RENEW`), at most once a day; the module is never taken out while another interface uses it.

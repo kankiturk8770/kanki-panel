@@ -69,10 +69,14 @@ pub(super) async fn get_cfg(State(app): St, h: HeaderMap) -> Response {
             .find(|a| a.id == id)
             .map(|a| json!({ "enrolled": a.enrolled, "online": a.online(now) }))
     };
+    let held = snap
+        .tunnels
+        .iter()
+        .find(|t| !s.tunnel_id.is_empty() && t.id == s.tunnel_id);
     let detail = if tunnel == "down" || tunnel == "missing" {
         json!({
-            "port": s.tunnel_port,
-            "dial": dial(&s),
+            "port": held.map_or(s.tunnel_port, |t| t.port),
+            "dial": held.map_or_else(|| dial(&s), |t| format!("{}:{}", t.dial, t.port)),
             "iran": route.map(|r| r.entry_status.clone()).unwrap_or(Value::Null),
             "panel": route.map(|r| r.exit_status.clone()).unwrap_or(Value::Null),
             "iran_agent": agent(&crate::tunnelapi::agent_id(&s.server)),

@@ -292,11 +292,14 @@ fn dial(s: &SubIran) -> String {
 /// The hidden tunnel the controller should hold (None = the relay is off): the Iran server (entry) listens on
 /// `tunnel_port`, the panel dials it by the subscription domain, and the two forwarded ports listen on the Iran
 /// server's loopback only (its HTTPS listener is the only way in)
-fn want(s: &SubIran, host: &str, port: u16) -> Option<Value> {
+///
+/// `cdn`: the panel server's own CDN domain and the port it listens on behind it. Then the Iran server dials the panel
+/// through the CDN: a line on which what an Iran server answers abroad gets lost still carries what it opens itself.
+fn want(s: &SubIran, host: &str, port: u16, cdn: Option<(&str, u16)>) -> Option<Value> {
     if !on(s) || s.tunnel_port == 0 {
         return None;
     }
-    Some(json!({
+    let mut w = json!({
         "name": TUNNEL_NAME,
         "entry": crate::tunnelapi::agent_id(&s.server),
         "exit": crate::tunnelapi::PANEL_AGENT,
@@ -310,7 +313,24 @@ fn want(s: &SubIran, host: &str, port: u16) -> Option<Value> {
         "dial": s.domain.trim(),
         "bind": "127.0.0.1",
         "enabled": true,
-    }))
+    });
+    if let Some((domain, cdn_port)) = cdn {
+        w["mode"] = json!("direct");
+        w["transport"] = json!("wss");
+        w["port"] = json!(cdn_port);
+        for k in ["dial", "host", "sni"] {
+            w[k] = json!(domain);
+        }
+    }
+    Some(w)
+}
+
+/// The port behind the panel server's CDN domain: the one the tunnel has already, else the first nobody holds. Not
+/// 443: in Cloudflare's «Flexible» mode that one arrives at the server on port 80.
+fn cdn_port(now: Option<u16>, taken: impl Fn(u16) -> bool) -> Option<u16> {
+    let fits = |p: &u16| *p != 443 && !taken(*p);
+    now.filter(|p| crate::cdn::CDN_PORTS.contains(p) && fits(p))
+        .or_else(|| crate::cdn::CDN_PORTS.into_iter().find(fits))
 }
 
 /// The controller's tunnel `t` is the one `w` asks for (its ends are panel server ids)
@@ -336,6 +356,8 @@ fn same(t: &crate::tunnelapi::Tunnel, w: &Value) -> bool {
         && t.udp.is_empty()
         && t.target == st("target")
         && t.dial == st("dial")
+        && t.host == st("host")
+        && t.sni == st("sni")
         && t.bind == st("bind")
         && t.enabled
 }
@@ -355,7 +377,6 @@ fn keep_id(app: &App, was: &SubIran, id: &str) {
 pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
     let s = settings(app);
     let (host, port) = panel_target(app);
-    let w = want(&s, &host, port);
     let snap = crate::tunnelapi::snapshot();
     if snap.at == 0 {
         return Ok(false);
@@ -363,6 +384,23 @@ pub async fn reconcile_tunnel(app: &App) -> Result<bool, String> {
     let cur = (!s.tunnel_id.is_empty())
         .then(|| snap.tunnels.iter().find(|t| t.id == s.tunnel_id))
         .flatten();
+    let domain = crate::agents::cdn_of(app, "local");
+    let cdn = if domain.is_empty() || !on(&s) {
+        None
+    } else {
+        let holds = crate::ports::book(app);
+        let taken = |p: u16| {
+            crate::ports::holder(&holds, "local", p, false, |h| {
+                !s.tunnel_id.is_empty() && h.id == s.tunnel_id
+            })
+            .is_some()
+        };
+        let now = cur.filter(|t| t.mode == "direct").map(|t| t.port);
+        let p = cdn_port(now, taken)
+            .ok_or("every port a CDN passes is already used on the panel server")?;
+        Some((domain.as_str(), p))
+    };
+    let w = want(&s, &host, port, cdn);
     let Some(c) = crate::tunnelapi::client::Client::of(app)? else {
         return Ok(false);
     };

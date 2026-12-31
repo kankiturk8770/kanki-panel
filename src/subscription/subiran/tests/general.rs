@@ -12,7 +12,7 @@ fn the_panel_dials_the_subscription_domain_not_the_server_address() {
         ready: true,
         tunnel_id: String::new(),
     };
-    let w = want(&s, "127.0.0.1", 8080).unwrap();
+    let w = want(&s, "127.0.0.1", 8080, None).unwrap();
     // the Iran server listens, the panel dials it by the subscription domain
     assert_eq!(w["entry"], "ir2");
     assert_eq!(w["exit"], crate::tunnelapi::PANEL_AGENT);
@@ -47,7 +47,45 @@ fn the_panel_dials_the_subscription_domain_not_the_server_address() {
     t.port = 8448;
     assert!(!same(&t, &w));
     // off: no tunnel at all
-    assert!(want(&SubIran::default(), "127.0.0.1", 8080).is_none());
+    assert!(want(&SubIran::default(), "127.0.0.1", 8080, None).is_none());
+}
+
+#[test]
+fn with_a_cdn_domain_the_iran_server_dials_the_panel_through_it() {
+    let s = SubIran {
+        server: "ir2".into(),
+        domain: "s1s.example.shop".into(),
+        port: 2053,
+        tunnel_port: 8447,
+        ..Default::default()
+    };
+    let w = want(&s, "127.0.0.1", 8080, Some(("p.example.com", 8443))).unwrap();
+    assert_eq!(w["mode"], "direct");
+    assert_eq!(w["transport"], "wss");
+    assert_eq!(w["port"], 8443);
+    for k in ["dial", "host", "sni"] {
+        assert_eq!(w[k], "p.example.com", "{}", k);
+    }
+    // still only the Iran server's loopback
+    assert_eq!(w["bind"], "127.0.0.1");
+    let mut t: crate::tunnelapi::Tunnel = serde_json::from_value(w.clone()).unwrap();
+    t.exit = "local".into();
+    assert!(same(&t, &w));
+    // the CDN domain is taken away: the tunnel goes back, nothing of it stays
+    assert!(!same(&t, &want(&s, "127.0.0.1", 8080, None).unwrap()));
+    t.host = String::new();
+    assert!(!same(&t, &w));
+}
+
+#[test]
+fn the_port_behind_the_cdn_stays_and_is_never_443() {
+    assert_eq!(cdn_port(None, |_| false), Some(2053));
+    assert_eq!(cdn_port(None, |p| p == 2053), Some(2083));
+    assert_eq!(cdn_port(Some(8443), |_| false), Some(8443));
+    assert_eq!(cdn_port(Some(8443), |p| p == 8443), Some(2053));
+    // the port of the old way, and the one Cloudflare may send to port 80
+    assert_eq!(cdn_port(Some(8447), |_| false), Some(2053));
+    assert_eq!(cdn_port(None, |p| p != 443), None);
 }
 
 #[test]
