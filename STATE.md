@@ -1,5 +1,13 @@
 # STATE
 
+## 4.6.6 — nobody closes a port alone, nothing is half done, and people in two columns
+- `fw/`: without `fw.json.lock` nothing is changed: `sync`, `close_unused`, `guard_tick` and `report` leave the round and put it into `fw/left.rs` (`Left`); `again_loop` (panel and agent) takes it up every `AGAIN_SECS`. Every ufw call goes through `ufw.rs` `ufw()`.
+- `db/accounts.rs`: whatever reads an account and writes what follows from it (`create_user`, `promote_trial`, `renew_plan`, `gift`) runs in `immediate` (`BEGIN IMMEDIATE`), never in `with`. `finished_trials` reads the open orders once; orders that do not read = no trial is taken.
+- Online: `live::snapshot(app)` is made once per answer (`UserViewCtx.live`). Lists, the overview, the trials and the account page run off the async workers (`users.rs` `off_workers`). `sub_page_of` reads the usable servers and the V2Ray links once (`Usable`).
+- Written once a minute: `last_seen` of who is online (`status.rs` `note_seen`, all in one transaction; whom `usage::count_report` counted has it already) and an app's last visit (`subscription/noted.rs`, forgotten when the account or its code goes).
+- `servers/ports.rs` `tunnel_needs`: an AmneziaWG tunnel of kanki-tunnel 4.3.5 takes its UDP port on both ends, a wrapped one the link port and the port of the wrap too. `tunnel_fits` counts what the present config names as well (an older controller names one end).
+- Page: every account is online or offline, and «Finished» is whoever is not active (`ustate != 'active'`, a disabled one too). People stand in two equal columns from 620 px (`.uchips`, `.trls`, `.trul`, `.ugrid2`, `.ckrow.two`; `panel-audit.js` measures it), a page is at most 1120 px wide (`.ku`).
+
 ## 4.6.5 — the tunnel's ports are read once, under its lock
 - `util::SharedLock` (`LOCK_SH | LOCK_NB`): `fw::tunnel_wants` takes kanki-tunnel's `fw.json.lock` before its state, as the tunnel does with ours, and whoever closes ports or turns the guard on (`sync`, `close_unused`, `guard_tick`) holds it to the end. Neither side waits for the other's lock, so they cannot block each other. Lock busy = the ports are unknown = nothing is closed and the guard is not turned on this round.
 - `labeled_with`, `needed_with`, `unused_with` are handed the tunnels' ports. They read them again by themselves: when that second read failed, every tunnel port counted as needed by nobody. `report` and `udp_in_use` only look: one read, no lock (`tunnel_ports`).

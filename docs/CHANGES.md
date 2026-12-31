@@ -1,3 +1,19 @@
+# v4.6.6 — faster with many users, and every list of users in two columns
+
+- «Users» has four states now: Online, Offline, All and Finished. A user who was switched off was in none of the lists but «All»;
+  they are now with the finished ones, next to the expired and the ones out of volume.
+- Users stand in two equal columns on every page: the list, the trials, the usage in «Traffic», who is online with Xray, the links of
+  an inbound, the users to choose for an inbound or a rule, and the devices of a user. On a phone it is one column.
+- Wide screens show more: a page is up to 1120 px wide. Before, it stayed under 984 px beside the menu.
+- Straightened: the cards in a row end at the same height, a user without a volume limit has a dash in place of nothing, connections
+  read «now / allowed» in both languages, the numbers under the dashboard's meters stand under their percentage, and the bar of a
+  trial's usage is back.
+- Two purchases, a gift and a renewal at the same moment all count. Before, one could overwrite the other.
+- The firewall is never changed while another program holds it. What could not be done is done within a minute.
+- A panel with many users is much lighter: who is online is worked out once per page, a visit of an app is written once a minute, and
+  a long list no longer holds up the other requests.
+- AmneziaWG tunnels of kanki-tunnel 4.3.5: the panel keeps their UDP port free on both servers, so nothing else is put on it.
+
 # v4.6.5 — the firewall and the tunnel no longer get in each other's way
 
 - The panel and the tunnel program on the same server change the firewall one after the other. While the tunnel program works on
