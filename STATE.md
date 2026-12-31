@@ -1,7 +1,9 @@
 # STATE
 
-## 4.6.8 — full packets go whole through an AmneziaWG tunnel again
+## 4.6.8 — AmneziaWG: whole packets through a tunnel, and an update that never costs a server its module
 - `vpn/mtu.rs`: a config and an interface never go below 1280 (`MIN`). What a sync says for `wg0` / `awg0` can (`Plan::tcp`, AmneziaWG's random bytes counted): then only TCP is clamped to it, both ways (`mss_rules`), as a packet that may not be cut would not get into a smaller interface. An agent older than this leaves such a size alone.
+- `install.sh`: `renew_amneziawg` = `awg_source` (PPA, headers of the running and the next kernel) → `awg_fits` (builds a copy in a dkms tree of its own; where that fails the package is held back and nothing changes) → `awg_install` → the module is exchanged. `awg_dkms` writes `/etc/dkms/amneziawg.conf` first: Ubuntu's 5.15 kernels before 5.15.0-94 need it, and a package that 4.6.7 left half installed is finished with it by the first apt call. `os_upgrade` goes the same way.
+- `renew_due`: a failed update is tried once a day, and at once by a new version of the program (`version` in `setup::Job`'s state). `scripts/old_kernels.sh` (`live.yml`, Ubuntu 22.04) builds the PPA's package for 5.15.0-25 and 5.15.0-91.
 - `vpn/awgconf.rs` `DATA_PAD`: `S4` of a new set is 12 to 20, what a config of 1280 leaves free in an AmneziaWG link of the default size (`tunnelapi::AWG_MTU`). 4.6.7 went up to 24; servers that have it keep it, a change would cost every customer a new file.
 
 ## 4.6.7 — AmneziaWG 3.1 by itself, three kinds of trial, the update message

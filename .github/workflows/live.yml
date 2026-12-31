@@ -91,6 +91,17 @@ jobs:
           path: target/debug/kanki-panel
           retention-days: 3
 
+  # the newest AmneziaWG built for the oldest kernels a server can have, by the dkms of Ubuntu 22.04
+  old-kernels:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: AmneziaWG on old kernels
+        run: sudo scripts/old_kernels.sh
+
   # the panel installed on a throwaway machine, every core switched on and used by a client (cores), and the life of an
   # account on each of them: made, used up, renewed, re-keyed, on two devices, deleted, while others stay connected
   live:

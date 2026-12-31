@@ -41,7 +41,8 @@ impl Job {
         }
     }
 
-    /// The last run: {req, started, state: running|done|failed, code, tail} (Null = none)
+    /// The last run: {req, started, version (of the program that started it), state: running|done|failed, code, tail}
+    /// (Null = none)
     pub fn status(&self) -> Value {
         let read = |ext: &str| std::fs::read_to_string(self.file(ext)).ok();
         let Some(v) = read("json").and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
@@ -109,7 +110,7 @@ impl Job {
         // marked as started only once it really started (a failed start is tried again)
         crate::util::write_private(
             &self.file("json"),
-            &json!({ "req": req, "started": crate::util::now() }).to_string(),
+            &json!({ "req": req, "started": crate::util::now(), "version": env!("CARGO_PKG_VERSION") }).to_string(),
         )
         .map_err(|e| io("state file", e))
     }
@@ -220,21 +221,184 @@ mod tests {
         let at = SH
             .find(&format!("\n{}(){{", name))
             .unwrap_or_else(|| panic!("no {}", name));
-        let end = SH[at..].find("\n}\n").expect("its end");
-        SH[at..at + end + 3].replace("/etc/", &format!("{}/etc/", root))
+        let line = 1 + SH[at + 1..].find('\n').expect("its first line");
+        let end = if SH[at..at + line].ends_with('}') {
+            line + 1
+        } else {
+            SH[at..].find("\n}\n").expect("its end") + 3
+        };
+        ["/etc/", "/sys/", "/boot"]
+            .iter()
+            .fold(SH[at..at + end].to_string(), |f, dir| {
+                f.replace(dir, &format!("{}{}", root, dir))
+            })
+    }
+
+    /// A folder for a test to play a server in
+    fn folder() -> (std::path::PathBuf, String) {
+        let root = std::env::temp_dir().join(format!("kanki-setup-{}", crate::util::rand_token(8)));
+        std::fs::create_dir_all(&root).unwrap();
+        let at = root.to_string_lossy().to_string();
+        (root, at)
+    }
+
+    /// `renew_amneziawg` on a server with an older AmneziaWG (`play` says what is different there): apt, dkms, the services
+    /// and the kernel only write down what they are asked. What it did, and what it said last
+    fn renewal(play: &str) -> (Vec<String>, String) {
+        let (root, at) = folder();
+        for d in ["sys/module/amneziawg", "boot"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("sys/module/amneziawg/srcversion"), "old\n").unwrap();
+        for f in ["awg0.conf", "calls", "boot/vmlinuz-5.15.0-91-generic"] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let mut sh = format!(
+            r#"set -e
+AWG_CONF={at}/awg0.conf; did(){{ echo "$*" >> {at}/calls; }}
+say(){{ :; }}; ok(){{ echo "ok: $*"; }}; warn(){{ echo "warn: $*"; }}; die(){{ echo "die: $*"; exit 1; }}
+uname(){{ echo 5.15.0-91-generic; }}
+apt-get(){{ case "$*" in *download*) touch amneziawg-dkms_2_all.deb ;; *amneziawg-dkms*) did install ;; esac; }}
+apt-cache(){{ echo "  Candidate: 2"; }}
+apt-mark(){{ did "$1"; }}
+dpkg-query(){{ printf "${{HAVE:-1}}"; }}
+dpkg-deb(){{ mkdir -p usr/src/amneziawg-1.0.0; }}
+dkms(){{ did "build a copy"; [ -z "$NO_BUILD" ]; }}
+modinfo(){{ if [ "$1" = -k ]; then [ -z "$NEXT_WITHOUT" ]; else echo new; fi; }}
+modprobe(){{ did "modprobe $*"; }}
+systemctl(){{ if [ "$1" = is-active ]; then echo "${{AWG0:-active}}"; else did "$1 awg0"; fi; }}
+ip(){{ echo "3: awg0: <UP>"; if [ -n "$TUNNEL" ]; then echo "4: $TUNNEL: <UP>"; fi; }}
+add-apt-repository(){{ :; }}
+"#
+        );
+        for f in [
+            "awg_dkms",
+            "next_kernel",
+            "awg_source",
+            "awg_install",
+            "awg_fits",
+            "renew_amneziawg",
+        ] {
+            sh += &sh_function(f, &at);
+        }
+        let (_, out) = crate::sys::run(
+            "bash",
+            &["-c", &format!("{}\n{}\nrenew_amneziawg\n", sh, play)],
+            20,
+        );
+        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        (
+            calls.lines().map(str::to_string).collect(),
+            out.lines().last().unwrap_or_default().to_string(),
+        )
+    }
+
+    /// 4.6.8: the package of AmneziaWG takes the module that works off the disk before it builds its own. Where that failed
+    /// (4.6.7, old kernels of Ubuntu 22.04), the server had none after its next reboot, and apt failed from then on
+    #[test]
+    fn an_amneziawg_that_works_is_only_given_up_for_one_that_can_be_built() {
+        let (did, said) = renewal("NO_BUILD=1");
+        assert_eq!(did, ["build a copy", "hold"], "{}", said);
+        assert!(
+            said.contains("cannot be built") && said.contains("stays"),
+            "{}",
+            said
+        );
+        let fits = ["build a copy", "unhold", "install"];
+        let swap = ["modprobe -r amneziawg", "modprobe amneziawg"];
+        let (did, said) = renewal("");
+        let all = [&fits[..], &["stop awg0"], &swap, &["start awg0"]].concat();
+        assert_eq!(did, all, "{}", said);
+        // one the admin stopped stays so; one that did not come up, as its module was not there, comes up now
+        assert_eq!(renewal("AWG0=inactive").0, [&fits[..], &swap].concat());
+        let (did, said) =
+            renewal("AWG0=failed; rm \"${AWG_CONF%/*}/sys/module/amneziawg/srcversion\"");
+        let up = ["modprobe amneziawg", "start awg0"];
+        assert_eq!(did, [&fits[..], &up].concat(), "{}", said);
+        // the newest is here already: nothing is built for it again
+        assert_eq!(renewal("HAVE=2 AWG0=inactive").0[0], "install");
+    }
+
+    /// A tunnel on the same module is never cut: a reboot finishes it, and is only asked for when the tunnel comes back
+    #[test]
+    fn a_tunnel_on_amneziawg_is_not_cut_by_the_update() {
+        for (play, asks) in [
+            ("TUNNEL=awgt1", "Restart this server once"),
+            ("TUNNEL=awgt1 NEXT_WITHOUT=1", "Do not restart this server"),
+        ] {
+            let (did, said) = renewal(play);
+            assert_eq!(did, ["build a copy", "unhold", "install"], "{}", said);
+            assert!(said.contains(asks) && said.contains("awgt1"), "{}", said);
+        }
+    }
+
+    #[test]
+    fn only_the_older_kernels_of_ubuntu_22_04_get_the_older_name_of_the_timer() {
+        let (root, at) = folder();
+        let conf = root.join("etc/dkms/amneziawg.conf");
+        let write = || {
+            let (ok, out) = crate::sys::run(
+                "bash",
+                &["-c", &(sh_function("awg_dkms", &at) + "awg_dkms")],
+                20,
+            );
+            assert!(ok, "{}", out);
+        };
+        write();
+        for (kernel, ubuntu, knows, given) in [
+            ("5.15.0-91-generic", true, false, true),
+            ("5.15.0-94-generic", true, true, false),
+            ("5.15.148", false, false, false),
+            ("6.8.0-31-generic", true, false, false),
+        ] {
+            let h = root.join(kernel).join("include");
+            for d in ["generated", "linux"] {
+                std::fs::create_dir_all(h.join(d)).unwrap();
+            }
+            let release = if ubuntu {
+                "#define UTS_UBUNTU_RELEASE_ABI 1\n"
+            } else {
+                ""
+            };
+            std::fs::write(h.join("generated/utsrelease.h"), release).unwrap();
+            let timer = if knows {
+                "extern int timer_delete(struct timer_list *t);\n"
+            } else {
+                "int del_timer();\n"
+            };
+            std::fs::write(h.join("linux/timer.h"), timer).unwrap();
+            let sh = format!(
+                "kernelver={k} kernel_source_dir={at}/{k} dkms_tree=/t module=amneziawg module_version=1; . {c}; echo \"make: ${{MAKE[0]}}\"",
+                k = kernel,
+                c = conf.display()
+            );
+            let (_, out) = crate::sys::run("bash", &["-c", &sh], 20);
+            let want = format!("make: make -C {at}/{kernel} M=/t/amneziawg/1/build KCFLAGS=-Dtimer_delete=del_timer");
+            assert_eq!(
+                out.trim(),
+                if given { &want } else { "make:" },
+                "{}",
+                kernel
+            );
+        }
+        // a file of the admin's own is not written over
+        std::fs::write(&conf, "MAKE[0]=mine\n").unwrap();
+        write();
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), "MAKE[0]=mine\n");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// `update` in a folder of its own: the Caddy that runs is left alone when it is the pinned one, old units become
     /// today's (not one the admin changed), and the network settings are written
     #[test]
     fn an_update_restarts_only_what_changed() {
-        let root = std::env::temp_dir().join(format!("kanki-setup-{}", crate::util::rand_token(8)));
+        let (root, at) = folder();
         let units = root.join("etc/systemd/system");
         std::fs::create_dir_all(&units).unwrap();
         std::fs::create_dir_all(root.join("etc/caddy")).unwrap();
         std::fs::write(root.join("etc/caddy/Caddyfile"), "").unwrap();
         std::fs::write(root.join("env"), "MODE=panel\n").unwrap();
-        let at = root.to_string_lossy().to_string();
         let old = |start: &str| format!("[Service]\nExecStart={}\nRestart=always\n", start);
         std::fs::write(
             units.join("kanki-panel.service"),

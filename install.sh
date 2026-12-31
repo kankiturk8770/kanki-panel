@@ -289,21 +289,65 @@ EOF
 
 AWG_CONF=/etc/amnezia/amneziawg/awg0.conf
 
-# AmneziaWG's newest packages, from the official Amnezia PPA. The module is built for this kernel: its headers first (some
-# clouds name them otherwise: dkms says so)
-awg_packages(){
-  apt-get install -o DPkg::Lock::Timeout=300 -y -qq gnupg software-properties-common "linux-headers-$(uname -r)" >/dev/null 2>&1 \
-    || apt-get install -o DPkg::Lock::Timeout=300 -y -qq gnupg software-properties-common >/dev/null || return 1
+# What dkms has to know to build AmneziaWG's module: the kernels of Ubuntu 22.04 from before 5.15.0-94 have timer_delete()
+# under its older name only, and the module does not expect that of them. A file somebody else wrote is left alone.
+awg_dkms(){
+  local f=/etc/dkms/amneziawg.conf
+  if [ -e "$f" ] && ! grep -q '^# Kanki' "$f"; then return; fi
+  mkdir -p "${f%/*}"
+  cat > "$f" <<'EOF'
+# Kanki: the older 5.15 kernels of Ubuntu have timer_delete() under its older name only
+if [[ $kernelver == 5.15.* ]] && grep -qs UTS_UBUNTU_RELEASE_ABI "$kernel_source_dir/include/generated/utsrelease.h" \
+  && ! grep -qw timer_delete "$kernel_source_dir/include/linux/timer.h"; then
+  MAKE[0]="make -C $kernel_source_dir M=$dkms_tree/$module/$module_version/build KCFLAGS=-Dtimer_delete=del_timer"
+fi
+EOF
+}
+
+# The kernel this server starts with after a reboot (nothing where it is not its own, as in a container)
+next_kernel(){ find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' | sed 's/^vmlinuz-//' | sort -V | tail -n1; }
+
+# Where AmneziaWG's packages come from, the official Amnezia PPA, and what its module is built with: the headers of the
+# kernel that runs and of the next one (some clouds name them otherwise: dkms says so)
+awg_source(){
+  local k
+  awg_dkms
+  apt-get install -o DPkg::Lock::Timeout=300 -y -qq dkms gnupg software-properties-common >/dev/null || return 1
+  for k in $(printf '%s\n' "$(uname -r)" "$(next_kernel)" | sort -u); do
+    apt-get install -o DPkg::Lock::Timeout=300 -y -qq "linux-headers-$k" >/dev/null 2>&1 || warn "No package linux-headers-$k"
+  done
   if ! grep -rqs 'amnezia/ppa' /etc/apt/sources.list /etc/apt/sources.list.d; then
     add-apt-repository -y ppa:amnezia/ppa >/dev/null || return 1
   fi
-  apt-get update -qq || return 1
-  apt-get install -o DPkg::Lock::Timeout=300 -y -qq amneziawg-dkms amneziawg-tools >/dev/null
+  apt-get update -qq
+}
+
+awg_install(){ apt-get install -o DPkg::Lock::Timeout=300 -y -qq amneziawg-dkms amneziawg-tools >/dev/null; }
+
+# Can the newest module be built on this server? Its package takes the one that works off the disk before it builds its own,
+# so a copy is built first. Where it cannot be, the package is held back, from an update of the whole system too.
+awg_fits(){
+  local have d r=0
+  have=$(dpkg-query -W -f='${Version}' amneziawg-dkms || true)
+  if [ "$have" = "$(apt-cache policy amneziawg-dkms | awk '$1 == "Candidate:" { print $2 }')" ]; then return 0; fi
+  d=$(mktemp -d)
+  (
+    cd "$d" && mkdir tree && apt-get download -o APT::Sandbox::User=root -qq amneziawg-dkms && dpkg-deb -x ./*.deb . \
+      && dkms build --dkmstree "$d/tree" --sourcetree "$d/usr/src" -k "$(uname -r)" "$(basename usr/src/amneziawg-* | tr - /)"
+  ) >"$d/log" 2>&1 || r=1
+  if [ "$r" = 0 ]; then
+    apt-mark unhold amneziawg-dkms >/dev/null
+  else
+    find "$d" \( -name log -o -name make.log \) -exec tail -n 12 {} +
+    if [ -n "$have" ]; then apt-mark hold amneziawg-dkms >/dev/null; fi
+  fi
+  rm -rf "$d"
+  return "$r"
 }
 
 setup_amneziawg(){
   say "Installing AmneziaWG (kernel module from the official Amnezia PPA) ..."
-  if ! command -v awg >/dev/null; then awg_packages || warn "The packages of AmneziaWG were not installed (see above)"; fi
+  if ! command -v awg >/dev/null && ! { awg_source && awg_install; }; then warn "The packages of AmneziaWG were not installed (see above)"; fi
   if ! command -v awg >/dev/null; then warn "AmneziaWG could not be installed; skipping it"; AWG_PORT=""; return; fi
   mkdir -p "$(dirname "$AWG_CONF")"
   if [ ! -f "$AWG_CONF" ]; then
@@ -331,21 +375,31 @@ EOF
 }
 
 # The newest AmneziaWG on a server that runs an older one: the program asks for it when the one here does not know the
-# newest values. Only the users' interface is stopped for it, for a moment; a tunnel of this server on the same module
-# would be cut with it, so there the next reboot brings the new one.
+# newest values. Nothing changes where it cannot be built. Only the users' interface is stopped for it, for a moment; a
+# tunnel of this server on the same module would be cut with it, so there the next reboot brings the new one.
 renew_amneziawg(){
-  local loaded new others run=""
+  local loaded new others next run=""
   [ -f "$AWG_CONF" ] || die "AmneziaWG is not set up on this server"
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
   say "Updating AmneziaWG ..."
-  awg_packages || die "The packages of AmneziaWG could not be updated (see above)"
+  awg_source || die "What AmneziaWG is built with could not be installed (see above)"
+  awg_fits || die "The newest AmneziaWG cannot be built for this server's kernel ($(uname -r)): the one it has stays"
+  awg_install || die "The packages of AmneziaWG could not be updated (see above)"
   new=$(modinfo -F srcversion amneziawg) || die "The module of AmneziaWG was not built for this kernel ($(uname -r)): dkms status"
   loaded=""; if [ -f /sys/module/amneziawg/srcversion ]; then loaded=$(cat /sys/module/amneziawg/srcversion); fi
   if [ "$loaded" = "$new" ]; then ok "AmneziaWG is current"; return; fi
+  # (failed: it did not come up after a reboot, as its module was not there)
+  case "$(systemctl is-active awg-quick@awg0)" in active|failed) run=1 ;; esac
   if [ -n "$loaded" ]; then
     others=$(ip -o link show type amneziawg | awk -F': ' '$2 != "awg0" && $2 != "kanki-try" { print $2 }' | paste -sd' ')
-    [ -z "$others" ] || die "Restart this server once to finish: its tunnel ($others) uses the AmneziaWG that runs now"
-    if systemctl is-active --quiet awg-quick@awg0; then run=1; systemctl stop awg-quick@awg0; fi
+    if [ -n "$others" ]; then
+      next=$(next_kernel)
+      if [ -n "$next" ] && ! modinfo -k "$next" amneziawg >/dev/null; then
+        die "Do not restart this server yet: its tunnel ($others) needs AmneziaWG, which is not built for the kernel it would start with ($next)"
+      fi
+      die "Restart this server once to finish: its tunnel ($others) uses the AmneziaWG that runs now"
+    fi
+    if [ -n "$run" ]; then systemctl stop awg-quick@awg0; fi
     if ! modprobe -r amneziawg; then
       if [ -n "$run" ]; then systemctl start awg-quick@awg0; fi
       die "Restart this server once to finish: the AmneziaWG that runs now is in use"
@@ -1101,6 +1155,12 @@ os_upgrade(){
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
   say "Updating the system's packages ..."
   apt-get update -qq
+  if command -v awg >/dev/null; then
+    awg_dkms
+    if modinfo amneziawg >/dev/null 2>&1 && ! awg_fits; then
+      warn "The newest AmneziaWG cannot be built for this server's kernel ($(uname -r)): the one it has stays"
+    fi
+  fi
   apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
   apt-get -y -qq autoremove
   if [ -f /var/run/reboot-required ]; then warn "The system asks for a reboot to finish"; fi

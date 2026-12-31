@@ -202,10 +202,12 @@ fn renewal() -> crate::setup::Job {
     crate::setup::Job::new("awg-renew")
 }
 
-/// Whether to update now: it does not know the newest generation, and no update runs or was tried a short while ago
+/// Whether to update now: it does not know the newest generation, and no update runs or was tried a short while ago (by
+/// this version of the program: what stopped another one may be put right in this one)
 fn renew_due(level: u8, last: &serde_json::Value, now: i64) -> bool {
     let ago = now - last["started"].as_i64().unwrap_or(0);
-    level < crate::awgconf::NEWEST && last["state"] != "running" && ago >= RENEW_AGAIN
+    let tried = last["version"] == env!("CARGO_PKG_VERSION") && ago < RENEW_AGAIN;
+    level < crate::awgconf::NEWEST && last["state"] != "running" && !tried
 }
 
 /// Brings this server's AmneziaWG up to date when it is older than the values Kanki gives, in the background (4.6.7).
@@ -395,8 +397,11 @@ mod tests {
     #[test]
     fn an_old_amneziawg_is_updated_once_a_day_at_most() {
         let day = super::RENEW_AGAIN;
-        let last = |state: &str, at: i64| json!({ "state": state, "started": at });
+        let last = |state: &str, at: i64| json!({ "state": state, "started": at, "version": env!("CARGO_PKG_VERSION") });
+        // 4.6.8: an update that 4.6.7 left half way is not left so for a day
+        let older = json!({ "state": "failed", "started": 10 * day - 60 });
         for (level, st, due) in [
+            (2, older, true),
             (2, json!(null), true),
             (0, json!(null), true),
             (3, json!(null), false),

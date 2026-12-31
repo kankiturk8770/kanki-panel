@@ -1,11 +1,19 @@
-# v4.6.8 — full packets go whole through an AmneziaWG tunnel again
+# v4.6.8 — AmneziaWG: whole packets through a tunnel, and an update that never costs a server its module
 
 - **AmneziaWG through a tunnel that is AmneziaWG itself** (not one of the Kanki links): the new values of 4.6.7 put 12 to 24 bytes in
   front of every packet, and such a tunnel (1360 by default) has room for 20. On about one server in three with such a tunnel, every
   full packet to the customer went in two pieces, and some mobile networks drop those: connected, but slow or stuck.
 - New values leave the room. A server that already has the larger ones keeps them and fits every TCP connection to the tunnel, both
   ways: **no customer needs a new file**. The same goes for WireGuard behind a tunnel whose size was set lower by hand.
-- Servers without such a tunnel, the other protocols and the tunnels themselves are not touched.
+- **The update of AmneziaWG on Ubuntu 22.04 with a kernel from before February 2024** (`uname -r` below 5.15.0-94) stopped half way in
+  4.6.7: the newest module does not build there, and its package had already taken the old one off the disk. AmneziaWG went on running,
+  but would not have come back after a reboot, and every other install by apt failed on that server. Now it builds there too, and a
+  server left half way is **put right by itself** within minutes of this update.
+- The newest module is built on a copy first. Where it cannot be built, the server keeps the one it has and its package is held back,
+  also when all packages of the system are updated.
+- A server is only asked for a reboot when AmneziaWG is there for the kernel it would start with. An AmneziaWG that did not come up after
+  a reboot, as its module was missing, is started once the module is back.
+- Servers without AmneziaWG, the other protocols and the tunnels themselves are not touched.
 
 # v4.6.7 — AmneziaWG 3.1 on every server, three kinds of free trial, and one message that gets every customer updated
 
