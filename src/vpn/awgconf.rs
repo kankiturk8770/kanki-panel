@@ -4,8 +4,10 @@
 //! Shared ones live in the server's `awg0.conf` and reach every config made for it; changing one makes every config made
 //! before useless, so nothing here changes them by itself. The user's own ones (junk, signature packets, timings) are the
 //! panel's settings: a config with other values talks to the same server.
+use crate::awgsign::{MAX_PACKET, MAX_TAG};
 use rand::Rng;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 /// What a value looks like
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,8 +42,10 @@ const fn def(key: &'static str, gen: u8, shared: bool, kind: Kind) -> Def {
     }
 }
 
-/// Header values a message may start with (1 to 4 are WireGuard's own)
-const HEADER: Kind = Kind::Range(5, 2_147_483_647);
+/// Header values a message may start with. 1 to 4 are WireGuard's own: only together, and hidden (`check_set`)
+const HEADER: Kind = Kind::Range(1, 2_147_483_647);
+/// The first header value that is not WireGuard's own
+const FIRST_OWN: u32 = 5;
 
 /// Every parameter, in the order a config lists them. The limits are AmneziaWG's own: a padded message stays within a
 /// packet of 1280 bytes (a handshake is 148 + S1, its answer 92 + S2, a cookie 64 + S3); S4 is in front of every data
@@ -74,9 +78,6 @@ pub const PARAMS: &[Def] = &[
     def("MaxHandshakeAttempts", 3, false, Kind::Range(1, 200)),
 ];
 
-/// The biggest signature packet: what fits any network in one piece
-const MAX_PACKET: usize = 1200;
-
 pub fn find(key: &str) -> Option<&'static Def> {
     PARAMS.iter().find(|d| d.key == key)
 }
@@ -104,7 +105,7 @@ fn packet_len(v: &str) -> Option<usize> {
                 let ok = !h.is_empty() && h.len() % 2 == 0;
                 (ok && h.bytes().all(|c| c.is_ascii_hexdigit())).then_some(h.len() / 2)?
             }
-            Some(("r" | "rd" | "rc", len)) => number(len.trim(), 1, MAX_PACKET as u32)? as usize,
+            Some(("r" | "rd" | "rc", len)) => number(len.trim(), 1, MAX_TAG as u32)? as usize,
             _ => return None,
         })?;
         rest = after;
@@ -129,8 +130,8 @@ pub fn check(key: &str, v: &str) -> Result<(), String> {
         Kind::Packet => (
             packet_len(v).is_some(),
             format!(
-                "tags like <b 0x01ff><r 16><rd 4><rc 4><t>, together at most {} bytes",
-                MAX_PACKET
+                "tags like <b 0x01ff><r 16><rd 4><rc 4><t>, each at most {} and together {} bytes",
+                MAX_TAG, MAX_PACKET
             ),
         ),
         Kind::Key => (
@@ -176,7 +177,7 @@ pub fn check_set(s: &Set) -> Result<(), String> {
     }
     let hs: Vec<(&str, (u32, u32))> = ["H1", "H2", "H3", "H4"]
         .into_iter()
-        .filter_map(|k| Some((k, range(s.get(k)?, 5, u32::MAX)?)))
+        .filter_map(|k| Some((k, range(s.get(k)?, 1, u32::MAX)?)))
         .collect();
     for (i, (a, x)) in hs.iter().enumerate() {
         for (b, y) in hs.iter().skip(i + 1) {
@@ -190,6 +191,13 @@ pub fn check_set(s: &Set) -> Result<(), String> {
     }
     if !hs.is_empty() && hs.len() != 4 {
         return Err("H1 to H4: all four or none".into());
+    }
+    // WireGuard's own values show what the packets are, unless the header itself is hidden: then AmneziaWG wants them
+    let own = hs.iter().zip(1u32..).all(|(h, n)| h.1 == (n, n));
+    if hs.iter().any(|(_, h)| h.0 < FIRST_OWN) && !(own && s.contains_key("HeaderProtectionKey")) {
+        return Err(
+            "H1 to H4: from 5 up (or exactly 1, 2, 3 and 4 with a HeaderProtectionKey)".into(),
+        );
     }
     // amneziawg-go loses 3 to 8 % of the packets with the two together; none with single values
     if s.get("RandomTrailers").map(String::as_str) == Some("on")
@@ -206,6 +214,9 @@ pub fn check_set(s: &Set) -> Result<(), String> {
     Ok(())
 }
 
+/// The newest generation there is
+pub const NEWEST: u8 = 3;
+
 /// The generation an app must know to use this set (1 = every AmneziaWG app there is)
 pub fn generation(s: &Set) -> u8 {
     s.iter()
@@ -220,6 +231,23 @@ pub fn generation(s: &Set) -> u8 {
         .unwrap_or(1)
 }
 
+/// What the third generation adds to a server's set, as AmneziaVPN itself sets its servers up (5.1): the kind of a message
+/// is hidden with a key (its header is WireGuard's own then), every message has a random length, no cookie answers a
+/// stranger who tries the port, and nothing comes at fixed times
+const THIRD: &[(&str, &str)] = &[
+    ("H1", "1"),
+    ("H2", "2"),
+    ("H3", "3"),
+    ("H4", "4"),
+    ("RandomTrailers", "on"),
+    ("DisableCookies", "on"),
+    ("RekeyAfterTime", "100-120"),
+    ("RekeyTimeout", "3-7"),
+    ("RejectAfterTime", "150-180"),
+    ("KeepaliveTimeout", "5-15"),
+    ("MaxHandshakeAttempts", "15-20"),
+];
+
 /// A new set of the shared values (and the server's junk) for a server whose apps know generation `gen`
 pub fn fresh(gen: u8) -> Set {
     let mut r = rand::thread_rng();
@@ -227,6 +255,22 @@ pub fn fresh(gen: u8) -> Set {
     let mut put = |k: &str, v: String| {
         s.insert(k.to_string(), v);
     };
+    if gen >= 3 {
+        put("Jc", r.gen_range(4..=6).to_string());
+        put("Jmin", r.gen_range(10..=40).to_string());
+        put("Jmax", r.gen_range(60..=200).to_string());
+        // the same in front of every message (AmneziaWG's advice with random lengths: the kind is told apart at once), and
+        // small, as it is in front of every data packet too; its first 12 bytes make the hidden header
+        let pad = r.gen_range(12..=24).to_string();
+        for k in ["S1", "S2", "S3", "S4"] {
+            put(k, pad.clone());
+        }
+        put("HeaderProtectionKey", crate::wg::genpsk());
+        for (k, v) in THIRD {
+            put(k, v.to_string());
+        }
+        return s;
+    }
     put("Jc", r.gen_range(3..=6).to_string());
     put("Jmin", "40".into());
     put("Jmax", "70".into());
@@ -256,42 +300,21 @@ pub fn fresh(gen: u8) -> Set {
         };
         put(&format!("H{}", i + 1), v);
     }
-    if gen >= 3 {
-        put("HeaderProtectionKey", crate::wg::genpsk());
-    }
     s
 }
 
-/// Ready-made first packets a phone may send before its handshake: (name, tags). They look like the opening of
-/// something every network lets through.
-pub fn signature(name: &str, domain: &str) -> Option<String> {
-    Some(match name {
-        // a QUIC v1 Initial of 1200 bytes, as every browser opens a site with
-        "quic" => "<b 0xc30000000108><r 8><b 0x0000449e><r 1182>".to_string(),
-        // a STUN binding request, as every call begins
-        "stun" => "<b 0x000100002112a442><r 12>".to_string(),
-        // a DNS question for a name
-        "dns" => {
-            let labels: Vec<&str> = domain.trim().trim_end_matches('.').split('.').collect();
-            let ok = |l: &&str| {
-                (1..=63).contains(&l.len())
-                    && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            };
-            if labels.len() < 2 || domain.len() > 200 || !labels.iter().all(ok) {
-                return None;
-            }
-            let mut name = vec![];
-            for l in labels {
-                name.push(l.len() as u8);
-                name.extend(l.to_ascii_lowercase().bytes());
-            }
-            format!(
-                "<r 2><b 0x01000001000000000000{}0000010001>",
-                hex::encode(name)
-            )
-        }
-        _ => return None,
-    })
+/// The newest generation this machine's AmneziaWG takes (0 = it takes none now)
+fn newest() -> u8 {
+    (1..=NEWEST)
+        .rev()
+        .find(|gen| try_out(&fresh(*gen)).is_ok())
+        .unwrap_or(0)
+}
+
+/// The values a server starts with (`kanki-panel awg-values`, for the installer), as config lines: of the newest generation
+/// its AmneziaWG takes, of the first when none can be tried yet (its module needs a reboot)
+pub fn first_values() -> String {
+    lines(&fresh(newest().max(1))).join("\n")
 }
 
 // ------------------------------------------------------------------ on a server
@@ -339,10 +362,14 @@ fn has(shown: &str, s: &Set) -> bool {
     let is: Set = crate::wg::interface_params(shown, &all)
         .into_iter()
         .collect();
-    let empty = |v: &&String| matches!(v.as_str(), "" | "0" | "off");
-    PARAMS
-        .iter()
-        .all(|d| s.get(d.key).filter(|v| !empty(v)) == is.get(d.key).filter(|v| !empty(v)))
+    // (a header that was never set is WireGuard's own number, shown by some versions and left out by others)
+    let own = |k: &str, v: &str| k.strip_prefix('H').is_some_and(|n| n == v);
+    let value = |of: &Set, k: &str| {
+        of.get(k)
+            .filter(|v| !matches!(v.as_str(), "" | "0" | "off") && !own(k, v))
+            .cloned()
+    };
+    PARAMS.iter().all(|d| value(s, d.key) == value(&is, d.key))
 }
 
 fn awg(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
@@ -380,19 +407,36 @@ fn try_out(s: &Set) -> Result<(), String> {
     r
 }
 
-/// The newest generation this server's AmneziaWG takes (0 = there is none). Asked once per start of the program and
-/// after a change: it makes an interface for a moment.
+/// Which AmneziaWG runs on this server: the module that is loaded, and when its tool was installed
+fn build() -> String {
+    let module = std::fs::read_to_string("/sys/module/amneziawg/srcversion").unwrap_or_default();
+    let tool = ["/usr/bin/awg", "/usr/local/bin/awg"]
+        .iter()
+        .find_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    format!("{} {:?}", module.trim(), tool)
+}
+
+/// The newest generation this server's AmneziaWG takes (0 = there is none). Asked again only when another version of it
+/// runs: it makes an interface for a moment.
 pub fn level() -> u8 {
-    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    if !std::path::Path::new(CONF).exists() {
+    static LEVEL: Mutex<Option<(String, u8)>> = Mutex::new(None);
+    if !installed() {
         return 0;
     }
-    *LEVEL.get_or_init(|| {
-        (1..=3)
-            .rev()
-            .find(|gen| try_out(&fresh(*gen)).is_ok())
-            .unwrap_or(0)
-    })
+    // (held while it is asked: two at once would take each other's interface away)
+    let mut known = LEVEL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, level)) = known.as_ref().filter(|(b, _)| *b == build()) {
+        return *level;
+    }
+    let level = newest();
+    // (after the question: the first interface loads the module)
+    *known = Some((build(), level));
+    level
+}
+
+/// Is AmneziaWG set up on this server?
+pub fn installed() -> bool {
+    std::path::Path::new(CONF).exists()
 }
 
 /// New values for this server: checked, tried out, written into its config and put on the running interface. The users'
@@ -446,6 +490,7 @@ mod tests {
                 assert_eq!(generation(&s), gen, "{:?}", s);
                 assert_eq!(s.contains_key("S4"), gen >= 2);
                 assert_eq!(s.contains_key("HeaderProtectionKey"), gen >= 3);
+                assert_eq!(s.contains_key("RandomTrailers"), gen >= 3);
             }
         }
     }
@@ -466,7 +511,7 @@ mod tests {
             ("Jc", "129"),
             ("Jc", "-1"),
             ("Jc", "4\nPostUp = x"),
-            ("H1", "4"),
+            ("H1", "0"),
             ("H1", "20-10"),
             ("H1", "1-2-3"),
             ("S1", "1133"),
@@ -474,7 +519,8 @@ mod tests {
             ("I1", "<b 0xabc>"),
             ("I1", "<b abcd>"),
             ("I1", "<r 0>"),
-            ("I1", "<r 1000><r 1000>"),
+            ("I1", "<r 1001>"),
+            ("I1", "<r 1000><r 201>"),
             ("I1", "<x 5>"),
             ("I1", "<t> <t>"),
             ("I1", "<b 0x00>\nPostUp = x"),
@@ -527,10 +573,25 @@ mod tests {
             );
         }
         assert_eq!(with("on", ["10-10", "20", "30", "40"]), Ok(()), "one value");
-        let mut s = fresh(3);
+        let mut s = fresh(2);
         s.insert("RandomTrailers".into(), "on".into());
         assert!(check_set(&s).is_err(), "its headers are ranges");
         assert_eq!(check_set(&set(&[("RandomTrailers", "on")])), Ok(()));
+    }
+
+    /// 1 to 4 say «WireGuard» to everybody who looks, unless the header is hidden
+    #[test]
+    fn wireguards_own_headers_only_stand_when_they_are_hidden() {
+        let s = fresh(3);
+        assert_eq!((s["H1"].as_str(), s["H4"].as_str()), ("1", "4"));
+        let mut bare = s.clone();
+        bare.remove("HeaderProtectionKey");
+        assert!(check_set(&bare).unwrap_err().starts_with("H1 to H4"));
+        for (k, v) in [("H1", "9"), ("H4", "4-9")] {
+            let mut mixed = s.clone();
+            mixed.insert(k.into(), v.into());
+            assert!(check_set(&mixed).is_err(), "{} {}", k, v);
+        }
     }
 
     const CONF: &str = "[Interface]\nAddress = 10.67.0.1/16\nPrivateKey = k\nJc = 4 # junk\nJmin = 40\nS1 = 20\nH1 = 9\nPostUp = iptables -A x\n\n[Peer]\nPublicKey = p\n";
@@ -554,24 +615,17 @@ mod tests {
         more.remove("H1");
         more.insert("S2".into(), "0".into());
         assert!(has(&new, &more), "0 is not set");
+        // an interface nobody gave headers shows WireGuard's own, or none
+        let third = fresh(3);
+        let shown = lines(&third).join("\n");
+        assert!(has(&shown, &third));
+        let short: Vec<&str> = shown
+            .lines()
+            .filter(|l| !l.starts_with('H') || l.contains("Key"))
+            .collect();
+        assert!(has(&short.join("\n"), &third));
+        assert!(!has(&shown.replace("H1 = 1", "H1 = 77"), &third));
         // a value that is left over from before is seen
         assert!(!has(&format!("{}\n[Interface]\nS3 = 5\n", new), &s));
-    }
-
-    #[test]
-    fn the_ready_made_packets_are_real_ones() {
-        assert_eq!(packet_len(&signature("quic", "").unwrap()), Some(1200));
-        assert_eq!(packet_len(&signature("stun", "").unwrap()), Some(20));
-        let d = signature("dns", "www.example.com").unwrap();
-        assert_eq!(
-            d,
-            "<r 2><b 0x0100000100000000000003777777076578616d706c6503636f6d0000010001>"
-        );
-        // 12 bytes of header, the name (17), type and class
-        assert_eq!(packet_len(&d), Some(33));
-        for bad in ["", "localhost", "a..b", "a b.c", "x.y>\nPostUp=1"] {
-            assert_eq!(signature("dns", bad), None, "{:?}", bad);
-        }
-        assert_eq!(signature("tls", ""), None);
     }
 }

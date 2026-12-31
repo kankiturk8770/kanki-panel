@@ -119,6 +119,8 @@ mod amnezia;
 mod apply;
 #[path = "vpn/awgconf.rs"]
 mod awgconf;
+#[path = "vpn/awgsign.rs"]
+mod awgsign;
 #[path = "vpn/connlimit.rs"]
 mod connlimit;
 #[path = "vpn/corecfg.rs"]
@@ -458,6 +460,11 @@ async fn main() {
             println!("stdin-secrets");
             return;
         }
+        // the installer: the values a new server's AmneziaWG starts with
+        "awg-values" => {
+            println!("{}", awgconf::first_values());
+            return;
+        }
         "version" | "--version" | "-v" => {
             println!("kanki-panel {}", VERSION);
             return;
@@ -744,6 +751,8 @@ async fn main() {
     // 3.72: the Iran subscription relay's TLS passthrough (the panel holds the certificate and opens TLS)
     tokio::spawn(subiran::panel_loop(app.clone()));
     servers::install_cores(&app);
+    // 4.6.7: every server's AmneziaWG gets values of the newest generation once
+    tokio::spawn(awgset::renew_awg_loop(app.clone()));
     tokio::spawn(cleanup::sweep_loop(app.clone()));
     // the sales bot
     if let Some(b) = bot::Bot::new(app.clone()) {

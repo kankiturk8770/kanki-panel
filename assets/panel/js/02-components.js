@@ -53,7 +53,7 @@ function setForm(id,title,sub,spec,after){var m=spec.map(function(x){return x[1]
 function setEl(id,k){return $('#'+id+'_'+k)}
 function setVal(e){return e.type=='checkbox'?(e.checked?'1':'0'):unN(e.value).trim()}
 function setVals(ids){var b={};ids.forEach(function(id){SETF[id].spec.forEach(function(x){b[x[0]]=setVal(setEl(id,x[0]))})});return b}
-function setShow(id){$$('#'+id+' [data-w]').forEach(function(e){var w=e.dataset.w.split('=');e.hidden=setVal(setEl(id,w[0]))!=w[1]})}
+function setShow(id){$$('#'+id+' [data-w]').forEach(function(e){var w=e.dataset.w.split('=');e.hidden=w[1].split(',').indexOf(setVal(setEl(id,w[0])))<0})}
 // fills the forms of the page from one read of the settings
 function setFill(ids){return api('GET','/api/settings').then(function(s){if(!ids.every(function(id){return $('#'+id)}))return;
   ids.forEach(function(id){SETF[id].spec.forEach(function(x){var e=setEl(id,x[0]),v=s[x[0]]==null?'':String(s[x[0]]);e.disabled=false;if(e.type=='checkbox')e.checked=x[1]=='sw1'?v!='0':v=='1';else e.value=v});

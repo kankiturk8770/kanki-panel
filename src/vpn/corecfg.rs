@@ -29,8 +29,12 @@ const FIELDS: &[(&str, Kind)] = &[
     ("awg_jc", Kind::Awg("Jc")),
     ("awg_jmin", Kind::Awg("Jmin")),
     ("awg_jmax", Kind::Awg("Jmax")),
-    // what the first packet of a phone looks like: a ready-made one (`awgconf::signature`) or the admin's own
-    ("awg_sign", Kind::OneOf(&["dns", "quic", "stun", "own"])),
+    // what a phone sends before its handshake: ready-made packets (`awgsign`), the admin's own, or nothing; empty = the
+    // ready-made ones on a server whose apps know them anyway
+    (
+        "awg_sign",
+        Kind::OneOf(&["dns", "quic", "stun", "own", "none"]),
+    ),
     ("awg_sign_name", Kind::Name),
     ("awg_i1", Kind::Awg("I1")),
     ("awg_i2", Kind::Awg("I2")),
@@ -128,8 +132,8 @@ pub fn keepalive(app: &App, core: &str) -> u16 {
 
 /// AmneziaWG's parameters of a user's config, in their order: what the server's config says (every value both sides must
 /// share is in it), with the user's own side as set in the panel. In compatibility mode only what every AmneziaWG app
-/// knows, and what the server cannot do without.
-pub fn awg_params(app: &App, server: &[(String, String)]) -> Vec<(String, String)> {
+/// knows, and what the server cannot do without. `seed` = whose config it is (`awgsign::packets`).
+pub fn awg_params(app: &App, server: &[(String, String)], seed: &str) -> Vec<(String, String)> {
     let set = |k: &str| Some(app.db.get(k).trim().to_string()).filter(|v| !v.is_empty());
     let mut s: awgconf::Set = server
         .iter()
@@ -160,9 +164,14 @@ pub fn awg_params(app: &App, server: &[(String, String)]) -> Vec<(String, String
             s.insert(p.to_string(), v);
         }
     }
+    // (an app of the first generation would refuse the whole config)
+    let kind = match sign.as_str() {
+        "" if awgconf::generation(&s) >= 2 => "quic",
+        x => x,
+    };
     let name = set("awg_sign_name").unwrap_or_else(|| "www.google.com".into());
-    if let Some(i1) = awgconf::signature(&sign, &name) {
-        s.insert("I1".into(), i1);
+    for (i, p) in (1..).zip(crate::awgsign::packets(kind, &name, seed).unwrap_or_default()) {
+        s.insert(format!("I{}", i), p);
     }
     let compat = app.db.on("awg_compat");
     awgconf::PARAMS
@@ -255,11 +264,24 @@ mod tests {
     fn a_users_side_of_amneziawg_is_the_panels_and_the_shared_one_the_servers() {
         let app = crate::test_app();
         let get = |k: &str| {
-            let v = awg_params(&app, &server());
+            let v = awg_params(&app, &server(), "me");
             v.into_iter().find(|x| x.0 == k).map(|x| x.1)
         };
         assert_eq!(keepalive(&app, "wg"), KEEPALIVE);
-        assert_eq!((get("Jc"), get("I1")), (Some("4".into()), None));
+        let site = |name: &str| crate::awgsign::packets("quic", name, "me").unwrap();
+        // by itself: the opening of a site over HTTP/3, on every server but one of the first generation
+        assert_eq!(get("Jc"), Some("4".into()));
+        assert_eq!(get("I1"), Some(site("www.google.com")[0].clone()));
+        assert_eq!(get("I2"), Some(site("www.google.com")[1].clone()));
+        app.db.set("awg_sign_name", "www.example.com");
+        assert_eq!(get("I1"), Some(site("www.example.com")[0].clone()));
+        let first =
+            [("S1", "15"), ("S2", "80"), ("H1", "9")].map(|(k, v)| (k.to_string(), v.to_string()));
+        assert!(!awg_params(&app, &first, "me")
+            .iter()
+            .any(|x| x.0.starts_with('I')));
+        app.db.set("awg_sign", "none");
+        assert_eq!(get("I1"), None);
         assert_eq!(get("DisableCookies"), None, "the server's own affair");
         app.db.set("wg_keepalive", "0");
         app.db.set("awg_jc", "8");
@@ -279,7 +301,10 @@ mod tests {
         app.db.set("awg_i2", "<r 5>");
         app.db.set("awg_padding", "0-40");
         app.db.set("awg_sign", "stun");
-        assert_eq!(get("I1"), awgconf::signature("stun", ""));
+        assert_eq!(
+            get("I1"),
+            crate::awgsign::packets("stun", "", "me").map(|p| p[0].clone())
+        );
         assert_eq!(get("I2"), None);
         app.db.set("awg_sign", "own");
         assert_eq!(get("I1"), Some("<t>".into()));
@@ -294,7 +319,7 @@ mod tests {
         );
         // a line break in a server's answer adds nothing to a config
         let bad = vec![("S1".to_string(), "15\nPostUp = x".to_string())];
-        assert!(!awg_params(&app, &bad).iter().any(|x| x.0 == "S1"));
+        assert!(!awg_params(&app, &bad, "me").iter().any(|x| x.0 == "S1"));
     }
 
     #[test]

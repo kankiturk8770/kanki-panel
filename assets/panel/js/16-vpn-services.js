@@ -15,8 +15,8 @@ var CSET={wg:[['wg_keepalive','num','Keepalive (seconds)','Keeps the connection 
   ['awg_jc','num','Junk packets before the handshake (Jc)','Empty = as the server gives it. More of them hide the start better and slow it a little.','4'],
   ['awg_jmin','num','Smallest junk packet (Jmin)','Counts only together with Jmax, and must be smaller.','40'],
   ['awg_jmax','num','Largest junk packet (Jmax)','','70'],
-  ['awg_sign','sel','The first packet looks like','Sent before the handshake. Needs an app that knows AmneziaWG 2.',[['','Nothing special'],['quic','A site over HTTP/3 (QUIC)'],['dns','A DNS question'],['stun','A call (STUN)'],['own','My own (I1 to I5)']]],
-  ['awg_sign_name','text','Name in the DNS question','','www.google.com',['awg_sign','dns']],
+  ['awg_sign','sel','The connection starts like','Real packets of that kind go out before the handshake (I1, I2), so the filter sees something it lets through.',[['','Opening a site (automatic)'],['quic','Opening a site, for older servers too'],['dns','Asking for the address of a site (DNS)'],['stun','A call (STUN)'],['own','My own (I1 to I5)'],['none','Nothing special']]],
+  ['awg_sign_name','text','The site','Its name is written in these packets. Choose one that opens without a VPN.','www.google.com',['awg_sign',',quic,dns']],
   ['awg_i1','text','I1','Tags: <b 0x01ff> bytes, <r 16> random, <rd 4> digits, <rc 4> letters, <t> time.','<b 0xc300><r 16>',['awg_sign','own']],
   ['awg_i2','text','I2','','',['awg_sign','own']],['awg_i3','text','I3','','',['awg_sign','own']],['awg_i4','text','I4','','',['awg_sign','own']],['awg_i5','text','I5','','',['awg_sign','own']],
   ['awg_compat','sw','Compatibility mode','For old AmneziaWG apps: only what every one of them knows, and what the server cannot do without.'],
@@ -80,10 +80,17 @@ function pvWire(p){var g='pv_'+p,s=srvFind(KAcc.open[g]),e=$('#pv_p');if(!s||!e)
 
 // ---------------------------------------------------------------- the values the server and its users share
 // A new set, or by hand. Every file made before a change is useless after it.
-var AWGV={1:'AmneziaWG 1: every app',2:'AmneziaWG 2: S3, S4 and ranges',3:'AmneziaWG 3: hidden headers too'};
+var AWGV={1:'AmneziaWG 1: the oldest apps too',2:'AmneziaWG 2: S3, S4 and ranges',3:'AmneziaWG 3.1: the strongest (AmneziaVPN 5 and newer)'},AWGN=3;
+// Older AmneziaWG on the server: it updates itself (once a day at most), or now
+function awgOld(s,i){var r=i.awg_renew,st=r&&r.state;if(!i.version||(+i.awg_level||0)>=AWGN||r===undefined)return '';
+ return '<div class="warnbox"><p>'+t(st=='running'?'The AmneziaWG of this server is being updated…':'The AmneziaWG of this server is older than 3.1.')+'</p>'+(st=='failed'&&r.tail?'<p>'+kTech(String(r.tail).split('\n').pop())+'</p>':'')+'</div>'+
+  (st=='running'?'':'<div class="kbtns"><button type="button" class="b2 on" onclick="awgRenew(\''+jsa(s.key)+'\')">'+ic('refresh',16)+'<span>'+t('Update AmneziaWG')+'</span></button></div>')}
+function awgRenew(key){var s=srvFind(key)||{};
+ kAsk(t('The AmneziaWG of this server stops for a moment; its users connect again by themselves.'),t('Update the AmneziaWG of {s}?').replace('{s}',s.name||''),t('Update')).then(function(ok){if(!ok)return;
+  return api('POST','/api/servers/'+encodeURIComponent(key)+'/awg',{renew:true}).then(function(){toast(t('The update runs on the server; it takes a few minutes'));return srvLoad(true)}).then(function(){drawPv('awg',true)})}).catch(fail)}
 function awgBox(s,i){var lv=+i.awg_level||0,opts=[];for(var g=1;g<=lv;g++)opts.push([g,t(AWGV[g])]);
- return '<div class="kgrp"><h4>'+t('Obfuscation')+'</h4><dl class="ktg">'+i.awg.map(function(x){return '<div><dt>'+esc(x[0])+'</dt><dd>'+esc(x[1])+'</dd></div>'}).join('')+'</dl>'+
-  (lv?'<div class="setf in">'+selField('aw_g',t('Version of the new values'),Math.min(lv,2),opts,{wide:1,hint:t('A server and its users share these: after a change every AmneziaWG file of this server must be downloaded again. Subscriptions and the app follow by themselves.')})+'</div>'+
+ return '<div class="kgrp"><h4>'+t('Obfuscation')+'</h4>'+awgOld(s,i)+'<dl class="ktg">'+i.awg.map(function(x){return '<div><dt>'+esc(x[0])+'</dt><dd>'+esc(x[1])+'</dd></div>'}).join('')+'</dl>'+
+  (lv?'<div class="setf in">'+selField('aw_g',t('Version of the new values'),lv,opts,{wide:1,hint:t('A server and its users share these: after a change every AmneziaWG file of this server must be downloaded again. Subscriptions and the app follow by themselves.')})+'</div>'+
    '<div class="kbtns"><button type="button" class="b2 wn" onclick="awgNew(\''+jsa(s.key)+'\')">'+ic('dice',16)+'<span>'+t('Make new values')+'</span></button><button type="button" class="b2" onclick="awgHand(\''+jsa(s.key)+'\')">'+ic('edit',15)+'<span>'+t('Write them by hand')+'</span></button></div>':'')+'</div>'}
 function awgSend(key,b){var s=srvFind(key)||{};
  return kAsk(t('Every AmneziaWG file made for this server until now stops working and must be downloaded again.'),t('Change AmneziaWG on {s}?').replace('{s}',s.name||''),t('Change the values'),0,{warn:1}).then(function(ok){if(!ok)return false;

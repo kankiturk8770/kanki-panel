@@ -194,6 +194,68 @@ pub fn install_missing(want: &HashMap<String, u16>) {
     }
 }
 
+/// An update of AmneziaWG that did not help is tried again after this long: it may only wait for a reboot
+const RENEW_AGAIN: i64 = 86400;
+
+/// The update of this server's AmneziaWG
+fn renewal() -> crate::setup::Job {
+    crate::setup::Job::new("awg-renew")
+}
+
+/// Whether to update now: it does not know the newest generation, and no update runs or was tried a short while ago
+fn renew_due(level: u8, last: &serde_json::Value, now: i64) -> bool {
+    let ago = now - last["started"].as_i64().unwrap_or(0);
+    level < crate::awgconf::NEWEST && last["state"] != "running" && ago >= RENEW_AGAIN
+}
+
+/// Brings this server's AmneziaWG up to date when it is older than the values Kanki gives, in the background (4.6.7).
+/// `asked` = the admin wants it now. Blocking, returns at once.
+pub fn renew_amneziawg(asked: bool) -> Result<(), String> {
+    if !crate::awgconf::installed() || switched_off().contains("awg") {
+        return if asked {
+            Err("AmneziaWG does not run on this server".into())
+        } else {
+            Ok(())
+        };
+    }
+    let level = crate::awgconf::level();
+    if asked && level >= crate::awgconf::NEWEST {
+        return Err("AmneziaWG is up to date on this server".into());
+    }
+    // (they share the package manager)
+    let busy = CORES
+        .iter()
+        .any(|(c, _, _)| setup_job(c).status()["state"] == "running");
+    let last = renewal().status();
+    if busy || last["state"] == "running" {
+        return if asked {
+            Err("an installation runs on this server now".into())
+        } else {
+            Ok(())
+        };
+    }
+    let now = crate::util::now();
+    if !asked && !renew_due(level, &last, now) {
+        return Ok(());
+    }
+    renewal().start(now, &[("KANKI_AWG_RENEW", "1".to_string())])?;
+    eprintln!(
+        "awg: this server's AmneziaWG knows generation {} of {}: updating it ({})",
+        level,
+        crate::awgconf::NEWEST,
+        renewal().file("log")
+    );
+    Ok(())
+}
+
+/// The update of AmneziaWG that runs or did not help yet, for the panel ({state, code, tail}; Null = nothing to say)
+pub fn renewal_state() -> serde_json::Value {
+    if !crate::awgconf::installed() || crate::awgconf::level() >= crate::awgconf::NEWEST {
+        return serde_json::Value::Null;
+    }
+    renewal().status()
+}
+
 fn port_of(core: &str, conf: &str) -> Option<u16> {
     if core == "hy2" {
         let env = crate::util::load_env("/etc/kanki/kanki.env");
@@ -328,6 +390,31 @@ fn record(applied: &mut Vec<String>, core: &str, off: bool) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn an_old_amneziawg_is_updated_once_a_day_at_most() {
+        let day = super::RENEW_AGAIN;
+        let last = |state: &str, at: i64| json!({ "state": state, "started": at });
+        for (level, st, due) in [
+            (2, json!(null), true),
+            (0, json!(null), true),
+            (3, json!(null), false),
+            (2, last("running", 0), false),
+            (2, last("failed", 10 * day - 60), false),
+            (2, last("done", 10 * day - 60), false),
+            (2, last("failed", 9 * day), true),
+        ] {
+            assert_eq!(
+                super::renew_due(level, &st, 10 * day),
+                due,
+                "{} {}",
+                level,
+                st
+            );
+        }
+    }
+
     use std::collections::HashMap;
 
     #[test]

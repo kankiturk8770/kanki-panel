@@ -101,6 +101,8 @@ pub fn local_info(app: &App) -> Value {
         "awg": wg::awg_params(),
         // 4.3: the newest AmneziaWG generation this server takes (`awgconf`)
         "awg_level": crate::awgconf::level(),
+        // 4.6.7: the update of an older AmneziaWG that runs, or why it is not done
+        "awg_renew": crate::cores::renewal_state(),
         "hy2_port": g("HY2_PORT"), "hy2_obfs": g("HY2_OBFS"), "hy2_sni": g("DOMAIN"),
         "hy2_insecure": g("HY2_INSECURE"),
         // 4.3: what its config really has now: the disguise of the packets, the ports that lead to it, and the
@@ -201,6 +203,9 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
     off_thread("cores: the switch", move || {
         crate::cores::apply(&off);
         crate::cores::install_missing(&install);
+        if let Err(e) = crate::cores::renew_amneziawg(false) {
+            eprintln!("awg: the update could not be started: {}", e);
+        }
     })
     .await;
     let kept = Kept {
@@ -237,7 +242,13 @@ pub async fn apply_local(app: &App, req: SyncReq) -> SyncResp {
 
 /// New shared values for this server's AmneziaWG (`awgconf::apply`). Its interface may have been restarted for them: the
 /// size and the keys of the last sync are on it again at once.
+/// 4.6.7: `{"renew": true}` = bring its AmneziaWG up to date first.
 pub async fn set_awg(app: &App, b: &Value) -> Result<(), String> {
+    if b["renew"].as_bool() == Some(true) {
+        return off_thread("awg: the update", || crate::cores::renew_amneziawg(true))
+            .await
+            .unwrap_or_else(|| Err("the task failed".into()));
+    }
     let s: crate::awgconf::Set = serde_json::from_value(b["params"].clone())
         .map_err(|e| format!("the values do not read: {}", e))?;
     let (path, env) = (kept::file(app), app.env.clone());

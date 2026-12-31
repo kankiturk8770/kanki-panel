@@ -51,7 +51,7 @@ impl WgConf {
         let params = if awg {
             let server: Vec<(String, String)> =
                 serde_json::from_value(info["awg"].clone()).unwrap_or_default();
-            crate::corecfg::awg_params(app, &server)
+            crate::corecfg::awg_params(app, &server, &mine.pubkey)
         } else {
             vec![]
         };

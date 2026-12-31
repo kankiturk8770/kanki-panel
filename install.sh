@@ -287,47 +287,73 @@ EOF
   if systemctl enable -q --now wg-quick@wg0; then ok "WireGuard is running"; else warn "WireGuard failed to start"; fi
 }
 
+AWG_CONF=/etc/amnezia/amneziawg/awg0.conf
+
+# AmneziaWG's newest packages, from the official Amnezia PPA. The module is built for this kernel: its headers first (some
+# clouds name them otherwise: dkms says so)
+awg_packages(){
+  apt-get install -o DPkg::Lock::Timeout=300 -y -qq gnupg software-properties-common "linux-headers-$(uname -r)" >/dev/null 2>&1 \
+    || apt-get install -o DPkg::Lock::Timeout=300 -y -qq gnupg software-properties-common >/dev/null || return 1
+  if ! grep -rqs 'amnezia/ppa' /etc/apt/sources.list /etc/apt/sources.list.d; then
+    add-apt-repository -y ppa:amnezia/ppa >/dev/null || return 1
+  fi
+  apt-get update -qq || return 1
+  apt-get install -o DPkg::Lock::Timeout=300 -y -qq amneziawg-dkms amneziawg-tools >/dev/null
+}
+
 setup_amneziawg(){
   say "Installing AmneziaWG (kernel module from the official Amnezia PPA) ..."
-  if ! command -v awg >/dev/null; then
-    # the module is built for this kernel: its headers first (some clouds name them otherwise: dkms says so)
-    apt-get install -y -qq gnupg software-properties-common "linux-headers-$(uname -r)" >/dev/null 2>&1 \
-      || apt-get install -y -qq gnupg software-properties-common >/dev/null 2>&1 || true
-    add-apt-repository -y ppa:amnezia/ppa >/dev/null 2>&1 || true
-    apt-get update -qq
-    apt-get install -y -qq amneziawg amneziawg-tools >/dev/null 2>&1 || apt-get install -y -qq amneziawg-dkms amneziawg-tools >/dev/null 2>&1 || true
-  fi
+  if ! command -v awg >/dev/null; then awg_packages || warn "The packages of AmneziaWG were not installed (see above)"; fi
   if ! command -v awg >/dev/null; then warn "AmneziaWG could not be installed; skipping it"; AWG_PORT=""; return; fi
-  mkdir -p /etc/amnezia/amneziawg
-  if [ ! -f /etc/amnezia/amneziawg/awg0.conf ]; then
-    local H1 H2 H3 H4 S1 S2
-    # a handshake (148 + S1) and its answer (92 + S2) may not be the same length: AmneziaWG refuses that
-    S1=$(rnum 15 60); S2=$(rnum 61 110); if [ "$S2" = $((S1 + 56)) ]; then S2=$((S2 + 1)); fi
-    H1=$(rnum 100000 400000000); H2=$(rnum 400000001 800000000); H3=$(rnum 800000001 1200000000); H4=$(rnum 1200000001 2000000000)
-    cat > /etc/amnezia/amneziawg/awg0.conf <<EOF
+  mkdir -p "$(dirname "$AWG_CONF")"
+  if [ ! -f "$AWG_CONF" ]; then
+    local values key
+    # of the newest generation this server's AmneziaWG takes: made (and tried out) by the program itself
+    if ! values=$("$BIN" awg-values) || ! key=$(awg genkey); then
+      warn "AmneziaWG has no values to start with; skipping it"; AWG_PORT=""; return
+    fi
+    ( umask 077; cat > "$AWG_CONF" <<EOF
 [Interface]
 Address = 10.67.0.1/16
 ListenPort = $AWG_PORT
-PrivateKey = $(awg genkey)
-Jc = $(rnum 3 6)
-Jmin = 40
-Jmax = 70
-S1 = $S1
-S2 = $S2
-H1 = $H1
-H2 = $H2
-H3 = $H3
-H4 = $H4
+PrivateKey = $key
+$values
 $(iface_rules 10.67.0.0/16)
 EOF
-    chmod 600 /etc/amnezia/amneziawg/awg0.conf
+    )
   else
-    local cur; cur=$(conf_port /etc/amnezia/amneziawg/awg0.conf)
+    local cur; cur=$(conf_port "$AWG_CONF")
     if [ -n "$cur" ] && [ "$cur" != "$AWG_PORT" ]; then
       warn "AmneziaWG keeps its port $cur (users' files use it); to move it run 'kanki', option 8"; AWG_PORT=$cur
     fi
   fi
   if systemctl enable -q --now awg-quick@awg0; then ok "AmneziaWG is running"; else warn "AmneziaWG failed to start (the server may need a reboot)"; fi
+}
+
+# The newest AmneziaWG on a server that runs an older one: the program asks for it when the one here does not know the
+# newest values. Only the users' interface is stopped for it, for a moment; a tunnel of this server on the same module
+# would be cut with it, so there the next reboot brings the new one.
+renew_amneziawg(){
+  local loaded new others run=""
+  [ -f "$AWG_CONF" ] || die "AmneziaWG is not set up on this server"
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+  say "Updating AmneziaWG ..."
+  awg_packages || die "The packages of AmneziaWG could not be updated (see above)"
+  new=$(modinfo -F srcversion amneziawg) || die "The module of AmneziaWG was not built for this kernel ($(uname -r)): dkms status"
+  loaded=""; if [ -f /sys/module/amneziawg/srcversion ]; then loaded=$(cat /sys/module/amneziawg/srcversion); fi
+  if [ "$loaded" = "$new" ]; then ok "AmneziaWG is current"; return; fi
+  if [ -n "$loaded" ]; then
+    others=$(ip -o link show type amneziawg | awk -F': ' '$2 != "awg0" && $2 != "kanki-try" { print $2 }' | paste -sd' ')
+    [ -z "$others" ] || die "Restart this server once to finish: its tunnel ($others) uses the AmneziaWG that runs now"
+    if systemctl is-active --quiet awg-quick@awg0; then run=1; systemctl stop awg-quick@awg0; fi
+    if ! modprobe -r amneziawg; then
+      if [ -n "$run" ]; then systemctl start awg-quick@awg0; fi
+      die "Restart this server once to finish: the AmneziaWG that runs now is in use"
+    fi
+  fi
+  modprobe amneziawg || die "The new module of AmneziaWG does not load"
+  if [ -n "$run" ]; then systemctl start awg-quick@awg0 || die "AmneziaWG does not start: journalctl -u awg-quick@awg0"; fi
+  ok "AmneziaWG is up to date"
 }
 
 tls_perms(){
@@ -1361,6 +1387,7 @@ restore_file(){
 }
 
 if [ -n "${KANKI_ADD_CORE:-}" ]; then add_core; exit $?; fi
+if [ -n "${KANKI_AWG_RENEW:-}" ]; then renew_amneziawg; exit $?; fi
 if [ -n "${KANKI_DEPS:-}" ]; then update_deps; exit $?; fi
 if [ -n "${KANKI_OS_UPGRADE:-}" ]; then os_upgrade; exit $?; fi
 if [ -n "${KANKI_MOVE:-}" ]; then move_panel; exit $?; fi
