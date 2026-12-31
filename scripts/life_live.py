@@ -527,6 +527,9 @@ def update(new: str, bys: list[Bystander]) -> None:
     u = user("bystander")
     # 4.2 and older took an account made while Xray runs without a word and did not let it in before Xray's next restart
     stuck = make("stuck")
+    # a key of WireGuard is one device: a second client with the bystander's own would take its connection, for longer than
+    # its download waits. So who comes back with an old config there is an account of its own.
+    before = make("before")
     time.sleep(40)
     runs = {way: started(way) for way in ways}
     moved = used("bystander")
@@ -544,7 +547,7 @@ def update(new: str, bys: list[Bystander]) -> None:
     shared = awg_values()
     for way in ways:
         check(f"{way}: the core was not restarted by the update", started(way) == runs[way])
-        t = connects(way, u, 30)
+        t = connects(way, before if way in ("wg", "awg") else u, 30)
         check(f"{way}: the old config still works ({s(t)})", t is not None)
     for way in ways[-2:]:
         t = connects(way, stuck, 100)
