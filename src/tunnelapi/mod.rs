@@ -31,7 +31,7 @@ const STRAY_SECS: i64 = 24 * 3600;
 pub const TUNNEL_SLOW_MS: u64 = 800;
 /// The MTU kanki-tunnel gives an AmneziaWG link when none is set: on the bare line, and inside a Kanki link (4.3.1; the
 /// ends of a 4.3.0 say their 1280 themselves)
-const AWG_MTU: u16 = 1360;
+pub(crate) const AWG_MTU: u16 = 1360;
 const AWG_WRAPPED_MTU: u16 = 1500;
 /// ... and a GRE link, until it was measured (`GRE_MTU` of kanki-tunnel)
 const GRE_MTU: u16 = 1420;

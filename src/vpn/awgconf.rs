@@ -251,6 +251,10 @@ const THIRD: &[(&str, &str)] = &[
     ("MaxHandshakeAttempts", "15-20"),
 ];
 
+/// `S4` of a new set, the bytes in front of every data packet: at most what leaves a config of 1280 whole in an AmneziaWG
+/// tunnel of the default size (`tunnelapi::AWG_MTU`: 1280 + 60 + 20). Up to 24 (4.6.7) cut every full packet there in two
+const DATA_PAD: std::ops::RangeInclusive<u32> = 12..=20;
+
 /// A new set of the shared values (and the server's junk) for a server whose apps know generation `gen`
 pub fn fresh(gen: u8) -> Set {
     let mut r = rand::thread_rng();
@@ -264,7 +268,7 @@ pub fn fresh(gen: u8) -> Set {
         put("Jmax", r.gen_range(60..=200).to_string());
         // the same in front of every message (AmneziaWG's advice with random lengths: the kind is told apart at once), and
         // small, as it is in front of every data packet too; its first 12 bytes make the hidden header
-        let pad = r.gen_range(12..=24).to_string();
+        let pad = r.gen_range(DATA_PAD).to_string();
         for k in ["S1", "S2", "S3", "S4"] {
             put(k, pad.clone());
         }
@@ -290,7 +294,7 @@ pub fn fresh(gen: u8) -> Set {
     if gen >= 2 {
         // a cookie is never as long as an answer (64 + 160 > 92 + 110) nor as a handshake (148 + 60)
         put("S3", r.gen_range(160..=200).to_string());
-        put("S4", r.gen_range(12..=20).to_string());
+        put("S4", r.gen_range(DATA_PAD).to_string());
     }
     for i in 0..4u32 {
         // a quarter of the numbers for each, so no two can meet
@@ -494,6 +498,11 @@ mod tests {
                 assert_eq!(s.contains_key("S4"), gen >= 2);
                 assert_eq!(s.contains_key("HeaderProtectionKey"), gen >= 3);
                 assert_eq!(s.contains_key("RandomTrailers"), gen >= 3);
+                // through an AmneziaWG tunnel a config of 1280 still goes whole
+                let pad = s.get("S4").map_or(0, |v| v.parse().unwrap());
+                let around = crate::mtu::overhead("awg", pad).unwrap();
+                let (_, fits) = crate::mtu::safe(crate::tunnelapi::AWG_MTU, around);
+                assert!(fits, "generation {}: S4 = {}", gen, pad);
             }
         }
     }

@@ -1,3 +1,12 @@
+# v4.6.8 — full packets go whole through an AmneziaWG tunnel again
+
+- **AmneziaWG through a tunnel that is AmneziaWG itself** (not one of the Kanki links): the new values of 4.6.7 put 12 to 24 bytes in
+  front of every packet, and such a tunnel (1360 by default) has room for 20. On about one server in three with such a tunnel, every
+  full packet to the customer went in two pieces, and some mobile networks drop those: connected, but slow or stuck.
+- New values leave the room. A server that already has the larger ones keeps them and fits every TCP connection to the tunnel, both
+  ways: **no customer needs a new file**. The same goes for WireGuard behind a tunnel whose size was set lower by hand.
+- Servers without such a tunnel, the other protocols and the tunnels themselves are not touched.
+
 # v4.6.7 — AmneziaWG 3.1 on every server, three kinds of free trial, and one message that gets every customer updated
 
 **AmneziaWG**

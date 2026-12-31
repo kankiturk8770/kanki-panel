@@ -1,5 +1,9 @@
 # STATE
 
+## 4.6.8 — full packets go whole through an AmneziaWG tunnel again
+- `vpn/mtu.rs`: a config and an interface never go below 1280 (`MIN`). What a sync says for `wg0` / `awg0` can (`Plan::tcp`, AmneziaWG's random bytes counted): then only TCP is clamped to it, both ways (`mss_rules`), as a packet that may not be cut would not get into a smaller interface. An agent older than this leaves such a size alone.
+- `vpn/awgconf.rs` `DATA_PAD`: `S4` of a new set is 12 to 20, what a config of 1280 leaves free in an AmneziaWG link of the default size (`tunnelapi::AWG_MTU`). 4.6.7 went up to 24; servers that have it keep it, a change would cost every customer a new file.
+
 ## 4.6.7 — AmneziaWG 3.1 by itself, three kinds of trial, the update message
 - `vpn/awgconf.rs`: `fresh(3)` = the official 3.1 set (H1 to H4 = 1 to 4 only together with `HeaderProtectionKey`). `newest()` / `level()` are measured again when another module or `awg` is running. `vpn/awgsign.rs` makes I1 and I2 (`quic`: a real Initial, RFC 9001, coalesced with 0-RTT; `dns`, `stun`), the same ones for the same key and site; `corecfg.rs` `awg_sign` empty = automatic = QUIC from generation 2 on.
 - `servers/awgset.rs` `renew_awg_loop`: a server of level 3 or more with older values gets `fresh(3)` once (`awg_settled`), `take_news` tells the owner once (`awg_news`). `servers/cores.rs` `renew_amneziawg` updates the packages (install.sh with `KANKI_AWG_RENEW`), at most once a day; the module is never taken out while another interface uses it.

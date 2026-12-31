@@ -20,7 +20,8 @@
 //! * WireGuard / AmneziaWG configs and links (`api::wg_uri`, the config file, the Amnezia backup);
 //! * the servers' own interfaces (`wg0`, `awg0`) on every sync, so the server → phone
 //!   direction is just as small (a bigger packet from the internet is cut *inside* the tunnel and
-//!   each piece travels in a packet of its own; the mobile network never sees a fragment).
+//!   each piece travels in a packet of its own; the mobile network never sees a fragment). Neither goes below 1280:
+//!   through a tunnel too narrow for that, TCP is fitted to what crosses it whole (4.6.8, `Plan::tcp`).
 //!
 //! Nothing is stored per user: the MTU is worked out when a config is made, so a tunnel that goes
 //! from FakeTCP to an AmneziaWG link (or back) changes every config on the next subscription
@@ -44,6 +45,10 @@ pub const WG: u16 = 32;
 pub const SALAMANDER: u16 = 8;
 /// below this an interface loses IPv6 (RFC 8200), so a config never goes lower
 pub const MIN: u16 = 1280;
+/// ... TCP is fitted to less where a tunnel needs it, down to what every IPv4 host takes
+const TCP_MIN: u16 = 576;
+/// No interface is given more
+const MAX: u16 = 1500;
 pub const DEFAULT_BUDGET: u16 = 1380;
 /// The cores whose configs carry an MTU the panel sets
 pub const CORES: [&str; 2] = ["wg", "awg"];
@@ -64,15 +69,20 @@ pub fn budget(app: &App) -> u16 {
         .unwrap_or(DEFAULT_BUDGET)
 }
 
+/// The highest number of one of server `n`'s AmneziaWG values ("16", "0-64"), 0 when it is not set
+fn awg_most(n: &Node, key: &str) -> u16 {
+    let info = crate::api::node_info(n);
+    let v = info["awg"]
+        .as_array()
+        .and_then(|a| a.iter().find(|kv| kv[0].as_str() == Some(key)))
+        .and_then(|kv| kv[1].as_str());
+    v.and_then(|v| v.rsplit('-').next()?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// AmneziaWG 2: junk bytes in front of every data packet (`S4`, 0 when not set)
 pub fn awg_pad(n: &Node) -> u16 {
-    let info = crate::api::node_info(n);
-    let s4 = info["awg"].as_array().and_then(|a| {
-        a.iter()
-            .find(|kv| kv[0].as_str() == Some("S4"))
-            .and_then(|kv| kv[1].as_str().map(|s| s.trim().to_string()))
-    });
-    s4.and_then(|s| s.parse::<u16>().ok()).unwrap_or(0).min(256)
+    awg_most(n, "S4").min(256)
 }
 
 /// Bytes a core puts around one inner packet on the mobile network, outer IPv4 + UDP included
@@ -88,7 +98,7 @@ pub fn overhead(core: &str, awg_pad: u16) -> Option<u16> {
 /// fits (false = the path is so small that even the 1280 floor is cut: fix the tunnel)
 pub fn safe(cap: u16, overhead: u16) -> (u16, bool) {
     let m = cap.saturating_sub(overhead);
-    (m.clamp(MIN, 1500), m >= MIN)
+    (m.clamp(MIN, MAX), m >= MIN)
 }
 
 /// The MTU of a config that names none: what the panel's defaults make of it
@@ -108,11 +118,24 @@ pub struct Plan {
     /// the tunnel that sets `cap` ("" = the mobile network does)
     pub limit: String,
     pub overhead: u16,
+    /// what AmneziaWG 3.1 adds to a packet at random at most, never past the largest one its connection has seen
+    random: u16,
     pub mtu: u16,
     pub fits: bool,
 }
 
 impl Plan {
+    /// The largest TCP packet that crosses the path in one piece, also where a config cannot be as small as that. There
+    /// the random bytes count too: another packet as large as the config lets them go past the path
+    fn tcp(&self) -> u16 {
+        let whole = self.cap.saturating_sub(self.overhead);
+        if whole >= MIN {
+            whole.min(MAX)
+        } else {
+            whole.saturating_sub(self.random).max(TCP_MIN)
+        }
+    }
+
     pub fn json(&self) -> Value {
         json!({ "core": self.core, "via": if self.via { "tunnel" } else { "direct" }, "cap": self.cap, "limit": self.limit, "overhead": self.overhead, "mtu": self.mtu, "wire": self.mtu.saturating_add(self.overhead), "fits": self.fits })
     }
@@ -129,7 +152,12 @@ fn cap_of(app: &App, sid: &str, port: Option<u16>) -> (u16, String) {
 
 /// The plan of a core's config on a server, `via` = the copy through the server's Iran tunnel
 pub fn plan(app: &App, n: &Node, core: &str, via: bool) -> Option<Plan> {
-    let oh = overhead(core, if core == "awg" { awg_pad(n) } else { 0 })?;
+    let (pad, random) = if core == "awg" {
+        (awg_pad(n), awg_most(n, "ContentPaddingAddition"))
+    } else {
+        (0, 0)
+    };
+    let oh = overhead(core, pad)?;
     // the main configs of a server whose address is an Iran entry go through the tunnel too
     let via = via || crate::direct::through_tunnel(app, n);
     let (cap, limit) = if via {
@@ -145,6 +173,7 @@ pub fn plan(app: &App, n: &Node, core: &str, via: bool) -> Option<Plan> {
         cap,
         limit,
         overhead: oh,
+        random,
         mtu,
         fits,
     })
@@ -186,15 +215,16 @@ pub fn client(app: &App, n: &Node, core: &str, via: bool) -> u16 {
         .unwrap_or_else(|| manual(app, core))
 }
 
-/// The MTU of a core's own interface on server `n`: the smallest of its configs (direct and through
-/// the tunnel), so what the server sends back fits the phone's path too. None = automatic MTU off.
+/// The MTU of a core's own interface on server `n`: what crosses each of its paths (direct and through
+/// the tunnel) whole, so what the server sends back fits the phone's path too. Below `MIN` it is TCP's alone
+/// (`apply_ifaces`). None = automatic MTU off.
 pub fn server(app: &App, n: &Node, core: &str) -> Option<u16> {
     if !auto(app) {
         return None;
     }
-    let direct = plan(app, n, core, false)?;
+    let direct = plan(app, n, core, false)?.tcp();
     let via = crate::twin::of_node_core(app, n, core).and_then(|_| plan(app, n, core, true));
-    Some(via.map(|v| v.mtu.min(direct.mtu)).unwrap_or(direct.mtu))
+    Some(via.map_or(direct, |v| v.tcp().min(direct)))
 }
 
 /// interface -> MTU for the sync of server `n`. Automatic MTU off: every interface with 0, which
@@ -337,6 +367,8 @@ fn applied() -> &'static std::sync::Mutex<HashMap<String, u16>> {
 /// On a server: give `wg0` / `awg0` the MTU the panel worked out (only when it differs, only
 /// interfaces that exist; a restart of wg-quick puts its own value back until the next sync), and
 /// clamp TCP to it on `wg0` and `awg0`. 0 = automatic MTU off: our rules go, the MTU stays.
+/// 4.6.8: less than `MIN` is for TCP alone. The interface keeps `MIN`: a packet that may not be cut (QUIC, a video call) and
+/// is as large as a config allows would not get into a smaller one at all.
 pub fn apply_ifaces(want: &HashMap<String, u16>) {
     apply_ifaces_with(want, mss_present, set_mss);
 }
@@ -353,19 +385,20 @@ fn apply_ifaces_with(
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     for (iface, mtu) in want {
         let mtu = *mtu;
-        if !IFACES.contains(&iface.as_str()) || (mtu != 0 && !(MIN..=1500).contains(&mtu)) {
+        if !IFACES.contains(&iface.as_str()) || (mtu != 0 && !(TCP_MIN..=MAX).contains(&mtu)) {
             continue;
         }
         if mtu != 0 {
+            let own = mtu.max(MIN);
             if let Ok(cur) = std::fs::read_to_string(format!("/sys/class/net/{}/mtu", iface)) {
-                if cur.trim().parse::<u16>().ok() != Some(mtu) {
+                if cur.trim().parse::<u16>().ok() != Some(own) {
                     let ok = std::process::Command::new("ip")
-                        .args(["link", "set", "dev", iface, "mtu", &mtu.to_string()])
+                        .args(["link", "set", "dev", iface, "mtu", &own.to_string()])
                         .status()
                         .map(|s| s.success())
                         .unwrap_or(false);
                     if !ok {
-                        eprintln!("mtu: could not set {} to {}", iface, mtu);
+                        eprintln!("mtu: could not set {} to {}", iface, own);
                     }
                 }
             }
@@ -559,9 +592,36 @@ mod tests {
         assert_eq!(row("tunnel"), (true, String::new()));
         // a link too narrow for any config: the lowest MTU, and the report names the tunnel
         tunnel(Some(json!({ "mtu": 1280, "wrap": false })));
-        assert_eq!(mtus("wg"), (1320, 1280, 1280));
+        assert_eq!(mtus("wg"), (1320, 1280, 1220));
         assert_eq!(row("direct"), (true, String::new()));
         assert_eq!(row("tunnel"), (false, "IR-DE".to_string()));
+        // 4.6.8: values that leave a config of 1280 no room in a link of the default size cut every full packet in two:
+        // TCP is fitted to it, with room for the bytes AmneziaWG adds at random
+        tunnel(Some(json!({ "mtu": 0, "wrap": false })));
+        for (s4, sent) in [("20", 1280), ("21", 1215), ("24", 1212)] {
+            let awg = json!([["S4", s4], ["ContentPaddingAddition", "0-64"]]);
+            let info = json!({ "awg_port": "51821", "awg_pub": "k", "awg": awg }).to_string();
+            app.db
+                .exec("UPDATE nodes SET info=?1 WHERE id='n1'", &[&info])
+                .unwrap();
+            let n = app.db.node("n1").unwrap();
+            let got = (client(&app, &n, "awg", true), server(&app, &n, "awg"));
+            assert_eq!(got, (1280, Some(sent)), "S4 = {}", s4);
+        }
+    }
+
+    #[test]
+    fn a_server_takes_a_size_that_is_for_tcp_alone() {
+        let taken = std::cell::Cell::new(0);
+        apply_ifaces_with(
+            &HashMap::from([("wg0".to_string(), 1212u16)]),
+            |_, _| true,
+            |_, m| {
+                taken.set(m);
+                true
+            },
+        );
+        assert_eq!(taken.get(), 1212);
     }
 
     #[test]
@@ -616,7 +676,7 @@ mod tests {
         // the rules went missing (a firewall reload): put back
         apply_ifaces_with(&want, |_, _| false, set);
         assert_eq!(tries.get(), 4);
-        // a value outside 1280..=1500 is never applied
+        // a value outside TCP_MIN..=MAX is never applied
         apply_ifaces_with(
             &HashMap::from([(iface.to_string(), 9000u16)]),
             |_, _| true,
@@ -679,6 +739,16 @@ mod tests {
                 .trim(),
             "1300"
         );
+        // behind a tunnel too narrow for a config of 1280: TCP follows, the interface stays at 1280
+        apply_ifaces(&HashMap::from([("wg0".to_string(), 1276)]));
+        assert_eq!(rules().matches("--set-mss 1236").count(), 2, "{}", rules());
+        assert_eq!(
+            std::fs::read_to_string("/sys/class/net/wg0/mtu")
+                .unwrap()
+                .trim(),
+            "1280"
+        );
+        apply_ifaces(&HashMap::from([("wg0".to_string(), 1300)]));
         // off: the rules go, the MTU stays
         apply_ifaces(&HashMap::from([("wg0".to_string(), 0)]));
         assert!(!rules().contains("kanki-mtu"), "{}", rules());
